@@ -743,6 +743,40 @@ fn compare_structural_with_cache(
     other: &NodeKey,
     use_equal_cache: bool,
 ) -> Ordering {
+    let order = compare_structural_descent(self_key, other, use_equal_cache);
+    if use_equal_cache && order.is_eq() {
+        remember_descended_equal(self_key, other);
+    }
+    order
+}
+
+/// After an equal result every pair on the descent is equal: leave each in the
+/// peer cache so a later comparison of a shallower key ends at the first
+/// cached pair instead of walking the chain again. Allocation-free: it follows
+/// the same largest-aligned-child steps as the comparison. The top pair is
+/// recorded by the caller.
+fn remember_descended_equal(self_key: &NodeKey, other: &NodeKey) {
+    let mut left = self_key;
+    let mut right = other;
+    while let Some((_, left_child, right_child)) = largest_matching_child(left, right) {
+        if Arc::ptr_eq(&left_child.inner, &right_child.inner)
+            || left_child.inner.is_cached_equal(&right_child.inner)
+        {
+            // The comparison stopped here; everything below is already known.
+            break;
+        }
+        left_child.inner.remember_equal(&right_child.inner);
+        left = left_child;
+        right = right_child;
+    }
+}
+
+#[implements("FR-389-AC-13", "FR-389-AC-14")]
+fn compare_structural_descent(
+    self_key: &NodeKey,
+    other: &NodeKey,
+    use_equal_cache: bool,
+) -> Ordering {
     if Arc::ptr_eq(&self_key.inner, &other.inner) {
         return Ordering::Equal;
     }
@@ -1748,6 +1782,60 @@ mod tests {
         assert_eq!(
             different.cmp(&unequal),
             compare_structural(&different, &unequal)
+        );
+    }
+
+    /// Trace: FR-389-AC-14, TC-938.
+    #[trace("FR-389-AC-14", "TC-938")]
+    #[test]
+    fn independent_sum_key_prefixes_compared_deepest_first_use_cached_child_pairs() {
+        fn sum_key(previous: Option<NodeKey>, term: usize, result_type: NodeKey) -> NodeKey {
+            let literal = key(
+                "P",
+                vec![
+                    PathSegment::Text("expression".into()),
+                    PathSegment::Text("literal".into()),
+                    PathSegment::Text(term.to_string()),
+                ],
+                0,
+            );
+            let mut path = vec![
+                PathSegment::Text("expression".into()),
+                PathSegment::Text("binary".into()),
+                PathSegment::Text("add".into()),
+            ];
+            if let Some(previous) = previous {
+                path.push(PathSegment::Node(previous));
+            }
+            path.push(PathSegment::Text("right".into()));
+            path.push(PathSegment::Node(literal));
+            path.push(PathSegment::Text("type".into()));
+            path.push(PathSegment::Node(result_type));
+            key("P", path, 0)
+        }
+
+        const KEY_COUNT: usize = 2_048;
+        let left_type = key("P", vec![PathSegment::Text("integer".into())], 0);
+        let right_type = key("P", vec![PathSegment::Text("integer".into())], 0);
+        let mut left_keys: Vec<NodeKey> = Vec::with_capacity(KEY_COUNT);
+        let mut right_keys: Vec<NodeKey> = Vec::with_capacity(KEY_COUNT);
+        for term in 0..KEY_COUNT {
+            let left = sum_key(left_keys.last().cloned(), term, left_type.clone());
+            let right = sum_key(right_keys.last().cloned(), term, right_type.clone());
+            left_keys.push(left);
+            right_keys.push(right);
+        }
+
+        // Deepest key first: the first comparison walks the whole chain and
+        // must leave every equal child pair behind for the shallower keys.
+        construction_probe::reset();
+        for (index, (left, right)) in left_keys.iter().zip(&right_keys).enumerate().rev() {
+            assert!(left == right, "independent key prefix {index} differs");
+        }
+        let visits = construction_probe::snapshot().compare_visits;
+        assert!(
+            visits <= (KEY_COUNT + 1) * 4,
+            "{KEY_COUNT} equal sum-shaped key prefixes compared deepest first needed {visits} structural visits"
         );
     }
 
