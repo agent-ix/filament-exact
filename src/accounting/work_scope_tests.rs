@@ -307,6 +307,29 @@ fn dropping_an_unused_ordered_ticket_advances_the_contiguous_prefix() {
         .expect("dropping an unstarted ticket skips its sequence");
 }
 
+/// Trace: FR-359-AC-20
+#[trace("FR-359-AC-20")]
+#[test]
+fn dropping_duplicate_active_ticket_does_not_advance_or_stall_the_batch() {
+    let scope = WorkScope::new(limits(5));
+    let batch = scope.ordered_batch(2);
+    let mut first = batch.ticket(0);
+    let duplicate = batch.ticket(0);
+    let mut second = batch.ticket(1);
+
+    let first_turn = first.try_enter().expect("first ticket enters");
+    drop(duplicate);
+    assert!(matches!(
+        second.try_enter(),
+        Err(WorkScopeTicketError::Pending)
+    ));
+
+    drop(first_turn);
+    let _second_turn = second
+        .try_enter()
+        .expect("later ticket enters after the active turn finishes");
+}
+
 /// Trace: FR-359-AC-15
 #[trace("FR-359-AC-15")]
 #[test]

@@ -1,12 +1,12 @@
 ---
 id: TC-907
-title: "Cumulative meter charges at and beyond the u64 boundary"
+title: "Cumulative meter boundaries and ordered work-scope turns"
 type: TC
 relationships:
   - target: ix://agent-ix/filament-exact/FR-359
     type: verifies
 ---
-# TC-907: Cumulative meter charges at and beyond the u64 boundary
+# TC-907: Cumulative meter boundaries and ordered work-scope turns
 
 ## Description
 

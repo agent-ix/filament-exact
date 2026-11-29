@@ -1089,6 +1089,9 @@ impl OrderedWorkState {
             return;
         }
         if index == self.next {
+            if self.active && !entered {
+                return;
+            }
             if entered {
                 self.active = false;
             }
