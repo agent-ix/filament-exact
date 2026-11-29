@@ -1039,6 +1039,7 @@ pub struct WorkScope {
 #[derive(Debug)]
 struct OrderedWork {
     state: Mutex<OrderedWorkState>,
+    cancelled: core::sync::atomic::AtomicBool,
 }
 
 #[derive(Debug)]
@@ -1093,6 +1094,8 @@ pub enum WorkScopeTicketError {
     Passed,
     /// The ticket's index does not belong to its batch.
     OutOfRange,
+    /// The caller cancelled this ordered batch.
+    Cancelled,
 }
 
 /// The exclusive logical turn held while a caller performs ordered work.
@@ -1127,6 +1130,14 @@ impl OrderedWorkState {
 }
 
 impl WorkScopeBatch {
+    /// Stop admitting charges through this ordered batch.
+    #[implements("FR-359-AC-20")]
+    pub fn cancel(&self) {
+        self.ordered
+            .cancelled
+            .store(true, core::sync::atomic::Ordering::Release);
+    }
+
     /// Create a ticket for one zero-based position in this bounded batch.
     #[implements("FR-359-AC-20")]
     pub fn ticket(&self, index: usize) -> WorkScopeTicket {
@@ -1151,6 +1162,13 @@ impl WorkScopeTicket {
     /// Try to acquire this ticket's turn without blocking.
     #[implements("FR-359-AC-20")]
     pub fn try_enter(&mut self) -> Result<WorkScopeTurn<'_>, WorkScopeTicketError> {
+        if self
+            .ordered
+            .cancelled
+            .load(core::sync::atomic::Ordering::Acquire)
+        {
+            return Err(WorkScopeTicketError::Cancelled);
+        }
         let mut state = self.ordered.state.lock();
         if self.index >= state.finished.len() {
             return Err(WorkScopeTicketError::OutOfRange);
@@ -1171,6 +1189,13 @@ impl WorkScopeAdmission {
     /// Try to admit one charge while this ticket is current.
     #[implements("FR-359-AC-20")]
     pub fn try_enter(&self) -> Result<WorkScopeAdmissionTurn, WorkScopeTicketError> {
+        if self
+            .ordered
+            .cancelled
+            .load(core::sync::atomic::Ordering::Acquire)
+        {
+            return Err(WorkScopeTicketError::Cancelled);
+        }
         let mut state = self.ordered.state.lock();
         if self.index >= state.finished.len() {
             return Err(WorkScopeTicketError::OutOfRange);
@@ -1256,6 +1281,7 @@ impl WorkScope {
                     active: false,
                     finished: alloc::vec![false; count],
                 }),
+                cancelled: core::sync::atomic::AtomicBool::new(false),
             }),
         }
     }

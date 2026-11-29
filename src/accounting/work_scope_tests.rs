@@ -327,7 +327,7 @@ fn ordered_admission_turns_release_each_charge_without_finishing_the_ticket() {
 /// Trace: FR-359-AC-20
 #[trace("FR-359-AC-20")]
 #[test]
-fn dropping_ticket_during_charge_advances_after_the_charge_turn_releases() {
+fn ordered_admission_ticket_drop_during_charge_advances_after_release() {
     let scope = WorkScope::new(limits(5));
     let batch = scope.ordered_batch(2);
     let first = batch.ticket(0);
@@ -345,6 +345,27 @@ fn dropping_ticket_during_charge_advances_after_the_charge_turn_releases() {
     let _turn = second
         .try_enter()
         .expect("later ticket enters when the admitted charge releases");
+}
+
+/// Trace: FR-359-AC-20
+#[trace("FR-359-AC-20")]
+#[test]
+fn ordered_admission_cancelled_batch_refuses_new_turns() {
+    let scope = WorkScope::new(limits(5));
+    let batch = scope.ordered_batch(2);
+    let mut ticket = batch.ticket(0);
+    let admission = ticket.admission();
+
+    batch.cancel();
+
+    assert_eq!(
+        admission.try_enter().err(),
+        Some(WorkScopeTicketError::Cancelled)
+    );
+    assert_eq!(
+        ticket.try_enter().err(),
+        Some(WorkScopeTicketError::Cancelled)
+    );
 }
 
 /// Trace: FR-359-AC-20
