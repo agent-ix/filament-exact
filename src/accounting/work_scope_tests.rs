@@ -254,6 +254,59 @@ fn concurrent_meters_cannot_overdraw_one_entitlement() {
     assert_eq!(scope.consumed_work(), 2);
 }
 
+/// Trace: FR-359-AC-20
+#[trace("FR-359-AC-20")]
+#[test]
+fn ordered_scope_tickets_preserve_logical_work_entitlement() {
+    let scope = WorkScope::new(limits(5));
+    let batch = scope.ordered_batch(2);
+    let mut first = batch.ticket(0);
+    let mut second = batch.ticket(1);
+
+    assert!(matches!(
+        second.try_enter(),
+        Err(WorkScopeTicketError::Pending)
+    ));
+    {
+        let _turn = first.try_enter().expect("first logical ticket enters");
+        scope.meter().charge(candidate(3)).unwrap();
+    }
+    {
+        let _turn = second.try_enter().expect("second ticket follows first");
+        let refusal = scope.meter().charge(candidate(3)).unwrap_err();
+        assert_eq!(
+            refusal,
+            Incomplete {
+                limit_kind: LimitKind::WorkUnits,
+                limit: 5,
+                consumed: 3,
+                next_charge: Integer::from(3_u64),
+                charge_point: ChargePoint::ModelCandidate,
+            }
+        );
+    }
+    assert_eq!(scope.consumed_work(), 3);
+    assert!(matches!(
+        second.try_enter(),
+        Err(WorkScopeTicketError::Passed)
+    ));
+}
+
+/// Trace: FR-359-AC-20
+#[trace("FR-359-AC-20")]
+#[test]
+fn dropping_an_unused_ordered_ticket_advances_the_contiguous_prefix() {
+    let scope = WorkScope::new(limits(5));
+    let batch = scope.ordered_batch(2);
+    let first = batch.ticket(0);
+    let mut second = batch.ticket(1);
+    drop(first);
+
+    let _turn = second
+        .try_enter()
+        .expect("dropping an unstarted ticket skips its sequence");
+}
+
 /// Trace: FR-359-AC-15
 #[trace("FR-359-AC-15")]
 #[test]
