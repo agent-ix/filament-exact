@@ -239,13 +239,36 @@ fn comparison_payloads_retain_the_original_typed_cause() {
 #[trace("TC-917", "FR-369-AC-1", "FR-369-AC-5")]
 #[test]
 fn rust_compiler_rejects_unit_constructor_and_removed_causes() {
-    use std::{fs, process::Command};
+    use std::{fs, path::Path, process::Command};
 
     let executable = std::env::current_exe().expect("integration test executable");
     let dependencies = executable.parent().expect("Cargo dependency directory");
-    let library = fs::read_dir(dependencies)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
+    let mut artifact_directories = vec![dependencies.to_path_buf()];
+    if dependencies.file_name().is_some_and(|name| name == "out") {
+        // locked-build gives each rustc invocation its own `out` directory.
+        // The harness, kernel rlib and their transitive dependencies can all
+        // live in separate package output directories.
+        let build_outputs = dependencies
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .expect("Cargo package output directory");
+        for package in fs::read_dir(build_outputs).unwrap() {
+            for fingerprint in fs::read_dir(package.unwrap().path()).unwrap() {
+                let output = fingerprint.unwrap().path().join("out");
+                if output.is_dir() && output != dependencies {
+                    artifact_directories.push(output);
+                }
+            }
+        }
+    }
+    let library = artifact_directories
+        .iter()
+        .flat_map(|directory| {
+            fs::read_dir(directory)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+        })
         .filter(|path| {
             path.file_name()
                 .unwrap()
@@ -274,8 +297,12 @@ fn rust_compiler_rejects_unit_constructor_and_removed_causes() {
             ])
             .arg("--extern")
             .arg(format!("filament_exact={}", library.display()))
-            .arg("-L")
-            .arg(format!("dependency={}", dependencies.display()))
+            .args(artifact_directories.iter().flat_map(|directory| {
+                [
+                    "-L".to_owned(),
+                    format!("dependency={}", directory.display()),
+                ]
+            }))
             .arg("--out-dir")
             .arg(&directory)
             .arg(input)

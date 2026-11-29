@@ -1,16 +1,16 @@
 ---
 id: TC-907
-title: "Cumulative meter charges at and beyond the u64 boundary"
+title: "Cumulative meter boundaries and ordered work-scope turns"
 type: TC
 relationships:
   - target: ix://agent-ix/filament-exact/FR-359
     type: verifies
 ---
-# TC-907: Cumulative meter charges at and beyond the u64 boundary
+# TC-907: Cumulative meter boundaries and ordered work-scope turns
 
 ## Description
 
-Verify [FR-359](../functional/FR-359-cumulative-meter-boundary.md), AC-1 through AC-7, through the existing `Meter::charge` seam.
+Verify [FR-359](../functional/FR-359-cumulative-meter-boundary.md), AC-1 through AC-7 through the existing `Meter::charge` seam, and AC-20 through ordered work-scope tickets.
 
 ## Test Procedure
 
@@ -21,11 +21,12 @@ Verify [FR-359](../functional/FR-359-cumulative-meter-boundary.md), AC-1 through
 
 5. For each limit kind, construct a charge where that counter is first short; repeat simultaneous-short semantic sizes in reversed attachment order and include work/result shortages. Snapshot all state on a later-counter refusal; on a separate meter install a later occurrence denial and prove the ordinary refusal does not advance it.
 6. Read every counter on fresh, charged and stopped meters and compare with independently tracked high-water sizes and cumulative totals.
+7. Create tickets 0 and 1 for one work scope. Confirm ticket 1 reports pending before ticket 0 enters, charge three units while holding ticket 0 under a five-unit bound, then enter ticket 1 and confirm its three-unit charge is refused with the original bound and consumed prefix. Drop a separate unused ticket 0 and confirm ticket 1 can enter.
 
 ## Expected Results
 
-The charge reaching the work limit succeeds. Every later charge refuses at the counter, point and exact amount in its corresponding AC without wrapping or altering the pre-refusal state, including the high-water size on the result refusal. The first shortage follows field order independently of size attachment order. Every consumed reader is total and equals admitted accounting.
+The charge reaching the work limit succeeds. Every later charge refuses at the counter, point and exact amount in its corresponding AC without wrapping or altering the pre-refusal state, including the high-water size on the result refusal. The first shortage follows field order independently of size attachment order. Every consumed reader is total and equals admitted accounting. Ordered tickets admit only the next logical turn, preserve the shared work prefix in that order, and advance past a dropped unused ticket.
 
 ## Status
 
-FR-359-AC-1 through AC-5 retain earlier Trace bindings. PR #9 adds executable Trace bindings for FR-359-AC-6 and AC-7. Run `quire matrix` for the current criterion-to-test mapping.
+FR-359-AC-1 through AC-5 retain earlier Trace bindings. PR #9 adds executable Trace bindings for FR-359-AC-6 and AC-7. The ordered ticket tests bind FR-359-AC-20 in `src/accounting/work_scope_tests.rs`. Run `quire matrix` for the current criterion-to-test mapping.

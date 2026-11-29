@@ -19,6 +19,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
 use core::num::NonZeroU64;
+use ix_trace_rs::implements;
 use spin::Mutex;
 
 #[cfg(test)]
@@ -1027,11 +1028,136 @@ pub struct TruncatedChargeCapture {
 ///
 /// Clones share the original work bound and admitted prefix. Equality compares
 /// handle identity, rather than the changing consumed amount. Dropping a meter
-/// never refunds work. The scope provides atomic accounting, not worker ordering.
+/// never refunds work. Ordered tickets optionally gate caller work in a
+/// deterministic logical sequence; ordinary meters remain independently admitted.
 #[derive(Clone, Debug)]
 pub struct WorkScope {
     limits: ScalarLimits,
     work: Arc<Mutex<u64>>,
+}
+
+#[derive(Debug)]
+struct OrderedWork {
+    state: Mutex<OrderedWorkState>,
+}
+
+#[derive(Debug)]
+struct OrderedWorkState {
+    next: usize,
+    active: bool,
+    finished: Vec<bool>,
+}
+
+/// A bounded set of logical work turns over one scoped operation batch.
+///
+/// Callers complete one batch before starting the next, preserving one logical
+/// order across batches while bounding the retained turn state by batch size.
+pub struct WorkScopeBatch {
+    ordered: Arc<OrderedWork>,
+}
+
+/// A logical work ticket for ordering concurrent work over a shared scope.
+///
+/// `try_enter` succeeds only for the next ticket; a dropped ticket that has
+/// not entered is skipped once all earlier tickets finish.
+pub struct WorkScopeTicket {
+    ordered: Arc<OrderedWork>,
+    index: usize,
+    finished: bool,
+}
+
+/// Why an ordered ticket could not enter its turn.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkScopeTicketError {
+    /// An earlier ticket has not finished yet.
+    Pending,
+    /// The ticket's sequence has already passed.
+    Passed,
+    /// The ticket's index does not belong to its batch.
+    OutOfRange,
+}
+
+/// The exclusive logical turn held while a caller performs ordered work.
+pub struct WorkScopeTurn<'a> {
+    ticket: &'a mut WorkScopeTicket,
+}
+
+impl OrderedWorkState {
+    #[implements("FR-359-AC-20")]
+    fn finish(&mut self, index: usize, entered: bool) {
+        if index >= self.finished.len() || index < self.next {
+            return;
+        }
+        if index == self.next {
+            if self.active && !entered {
+                return;
+            }
+            if entered {
+                self.active = false;
+            }
+            self.next += 1;
+            while self.next < self.finished.len() && self.finished[self.next] {
+                self.finished[self.next] = false;
+                self.next += 1;
+            }
+        } else {
+            self.finished[index] = true;
+        }
+    }
+}
+
+impl WorkScopeBatch {
+    /// Create a ticket for one zero-based position in this bounded batch.
+    #[implements("FR-359-AC-20")]
+    pub fn ticket(&self, index: usize) -> WorkScopeTicket {
+        WorkScopeTicket {
+            ordered: Arc::clone(&self.ordered),
+            index,
+            finished: false,
+        }
+    }
+}
+
+impl WorkScopeTicket {
+    /// Try to acquire this ticket's turn without blocking.
+    #[implements("FR-359-AC-20")]
+    pub fn try_enter(&mut self) -> Result<WorkScopeTurn<'_>, WorkScopeTicketError> {
+        let mut state = self.ordered.state.lock();
+        if self.index >= state.finished.len() {
+            return Err(WorkScopeTicketError::OutOfRange);
+        }
+        if self.index < state.next {
+            return Err(WorkScopeTicketError::Passed);
+        }
+        if self.index != state.next || state.active {
+            return Err(WorkScopeTicketError::Pending);
+        }
+        state.active = true;
+        drop(state);
+        Ok(WorkScopeTurn { ticket: self })
+    }
+}
+
+impl Drop for WorkScopeTicket {
+    #[implements("FR-359-AC-20")]
+    fn drop(&mut self) {
+        if !self.finished {
+            self.ordered.state.lock().finish(self.index, false);
+            self.finished = true;
+        }
+    }
+}
+
+impl Drop for WorkScopeTurn<'_> {
+    #[implements("FR-359-AC-20")]
+    fn drop(&mut self) {
+        self.ticket
+            .ordered
+            .state
+            .lock()
+            .finish(self.ticket.index, true);
+        self.ticket.finished = true;
+    }
 }
 
 impl PartialEq for WorkScope {
@@ -1047,6 +1173,25 @@ impl WorkScope {
         Self {
             limits,
             work: Arc::new(Mutex::new(0)),
+        }
+    }
+
+    /// Create a bounded batch of caller-ordered work tickets.
+    ///
+    /// Ticket indices are zero-based and identify the caller's logical order.
+    /// Complete this batch before creating the next one for the same logical
+    /// work stream. The caller may try tickets in any physical order; only the
+    /// next logical ticket can enter. Ticket state is bounded by `count`.
+    #[implements("FR-359-AC-20")]
+    pub fn ordered_batch(&self, count: usize) -> WorkScopeBatch {
+        WorkScopeBatch {
+            ordered: Arc::new(OrderedWork {
+                state: Mutex::new(OrderedWorkState {
+                    next: 0,
+                    active: false,
+                    finished: alloc::vec![false; count],
+                }),
+            }),
         }
     }
 
