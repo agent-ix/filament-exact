@@ -124,6 +124,13 @@ rules for the values themselves (decimals, text, quantities, integer division,
 IEEE profiles) are owned by [`filament-specification`](https://github.com/agent-ix/filament-specification); the requirements
 this repository owns are in [`spec/`](spec/).
 
+## Dependency versions
+
+Before the alpha cut, pin each Agent IX Git dependency to a full commit revision
+from `main`. Package-manager pins are also allowed where published. At the cut,
+per-crate release tags become the supported form. Existing tags remain and may
+lag `main`; check the latest tag before choosing one.
+
 ## Building and testing
 
 Everything runs through `make`:
