@@ -1133,6 +1133,7 @@ impl WorkScopeBatch {
     /// Stop admitting charges through this ordered batch.
     #[implements("FR-359-AC-20")]
     pub fn cancel(&self) {
+        let _state = self.ordered.state.lock();
         self.ordered
             .cancelled
             .store(true, core::sync::atomic::Ordering::Release);
@@ -1162,6 +1163,7 @@ impl WorkScopeTicket {
     /// Try to acquire this ticket's turn without blocking.
     #[implements("FR-359-AC-20")]
     pub fn try_enter(&mut self) -> Result<WorkScopeTurn<'_>, WorkScopeTicketError> {
+        let mut state = self.ordered.state.lock();
         if self
             .ordered
             .cancelled
@@ -1169,7 +1171,6 @@ impl WorkScopeTicket {
         {
             return Err(WorkScopeTicketError::Cancelled);
         }
-        let mut state = self.ordered.state.lock();
         if self.index >= state.finished.len() {
             return Err(WorkScopeTicketError::OutOfRange);
         }
@@ -1189,6 +1190,7 @@ impl WorkScopeAdmission {
     /// Try to admit one charge while this ticket is current.
     #[implements("FR-359-AC-20")]
     pub fn try_enter(&self) -> Result<WorkScopeAdmissionTurn, WorkScopeTicketError> {
+        let mut state = self.ordered.state.lock();
         if self
             .ordered
             .cancelled
@@ -1196,7 +1198,6 @@ impl WorkScopeAdmission {
         {
             return Err(WorkScopeTicketError::Cancelled);
         }
-        let mut state = self.ordered.state.lock();
         if self.index >= state.finished.len() {
             return Err(WorkScopeTicketError::OutOfRange);
         }

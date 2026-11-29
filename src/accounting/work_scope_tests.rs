@@ -371,6 +371,41 @@ fn ordered_admission_cancelled_batch_refuses_new_turns() {
 /// Trace: FR-359-AC-20
 #[trace("FR-359-AC-20")]
 #[test]
+fn ordered_batch_cancellation_racing_admission_keeps_the_cancelled_state() {
+    for _ in 0..512 {
+        let scope = WorkScope::new(limits(5));
+        let batch = scope.ordered_batch(1);
+        let admission = batch.ticket(0).admission();
+        let start = std::sync::Arc::new(std::sync::Barrier::new(3));
+
+        let cancel_start = std::sync::Arc::clone(&start);
+        let cancel = std::thread::spawn(move || {
+            cancel_start.wait();
+            batch.cancel();
+        });
+        let admission_start = std::sync::Arc::clone(&start);
+        let attempt_admission = admission.clone();
+        let attempt = std::thread::spawn(move || {
+            admission_start.wait();
+            if let Ok(turn) = attempt_admission.try_enter() {
+                drop(turn);
+            }
+        });
+
+        start.wait();
+        cancel.join().expect("batch cancellation completes");
+        attempt.join().expect("racing admission completes");
+
+        assert_eq!(
+            admission.try_enter().err(),
+            Some(WorkScopeTicketError::Cancelled)
+        );
+    }
+}
+
+/// Trace: FR-359-AC-20
+#[trace("FR-359-AC-20")]
+#[test]
 fn dropping_an_unused_ordered_ticket_advances_the_contiguous_prefix() {
     let scope = WorkScope::new(limits(5));
     let batch = scope.ordered_batch(2);
