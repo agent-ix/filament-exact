@@ -755,6 +755,7 @@ fn compare_structural_with_cache(
 /// cached pair instead of walking the chain again. Allocation-free: it follows
 /// the same largest-aligned-child steps as the comparison. The top pair is
 /// recorded by the caller.
+#[implements("FR-389-AC-14")]
 fn remember_descended_equal(self_key: &NodeKey, other: &NodeKey) {
     let mut left = self_key;
     let mut right = other;
