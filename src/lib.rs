@@ -172,8 +172,8 @@ pub use accounting::AdmittedCharge;
 pub use accounting::{
     length_amount, Charge, ChargeAccounting, ChargeAdmission, ChargeCapture, ChargeEvent,
     ChargePoint, Incomplete, InjectedDenial, LimitKind, Meter, ScalarLimits,
-    TruncatedChargeCapture, WorkScope, WorkScopeBatch, WorkScopeTicket, WorkScopeTicketError,
-    WorkScopeTurn,
+    TruncatedChargeCapture, WorkScope, WorkScopeAdmission, WorkScopeAdmissionTurn, WorkScopeBatch,
+    WorkScopeTicket, WorkScopeTicketError, WorkScopeTurn,
 };
 pub use cancel::{Cancel, CancelCause, ChargeCount};
 pub use clock_reference::ClockPlaceReference;

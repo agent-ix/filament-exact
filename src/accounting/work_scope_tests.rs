@@ -295,6 +295,61 @@ fn ordered_scope_tickets_preserve_logical_work_entitlement() {
 /// Trace: FR-359-AC-20
 #[trace("FR-359-AC-20")]
 #[test]
+fn ordered_admission_turns_release_each_charge_without_finishing_the_ticket() {
+    let scope = WorkScope::new(limits(5));
+    let batch = scope.ordered_batch(2);
+    let first = batch.ticket(0);
+    let mut second = batch.ticket(1);
+    let first_admission = first.admission();
+    let second_admission = second.admission();
+
+    {
+        let _turn = first_admission.try_enter().expect("first charge enters");
+        scope.meter().charge(candidate(2)).unwrap();
+    }
+    assert!(matches!(
+        second_admission.try_enter(),
+        Err(WorkScopeTicketError::Pending)
+    ));
+    {
+        let _turn = first_admission
+            .try_enter()
+            .expect("same ticket admits another charge");
+        scope.meter().charge(candidate(2)).unwrap();
+    }
+    drop(first);
+    let _turn = second
+        .try_enter()
+        .expect("later ticket enters after the first ticket completes");
+    assert_eq!(scope.consumed_work(), 4);
+}
+
+/// Trace: FR-359-AC-20
+#[trace("FR-359-AC-20")]
+#[test]
+fn dropping_ticket_during_charge_advances_after_the_charge_turn_releases() {
+    let scope = WorkScope::new(limits(5));
+    let batch = scope.ordered_batch(2);
+    let first = batch.ticket(0);
+    let mut second = batch.ticket(1);
+    let admission = first.admission();
+    let turn = admission.try_enter().expect("first charge enters");
+
+    drop(first);
+    assert!(matches!(
+        second.try_enter(),
+        Err(WorkScopeTicketError::Pending)
+    ));
+    drop(turn);
+
+    let _turn = second
+        .try_enter()
+        .expect("later ticket enters when the admitted charge releases");
+}
+
+/// Trace: FR-359-AC-20
+#[trace("FR-359-AC-20")]
+#[test]
 fn dropping_an_unused_ordered_ticket_advances_the_contiguous_prefix() {
     let scope = WorkScope::new(limits(5));
     let batch = scope.ordered_batch(2);
