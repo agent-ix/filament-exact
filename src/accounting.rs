@@ -1369,7 +1369,10 @@ impl WorkScope {
                 scale_expansion: self.limits.scale_expansion.min(limits.scale_expansion),
                 text_input_bytes: self.limits.text_input_bytes.min(limits.text_input_bytes),
                 text_scalars: self.limits.text_scalars.min(limits.text_scalars),
-                normalized_scalars: self.limits.normalized_scalars.min(limits.normalized_scalars),
+                normalized_scalars: self
+                    .limits
+                    .normalized_scalars
+                    .min(limits.normalized_scalars),
                 unit_edges: self.limits.unit_edges.min(limits.unit_edges),
                 value_occurrences: self.limits.value_occurrences.min(limits.value_occurrences),
                 work_units: self.limits.work_units.min(limits.work_units),

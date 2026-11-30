@@ -475,7 +475,6 @@ fn equality_plan_result_denial_does_not_commit_reservation_or_size() {
     }
 }
 
-
 #[trace("FR-359-AC-23")]
 #[test]
 fn narrowed_scope_preserves_the_callers_absolute_prefix() {
@@ -501,16 +500,21 @@ fn narrowed_scope_preserves_the_callers_absolute_prefix() {
             .size(LimitKind::IntegerBits, 4)
             .results(1);
         if general {
-            charge = charge.size(LimitKind::TextScalars, 2).size(LimitKind::UnitEdges, 2);
+            charge = charge
+                .size(LimitKind::TextScalars, 2)
+                .size(LimitKind::UnitEdges, 2);
         }
         let before = cloned.clone();
-        assert_eq!(cloned.charge(charge).unwrap_err(), Incomplete {
-            limit_kind: LimitKind::WorkUnits,
-            limit: 60,
-            consumed: 60,
-            next_charge: Integer::from(3_u64),
-            charge_point: ChargePoint::FunctionCall,
-        });
+        assert_eq!(
+            cloned.charge(charge).unwrap_err(),
+            Incomplete {
+                limit_kind: LimitKind::WorkUnits,
+                limit: 60,
+                consumed: 60,
+                next_charge: Integer::from(3_u64),
+                charge_point: ChargePoint::FunctionCall,
+            }
+        );
         assert_eq!(cloned, before);
         assert_eq!(sibling.consumed_work(), 60);
         assert_eq!(original_worker.limits().work_units, 100);
@@ -523,19 +527,40 @@ fn narrowed_scope_preserves_the_callers_absolute_prefix() {
 #[test]
 fn narrowing_intersects_every_scalar_ceiling_and_cannot_widen() {
     let parent_limits = ScalarLimits {
-        integer_bits: 1, decimal_digits: 3, scale_expansion: 5,
-        text_input_bytes: 7, text_scalars: 9, normalized_scalars: 11,
-        unit_edges: 13, value_occurrences: 15, work_units: 17, result_units: 19,
+        integer_bits: 1,
+        decimal_digits: 3,
+        scale_expansion: 5,
+        text_input_bytes: 7,
+        text_scalars: 9,
+        normalized_scalars: 11,
+        unit_edges: 13,
+        value_occurrences: 15,
+        work_units: 17,
+        result_units: 19,
     };
     let requested = ScalarLimits {
-        integer_bits: 2, decimal_digits: 2, scale_expansion: 6,
-        text_input_bytes: 6, text_scalars: 10, normalized_scalars: 10,
-        unit_edges: 14, value_occurrences: 14, work_units: 18, result_units: 18,
+        integer_bits: 2,
+        decimal_digits: 2,
+        scale_expansion: 6,
+        text_input_bytes: 6,
+        text_scalars: 10,
+        normalized_scalars: 10,
+        unit_edges: 14,
+        value_occurrences: 14,
+        work_units: 18,
+        result_units: 18,
     };
     let expected = ScalarLimits {
-        integer_bits: 1, decimal_digits: 2, scale_expansion: 5,
-        text_input_bytes: 6, text_scalars: 9, normalized_scalars: 10,
-        unit_edges: 13, value_occurrences: 14, work_units: 17, result_units: 18,
+        integer_bits: 1,
+        decimal_digits: 2,
+        scale_expansion: 5,
+        text_input_bytes: 6,
+        text_scalars: 9,
+        normalized_scalars: 10,
+        unit_edges: 13,
+        value_occurrences: 14,
+        work_units: 17,
+        result_units: 18,
     };
     let parent = WorkScope::new(parent_limits);
     let child = parent.narrow(requested);
@@ -543,11 +568,21 @@ fn narrowing_intersects_every_scalar_ceiling_and_cannot_widen() {
     assert_eq!(*child.narrow(parent_limits).meter().limits(), expected);
     assert_eq!(*parent.meter().limits(), parent_limits);
     let zero = ScalarLimits {
-        integer_bits: 0, decimal_digits: 0, scale_expansion: 0,
-        text_input_bytes: 0, text_scalars: 0, normalized_scalars: 0,
-        unit_edges: 0, value_occurrences: 0, work_units: 0, result_units: 0,
+        integer_bits: 0,
+        decimal_digits: 0,
+        scale_expansion: 0,
+        text_input_bytes: 0,
+        text_scalars: 0,
+        normalized_scalars: 0,
+        unit_edges: 0,
+        value_occurrences: 0,
+        work_units: 0,
+        result_units: 0,
     };
-    assert_eq!(*child.narrow(zero).narrow(parent_limits).meter().limits(), zero);
+    assert_eq!(
+        *child.narrow(zero).narrow(parent_limits).meter().limits(),
+        zero
+    );
 }
 
 #[trace("FR-359-AC-23")]
@@ -573,10 +608,12 @@ fn narrowed_equality_plans_reserve_effective_remainder_atomically() {
         let parent = WorkScope::new(limits(100));
         parent.meter().charge(candidate(40)).unwrap();
         let mut meter = parent.narrow(limits(44)).meter();
-        let run = |meter: &mut Meter| if native {
-            meter.charge_plan_one_pair()
-        } else {
-            meter.charge_plan(&Integer::one())
+        let run = |meter: &mut Meter| {
+            if native {
+                meter.charge_plan_one_pair()
+            } else {
+                meter.charge_plan(&Integer::one())
+            }
         };
         run(&mut meter).unwrap();
         run(&mut meter).unwrap();
@@ -588,9 +625,17 @@ fn narrowed_equality_plans_reserve_effective_remainder_atomically() {
         assert_eq!(refusal.next_charge, Integer::from(3_u64));
         assert_eq!(refusal.charge_point, ChargePoint::EqualityPlan);
         assert_eq!(meter, before);
-        let mut no_results = parent.narrow(ScalarLimits { result_units: 0, ..limits(100) }).meter();
+        let mut no_results = parent
+            .narrow(ScalarLimits {
+                result_units: 0,
+                ..limits(100)
+            })
+            .meter();
         let before = no_results.clone();
-        assert_eq!(run(&mut no_results).unwrap_err().limit_kind, LimitKind::ResultUnits);
+        assert_eq!(
+            run(&mut no_results).unwrap_err().limit_kind,
+            LimitKind::ResultUnits
+        );
         assert_eq!(no_results, before);
         assert_eq!(parent.consumed_work(), 42);
     }
@@ -605,10 +650,13 @@ fn narrowed_cancellation_observer_precedes_injection_and_bound_denial() {
     let observed = child.clone();
     let cancel = Cancel::observing(move || assert_eq!(observed.consumed_work(), 40));
     cancel.cancel(crate::CancelCause::Deadline);
-    let mut meter = child.meter().with_cancel(cancel.clone()).with_injected_denial(InjectedDenial {
-        point: ChargePoint::ModelCandidate,
-        occurrence: NonZeroU64::new(1).unwrap(),
-    });
+    let mut meter = child
+        .meter()
+        .with_cancel(cancel.clone())
+        .with_injected_denial(InjectedDenial {
+            point: ChargePoint::ModelCandidate,
+            occurrence: NonZeroU64::new(1).unwrap(),
+        });
     let refusal = meter.charge(candidate(1)).unwrap_err();
     assert_eq!((refusal.limit, refusal.consumed), (40, 40));
     assert_eq!(cancel.tripped(), Some(crate::CancelCause::Deadline));
