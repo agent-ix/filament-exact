@@ -11,6 +11,7 @@
 use alloc::string::String;
 use core::cmp::Ordering;
 use core::hash::{Hash, Hasher};
+use ix_trace_rs::implements;
 
 use crate::identity::UniverseId;
 
@@ -63,6 +64,13 @@ impl ClockPlaceReference {
     /// The place id text, byte for byte as supplied to `Self::new`.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    #[implements("FR-379-AC-8")]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.universe
+            .retained_bytes()
+            .saturating_add(self.text.capacity())
     }
 }
 

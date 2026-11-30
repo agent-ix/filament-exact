@@ -35,6 +35,7 @@
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::cmp::Ordering;
+use ix_trace_rs::implements;
 
 use crate::accounting::{length_amount, Charge, ChargePoint, LimitKind, Meter};
 use crate::comparison::{IllTyped, IllTypedCause};
@@ -108,6 +109,14 @@ pub struct Decimal {
 }
 
 impl Decimal {
+    #[implements("FR-379-AC-8")]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.representation
+            .coefficient
+            .retained_bytes()
+            .saturating_add(self.normalized.coefficient.retained_bytes())
+    }
+
     /// A decimal with this exact representation.
     pub fn new(coefficient: Integer, scale: u32) -> Self {
         Self::from_representation(DecimalRepresentation::new(coefficient, scale))

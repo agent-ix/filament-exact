@@ -9,6 +9,7 @@
 //! registry is not a kernel concern; a caller does it.
 
 use crate::identity::{EffectiveId, ObjectId, UniverseId};
+use ix_trace_rs::implements;
 
 /// A `Reference<T>` value: its identity triple. Cloning preserves its
 /// structural universe and type ids and its authored object identity.
@@ -43,6 +44,14 @@ impl ObjectReference {
     /// The object identity.
     pub fn object(&self) -> &ObjectId {
         &self.object
+    }
+
+    #[implements("FR-379-AC-8")]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.universe
+            .retained_bytes()
+            .saturating_add(self.object_type.retained_bytes())
+            .saturating_add(self.object.retained_bytes())
     }
 }
 

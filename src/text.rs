@@ -29,6 +29,7 @@
 use alloc::{borrow::ToOwned, boxed::Box, string::String};
 use core::cmp::Ordering;
 use core::str::Chars;
+use ix_trace_rs::implements;
 
 use unicode_normalization::{Decompositions, Recompositions, UnicodeNormalization};
 
@@ -329,6 +330,14 @@ impl TextPayload {
     pub fn provenance(&self) -> &TextProvenance {
         &self.provenance
     }
+
+    #[implements("FR-379-AC-8")]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.text.len().saturating_add(match &self.provenance {
+            TextProvenance::SourceLiteral(spelling) => spelling.len(),
+            TextProvenance::Runtime => 0,
+        })
+    }
 }
 
 /// A completed text value of one [`TextType`].
@@ -359,6 +368,13 @@ impl Text {
     /// Profile length of the retained sequence.
     pub fn length(&self) -> u64 {
         self.text_type.profile.length(&self.retained)
+    }
+
+    #[implements("FR-379-AC-8")]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.payload
+            .retained_bytes()
+            .saturating_add(self.retained.len())
     }
 }
 

@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 #[cfg(feature = "json-object")]
 use core::cmp::Ordering;
 use core::fmt;
+use ix_trace_rs::implements;
 
 /// Why JSON text could not become an admitted canonical JSON value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -59,6 +60,13 @@ impl JsonObject {
     /// The canonical RFC 8785 spelling.
     pub fn canonical_text(&self) -> &str {
         &self.0
+    }
+
+    /// Heap bytes retained by the canonical spelling, including spare
+    /// `String` capacity.
+    #[implements("FR-379-AC-8")]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.0.capacity()
     }
 }
 

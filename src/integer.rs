@@ -24,6 +24,7 @@ use core::hash::{Hash, Hasher};
 use core::num::NonZeroU32;
 use core::str::FromStr;
 
+use ix_trace_rs::implements;
 use num_bigint::{BigInt, BigUint, Sign};
 use num_integer::Integer as _;
 use num_traits::{One, Signed, Zero};
@@ -322,6 +323,32 @@ impl Integer {
         IntegerCopyFootprint {
             limbs,
             bytes: reservation_bytes::<u32>(0, limbs),
+        }
+    }
+
+    /// Heap bytes retained by this integer, including its magnitude limbs and
+    /// a materialized arbitrary-precision image when present.
+    #[implements("FR-379-AC-8")]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        let bigint_bytes = |value: &BigInt| {
+            let limbs = usize::try_from(value.bits().saturating_add(31) / 32).unwrap_or(usize::MAX);
+            core::mem::size_of::<BigInt>()
+                .saturating_add(limbs.saturating_mul(core::mem::size_of::<u32>()))
+        };
+        match &self.0 {
+            IntegerRepr::Small64 { cache, .. } | IntegerRepr::Small128 { cache, .. } => {
+                cache.get().map_or(0, |cached| {
+                    core::mem::size_of::<alloc::boxed::Box<BigInt>>()
+                        .saturating_add(bigint_bytes(cached))
+                })
+            }
+            IntegerRepr::LargeDigits { limbs, cache, .. } => limbs
+                .capacity()
+                .saturating_mul(core::mem::size_of::<u32>())
+                .saturating_add(cache.get().map_or(0, |cached| {
+                    core::mem::size_of::<alloc::boxed::Box<BigInt>>()
+                        .saturating_add(bigint_bytes(cached))
+                })),
         }
     }
 

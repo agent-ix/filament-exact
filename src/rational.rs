@@ -14,6 +14,7 @@
 
 use core::cmp::Ordering;
 use core::fmt;
+use ix_trace_rs::implements;
 
 use crate::integer::{Integer, IntegerInterval, NonZeroInteger};
 use crate::numeric::ArithmeticOperator;
@@ -32,6 +33,13 @@ pub struct Rational {
 pub struct ZeroDenominator;
 
 impl Rational {
+    #[implements("FR-379-AC-8")]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.numerator
+            .retained_bytes()
+            .saturating_add(self.denominator.retained_bytes())
+    }
+
     /// Normalize `numerator/denominator`, refusing a zero denominator.
     pub fn new(numerator: Integer, denominator: Integer) -> Result<Self, ZeroDenominator> {
         if denominator.is_zero() {
