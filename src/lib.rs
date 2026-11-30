@@ -171,9 +171,10 @@ mod verus_std_specs;
 pub use accounting::AdmittedCharge;
 pub use accounting::{
     length_amount, Charge, ChargeAccounting, ChargeAdmission, ChargeCapture, ChargeEvent,
-    ChargePoint, Incomplete, InjectedDenial, LimitKind, Meter, ScalarLimits,
+    ChargePoint, Incomplete, InjectedDenial, LimitKind, Meter, MeterCell, ScalarLimits,
     TruncatedChargeCapture, WorkScope, WorkScopeAdmission, WorkScopeAdmissionTurn, WorkScopeBatch,
-    WorkScopeTicket, WorkScopeTicketError, WorkScopeTurn,
+    WorkScopeTicket, WorkScopeTicketError, WorkScopeTurn, METER_CELL_COUNTER_COUNT,
+    METER_CELL_LAYOUT_VERSION,
 };
 pub use cancel::{Cancel, CancelCause, ChargeCount};
 pub use clock_reference::ClockPlaceReference;

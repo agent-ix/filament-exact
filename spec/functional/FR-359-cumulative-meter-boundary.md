@@ -22,6 +22,36 @@ Scoped common, general/exact and equality-plan charges validate and commit under
 
 For each `Meter::charge`, validation and update of semantic-size requests SHALL use only traversals whose trip counts do not exceed that charge's request count. The charge path SHALL NOT traverse `LimitKind::ALL` or another collection whose length is independent of the charge's request count. A single request traversal is the intended design, but the bounded proof does not establish the number of separate request traversals. The FR-362 integer-arithmetic schedule supplies at most two requests per charge. This proof bound does not add a public request-count limit: FR-358 permits arbitrarily many repeated requests. The meter SHALL preserve field-order refusal, the first-inserted failing amount within a kind, same-kind per-admission maxima, atomicity, injection and cancellation order, `consumed()` for every kind, and the FR-358 log.
 
+For a common charge whose work, result and semantic-size requests fit `u64`, the production `Meter` SHALL provide an allocation-free fixed-size fast path.
+
+With interval accounting and event capture disabled, no cancellation handle installed and no injected denial pending, `Meter::charge` SHALL admit a common charge through that path without building an event or traversing an independently sized collection.
+
+`Meter::charge` SHALL fall back to the ordinary Meter path when any sidecar is active, when a charge uses general/exact storage, or when the fixed-size check refuses.
+
+A fixed-size refusal SHALL leave the cell unchanged so the ordinary path can return the existing `Incomplete` fields and charge point.
+
+When a cancellation handle is installed, the meter SHALL poll it at every charge.
+
+The public `MeterCell` SHALL be a non-generic, heap-free `#[repr(C)]` cell containing the ten scalar limits, ten consumed counters and admission count in the documented `ScalarLimitsV1` order.
+
+The layout version of `MeterCell` SHALL be 1.
+
+`Meter::cell_mut()` SHALL return a mutable borrow only while event capture, interval accounting, cancellation, injected denial, shared-work scope and the `test-support` feature are inactive.
+
+The cell borrow is valid only for its Rust lifetime.
+
+Generated code SHALL pass the cell for each invocation.
+
+Generated code SHALL NOT retain its address after the borrow ends or across a move of the `Meter`.
+
+`MeterCell::try_charge` SHALL accept at most two fixed-size `u64` semantic-size requests plus work and result increments.
+
+`MeterCell::try_charge` SHALL perform the same atomic limit check and admitted counter update as the common charge path, including admission count, and return `false` without changing the cell when any limit refuses.
+
+When `MeterCell::try_charge` returns `false`, the caller SHALL send the original charge through `Meter::charge` so the existing point-specific denial is returned.
+
+`Meter::charge` and generated-code use of the cell SHALL share the same cell state; no mirrored counters or second budget are permitted. General `Charge` inputs remain unrestricted and use the existing path.
+
 The IR-844 Kani obligation is the `cfg(kani)` module `accounting::units_proofs`, which checks production `Meter::charge_units` (the common charge path behind `Meter::charge`) against an independent field-order transition in `units_reference.rs`. Three harnesses carry it. `units_charge_matches_independent_transition` leaves all ten limits, all ten consumed counters, the admission count, zero, one or two requests of any kind and `u64` amount, and the work and result amounts symbolic, and compares complete `Incomplete` fields (`next_charge` through its inline native value), field-order refusal, the first-inserted failing amount, refusal atomicity, the admitted counters and the admission count. `units_adapter_maps_common_charge_to_units_charge` shows that a `Charge` built with the common-path setters maps onto the direct `UnitsCharge`. `units_injection_cancellation_preserves_occurrence_and_saturation` covers cancellation and injected-denial precedence, occurrence saturation and the unchanged state of a refused charge. The `Integer`-typed `Charge::work` entry and the general charge storage are host-test obligations (`units_tests.rs`). The public `evaluate_integer_arithmetic` / `Outcome::from_stop` carrier is outside this charge-level obligation and is checked by the external receipt in AC-10.
 
 IR-844 changes private charge-amount storage to keep representable amounts in `u64` and exceptional exact integers behind a box, with two inline semantic-size request slots and unrestricted spill storage. These are implementation details, not public API or ABI commitments. Exact refusals, including negative and above-`u64` amounts, cancellation and injection precedence, every `consumed()` result, admission accounting and diagnostic logging retain the existing contract. The two inline slots introduce no public request-count limit.
@@ -54,6 +84,8 @@ After the consumer re-locks to the reviewed kernel, the unchanged CG scalar test
 | FR-359-AC-18 | A meter charging two then three units while another scoped meter charges four reports five work units in its interval accounting and only its own two events in bounded capture; the shared prefix is nine. Concurrent scoped requests cannot admit more than the original entitlement. | Test |
 | FR-359-AC-19 | Plain meter clones initially compare equal and independently consume their remaining work; a fresh plain meter starts at zero. | Test |
 | FR-359-AC-20 | For a two-ticket batch, ticket 1 cannot enter before ticket 0 finishes. Charges performed while each turn is held consume the shared scope in ticket order, so the first unpaid charge and reported prefix match that order regardless of physical arrival. Dropping an unused earlier ticket advances the contiguous prefix so later tickets can enter. | Test |
+| FR-359-AC-21 | With production features and optional accounting/capture disabled, a common `Meter::charge` performs no allocation and matches the ordinary reference transition for limits, counters, admissions, and refusal atomicity. Exact/general charges retain their ordinary route. | Test |
+| FR-359-AC-22 | `MeterCell` is a version-1 `#[repr(C)]` fixed-size view of the meter's ten scalar limits, ten consumed counters and admission count in `ScalarLimitsV1` order. A generated-code-shaped `try_charge` admits the same common requests as `Meter::charge`; a refusal returns `false` with the cell unchanged, after which `Meter::charge` returns the original point-specific refusal. `Meter::cell_mut()` is unavailable while capture, interval accounting, cancellation, injection, shared-work scope or the test-support feature is active. The borrow and pointer lifetime rules are exercised/documented. | Test, Inspection |
 
 AC-12's `Test` evidence is the following named `test-support` unit-test group; each test carries `Trace: FR-359-AC-12` and is delivered in `src/accounting.rs`:
 

@@ -58,6 +58,38 @@ fn check() {
         results,
         point,
     );
+    let mut cell = MeterCell {
+        limits: limits(limit_values),
+        consumed,
+        admissions,
+    };
+    let cell_admitted = cell.try_charge(work, results, first, second);
+    named!(
+        cell_admitted == expected.is_ok(),
+        "meter cell admission matches independent transition"
+    );
+
+    let mut fast_meter = Meter::new(limits(limit_values));
+    fast_meter.counters.consumed = consumed;
+    fast_meter.counters.admissions = admissions;
+    let mut public_charge = Charge::new(point)
+        .set_units(work, false)
+        .set_units(results, true);
+    if let Some((kind, amount)) = first {
+        public_charge = public_charge.push_units(kind, amount);
+    }
+    if let Some((kind, amount)) = second {
+        public_charge = public_charge.push_units(kind, amount);
+    }
+    let fast_actual = fast_meter.charge(public_charge);
+    let fast_expected = reference::transition(
+        limit_values,
+        consumed,
+        [first, second],
+        work,
+        results,
+        point,
+    );
     let actual = meter.charge_units(UnitsCharge {
         point,
         first,
@@ -110,6 +142,51 @@ fn check() {
             );
         }};
     }
+    macro_rules! fast_counters_equal {
+        ($right:expr) => {{
+            let right = $right;
+            named!(
+                fast_meter.counters.consumed[0] == right[0],
+                "fast consumed[0] matches"
+            );
+            named!(
+                fast_meter.counters.consumed[1] == right[1],
+                "fast consumed[1] matches"
+            );
+            named!(
+                fast_meter.counters.consumed[2] == right[2],
+                "fast consumed[2] matches"
+            );
+            named!(
+                fast_meter.counters.consumed[3] == right[3],
+                "fast consumed[3] matches"
+            );
+            named!(
+                fast_meter.counters.consumed[4] == right[4],
+                "fast consumed[4] matches"
+            );
+            named!(
+                fast_meter.counters.consumed[5] == right[5],
+                "fast consumed[5] matches"
+            );
+            named!(
+                fast_meter.counters.consumed[6] == right[6],
+                "fast consumed[6] matches"
+            );
+            named!(
+                fast_meter.counters.consumed[7] == right[7],
+                "fast consumed[7] matches"
+            );
+            named!(
+                fast_meter.counters.consumed[8] == right[8],
+                "fast consumed[8] matches"
+            );
+            named!(
+                fast_meter.counters.consumed[9] == right[9],
+                "fast consumed[9] matches"
+            );
+        }};
+    }
     match (actual, expected) {
         (Ok(()), Ok(output)) => {
             counters_equal!(output);
@@ -148,6 +225,79 @@ fn check() {
         }
         _ => panic!("production common charge disagrees with independent transition"),
     }
+
+    match (fast_actual, fast_expected) {
+        (Ok(()), Ok(expected)) => {
+            fast_counters_equal!(expected);
+            named!(
+                fast_meter.admission_count() == admissions.saturating_add(1),
+                "fast meter admission count advances"
+            );
+        }
+        (Err(actual), Err(expected)) => {
+            named!(actual.limit_kind == expected.kind, "fast refused kind");
+            named!(actual.limit == expected.limit, "fast refused limit");
+            named!(
+                actual.consumed == expected.consumed,
+                "fast refused consumed"
+            );
+            named!(
+                actual.next_charge.native() == Some(i128::from(expected.next)),
+                "fast refused next_charge"
+            );
+            named!(actual.charge_point == expected.point, "fast refused point");
+            fast_counters_equal!(consumed);
+            named!(
+                fast_meter.admission_count() == admissions,
+                "fast refusal preserves admission count"
+            );
+        }
+        _ => panic!("meter cell fast path disagrees with independent transition"),
+    }
+    named!(
+        cell.consumed[0] == fast_meter.counters.consumed[0],
+        "cell slot 0 matches"
+    );
+    named!(
+        cell.consumed[1] == fast_meter.counters.consumed[1],
+        "cell slot 1 matches"
+    );
+    named!(
+        cell.consumed[2] == fast_meter.counters.consumed[2],
+        "cell slot 2 matches"
+    );
+    named!(
+        cell.consumed[3] == fast_meter.counters.consumed[3],
+        "cell slot 3 matches"
+    );
+    named!(
+        cell.consumed[4] == fast_meter.counters.consumed[4],
+        "cell slot 4 matches"
+    );
+    named!(
+        cell.consumed[5] == fast_meter.counters.consumed[5],
+        "cell slot 5 matches"
+    );
+    named!(
+        cell.consumed[6] == fast_meter.counters.consumed[6],
+        "cell slot 6 matches"
+    );
+    named!(
+        cell.consumed[7] == fast_meter.counters.consumed[7],
+        "cell slot 7 matches"
+    );
+    named!(
+        cell.consumed[8] == fast_meter.counters.consumed[8],
+        "cell slot 8 matches"
+    );
+    named!(
+        cell.consumed[9] == fast_meter.counters.consumed[9],
+        "cell slot 9 matches"
+    );
+    named!(
+        cell.admissions == fast_meter.admission_count(),
+        "direct cell admission count matches Meter fast path"
+    );
 }
 
 #[kani::proof]
