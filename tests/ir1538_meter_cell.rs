@@ -133,16 +133,16 @@ fn meter_cell_is_unavailable_while_meter_sidecars_are_active() {
     capture.enable_charge_capture(1, 1);
     assert!(capture.cell_mut().is_none());
 
-    let cancelled = Meter::new(limits()).with_cancel(Cancel::new());
+    let mut cancelled = Meter::new(limits()).with_cancel(Cancel::new());
     assert!(cancelled.cell_mut().is_none());
 
-    let injected = Meter::new(limits()).with_injected_denial(filament_exact::InjectedDenial {
+    let mut injected = Meter::new(limits()).with_injected_denial(filament_exact::InjectedDenial {
         point: ChargePoint::FunctionCall,
         occurrence: core::num::NonZeroU64::new(1).unwrap(),
     });
     assert!(injected.cell_mut().is_none());
 
-    let scoped = WorkScope::new(limits()).meter();
+    let mut scoped = WorkScope::new(limits()).meter();
     assert!(scoped.cell_mut().is_none());
 
     #[cfg(feature = "test-support")]
