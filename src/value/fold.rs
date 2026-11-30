@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Bottom-up folds over kernel values and declared value types (FR-262-AC-4).
+//! Bottom-up folds over kernel values and declared value types.
 
 use alloc::vec::Vec;
 use core::slice;
@@ -276,13 +276,19 @@ mod tests {
         );
         let collection = crate::collection::from_admitted(collection_type, vec![composite, map]);
 
-        let mut child_counts = Vec::new();
-        let total = collection.fold(|_value, children: &[usize]| {
-            child_counts.push(children.len());
-            1 + children.iter().copied().sum::<usize>()
+        let order = collection.fold(|value, children: &[alloc::string::String]| match value {
+            Value::Integer(integer) => format!("int({integer})"),
+            Value::String(text) => format!("string({text})"),
+            Value::Option(_) => format!("option({})", children.join(",")),
+            Value::Composite(_) => format!("composite({})", children.join(",")),
+            Value::Map(_) => format!("map({})", children.join(",")),
+            Value::Collection(_) => format!("collection({})", children.join(",")),
+            other => format!("other({other:?})"),
         });
-        assert_eq!(total, 10);
-        assert_eq!(child_counts, [0, 0, 1, 2, 0, 0, 0, 0, 4, 2]);
+        assert_eq!(
+            order,
+            "collection(composite(int(1),option(int(1))),map(string(a),int(1),string(b),int(2)))"
+        );
     }
 
     #[trace("TC-964", "FR-262-AC-4")]
