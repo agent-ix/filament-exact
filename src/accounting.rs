@@ -100,6 +100,8 @@ pub const METER_CELL_COUNTER_COUNT: usize = 10;
 /// returned by [`Meter::cell_mut`]. It must preserve `try_charge`'s atomic
 /// transition; callers use [`Meter::charge`] after a refusal to recover the
 /// point-specific `Incomplete` value.
+///
+/// filament:canonical
 #[repr(C)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MeterCell {
@@ -272,6 +274,8 @@ impl LimitKind {
         }
     }
 }
+
+const _: () = assert!(LimitKind::COUNT == METER_CELL_COUNTER_COUNT);
 
 /// A normative named charge point.
 ///
