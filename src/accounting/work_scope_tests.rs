@@ -474,3 +474,181 @@ fn equality_plan_result_denial_does_not_commit_reservation_or_size() {
         assert_eq!(meter.admission_count(), 0);
     }
 }
+
+
+#[trace("FR-359-AC-23")]
+#[test]
+fn narrowed_scope_preserves_the_callers_absolute_prefix() {
+    for general in [false, true] {
+        let parent = WorkScope::new(limits(100));
+        let mut original_worker = parent.meter();
+        original_worker.charge(candidate(40)).unwrap();
+        let child = parent.narrow(limits(60));
+        let sibling = parent.narrow(limits(60));
+        assert_eq!(child, parent);
+        assert_eq!(child, child.clone());
+        assert_eq!(child.consumed_work(), 40);
+        original_worker.charge(candidate(5)).unwrap();
+        child.meter().charge(candidate(5)).unwrap();
+        sibling.meter().charge(candidate(5)).unwrap();
+        let mut meter = child.clone().meter();
+        meter.charge(candidate(5)).unwrap();
+        let mut cloned = meter.clone();
+        drop(meter);
+        assert_eq!(parent.consumed_work(), 60);
+        let mut charge = Charge::new(ChargePoint::FunctionCall)
+            .work(Integer::from(3_u64))
+            .size(LimitKind::IntegerBits, 4)
+            .results(1);
+        if general {
+            charge = charge.size(LimitKind::TextScalars, 2).size(LimitKind::UnitEdges, 2);
+        }
+        let before = cloned.clone();
+        assert_eq!(cloned.charge(charge).unwrap_err(), Incomplete {
+            limit_kind: LimitKind::WorkUnits,
+            limit: 60,
+            consumed: 60,
+            next_charge: Integer::from(3_u64),
+            charge_point: ChargePoint::FunctionCall,
+        });
+        assert_eq!(cloned, before);
+        assert_eq!(sibling.consumed_work(), 60);
+        assert_eq!(original_worker.limits().work_units, 100);
+        original_worker.charge(candidate(1)).unwrap();
+        assert_eq!(child.consumed_work(), 61);
+    }
+}
+
+#[trace("FR-359-AC-23")]
+#[test]
+fn narrowing_intersects_every_scalar_ceiling_and_cannot_widen() {
+    let parent_limits = ScalarLimits {
+        integer_bits: 1, decimal_digits: 3, scale_expansion: 5,
+        text_input_bytes: 7, text_scalars: 9, normalized_scalars: 11,
+        unit_edges: 13, value_occurrences: 15, work_units: 17, result_units: 19,
+    };
+    let requested = ScalarLimits {
+        integer_bits: 2, decimal_digits: 2, scale_expansion: 6,
+        text_input_bytes: 6, text_scalars: 10, normalized_scalars: 10,
+        unit_edges: 14, value_occurrences: 14, work_units: 18, result_units: 18,
+    };
+    let expected = ScalarLimits {
+        integer_bits: 1, decimal_digits: 2, scale_expansion: 5,
+        text_input_bytes: 6, text_scalars: 9, normalized_scalars: 10,
+        unit_edges: 13, value_occurrences: 14, work_units: 17, result_units: 18,
+    };
+    let parent = WorkScope::new(parent_limits);
+    let child = parent.narrow(requested);
+    assert_eq!(*child.meter().limits(), expected);
+    assert_eq!(*child.narrow(parent_limits).meter().limits(), expected);
+    assert_eq!(*parent.meter().limits(), parent_limits);
+    let zero = ScalarLimits {
+        integer_bits: 0, decimal_digits: 0, scale_expansion: 0,
+        text_input_bytes: 0, text_scalars: 0, normalized_scalars: 0,
+        unit_edges: 0, value_occurrences: 0, work_units: 0, result_units: 0,
+    };
+    assert_eq!(*child.narrow(zero).narrow(parent_limits).meter().limits(), zero);
+}
+
+#[trace("FR-359-AC-23")]
+#[test]
+fn narrowing_below_admitted_work_preserves_prefix_and_denies_zero() {
+    let parent = WorkScope::new(limits(100));
+    parent.meter().charge(candidate(40)).unwrap();
+    let mut meter = parent.narrow(limits(30)).meter();
+    assert_eq!(meter.consumed(LimitKind::WorkUnits), 40);
+    assert_eq!(meter.consumed(LimitKind::ResultUnits), 0);
+    let before = meter.clone();
+    let refusal = meter.charge(candidate(0)).unwrap_err();
+    assert_eq!((refusal.limit, refusal.consumed), (30, 40));
+    assert_eq!(refusal.next_charge, Integer::zero());
+    assert_eq!(meter, before);
+    assert_eq!(parent.consumed_work(), 40);
+}
+
+#[trace("FR-359-AC-23")]
+#[test]
+fn narrowed_equality_plans_reserve_effective_remainder_atomically() {
+    for native in [false, true] {
+        let parent = WorkScope::new(limits(100));
+        parent.meter().charge(candidate(40)).unwrap();
+        let mut meter = parent.narrow(limits(44)).meter();
+        let run = |meter: &mut Meter| if native {
+            meter.charge_plan_one_pair()
+        } else {
+            meter.charge_plan(&Integer::one())
+        };
+        run(&mut meter).unwrap();
+        run(&mut meter).unwrap();
+        assert_eq!(parent.consumed_work(), 42);
+        let before = meter.clone();
+        let refusal = run(&mut meter).unwrap_err();
+        assert_eq!(refusal.limit_kind, LimitKind::WorkUnits);
+        assert_eq!((refusal.limit, refusal.consumed), (44, 42));
+        assert_eq!(refusal.next_charge, Integer::from(3_u64));
+        assert_eq!(refusal.charge_point, ChargePoint::EqualityPlan);
+        assert_eq!(meter, before);
+        let mut no_results = parent.narrow(ScalarLimits { result_units: 0, ..limits(100) }).meter();
+        let before = no_results.clone();
+        assert_eq!(run(&mut no_results).unwrap_err().limit_kind, LimitKind::ResultUnits);
+        assert_eq!(no_results, before);
+        assert_eq!(parent.consumed_work(), 42);
+    }
+}
+
+#[trace("FR-359-AC-23")]
+#[test]
+fn narrowed_cancellation_observer_precedes_injection_and_bound_denial() {
+    let parent = WorkScope::new(limits(100));
+    parent.meter().charge(candidate(40)).unwrap();
+    let child = parent.narrow(limits(30));
+    let observed = child.clone();
+    let cancel = Cancel::observing(move || assert_eq!(observed.consumed_work(), 40));
+    cancel.cancel(crate::CancelCause::Deadline);
+    let mut meter = child.meter().with_cancel(cancel.clone()).with_injected_denial(InjectedDenial {
+        point: ChargePoint::ModelCandidate,
+        occurrence: NonZeroU64::new(1).unwrap(),
+    });
+    let refusal = meter.charge(candidate(1)).unwrap_err();
+    assert_eq!((refusal.limit, refusal.consumed), (40, 40));
+    assert_eq!(cancel.tripped(), Some(crate::CancelCause::Deadline));
+    let live = Cancel::new();
+    meter = meter.with_cancel(live.clone());
+    let refusal = meter.charge(candidate(1)).unwrap_err();
+    assert_eq!((refusal.limit, refusal.consumed), (40, 40));
+    assert_eq!(live.tripped(), None);
+    let before = meter.clone();
+    let refusal = meter.charge(candidate(1)).unwrap_err();
+    assert_eq!((refusal.limit, refusal.consumed), (30, 40));
+    assert_eq!(meter, before);
+    assert_eq!(parent.consumed_work(), 40);
+}
+
+#[trace("FR-359-AC-23")]
+#[test]
+fn concurrent_parent_and_narrowed_meters_charge_one_owner() {
+    let parent = WorkScope::new(limits(100));
+    parent.meter().charge(candidate(59)).unwrap();
+    let child = parent.narrow(limits(60));
+    let start = Arc::new(std::sync::Barrier::new(2));
+    let worker_start = Arc::clone(&start);
+    let mut original = parent.meter();
+    let worker = std::thread::spawn(move || {
+        worker_start.wait();
+        original.charge(candidate(1)).unwrap();
+    });
+    let mut meter = child.meter();
+    start.wait();
+    let result = meter.charge(candidate(1));
+    worker.join().unwrap();
+    match result {
+        Ok(()) => assert_eq!(parent.consumed_work(), 61),
+        Err(refusal) => {
+            assert_eq!((refusal.limit, refusal.consumed), (60, 60));
+            assert_eq!(refusal.next_charge, Integer::one());
+            assert_eq!(parent.consumed_work(), 60);
+            assert_eq!(meter.admission_count(), 0);
+        }
+    }
+    assert_eq!(child.consumed_work(), parent.consumed_work());
+}
