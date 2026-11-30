@@ -295,6 +295,126 @@ fn ordered_scope_tickets_preserve_logical_work_entitlement() {
 /// Trace: FR-359-AC-20
 #[trace("FR-359-AC-20")]
 #[test]
+fn ordered_admission_turns_release_each_charge_without_finishing_the_ticket() {
+    let scope = WorkScope::new(limits(5));
+    let batch = scope.ordered_batch(2);
+    let first = batch.ticket(0);
+    let mut second = batch.ticket(1);
+    let first_admission = first.admission();
+    let second_admission = second.admission();
+
+    {
+        let _turn = first_admission.try_enter().expect("first charge enters");
+        scope.meter().charge(candidate(2)).unwrap();
+    }
+    assert!(matches!(
+        second_admission.try_enter(),
+        Err(WorkScopeTicketError::Pending)
+    ));
+    {
+        let _turn = first_admission
+            .try_enter()
+            .expect("same ticket admits another charge");
+        scope.meter().charge(candidate(2)).unwrap();
+    }
+    drop(first);
+    let _turn = second
+        .try_enter()
+        .expect("later ticket enters after the first ticket completes");
+    assert_eq!(scope.consumed_work(), 4);
+}
+
+/// Trace: FR-359-AC-20
+#[trace("FR-359-AC-20")]
+#[test]
+fn ordered_admission_ticket_drop_during_charge_advances_after_release() {
+    let scope = WorkScope::new(limits(5));
+    let batch = scope.ordered_batch(2);
+    let first = batch.ticket(0);
+    let mut second = batch.ticket(1);
+    let admission = first.admission();
+    let turn = admission.try_enter().expect("first charge enters");
+
+    drop(first);
+    assert!(matches!(
+        second.try_enter(),
+        Err(WorkScopeTicketError::Pending)
+    ));
+    drop(turn);
+
+    let _turn = second
+        .try_enter()
+        .expect("later ticket enters when the admitted charge releases");
+}
+
+/// Trace: FR-359-AC-20
+#[trace("FR-359-AC-20")]
+#[test]
+fn ordered_admission_cancelled_batch_refuses_new_turns() {
+    let scope = WorkScope::new(limits(5));
+    let batch = scope.ordered_batch(2);
+    let mut ticket = batch.ticket(0);
+    let admission = ticket.admission();
+
+    batch.cancel();
+
+    assert_eq!(
+        admission.try_enter().err(),
+        Some(WorkScopeTicketError::Cancelled)
+    );
+    assert_eq!(
+        ticket.try_enter().err(),
+        Some(WorkScopeTicketError::Cancelled)
+    );
+}
+
+/// Trace: FR-359-AC-20
+#[trace("FR-359-AC-20")]
+#[test]
+fn ordered_batch_cancellation_racing_admission_keeps_the_cancelled_state() {
+    for _ in 0..512 {
+        let scope = WorkScope::new(limits(5));
+        let batch = scope.ordered_batch(1);
+        let ticket = batch.ticket(0);
+        let admission = ticket.admission();
+        let start = std::sync::Arc::new(std::sync::Barrier::new(3));
+
+        let cancel_start = std::sync::Arc::clone(&start);
+        let cancel = std::thread::spawn(move || {
+            cancel_start.wait();
+            batch.cancel();
+        });
+        let admission_start = std::sync::Arc::clone(&start);
+        let attempt_admission = admission.clone();
+        let attempt = std::thread::spawn(move || {
+            admission_start.wait();
+            attempt_admission.try_enter()
+        });
+
+        start.wait();
+        cancel.join().expect("batch cancellation completes");
+
+        match attempt.join().expect("racing admission completes") {
+            Ok(turn) => {
+                assert!(
+                    admission.ordered.state.lock().active,
+                    "a successful overlapping admission must own the active state"
+                );
+                assert_eq!(
+                    admission.try_enter().err(),
+                    Some(WorkScopeTicketError::Cancelled),
+                    "a fresh admission after cancellation returns must be refused"
+                );
+                drop(turn);
+            }
+            Err(error) => assert_eq!(error, WorkScopeTicketError::Cancelled),
+        }
+    }
+}
+
+/// Trace: FR-359-AC-20
+#[trace("FR-359-AC-20")]
+#[test]
 fn dropping_an_unused_ordered_ticket_advances_the_contiguous_prefix() {
     let scope = WorkScope::new(limits(5));
     let batch = scope.ordered_batch(2);

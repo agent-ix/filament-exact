@@ -1039,6 +1039,7 @@ pub struct WorkScope {
 #[derive(Debug)]
 struct OrderedWork {
     state: Mutex<OrderedWorkState>,
+    cancelled: core::sync::atomic::AtomicBool,
 }
 
 #[derive(Debug)]
@@ -1066,6 +1067,24 @@ pub struct WorkScopeTicket {
     finished: bool,
 }
 
+/// A repeatable admission handle scoped to one ordered work ticket.
+///
+/// Each successful turn admits one charge and releases the active slot when
+/// dropped. The ticket remains current until its owner drops the ticket.
+#[derive(Clone)]
+#[implements("FR-359-AC-20")]
+pub struct WorkScopeAdmission {
+    ordered: Arc<OrderedWork>,
+    index: usize,
+}
+
+/// The active slot held while one ticketed charge is admitted.
+#[implements("FR-359-AC-20")]
+pub struct WorkScopeAdmissionTurn {
+    ordered: Arc<OrderedWork>,
+    index: usize,
+}
+
 /// Why an ordered ticket could not enter its turn.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WorkScopeTicketError {
@@ -1075,6 +1094,8 @@ pub enum WorkScopeTicketError {
     Passed,
     /// The ticket's index does not belong to its batch.
     OutOfRange,
+    /// The caller cancelled this ordered batch.
+    Cancelled,
 }
 
 /// The exclusive logical turn held while a caller performs ordered work.
@@ -1090,11 +1111,13 @@ impl OrderedWorkState {
         }
         if index == self.next {
             if self.active && !entered {
+                self.finished[index] = true;
                 return;
             }
             if entered {
                 self.active = false;
             }
+            self.finished[index] = false;
             self.next += 1;
             while self.next < self.finished.len() && self.finished[self.next] {
                 self.finished[self.next] = false;
@@ -1107,6 +1130,15 @@ impl OrderedWorkState {
 }
 
 impl WorkScopeBatch {
+    /// Stop admitting charges through this ordered batch.
+    #[implements("FR-359-AC-20")]
+    pub fn cancel(&self) {
+        let _state = self.ordered.state.lock();
+        self.ordered
+            .cancelled
+            .store(true, core::sync::atomic::Ordering::Release);
+    }
+
     /// Create a ticket for one zero-based position in this bounded batch.
     #[implements("FR-359-AC-20")]
     pub fn ticket(&self, index: usize) -> WorkScopeTicket {
@@ -1119,10 +1151,26 @@ impl WorkScopeBatch {
 }
 
 impl WorkScopeTicket {
+    /// Clone a charge-admission handle for this ticket.
+    #[implements("FR-359-AC-20")]
+    pub fn admission(&self) -> WorkScopeAdmission {
+        WorkScopeAdmission {
+            ordered: Arc::clone(&self.ordered),
+            index: self.index,
+        }
+    }
+
     /// Try to acquire this ticket's turn without blocking.
     #[implements("FR-359-AC-20")]
     pub fn try_enter(&mut self) -> Result<WorkScopeTurn<'_>, WorkScopeTicketError> {
         let mut state = self.ordered.state.lock();
+        if self
+            .ordered
+            .cancelled
+            .load(core::sync::atomic::Ordering::Acquire)
+        {
+            return Err(WorkScopeTicketError::Cancelled);
+        }
         if self.index >= state.finished.len() {
             return Err(WorkScopeTicketError::OutOfRange);
         }
@@ -1135,6 +1183,49 @@ impl WorkScopeTicket {
         state.active = true;
         drop(state);
         Ok(WorkScopeTurn { ticket: self })
+    }
+}
+
+impl WorkScopeAdmission {
+    /// Try to admit one charge while this ticket is current.
+    #[implements("FR-359-AC-20")]
+    pub fn try_enter(&self) -> Result<WorkScopeAdmissionTurn, WorkScopeTicketError> {
+        let mut state = self.ordered.state.lock();
+        if self
+            .ordered
+            .cancelled
+            .load(core::sync::atomic::Ordering::Acquire)
+        {
+            return Err(WorkScopeTicketError::Cancelled);
+        }
+        if self.index >= state.finished.len() {
+            return Err(WorkScopeTicketError::OutOfRange);
+        }
+        if self.index < state.next {
+            return Err(WorkScopeTicketError::Passed);
+        }
+        if self.index != state.next || state.active {
+            return Err(WorkScopeTicketError::Pending);
+        }
+        state.active = true;
+        drop(state);
+        Ok(WorkScopeAdmissionTurn {
+            ordered: Arc::clone(&self.ordered),
+            index: self.index,
+        })
+    }
+}
+
+impl Drop for WorkScopeAdmissionTurn {
+    #[implements("FR-359-AC-20")]
+    fn drop(&mut self) {
+        let mut state = self.ordered.state.lock();
+        if self.index == state.next && state.active {
+            state.active = false;
+            if state.finished[self.index] {
+                state.finish(self.index, false);
+            }
+        }
     }
 }
 
@@ -1191,6 +1282,7 @@ impl WorkScope {
                     active: false,
                     finished: alloc::vec![false; count],
                 }),
+                cancelled: core::sync::atomic::AtomicBool::new(false),
             }),
         }
     }
