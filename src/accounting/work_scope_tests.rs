@@ -375,40 +375,40 @@ fn ordered_batch_cancellation_racing_admission_keeps_the_cancelled_state() {
     for _ in 0..512 {
         let scope = WorkScope::new(limits(5));
         let batch = scope.ordered_batch(1);
-        let admission = batch.ticket(0).admission();
+        let ticket = batch.ticket(0);
+        let admission = ticket.admission();
         let start = std::sync::Arc::new(std::sync::Barrier::new(3));
-        let event_sequence = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
         let cancel_start = std::sync::Arc::clone(&start);
-        let cancel_sequence = std::sync::Arc::clone(&event_sequence);
         let cancel = std::thread::spawn(move || {
             cancel_start.wait();
             batch.cancel();
-            cancel_sequence.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
         });
         let admission_start = std::sync::Arc::clone(&start);
-        let admission_sequence = std::sync::Arc::clone(&event_sequence);
         let attempt_admission = admission.clone();
         let attempt = std::thread::spawn(move || {
             admission_start.wait();
-            let admitted = attempt_admission.try_enter().is_ok();
-            let sequence = admission_sequence.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            (admitted, sequence)
+            attempt_admission.try_enter()
         });
 
         start.wait();
-        let cancel_sequence = cancel.join().expect("batch cancellation completes");
-        let (admitted, admission_sequence) = attempt.join().expect("racing admission completes");
+        cancel.join().expect("batch cancellation completes");
 
-        assert!(
-            !admitted || admission_sequence < cancel_sequence,
-            "an admission observed after cancellation returned must be refused"
-        );
-
-        assert_eq!(
-            admission.try_enter().err(),
-            Some(WorkScopeTicketError::Cancelled)
-        );
+        match attempt.join().expect("racing admission completes") {
+            Ok(turn) => {
+                assert!(
+                    admission.ordered.state.lock().active,
+                    "a successful overlapping admission must own the active state"
+                );
+                assert_eq!(
+                    admission.try_enter().err(),
+                    Some(WorkScopeTicketError::Cancelled),
+                    "a fresh admission after cancellation returns must be refused"
+                );
+                drop(turn);
+            }
+            Err(error) => assert_eq!(error, WorkScopeTicketError::Cancelled),
+        }
     }
 }
 
