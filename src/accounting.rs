@@ -1110,8 +1110,9 @@ pub struct TruncatedChargeCapture {
 
 /// A shared work entitlement with fresh local counters for each ordinary meter.
 ///
-/// Clones share the original work bound and admitted prefix. Equality compares
-/// handle identity, rather than the changing consumed amount. Dropping a meter
+/// Clones retain their effective limits and share the admitted prefix. Narrowed
+/// scopes share that prefix under stricter limits. Equality compares shared-owner
+/// identity, rather than effective limits or the changing consumed amount. Dropping a meter
 /// never refunds work. Ordered tickets optionally gate caller work in a
 /// deterministic logical sequence; ordinary meters remain independently admitted.
 #[derive(Clone, Debug)]
@@ -1351,6 +1352,37 @@ impl WorkScope {
         }
     }
 
+    /// Derive stricter scalar limits over this scope's existing work prefix.
+    ///
+    /// Each effective limit is the minimum of the requested limit and this
+    /// scope's limit. The work limit is an absolute ceiling: work already
+    /// admitted by any parent, sibling or derived meter counts toward it.
+    /// Narrowing neither resets consumption nor changes the parent's limits.
+    /// A ceiling below the current prefix refuses even a zero-work charge.
+    /// Scope equality continues to identify the shared accounting owner.
+    #[implements("FR-359-AC-23")]
+    #[must_use]
+    pub fn narrow(&self, limits: ScalarLimits) -> Self {
+        Self {
+            limits: ScalarLimits {
+                integer_bits: self.limits.integer_bits.min(limits.integer_bits),
+                decimal_digits: self.limits.decimal_digits.min(limits.decimal_digits),
+                scale_expansion: self.limits.scale_expansion.min(limits.scale_expansion),
+                text_input_bytes: self.limits.text_input_bytes.min(limits.text_input_bytes),
+                text_scalars: self.limits.text_scalars.min(limits.text_scalars),
+                normalized_scalars: self
+                    .limits
+                    .normalized_scalars
+                    .min(limits.normalized_scalars),
+                unit_edges: self.limits.unit_edges.min(limits.unit_edges),
+                value_occurrences: self.limits.value_occurrences.min(limits.value_occurrences),
+                work_units: self.limits.work_units.min(limits.work_units),
+                result_units: self.limits.result_units.min(limits.result_units),
+            },
+            work: Arc::clone(&self.work),
+        }
+    }
+
     /// Create a bounded batch of caller-ordered work tickets.
     ///
     /// Ticket indices are zero-based and identify the caller's logical order.
@@ -1371,7 +1403,8 @@ impl WorkScope {
         }
     }
 
-    /// A fresh ordinary meter sharing only this scope's work consumption.
+    /// A fresh ordinary meter using this scope's effective limits and shared work prefix.
+    #[implements("FR-359-AC-23")]
     pub fn meter(&self) -> Meter {
         let mut meter = Meter::new(self.limits);
         meter.work_scope = Some(self.clone());
