@@ -1360,6 +1360,7 @@ impl WorkScope {
     /// Narrowing neither resets consumption nor changes the parent's limits.
     /// A ceiling below the current prefix refuses even a zero-work charge.
     /// Scope equality continues to identify the shared accounting owner.
+    #[implements("FR-359-AC-23")]
     #[must_use]
     pub fn narrow(&self, limits: ScalarLimits) -> Self {
         Self {
@@ -1403,6 +1404,7 @@ impl WorkScope {
     }
 
     /// A fresh ordinary meter using this scope's effective limits and shared work prefix.
+    #[implements("FR-359-AC-23")]
     pub fn meter(&self) -> Meter {
         let mut meter = Meter::new(self.limits);
         meter.work_scope = Some(self.clone());
