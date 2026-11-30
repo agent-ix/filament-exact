@@ -60,6 +60,7 @@ pub fn length_amount(length: usize) -> u64 {
 }
 
 /// `ScalarLimitsV1`. Every member is required; zero is a real limit.
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ScalarLimits {
     /// Maximum magnitude bit length.
@@ -83,6 +84,85 @@ pub struct ScalarLimits {
     /// Maximum cumulative retained result units.
     pub result_units: u64,
 }
+
+/// Version of the stable generated-code meter cell layout.
+pub const METER_CELL_LAYOUT_VERSION: u32 = 1;
+
+/// Number of scalar counters in [`ScalarLimitsV1`](ScalarLimits).
+pub const METER_CELL_COUNTER_COUNT: usize = 10;
+
+/// Stable fixed-size counter state used by common charges and generated code.
+///
+/// The `repr(C)` layout is versioned by [`METER_CELL_LAYOUT_VERSION`]. The
+/// fields are ordered as the ten `ScalarLimitsV1` limits, the ten consumed
+/// counters in the same order, then the admission count. Generated code may
+/// read and update this cell directly only while it holds the mutable borrow
+/// returned by [`Meter::cell_mut`]. It must preserve `try_charge`'s atomic
+/// transition; callers use [`Meter::charge`] after a refusal to recover the
+/// point-specific `Incomplete` value.
+#[repr(C)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MeterCell {
+    /// The ten configured scalar limits in `ScalarLimitsV1` field order.
+    pub limits: ScalarLimits,
+    /// The ten consumed counters in `ScalarLimitsV1` field order.
+    pub consumed: [u64; METER_CELL_COUNTER_COUNT],
+    /// Successfully admitted charge count, saturating at `u64::MAX`.
+    pub admissions: u64,
+}
+
+impl MeterCell {
+    /// Version of the stable `repr(C)` cell layout.
+    pub const LAYOUT_VERSION: u32 = METER_CELL_LAYOUT_VERSION;
+
+    /// Try one common fixed-size charge without allocating or changing state
+    /// on refusal. The two optional size requests are inspected in request-
+    /// proportional work; `false` leaves the entire cell unchanged.
+    #[implements("FR-359-AC-22")]
+    #[inline]
+    pub fn try_charge(
+        &mut self,
+        work_units: u64,
+        result_units: u64,
+        first: Option<(LimitKind, u64)>,
+        second: Option<(LimitKind, u64)>,
+    ) -> bool {
+        let requests = [first, second];
+        for request in requests.into_iter().flatten() {
+            let (kind, amount) = request;
+            if kind == LimitKind::LiveOccurrences || amount > kind.limit(&self.limits) {
+                return false;
+            }
+        }
+
+        let Some(work) = self.consumed[LimitKind::WorkUnits.index()]
+            .checked_add(work_units)
+            .filter(|total| *total <= self.limits.work_units)
+        else {
+            return false;
+        };
+        let Some(results) = self.consumed[LimitKind::ResultUnits.index()]
+            .checked_add(result_units)
+            .filter(|total| *total <= self.limits.result_units)
+        else {
+            return false;
+        };
+
+        for request in requests.into_iter().flatten() {
+            let (kind, amount) = request;
+            if !kind.is_cumulative() {
+                let slot = &mut self.consumed[kind.index()];
+                *slot = (*slot).max(amount);
+            }
+        }
+        self.consumed[LimitKind::WorkUnits.index()] = work;
+        self.consumed[LimitKind::ResultUnits.index()] = results;
+        self.admissions = self.admissions.saturating_add(1);
+        true
+    }
+}
+
+const _: () = assert!(!core::mem::needs_drop::<MeterCell>());
 
 /// One counter of [`ScalarLimits`].
 ///
@@ -1327,12 +1407,24 @@ pub struct Meter {
 /// The fixed-size state a [`Meter`] charges against.
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Counters {
-    limits: ScalarLimits,
-    consumed: [u64; LimitKind::COUNT],
+    cell: MeterCell,
     denial: Option<InjectedDenial>,
     /// Admissions so far at `denial`'s point; zero when no denial is set.
     denied_point_admissions: u64,
-    admissions: u64,
+}
+
+impl core::ops::Deref for Counters {
+    type Target = MeterCell;
+
+    fn deref(&self) -> &Self::Target {
+        &self.cell
+    }
+}
+
+impl core::ops::DerefMut for Counters {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.cell
+    }
 }
 
 // The counters own no heap memory: a type with no drop glue holds no `Vec`,
@@ -1346,11 +1438,13 @@ impl Meter {
         Self {
             work_scope: None,
             counters: Counters {
-                limits,
-                consumed: [0; LimitKind::COUNT],
+                cell: MeterCell {
+                    limits,
+                    consumed: [0; LimitKind::COUNT],
+                    admissions: 0,
+                },
                 denial: None,
                 denied_point_admissions: 0,
-                admissions: 0,
             },
             charge_accounting: None,
             charge_capture: None,
@@ -1475,6 +1569,35 @@ impl Meter {
         &self.counters.limits
     }
 
+    /// Borrow the stable generated-code cell while the ordinary Meter slow
+    /// path is unnecessary.
+    ///
+    /// The borrow is exclusive and valid only for its Rust lifetime. The cell
+    /// is unavailable while a scope, capture, cancellation handle or injected
+    /// denial is active, and in `test-support` builds where every admission is
+    /// retained in the diagnostic log.
+    #[implements("FR-359-AC-22")]
+    pub fn cell_mut(&mut self) -> Option<&mut MeterCell> {
+        #[cfg(feature = "test-support")]
+        {
+            None
+        }
+
+        #[cfg(not(feature = "test-support"))]
+        {
+            if self.work_scope.is_some()
+                || self.charge_accounting.is_some()
+                || self.charge_capture.is_some()
+                || self.cancel.is_some()
+                || self.counters.denial.is_some()
+            {
+                None
+            } else {
+                Some(&mut self.counters.cell)
+            }
+        }
+    }
+
     /// Consumed value of one counter; scoped work observes the shared prefix.
     pub fn consumed(&self, kind: LimitKind) -> u64 {
         if kind == LimitKind::LiveOccurrences {
@@ -1590,8 +1713,29 @@ impl Meter {
     /// **`pub`**, so a caller outside this crate can charge its own `meter`
     /// parameter through this method, its one real
     /// cross-crate caller for that purpose.
+    #[implements("FR-359-AC-21")]
     pub fn charge(&mut self, charge: Charge) -> Result<(), Incomplete> {
-        match UnitsCharge::from_charge(&charge) {
+        let units = UnitsCharge::from_charge(&charge);
+        #[cfg(not(feature = "test-support"))]
+        if self.work_scope.is_none()
+            && self.charge_accounting.is_none()
+            && self.charge_capture.is_none()
+            && self.cancel.is_none()
+            && self.counters.denial.is_none()
+        {
+            if let Some(units) = units {
+                if self.counters.cell.try_charge(
+                    units.work,
+                    units.results,
+                    units.first,
+                    units.second,
+                ) {
+                    return Ok(());
+                }
+            }
+        }
+
+        match units {
             Some(units) => self.charge_units(units),
             None => {
                 let request = self.capture_request(&charge);
