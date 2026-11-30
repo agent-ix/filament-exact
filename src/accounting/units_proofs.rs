@@ -142,6 +142,51 @@ fn check() {
             );
         }};
     }
+    macro_rules! fast_counters_equal {
+        ($right:expr) => {{
+            let right = $right;
+            named!(
+                fast_meter.counters.consumed[0] == right[0],
+                "fast consumed[0] matches"
+            );
+            named!(
+                fast_meter.counters.consumed[1] == right[1],
+                "fast consumed[1] matches"
+            );
+            named!(
+                fast_meter.counters.consumed[2] == right[2],
+                "fast consumed[2] matches"
+            );
+            named!(
+                fast_meter.counters.consumed[3] == right[3],
+                "fast consumed[3] matches"
+            );
+            named!(
+                fast_meter.counters.consumed[4] == right[4],
+                "fast consumed[4] matches"
+            );
+            named!(
+                fast_meter.counters.consumed[5] == right[5],
+                "fast consumed[5] matches"
+            );
+            named!(
+                fast_meter.counters.consumed[6] == right[6],
+                "fast consumed[6] matches"
+            );
+            named!(
+                fast_meter.counters.consumed[7] == right[7],
+                "fast consumed[7] matches"
+            );
+            named!(
+                fast_meter.counters.consumed[8] == right[8],
+                "fast consumed[8] matches"
+            );
+            named!(
+                fast_meter.counters.consumed[9] == right[9],
+                "fast consumed[9] matches"
+            );
+        }};
+    }
     match (actual, expected) {
         (Ok(()), Ok(output)) => {
             counters_equal!(output);
@@ -183,10 +228,7 @@ fn check() {
 
     match (fast_actual, fast_expected) {
         (Ok(()), Ok(expected)) => {
-            named!(
-                fast_meter.counters.consumed == expected,
-                "fast meter counters match independent transition"
-            );
+            fast_counters_equal!(expected);
             named!(
                 fast_meter.admission_count() == admissions.saturating_add(1),
                 "fast meter admission count advances"
@@ -204,10 +246,7 @@ fn check() {
                 "fast refused next_charge"
             );
             named!(actual.charge_point == expected.point, "fast refused point");
-            named!(
-                fast_meter.counters.consumed == consumed,
-                "fast refusal preserves counters"
-            );
+            fast_counters_equal!(consumed);
             named!(
                 fast_meter.admission_count() == admissions,
                 "fast refusal preserves admission count"
@@ -216,8 +255,44 @@ fn check() {
         _ => panic!("meter cell fast path disagrees with independent transition"),
     }
     named!(
-        cell.consumed == fast_meter.counters.consumed,
-        "direct cell state matches Meter fast path"
+        cell.consumed[0] == fast_meter.counters.consumed[0],
+        "cell slot 0 matches"
+    );
+    named!(
+        cell.consumed[1] == fast_meter.counters.consumed[1],
+        "cell slot 1 matches"
+    );
+    named!(
+        cell.consumed[2] == fast_meter.counters.consumed[2],
+        "cell slot 2 matches"
+    );
+    named!(
+        cell.consumed[3] == fast_meter.counters.consumed[3],
+        "cell slot 3 matches"
+    );
+    named!(
+        cell.consumed[4] == fast_meter.counters.consumed[4],
+        "cell slot 4 matches"
+    );
+    named!(
+        cell.consumed[5] == fast_meter.counters.consumed[5],
+        "cell slot 5 matches"
+    );
+    named!(
+        cell.consumed[6] == fast_meter.counters.consumed[6],
+        "cell slot 6 matches"
+    );
+    named!(
+        cell.consumed[7] == fast_meter.counters.consumed[7],
+        "cell slot 7 matches"
+    );
+    named!(
+        cell.consumed[8] == fast_meter.counters.consumed[8],
+        "cell slot 8 matches"
+    );
+    named!(
+        cell.consumed[9] == fast_meter.counters.consumed[9],
+        "cell slot 9 matches"
     );
     named!(
         cell.admissions == fast_meter.admission_count(),
