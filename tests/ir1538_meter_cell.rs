@@ -55,10 +55,10 @@ fn common_meter_charge_allocates_nothing_and_preserves_atomic_denial() {
     let oversized = Integer::from(u64::MAX).add(&Integer::one());
     let mut general = Meter::new(limits());
     let refusal = general
-        .charge(Charge::new(ChargePoint::FunctionCall).exact_size(
-            LimitKind::IntegerBits,
-            oversized.clone(),
-        ))
+        .charge(
+            Charge::new(ChargePoint::FunctionCall)
+                .exact_size(LimitKind::IntegerBits, oversized.clone()),
+        )
         .unwrap_err();
     assert_eq!(refusal.limit_kind, LimitKind::IntegerBits);
     assert_eq!(refusal.next_charge, oversized);
@@ -100,12 +100,10 @@ fn stable_cell_layout_and_generated_charge_match_meter_state() {
     assert_eq!(direct, reference);
 
     let before = direct.clone();
-    assert!(!direct.cell_mut().unwrap().try_charge(
-        1,
-        0,
-        Some((LimitKind::IntegerBits, 3)),
-        None,
-    ));
+    assert!(!direct
+        .cell_mut()
+        .unwrap()
+        .try_charge(1, 0, Some((LimitKind::IntegerBits, 3)), None,));
     assert_eq!(direct, before);
     let refusal = direct
         .charge(Charge::new(point).size(LimitKind::IntegerBits, 3))
@@ -138,12 +136,10 @@ fn meter_cell_is_unavailable_while_meter_sidecars_are_active() {
     let cancelled = Meter::new(limits()).with_cancel(Cancel::new());
     assert!(cancelled.cell_mut().is_none());
 
-    let injected = Meter::new(limits()).with_injected_denial(
-        filament_exact::InjectedDenial {
-            point: ChargePoint::FunctionCall,
-            occurrence: core::num::NonZeroU64::new(1).unwrap(),
-        },
-    );
+    let injected = Meter::new(limits()).with_injected_denial(filament_exact::InjectedDenial {
+        point: ChargePoint::FunctionCall,
+        occurrence: core::num::NonZeroU64::new(1).unwrap(),
+    });
     assert!(injected.cell_mut().is_none());
 
     let scoped = WorkScope::new(limits()).meter();
