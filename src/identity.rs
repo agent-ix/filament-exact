@@ -8,6 +8,7 @@
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::{cmp::Ordering, fmt};
+use ix_trace_rs::implements;
 
 use crate::identity_copy::{array_bytes, copy_text, retype, IdentityCopyError};
 use crate::integer::Integer;
@@ -37,6 +38,11 @@ impl OriginalDeclarationKey {
     /// The IR node identity.
     pub fn node(&self) -> &str {
         &self.node
+    }
+
+    #[implements("FR-379-AC-8")]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.package.capacity().saturating_add(self.node.capacity())
     }
 }
 
@@ -70,6 +76,19 @@ impl EffectiveId {
     /// Copy every owned component through fallible reservations, without a caller policy.
     pub fn try_clone(&self) -> Result<Self, IdentityCopyError<core::convert::Infallible>> {
         self.try_clone_with(&mut |_| Ok(()))
+    }
+
+    #[implements("FR-379-AC-8")]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.chain
+            .capacity()
+            .saturating_mul(core::mem::size_of::<OriginalDeclarationKey>())
+            .saturating_add(
+                self.chain
+                    .iter()
+                    .map(OriginalDeclarationKey::retained_bytes)
+                    .fold(0, usize::saturating_add),
+            )
     }
 
     /// Copy this identity, presenting each actual additional payload-byte request
@@ -170,6 +189,11 @@ impl UniverseId {
         &self.0
     }
 
+    #[implements("FR-379-AC-8")]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        core::mem::size_of::<NodeKey>().saturating_add(self.0.retained_bytes())
+    }
+
     #[cfg(test)]
     pub(crate) fn fixture(byte: u8) -> Self {
         Self::new(NodeKey::fixture(byte))
@@ -241,6 +265,25 @@ impl UnitId {
             Self::Compound(terms) => Some(terms),
         }
     }
+
+    #[implements("FR-379-AC-8")]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Declared(node) => node.retained_bytes(),
+            Self::Compound(terms) => terms
+                .len()
+                .saturating_mul(core::mem::size_of::<(NodeKey, Integer)>())
+                .saturating_add(
+                    terms
+                        .iter()
+                        .map(|(node, integer)| {
+                            node.retained_bytes()
+                                .saturating_add(integer.retained_bytes())
+                        })
+                        .fold(0, usize::saturating_add),
+                ),
+        }
+    }
 }
 
 /// An empty union member name.
@@ -279,6 +322,13 @@ impl VariantId {
     /// The exact UTF-8 case name.
     pub fn case(&self) -> &str {
         &self.case
+    }
+
+    #[implements("FR-379-AC-8")]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.owner
+            .retained_bytes()
+            .saturating_add(self.case.capacity())
     }
 
     #[cfg(test)]
@@ -353,6 +403,11 @@ impl PopulationId {
         &self.0
     }
 
+    #[implements("FR-379-AC-8")]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.0.retained_bytes()
+    }
+
     #[cfg(test)]
     pub(crate) fn fixture(byte: u8) -> Self {
         Self::new(NodeKey::fixture(byte))
@@ -386,6 +441,11 @@ impl ObjectId {
     /// The identity's own exact UTF-8 bytes.
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    #[implements("FR-379-AC-8")]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.0.len()
     }
 }
 

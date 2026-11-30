@@ -923,6 +923,57 @@ impl PartialOrd for NodeKey {
 }
 
 impl NodeKey {
+    /// Heap bytes retained by this key and the structural nodes it reaches.
+    /// Shared nodes are counted at every occurrence, making this an upper
+    /// bound when chains share storage.
+    #[implements("FR-379-AC-8")]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        let mut pending = alloc::vec![self.inner.as_ref()];
+        let mut bytes = 0_usize;
+        while let Some(node) = pending.pop() {
+            bytes = bytes.saturating_add(node_arc_bytes().unwrap_or(usize::MAX));
+            bytes = bytes
+                .saturating_add(node.package.capacity())
+                .saturating_add(
+                    node.path
+                        .capacity()
+                        .saturating_mul(core::mem::size_of::<FlatSegment>()),
+                );
+            if let Some(frame) = &node.drop_frame {
+                bytes = bytes
+                    .saturating_add(core::mem::size_of::<DropFrame>())
+                    .saturating_add(
+                        frame
+                            .pending
+                            .capacity()
+                            .saturating_mul(core::mem::size_of::<FlatSegment>()),
+                    );
+                for segment in &frame.pending {
+                    match segment {
+                        FlatSegment::Text(text) => {
+                            bytes = bytes.saturating_add(text.capacity());
+                        }
+                        FlatSegment::Node(child) => pending.push(child.inner.as_ref()),
+                    }
+                }
+            }
+            if let Some(order) = &node.chain_order {
+                if let Some(first) = &order.first_wrapper {
+                    pending.push(first.as_ref());
+                }
+            }
+            for segment in &node.path {
+                match segment {
+                    FlatSegment::Text(text) => {
+                        bytes = bytes.saturating_add(text.capacity());
+                    }
+                    FlatSegment::Node(child) => pending.push(child.inner.as_ref()),
+                }
+            }
+        }
+        bytes
+    }
+
     /// Carry a node identity already admitted by the caller. This checks its
     /// closed shape, but does not resolve the node against a package.
     pub fn new(

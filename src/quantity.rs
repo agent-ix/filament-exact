@@ -22,6 +22,7 @@ use crate::numeric::{evaluate_rational_arithmetic, rational_ordering_bits, Ratio
 use crate::outcome::{Outcome, Refusal, Stop};
 use crate::rational::{Rational, RationalDomain};
 use alloc::boxed::Box;
+use ix_trace_rs::implements;
 
 /// A quantity value: a magnitude in exactly one unit.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -142,6 +143,13 @@ impl CarriedQuantityType {
 }
 
 impl Quantity {
+    #[implements("FR-379-AC-8")]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.magnitude
+            .retained_bytes()
+            .saturating_add(self.unit.retained_bytes())
+    }
+
     /// A quantity of `magnitude` in `unit`.
     pub fn new(magnitude: Rational, unit: UnitId) -> Self {
         Self { magnitude, unit }

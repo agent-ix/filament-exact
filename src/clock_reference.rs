@@ -11,6 +11,7 @@
 use alloc::string::String;
 use core::cmp::Ordering;
 use core::hash::{Hash, Hasher};
+use ix_trace_rs::implements;
 
 use crate::identity::UniverseId;
 
@@ -63,6 +64,13 @@ impl ClockPlaceReference {
     /// The place id text, byte for byte as supplied to `Self::new`.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    #[implements("FR-379-AC-8")]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.universe
+            .retained_bytes()
+            .saturating_add(self.text.capacity())
     }
 }
 
@@ -550,36 +558,27 @@ mod tests {
         let right = val(u2(), A);
         let different = val(u2(), &a_with(r#""c/e""#));
 
-        let left_option = crate::OptionValue::from_admitted(
-            ValueType::ClockReference,
-            Some(left.clone()),
-        );
-        let right_option = crate::OptionValue::from_admitted(
-            ValueType::ClockReference,
-            Some(right.clone()),
-        );
-        let different_option = crate::OptionValue::from_admitted(
-            ValueType::ClockReference,
-            Some(different.clone()),
-        );
+        let left_option =
+            crate::OptionValue::from_admitted(ValueType::ClockReference, Some(left.clone()));
+        let right_option =
+            crate::OptionValue::from_admitted(ValueType::ClockReference, Some(right.clone()));
+        let different_option =
+            crate::OptionValue::from_admitted(ValueType::ClockReference, Some(different.clone()));
         assert_eq!(equal(&left_option, &right_option), Outcome::Completed(true));
-        assert_eq!(equal(&left_option, &different_option), Outcome::Completed(false));
-
-        let sequence_type = CollectionType::new(
-            CollectionKind::Sequence,
-            ValueType::ClockReference,
-            None,
+        assert_eq!(
+            equal(&left_option, &different_option),
+            Outcome::Completed(false)
         );
+
+        let sequence_type =
+            CollectionType::new(CollectionKind::Sequence, ValueType::ClockReference, None);
         let nested_left = from_admitted(sequence_type.clone(), vec![left.clone()]);
         let nested_right = from_admitted(sequence_type, vec![right.clone()]);
         let nested_different = from_admitted(
             CollectionType::new(CollectionKind::Sequence, ValueType::ClockReference, None),
             vec![different.clone()],
         );
-        assert_eq!(
-            equal(&nested_left, &nested_right),
-            Outcome::Completed(true)
-        );
+        assert_eq!(equal(&nested_left, &nested_right), Outcome::Completed(true));
         assert_eq!(
             equal(&nested_left, &nested_different),
             Outcome::Completed(false)
@@ -595,7 +594,10 @@ mod tests {
             .unwrap()
         };
         assert_eq!(
-            equal(&map_with_value(left.clone()), &map_with_value(right.clone())),
+            equal(
+                &map_with_value(left.clone()),
+                &map_with_value(right.clone())
+            ),
             Outcome::Completed(true)
         );
         assert_eq!(

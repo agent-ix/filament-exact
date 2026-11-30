@@ -46,7 +46,10 @@ use crate::clock_reference::ClockPlaceReference;
 use crate::JsonObject;
 use alloc::sync::Arc;
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
+use core::alloc::Layout;
 use core::fmt;
+use core::sync::atomic::AtomicUsize;
+use ix_trace_rs::implements;
 
 use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
 use crate::collection::{CollectionType, CollectionValue, MapType, MapValue};
@@ -56,10 +59,21 @@ use crate::ieee::{FloatType, IeeeValue};
 use crate::integer::{Integer, IntegerInterval};
 use crate::node::NodeKey;
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop};
-use crate::quantity::{BoundedQuantityType, CarriedQuantityType, Quantity};
+use crate::quantity::{BoundedQuantityType, CarriedQuantityType, Quantity, QuantityCarrier};
 use crate::rational::{Rational, RationalDomain};
 use crate::reference::ObjectReference;
 use crate::text::{Text, TextType};
+
+fn retained_capacity_bytes<T>(capacity: usize) -> usize {
+    capacity.saturating_mul(core::mem::size_of::<T>())
+}
+
+fn retained_arc_bytes<T>() -> usize {
+    Layout::new::<[AtomicUsize; 2]>()
+        .extend(Layout::new::<T>())
+        .map(|(layout, _)| layout.pad_to_align().size())
+        .unwrap_or(usize::MAX)
+}
 
 mod native;
 mod value_type;
@@ -606,6 +620,231 @@ pub enum Value {
 }
 
 impl Value {
+    /// A conservative byte estimate of the heap storage retained by this
+    /// value graph. It includes inline storage for this root value, owned
+    /// allocation capacities, and the control storage for Arc-backed nodes.
+    /// Shared Arc nodes are counted at each occurrence, so sharing can only
+    /// increase the estimate. The walk is iterative for arbitrarily deep
+    /// values and saturates on arithmetic overflow.
+    #[implements("FR-379-AC-8")]
+    pub fn retained_bytes(&self) -> usize {
+        enum Task<'a> {
+            Value(&'a Value),
+            Type(&'a ValueType),
+        }
+
+        fn interval_bytes(interval: &IntegerInterval) -> usize {
+            interval
+                .lower()
+                .retained_bytes()
+                .saturating_add(interval.upper().retained_bytes())
+        }
+
+        fn rational_domain_bytes(domain: &RationalDomain) -> usize {
+            interval_bytes(domain.numerator()).saturating_add(interval_bytes(domain.denominator()))
+        }
+
+        fn decimal_type_bytes(decimal: &DecimalType) -> usize {
+            decimal
+                .lower()
+                .retained_bytes()
+                .saturating_add(decimal.upper().retained_bytes())
+        }
+
+        fn quantity_type_bytes(quantity: &BoundedQuantityType) -> usize {
+            let mut bytes = quantity.unit().retained_bytes();
+            for bound in [quantity.min(), quantity.max()].into_iter().flatten() {
+                bytes = bytes.saturating_add(bound.retained_bytes());
+            }
+            bytes
+        }
+
+        fn carried_quantity_bytes(quantity: &CarriedQuantityType) -> usize {
+            let mut bytes = quantity.unit().retained_bytes();
+            match quantity.carrier() {
+                QuantityCarrier::Decimal(decimal) => {
+                    bytes = bytes.saturating_add(decimal_type_bytes(decimal));
+                }
+                QuantityCarrier::Integer { domain, .. } => {
+                    bytes = bytes.saturating_add(interval_bytes(domain));
+                }
+                QuantityCarrier::Rational(domain) => {
+                    bytes = bytes.saturating_add(rational_domain_bytes(domain));
+                }
+            }
+            bytes
+        }
+
+        let mut bytes = core::mem::size_of::<Value>();
+        let mut pending = alloc::vec![Task::Value(self)];
+        while let Some(task) = pending.pop() {
+            match task {
+                Task::Value(value) => match value {
+                    Self::Integer(integer) => {
+                        bytes = bytes.saturating_add(integer.retained_bytes());
+                    }
+                    Self::Rational(rational) => {
+                        bytes = bytes.saturating_add(rational.retained_bytes());
+                    }
+                    Self::Decimal(decimal) => {
+                        bytes = bytes.saturating_add(decimal.retained_bytes());
+                    }
+                    Self::Quantity(quantity) => {
+                        bytes = bytes.saturating_add(quantity.retained_bytes());
+                    }
+                    Self::Text(text) => {
+                        bytes = bytes.saturating_add(text.retained_bytes());
+                    }
+                    Self::String(text) => {
+                        bytes = bytes.saturating_add(text.capacity());
+                    }
+                    Self::Bytes(value) => {
+                        bytes = bytes.saturating_add(value.capacity());
+                    }
+                    Self::JsonObject(value) => {
+                        bytes = bytes.saturating_add(value.retained_bytes());
+                    }
+                    Self::ClockReference(value) => {
+                        bytes = bytes.saturating_add(value.retained_bytes());
+                    }
+                    Self::Enum(member) => {
+                        bytes = bytes.saturating_add(member.variant().retained_bytes());
+                    }
+                    Self::Population(population) => {
+                        bytes = bytes.saturating_add(population.retained_bytes());
+                    }
+                    Self::Reference(reference) => {
+                        bytes = bytes.saturating_add(reference.retained_bytes());
+                    }
+                    Self::Option(option) => {
+                        bytes = bytes.saturating_add(retained_arc_bytes::<OptionValue>());
+                        bytes = bytes.saturating_add(option.occ.retained_bytes());
+                        pending.push(Task::Type(option.payload_type()));
+                        if let Some(payload) = option.payload() {
+                            pending.push(Task::Value(payload));
+                        }
+                    }
+                    Self::Composite(composite) => {
+                        bytes = bytes
+                            .saturating_add(retained_arc_bytes::<CompositeValue>())
+                            .saturating_add(retained_capacity_bytes::<FieldValue>(
+                                composite.slots().len(),
+                            ))
+                            .saturating_add(composite.declaration().retained_bytes())
+                            .saturating_add(composite.occ.retained_bytes());
+                        for slot in composite.slots() {
+                            if let FieldValue::Present(value) = slot {
+                                pending.push(Task::Value(value));
+                            }
+                        }
+                    }
+                    Self::Union(union) => {
+                        bytes = bytes
+                            .saturating_add(retained_arc_bytes::<UnionValue>())
+                            .saturating_add(retained_capacity_bytes::<Value>(union.payload().len()))
+                            .saturating_add(union.member().declaration().retained_bytes())
+                            .saturating_add(union.member().variant().retained_bytes())
+                            .saturating_add(union.member().identifier.capacity())
+                            .saturating_add(union.occ.retained_bytes());
+                        for value in union.payload() {
+                            pending.push(Task::Value(value));
+                        }
+                    }
+                    Self::Collection(collection) => {
+                        bytes = bytes
+                            .saturating_add(retained_arc_bytes::<CollectionValue>())
+                            .saturating_add(retained_capacity_bytes::<Value>(
+                                collection.elements().len(),
+                            ));
+                        pending.push(Task::Type(collection.collection_type().element()));
+                        for value in collection.elements() {
+                            pending.push(Task::Value(value));
+                        }
+                        bytes = bytes.saturating_add(collection.occ().retained_bytes());
+                    }
+                    Self::Map(map) => {
+                        bytes = bytes
+                            .saturating_add(retained_arc_bytes::<MapValue>())
+                            .saturating_add(retained_capacity_bytes::<(Value, Value)>(
+                                map.entries().len(),
+                            ));
+                        pending.push(Task::Type(map.map_type().key()));
+                        pending.push(Task::Type(map.map_type().values()));
+                        for (key, value) in map.entries() {
+                            pending.push(Task::Value(key));
+                            pending.push(Task::Value(value));
+                        }
+                        bytes = bytes.saturating_add(map.occ().retained_bytes());
+                    }
+                    Self::Boolean(_) | Self::Float(_) | Self::Uuid(_) | Self::Timestamp(_) => {}
+                },
+                Task::Type(value_type) => match value_type {
+                    ValueType::Int(interval) => {
+                        bytes = bytes.saturating_add(interval_bytes(interval));
+                    }
+                    ValueType::Rational(domain) => {
+                        bytes = bytes.saturating_add(rational_domain_bytes(domain));
+                    }
+                    ValueType::Decimal(decimal) => {
+                        bytes = bytes.saturating_add(decimal_type_bytes(decimal));
+                    }
+                    ValueType::Quantity(unit) => {
+                        bytes = bytes.saturating_add(unit.retained_bytes());
+                    }
+                    ValueType::CarriedQuantity(quantity) => {
+                        bytes = bytes
+                            .saturating_add(retained_arc_bytes::<CarriedQuantityType>())
+                            .saturating_add(carried_quantity_bytes(quantity));
+                    }
+                    ValueType::Enum(shape) => {
+                        bytes = bytes.saturating_add(retained_capacity_bytes::<VariantId>(
+                            shape.variants.capacity(),
+                        ));
+                        for variant in shape.variants() {
+                            bytes = bytes.saturating_add(variant.retained_bytes());
+                        }
+                    }
+                    ValueType::Option(payload) => {
+                        bytes = bytes.saturating_add(retained_arc_bytes::<ValueType>());
+                        pending.push(Task::Type(payload));
+                    }
+                    ValueType::Composite(node) => {
+                        bytes = bytes.saturating_add(node.retained_bytes());
+                    }
+                    ValueType::Collection(collection) => {
+                        bytes = bytes.saturating_add(retained_arc_bytes::<CollectionType>());
+                        pending.push(Task::Type(collection.element()));
+                    }
+                    ValueType::Map(map) => {
+                        bytes = bytes.saturating_add(retained_arc_bytes::<MapType>());
+                        pending.push(Task::Type(map.key()));
+                        pending.push(Task::Type(map.values()));
+                    }
+                    ValueType::BoundedQuantity(quantity) => {
+                        bytes = bytes
+                            .saturating_add(retained_arc_bytes::<BoundedQuantityType>())
+                            .saturating_add(quantity_type_bytes(quantity));
+                    }
+                    ValueType::Reference(reference) => {
+                        bytes = bytes.saturating_add(reference.retained_bytes());
+                    }
+                    ValueType::Boolean
+                    | ValueType::Integer
+                    | ValueType::Float(_)
+                    | ValueType::Text(_)
+                    | ValueType::String
+                    | ValueType::Bytes
+                    | ValueType::JsonObject
+                    | ValueType::ClockReference
+                    | ValueType::Uuid
+                    | ValueType::Timestamp
+                    | ValueType::Population(_) => {}
+                },
+            }
+        }
+        bytes
+    }
+
     /// `occ(v)` of `filament.value.accounting/v1`: one for the value itself plus
     /// every nested occurrence, with `absent` and `null` slots counting zero
     /// and a bag occurrence counted once per multiplicity.
@@ -1661,6 +1900,99 @@ mod tests {
 
     fn timestamp(text: &str) -> Value {
         Value::Timestamp(Timestamp::from_canonical_text(text).expect("canonical Timestamp"))
+    }
+
+    #[trace("TC-927", "FR-379-AC-8")]
+    #[test]
+    fn retained_bytes_accounts_nested_storage_and_occurrences() {
+        let mut string = String::with_capacity(96);
+        string.push_str("leaf");
+        let string_capacity = string.capacity();
+        assert_eq!(
+            Value::String(string).retained_bytes(),
+            core::mem::size_of::<Value>().saturating_add(string_capacity)
+        );
+
+        let mut bytes = Vec::with_capacity(128);
+        bytes.extend_from_slice(b"payload");
+        let byte_capacity = bytes.capacity();
+        assert_eq!(
+            Value::Bytes(bytes).retained_bytes(),
+            core::mem::size_of::<Value>().saturating_add(byte_capacity)
+        );
+
+        let integer = Integer::from_big(num_bigint::BigInt::from(1_u8) << 200_u32);
+        let cold = Value::Integer(integer.clone()).retained_bytes();
+        let _ = integer.as_big();
+        let warm = Value::Integer(integer).retained_bytes();
+        assert!(warm > cold, "the retained BigInt image must be counted");
+
+        let payload = crate::text::TextPayload::from_source_literal("payload", "source spelling");
+        let text_type = TextType::new(0, 100, crate::text::TextProfile::UnicodeScalars)
+            .expect("nonempty bounds");
+        let text = crate::text::admit_text(&payload, &text_type, &mut generous_meter())
+            .completed()
+            .expect("source payload is admitted");
+        let text_bytes = Value::Text(text).retained_bytes();
+        assert!(text_bytes >= core::mem::size_of::<Value>() + 7 + 15 + 7);
+
+        let declaration = NodeKey::fixture(9);
+        let inner_type = crate::collection::CollectionType::new(
+            crate::collection::CollectionKind::Sequence,
+            ValueType::String,
+            None,
+        );
+        let strings = crate::collection::from_admitted(
+            inner_type,
+            vec![Value::String(String::from("shared"))],
+        );
+        let member =
+            UnionMember::from_admitted(declaration.clone(), "Case").expect("nonempty union member");
+        let union = UnionValue::from_admitted(member, vec![strings]);
+        let composites = crate::collection::from_admitted(
+            crate::collection::CollectionType::new(
+                crate::collection::CollectionKind::Sequence,
+                ValueType::Composite(declaration.clone()),
+                None,
+            ),
+            vec![union],
+        );
+        let shared = from_admitted_slots(
+            declaration.clone(),
+            vec![FieldValue::Present(composites)].into_boxed_slice(),
+        );
+        let shared_heap = shared.retained_bytes() - core::mem::size_of::<Value>();
+        let outer_type = crate::collection::CollectionType::new(
+            crate::collection::CollectionKind::Sequence,
+            ValueType::Composite(declaration),
+            None,
+        );
+        let one = crate::collection::from_admitted(outer_type.clone(), vec![shared.clone()]);
+        let two =
+            crate::collection::from_admitted(outer_type, vec![shared.clone(), shared.clone()]);
+        assert_eq!(
+            two.retained_bytes() - one.retained_bytes(),
+            core::mem::size_of::<Value>() + shared_heap,
+            "a shared Arc child is conservatively counted at each occurrence"
+        );
+
+        let mut shallow = Value::String(String::from("leaf"));
+        for _ in 0..5_000 {
+            shallow = OptionValue::from_admitted(ValueType::String, Some(shallow));
+        }
+        let shallow_bytes = shallow.retained_bytes();
+        let mut deep = shallow;
+        for _ in 0..5_000 {
+            deep = OptionValue::from_admitted(ValueType::String, Some(deep));
+        }
+        let deep_bytes = deep.retained_bytes();
+        assert!(deep_bytes > shallow_bytes);
+        assert!(
+            deep_bytes < shallow_bytes.saturating_mul(2),
+            "doubling nested depth should stay linear: {shallow_bytes} -> {deep_bytes}"
+        );
+
+        assert_eq!(retained_capacity_bytes::<Value>(usize::MAX), usize::MAX);
     }
 
     /// Native types admit their own payload and reject existing and crossed kinds.
