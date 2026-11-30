@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Allocation-free common charging and the generated-code MeterCell contract.
 
+#[cfg(not(feature = "test-support"))]
 use core::mem::{align_of, offset_of, size_of};
-use filament_exact::{
-    Cancel, Charge, ChargePoint, Integer, LimitKind, Meter, MeterCell, ScalarLimits, WorkScope,
-};
+use filament_exact::{Cancel, ChargePoint, Meter, ScalarLimits, WorkScope};
+#[cfg(not(feature = "test-support"))]
+use filament_exact::{Charge, Integer, LimitKind, MeterCell};
 use ix_trace_rs::trace;
 
 fn limits() -> ScalarLimits {
