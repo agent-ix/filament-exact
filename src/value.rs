@@ -75,6 +75,7 @@ fn retained_arc_bytes<T>() -> usize {
         .unwrap_or(usize::MAX)
 }
 
+mod fold;
 mod native;
 mod value_type;
 pub use native::{Timestamp, Uuid};
