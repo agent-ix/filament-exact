@@ -162,7 +162,7 @@ fn large_reduced_unreduced_and_coprime_parts_match_independent_arithmetic() {
     // A fixed generator gives reproducible, varied multi-limb values without
     // introducing a second normalization algorithm or a property-test dependency.
     let mut state = 0x7218_9afe_2301_875d_u64;
-    for bits in [129, 191, 256, 513, 1024] {
+    for bits in [129_usize, 191, 256, 513, 1024] {
         for _ in 0..8 {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
             let factor = (BigInt::one() << bits) + BigInt::from(state | 1);
@@ -189,7 +189,7 @@ fn large_reduced_unreduced_and_coprime_parts_match_independent_arithmetic() {
 #[test]
 #[trace("FR-416-AC-3")]
 fn every_real_allocation_is_reserved_and_each_denial_releases_temporaries() {
-    let factor = (BigInt::one() << 256) + BigInt::from(17);
+    let factor = (BigInt::one() << 256_usize) + BigInt::from(17);
     // Expected block counts name the actual owner paths: gcd (2), sign
     // multiplication (1 when large), short division (1), long division (3).
     let cases = [
