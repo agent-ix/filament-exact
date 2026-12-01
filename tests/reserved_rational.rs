@@ -168,7 +168,7 @@ fn large_reduced_unreduced_and_coprime_parts_match_independent_arithmetic() {
             let factor = (BigInt::one() << bits) + BigInt::from(state | 1);
             let cases = [
                 (factor.clone(), &factor + 1),
-                (&factor * 35, &factor * 77),
+                (&factor * 35_u32, &factor * 77_u32),
                 (factor.clone(), BigInt::from(3)),
                 (BigInt::from(3), factor),
             ];
@@ -196,8 +196,8 @@ fn every_real_allocation_is_reserved_and_each_denial_releases_temporaries() {
         (BigInt::from(12), BigInt::from(18), 0),
         (factor.clone(), &factor + 1, 4),
         (BigInt::one(), factor.clone(), 3),
-        (&factor * 35, &factor * 77, 8),
-        (&factor * 35, -(&factor * 77), 9),
+        (&factor * 35_u32, &factor * 77_u32, 8),
+        (&factor * 35_u32, -(&factor * 77_u32), 9),
         (BigInt::from(i128::MIN), BigInt::from(-1), 1),
         (BigInt::from(i128::MIN), BigInt::from(i128::MIN), 3),
     ];
