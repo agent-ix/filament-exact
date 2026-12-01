@@ -16,8 +16,9 @@ use core::cmp::Ordering;
 use core::fmt;
 use ix_trace_rs::implements;
 
-use crate::integer::{Integer, IntegerInterval, NonZeroInteger};
+use crate::integer::{Integer, IntegerInterval, IntegerReserveError, NonZeroInteger};
 use crate::numeric::ArithmeticOperator;
+use crate::reservation::Reservation;
 
 /// A reduced rational: positive denominator, `gcd(numerator, denominator) = 1`,
 /// and zero is exactly `0/1`. Construction is the only way to obtain one.
@@ -31,6 +32,18 @@ pub struct Rational {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("zero rational denominator")]
 pub struct ZeroDenominator;
+
+/// Reserved rational construction refused its denominator or storage.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[implements("FR-416-AC-4")]
+pub enum RationalReserveError {
+    /// The denominator was zero, before any storage request.
+    #[error(transparent)]
+    ZeroDenominator(#[from] ZeroDenominator),
+    /// The caller denied storage or the allocator refused an admitted block.
+    #[error(transparent)]
+    Reserve(#[from] IntegerReserveError),
+}
 
 impl Rational {
     #[implements("FR-379-AC-8")]
@@ -46,6 +59,61 @@ impl Rational {
             return Err(ZeroDenominator);
         }
         Ok(Self::reduce(numerator, denominator))
+    }
+
+    /// Normalize borrowed `numerator/denominator`, admitting every temporary
+    /// and result limb block through the caller's existing `reservation`.
+    /// The result is reduced with a positive denominator; zero is `0/1`.
+    /// Neither input is changed or cloned. Zero and inline arithmetic request
+    /// no storage, except where an intermediate exceeds the inline range.
+    ///
+    /// This controls allocation admission, not work or cancellation. Before
+    /// calling, the caller bounds admitted input sizes and prepays a finite
+    /// conservative bound for gcd, division and sign normalization work. The
+    /// caller checks its original cancellation handle before and after the
+    /// call and may also poll it inside `reserve`. Allocation-free work has no
+    /// cancellation callback. A reservation retains its precise denial cause
+    /// externally; [`crate::ReservationDenied`] itself carries no cause.
+    ///
+    /// # Errors
+    ///
+    /// [`RationalReserveError::ZeroDenominator`] before any storage request
+    /// for a zero denominator, including `0/0`. [`RationalReserveError::Reserve`]
+    /// preserves the Integer owner's denial or allocation details. Failure
+    /// returns no partial rational and releases temporary storage; prior
+    /// reservation admissions are not refunded.
+    #[implements(
+        "FR-416-AC-1",
+        "FR-416-AC-2",
+        "FR-416-AC-3",
+        "FR-416-AC-4",
+        "FR-416-AC-5"
+    )]
+    pub fn new_reserved(
+        numerator: &Integer,
+        denominator: &Integer,
+        reservation: &mut (impl Reservation + ?Sized),
+    ) -> Result<Self, RationalReserveError> {
+        if denominator.is_zero() {
+            return Err(ZeroDenominator.into());
+        }
+        if numerator.is_zero() {
+            return Ok(Self::from_integer(Integer::zero()));
+        }
+        let divisor = numerator.gcd_reserved(denominator, reservation)?;
+        // Divide both parts by a gcd with the denominator's sign. In particular,
+        // this avoids unreserved negation of a large part or inline minimum.
+        let divisor = if denominator.is_negative() {
+            divisor.mul_reserved(&Integer::from(-1_i64), reservation)?
+        } else {
+            divisor
+        };
+        // The nonzero denominator makes the gcd nonzero; its sign is immaterial.
+        let divisor = NonZeroInteger::from_proven_nonzero(&divisor);
+        Ok(Self {
+            numerator: numerator.exact_div_reserved(divisor, reservation)?,
+            denominator: denominator.exact_div_reserved(divisor, reservation)?,
+        })
     }
 
     /// Reduce a fraction whose denominator is known to be nonzero.

@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Reserved Rational construction (FR-416), with independent BigInt arithmetic
+//! and allocator measurements outside fixture and oracle construction.
+
+use filament_exact::{
+    Integer, IntegerReserveError, Rational, RationalReserveError, Reservation, ReservationDenied,
+    ZeroDenominator,
+};
+use ix_trace_rs::trace;
+use num_bigint::BigInt;
+use num_integer::Integer as _;
+use num_traits::{One, Signed};
+
+#[derive(Debug, PartialEq)]
+enum Cause {
+    Cancelled,
+    Storage,
+}
+
+struct Provision {
+    remaining: usize,
+    fail_at: Option<usize>,
+    cause: Option<Cause>,
+    attempts: usize,
+    blocks: [usize; 16],
+    admitted: usize,
+}
+
+impl Provision {
+    fn new(remaining: usize) -> Self {
+        Self {
+            remaining,
+            fail_at: None,
+            cause: None,
+            attempts: 0,
+            blocks: [0; 16],
+            admitted: 0,
+        }
+    }
+}
+
+impl Reservation for Provision {
+    fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
+        let index = self.attempts;
+        self.attempts += 1;
+        if self.fail_at == Some(index) {
+            self.cause = Some(Cause::Cancelled);
+            return Err(ReservationDenied);
+        }
+        if bytes > self.remaining {
+            self.cause = Some(Cause::Storage);
+            return Err(ReservationDenied);
+        }
+        self.blocks[index] = bytes;
+        self.remaining -= bytes;
+        self.admitted += bytes;
+        Ok(())
+    }
+}
+
+fn measure<T>(call: impl FnOnce() -> T) -> (T, allocation_counter::AllocationInfo) {
+    let mut result = None;
+    let info = allocation_counter::measure(|| result = Some(call()));
+    (result.expect("measurement completed"), info)
+}
+
+fn integer(value: &BigInt) -> Integer {
+    value.to_string().parse().expect("canonical fixture")
+}
+
+fn check_oracle(numerator: &BigInt, denominator: &BigInt) {
+    let (n, d) = (integer(numerator), integer(denominator));
+    let value = Rational::new_reserved(&n, &d, &mut Provision::new(usize::MAX))
+        .expect("admitted nonzero denominator");
+    let divisor = numerator.gcd(denominator);
+    let signed_divisor = if denominator.is_negative() {
+        -divisor
+    } else {
+        divisor
+    };
+    let expected_n = numerator / &signed_divisor;
+    let expected_d = denominator / &signed_divisor;
+    assert_eq!(value.numerator().as_big(), &expected_n);
+    assert_eq!(value.denominator().as_big(), &expected_d);
+    assert!(value.denominator().as_big().is_positive());
+    assert_eq!(
+        value.numerator().as_big().gcd(value.denominator().as_big()),
+        BigInt::one()
+    );
+    assert_eq!(
+        value.numerator().as_big() * denominator,
+        numerator * value.denominator().as_big()
+    );
+    assert_eq!(Rational::new(n, d).expect("legacy constructor"), value);
+}
+
+#[test]
+#[trace("FR-416-AC-1")]
+fn zero_denominator_precedes_reservation_and_zero_numerator_is_canonical() {
+    let large: Integer = "340282366920938463463374607431768211456".parse().unwrap();
+    for numerator in [Integer::zero(), Integer::one(), large] {
+        let mut denied = Provision::new(0);
+        let (result, info) =
+            measure(|| Rational::new_reserved(&numerator, &Integer::zero(), &mut denied));
+        assert_eq!(
+            result,
+            Err(RationalReserveError::ZeroDenominator(ZeroDenominator))
+        );
+        assert_eq!(denied.attempts, 0);
+        assert_eq!(info.count_total, 0);
+    }
+    for denominator in [
+        Integer::one(),
+        Integer::from(-1_i64),
+        Integer::from(i128::MIN),
+        "-340282366920938463463374607431768211456".parse().unwrap(),
+    ] {
+        let mut denied = Provision::new(0);
+        let (result, info) =
+            measure(|| Rational::new_reserved(&Integer::zero(), &denominator, &mut denied));
+        let value = result.expect("zero numerator requests nothing");
+        assert_eq!(value.numerator(), &Integer::zero());
+        assert_eq!(value.denominator(), &Integer::one());
+        assert_eq!(denied.attempts, 0);
+        assert_eq!(info.count_total, 0);
+    }
+}
+
+#[test]
+#[trace("FR-416-AC-2")]
+fn small_signs_and_inline_boundaries_match_independent_arithmetic() {
+    for numerator in -24_i64..=24 {
+        for denominator in -24_i64..=24 {
+            if denominator != 0 {
+                check_oracle(&numerator.into(), &denominator.into());
+            }
+        }
+    }
+    let min = BigInt::from(i128::MIN);
+    let max = BigInt::from(i128::MAX);
+    let values = [
+        min.clone() - 1,
+        min.clone(),
+        min + 1,
+        max.clone(),
+        max.clone() + 1,
+        max + 2,
+        BigInt::from(-1),
+        BigInt::from(1),
+        BigInt::from(2),
+    ];
+    for numerator in &values {
+        for denominator in &values {
+            check_oracle(numerator, denominator);
+        }
+    }
+}
+
+#[test]
+#[trace("FR-416-AC-2")]
+fn large_reduced_unreduced_and_coprime_parts_match_independent_arithmetic() {
+    // A fixed generator gives reproducible, varied multi-limb values without
+    // introducing a second normalization algorithm or a property-test dependency.
+    let mut state = 0x7218_9afe_2301_875d_u64;
+    for bits in [129_usize, 191, 256, 513, 1024] {
+        for _ in 0..8 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let factor = (BigInt::one() << bits) + BigInt::from(state | 1);
+            let cases = [
+                (factor.clone(), &factor + 1),
+                (&factor * 35_u32, &factor * 77_u32),
+                (factor.clone(), BigInt::from(3)),
+                (BigInt::from(3), factor),
+            ];
+            for (n, d) in cases {
+                for negative_n in [false, true] {
+                    for negative_d in [false, true] {
+                        check_oracle(
+                            &if negative_n { -&n } else { n.clone() },
+                            &if negative_d { -&d } else { d.clone() },
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[trace("FR-416-AC-3")]
+fn every_real_allocation_is_reserved_and_each_denial_releases_temporaries() {
+    let factor = (BigInt::one() << 256_usize) + BigInt::from(17);
+    // Expected block counts name the actual owner paths: gcd (2), sign
+    // multiplication (1 when large), short division (1), long division (3).
+    let cases = [
+        (BigInt::from(12), BigInt::from(18), 0),
+        (factor.clone(), &factor + 1, 4),
+        (BigInt::one(), factor.clone(), 3),
+        (&factor * 35_u32, &factor * 77_u32, 8),
+        (&factor * 35_u32, -(&factor * 77_u32), 9),
+        (BigInt::from(i128::MIN), BigInt::from(-1), 1),
+        (BigInt::from(i128::MIN), BigInt::from(i128::MIN), 3),
+    ];
+    for (numerator, denominator, blocks) in cases {
+        let (n, d) = (integer(&numerator), integer(&denominator));
+        let mut recording = Provision::new(usize::MAX);
+        // Exercise the ?Sized reservation interface as well as concrete callers.
+        let reservation: &mut dyn Reservation = &mut recording;
+        let (result, info) = measure(|| Rational::new_reserved(&n, &d, reservation));
+        let expected = result.expect("recording provision");
+        assert_eq!(recording.attempts, blocks);
+        assert_eq!(info.count_total, blocks as u64);
+        assert_eq!(info.bytes_total, recording.admitted as u64);
+
+        let mut exact = Provision::new(recording.admitted);
+        assert_eq!(Rational::new_reserved(&n, &d, &mut exact), Ok(expected));
+        assert_eq!(exact.remaining, 0);
+
+        for index in 0..blocks {
+            let mut cancelled = Provision::new(usize::MAX);
+            cancelled.fail_at = Some(index);
+            let (result, info) = measure(|| Rational::new_reserved(&n, &d, &mut cancelled));
+            assert_eq!(
+                result,
+                Err(RationalReserveError::Reserve(IntegerReserveError::Denied))
+            );
+            assert_eq!(cancelled.attempts, index + 1);
+            assert_eq!(cancelled.cause, Some(Cause::Cancelled));
+            assert_eq!(info.bytes_total, cancelled.admitted as u64);
+            assert_eq!(info.count_total, index as u64);
+            assert_eq!(info.bytes_current, 0, "temporary storage released");
+
+            let prefix: usize = recording.blocks[..=index].iter().sum();
+            let mut short = Provision::new(prefix - 1);
+            let (result, info) = measure(|| Rational::new_reserved(&n, &d, &mut short));
+            assert_eq!(
+                result,
+                Err(RationalReserveError::Reserve(IntegerReserveError::Denied))
+            );
+            assert_eq!(short.attempts, index + 1);
+            assert_eq!(short.cause, Some(Cause::Storage));
+            assert_eq!(info.bytes_total, short.admitted as u64);
+            assert_eq!(info.count_total, index as u64);
+            assert_eq!(info.bytes_current, 0);
+            assert_eq!(n.as_big(), &numerator, "borrowed numerator retained");
+            assert_eq!(d.as_big(), &denominator, "borrowed denominator retained");
+        }
+    }
+}
+
+#[test]
+#[trace("FR-416-AC-4")]
+fn owner_failure_conversion_preserves_typed_allocation_details() {
+    for requested in [1, 16, usize::MAX] {
+        let owner = IntegerReserveError::Allocation { requested };
+        assert_eq!(
+            RationalReserveError::from(owner),
+            RationalReserveError::Reserve(IntegerReserveError::Allocation { requested })
+        );
+    }
+    assert_eq!(
+        RationalReserveError::from(IntegerReserveError::Denied),
+        RationalReserveError::Reserve(IntegerReserveError::Denied)
+    );
+    assert_eq!(
+        RationalReserveError::from(ZeroDenominator),
+        RationalReserveError::ZeroDenominator(ZeroDenominator)
+    );
+}
