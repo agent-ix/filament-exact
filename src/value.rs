@@ -454,7 +454,9 @@ impl ValueType {
     /// admits a `Value::Enum` exactly when the shape's own ranked list agrees
     /// with the member's claimed rank for its variant: a
     /// pure lookup against the shape, no declaration lookup needed. A map
-    /// value is admitted by its exact declared `MapType`.
+    /// value is admitted by its exact declared `MapType`. A collection admits
+    /// an unavailable occurrence marker only when its kind is `Sequence`.
+    #[implements("FSpec-FR-144-AC-29")]
     pub fn admits(&self, value: &Value) -> bool {
         match (self, value) {
             (Self::Boolean, Value::Boolean(_)) | (Self::Integer, Value::Integer(_)) => true,
@@ -481,6 +483,10 @@ impl ValueType {
             }
             (Self::Collection(declared), Value::Collection(collection)) => {
                 collection.collection_type() == &**declared
+                    && (declared.kind() == crate::collection::CollectionKind::Sequence
+                        || collection.elements().iter().all(|element| {
+                            !matches!(element, Value::UnavailableSequenceOccurrence)
+                        }))
             }
             (Self::Map(declared), Value::Map(map)) => {
                 map.map_type() == &**declared
@@ -548,6 +554,7 @@ impl ValueType {
                 | Value::Union(_)
                 | Value::Collection(_)
                 | Value::Map(_)
+                | Value::UnavailableSequenceOccurrence
                 | Value::Reference(_),
             ) => false,
         }
@@ -575,6 +582,12 @@ impl ValueType {
 /// filament:canonical
 #[derive(Clone)]
 pub enum Value {
+    /// A sequence position whose observed value is unavailable.
+    ///
+    /// This marker is valid only as a direct element of a `Sequence`. It is
+    /// not a value of any scalar or nested type; callers must stop with their
+    /// own unavailable-observation outcome when evaluation reads it.
+    UnavailableSequenceOccurrence,
     /// A Boolean.
     Boolean(bool),
     /// A mathematical integer of `Integer` or `Int[..]`.
@@ -621,6 +634,13 @@ pub enum Value {
 }
 
 impl Value {
+    /// Construct a marker for one observed sequence position without an
+    /// available value.
+    #[implements("FSpec-FR-144-AC-29")]
+    pub const fn unavailable_sequence_occurrence() -> Self {
+        Self::UnavailableSequenceOccurrence
+    }
+
     /// A conservative byte estimate of the heap storage retained by this
     /// value graph. It includes inline storage for this root value, owned
     /// allocation capacities, and the control storage for Arc-backed nodes.
@@ -777,7 +797,11 @@ impl Value {
                         }
                         bytes = bytes.saturating_add(map.occ().retained_bytes());
                     }
-                    Self::Boolean(_) | Self::Float(_) | Self::Uuid(_) | Self::Timestamp(_) => {}
+                    Self::Boolean(_)
+                    | Self::Float(_)
+                    | Self::Uuid(_)
+                    | Self::Timestamp(_)
+                    | Self::UnavailableSequenceOccurrence => {}
                 },
                 Task::Type(value_type) => match value_type {
                     ValueType::Int(interval) => {
@@ -848,7 +872,9 @@ impl Value {
 
     /// `occ(v)` of `filament.value.accounting/v1`: one for the value itself plus
     /// every nested occurrence, with `absent` and `null` slots counting zero
-    /// and a bag occurrence counted once per multiplicity.
+    /// and a bag occurrence counted once per multiplicity. The unavailable
+    /// sequence marker contributes zero because it carries no value.
+    #[implements("FSpec-FR-144-AC-29")]
     pub fn occ(&self) -> Integer {
         match self {
             Self::Option(option) => option.occ.clone(),
@@ -872,6 +898,7 @@ impl Value {
             | Self::Enum(_)
             | Self::Population(_)
             | Self::Reference(_) => Integer::one(),
+            Self::UnavailableSequenceOccurrence => Integer::zero(),
         }
     }
 }
@@ -922,7 +949,8 @@ fn defer_node(pending: &mut Vec<Value>, value: Value) {
         | Value::Timestamp(_)
         | Value::Enum(_)
         | Value::Population(_)
-        | Value::Reference(_) => {}
+        | Value::Reference(_)
+        | Value::UnavailableSequenceOccurrence => {}
     }
 }
 
@@ -985,7 +1013,8 @@ fn release_children(node: Value, pending: &mut Vec<Value>) {
         | Value::Timestamp(_)
         | Value::Enum(_)
         | Value::Population(_)
-        | Value::Reference(_) => {}
+        | Value::Reference(_)
+        | Value::UnavailableSequenceOccurrence => {}
     }
 }
 
@@ -1248,6 +1277,9 @@ fn schedule_value<'a>(stack: &mut Vec<Step<'a>>, value: &'a Value) {
         Value::Enum(leaf) => ("Enum", leaf),
         Value::Population(leaf) => ("Population", leaf),
         Value::Reference(leaf) => ("Reference", leaf),
+        Value::UnavailableSequenceOccurrence => {
+            return schedule(stack, [Step::Text("UnavailableSequenceOccurrence")]);
+        }
         Value::Option(option) => {
             // Destructured whole, so a new field cannot be left out of the
             // output without a compile error, as the derive guaranteed.

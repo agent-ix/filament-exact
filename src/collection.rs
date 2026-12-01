@@ -34,6 +34,7 @@ use alloc::sync::Arc;
 use alloc::{boxed::Box, vec::Vec};
 use core::cell::Cell;
 use core::cmp::Ordering;
+use ix_trace_rs::implements;
 
 use crate::accounting::{length_amount, Charge, ChargePoint, LimitKind, Meter};
 use crate::equality::plan_membership_pairs;
@@ -186,6 +187,15 @@ impl CollectionType {
     /// The declared bound; `None` for an unbounded collection type.
     pub fn bound(&self) -> Option<CardinalityBound> {
         self.bound
+    }
+}
+
+/// Whether an occurrence is valid in this collection's declared element slot.
+#[implements("FSpec-FR-144-AC-29")]
+fn admits_element(collection_type: &CollectionType, value: &Value) -> bool {
+    match value {
+        Value::UnavailableSequenceOccurrence => collection_type.kind == CollectionKind::Sequence,
+        _ => collection_type.element.admits(value),
     }
 }
 
@@ -399,7 +409,8 @@ impl CollectionValue {
     /// The canonical representation: occurrence order for a sequence,
     /// first-occurrence member order for an ordered set, ascending
     /// canonical key for a set, and ascending key listing each occurrence
-    /// for a bag.
+    /// for a bag. A sequence's `UnavailableSequenceOccurrence` entries retain
+    /// their position and do not carry an element value.
     pub fn elements(&self) -> &[Value] {
         &self.elements
     }
@@ -478,7 +489,7 @@ fn construct(
     for element in elements {
         meter.charge(Charge::new(ChargePoint::CollectionElement))?;
         let value = element(meter).into_stop()?;
-        if !collection_type.element.admits(&value) {
+        if !admits_element(collection_type, &value) {
             return Err(Stop::Refused(Refusal::CheckedInvariant {
                 cause: CheckedInvariantCause::CollectionElementNotAdmitted,
             }));
@@ -502,7 +513,7 @@ pub fn form_collection(
 ) -> Result<Outcome<Value>, ConstructionRefusal> {
     if let Some(index) = occurrences
         .iter()
-        .position(|value| !collection_type.element.admits(value))
+        .position(|value| !admits_element(collection_type, value))
     {
         return Err(ConstructionRefusal {
             component: Component::Element(index),
@@ -541,17 +552,22 @@ pub fn build_typed_prestate(
         });
     };
     for (index, value) in occurrences.iter().enumerate() {
-        if !collection_type.element.admits(value) {
+        if !admits_element(collection_type, value) {
             return Err(ConstructionRefusal {
                 component: Component::Element(index),
                 cause: ConstructionCause::TypeMismatch,
             });
         }
-        if let Err(cause) = authority(&collection_type.element, value) {
-            return Err(ConstructionRefusal {
-                component: Component::Element(index),
-                cause,
-            });
+        match value {
+            Value::UnavailableSequenceOccurrence => {}
+            _ => {
+                if let Err(cause) = authority(&collection_type.element, value) {
+                    return Err(ConstructionRefusal {
+                        component: Component::Element(index),
+                        cause,
+                    });
+                }
+            }
         }
     }
     form_collection(collection_type, occurrences, meter)
@@ -589,17 +605,22 @@ pub fn inspect_typed_poststate<'a>(
     };
     let elements = collection.elements();
     for (index, element) in elements.iter().enumerate() {
-        if !collection_type.element.admits(element) {
+        if !admits_element(collection_type, element) {
             return Err(ConstructionRefusal {
                 component: Component::Element(index),
                 cause: ConstructionCause::TypeMismatch,
             });
         }
-        if let Err(cause) = authority(&collection_type.element, element) {
-            return Err(ConstructionRefusal {
-                component: Component::Element(index),
-                cause,
-            });
+        match element {
+            Value::UnavailableSequenceOccurrence => {}
+            _ => {
+                if let Err(cause) = authority(&collection_type.element, element) {
+                    return Err(ConstructionRefusal {
+                        component: Component::Element(index),
+                        cause,
+                    });
+                }
+            }
         }
     }
     if collection_type.kind == CollectionKind::OrderedSet {
@@ -864,6 +885,86 @@ mod tests {
         let outcome = form_collection(&collection_type, vec![], &mut meter).unwrap();
         let value = outcome.completed().expect("within bound");
         assert_eq!(value.occ(), Integer::one());
+    }
+
+    /// A supplied unavailable occurrence keeps its sequence position and
+    /// contributes to cardinality while carrying no nested value occurrence.
+    #[trace("FSpec-TC-1482", "FSpec-FR-144-AC-29")]
+    #[test]
+    fn sequence_preserves_an_unavailable_occurrence_position() {
+        let bound = CardinalityBound::new(0, 3).expect("ordered bound");
+        let collection_type =
+            CollectionType::new(CollectionKind::Sequence, ValueType::Integer, Some(bound));
+        let unavailable = Value::unavailable_sequence_occurrence();
+        assert!(!ValueType::Integer.admits(&unavailable));
+        let value = form_collection(
+            &collection_type,
+            vec![Value::Integer(Integer::one()), unavailable],
+            &mut generous_meter(),
+        )
+        .expect("both elements are admitted")
+        .completed()
+        .expect("two occurrences fit the bound");
+        let Value::Collection(collection) = &value else {
+            panic!("the completed value is a collection");
+        };
+        assert_eq!(collection.elements().len(), 2);
+        assert!(matches!(
+            collection.elements(),
+            [Value::Integer(_), Value::UnavailableSequenceOccurrence]
+        ));
+        assert_eq!(collection.occ(), &Integer::from(2_i64));
+        assert!(ValueType::collection(collection_type).admits(&value));
+    }
+
+    /// The marker is a sequence position, never a set member value.
+    #[trace("FSpec-TC-1482", "FSpec-FR-144-AC-29")]
+    #[test]
+    fn non_sequence_collections_refuse_an_unavailable_occurrence() {
+        for kind in [
+            CollectionKind::Set,
+            CollectionKind::Bag,
+            CollectionKind::OrderedSet,
+        ] {
+            let collection_type = CollectionType::new(kind, ValueType::Integer, None);
+            let refusal = form_collection(
+                &collection_type,
+                vec![Value::unavailable_sequence_occurrence()],
+                &mut generous_meter(),
+            )
+            .expect_err("a non-sequence collection cannot carry an unavailable member");
+            assert_eq!(refusal.component, Component::Element(0));
+            assert_eq!(refusal.cause, ConstructionCause::TypeMismatch);
+        }
+    }
+
+    /// An unavailable sequence position counts against the upper cardinality bound.
+    #[trace("FSpec-TC-1482", "FSpec-FR-144-AC-29")]
+    #[test]
+    fn sequence_with_unavailable_occurrence_refuses_above_maximum() {
+        let bound = CardinalityBound::new(0, 3).expect("ordered bound");
+        let collection_type =
+            CollectionType::new(CollectionKind::Sequence, ValueType::Integer, Some(bound));
+        let result = form_collection(
+            &collection_type,
+            vec![
+                Value::Integer(Integer::one()),
+                Value::Integer(Integer::from(2_i64)),
+                Value::Integer(Integer::from(3_i64)),
+                Value::unavailable_sequence_occurrence(),
+            ],
+            &mut generous_meter(),
+        )
+        .expect("the supplied entries have sequence element forms");
+        assert!(matches!(
+            result,
+            Outcome::Refused(Refusal::CardinalityOutOfBound {
+                kind: CollectionKind::Sequence,
+                violation: BoundViolation::AboveMaximum,
+                count: 4,
+                ..
+            })
+        ));
     }
 
     /// Trace: FR-369-AC-2

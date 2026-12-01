@@ -182,7 +182,8 @@ impl Value {
                 | Value::Timestamp(_)
                 | Value::Enum(_)
                 | Value::Population(_)
-                | Value::Reference(_) => ValueChildren::Empty,
+                | Value::Reference(_)
+                | Value::UnavailableSequenceOccurrence => ValueChildren::Empty,
             },
             visit,
         )
