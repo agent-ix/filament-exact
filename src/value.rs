@@ -455,6 +455,7 @@ impl ValueType {
     /// with the member's claimed rank for its variant: a
     /// pure lookup against the shape, no declaration lookup needed. A map
     /// value is admitted by its exact declared `MapType`.
+    #[implements("FSpec-FR-144-AC-29")]
     pub fn admits(&self, value: &Value) -> bool {
         match (self, value) {
             (Self::Boolean, Value::Boolean(_)) | (Self::Integer, Value::Integer(_)) => true,
@@ -481,6 +482,10 @@ impl ValueType {
             }
             (Self::Collection(declared), Value::Collection(collection)) => {
                 collection.collection_type() == &**declared
+                    && (declared.kind() == crate::collection::CollectionKind::Sequence
+                        || collection.elements().iter().all(|element| {
+                            !matches!(element, Value::UnavailableSequenceOccurrence)
+                        }))
             }
             (Self::Map(declared), Value::Map(map)) => {
                 map.map_type() == &**declared
@@ -548,6 +553,7 @@ impl ValueType {
                 | Value::Union(_)
                 | Value::Collection(_)
                 | Value::Map(_)
+                | Value::UnavailableSequenceOccurrence
                 | Value::Reference(_),
             ) => false,
         }
@@ -575,6 +581,12 @@ impl ValueType {
 /// filament:canonical
 #[derive(Clone)]
 pub enum Value {
+    /// A sequence position whose observed value is unavailable.
+    ///
+    /// This marker is valid only as a direct element of a `Sequence`. It is
+    /// not a value of any scalar or nested type; callers must stop with their
+    /// own unavailable-observation outcome when evaluation reads it.
+    UnavailableSequenceOccurrence,
     /// A Boolean.
     Boolean(bool),
     /// A mathematical integer of `Integer` or `Int[..]`.
@@ -621,6 +633,13 @@ pub enum Value {
 }
 
 impl Value {
+    /// Construct a marker for one observed sequence position without an
+    /// available value.
+    #[implements("FSpec-FR-144-AC-29")]
+    pub const fn unavailable_sequence_occurrence() -> Self {
+        Self::UnavailableSequenceOccurrence
+    }
+
     /// A conservative byte estimate of the heap storage retained by this
     /// value graph. It includes inline storage for this root value, owned
     /// allocation capacities, and the control storage for Arc-backed nodes.
@@ -777,7 +796,11 @@ impl Value {
                         }
                         bytes = bytes.saturating_add(map.occ().retained_bytes());
                     }
-                    Self::Boolean(_) | Self::Float(_) | Self::Uuid(_) | Self::Timestamp(_) => {}
+                    Self::Boolean(_)
+                    | Self::Float(_)
+                    | Self::Uuid(_)
+                    | Self::Timestamp(_)
+                    | Self::UnavailableSequenceOccurrence => {}
                 },
                 Task::Type(value_type) => match value_type {
                     ValueType::Int(interval) => {
@@ -872,6 +895,7 @@ impl Value {
             | Self::Enum(_)
             | Self::Population(_)
             | Self::Reference(_) => Integer::one(),
+            Self::UnavailableSequenceOccurrence => Integer::zero(),
         }
     }
 }
@@ -922,7 +946,8 @@ fn defer_node(pending: &mut Vec<Value>, value: Value) {
         | Value::Timestamp(_)
         | Value::Enum(_)
         | Value::Population(_)
-        | Value::Reference(_) => {}
+        | Value::Reference(_)
+        | Value::UnavailableSequenceOccurrence => {}
     }
 }
 
@@ -985,7 +1010,8 @@ fn release_children(node: Value, pending: &mut Vec<Value>) {
         | Value::Timestamp(_)
         | Value::Enum(_)
         | Value::Population(_)
-        | Value::Reference(_) => {}
+        | Value::Reference(_)
+        | Value::UnavailableSequenceOccurrence => {}
     }
 }
 
@@ -1231,6 +1257,10 @@ fn schedule<'a, const N: usize>(stack: &mut Vec<Step<'a>>, steps: [Step<'a>; N])
 
 /// Push the steps that print one value, outermost name first.
 fn schedule_value<'a>(stack: &mut Vec<Step<'a>>, value: &'a Value) {
+    if matches!(value, Value::UnavailableSequenceOccurrence) {
+        stack.push(Step::Text("UnavailableSequenceOccurrence"));
+        return;
+    }
     let (name, leaf): (&'static str, &'a dyn fmt::Debug) = match value {
         Value::Boolean(leaf) => ("Boolean", leaf),
         Value::Integer(leaf) => ("Integer", leaf),

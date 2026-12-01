@@ -249,6 +249,7 @@ fn leaf<'a>(
             | Value::Enum(_)
             | Value::Population(_)
             | Value::Reference(_)
+            | Value::UnavailableSequenceOccurrence
             | Value::Option(_)
             | Value::Composite(_)
             | Value::Union(_)
