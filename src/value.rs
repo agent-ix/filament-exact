@@ -872,7 +872,8 @@ impl Value {
 
     /// `occ(v)` of `filament.value.accounting/v1`: one for the value itself plus
     /// every nested occurrence, with `absent` and `null` slots counting zero
-    /// and a bag occurrence counted once per multiplicity.
+    /// and a bag occurrence counted once per multiplicity. The unavailable
+    /// sequence marker contributes zero because it carries no value.
     pub fn occ(&self) -> Integer {
         match self {
             Self::Option(option) => option.occ.clone(),
