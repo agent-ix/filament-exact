@@ -97,9 +97,7 @@ fn check_oracle(numerator: &BigInt, denominator: &BigInt) {
 #[test]
 #[trace("FR-416-AC-1")]
 fn zero_denominator_precedes_reservation_and_zero_numerator_is_canonical() {
-    let large: Integer = "340282366920938463463374607431768211456"
-        .parse()
-        .unwrap();
+    let large: Integer = "340282366920938463463374607431768211456".parse().unwrap();
     for numerator in [Integer::zero(), Integer::one(), large] {
         let mut denied = Provision::new(0);
         let (result, info) =
@@ -115,9 +113,7 @@ fn zero_denominator_precedes_reservation_and_zero_numerator_is_canonical() {
         Integer::one(),
         Integer::from(-1_i64),
         Integer::from(i128::MIN),
-        "-340282366920938463463374607431768211456"
-            .parse()
-            .unwrap(),
+        "-340282366920938463463374607431768211456".parse().unwrap(),
     ] {
         let mut denied = Provision::new(0);
         let (result, info) =
