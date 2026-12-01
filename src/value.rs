@@ -874,6 +874,7 @@ impl Value {
     /// every nested occurrence, with `absent` and `null` slots counting zero
     /// and a bag occurrence counted once per multiplicity. The unavailable
     /// sequence marker contributes zero because it carries no value.
+    #[implements("FSpec-FR-144-AC-29")]
     pub fn occ(&self) -> Integer {
         match self {
             Self::Option(option) => option.occ.clone(),

@@ -34,6 +34,7 @@ use alloc::sync::Arc;
 use alloc::{boxed::Box, vec::Vec};
 use core::cell::Cell;
 use core::cmp::Ordering;
+use ix_trace_rs::implements;
 
 use crate::accounting::{length_amount, Charge, ChargePoint, LimitKind, Meter};
 use crate::equality::plan_membership_pairs;
@@ -190,6 +191,7 @@ impl CollectionType {
 }
 
 /// Whether an occurrence is valid in this collection's declared element slot.
+#[implements("FSpec-FR-144-AC-29")]
 fn admits_element(collection_type: &CollectionType, value: &Value) -> bool {
     match value {
         Value::UnavailableSequenceOccurrence => collection_type.kind == CollectionKind::Sequence,
@@ -919,15 +921,50 @@ mod tests {
     #[trace("FSpec-TC-1482", "FSpec-FR-144-AC-29")]
     #[test]
     fn non_sequence_collections_refuse_an_unavailable_occurrence() {
-        let collection_type = CollectionType::new(CollectionKind::Set, ValueType::Integer, None);
-        let refusal = form_collection(
+        for kind in [
+            CollectionKind::Set,
+            CollectionKind::Bag,
+            CollectionKind::OrderedSet,
+        ] {
+            let collection_type = CollectionType::new(kind, ValueType::Integer, None);
+            let refusal = form_collection(
+                &collection_type,
+                vec![Value::unavailable_sequence_occurrence()],
+                &mut generous_meter(),
+            )
+            .expect_err("a non-sequence collection cannot carry an unavailable member");
+            assert_eq!(refusal.component, Component::Element(0));
+            assert_eq!(refusal.cause, ConstructionCause::TypeMismatch);
+        }
+    }
+
+    /// An unavailable sequence position counts against the upper cardinality bound.
+    #[trace("FSpec-TC-1482", "FSpec-FR-144-AC-29")]
+    #[test]
+    fn sequence_with_unavailable_occurrence_refuses_above_maximum() {
+        let bound = CardinalityBound::new(0, 3).expect("ordered bound");
+        let collection_type =
+            CollectionType::new(CollectionKind::Sequence, ValueType::Integer, Some(bound));
+        let result = form_collection(
             &collection_type,
-            vec![Value::unavailable_sequence_occurrence()],
+            vec![
+                Value::Integer(Integer::one()),
+                Value::Integer(Integer::from(2_i64)),
+                Value::Integer(Integer::from(3_i64)),
+                Value::unavailable_sequence_occurrence(),
+            ],
             &mut generous_meter(),
         )
-        .expect_err("a set cannot carry an unavailable member");
-        assert_eq!(refusal.component, Component::Element(0));
-        assert_eq!(refusal.cause, ConstructionCause::TypeMismatch);
+        .expect("the supplied entries have sequence element forms");
+        assert!(matches!(
+            result,
+            Outcome::Refused(Refusal::CardinalityOutOfBound {
+                kind: CollectionKind::Sequence,
+                violation: BoundViolation::AboveMaximum,
+                count: 4,
+                ..
+            })
+        ));
     }
 
     /// Trace: FR-369-AC-2
