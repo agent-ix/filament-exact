@@ -1257,10 +1257,6 @@ fn schedule<'a, const N: usize>(stack: &mut Vec<Step<'a>>, steps: [Step<'a>; N])
 
 /// Push the steps that print one value, outermost name first.
 fn schedule_value<'a>(stack: &mut Vec<Step<'a>>, value: &'a Value) {
-    if matches!(value, Value::UnavailableSequenceOccurrence) {
-        stack.push(Step::Text("UnavailableSequenceOccurrence"));
-        return;
-    }
     let (name, leaf): (&'static str, &'a dyn fmt::Debug) = match value {
         Value::Boolean(leaf) => ("Boolean", leaf),
         Value::Integer(leaf) => ("Integer", leaf),
@@ -1278,6 +1274,9 @@ fn schedule_value<'a>(stack: &mut Vec<Step<'a>>, value: &'a Value) {
         Value::Enum(leaf) => ("Enum", leaf),
         Value::Population(leaf) => ("Population", leaf),
         Value::Reference(leaf) => ("Reference", leaf),
+        Value::UnavailableSequenceOccurrence => {
+            return schedule(stack, [Step::Text("UnavailableSequenceOccurrence")]);
+        }
         Value::Option(option) => {
             // Destructured whole, so a new field cannot be left out of the
             // output without a compile error, as the derive guaranteed.
