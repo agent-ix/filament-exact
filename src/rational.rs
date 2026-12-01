@@ -82,7 +82,13 @@ impl Rational {
     /// preserves the Integer owner's denial or allocation details. Failure
     /// returns no partial rational and releases temporary storage; prior
     /// reservation admissions are not refunded.
-    #[implements("FR-416-AC-1", "FR-416-AC-2", "FR-416-AC-3", "FR-416-AC-4", "FR-416-AC-5")]
+    #[implements(
+        "FR-416-AC-1",
+        "FR-416-AC-2",
+        "FR-416-AC-3",
+        "FR-416-AC-4",
+        "FR-416-AC-5"
+    )]
     pub fn new_reserved(
         numerator: &Integer,
         denominator: &Integer,
