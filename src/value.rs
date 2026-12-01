@@ -454,7 +454,8 @@ impl ValueType {
     /// admits a `Value::Enum` exactly when the shape's own ranked list agrees
     /// with the member's claimed rank for its variant: a
     /// pure lookup against the shape, no declaration lookup needed. A map
-    /// value is admitted by its exact declared `MapType`.
+    /// value is admitted by its exact declared `MapType`. A collection admits
+    /// an unavailable occurrence marker only when its kind is `Sequence`.
     #[implements("FSpec-FR-144-AC-29")]
     pub fn admits(&self, value: &Value) -> bool {
         match (self, value) {

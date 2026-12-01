@@ -191,9 +191,10 @@ impl CollectionType {
 
 /// Whether an occurrence is valid in this collection's declared element slot.
 fn admits_element(collection_type: &CollectionType, value: &Value) -> bool {
-    matches!(value, Value::UnavailableSequenceOccurrence)
-        && collection_type.kind == CollectionKind::Sequence
-        || collection_type.element.admits(value)
+    match value {
+        Value::UnavailableSequenceOccurrence => collection_type.kind == CollectionKind::Sequence,
+        _ => collection_type.element.admits(value),
+    }
 }
 
 /// A map type `Map<K, V>[min, max]`, or the unbounded `Map<K, V>`.
@@ -406,7 +407,8 @@ impl CollectionValue {
     /// The canonical representation: occurrence order for a sequence,
     /// first-occurrence member order for an ordered set, ascending
     /// canonical key for a set, and ascending key listing each occurrence
-    /// for a bag.
+    /// for a bag. A sequence's `UnavailableSequenceOccurrence` entries retain
+    /// their position and do not carry an element value.
     pub fn elements(&self) -> &[Value] {
         &self.elements
     }
@@ -554,12 +556,15 @@ pub fn build_typed_prestate(
                 cause: ConstructionCause::TypeMismatch,
             });
         }
-        if !matches!(value, Value::UnavailableSequenceOccurrence) {
-            if let Err(cause) = authority(&collection_type.element, value) {
-                return Err(ConstructionRefusal {
-                    component: Component::Element(index),
-                    cause,
-                });
+        match value {
+            Value::UnavailableSequenceOccurrence => {}
+            _ => {
+                if let Err(cause) = authority(&collection_type.element, value) {
+                    return Err(ConstructionRefusal {
+                        component: Component::Element(index),
+                        cause,
+                    });
+                }
             }
         }
     }
@@ -604,12 +609,15 @@ pub fn inspect_typed_poststate<'a>(
                 cause: ConstructionCause::TypeMismatch,
             });
         }
-        if !matches!(element, Value::UnavailableSequenceOccurrence) {
-            if let Err(cause) = authority(&collection_type.element, element) {
-                return Err(ConstructionRefusal {
-                    component: Component::Element(index),
-                    cause,
-                });
+        match element {
+            Value::UnavailableSequenceOccurrence => {}
+            _ => {
+                if let Err(cause) = authority(&collection_type.element, element) {
+                    return Err(ConstructionRefusal {
+                        component: Component::Element(index),
+                        cause,
+                    });
+                }
             }
         }
     }
@@ -885,12 +893,11 @@ mod tests {
         let bound = CardinalityBound::new(0, 3).expect("ordered bound");
         let collection_type =
             CollectionType::new(CollectionKind::Sequence, ValueType::Integer, Some(bound));
+        let unavailable = Value::unavailable_sequence_occurrence();
+        assert!(!ValueType::Integer.admits(&unavailable));
         let value = form_collection(
             &collection_type,
-            vec![
-                Value::Integer(Integer::one()),
-                Value::unavailable_sequence_occurrence(),
-            ],
+            vec![Value::Integer(Integer::one()), unavailable],
             &mut generous_meter(),
         )
         .expect("both elements are admitted")
