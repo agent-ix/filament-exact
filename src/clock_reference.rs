@@ -539,17 +539,13 @@ impl<'a, 'b> SlotArray<'a, 'b> {
         let Some((digits, start, length)) = decimal_digits(position) else {
             return false;
         };
-        if self
+        !(self
             .cursor
             .string(Some(&digits[start..start + length]))
             .is_none_or(|value| !value.matches_expected || !value.decimal)
             || self.cursor.expect(b',').is_none()
             || self.cursor.string(None).is_none_or(|value| !value.decimal)
-            || self.cursor.expect(b']').is_none()
-        {
-            return false;
-        }
-        true
+            || self.cursor.expect(b']').is_none())
     }
 
     fn finish(self) -> bool {
