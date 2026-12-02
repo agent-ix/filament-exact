@@ -1054,7 +1054,7 @@ impl Integer {
             }
         }
         drop(y);
-        trim(&mut x);
+        trim_reserved(&mut x, reservation)?;
         shift_left_in_capacity(&mut x, common, reservation)?;
         Ok(Self::from_limbs(false, x, reservation)?)
     }

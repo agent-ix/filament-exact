@@ -308,3 +308,123 @@ fn strict_grid_membership_stops_at_each_actual_event() {
         assert_eq!(seen, denied + 1);
     }
 }
+
+fn scalar_limits() -> filament_exact::ScalarLimits {
+    filament_exact::ScalarLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+        work_units: u64::MAX,
+        result_units: u64::MAX,
+    }
+}
+
+#[trace("FR-418-AC-9")]
+#[test]
+fn funded_native_integer_arithmetic_preserves_values_and_domain_refusal() {
+    use filament_exact::{
+        evaluate_integer_arithmetic_with_funding, IntegerArithmetic, Meter, Outcome,
+    };
+    let a = Integer::one().shifted_left(160);
+    let b = Integer::from(3_i64);
+    for (operation, expected) in [
+        (IntegerArithmetic::Add(&a, &b), a.add(&b)),
+        (IntegerArithmetic::Subtract(&a, &b), a.sub(&b)),
+        (IntegerArithmetic::Multiply(&a, &b), a.mul(&b)),
+        (IntegerArithmetic::Negate(&a), a.neg()),
+    ] {
+        let actual = evaluate_integer_arithmetic_with_funding(
+            operation,
+            None,
+            &mut Meter::new(scalar_limits()),
+            &mut permit,
+        )
+        .unwrap()
+        .completed()
+        .unwrap();
+        assert_eq!(actual, expected);
+    }
+    let bound = IntegerInterval::new(Integer::zero(), Integer::one()).unwrap();
+    let refused = evaluate_integer_arithmetic_with_funding(
+        IntegerArithmetic::Add(&a, &b),
+        Some(&bound),
+        &mut Meter::new(scalar_limits()),
+        &mut permit,
+    )
+    .unwrap();
+    assert!(matches!(refused, Outcome::Refused(_)));
+}
+
+#[cfg(feature = "test-support")]
+#[trace("FR-418-AC-9")]
+#[test]
+fn funded_native_integer_arithmetic_keeps_ordered_original_meter_charges() {
+    use filament_exact::{
+        evaluate_integer_arithmetic, evaluate_integer_arithmetic_with_funding, IntegerArithmetic,
+        Meter,
+    };
+    let a = Integer::one().shifted_left(160);
+    let b = Integer::from(3_i64);
+    for operation in [
+        IntegerArithmetic::Add(&a, &b),
+        IntegerArithmetic::Negate(&a),
+        IntegerArithmetic::Multiply(&a, &b),
+    ] {
+        let mut legacy = Meter::new(scalar_limits());
+        let mut funded = Meter::new(scalar_limits());
+        let old = evaluate_integer_arithmetic(operation, None, &mut legacy)
+            .completed()
+            .unwrap();
+        let new =
+            evaluate_integer_arithmetic_with_funding(operation, None, &mut funded, &mut permit)
+                .unwrap()
+                .completed()
+                .unwrap();
+        assert_eq!(old, new);
+        assert_eq!(legacy.admitted_charges(), funded.admitted_charges());
+    }
+}
+
+#[trace("FR-418-AC-2", "FR-418-AC-9")]
+#[test]
+fn native_integer_arithmetic_stops_at_each_actual_action_and_refusal_copy() {
+    use filament_exact::{evaluate_integer_arithmetic_with_funding, IntegerArithmetic, Meter};
+    let a = Integer::one().shifted_left(160);
+    let b = Integer::from(3_i64);
+    let bound = IntegerInterval::new(Integer::zero(), Integer::one()).unwrap();
+    let mut events = 0;
+    evaluate_integer_arithmetic_with_funding(
+        IntegerArithmetic::Add(&a, &b),
+        Some(&bound),
+        &mut Meter::new(scalar_limits()),
+        &mut |_| {
+            events += 1;
+            Ok::<_, usize>(())
+        },
+    )
+    .unwrap();
+    for denied in 0..events {
+        let mut seen = 0;
+        let result = evaluate_integer_arithmetic_with_funding(
+            IntegerArithmetic::Add(&a, &b),
+            Some(&bound),
+            &mut Meter::new(scalar_limits()),
+            &mut |_| {
+                let at = seen;
+                seen += 1;
+                if at == denied {
+                    Err(at)
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(matches!(result, Err(ValueFundingError::Policy(at)) if at == denied));
+        assert_eq!(seen, denied + 1);
+    }
+}
