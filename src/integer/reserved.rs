@@ -324,6 +324,9 @@ fn mul_limbs(
         }
         return Ok(());
     }
+    // A slice copy visits its destination once; add/sub visit at most the
+    // destination length (head plus carry/borrow tail). Each bulk operation
+    // below admits that linear bound. Final trimming adds middle.len() visits.
     let (a0, a1) = a.split_at(half);
     let (b0, b1) = b.split_at(half);
     let (sum_a, rest) = scratch.split_at_mut(half + 1);

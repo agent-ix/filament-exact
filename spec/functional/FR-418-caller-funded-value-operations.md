@@ -15,7 +15,7 @@ relationships:
 
 ## Description
 
-The kernel SHALL expose caller-funded canonical value-key comparison and exact value-type membership through the existing operation owners, retaining their legacy results and relation when every request is admitted.
+The kernel SHALL expose caller-funded canonical value-key comparison and exact value-type membership and retained-type equality through the existing operation owners, retaining their legacy results and relation when every request is admitted.
 
 ## Inputs
 
@@ -39,7 +39,7 @@ The canonical `Option<Ordering>` or membership `bool`, or the original typed cal
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-418-AC-1 | All-permit funded key comparison matches legacy results for nested maps with reordered entries, numeric leaves, unlike variants, ordinary Float values without keys, and Float map keys with signed-zero bit identity. Funded membership matches legacy first-failure results for valid and invalid map types, bounds, keys and values. | Test |
+| FR-418-AC-1 | All-permit funded key comparison matches legacy results for nested maps with reordered entries, numeric leaves, unlike variants, ordinary Float values without keys, and Float map keys with signed-zero bit identity. Funded membership matches legacy first-failure results for valid and invalid map types, bounds, keys and values. Funded retained-type equality matches `ValueType::eq` for equal and unequal nested types, numeric endpoints, bounds and structural identities. | Test |
 | FR-418-AC-2 | Refusing each admitted event in turn returns the exact caller sentinel, makes no later request, and stops before the refused child traversal, leaf comparison or storage growth. Late and pre-existing cancellation are returned through that same callback without conversion to allocator errors. | Test |
 | FR-418-AC-3 | A callback using a previously consumed WorkScope and a narrowed ceiling charges that original prefix, retains successful admissions after failure and creates no fresh entitlement. | Test |
 | FR-418-AC-4 | Synthetic unrepresentable count/layout requests return Capacity before policy or allocator execution; an allocator refusal after policy admission returns Allocation with the actual requested bytes. Failed operations release temporary storage and preserve borrowed inputs. | Test |

@@ -722,8 +722,8 @@ impl ValueType {
 /// - `Clone` is shallow: a nested value is one `Arc`.
 /// - Equality and the canonical key ([`crate::plan_equality`],
 ///   [`crate::compare_keys`]) are worklist walks.
-/// - [`ValueType::admits`] reads only the outermost value, since a nested
-///   value carries a type that was checked when it was built.
+/// - [`ValueType::admits`] follows map entries with an explicit worklist;
+///   other nested values carry types checked when they were built.
 ///
 /// filament:canonical
 #[derive(Clone)]

@@ -63,6 +63,9 @@ impl<'a, E> Funding<'a, E> {
             return Ok(());
         }
         let bytes = array_bytes::<T>(capacity).map_err(retype)?;
+        // A native reallocation may copy every initialized element once.
+        // Admit that finite copy bound before asking for the new block.
+        self.work(crate::accounting::length_amount(values.len()))?;
         (self.policy)(ValueFundingRequest::Reserve { bytes }).map_err(IdentityCopyError::Policy)?;
         if !(self.native)(bytes) {
             return Err(IdentityCopyError::Allocation { requested: bytes });

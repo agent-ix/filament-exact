@@ -371,3 +371,24 @@ fn deeply_nested_maps_and_retained_types_use_bounded_native_stack() {
         .join()
         .unwrap();
 }
+
+#[trace("FR-418-AC-1", "FR-418-AC-2")]
+#[test]
+fn retained_type_equality_uses_the_same_funded_leaf_owners() {
+    let make = |upper| ValueType::option(ValueType::map(MapType::new(ValueType::String,
+        ValueType::Int(IntegerInterval::new(Integer::from(-10_i64), Integer::from(upper)).unwrap()),
+        Some(CardinalityBound::new(0, 5).unwrap())).unwrap()));
+    let left = make(10_i64);
+    let equal = make(10_i64);
+    let different = make(11_i64);
+    assert_eq!(left.same_with_funding(&equal, &mut accept), Ok(true));
+    assert_eq!(left.same_with_funding(&different, &mut accept), Ok(false));
+    let mut events = Vec::new();
+    assert_eq!(left.same_with_funding(&equal, &mut |event| { events.push(event); Ok::<_, usize>(()) }), Ok(true));
+    assert!(!events.is_empty());
+    for denied in 0..events.len() {
+        let mut prefix = Vec::new();
+        assert_eq!(left.same_with_funding(&equal, &mut |event| { prefix.push(event); if prefix.len() == denied + 1 { Err(denied) } else { Ok(()) } }), Err(ValueFundingError::Policy(denied)));
+        assert_eq!(prefix, events[..=denied]);
+    }
+}

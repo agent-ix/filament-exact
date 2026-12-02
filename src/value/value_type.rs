@@ -260,6 +260,15 @@ impl Clone for ValueType {
 }
 
 impl ValueType {
+    /// Compare retained declared types using exact type identity, admitting
+    /// each link and numeric or structural component through the supplied
+    /// caller callback. This is the same primitive used by `PartialEq` and
+    /// funded membership, and preserves the original typed caller refusal.
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-3", "FR-418-AC-5")]
+    pub fn same_with_funding<E>(&self, other: &Self, funding: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>) -> Result<bool, ValueFundingError<E>> {
+        self.equal_funded(other, &mut Funding::new(funding))
+    }
+
     /// Compares the two chains link by link.
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
     pub(crate) fn equal_funded<E>(
