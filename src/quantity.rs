@@ -18,7 +18,9 @@ use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::decimal::{DecimalType, RoundingMode};
 use crate::identity::UnitId;
 use crate::integer::{IntegerDecimalBudget, IntegerInterval, IntegerReserveError};
-use crate::numeric::{evaluate_rational_arithmetic, rational_ordering_bits, RationalArithmetic};
+use crate::numeric::{
+    evaluate_rational_arithmetic, rational_ordering_bits_funded, RationalArithmetic,
+};
 use crate::outcome::{Outcome, Refusal, Stop};
 use crate::rational::{Rational, RationalDomain};
 use ix_trace_rs::implements;
@@ -463,7 +465,7 @@ fn order_rationals_funded<E>(
         meter,
         Charge::new(ChargePoint::OrderingArithmetic).exact_size_funded(
             LimitKind::IntegerBits,
-            rational_ordering_bits(left, right),
+            rational_ordering_bits_funded(left, right, funding)?,
             funding,
         )?,
         funding,

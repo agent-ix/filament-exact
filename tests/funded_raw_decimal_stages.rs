@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Raw quantity-conversion stages retain their native order and funding owner.
 use filament_exact::{
-    sbits, sbits_with_funding, sdigits, sdigits_with_funding, Admitted, Cancel, CancelCause,
-    Charge, ChargePoint, DecimalResult, DecimalType, IllTypedCause, InexactTarget, Integer,
-    IntegerInterval, LimitKind, Meter, Placed, Placement, Rational, Refusal, RoundingMode,
-    ScalarLimits, ValueFundingError, ValueFundingRequest, WorkScope,
+    rational_arithmetic_bits, rational_arithmetic_bits_with_funding, sbits, sbits_with_funding,
+    sdigits, sdigits_with_funding, Admitted, Cancel, CancelCause, Charge, ChargePoint,
+    DecimalResult, DecimalType, IllTypedCause, InexactTarget, Integer, IntegerInterval, LimitKind,
+    Meter, Placed, Placement, Rational, RationalArithmetic, Refusal, RoundingMode, ScalarLimits,
+    ValueFundingError, ValueFundingRequest, WorkScope,
 };
 use ix_trace_rs::trace;
 
@@ -653,4 +654,66 @@ fn canonical_zero_reserved_sibling_initializes_two_inline_parts_without_a_block(
         policy.initialized, 0,
         "zero denominator keeps its original first failure"
     );
+}
+
+#[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[test]
+fn raw_rational_sizing_admits_actual_inline_amounts_and_preserves_native_size_rules() {
+    let left = ratio(3, 4); // bit lengths2/3
+    let right = ratio(5, 8); // bit lengths3/4
+    for (operation, expected, initialized) in [
+        (RationalArithmetic::Add(&left, &right), 7, 10),
+        (RationalArithmetic::Subtract(&left, &right), 7, 10),
+        (RationalArithmetic::Multiply(&left, &right), 7, 6),
+        (RationalArithmetic::Divide(&left, &right), 6, 6),
+        (RationalArithmetic::Negate(&left), 3, 2),
+    ] {
+        let mut events = Vec::with_capacity(256);
+        let mut result = None;
+        let actual = allocation_counter::measure(|| {
+            result = Some(rational_arithmetic_bits_with_funding(
+                operation,
+                &mut |event| {
+                    events.push(event);
+                    Ok::<_, usize>(())
+                },
+            ));
+        });
+        assert_eq!(result, Some(Ok(n(expected))));
+        assert_eq!(rational_arithmetic_bits(operation), n(expected));
+        assert_eq!(
+            actual.count_total, 0,
+            "four fixed magnitude metadata values stay inline"
+        );
+        let numeric: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                ValueFundingRequest::InitializeInteger {
+                    previous_limbs32,
+                    initialized_limbs32,
+                } => Some((*previous_limbs32, *initialized_limbs32)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            numeric,
+            vec![(0, 1); initialized],
+            "each fresh bits/sum amount is initialized once; max moves its choice"
+        );
+        for denied in 0..events.len() {
+            let mut seen = 0;
+            let stopped = rational_arithmetic_bits_with_funding(operation, &mut |event| {
+                assert_eq!(event, events[seen]);
+                let at = seen;
+                seen += 1;
+                if at == denied {
+                    Err(at)
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(stopped, Err(ValueFundingError::Policy(denied)));
+            assert_eq!(seen, denied + 1);
+        }
+    }
 }

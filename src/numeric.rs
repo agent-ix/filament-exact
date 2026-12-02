@@ -150,7 +150,7 @@ fn order<E>(
                 meter,
                 Charge::new(ChargePoint::OrderingArithmetic).exact_size_funded(
                     LimitKind::IntegerBits,
-                    rational_ordering_bits(left, right),
+                    rational_ordering_bits_funded(left, right, funding)?,
                     funding,
                 )?,
                 funding,
@@ -227,22 +227,48 @@ fn order<E>(
 // Arithmetic charge amounts: one function per charge point, so an amount rule
 // changes in exactly one place. Every amount derives from operand sizes.
 
-/// `bits(n)` as an unbounded amount.
-fn bits(value: &Integer) -> Integer {
-    Integer::from(value.magnitude_bits())
+/// `bits(n)` as a newly initialized exact amount.
+fn bits_funded<E>(
+    value: &Integer,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Integer, crate::ValueFundingError<E>> {
+    funding.work(1)?;
+    funding.integer_units(value.magnitude_bits())
 }
 
-/// The `integer_bits` amount of `ordering.arithmetic` for `a/b` and `c/d`:
-/// `max(bits(a)+bits(d), bits(c)+bits(b))`. `pub(crate)`: `crate::quantity`'s
-/// `compare_quantity` reuses this to size its own `ordering.arithmetic`
-/// charge over the same `Rational` magnitude comparison.
-pub(crate) fn rational_ordering_bits(left: &Rational, right: &Rational) -> Integer {
-    cross_bits(left, right).max(cross_bits(right, left))
+/// Move the larger sizing amount, retaining the native max tie choice.
+fn max_size_funded<E>(
+    left: Integer,
+    right: Integer,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Integer, crate::ValueFundingError<E>> {
+    Ok(if left.compare_funded(&right, funding)?.is_gt() {
+        left
+    } else {
+        right
+    })
+}
+
+/// The shared native `max(bits(a)+bits(d), bits(c)+bits(b))` owner.
+pub(crate) fn rational_ordering_bits_funded<E>(
+    left: &Rational,
+    right: &Rational,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Integer, crate::ValueFundingError<E>> {
+    let first = cross_bits_funded(left, right, funding)?;
+    let second = cross_bits_funded(right, left, funding)?;
+    max_size_funded(first, second, funding)
 }
 
 /// `bits(a)+bits(d)` for `a/b` and `c/d`.
-fn cross_bits(left: &Rational, right: &Rational) -> Integer {
-    bits(left.numerator()).add(&bits(right.denominator()))
+fn cross_bits_funded<E>(
+    left: &Rational,
+    right: &Rational,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Integer, crate::ValueFundingError<E>> {
+    let numerator = bits_funded(left.numerator(), funding)?;
+    let denominator = bits_funded(right.denominator(), funding)?;
+    funding.add(&numerator, &denominator)
 }
 
 /// The `integer-arithmetic.arithmetic` charge, derived from operand sizes:
@@ -275,24 +301,52 @@ fn integer_bit_sum_charge(left: u64, right: u64) -> Charge {
 /// `max(bits(a),bits(b))` for unary `-`. A caller's
 /// `unit.rational-arithmetic` charge can reuse it, sized before the event.
 pub fn rational_arithmetic_bits(operation: RationalArithmetic<'_>) -> Integer {
+    crate::value_funding::permitting(|funding| rational_arithmetic_bits_funded(operation, funding))
+}
+
+/// Derive the raw Rational arithmetic size through the original caller.
+/// This admits sizing work and initialized numeric temporaries without a Meter
+/// or semantic charge, so a unit operation can retain its own charge schedule.
+pub fn rational_arithmetic_bits_with_funding<E>(
+    operation: RationalArithmetic<'_>,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Integer, crate::ValueFundingError<E>> {
+    rational_arithmetic_bits_funded(operation, &mut crate::value_funding::Funding::new(before))
+}
+
+fn rational_arithmetic_bits_funded<E>(
+    operation: RationalArithmetic<'_>,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Integer, crate::ValueFundingError<E>> {
+    funding.work(1)?;
     let (numerator, denominator) = match operation {
-        RationalArithmetic::Multiply(left, right) => (
-            bits(left.numerator()).add(&bits(right.numerator())),
-            bits(left.denominator()).add(&bits(right.denominator())),
-        ),
-        RationalArithmetic::Divide(left, right) => (
-            cross_bits(left, right),
-            bits(left.denominator()).add(&bits(right.numerator())),
-        ),
-        RationalArithmetic::Add(left, right) | RationalArithmetic::Subtract(left, right) => (
-            rational_ordering_bits(left, right).add(&Integer::one()),
-            bits(left.denominator()).add(&bits(right.denominator())),
-        ),
-        RationalArithmetic::Negate(operand) => {
-            (bits(operand.numerator()), bits(operand.denominator()))
+        RationalArithmetic::Multiply(left, right) => {
+            let a = bits_funded(left.numerator(), funding)?;
+            let c = bits_funded(right.numerator(), funding)?;
+            let numerator = funding.add(&a, &c)?;
+            let b = bits_funded(left.denominator(), funding)?;
+            let d = bits_funded(right.denominator(), funding)?;
+            (numerator, funding.add(&b, &d)?)
         }
+        RationalArithmetic::Divide(left, right) => {
+            let numerator = cross_bits_funded(left, right, funding)?;
+            let b = bits_funded(left.denominator(), funding)?;
+            let c = bits_funded(right.numerator(), funding)?;
+            (numerator, funding.add(&b, &c)?)
+        }
+        RationalArithmetic::Add(left, right) | RationalArithmetic::Subtract(left, right) => {
+            let cross = rational_ordering_bits_funded(left, right, funding)?;
+            let numerator = funding.add(&cross, &Integer::one())?;
+            let b = bits_funded(left.denominator(), funding)?;
+            let d = bits_funded(right.denominator(), funding)?;
+            (numerator, funding.add(&b, &d)?)
+        }
+        RationalArithmetic::Negate(operand) => (
+            bits_funded(operand.numerator(), funding)?,
+            bits_funded(operand.denominator(), funding)?,
+        ),
     };
-    numerator.max(denominator)
+    max_size_funded(numerator, denominator, funding)
 }
 
 /// One `Integer` or `Int[..]` arithmetic operation.
@@ -464,7 +518,7 @@ fn rational_arithmetic<E>(
         meter,
         Charge::new(ChargePoint::RationalArithmeticArithmetic).exact_size_funded(
             LimitKind::IntegerBits,
-            rational_arithmetic_bits(operation),
+            rational_arithmetic_bits_funded(operation, funding)?,
             funding,
         )?,
         funding,

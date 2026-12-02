@@ -269,8 +269,9 @@ pub use numeric::{
     evaluate_boolean, evaluate_boolean_with_funding, evaluate_integer_arithmetic,
     evaluate_integer_arithmetic_with_funding, evaluate_rational_arithmetic,
     evaluate_rational_arithmetic_with_funding, order_numbers, order_numbers_with_funding,
-    rational_arithmetic_bits, retain_boolean, retain_boolean_with_funding, ArithmeticOperator,
-    BooleanConnective, IntegerArithmetic, OrderedOperands, OrderingOperator, RationalArithmetic,
+    rational_arithmetic_bits, rational_arithmetic_bits_with_funding, retain_boolean,
+    retain_boolean_with_funding, ArithmeticOperator, BooleanConnective, IntegerArithmetic,
+    OrderedOperands, OrderingOperator, RationalArithmetic,
 };
 pub use numeric_membership::{NumericMembershipFailure, NumericMembershipOperand};
 pub use numeric_type_equality::{NumericTypeEndpoint, NumericTypeEqualityFailure};
