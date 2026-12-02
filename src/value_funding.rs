@@ -79,13 +79,14 @@ impl<'a, E> Funding<'a, E> {
     ) -> Result<(), ValueFundingError<E>> {
         self.work(1)?;
         if values.len() == values.capacity() {
-            let capacity = values
-                .len()
-                .max(2)
-                .checked_mul(2)
-                .ok_or(IdentityCopyError::Capacity {
-                    requested: usize::MAX,
-                })?;
+            let capacity =
+                values
+                    .len()
+                    .max(2)
+                    .checked_mul(2)
+                    .ok_or(IdentityCopyError::Capacity {
+                        requested: usize::MAX,
+                    })?;
             self.reserve(values, capacity)?;
         }
         values.push(value);
@@ -342,7 +343,9 @@ impl<E> NumericReservation<'_, '_, E> {
             Err(crate::IntegerReserveError::Allocation { requested }) => {
                 if core::alloc::Layout::array::<u8>(requested).is_err() {
                     Err(IdentityCopyError::Capacity { requested })
-                } else { Err(IdentityCopyError::Allocation { requested }) }
+                } else {
+                    Err(IdentityCopyError::Allocation { requested })
+                }
             }
         }
     }
@@ -379,13 +382,26 @@ mod tests {
     #[test]
     fn capacity_is_refused_before_policy_and_allocator() {
         let mut requests = Vec::new();
-        let mut callback = |request| { requests.push(request); Ok::<_, ()>(()) };
+        let mut callback = |request| {
+            requests.push(request);
+            Ok::<_, ()>(())
+        };
         let mut funding = Funding::new(&mut callback);
         funding.native = |_| panic!("impossible capacity never reaches native allocator");
         let mut values = Vec::<u64>::new();
-        assert_eq!(funding.reserve(&mut values, usize::MAX), Err(IdentityCopyError::Capacity { requested: usize::MAX }));
+        assert_eq!(
+            funding.reserve(&mut values, usize::MAX),
+            Err(IdentityCopyError::Capacity {
+                requested: usize::MAX
+            })
+        );
         let impossible = (isize::MAX as usize / 8) + 1;
-        assert_eq!(funding.reserve(&mut values, impossible), Err(IdentityCopyError::Capacity { requested: impossible * 8 }));
+        assert_eq!(
+            funding.reserve(&mut values, impossible),
+            Err(IdentityCopyError::Capacity {
+                requested: impossible * 8
+            })
+        );
         assert_eq!(values.capacity(), 0);
         assert!(requests.is_empty());
     }
@@ -397,22 +413,43 @@ mod tests {
         let mut funding = Funding::new(&mut callback);
         funding.native = |_| panic!("policy denied before the native request");
         let mut values = Vec::<u64>::new();
-        assert_eq!(funding.reserve(&mut values, 3), Err(IdentityCopyError::Policy("original refusal")));
+        assert_eq!(
+            funding.reserve(&mut values, 3),
+            Err(IdentityCopyError::Policy("original refusal"))
+        );
         assert_eq!(values.capacity(), 0);
     }
 
     #[trace("FR-418-AC-4")]
     #[test]
     fn admitted_native_failure_retains_requested_block_and_borrowed_inputs() {
-        let left = crate::Rational::new(crate::Integer::one().shifted_left(160).add(&crate::Integer::one()), crate::Integer::from(3)).unwrap();
-        let right = crate::Rational::new(crate::Integer::one().shifted_left(160), crate::Integer::from(3)).unwrap();
+        let left = crate::Rational::new(
+            crate::Integer::one()
+                .shifted_left(160)
+                .add(&crate::Integer::one()),
+            crate::Integer::from(3_i64),
+        )
+        .unwrap();
+        let right = crate::Rational::new(
+            crate::Integer::one().shifted_left(160),
+            crate::Integer::from(3_i64),
+        )
+        .unwrap();
         let mut requests = Vec::new();
-        let mut callback = |request| { requests.push(request); Ok::<_, ()>(()) };
+        let mut callback = |request| {
+            requests.push(request);
+            Ok::<_, ()>(())
+        };
         let mut funding = Funding::new(&mut callback);
         funding.native = |_| false;
         let result = left.compare_funded(&right, &mut funding);
-        let Some(ValueFundingRequest::Reserve { bytes }) = requests.last() else { panic!("numeric owner must request actual product storage"); };
-        assert_eq!(result, Err(IdentityCopyError::Allocation { requested: *bytes }));
+        let Some(ValueFundingRequest::Reserve { bytes }) = requests.last() else {
+            panic!("numeric owner must request actual product storage");
+        };
+        assert_eq!(
+            result,
+            Err(IdentityCopyError::Allocation { requested: *bytes })
+        );
         assert!(left > right);
     }
 }

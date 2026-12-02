@@ -371,6 +371,7 @@ impl<A: Allocator, C: Control> Comparison<A, C> {
 #[cfg(test)]
 mod tests {
     use core::cell::Cell;
+    use ix_trace_rs::trace;
 
     use forge_alloc::{AllocFaultPolicy, Faulty, InlineBacked, NonZeroLayout, StdCompat};
 
@@ -723,21 +724,22 @@ mod tests {
             }
         }
     }
-    #[ix_trace_rs::trace("FR-418-AC-4")]
+    #[trace("FR-418-AC-4")]
     #[test]
     fn funded_decimal_returns_actual_allocator_failure() {
-        let allocator = InlineBacked::<0>::new(StdCompat::default());
-        let faulty = Faulty::new(&allocator, AllocFaultPolicy::Always);
+        let state = PolicyState::default();
+        state.deny.set(true);
+        let allocator = StdCompat::new(Faulty::new(InlineBacked::<64>::new(), RecordingPolicy(&state)));
         let mut callback = |_| Ok::<_, ()>(());
         let mut funding = Funding::new(&mut callback);
-        let coefficient = Integer::from(12);
-        let endpoint = Integer::from(123);
+        let coefficient = Integer::from(12_i64);
+        let endpoint = Integer::from(123_i64);
         let result = Comparison {
-            scratch: Vec::new_in(&faulty),
+            scratch: Vec::new_in(&allocator),
             magnitude_bits: 8,
             control: Funded(&mut funding),
-        }.compare(&coefficient, 1, &endpoint);
+        }
+        .compare(&coefficient, 1, &endpoint);
         assert_eq!(result, Err(IdentityCopyError::Allocation { requested: 4 }));
     }
-
 }

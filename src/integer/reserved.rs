@@ -268,14 +268,22 @@ fn mul_school(
 
 /// Limbs of scratch `mul_limbs` needs for an `na` by `nb` product, `na >= nb`.
 #[implements("FR-418-AC-2")]
-fn mul_scratch(na: usize, nb: usize, reservation: &mut (impl Reservation + ?Sized)) -> Result<usize, IntegerReserveError> {
+fn mul_scratch(
+    na: usize,
+    nb: usize,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<usize, IntegerReserveError> {
     reservation.mechanical_work(1)?;
-    if nb < KARATSUBA_LIMBS { return Ok(0); }
+    if nb < KARATSUBA_LIMBS {
+        return Ok(0);
+    }
     let half = na.div_ceil(2);
     if nb <= half {
         let remainder = na % nb;
         let mut deepest = mul_scratch(nb, nb, reservation)?;
-        if remainder != 0 { deepest = deepest.max(mul_scratch(nb, remainder, reservation)?); }
+        if remainder != 0 {
+            deepest = deepest.max(mul_scratch(nb, remainder, reservation)?);
+        }
         return Ok(2 * nb + deepest);
     }
     let deepest = mul_scratch(half + 1, half + 1, reservation)?

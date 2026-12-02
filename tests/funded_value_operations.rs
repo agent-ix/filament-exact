@@ -1,41 +1,80 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Public caller-funded value operation contracts (FR-418).
 
-use std::cmp::Ordering;
 use filament_exact::{
-    compare_keys, compare_keys_with_funding, from_admitted_map, CardinalityBound,
-    Cancel, CancelCause, Charge, ChargePoint, Decimal, DecimalType, FloatType,
-    IeeeValue, IeeeWidth, Integer, IntegerInterval, MapType, Rational, RoundingMode,
-    ScalarLimits, Value, ValueFundingError, ValueFundingRequest, ValueType, WorkScope,
+    compare_keys, compare_keys_with_funding, from_admitted_map, Cancel, CancelCause,
+    CardinalityBound, Charge, ChargePoint, Decimal, DecimalType, FloatType, IeeeValue, IeeeWidth,
+    Integer, IntegerInterval, MapType, Rational, RoundingMode, ScalarLimits, Value,
+    ValueFundingError, ValueFundingRequest, ValueType, WorkScope,
 };
 use ix_trace_rs::trace;
+use std::cmp::Ordering;
 
-fn integer(value: i64) -> Value { Value::Integer(Integer::from(value)) }
-fn string(value: &str) -> Value { Value::String(value.into()) }
-fn map(values: ValueType, entries: Vec<(Value, Value)>) -> Value {
-    from_admitted_map(MapType::new(ValueType::String, values, None).unwrap(), entries).unwrap()
+fn integer(value: i64) -> Value {
+    Value::Integer(Integer::from(value))
 }
-fn accept(_: ValueFundingRequest) -> Result<(), &'static str> { Ok(()) }
+fn string(value: &str) -> Value {
+    Value::String(value.into())
+}
+fn map(values: ValueType, entries: Vec<(Value, Value)>) -> Value {
+    from_admitted_map(
+        MapType::new(ValueType::String, values, None).unwrap(),
+        entries,
+    )
+    .unwrap()
+}
+fn accept(_: ValueFundingRequest) -> Result<(), &'static str> {
+    Ok(())
+}
 
 #[trace("FR-418-AC-1", "FR-410-AC-7", "FR-410-AC-8", "FR-410-AC-9")]
 #[test]
 fn funded_keys_preserve_nested_map_and_float_relations() {
-    let first = map(ValueType::Integer, vec![(string("b"), integer(2)), (string("a"), integer(1))]);
-    let reordered = map(ValueType::Integer, vec![(string("a"), integer(1)), (string("b"), integer(2))]);
-    let larger = map(ValueType::Integer, vec![(string("a"), integer(1)), (string("b"), integer(3))]);
+    let first = map(
+        ValueType::Integer,
+        vec![(string("b"), integer(2)), (string("a"), integer(1))],
+    );
+    let reordered = map(
+        ValueType::Integer,
+        vec![(string("a"), integer(1)), (string("b"), integer(2))],
+    );
+    let larger = map(
+        ValueType::Integer,
+        vec![(string("a"), integer(1)), (string("b"), integer(3))],
+    );
     let inner = ValueType::map(MapType::new(ValueType::String, ValueType::Integer, None).unwrap());
     let nested_a = map(inner.clone(), vec![(string("nested"), first.clone())]);
     let nested_b = map(inner, vec![(string("nested"), reordered.clone())]);
-    for (a, b, expected) in [(&first, &reordered, Some(Ordering::Equal)), (&first, &larger, Some(Ordering::Less)), (&nested_a, &nested_b, Some(Ordering::Equal)), (&first, &integer(1), None)] {
+    for (a, b, expected) in [
+        (&first, &reordered, Some(Ordering::Equal)),
+        (&first, &larger, Some(Ordering::Less)),
+        (&nested_a, &nested_b, Some(Ordering::Equal)),
+        (&first, &integer(1), None),
+    ] {
         assert_eq!(compare_keys_with_funding(a, b, &mut accept), Ok(expected));
         assert_eq!(compare_keys(a, b), expected);
     }
     let float = Value::Float(IeeeValue::binary64(0));
-    assert_eq!(compare_keys_with_funding(&float, &float, &mut accept), Ok(None));
-    let float_type = MapType::new(ValueType::Float(FloatType::exact(IeeeWidth::Binary64)), ValueType::Integer, None).unwrap();
-    let negative = from_admitted_map(float_type.clone(), vec![(Value::Float(IeeeValue::binary64(1 << 63)), integer(1))]).unwrap();
+    assert_eq!(
+        compare_keys_with_funding(&float, &float, &mut accept),
+        Ok(None)
+    );
+    let float_type = MapType::new(
+        ValueType::Float(FloatType::exact(IeeeWidth::Binary64)),
+        ValueType::Integer,
+        None,
+    )
+    .unwrap();
+    let negative = from_admitted_map(
+        float_type.clone(),
+        vec![(Value::Float(IeeeValue::binary64(1 << 63)), integer(1))],
+    )
+    .unwrap();
     let positive = from_admitted_map(float_type, vec![(float, integer(1))]).unwrap();
-    assert_eq!(compare_keys_with_funding(&negative, &positive, &mut accept), Ok(Some(Ordering::Less)));
+    assert_eq!(
+        compare_keys_with_funding(&negative, &positive, &mut accept),
+        Ok(Some(Ordering::Less))
+    );
 }
 
 #[trace("FR-418-AC-1")]
@@ -44,59 +83,134 @@ fn funded_numeric_keys_match_independent_rational_and_decimal_orders() {
     for a in -3_i64..=3 {
         for b in -3_i64..=3 {
             for d in 1_i64..=3 {
-                let left = Value::Rational(Rational::new(Integer::from(a), Integer::from(d)).unwrap());
-                let right = Value::Rational(Rational::new(Integer::from(b), Integer::from(2)).unwrap());
+                let left =
+                    Value::Rational(Rational::new(Integer::from(a), Integer::from(d)).unwrap());
+                let right =
+                    Value::Rational(Rational::new(Integer::from(b), Integer::from(2_i64)).unwrap());
                 let expected = Some((a * 2).cmp(&(b * d)));
-                assert_eq!(compare_keys_with_funding(&left, &right, &mut accept), Ok(expected));
+                assert_eq!(
+                    compare_keys_with_funding(&left, &right, &mut accept),
+                    Ok(expected)
+                );
                 assert_eq!(compare_keys(&left, &right), expected);
                 let left = Value::Decimal(Decimal::new(Integer::from(a), 1));
                 let right = Value::Decimal(Decimal::new(Integer::from(b), 2));
-                assert_eq!(compare_keys_with_funding(&left, &right, &mut accept), Ok(Some((a * 10).cmp(&b))));
+                assert_eq!(
+                    compare_keys_with_funding(&left, &right, &mut accept),
+                    Ok(Some((a * 10).cmp(&b)))
+                );
             }
         }
     }
     let wide = Integer::one().shifted_left(4096);
-    let left = Value::Rational(Rational::new(wide.add(&Integer::one()), Integer::from(3)).unwrap());
-    let right = Value::Rational(Rational::new(wide, Integer::from(3)).unwrap());
-    assert_eq!(compare_keys_with_funding(&left, &right, &mut accept), Ok(Some(Ordering::Greater)));
+    let left = Value::Rational(Rational::new(wide.add(&Integer::one()), Integer::from(3_i64)).unwrap());
+    let right = Value::Rational(Rational::new(wide, Integer::from(3_i64)).unwrap());
+    assert_eq!(
+        compare_keys_with_funding(&left, &right, &mut accept),
+        Ok(Some(Ordering::Greater))
+    );
 }
 
 #[trace("FR-418-AC-1", "FR-410-AC-4")]
 #[test]
 fn funded_map_membership_preserves_types_bounds_and_first_failure() {
-    let declared = ValueType::map(MapType::new(ValueType::String, ValueType::Integer, Some(CardinalityBound::new(0, 1).unwrap())).unwrap());
-    let ValueType::Map(shape) = &declared else { unreachable!() };
+    let declared = ValueType::map(
+        MapType::new(
+            ValueType::String,
+            ValueType::Integer,
+            Some(CardinalityBound::new(0, 1).unwrap()),
+        )
+        .unwrap(),
+    );
+    let ValueType::Map(shape) = &declared else {
+        unreachable!()
+    };
     let good = from_admitted_map((**shape).clone(), vec![(string("a"), integer(1))]).unwrap();
-    let bad_value = from_admitted_map((**shape).clone(), vec![(string("a"), Value::Boolean(true))]).unwrap();
-    let bad_bound = from_admitted_map((**shape).clone(), vec![(string("a"), integer(1)), (string("b"), integer(2))]).unwrap();
+    let bad_value =
+        from_admitted_map((**shape).clone(), vec![(string("a"), Value::Boolean(true))]).unwrap();
+    let bad_bound = from_admitted_map(
+        (**shape).clone(),
+        vec![(string("a"), integer(1)), (string("b"), integer(2))],
+    )
+    .unwrap();
     let wrong_type = map(ValueType::Integer, vec![(string("a"), integer(1))]);
-    for (value, expected) in [(&good, true), (&bad_value, false), (&bad_bound, false), (&wrong_type, false), (&integer(1), false)] {
-        assert_eq!(declared.admits_with_funding(value, &mut accept), Ok(expected));
+    for (value, expected) in [
+        (&good, true),
+        (&bad_value, false),
+        (&bad_bound, false),
+        (&wrong_type, false),
+        (&integer(1), false),
+    ] {
+        assert_eq!(
+            declared.admits_with_funding(value, &mut accept),
+            Ok(expected)
+        );
         assert_eq!(declared.admits(value), expected);
     }
-    let bounded = ValueType::Int(IntegerInterval::new(Integer::from(-10), Integer::from(10)).unwrap());
+    let bounded =
+        ValueType::Int(IntegerInterval::new(Integer::from(-10_i64), Integer::from(10_i64)).unwrap());
     let declared = ValueType::map(MapType::new(ValueType::String, bounded, None).unwrap());
-    let ValueType::Map(shape) = &declared else { unreachable!() };
+    let ValueType::Map(shape) = &declared else {
+        unreachable!()
+    };
     let value = from_admitted_map((**shape).clone(), vec![(string("a"), integer(9))]).unwrap();
     assert_eq!(declared.admits_with_funding(&value, &mut accept), Ok(true));
-    let decimal = DecimalType::new(Integer::from(-100), Integer::from(100), 0, 3, RoundingMode::Exact).unwrap();
-    let declared = ValueType::map(MapType::new(ValueType::String, ValueType::Decimal(decimal), None).unwrap());
-    let ValueType::Map(shape) = &declared else { unreachable!() };
-    let value = from_admitted_map((**shape).clone(), vec![(string("a"), Value::Decimal(Decimal::new(Integer::from(12), 1)))]).unwrap();
+    let decimal = DecimalType::new(
+        Integer::from(-100_i64),
+        Integer::from(100_i64),
+        0,
+        3,
+        RoundingMode::Exact,
+    )
+    .unwrap();
+    let declared =
+        ValueType::map(MapType::new(ValueType::String, ValueType::Decimal(decimal), None).unwrap());
+    let ValueType::Map(shape) = &declared else {
+        unreachable!()
+    };
+    let value = from_admitted_map(
+        (**shape).clone(),
+        vec![(
+            string("a"),
+            Value::Decimal(Decimal::new(Integer::from(12_i64), 1)),
+        )],
+    )
+    .unwrap();
     assert_eq!(declared.admits_with_funding(&value, &mut accept), Ok(true));
 }
 
-fn assert_all_event_denials<T: std::fmt::Debug + PartialEq>(mut run: impl FnMut(&mut dyn FnMut(ValueFundingRequest) -> Result<(), usize>) -> Result<T, ValueFundingError<usize>>, expected: T) {
+fn assert_all_event_denials<T: std::fmt::Debug + PartialEq>(
+    mut run: impl FnMut(
+        &mut dyn FnMut(ValueFundingRequest) -> Result<(), usize>,
+    ) -> Result<T, ValueFundingError<usize>>,
+    expected: T,
+) {
     let mut baseline = Vec::new();
-    assert_eq!(run(&mut |event| { baseline.push(event); Ok(()) }), Ok(expected));
-    assert!(baseline.iter().any(|event| matches!(event, ValueFundingRequest::Reserve { .. })));
+    assert_eq!(
+        run(&mut |event| {
+            baseline.push(event);
+            Ok(())
+        }),
+        Ok(expected)
+    );
+    assert!(baseline
+        .iter()
+        .any(|event| matches!(event, ValueFundingRequest::Reserve { .. })));
     for denied in 0..baseline.len() {
         let mut events = Vec::new();
         let result = run(&mut |event| {
             events.push(event);
-            if events.len() == denied + 1 { Err(denied) } else { Ok(()) }
+            if events.len() == denied + 1 {
+                Err(denied)
+            } else {
+                Ok(())
+            }
         });
-        assert_eq!(result, Err(ValueFundingError::Policy(denied)), "denied event {denied}");
+        assert_eq!(
+            result,
+            Err(ValueFundingError::Policy(denied)),
+            "denied event {denied}"
+        );
         assert_eq!(events, baseline[..=denied], "no request follows refusal");
     }
 }
@@ -105,33 +219,81 @@ fn assert_all_event_denials<T: std::fmt::Debug + PartialEq>(mut run: impl FnMut(
 #[test]
 fn every_traversal_comparison_and_growth_refusal_stops_immediately() {
     let wide = Integer::one().shifted_left(160);
-    let ratio = Value::Rational(Rational::new(wide.add(&Integer::one()), Integer::from(3)).unwrap());
-    let left = map(ValueType::Rational(filament_exact::RationalDomain::new(IntegerInterval::new(Integer::from(-100), Integer::from(100)).unwrap(), IntegerInterval::new(Integer::one(), Integer::from(100)).unwrap())), vec![(string("b"), ratio.clone()), (string("a"), ratio.clone())]);
+    let ratio =
+        Value::Rational(Rational::new(wide.add(&Integer::one()), Integer::from(3_i64)).unwrap());
+    let left = map(
+        ValueType::Rational(filament_exact::RationalDomain::new(
+            IntegerInterval::new(Integer::from(-100_i64), Integer::from(100_i64)).unwrap(),
+            IntegerInterval::new(Integer::one(), Integer::from(100_i64)).unwrap(),
+        ).unwrap()),
+        vec![(string("b"), ratio.clone()), (string("a"), ratio.clone())],
+    );
     let right = left.clone();
-    assert_all_event_denials(|policy| compare_keys_with_funding(&left, &right, &mut |event| policy(event)), Some(Ordering::Equal));
-    let decimal = DecimalType::new(Integer::from(-1000), Integer::from(1000), 0, 3, RoundingMode::Exact).unwrap();
-    let declared = ValueType::map(MapType::new(ValueType::String, ValueType::Decimal(decimal), None).unwrap());
-    let ValueType::Map(shape) = &declared else { unreachable!() };
-    let value = from_admitted_map((**shape).clone(), vec![(string("a"), Value::Decimal(Decimal::new(Integer::from(12), 1)))]).unwrap();
-    assert_all_event_denials(|policy| declared.admits_with_funding(&value, &mut |event| policy(event)), true);
+    assert_all_event_denials(
+        |policy| compare_keys_with_funding(&left, &right, &mut |event| policy(event)),
+        Some(Ordering::Equal),
+    );
+    let decimal = DecimalType::new(
+        Integer::from(-1000_i64),
+        Integer::from(1000_i64),
+        0,
+        3,
+        RoundingMode::Exact,
+    )
+    .unwrap();
+    let declared =
+        ValueType::map(MapType::new(ValueType::String, ValueType::Decimal(decimal), None).unwrap());
+    let ValueType::Map(shape) = &declared else {
+        unreachable!()
+    };
+    let value = from_admitted_map(
+        (**shape).clone(),
+        vec![(
+            string("a"),
+            Value::Decimal(Decimal::new(Integer::from(12_i64), 1)),
+        )],
+    )
+    .unwrap();
+    assert_all_event_denials(
+        |policy| declared.admits_with_funding(&value, &mut |event| policy(event)),
+        true,
+    );
 }
 
 fn limits(work_units: u64) -> ScalarLimits {
-    ScalarLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units, result_units: u64::MAX }
+    ScalarLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+        work_units,
+        result_units: u64::MAX,
+    }
 }
 
 #[trace("FR-418-AC-3")]
 #[test]
 fn funded_operations_use_consumed_original_scope_and_narrowed_ceiling() {
     let scope = WorkScope::new(limits(100));
-    scope.meter().charge(Charge::new(ChargePoint::ModelCandidate).work(Integer::from(7))).unwrap();
+    scope
+        .meter()
+        .charge(Charge::new(ChargePoint::ModelCandidate).work(Integer::from(7_i64)))
+        .unwrap();
     let narrow = scope.narrow(limits(10));
     let mut meter = narrow.meter();
     let result = compare_keys_with_funding(&integer(1), &integer(1), &mut |event| {
-        if let ValueFundingRequest::Work { units } = event { meter.charge(Charge::new(ChargePoint::ModelCandidate).work(Integer::from(units)))?; }
+        if let ValueFundingRequest::Work { units } = event {
+            meter.charge(Charge::new(ChargePoint::ModelCandidate).work(Integer::from(units)))?;
+        }
         Ok::<_, filament_exact::Incomplete>(())
     });
-    let Err(ValueFundingError::Policy(error)) = result else { panic!("consumed prefix must deny the next step") };
+    let Err(ValueFundingError::Policy(error)) = result else {
+        panic!("consumed prefix must deny the next step")
+    };
     assert_eq!(error.limit, 10);
     assert_eq!(error.consumed, 10);
     assert_eq!(scope.consumed_work(), 10);
@@ -141,19 +303,39 @@ fn funded_operations_use_consumed_original_scope_and_narrowed_ceiling() {
 #[trace("FR-418-AC-2")]
 #[test]
 fn original_cancellation_is_preserved_before_and_during_both_operations() {
-    let value = map(ValueType::Integer, vec![(string("a"), integer(1)), (string("b"), integer(2))]);
-    let declared = ValueType::map(MapType::new(ValueType::String, ValueType::Integer, None).unwrap());
+    let value = map(
+        ValueType::Integer,
+        vec![(string("a"), integer(1)), (string("b"), integer(2))],
+    );
+    let declared =
+        ValueType::map(MapType::new(ValueType::String, ValueType::Integer, None).unwrap());
     for admission in [false, true] {
         for at in [0usize, 9] {
             let cancel = Cancel::new();
+            if at == 0 { cancel.cancel(CancelCause::Deadline); }
             let mut events = 0;
             let mut callback = |_| {
-                if events == at { cancel.cancel(CancelCause::Deadline); }
+                if events == at {
+                    cancel.cancel(CancelCause::Deadline);
+                }
                 events += 1;
-                if cancel.poll() { Err(cancel.cause().unwrap()) } else { Ok(()) }
+                if cancel.poll() {
+                    Err(cancel.cause().unwrap())
+                } else {
+                    Ok(())
+                }
             };
-            if admission { assert_eq!(declared.admits_with_funding(&value, &mut callback), Err(ValueFundingError::Policy(CancelCause::Deadline))); }
-            else { assert_eq!(compare_keys_with_funding(&value, &value, &mut callback), Err(ValueFundingError::Policy(CancelCause::Deadline))); }
+            if admission {
+                assert_eq!(
+                    declared.admits_with_funding(&value, &mut callback),
+                    Err(ValueFundingError::Policy(CancelCause::Deadline))
+                );
+            } else {
+                assert_eq!(
+                    compare_keys_with_funding(&value, &value, &mut callback),
+                    Err(ValueFundingError::Policy(CancelCause::Deadline))
+                );
+            }
             assert_eq!(events, at + 1);
         }
     }
@@ -162,17 +344,30 @@ fn original_cancellation_is_preserved_before_and_during_both_operations() {
 #[trace("FR-418-AC-5")]
 #[test]
 fn deeply_nested_maps_and_retained_types_use_bounded_native_stack() {
-    std::thread::Builder::new().stack_size(512 * 1024).spawn(|| {
-        let mut value = integer(1);
-        let mut declared = ValueType::Integer;
-        for _ in 0..1024 {
-            let shape = MapType::new(ValueType::String, declared, None).unwrap();
-            value = from_admitted_map(shape.clone(), vec![(string("x"), value)]).unwrap();
-            declared = ValueType::map(shape);
-        }
-        let mut storage = 0;
-        assert_eq!(compare_keys_with_funding(&value, &value, &mut |event| { if let ValueFundingRequest::Reserve { bytes } = event { storage += bytes; } Ok::<_, ()>(()) }), Ok(Some(Ordering::Equal)));
-        assert!(storage > 1024);
-        assert_eq!(declared.admits_with_funding(&value, &mut accept), Ok(true));
-    }).unwrap().join().unwrap();
+    std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(|| {
+            let mut value = integer(1);
+            let mut declared = ValueType::Integer;
+            for _ in 0..1024 {
+                let shape = MapType::new(ValueType::String, declared, None).unwrap();
+                value = from_admitted_map(shape.clone(), vec![(string("x"), value)]).unwrap();
+                declared = ValueType::map(shape);
+            }
+            let mut storage = 0;
+            assert_eq!(
+                compare_keys_with_funding(&value, &value, &mut |event| {
+                    if let ValueFundingRequest::Reserve { bytes } = event {
+                        storage += bytes;
+                    }
+                    Ok::<_, ()>(())
+                }),
+                Ok(Some(Ordering::Equal))
+            );
+            assert!(storage > 1024);
+            assert_eq!(declared.admits_with_funding(&value, &mut accept), Ok(true));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
