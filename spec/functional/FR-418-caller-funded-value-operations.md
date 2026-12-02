@@ -10,6 +10,10 @@ relationships:
     type: references
   - target: ix://agent-ix/filament-exact/FR-391
     type: references
+  - target: ix://agent-ix/filament-exact/FR-415
+    type: references
+  - target: ix://agent-ix/filament-exact/FR-417
+    type: references
 ---
 # FR-418: Caller-funded value operations
 
@@ -39,7 +43,7 @@ The operation's existing result, semantic refusal or scalar Outcome, or the orig
 10. Fresh Decimal construction SHALL retain the original authored coefficient/scale and the original normalized coefficient/scale, admitting normalization copies, arithmetic and temporary/output blocks before execution. Existing Decimal-copy APIs do not satisfy fresh construction admission.
 11. Funded native integer/rational/decimal arithmetic, numeric ordering, text comparison, IEEE arithmetic/comparison/width or exact conversion, and quantity-result admission SHALL use the original supplied Meter and operation owner. They SHALL admit actual native mechanical steps and temporary/output/refusal storage without a replacement scalar meter, guessed bulk fee or private dependency patch. Existing semantic charge points, charge order, flags, undefined outcomes and first refusal SHALL remain unchanged when funding permits every action. Allocation-free branches SHALL not invent storage requests. Boolean retention remains the existing allocation-free Meter operation.
 12. Funded clock-place construction SHALL use the existing canonical validator and text-copy owner, admitting each actual validation traversal/comparison and copy before execution. Canonicality failure SHALL retain its existing construction cause and precede text storage, unless the caller stops an earlier validation action. Existing storage-only constructor behavior SHALL remain available.
-13. Native initialization notifications needed by a caller's retention policy SHALL describe actual initialized lengths separately from physical block capacity, including text appends that fit spare capacity. Physical reservation SHALL NOT itself debit logical retained length. Moved or shared input ownership remains the caller's responsibility; the kernel SHALL NOT invent an adoption receipt, retained allowance or retrospective reconciliation.
+13. Reservation's optional `initialize_payload(initialized_bytes)` notification SHALL default to permitting with no work or debit and SHALL forward through borrowed reservations. The text owners SHALL notify the actual newly initialized UTF-8 length before each whole input/output copy or normalized scalar append, including appends that fit spare capacity. They SHALL NOT notify the old prefix again during growth or the payload again when it moves into Text; a retained None that aliases the payload SHALL NOT create a second buffer event. A notification denial SHALL use the existing typed reservation denial and preserve the caller's first concrete stop. Physical reservation SHALL NOT itself debit logical retained length. Moved or shared input ownership remains the caller's responsibility; the kernel SHALL NOT invent an adoption receipt, retained allowance or retrospective reconciliation.
 
 ## Acceptance Criteria
 
