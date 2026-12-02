@@ -458,3 +458,25 @@ fn funded_structural_leaves_keep_the_shared_linear_tail_descent() {
         .join()
         .unwrap();
 }
+
+#[trace("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4")]
+#[test]
+fn timestamp_keys_preserve_spelling_order_without_hidden_format_allocations() {
+    for (left, right) in [("10", "2"), ("-1", "-2"), ("-170141183460469231731687303715884105728", "170141183460469231731687303715884105727")] {
+        let a = Value::Timestamp(filament_exact::Timestamp::from_canonical_text(left).unwrap());
+        let b = Value::Timestamp(filament_exact::Timestamp::from_canonical_text(right).unwrap());
+        let expected = left.as_bytes().cmp(right.as_bytes());
+        let mut reserved = 0;
+        let mut result = None;
+        let allocation = allocation_counter::measure(|| {
+            result = Some(compare_keys_with_funding(&a, &b, &mut |event| {
+                if let ValueFundingRequest::Reserve { bytes } = event { reserved += bytes; }
+                Ok::<_, ()>(())
+            }));
+        });
+        assert_eq!(result, Some(Ok(Some(expected))));
+        assert_eq!(allocation.bytes_total, reserved as u64);
+        assert_eq!(allocation.bytes_current, 0);
+        assert_all_event_denials(|policy| compare_keys_with_funding(&a, &b, &mut |event| policy(event)), Some(expected));
+    }
+}

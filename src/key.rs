@@ -367,10 +367,9 @@ fn leaf<'a, E>(
         (Value::JsonObject(a), Value::JsonObject(b)) => {
             funding.bytes(a.canonical_text().as_bytes(), b.canonical_text().as_bytes())?
         }
-        (Value::Uuid(a), Value::Uuid(b)) => a.canonical_bytes().cmp(&b.canonical_bytes()),
-        (Value::Timestamp(a), Value::Timestamp(b)) => {
-            funding.bytes(a.canonical_text().as_bytes(), b.canonical_text().as_bytes())?
-        }
+        // Hex digits preserve octet order, and hyphens occupy fixed positions.
+        (Value::Uuid(a), Value::Uuid(b)) => funding.bytes(&a.octets(), &b.octets())?,
+        (Value::Timestamp(a), Value::Timestamp(b)) => a.compare_funded(*b, funding)?,
         (Value::Enum(a), Value::Enum(b)) => {
             let order = a.rank().cmp(&b.rank());
             if order.is_eq() && !funding.variant_equal(a.variant(), b.variant())? {
