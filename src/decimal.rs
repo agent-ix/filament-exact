@@ -507,6 +507,7 @@ impl DecimalType {
 impl DecimalType {
     /// Type-check a declaration; `lo > hi`, `smin > smax` or
     /// `smax > u32::MAX` is `ill_typed`.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn new(
         lower: Integer,
         upper: Integer,
@@ -521,6 +522,7 @@ impl DecimalType {
 
     /// Type-check an owned target with caller-funded validation and no Meter.
     /// Native declaration errors remain the inner result.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn new_with_funding<E>(
         lower: Integer,
         upper: Integer,
@@ -539,6 +541,7 @@ impl DecimalType {
         )
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn new_funded<E>(
         lower: Integer,
         upper: Integer,
@@ -1092,13 +1095,14 @@ impl DecimalType {
     /// inputs. Strict `exact` refuses a nonzero discarded digit. The
     /// placement carries this type, so every later step reads the one
     /// target it was placed for.
-    #[implements("FR-418-AC-7")]
+    #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn placement(&self, value: &Rational) -> Result<Placement, Refusal> {
         crate::value_funding::permitting(|funding| self.placement_funded(value, funding))
     }
 
     /// Decide placement using the original caller, without semantic charges.
     /// Strict-exact refusal is decided here, before materialization or sizing.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn placement_with_funding<E>(
         &self,
         value: &Rational,
@@ -1107,6 +1111,7 @@ impl DecimalType {
         self.placement_funded(value, &mut crate::value_funding::Funding::new(before))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn placement_funded<E>(
         &self,
         value: &Rational,
@@ -1146,6 +1151,7 @@ impl DecimalType {
 
     /// Round `value × 10^T` to an integer coefficient at `T`, recording the
     /// loss. The caller has charged or bounded its size.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn round_at_target_funded<E>(
         &self,
         value: &Rational,
@@ -1196,12 +1202,14 @@ enum Placing {
 
 impl Placement {
     /// Materialize the placed coefficient after its sizes were charged.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn materialize(self) -> Result<Placed, Refusal> {
         crate::value_funding::permitting(|funding| self.materialize_funded(funding))
     }
 
     /// Materialize with caller-funded arithmetic, loss and native storage.
     /// The caller retains its own preceding semantic size charge.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn materialize_with_funding<E>(
         self,
         before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
@@ -1209,6 +1217,7 @@ impl Placement {
         self.materialize_funded(&mut crate::value_funding::Funding::new(before))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn materialize_funded<E>(
         self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -1241,11 +1250,13 @@ pub struct Placed {
 impl Placed {
     /// Admit the placed value by its own target's QSpec-FR-140 membership, or
     /// refuse it `DecimalOutOfDomain`.
+    #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn admit(self) -> Result<Admitted, Refusal> {
         crate::value_funding::permitting(|funding| self.admit_funded(funding))
     }
 
     /// Apply native membership with caller funding and no semantic charge.
+    #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn admit_with_funding<E>(
         self,
         before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
@@ -1253,6 +1264,7 @@ impl Placed {
         self.admit_funded(&mut crate::value_funding::Funding::new(before))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9", "FR-418-AC-11")]
     fn admit_funded<E>(
         self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -1271,12 +1283,14 @@ pub struct Admitted(Placed);
 
 impl Admitted {
     /// The completed result retaining `(v × 10^T, T)`.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn retain(self) -> DecimalResult {
         crate::value_funding::permitting(|funding| self.retain_funded(funding))
     }
 
     /// Retain the admitted pair and loss with caller-funded native storage.
     /// The caller retains its own preceding result-retention semantic charge.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn retain_with_funding<E>(
         self,
         before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
@@ -1284,6 +1298,7 @@ impl Admitted {
         self.retain_funded(&mut crate::value_funding::Funding::new(before))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn retain_funded<E>(
         self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -1560,7 +1575,7 @@ pub fn power_of_ten_bits(shift: u64) -> Integer {
     crate::value_funding::permitting(|funding| power_of_ten_bits_funded(shift, funding))
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn power_of_ten_bits_funded<E>(
     shift: u64,
     funding: &mut crate::value_funding::Funding<'_, E>,
@@ -1578,6 +1593,7 @@ pub fn sbits(coefficient: &Integer, shift: u64) -> Integer {
 }
 
 /// Caller-funded `sbits` sizing without a scalar Meter or semantic charge.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn sbits_with_funding<E>(
     coefficient: &Integer,
     shift: u64,
@@ -1590,7 +1606,7 @@ pub fn sbits_with_funding<E>(
     )
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub(crate) fn sbits_funded<E>(
     coefficient: &Integer,
     shift: u64,
@@ -1614,6 +1630,7 @@ pub fn sdigits(coefficient: &Integer, shift: u64) -> Integer {
 }
 
 /// Caller-funded `sdigits` sizing without a scalar Meter or semantic charge.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn sdigits_with_funding<E>(
     coefficient: &Integer,
     shift: u64,
@@ -1626,7 +1643,7 @@ pub fn sdigits_with_funding<E>(
     )
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
 pub(crate) fn sdigits_funded<E>(
     coefficient: &Integer,
     shift: u64,

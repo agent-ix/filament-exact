@@ -1500,12 +1500,14 @@ impl IntegerInterval {
     }
 
     /// Admit `value` into this domain without narrowing or saturation.
+    #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn admit(&self, value: Integer) -> Result<BoundedInteger, OutOfDomain> {
         crate::value_funding::permitting(|funding| self.admit_funded(value, funding))
     }
 
     /// Admit and retain an owned integer using caller-funded native owners.
     /// Domain refusal remains the inner result; this adds no semantic charge.
+    #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn admit_with_funding<E>(
         &self,
         value: Integer,
@@ -1514,6 +1516,7 @@ impl IntegerInterval {
         self.admit_funded(value, &mut crate::value_funding::Funding::new(before))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9", "FR-418-AC-11")]
     fn admit_funded<E>(
         &self,
         value: Integer,
