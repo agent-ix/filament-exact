@@ -25,7 +25,7 @@ use core::num::NonZeroU32;
 use core::str::FromStr;
 
 use ix_trace_rs::implements;
-use num_bigint::{BigInt, BigUint, Sign};
+use num_bigint::{BigInt, Sign};
 use num_integer::Integer as _;
 use num_traits::{One, Zero};
 
@@ -970,7 +970,7 @@ impl Integer {
 
     /// `self × 2^shift`. Callers bound the result size before calling.
     pub fn shifted_left(&self, shift: u64) -> Self {
-        Self::from_big_normalized(self.as_big() << shift)
+        crate::value_funding::permitting(|funding| funding.shift_left(self, shift))
     }
 
     /// Whether this integer is even.
@@ -1052,27 +1052,39 @@ impl Integer {
     /// product is then not a power of two, so a finite precision separates it
     /// from the nearest power of two and the loop terminates.
     pub fn power_product_bits(factor: &Self, base: &Self, exponent: &Self) -> Self {
-        let factor = factor.as_big().magnitude();
-        let base = base.as_big().magnitude();
-        let exponent = exponent.as_big().magnitude();
-        let factor_bits = BigUint::from(factor.bits().max(1));
+        crate::value_funding::permitting(|funding| {
+            Self::power_product_bits_funded(factor, base, exponent, funding)
+        })
+    }
+
+    pub(crate) fn power_product_bits_funded<E>(
+        factor: &Self,
+        base: &Self,
+        exponent: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        let factor = funding.absolute(factor)?;
+        let base = funding.absolute(base)?;
+        let exponent = funding.absolute(exponent)?;
+        funding.work(1)?;
         if factor.is_zero() || base.is_zero() && !exponent.is_zero() {
-            return Self::one();
+            return Ok(Self::one());
         }
-        if exponent.is_zero() || base.is_one() {
-            return Self::from_big_normalized(BigInt::from(factor_bits));
-        }
-        if base.count_ones() == 1 {
-            let shift = BigUint::from(base.bits() - 1);
-            return Self::from_big_normalized(BigInt::from(factor_bits + shift * exponent));
+        if exponent.is_zero() || base.compare_funded(&Self::one(), funding)?.is_eq() {
+            return Ok(Self::from(factor.magnitude_bits()));
         }
         let mut precision = 64_u64;
         loop {
-            let (low, high) = bracket_bits(factor, base, exponent, precision);
-            if low == high {
-                return Self::from_big_normalized(BigInt::from(low));
+            funding.work(1)?;
+            let (low, high) = bracket_bits(&factor, &base, &exponent, precision, funding)?;
+            if low.compare_funded(&high, funding)?.is_eq() {
+                return Ok(low);
             }
-            precision = precision.saturating_mul(2);
+            precision = precision
+                .checked_mul(2)
+                .ok_or(crate::IdentityCopyError::Capacity {
+                    requested: usize::MAX,
+                })?;
         }
     }
 
@@ -1084,53 +1096,68 @@ impl Integer {
 
 /// Bit lengths of a lower and upper bound of `factor × base^exponent`, each kept
 /// to at most `precision` mantissa bits.
-fn bracket_bits(
-    factor: &BigUint,
-    base: &BigUint,
-    exponent: &BigUint,
+fn bracket_bits<E>(
+    factor: &Integer,
+    base: &Integer,
+    exponent: &Integer,
     precision: u64,
-) -> (BigUint, BigUint) {
-    let (low, high, shift) = bracket(factor, base, exponent, precision);
-    (
-        BigUint::from(low.bits()) + &shift,
-        BigUint::from(high.bits()) + shift,
-    )
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<(Integer, Integer), crate::ValueFundingError<E>> {
+    let (low, high, shift) = bracket(factor, base, exponent, precision, funding)?;
+    Ok((
+        funding.add(&Integer::from(low.magnitude_bits()), &shift)?,
+        funding.add(&Integer::from(high.magnitude_bits()), &shift)?,
+    ))
 }
 
-/// `(low, high, shift)` with `low × 2^shift <= factor × base^exponent <=
-/// high × 2^shift`, the power's mantissas kept to at most `precision` bits.
-/// With no truncation `low == high` is the exact value and `shift` is zero.
-fn bracket(
-    factor: &BigUint,
-    base: &BigUint,
-    exponent: &BigUint,
+/// The original bounded-mantissa interval power, sharing funded Integer
+/// arithmetic instead of privately allocating BigUint operations.
+fn bracket<E>(
+    factor: &Integer,
+    base: &Integer,
+    exponent: &Integer,
     precision: u64,
-) -> (BigUint, BigUint, BigUint) {
-    let mut low = BigUint::one();
-    let mut high = BigUint::one();
-    let mut shift = BigUint::zero();
-    let truncate = |low: &mut BigUint, high: &mut BigUint, shift: &mut BigUint| {
-        let excess = high.bits().saturating_sub(precision);
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<(Integer, Integer, Integer), crate::ValueFundingError<E>> {
+    let mut low = Integer::one();
+    let mut high = Integer::one();
+    let mut shift = Integer::zero();
+    let truncate = |low: &mut Integer,
+                    high: &mut Integer,
+                    shift: &mut Integer,
+                    funding: &mut crate::value_funding::Funding<'_, E>|
+     -> Result<(), crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        let excess = high.magnitude_bits().saturating_sub(precision);
         if excess > 0 {
-            *low >>= excess;
-            *high = (&*high + ((BigUint::one() << excess) - 1_u8)) >> excess;
-            *shift += excess;
+            *low = funding.shift_right(low, excess)?;
+            let power = funding.shift_left(&Integer::one(), excess)?;
+            let mask = funding.subtract(&power, &Integer::one())?;
+            let rounded = funding.add(high, &mask)?;
+            *high = funding.shift_right(&rounded, excess)?;
+            *shift = funding.add(shift, &Integer::from(excess))?;
         }
+        Ok(())
     };
-    for bit in (0..exponent.bits()).rev() {
-        low = &low * &low;
-        high = &high * &high;
-        shift = &shift << 1_u8;
-        truncate(&mut low, &mut high, &mut shift);
-        if exponent.bit(bit) {
-            low *= base;
-            high *= base;
-            truncate(&mut low, &mut high, &mut shift);
+    let limbs = exponent.magnitude();
+    for bit in (0..exponent.magnitude_bits()).rev() {
+        funding.work(1)?;
+        low = funding.multiply(&low, &low)?;
+        high = funding.multiply(&high, &high)?;
+        shift = funding.add(&shift, &shift)?;
+        truncate(&mut low, &mut high, &mut shift, funding)?;
+        let at = usize::try_from(bit / 32).map_err(|_| crate::IdentityCopyError::Capacity {
+            requested: usize::MAX,
+        })?;
+        if limbs.as_slice()[at] & (1_u32 << (bit % 32)) != 0 {
+            low = funding.multiply(&low, base)?;
+            high = funding.multiply(&high, base)?;
+            truncate(&mut low, &mut high, &mut shift, funding)?;
         }
     }
-    low *= factor;
-    high *= factor;
-    (low, high, shift)
+    low = funding.multiply(&low, factor)?;
+    high = funding.multiply(&high, factor)?;
+    Ok((low, high, shift))
 }
 
 impl From<i64> for Integer {

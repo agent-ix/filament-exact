@@ -633,3 +633,26 @@ fn funded_quantity_result_keeps_unit_typing_and_interval_answers() {
     .unwrap()
     .is_err());
 }
+
+#[trace("FR-418-AC-9")]
+#[test]
+fn shared_power_bit_sizing_matches_independent_small_exact_powers() {
+    for factor in [0_i64, 3_i64] {
+        for base in [0_i64, 2_i64, 3_i64, 10_i64] {
+            for exponent in 0_u32..=12 {
+                let exact = (factor as u128) * (base as u128).pow(exponent);
+                let expected = (u128::BITS - exact.leading_zeros()).max(1);
+                let bits = Integer::power_product_bits(
+                    &Integer::from(factor),
+                    &Integer::from(base),
+                    &Integer::from(i64::from(exponent)),
+                );
+                assert_eq!(
+                    bits,
+                    Integer::from(i64::from(expected)),
+                    "{factor} * {base}^{exponent}"
+                );
+            }
+        }
+    }
+}

@@ -51,6 +51,47 @@ impl<'a, E> Funding<'a, E> {
         }
     }
 
+    pub(crate) fn absolute(
+        &mut self,
+        value: &crate::Integer,
+    ) -> Result<crate::Integer, ValueFundingError<E>> {
+        self.work(1)?;
+        let mut adapter = NumericReservation {
+            funding: self,
+            failure: None,
+        };
+        let result = value.abs_reserved(&mut adapter);
+        adapter.finish(result)
+    }
+
+    pub(crate) fn shift_left(
+        &mut self,
+        value: &crate::Integer,
+        shift: u64,
+    ) -> Result<crate::Integer, ValueFundingError<E>> {
+        self.work(1)?;
+        if value.is_zero() {
+            return Ok(crate::Integer::zero());
+        }
+        let factor = self.power(&crate::Integer::from(2_i64), shift)?;
+        self.multiply(value, &factor)
+    }
+
+    pub(crate) fn shift_right(
+        &mut self,
+        value: &crate::Integer,
+        shift: u64,
+    ) -> Result<crate::Integer, ValueFundingError<E>> {
+        self.work(1)?;
+        if !value.is_negative() && shift >= value.magnitude_bits() {
+            return Ok(crate::Integer::zero());
+        }
+        let factor = self.power(&crate::Integer::from(2_i64), shift)?;
+        let divisor = crate::NonZeroInteger::from_proven_nonzero(&factor);
+        self.divide_floor(value, divisor)
+            .map(|(quotient, _)| quotient)
+    }
+
     pub(crate) fn boxed<T>(
         &mut self,
         value: T,
