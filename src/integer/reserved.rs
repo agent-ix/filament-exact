@@ -714,6 +714,7 @@ impl Integer {
         let has_remainder = !trimmed(&u).is_empty();
         let remainder = if signs_differ && has_remainder {
             add_carry(&mut quotient, 1);
+            v.fill(0);
             v[..by.len()].copy_from_slice(by);
             sub_assign(&mut v, trimmed(&u));
             trim(&mut v);

@@ -27,7 +27,7 @@ use core::str::FromStr;
 use ix_trace_rs::implements;
 use num_bigint::{BigInt, BigUint, Sign};
 use num_integer::Integer as _;
-use num_traits::{One, Signed, Zero};
+use num_traits::{One, Zero};
 
 use crate::accounting::length_amount;
 
