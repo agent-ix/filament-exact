@@ -1501,13 +1501,31 @@ impl IntegerInterval {
 
     /// Admit `value` into this domain without narrowing or saturation.
     pub fn admit(&self, value: Integer) -> Result<BoundedInteger, OutOfDomain> {
-        if self.contains(&value) {
-            Ok(BoundedInteger {
+        crate::value_funding::permitting(|funding| self.admit_funded(value, funding))
+    }
+
+    /// Admit and retain an owned integer using caller-funded native owners.
+    /// Domain refusal remains the inner result; this adds no semantic charge.
+    pub fn admit_with_funding<E>(
+        &self,
+        value: Integer,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<Result<BoundedInteger, OutOfDomain>, crate::ValueFundingError<E>> {
+        self.admit_funded(value, &mut crate::value_funding::Funding::new(before))
+    }
+
+    fn admit_funded<E>(
+        &self,
+        value: Integer,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Result<BoundedInteger, OutOfDomain>, crate::ValueFundingError<E>> {
+        if self.contains_funded(&value, funding)? {
+            Ok(Ok(BoundedInteger {
                 value,
-                domain: self.clone(),
-            })
+                domain: self.copy_funded(funding)?,
+            }))
         } else {
-            Err(OutOfDomain)
+            Ok(Err(OutOfDomain))
         }
     }
 }

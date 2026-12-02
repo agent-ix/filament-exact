@@ -98,7 +98,7 @@ use vstd::prelude::*;
 /// charge change inside its grid; it does not catch a change outside the grid,
 /// a change to verification cost, or re-recorded expectations without a bump,
 /// which review has to catch.
-pub const KERNEL_VERSION: u32 = 4;
+pub const KERNEL_VERSION: u32 = 5;
 
 mod accounting;
 mod cancel;
@@ -194,8 +194,9 @@ pub use collection::{
 pub use comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 pub use decimal::{
     compare_shifted, evaluate_decimal, evaluate_decimal_with_funding, power_of_ten_bits, sbits,
-    sdigits, Admitted, Decimal, DecimalLoss, DecimalOperation, DecimalRepresentation,
-    DecimalResult, DecimalType, Placed, Placement, RoundingMode,
+    sbits_with_funding, sdigits, sdigits_with_funding, Admitted, Decimal, DecimalLoss,
+    DecimalOperation, DecimalRepresentation, DecimalResult, DecimalType, Placed, Placement,
+    RoundingMode,
 };
 pub use decimal_membership::DecimalMembershipFailure;
 pub use division::{

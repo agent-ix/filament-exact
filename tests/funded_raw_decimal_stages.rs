@@ -1,0 +1,551 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Raw quantity-conversion stages retain their native order and funding owner.
+use filament_exact::{
+    sbits, sbits_with_funding, sdigits, sdigits_with_funding, Admitted, Cancel, CancelCause,
+    Charge, ChargePoint, DecimalResult, DecimalType, IllTypedCause, Integer, IntegerInterval,
+    LimitKind, Meter, Placed, Placement, Rational, Refusal, RoundingMode, ScalarLimits,
+    ValueFundingError, ValueFundingRequest, WorkScope,
+};
+use ix_trace_rs::trace;
+
+fn n(value: i64) -> Integer {
+    Integer::from(value)
+}
+fn ratio(numerator: i64, denominator: i64) -> Rational {
+    Rational::new(n(numerator), n(denominator)).unwrap()
+}
+fn permit(_: ValueFundingRequest) -> Result<(), usize> {
+    Ok(())
+}
+fn target(scale: u64, mode: RoundingMode) -> DecimalType {
+    DecimalType::new(n(-1_000_000), n(1_000_000), 0, scale, mode).unwrap()
+}
+fn funded(target: &DecimalType, value: &Rational) -> Result<DecimalResult, Refusal> {
+    let placement = target.placement_with_funding(value, &mut permit).unwrap()?;
+    let placed = placement.materialize_with_funding(&mut permit).unwrap()?;
+    let admitted = placed.admit_with_funding(&mut permit).unwrap()?;
+    Ok(admitted.retain_with_funding(&mut permit).unwrap())
+}
+
+#[trace("FR-418-AC-7", "FR-418-AC-9")]
+#[test]
+fn raw_exact_stages_preserve_authored_grid_normalization_and_semantic_refusal() {
+    let ty = target(3, RoundingMode::Exact);
+    for (value, coefficient, normalized, normalized_scale) in [
+        (ratio(0, 1), 0, 0, 0),
+        (ratio(1, 2), 500, 5, 1),
+        (ratio(-7, 8), -875, -875, 3),
+        (ratio(25, 2), 12_500, 125, 1),
+    ] {
+        let result = funded(&ty, &value).unwrap();
+        assert_eq!(
+            result.value().representation().coefficient(),
+            &n(coefficient)
+        );
+        assert_eq!(result.value().representation().scale(), 3);
+        assert_eq!(result.value().normalized().coefficient(), &n(normalized));
+        assert_eq!(result.value().normalized().scale(), normalized_scale);
+        assert!(result.loss().is_none());
+        let legacy = ty
+            .placement(&value)
+            .unwrap()
+            .materialize()
+            .unwrap()
+            .admit()
+            .unwrap()
+            .retain();
+        assert_eq!(result.value(), legacy.value());
+    }
+    for value in [ratio(1, 3), ratio(1, 16)] {
+        assert!(
+            matches!(funded(&ty, &value), Err(Refusal::InexactDecimal { target }) if *target == ty)
+        );
+    }
+    // Placement is exact but outside this type's normalized membership.
+    let narrow = DecimalType::new(n(0), n(100), 0, 2, RoundingMode::Exact).unwrap();
+    let placed = narrow
+        .placement_with_funding(&ratio(7, 4), &mut permit)
+        .unwrap()
+        .unwrap()
+        .materialize_with_funding(&mut permit)
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(placed.admit_with_funding(&mut permit).unwrap(), Err(Refusal::DecimalOutOfDomain { target }) if *target == narrow)
+    );
+}
+
+#[trace("FR-418-AC-9")]
+#[test]
+fn raw_rounding_preserves_independent_ties_signs_and_native_loss_provenance() {
+    for (mode, positive, negative) in [
+        (RoundingMode::TowardZero, 2, -2),
+        (RoundingMode::TowardPositive, 3, -2),
+        (RoundingMode::TowardNegative, 2, -3),
+        (RoundingMode::NearestEven, 2, -2),
+        (RoundingMode::NearestAway, 3, -3),
+    ] {
+        for (value, expected) in [(ratio(5, 2), positive), (ratio(-5, 2), negative)] {
+            let ty = target(0, mode);
+            let result = funded(&ty, &value).unwrap();
+            assert_eq!(result.value().representation().coefficient(), &n(expected));
+            let loss = result.loss().expect("a noninteger rounded at scale zero");
+            assert_eq!(loss.exact(), value);
+            assert_eq!(loss.rounded_coefficient(), &n(expected));
+            assert_eq!(loss.rounded_scale(), 0);
+            assert_eq!(loss.mode(), mode);
+            let legacy = ty
+                .placement(&value)
+                .unwrap()
+                .materialize()
+                .unwrap()
+                .admit()
+                .unwrap()
+                .retain();
+            assert_eq!(result.loss(), legacy.loss());
+        }
+    }
+    let third = funded(&target(2, RoundingMode::NearestEven), &ratio(1, 3)).unwrap();
+    assert_eq!(third.value().representation().coefficient(), &n(33));
+    assert_eq!(third.loss().unwrap().exact(), ratio(1, 3));
+    assert_eq!(third.loss().unwrap().rounded_scale(), 2);
+}
+
+#[trace("FR-418-AC-2", "FR-418-AC-9")]
+#[test]
+fn target_validation_preserves_conversion_then_bound_then_scale_order() {
+    for (min, max, expected_events) in [(0, u64::MAX, 1), (u64::MAX, 0, 2)] {
+        let mut events = 0;
+        let result = DecimalType::new_with_funding(
+            n(2),
+            n(1),
+            min,
+            max,
+            RoundingMode::Exact,
+            &mut |event| {
+                assert_eq!(event, ValueFundingRequest::Work { units: 1 });
+                events += 1;
+                Ok::<_, usize>(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            result.unwrap_err().cause,
+            IllTypedCause::MalformedDecimalType
+        );
+        assert_eq!(
+            events, expected_events,
+            "invalid scale stops before endpoint comparison"
+        );
+    }
+    let mut bound_events = Vec::new();
+    let result =
+        DecimalType::new_with_funding(n(2), n(1), 1, 0, RoundingMode::Exact, &mut |event| {
+            bound_events.push(event);
+            Ok::<_, usize>(())
+        })
+        .unwrap();
+    assert_eq!(
+        result.unwrap_err().cause,
+        IllTypedCause::MalformedDecimalType
+    );
+    let mut seen = 0;
+    let valid_bounds =
+        DecimalType::new_with_funding(n(1), n(2), 1, 0, RoundingMode::Exact, &mut |_| {
+            seen += 1;
+            Ok::<_, usize>(())
+        })
+        .unwrap();
+    assert!(valid_bounds.is_err());
+    assert_eq!(
+        seen,
+        bound_events.len() + 1,
+        "scale relation is checked only after valid bounds"
+    );
+    assert!(matches!(
+        DecimalType::new_with_funding(n(2), n(1), 0, u64::MAX, RoundingMode::Exact, &mut |_| Err(
+            "original stop"
+        )),
+        Err(ValueFundingError::Policy("original stop"))
+    ));
+    let funded =
+        DecimalType::new_with_funding(n(-1), n(9), 0, 2, RoundingMode::NearestEven, &mut permit)
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        funded,
+        DecimalType::new(n(-1), n(9), 0, 2, RoundingMode::NearestEven).unwrap()
+    );
+}
+
+#[trace("FR-418-AC-7", "FR-418-AC-9")]
+#[test]
+fn integer_admission_preserves_owned_coefficient_and_success_only_domain_copy() {
+    let domain = IntegerInterval::new(n(-2), n(3)).unwrap();
+    for value in [-2, 0, 3] {
+        let admitted = domain
+            .admit_with_funding(n(value), &mut permit)
+            .unwrap()
+            .unwrap();
+        assert_eq!(admitted.value(), &n(value));
+        assert_eq!(admitted.domain(), &domain);
+        assert_eq!(admitted, domain.admit(n(value)).unwrap());
+    }
+    for value in [-3, 4] {
+        let mut initialized = 0;
+        assert!(domain
+            .admit_with_funding(n(value), &mut |event| {
+                if matches!(event, ValueFundingRequest::InitializeInteger { .. }) {
+                    initialized += 1;
+                }
+                Ok::<_, usize>(())
+            })
+            .unwrap()
+            .is_err());
+        assert_eq!(
+            initialized, 0,
+            "invalid values never copy retained endpoints"
+        );
+    }
+    let integer = target(0, RoundingMode::NearestAway)
+        .placement_with_funding(&ratio(-5, 2), &mut permit)
+        .unwrap()
+        .unwrap()
+        .materialize_with_funding(&mut permit)
+        .unwrap()
+        .unwrap()
+        .admit_with_funding(&mut permit)
+        .unwrap()
+        .unwrap()
+        .into_integer()
+        .unwrap();
+    assert_eq!(integer.0, n(-3));
+    assert_eq!(integer.1.unwrap().exact(), ratio(-5, 2));
+}
+
+#[trace("FR-418-AC-9", "FR-418-AC-11")]
+#[test]
+fn raw_sizing_has_independent_expected_values_and_inline_initialization_without_blocks() {
+    for (value, shift, bits, digits) in [(0, 0, 1, 1), (7, 2, 10, 3), (-100, 3, 17, 6)] {
+        assert_eq!(
+            sbits_with_funding(&n(value), shift, &mut permit).unwrap(),
+            n(bits)
+        );
+        assert_eq!(
+            sdigits_with_funding(&n(value), shift, &mut permit).unwrap(),
+            n(digits)
+        );
+        assert_eq!(sbits(&n(value), shift), n(bits));
+        assert_eq!(sdigits(&n(value), shift), n(digits));
+    }
+    let mut events = Vec::with_capacity(16);
+    assert_eq!(
+        sbits_with_funding(&n(7), 0, &mut |event| {
+            events.push(event);
+            Ok::<_, usize>(())
+        }),
+        Ok(n(3))
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(
+                event,
+                ValueFundingRequest::InitializeInteger {
+                    previous_limbs32: 0,
+                    initialized_limbs32: 1
+                }
+            ))
+            .count(),
+        1
+    );
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, ValueFundingRequest::Reserve { .. })));
+    assert_eq!(
+        sbits_with_funding(&n(7), 0, &mut |event| {
+            if matches!(event, ValueFundingRequest::InitializeInteger { .. }) {
+                Err("sizing init")
+            } else {
+                Ok(())
+            }
+        }),
+        Err(ValueFundingError::Policy("sizing init"))
+    );
+}
+
+enum Stage {
+    New(Integer, Integer),
+    Placement(DecimalType, Rational),
+    Materialize(Placement),
+    Admit(Placed),
+    Retain(Admitted),
+    Bits(Integer),
+    Digits(Integer),
+    IntegerAdmit(IntegerInterval, Integer),
+}
+impl Stage {
+    fn prepare(which: usize) -> Self {
+        let wide = Integer::one().shifted_left(128).add(&Integer::one());
+        let lower = Integer::one().shifted_left(200).neg();
+        let upper = Integer::one().shifted_left(200);
+        let ty = DecimalType::new(
+            lower.clone(),
+            upper.clone(),
+            0,
+            3,
+            RoundingMode::NearestEven,
+        )
+        .unwrap();
+        let value = Rational::new(wide.clone(), n(3)).unwrap();
+        match which {
+            0 => Self::New(lower, upper),
+            1 => Self::Placement(ty, value),
+            2 => Self::Materialize(ty.placement(&value).unwrap()),
+            3 => Self::Admit(ty.placement(&value).unwrap().materialize().unwrap()),
+            4 => Self::Retain(
+                ty.placement(&value)
+                    .unwrap()
+                    .materialize()
+                    .unwrap()
+                    .admit()
+                    .unwrap(),
+            ),
+            5 => Self::Bits(wide),
+            6 => Self::Digits(wide),
+            7 => Self::IntegerAdmit(IntegerInterval::new(lower, upper).unwrap(), wide),
+            _ => unreachable!(),
+        }
+    }
+    fn run<E>(
+        self,
+        before: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<(), ValueFundingError<E>> {
+        match self {
+            Self::New(lower, upper) => {
+                DecimalType::new_with_funding(
+                    lower,
+                    upper,
+                    0,
+                    3,
+                    RoundingMode::NearestEven,
+                    before,
+                )?
+                .unwrap();
+            }
+            Self::Placement(ty, value) => {
+                ty.placement_with_funding(&value, before)?.unwrap();
+            }
+            Self::Materialize(value) => {
+                value.materialize_with_funding(before)?.unwrap();
+            }
+            Self::Admit(value) => {
+                value.admit_with_funding(before)?.unwrap();
+            }
+            Self::Retain(value) => {
+                value.retain_with_funding(before)?;
+            }
+            Self::Bits(value) => {
+                sbits_with_funding(&value, 3, before)?;
+            }
+            Self::Digits(value) => {
+                sdigits_with_funding(&value, 3, before)?;
+            }
+            Self::IntegerAdmit(domain, value) => {
+                domain.admit_with_funding(value, before)?.unwrap();
+            }
+        }
+        Ok(())
+    }
+}
+
+#[trace("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
+#[test]
+fn every_raw_stage_admits_each_actual_block_and_stops_at_each_event_before_action() {
+    for which in 0..8 {
+        let stage = Stage::prepare(which);
+        let mut events = Vec::with_capacity(50_000);
+        let mut result = None;
+        let actual = allocation_counter::measure(|| {
+            result = Some(stage.run(&mut |event| {
+                assert!(events.len() < events.capacity());
+                events.push(event);
+                Ok::<_, usize>(())
+            }));
+        });
+        assert_eq!(result, Some(Ok(())));
+        assert!(!events.is_empty());
+        let blocks: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                ValueFundingRequest::Reserve { bytes } if *bytes != 0 => Some(*bytes),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            actual.count_total,
+            u64::try_from(blocks.len()).unwrap(),
+            "stage {which} physical block count"
+        );
+        assert_eq!(
+            actual.bytes_total,
+            u64::try_from(blocks.iter().sum::<usize>()).unwrap(),
+            "stage {which} physical bytes"
+        );
+        for denied in 0..events.len() {
+            let stage = Stage::prepare(which);
+            let mut seen = 0;
+            let mut stopped = None;
+            let actual = allocation_counter::measure(|| {
+                stopped = Some(stage.run(&mut |event| {
+                    assert_eq!(event, events[seen]);
+                    let at = seen;
+                    seen += 1;
+                    if at == denied {
+                        Err(at)
+                    } else {
+                        Ok(())
+                    }
+                }));
+            });
+            assert_eq!(
+                stopped,
+                Some(Err(ValueFundingError::Policy(denied))),
+                "stage {which}"
+            );
+            assert_eq!(seen, denied + 1, "no request follows original stop");
+            let permitted: Vec<_> = events[..denied]
+                .iter()
+                .filter_map(|event| match event {
+                    ValueFundingRequest::Reserve { bytes } if *bytes != 0 => Some(*bytes),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                actual.count_total,
+                u64::try_from(permitted.len()).unwrap(),
+                "stage {which} denied {denied}: no denied allocation"
+            );
+            assert_eq!(
+                actual.bytes_total,
+                u64::try_from(permitted.iter().sum::<usize>()).unwrap()
+            );
+        }
+    }
+}
+
+fn limits(work_units: u64) -> ScalarLimits {
+    ScalarLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+        work_units,
+        result_units: u64::MAX,
+    }
+}
+
+#[trace("FR-418-AC-2", "FR-418-AC-3", "FR-418-AC-9")]
+#[test]
+fn raw_stages_keep_original_consumed_scope_narrowing_and_cancellation() {
+    for which in 0..8 {
+        let scope = WorkScope::new(limits(100));
+        scope
+            .meter()
+            .charge(Charge::new(ChargePoint::UnitRationalArithmetic).work(n(7)))
+            .unwrap();
+        let narrowed = scope.narrow(limits(8));
+        let mut meter = narrowed.meter();
+        let result = Stage::prepare(which).run(&mut |request| {
+            if let ValueFundingRequest::Work { units } = request {
+                meter.charge(
+                    Charge::new(ChargePoint::UnitRationalArithmetic).work(Integer::from(units)),
+                )?;
+            }
+            Ok::<_, filament_exact::Incomplete>(())
+        });
+        let Err(ValueFundingError::Policy(error)) = result else {
+            panic!("original prefix must exhaust")
+        };
+        assert_eq!(error.consumed, 8);
+        assert_eq!(error.limit, 8);
+        assert_eq!(scope.consumed_work(), 8);
+        for at in [0, 1] {
+            let cancel = Cancel::new();
+            if at == 0 {
+                cancel.cancel(CancelCause::Deadline);
+            }
+            let mut seen = 0;
+            let result = Stage::prepare(which).run(&mut |_| {
+                if seen == at {
+                    cancel.cancel(CancelCause::Deadline);
+                }
+                seen += 1;
+                if cancel.poll() {
+                    Err(cancel.cause().unwrap())
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(
+                result,
+                Err(ValueFundingError::Policy(CancelCause::Deadline))
+            );
+            assert_eq!(seen, at + 1);
+        }
+    }
+}
+
+#[trace("FR-418-AC-9")]
+#[test]
+fn staged_quantity_join_keeps_only_original_unit_target_and_retain_charges() {
+    // The public stages accept no Meter. This models the actual consumer's
+    // charge boundaries without reimplementing its unit traversal or arithmetic.
+    let mut meter = Meter::new(limits(u64::MAX));
+    let ty = target(0, RoundingMode::NearestEven);
+    meter.enable_charge_capture(8, 8);
+    let placement = ty
+        .placement_with_funding(&ratio(5, 2), &mut permit)
+        .unwrap()
+        .unwrap();
+    let bits = sbits_with_funding(&n(5), 0, &mut permit).unwrap();
+    let digits = sdigits_with_funding(&n(5), 0, &mut permit).unwrap();
+    meter
+        .charge(
+            Charge::new(ChargePoint::UnitTargetDomain)
+                .exact_size(LimitKind::IntegerBits, bits)
+                .exact_size(LimitKind::DecimalDigits, digits),
+        )
+        .unwrap();
+    let admitted = placement
+        .materialize_with_funding(&mut permit)
+        .unwrap()
+        .unwrap()
+        .admit_with_funding(&mut permit)
+        .unwrap()
+        .unwrap();
+    meter
+        .charge(Charge::new(ChargePoint::UnitResultRetain).work(n(1)))
+        .unwrap();
+    let result = admitted.retain_with_funding(&mut permit).unwrap();
+    assert_eq!(result.value().representation().coefficient(), &n(2));
+    let capture = meter.disable_charge_capture().unwrap().unwrap();
+    assert_eq!(capture.events().len(), 2);
+    assert_eq!(capture.events()[0].point, ChargePoint::UnitTargetDomain);
+    assert_eq!(capture.events()[1].point, ChargePoint::UnitResultRetain);
+    let strict = target(0, RoundingMode::Exact);
+    let before = meter.admission_count();
+    assert!(strict
+        .placement_with_funding(&ratio(1, 3), &mut permit)
+        .unwrap()
+        .is_err());
+    assert_eq!(
+        meter.admission_count(),
+        before,
+        "strict placement refusal precedes any caller domain charge"
+    );
+}

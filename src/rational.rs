@@ -358,7 +358,7 @@ impl Rational {
         self.div_funded(other, &mut crate::value_funding::Funding::new(before))
     }
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn div_funded<E>(
+    pub(crate) fn div_funded<E>(
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
