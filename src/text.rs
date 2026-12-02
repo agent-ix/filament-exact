@@ -774,7 +774,7 @@ mod tests {
         let original = TextPayload::from_source_literal("é", "\"é\"");
         let text_type = TextType::new(2, 2, TextProfile::Nfd).expect("valid bounds");
         let mut meter = generous_meter();
-        let mut admission = Recorder::default();
+        let mut admission = Recorder::new();
         let mut admitted_result = None;
         let output_info = allocation_counter::measure(|| {
             admitted_result = Some(
