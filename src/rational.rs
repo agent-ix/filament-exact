@@ -240,12 +240,14 @@ impl Rational {
 
     /// The exact value `self / 10^exponent`. Callers bound or charge
     /// `exponent` before calling.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn divided_by_power_of_ten(&self, exponent: u64) -> Self {
         crate::value_funding::permitting(|funding| {
             self.divided_by_power_of_ten_funded(exponent, funding)
         })
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn divided_by_power_of_ten_funded<E>(
         &self,
         exponent: u64,

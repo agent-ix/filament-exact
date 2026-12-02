@@ -104,12 +104,14 @@ impl DecimalRepresentation {
     /// unmetered: a caller charges or bounds it before calling, the same
     /// discipline [`crate::rational::Rational::divided_by_power_of_ten`]
     /// documents for its own caller-supplied exponent.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn to_rational(&self) -> Rational {
         crate::value_funding::permitting(|funding| self.to_rational_funded(funding))
     }
 
     /// Convert the authored pair to its reduced exact value with caller funding.
     /// The caller retains its original scale/arithmetic/retention charges.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn to_rational_with_funding<E>(
         &self,
         before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
@@ -117,6 +119,7 @@ impl DecimalRepresentation {
         self.to_rational_funded(&mut crate::value_funding::Funding::new(before))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn to_rational_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -1588,13 +1591,14 @@ fn expand_one_funded<E>(
 }
 
 /// `bits(10^k)`, derived without allocating the power of ten.
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn power_of_ten_bits(shift: u64) -> Integer {
     crate::value_funding::permitting(|funding| power_of_ten_bits_funded(shift, funding))
 }
 
 /// Derive the exact power-of-ten bit count with native sizing admission.
 /// No power is materialized and no semantic Meter charge is added.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn power_of_ten_bits_with_funding<E>(
     shift: u64,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,

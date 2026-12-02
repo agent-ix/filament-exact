@@ -1183,7 +1183,7 @@ impl Integer {
         })
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn power_product_bits_funded<E>(
         factor: &Self,
         base: &Self,
@@ -1254,7 +1254,7 @@ impl Integer {
 
 /// Bit lengths of a lower and upper bound of `factor × base^exponent`, each kept
 /// to at most `precision` mantissa bits.
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
 fn bracket_bits<E>(
     factor: &Integer,
     base: &Integer,
@@ -1284,7 +1284,7 @@ fn bracket_bits<E>(
 
 /// The original bounded-mantissa interval power, sharing funded Integer
 /// arithmetic instead of privately allocating BigUint operations.
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
 fn bracket<E>(
     factor: &Integer,
     base: &Integer,
