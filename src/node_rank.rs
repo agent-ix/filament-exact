@@ -13,6 +13,7 @@
 use alloc::vec::Vec;
 use core::{cmp::Ordering, marker::PhantomData};
 
+use arrayvec::ArrayVec;
 use ix_trace_rs::implements;
 
 use crate::identity_copy::{array_bytes, retype, IdentityCopyError};
@@ -108,12 +109,15 @@ pub trait RankedNode {
 /// assert_eq!(table.rank_index(&leaf("b")), None);
 /// assert_eq!(table.rank_probe_index(&leaf("b"), &mut accept), Ok(None));
 /// ```
+///
+/// A table, and each probe, holds at most 2³² − 2 pointer-distinct nodes; a
+/// larger one is refused with `Capacity { requested: usize::MAX }`.
 pub struct NodeRankTable<'k, N: ?Sized> {
     entries: Vec<Entry<'k, N>>,
     addresses: Vec<AddressRecord>,
-    root: usize,
-    address_root: usize,
-    head: usize,
+    root: Index,
+    address_root: Index,
+    head: Index,
 }
 
 /// A dense rank, usable only with the table view that produced it.
@@ -219,7 +223,7 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
     #[implements("FR-389-AC-16")]
     pub fn rank_index(&self, node: &N) -> Option<usize> {
         let entry = find_address(&self.addresses, self.address_root, address(node))?;
-        Some(self.entries[entry].rank)
+        Some(self.rank_of(entry))
     }
 
     /// The rank index of the table identity equal to `probe`, or `None` when
@@ -295,7 +299,11 @@ fn brand<'t>(index: usize) -> Rank<'t> {
     }
 }
 
-const NONE: usize = usize::MAX;
+const NONE: Index = Index::MAX;
+/// The most pointer-distinct nodes a table or probe holds: record links are
+/// 32-bit indices. A larger build or probe returns
+/// `Capacity { requested: usize::MAX }`.
+const MAX_NODES: usize = (Index::MAX - 1) as usize;
 /// Labels lie in `1..LABEL_END`; zero and `LABEL_END` bound the order list.
 const LABEL_END: u64 = 1 << 63;
 const MINIMUM_CAPACITY: usize = 4;
@@ -374,135 +382,140 @@ fn push<T, E>(
     Ok(())
 }
 
-/// Height-balanced tree links stored beside each record.
+/// A record index; `NONE` marks an absent link.
+type Index = u32;
+
+/// The capacity error for a table or probe past [`MAX_NODES`] records.
+fn too_many<E>() -> RankError<E> {
+    IdentityCopyError::Capacity {
+        requested: usize::MAX,
+    }
+}
+
+/// The index the next record of `list` takes, or `None` past [`MAX_NODES`].
+fn next_index<T>(list: &[T]) -> Option<Index> {
+    Index::try_from(list.len())
+        .ok()
+        .filter(|index| *index != NONE)
+}
+
+fn at(index: Index) -> usize {
+    index as usize
+}
+
+/// Height-balanced tree links stored in each record. A record holds no
+/// parent link: insertion keeps its search path on the call stack.
 #[derive(Clone, Copy)]
 struct Links {
-    left: usize,
-    right: usize,
-    parent: usize,
+    left: Index,
+    right: Index,
     height: u8,
 }
 
-impl Links {
-    const fn leaf(parent: usize) -> Self {
-        Self {
-            left: NONE,
-            right: NONE,
-            parent,
-            height: 1,
-        }
-    }
-}
+const LEAF: Links = Links {
+    left: NONE,
+    right: NONE,
+    height: 1,
+};
+
+/// The deepest tree of [`MAX_NODES`] records under the height-balance rule
+/// is below 1.45 log₂(2³²) < 48 levels.
+const MAX_PATH: usize = 64;
+
+/// The ancestors of a new leaf, from the root, with the side taken at each.
+type Path = ArrayVec<(Index, bool), MAX_PATH>;
 
 trait Linked {
     fn links(&self) -> &Links;
     fn links_mut(&mut self) -> &mut Links;
 }
 
-fn height<T: Linked>(nodes: &[T], at: usize) -> u8 {
-    if at == NONE {
+fn height<T: Linked>(nodes: &[T], index: Index) -> u8 {
+    if index == NONE {
         0
     } else {
-        nodes[at].links().height
+        nodes[at(index)].links().height
     }
 }
 
-fn update_height<T: Linked>(nodes: &mut [T], at: usize) {
-    let links = *nodes[at].links();
-    nodes[at].links_mut().height = height(nodes, links.left).max(height(nodes, links.right)) + 1;
-}
-
-/// Replace `old` by `new` as the child of `parent`, or as the root.
-fn replace_child<T: Linked>(
-    nodes: &mut [T],
-    root: &mut usize,
-    parent: usize,
-    old: usize,
-    new: usize,
-) {
-    if parent == NONE {
-        *root = new;
-    } else if nodes[parent].links().left == old {
-        nodes[parent].links_mut().left = new;
-    } else {
-        nodes[parent].links_mut().right = new;
-    }
+fn update_height<T: Linked>(nodes: &mut [T], index: Index) {
+    let links = *nodes[at(index)].links();
+    nodes[at(index)].links_mut().height =
+        height(nodes, links.left).max(height(nodes, links.right)) + 1;
 }
 
 /// Rotate the subtree at `top` toward `left` and return its new top.
-fn rotate<T: Linked>(nodes: &mut [T], root: &mut usize, top: usize, left: bool) -> usize {
-    let parent = nodes[top].links().parent;
-    let lifted = if left {
-        nodes[top].links().right
-    } else {
-        nodes[top].links().left
-    };
-    let moved = if left {
-        nodes[lifted].links().left
-    } else {
-        nodes[lifted].links().right
-    };
+fn rotate<T: Linked>(nodes: &mut [T], top: Index, left: bool) -> Index {
+    let links = *nodes[at(top)].links();
+    let lifted = if left { links.right } else { links.left };
     if left {
-        nodes[top].links_mut().right = moved;
-        nodes[lifted].links_mut().left = top;
+        nodes[at(top)].links_mut().right = nodes[at(lifted)].links().left;
+        nodes[at(lifted)].links_mut().left = top;
     } else {
-        nodes[top].links_mut().left = moved;
-        nodes[lifted].links_mut().right = top;
+        nodes[at(top)].links_mut().left = nodes[at(lifted)].links().right;
+        nodes[at(lifted)].links_mut().right = top;
     }
-    if moved != NONE {
-        nodes[moved].links_mut().parent = top;
-    }
-    nodes[top].links_mut().parent = lifted;
-    nodes[lifted].links_mut().parent = parent;
-    replace_child(nodes, root, parent, top, lifted);
     update_height(nodes, top);
     update_height(nodes, lifted);
     lifted
 }
 
-/// Attach the leaf `new` under `parent` and restore balance up to the root.
-/// The tree's height stays within 1.45 log₂ of its size.
+/// Restore the height balance of the subtree at `index` and return its top.
+fn balance<T: Linked>(nodes: &mut [T], index: Index) -> Index {
+    update_height(nodes, index);
+    let links = *nodes[at(index)].links();
+    let (low, high) = (height(nodes, links.left), height(nodes, links.right));
+    if low > high + 1 {
+        let inner = *nodes[at(links.left)].links();
+        if height(nodes, inner.left) < height(nodes, inner.right) {
+            let child = rotate(nodes, links.left, true);
+            nodes[at(index)].links_mut().left = child;
+        }
+        rotate(nodes, index, false)
+    } else if high > low + 1 {
+        let inner = *nodes[at(links.right)].links();
+        if height(nodes, inner.right) < height(nodes, inner.left) {
+            let child = rotate(nodes, links.right, false);
+            nodes[at(index)].links_mut().right = child;
+        }
+        rotate(nodes, index, true)
+    } else {
+        index
+    }
+}
+
+/// Attach the leaf `new` below the last record of `path` and restore balance
+/// up to the root. The tree's height stays within 1.45 log₂ of its size.
 #[implements("FR-389-AC-16")]
-fn attach<T: Linked>(nodes: &mut [T], root: &mut usize, parent: usize, left: bool, new: usize) {
-    *nodes[new].links_mut() = Links::leaf(parent);
-    if parent == NONE {
+fn attach<T: Linked>(nodes: &mut [T], root: &mut Index, path: &Path, new: Index) {
+    *nodes[at(new)].links_mut() = LEAF;
+    let Some(&(parent, left)) = path.last() else {
         *root = new;
         return;
-    }
+    };
     if left {
-        nodes[parent].links_mut().left = new;
+        nodes[at(parent)].links_mut().left = new;
     } else {
-        nodes[parent].links_mut().right = new;
+        nodes[at(parent)].links_mut().right = new;
     }
-    let mut at = parent;
-    while at != NONE {
+    for depth in (0..path.len()).rev() {
         work(1);
-        update_height(nodes, at);
-        let links = *nodes[at].links();
-        let (low, high) = (height(nodes, links.left), height(nodes, links.right));
-        if low > high + 1 {
-            let child = links.left;
-            let inner = *nodes[child].links();
-            if height(nodes, inner.left) < height(nodes, inner.right) {
-                rotate(nodes, root, child, true);
+        let (index, _) = path[depth];
+        let top = balance(nodes, index);
+        if top != index {
+            match depth.checked_sub(1).map(|above| path[above]) {
+                None => *root = top,
+                Some((above, true)) => nodes[at(above)].links_mut().left = top,
+                Some((above, false)) => nodes[at(above)].links_mut().right = top,
             }
-            at = rotate(nodes, root, at, false);
-        } else if high > low + 1 {
-            let child = links.right;
-            let inner = *nodes[child].links();
-            if height(nodes, inner.right) < height(nodes, inner.left) {
-                rotate(nodes, root, child, false);
-            }
-            at = rotate(nodes, root, at, true);
         }
-        at = nodes[at].links().parent;
     }
 }
 
 /// One sharing address and the entry (or probe result) it maps to.
 struct AddressRecord {
     address: usize,
-    value: usize,
+    value: Index,
     links: Links,
 }
 
@@ -515,12 +528,12 @@ impl Linked for AddressRecord {
     }
 }
 
-fn find_address(records: &[AddressRecord], root: usize, address: usize) -> Option<usize> {
-    let mut at = root;
-    while at != NONE {
+fn find_address(records: &[AddressRecord], root: Index, address: usize) -> Option<Index> {
+    let mut index = root;
+    while index != NONE {
         work(1);
-        let record = &records[at];
-        at = match address.cmp(&record.address) {
+        let record = &records[at(index)];
+        index = match address.cmp(&record.address) {
             Ordering::Equal => return Some(record.value),
             Ordering::Less => record.links.left,
             Ordering::Greater => record.links.right,
@@ -532,48 +545,49 @@ fn find_address(records: &[AddressRecord], root: usize, address: usize) -> Optio
 /// Record an address known to be absent.
 fn insert_address<E>(
     records: &mut Vec<AddressRecord>,
-    root: &mut usize,
+    root: &mut Index,
     address: usize,
-    value: usize,
+    value: Index,
     policy: &mut impl FnMut(RankRequest) -> Result<(), E>,
     native: &mut impl FnMut(usize) -> bool,
 ) -> Result<(), RankError<E>> {
-    let (mut parent, mut left, mut at) = (NONE, false, *root);
-    while at != NONE {
+    let mut path = Path::new();
+    let mut index = *root;
+    while index != NONE {
         work(1);
-        parent = at;
-        left = address < records[at].address;
-        at = if left {
-            records[at].links.left
+        let left = address < records[at(index)].address;
+        path.try_push((index, left)).map_err(|_| too_many())?;
+        index = if left {
+            records[at(index)].links.left
         } else {
-            records[at].links.right
+            records[at(index)].links.right
         };
     }
-    let new = records.len();
+    let new = next_index(records).ok_or_else(too_many)?;
     push(
         records,
         RankReservation::Addresses,
         AddressRecord {
             address,
             value,
-            links: Links::leaf(parent),
+            links: LEAF,
         },
         policy,
         native,
     )?;
-    attach(records, root, parent, left, new);
+    attach(records, root, &path, new);
     Ok(())
 }
 
 struct Entry<'k, N: ?Sized> {
     node: &'k N,
+    /// Order-maintenance label while the table is built (labels increase in
+    /// rank order), then the entry's dense rank.
+    label: u64,
     links: Links,
     /// The neighbours in rank order.
-    previous: usize,
-    next: usize,
-    /// Order-maintenance label: entries' labels increase in rank order.
-    label: u64,
-    rank: usize,
+    previous: Index,
+    next: Index,
 }
 
 impl<N: ?Sized> Linked for Entry<'_, N> {
@@ -587,10 +601,9 @@ impl<N: ?Sized> Linked for Entry<'_, N> {
 
 /// Where a node absent from the order tree would be attached.
 struct Slot {
-    parent: usize,
-    left: bool,
-    previous: usize,
-    next: usize,
+    path: Path,
+    previous: Index,
+    next: Index,
 }
 
 impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
@@ -607,6 +620,9 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
             address_root: NONE,
             head: NONE,
         };
+        if capacity > MAX_NODES {
+            return Err(too_many());
+        }
         if capacity > 0 {
             reserve(
                 &mut table.addresses,
@@ -674,37 +690,39 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
                 }
             }
         }
-        let (mut at, mut rank) = (table.head, 0);
-        while at != NONE {
+        // Dense ranks replace the labels; they keep the same order.
+        let (mut index, mut rank) = (table.head, 0);
+        while index != NONE {
             work(1);
-            table.entries[at].rank = rank;
+            let entry = &mut table.entries[at(index)];
+            entry.label = rank;
             rank += 1;
-            at = table.entries[at].next;
+            index = entry.next;
         }
         Ok(table)
     }
 
     /// The entry of a node already in the table, by sharing address.
-    fn find(&self, node: &N) -> Option<usize> {
+    fn find(&self, node: &N) -> Option<Index> {
         find_address(&self.addresses, self.address_root, address(node))
     }
 
     fn label_of(&self, node: &N) -> Option<u64> {
-        Some(self.entries[self.find(node)?].label)
+        Some(self.entries[at(self.find(node)?)].label)
     }
 
-    /// The order of `node` against entry `at`. A nested node of `node` is
+    /// The order of `node` against entry `index`. A nested node of `node` is
     /// resolved to a label by `resolve`; `None` when one has no identity in
     /// the table.
     #[implements("FR-389-AC-16")]
     fn compare(
         &self,
         node: &N,
-        at: usize,
+        index: Index,
         resolve: &impl Fn(&N) -> Option<u64>,
     ) -> Option<Ordering> {
         work(1);
-        let other = self.entries[at].node;
+        let other = self.entries[at(index)].node;
         let package = compare_text(node.package(), other.package());
         if package.is_ne() {
             return Some(package);
@@ -747,33 +765,34 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
     }
 
     /// The entry equal to `node`, or the place it belongs in the order tree.
+    /// `None` when a nested node has no identity in the table, or the path
+    /// outgrows [`MAX_PATH`], which a balanced tree never does.
     fn search(
         &self,
         node: &N,
         resolve: &impl Fn(&N) -> Option<u64>,
-    ) -> Option<Result<usize, Slot>> {
+    ) -> Option<Result<Index, Slot>> {
         let mut slot = Slot {
-            parent: NONE,
-            left: false,
+            path: Path::new(),
             previous: NONE,
             next: NONE,
         };
-        let mut at = self.root;
-        while at != NONE {
-            slot.parent = at;
-            match self.compare(node, at, resolve)? {
-                Ordering::Equal => return Some(Ok(at)),
+        let mut index = self.root;
+        while index != NONE {
+            let left = match self.compare(node, index, resolve)? {
+                Ordering::Equal => return Some(Ok(index)),
                 Ordering::Less => {
-                    slot.left = true;
-                    slot.next = at;
-                    at = self.entries[at].links.left;
+                    slot.next = index;
+                    true
                 }
                 Ordering::Greater => {
-                    slot.left = false;
-                    slot.previous = at;
-                    at = self.entries[at].links.right;
+                    slot.previous = index;
+                    false
                 }
-            }
+            };
+            slot.path.try_push((index, left)).ok()?;
+            let links = self.entries[at(index)].links;
+            index = if left { links.left } else { links.right };
         }
         Some(Err(slot))
     }
@@ -785,7 +804,7 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
         node: &'k N,
         policy: &mut impl FnMut(RankRequest) -> Result<(), E>,
         native: &mut impl FnMut(usize) -> bool,
-    ) -> Result<usize, RankError<E>> {
+    ) -> Result<Index, RankError<E>> {
         let found = self
             .search(node, &|child| self.label_of(child))
             .expect("a node enters the table after its nested nodes");
@@ -793,17 +812,16 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
             Ok(entry) => return Ok(entry),
             Err(slot) => slot,
         };
-        let entry = self.entries.len();
+        let entry = next_index(&self.entries).ok_or_else(too_many)?;
         push(
             &mut self.entries,
             RankReservation::Entries,
             Entry {
                 node,
-                links: Links::leaf(slot.parent),
+                label: 0,
+                links: LEAF,
                 previous: slot.previous,
                 next: slot.next,
-                label: 0,
-                rank: 0,
             },
             policy,
             native,
@@ -811,23 +829,15 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
         if slot.previous == NONE {
             self.head = entry;
         } else {
-            self.entries[slot.previous].next = entry;
+            self.entries[at(slot.previous)].next = entry;
         }
         if slot.next != NONE {
-            self.entries[slot.next].previous = entry;
+            self.entries[at(slot.next)].previous = entry;
         }
         if self.label(entry).is_none() {
-            return Err(IdentityCopyError::Capacity {
-                requested: usize::MAX,
-            });
+            return Err(too_many());
         }
-        attach(
-            &mut self.entries,
-            &mut self.root,
-            slot.parent,
-            slot.left,
-            entry,
-        );
+        attach(&mut self.entries, &mut self.root, &slot.path, entry);
         Ok(entry)
     }
 
@@ -835,21 +845,21 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
     /// the labels of the smallest sparse enclosing range when they touch.
     /// `None` when the label space is exhausted.
     #[implements("FR-389-AC-16")]
-    fn label(&mut self, entry: usize) -> Option<()> {
-        let previous = self.entries[entry].previous;
-        let next = self.entries[entry].next;
+    fn label(&mut self, entry: Index) -> Option<()> {
+        let previous = self.entries[at(entry)].previous;
+        let next = self.entries[at(entry)].next;
         let low = if previous == NONE {
             0
         } else {
-            self.entries[previous].label
+            self.entries[at(previous)].label
         };
         let high = if next == NONE {
             LABEL_END
         } else {
-            self.entries[next].label
+            self.entries[at(next)].label
         };
         if high - low >= 2 {
-            self.entries[entry].label = low + (high - low) / 2;
+            self.entries[at(entry)].label = low + (high - low) / 2;
             return Some(());
         }
         let (mut first, mut last, mut count) = (entry, entry, 1_u64);
@@ -862,8 +872,8 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
             let base = low & !(size - 1);
             let (start, end) = (base.max(1), base + size);
             loop {
-                let before = self.entries[first].previous;
-                if before == NONE || self.entries[before].label < start {
+                let before = self.entries[at(first)].previous;
+                if before == NONE || self.entries[at(before)].label < start {
                     break;
                 }
                 work(1);
@@ -871,8 +881,8 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
                 count += 1;
             }
             loop {
-                let after = self.entries[last].next;
-                if after == NONE || self.entries[after].label >= end {
+                let after = self.entries[at(last)].next;
+                if after == NONE || self.entries[at(after)].label >= end {
                     break;
                 }
                 work(1);
@@ -882,15 +892,15 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
             let span = end - start;
             if u128::from(count) <= density >> 32 && count <= span {
                 let spacing = span / count;
-                let (mut at, mut label) = (first, start);
+                let (mut index, mut label) = (first, start);
                 loop {
                     work(1);
-                    self.entries[at].label = label;
-                    if at == last {
+                    self.entries[at(index)].label = label;
+                    if index == last {
                         return Some(());
                     }
                     label += spacing;
-                    at = self.entries[at].next;
+                    index = self.entries[at(index)].next;
                 }
             }
         }
@@ -905,7 +915,7 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
         probe: &'p N,
         policy: &mut impl FnMut(RankRequest) -> Result<(), E>,
         native: &mut impl FnMut(usize) -> bool,
-    ) -> Result<Option<usize>, RankError<E>> {
+    ) -> Result<Option<Index>, RankError<E>> {
         if let Some(entry) = self.find(probe) {
             return Ok(Some(entry));
         }
@@ -920,8 +930,8 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
             native,
         )?;
         while let Some((node, finish)) = pending.pop() {
-            let at = address(node);
-            if self.find(node).is_some() || find_address(&local, local_root, at).is_some() {
+            let here = address(node);
+            if self.find(node).is_some() || find_address(&local, local_root, here).is_some() {
                 continue;
             }
             if finish {
@@ -931,13 +941,13 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
                         None => find_address(&local, local_root, address(child))
                             .filter(|entry| *entry != NONE)?,
                     };
-                    Some(self.entries[entry].label)
+                    Some(self.entries[at(entry)].label)
                 };
                 let entry = match self.search(node, &resolve) {
                     Some(Ok(entry)) => entry,
                     Some(Err(_)) | None => NONE,
                 };
-                insert_address(&mut local, &mut local_root, at, entry, policy, native)?;
+                insert_address(&mut local, &mut local_root, here, entry, policy, native)?;
                 continue;
             }
             push(
@@ -975,7 +985,12 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
     ) -> Result<Option<usize>, RankError<E>> {
         Ok(self
             .probe(probe, policy, native)?
-            .map(|entry| self.entries[entry].rank))
+            .map(|entry| self.rank_of(entry)))
+    }
+
+    fn rank_of(&self, entry: Index) -> usize {
+        // Ranks are below `MAX_NODES`, so they fit `usize` on every target.
+        self.entries[at(entry)].label as usize
     }
 }
 
@@ -1378,6 +1393,48 @@ mod tests {
                 })
             );
         }
+    }
+
+    /// contract-ir's `StructuralOrder` (`checked_package/v2/node_index.rs`)
+    /// requests, per listed key, a 16-byte pointer-table slot
+    /// `(*const CheckedNodeId, usize)`, a 72-byte `OrderEntry` (key; parent,
+    /// left and right as `Option<usize>`; size; priority) and an 8-byte
+    /// position, besides its worklist and in-order stack.
+    const STRUCTURAL_ORDER_BYTES_PER_NODE: usize = 16 + 72 + 8;
+
+    #[trace("FR-389-AC-16", "TC-967")]
+    #[test]
+    fn a_counted_build_requests_no_more_bytes_per_node_than_structural_order() {
+        let mut keys: Vec<NodeKey> = (0..3_072)
+            .map(|at| key("p", vec![text(&format!("{at:05}"))], 0))
+            .collect();
+        let mut chain = key("leaf", vec![text("a")], 0);
+        for _ in 0..1_023 {
+            chain = key("outer", vec![text("w"), PathSegment::Node(chain)], 0);
+        }
+        keys.push(chain);
+        let (nodes, _) = weight(&keys.iter().collect::<Vec<_>>(), &HashSet::new());
+        assert_eq!(nodes.len(), 4_096);
+        let mut requests = Vec::new();
+        let table = NodeRankTable::build(&keys, nodes.len(), &mut |request| {
+            requests.push(request);
+            Ok::<(), ()>(())
+        })
+        .unwrap();
+        assert_eq!(table.len(), 4_096);
+        let total: usize = requests.iter().map(|request| request.bytes).sum();
+        assert!(
+            total <= STRUCTURAL_ORDER_BYTES_PER_NODE * nodes.len(),
+            "{total} bytes for {} nodes",
+            nodes.len()
+        );
+        // The kinds map in order onto the pointer table, entries and worklist
+        // of StructuralOrder; its positions and stack are its caller's own.
+        assert_eq!(requests[0].kind, RankReservation::Addresses);
+        assert_eq!(requests[1].kind, RankReservation::Entries);
+        assert!(requests[2..]
+            .iter()
+            .all(|request| request.kind == RankReservation::Worklist));
     }
 
     struct Holder<'k> {
