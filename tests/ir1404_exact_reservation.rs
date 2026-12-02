@@ -333,7 +333,7 @@ fn powers_charge_each_square_and_multiply_result() {
         .pow_reserved(&exponent, &mut actual)
         .expect("record square-and-multiply requests");
 
-    let mut expected_sizes = vec![base.copy_footprint().bytes()];
+    let mut expected_sizes = vec![base.copy_footprint().bytes];
     let mut expected_reservation = Provision::new(usize::MAX);
     let mut factor = base.clone();
     let mut result = Integer::one();
