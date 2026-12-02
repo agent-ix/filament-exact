@@ -126,6 +126,7 @@ impl Rational {
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
+        budget.work(1).map_err(|_| IntegerReserveError::Denied)?;
         Ok(Self {
             numerator: self.numerator.try_clone_with_budget(budget)?,
             denominator: self.denominator.try_clone_with_budget(budget)?,

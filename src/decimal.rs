@@ -140,6 +140,7 @@ impl Decimal {
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
+        budget.work(1).map_err(|_| IntegerReserveError::Denied)?;
         Ok(Self {
             representation: DecimalRepresentation {
                 coefficient: self
