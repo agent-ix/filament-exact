@@ -495,7 +495,7 @@ pub(crate) fn plan_pairs_funded<E>(
     Ok(PlannedPairs { pairs, equal })
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[implements("FR-410-AC-6", "FR-418-AC-2", "FR-418-AC-9")]
 fn map_entry_matches_funded<'a, E>(
     left: &'a [(Value, Value)],
     right: &'a [(Value, Value)],

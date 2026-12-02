@@ -101,6 +101,7 @@ impl<'a> Sort<'a> {
         })
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-11")]
     fn emit<E>(
         &mut self,
         source: usize,
@@ -121,7 +122,13 @@ impl<'a> Sort<'a> {
 
     // Each merge comparison is an ordinary engine task. Nested map keys never
     // enter another native invocation of the engine.
-    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-5")]
+    #[implements(
+        "FR-418-AC-1",
+        "FR-418-AC-2",
+        "FR-418-AC-4",
+        "FR-418-AC-5",
+        "FR-418-AC-11"
+    )]
     fn advance<E>(
         mut self,
         result: Option<Ordering>,

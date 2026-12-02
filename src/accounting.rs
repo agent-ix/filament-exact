@@ -1944,7 +1944,13 @@ impl Meter {
         result.map_err(Into::into)
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[implements(
+        "FR-359-AC-8",
+        "FR-359-AC-23",
+        "FR-418-AC-2",
+        "FR-418-AC-3",
+        "FR-418-AC-9"
+    )]
     fn charge_general_funded<E>(
         &mut self,
         point: ChargePoint,

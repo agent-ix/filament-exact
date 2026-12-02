@@ -111,6 +111,7 @@ trait Control {
     type Error;
     fn work(&mut self) -> Result<(), Self::Error>;
     fn before_reserve(&mut self, bytes: usize) -> Result<(), Self::Error>;
+    #[implements("FR-418-AC-11")]
     fn initialize_integer(&mut self, _limbs: usize) -> Result<(), Self::Error> {
         Ok(())
     }
@@ -151,6 +152,7 @@ impl<E> Control for Funded<'_, '_, E> {
     fn before_reserve(&mut self, bytes: usize) -> Result<(), Self::Error> {
         self.0.block(bytes)
     }
+    #[implements("FR-418-AC-2", "FR-418-AC-11")]
     fn initialize_integer(&mut self, limbs: usize) -> Result<(), Self::Error> {
         self.0.initialize_integer(0, limbs)
     }
@@ -298,6 +300,7 @@ fn sign(value: &Integer) -> Ordering {
 }
 
 impl<A: Allocator, C: Control> Comparison<A, C> {
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7", "FR-418-AC-11")]
     fn copy_endpoint(&mut self, endpoint: &Integer) -> Result<(), C::Error> {
         let mut digits = endpoint.magnitude_limbs();
         if self.scratch.is_empty() {
