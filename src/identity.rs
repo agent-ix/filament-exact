@@ -11,7 +11,7 @@ use core::fmt;
 use ix_trace_rs::implements;
 
 use crate::identity_copy::{
-    array_bytes, copy_text, retype, CopyControl, IdentityCopyError, LegacyCopy,
+    array_bytes, copy_text_controlled, retype, CopyControl, IdentityCopyError, LegacyCopy,
 };
 use crate::integer::{Integer, IntegerDecimalBudget, IntegerReserveError};
 use crate::node::NodeKey;
@@ -179,8 +179,8 @@ impl EffectiveId {
         for original in &self.chain {
             control.work(1)?;
             chain.push(OriginalDeclarationKey {
-                package: copy_text(&original.package, control)?,
-                node: copy_text(&original.node, control)?,
+                package: copy_text_controlled(&original.package, control)?,
+                node: copy_text_controlled(&original.node, control)?,
             });
         }
         Ok(Self { chain })
@@ -618,7 +618,7 @@ impl ObjectId {
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
-        copy_text(self.as_str(), funding).map(Self)
+        copy_text_controlled(self.as_str(), funding).map(Self)
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2")]

@@ -91,6 +91,20 @@ impl<E> CopyControl<E> for crate::value_funding::Funding<'_, E> {
 
 pub(crate) fn copy_text<E>(
     text: &str,
+    before_reserve: &mut impl FnMut(usize) -> Result<(), E>,
+    native_reserve: &mut impl FnMut(usize) -> bool,
+) -> Result<String, IdentityCopyError<E>> {
+    copy_text_controlled(
+        text,
+        &mut LegacyCopy {
+            before_reserve,
+            native_reserve,
+        },
+    )
+}
+
+pub(crate) fn copy_text_controlled<E>(
+    text: &str,
     control: &mut impl CopyControl<E>,
 ) -> Result<String, IdentityCopyError<E>> {
     let mut copy = String::new();
