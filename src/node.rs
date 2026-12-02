@@ -22,13 +22,14 @@ use spin::Mutex;
 use triomphe::Arc;
 
 use crate::identity_copy::{array_bytes, copy_text, retype, IdentityCopyError};
+use crate::node_rank::{RankedNode, RankedSegment};
 
 #[cfg(test)]
-mod construction_probe {
+pub(crate) mod construction_probe {
     use std::cell::Cell;
 
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-    pub(super) struct Counts {
+    pub(crate) struct Counts {
         pub direct_visits: usize,
         pub direct_moves: usize,
         pub descendant_visits: usize,
@@ -49,11 +50,11 @@ mod construction_probe {
         });
     }
 
-    pub(super) fn reset() {
+    pub(crate) fn reset() {
         COUNTS.with(|cell| cell.set(Counts::default()));
     }
 
-    pub(super) fn snapshot() -> Counts {
+    pub(crate) fn snapshot() -> Counts {
         COUNTS.with(Cell::get)
     }
 
@@ -1275,6 +1276,52 @@ impl NodeKey {
 
         Self::new("test", Vec::from([PathSegment::Text(byte.to_string())]), 0)
             .expect("test key has valid structural components")
+    }
+}
+
+/// The direct path of a [`NodeKey`] as rank-table segments: text is a leaf of
+/// kind 0 and a nested node a child, ordered after text.
+pub struct NodeKeySegments<'a> {
+    path: core::slice::Iter<'a, FlatSegment>,
+}
+
+impl<'a> Iterator for NodeKeySegments<'a> {
+    type Item = RankedSegment<'a, NodeKey>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        Some(match self.path.next()? {
+            FlatSegment::Text(text) => RankedSegment::Leaf {
+                kind: 0,
+                text,
+                number: 0,
+            },
+            FlatSegment::Node(node) => RankedSegment::Child(node),
+        })
+    }
+}
+
+impl RankedNode for NodeKey {
+    const CHILD_KIND: u8 = 1;
+    type Segments<'a> = NodeKeySegments<'a>;
+
+    fn package(&self) -> &str {
+        &self.inner.package
+    }
+
+    fn ordinal(&self) -> u64 {
+        self.inner.ordinal
+    }
+
+    #[implements("FR-389-AC-16")]
+    fn segments(&self) -> NodeKeySegments<'_> {
+        NodeKeySegments {
+            path: self.inner.path.iter(),
+        }
+    }
+
+    #[implements("FR-389-AC-16")]
+    fn sharing_address(&self) -> *const () {
+        core::ptr::from_ref::<NodeData>(&self.inner).cast()
     }
 }
 

@@ -134,6 +134,7 @@ mod native_text;
 #[path = "native_text/kani_proofs.rs"]
 mod native_text_kani_proofs;
 mod node;
+mod node_rank;
 #[cfg(feature = "json")]
 pub mod node_wire;
 mod numeric;
@@ -248,9 +249,10 @@ pub use native_text::{
 };
 pub use node::{
     is_identifier, Identifier, InvalidIdentifier, InvalidNodeKey, NodeKey,
-    NodeKeyConstructionError, NodeKeyView, NodePathIter, PathSegment, PathSegmentView,
-    MAX_NODE_ORDINAL,
+    NodeKeyConstructionError, NodeKeySegments, NodeKeyView, NodePathIter, PathSegment,
+    PathSegmentView, MAX_NODE_ORDINAL,
 };
+pub use node_rank::{with_node_ranks, NodeRanks, Rank, RankError, RankedNode, RankedSegment};
 pub use numeric::{
     evaluate_boolean, evaluate_integer_arithmetic, evaluate_rational_arithmetic, order_numbers,
     rational_arithmetic_bits, retain_boolean, ArithmeticOperator, BooleanConnective,
