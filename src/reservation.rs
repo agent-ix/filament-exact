@@ -28,6 +28,17 @@ pub trait Reservation {
     fn mechanical_work(&mut self, _units: u64) -> Result<(), ReservationDenied> {
         Ok(())
     }
+
+    /// Admit newly initialized UTF-8 payload bytes before a text copy or
+    /// append. This is a logical length notification, distinct from physical
+    /// capacity permission. Reallocation does not initialize the old prefix
+    /// again, and moving an owned payload does not copy it.
+    ///
+    /// Storage-only policies retain their behavior: the default permits
+    /// without a counter, debit or cancellation poll.
+    fn initialize_payload(&mut self, _initialized_bytes: usize) -> Result<(), ReservationDenied> {
+        Ok(())
+    }
 }
 
 /// A [`Reservation`] refused a request.
@@ -40,6 +51,9 @@ impl<R: Reservation + ?Sized> Reservation for &mut R {
     }
     fn mechanical_work(&mut self, units: u64) -> Result<(), ReservationDenied> {
         (**self).mechanical_work(units)
+    }
+    fn initialize_payload(&mut self, initialized_bytes: usize) -> Result<(), ReservationDenied> {
+        (**self).initialize_payload(initialized_bytes)
     }
 }
 

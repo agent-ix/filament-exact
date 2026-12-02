@@ -191,7 +191,7 @@ fn contains_controlled<A: Allocator, C: Control>(
     target: &DecimalType,
     value: &Decimal,
     allocator: A,
-    mut control: C,
+    control: C,
 ) -> Result<bool, C::Error> {
     let normalized = value.normalized();
     contains_parts_controlled(

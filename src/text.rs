@@ -494,6 +494,7 @@ fn copy_text_reserved(
             .map_err(|_| TextReservationError::Allocation {
                 requested: text.len(),
             })?;
+        reservation.initialize_payload(text.len())?;
         copy.push_str(text);
     }
     Ok(copy)
@@ -521,6 +522,7 @@ fn push_text_reserved(
                 requested: required,
             })?;
     }
+    reservation.initialize_payload(additional)?;
     buffer.push(scalar);
     Ok(())
 }
@@ -1057,5 +1059,87 @@ mod tests {
             TextPayload::from_utf8(&[0x80]),
             Err(InvalidUtf8 { valid_up_to: 0 })
         );
+    }
+    #[trace("FR-418-AC-2", "FR-418-AC-11")]
+    #[test]
+    fn initialized_text_lengths_include_spare_capacity_and_deny_before_append() {
+        struct Logical {
+            lengths: Vec<usize>,
+            reserves: usize,
+            deny: bool,
+        }
+        impl Reservation for Logical {
+            fn reserve(&mut self, _: usize) -> Result<(), ReservationDenied> {
+                self.reserves += 1;
+                Ok(())
+            }
+            fn initialize_payload(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
+                self.lengths.push(bytes);
+                if self.deny {
+                    Err(ReservationDenied)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        let mut owner = Logical {
+            lengths: Vec::new(),
+            reserves: 0,
+            deny: false,
+        };
+        let mut text = String::with_capacity(32);
+        text.push_str("prefix");
+        push_text_reserved(&mut text, 'é', &mut owner).unwrap();
+        assert_eq!(owner.lengths, [2]);
+        assert_eq!(owner.reserves, 0);
+        owner.deny = true;
+        assert_eq!(
+            push_text_reserved(&mut text, 'x', &mut owner),
+            Err(TextReservationError::Denied)
+        );
+        assert_eq!(text, "prefixé");
+        assert_eq!(owner.lengths, [2, 1]);
+        assert_eq!(owner.reserves, 0);
+    }
+
+    #[trace("FR-418-AC-11", "FR-417-AC-1", "FR-417-AC-2")]
+    #[test]
+    fn reserved_text_initializes_input_once_and_only_distinct_normalized_output() {
+        struct Logical(Vec<usize>);
+        impl Reservation for Logical {
+            fn reserve(&mut self, _: usize) -> Result<(), ReservationDenied> {
+                Ok(())
+            }
+            fn initialize_payload(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
+                self.0.push(bytes);
+                Ok(())
+            }
+        }
+        for profile in [
+            TextProfile::BinaryUtf8,
+            TextProfile::UnicodeScalars,
+            TextProfile::Nfd,
+        ] {
+            let mut owner = Logical(Vec::new());
+            let mut borrowed = &mut owner;
+            let payload = TextPayload::from_utf8_reserved("é".as_bytes(), &mut borrowed).unwrap();
+            let target = TextType::new(0, 4, profile).unwrap();
+            let result =
+                admit_text_reserved(payload, &target, &mut generous_meter(), &mut borrowed)
+                    .unwrap()
+                    .completed()
+                    .unwrap();
+            if profile == TextProfile::Nfd {
+                assert_eq!(owner.0, [2, 1, 2]);
+                assert_eq!(result.retained(), "e\u{301}");
+            } else {
+                assert_eq!(
+                    owner.0,
+                    [2],
+                    "moving an aliasing payload does not initialize a second buffer"
+                );
+                assert_eq!(result.retained(), "é");
+            }
+        }
     }
 }

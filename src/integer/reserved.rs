@@ -127,10 +127,6 @@ fn infallible<T>(result: Result<T, IntegerReserveError>) -> T {
 }
 
 /// Compare magnitudes without allocating.
-pub(super) fn compare_magnitudes(left: &[u32], right: &[u32]) -> Ordering {
-    infallible(compare_magnitudes_reserved(left, right, &mut Unlimited))
-}
-
 fn compare_magnitudes_reserved(
     left: &[u32],
     right: &[u32],
