@@ -1212,7 +1212,25 @@ impl IntegerInterval {
 
     /// Whether `value` is a member.
     pub fn contains(&self, value: &Integer) -> bool {
-        &self.lower <= value && value <= &self.upper
+        crate::value_funding::permitting(|funding| self.contains_funded(value, funding))
+    }
+
+    /// Test the original inclusive domain through the caller's policy.
+    pub fn contains_with_funding<E>(
+        &self,
+        value: &Integer,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        self.contains_funded(value, &mut crate::value_funding::Funding::new(before))
+    }
+
+    pub(crate) fn contains_funded<E>(
+        &self,
+        value: &Integer,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        Ok(self.lower.compare_funded(value, funding)?.is_le()
+            && value.compare_funded(&self.upper, funding)?.is_le())
     }
 
     /// Admit `value` into this domain without narrowing or saturation.

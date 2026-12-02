@@ -381,7 +381,27 @@ impl RationalDomain {
 
     /// Whether the reduced `value` is a member.
     pub fn contains(&self, value: &Rational) -> bool {
-        self.numerator.contains(value.numerator()) && self.denominator.contains(value.denominator())
+        crate::value_funding::permitting(|funding| self.contains_funded(value, funding))
+    }
+
+    /// Test the original reduced parts through the caller's policy.
+    pub fn contains_with_funding<E>(
+        &self,
+        value: &Rational,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        self.contains_funded(value, &mut crate::value_funding::Funding::new(before))
+    }
+
+    pub(crate) fn contains_funded<E>(
+        &self,
+        value: &Rational,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        Ok(self.numerator.contains_funded(value.numerator(), funding)?
+            && self
+                .denominator
+                .contains_funded(value.denominator(), funding)?)
     }
 
     /// Whether every member of `other` is a member of `self`.

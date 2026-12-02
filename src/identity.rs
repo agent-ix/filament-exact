@@ -10,9 +10,12 @@ use alloc::{boxed::Box, string::String, vec::Vec};
 use core::fmt;
 use ix_trace_rs::implements;
 
-use crate::identity_copy::{array_bytes, copy_text, retype, IdentityCopyError};
+use crate::identity_copy::{
+    array_bytes, copy_text, retype, CopyControl, IdentityCopyError, LegacyCopy,
+};
 use crate::integer::{Integer, IntegerDecimalBudget, IntegerReserveError};
 use crate::node::NodeKey;
+use allocator_api2::boxed::Box as FallibleBox;
 
 /// The original declaration key retained by model intake.
 #[derive(Clone, Debug, Eq)]
@@ -62,7 +65,7 @@ impl OriginalDeclarationKey {
 }
 
 /// A structural effective declaration identity from QSpec FR-150.
-#[derive(Clone, Eq)]
+#[derive(Eq)]
 pub struct EffectiveId {
     // Root effective type first, then each member in owner order. This is
     // the recursive FR-150 value in flat form, so Clone and Drop use no
@@ -77,6 +80,16 @@ impl fmt::Debug for EffectiveId {
 }
 
 impl EffectiveId {
+    /// Compare the original borrowed identity through the caller's work and
+    /// native-storage policy, preserving the native order and typed refusal.
+    pub fn compare_with_funding<E>(
+        &self,
+        other: &Self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+        self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
+    }
+
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn compare_funded<E>(
         &self,
@@ -146,19 +159,28 @@ impl EffectiveId {
         before_reserve: &mut impl FnMut(usize) -> Result<(), E>,
         native_reserve: &mut impl FnMut(usize) -> bool,
     ) -> Result<Self, IdentityCopyError<E>> {
+        self.copy_controlled(&mut LegacyCopy {
+            before_reserve,
+            native_reserve,
+        })
+    }
+
+    pub(crate) fn copy_controlled<E>(
+        &self,
+        control: &mut impl CopyControl<E>,
+    ) -> Result<Self, IdentityCopyError<E>> {
+        control.work(1)?;
         let requested = array_bytes::<OriginalDeclarationKey>(self.chain.len()).map_err(retype)?;
-        before_reserve(requested).map_err(IdentityCopyError::Policy)?;
-        if !native_reserve(requested) {
-            return Err(IdentityCopyError::Allocation { requested });
-        }
+        control.block(requested)?;
         let mut chain = Vec::new();
         chain
             .try_reserve_exact(self.chain.len())
             .map_err(|_| IdentityCopyError::Allocation { requested })?;
         for original in &self.chain {
+            control.work(1)?;
             chain.push(OriginalDeclarationKey {
-                package: copy_text(&original.package, before_reserve, native_reserve)?,
-                node: copy_text(&original.node, before_reserve, native_reserve)?,
+                package: copy_text(&original.package, control)?,
+                node: copy_text(&original.node, control)?,
             });
         }
         Ok(Self { chain })
@@ -197,10 +219,22 @@ impl EffectiveId {
 ///
 /// The owned node is boxed so a refusal carrying two universe ids remains a
 /// small error value; the public identity and its component order are unchanged.
-#[derive(Clone, Debug, Eq)]
-pub struct UniverseId(Box<NodeKey>);
+#[derive(Debug, Eq)]
+pub struct UniverseId(FallibleBox<NodeKey>);
 
 impl UniverseId {
+    pub(crate) fn copy_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        let requested = core::mem::size_of::<NodeKey>();
+        funding.work(1)?;
+        funding.block(requested)?;
+        FallibleBox::try_new(self.root_type().clone())
+            .map(Self)
+            .map_err(|_| IdentityCopyError::Allocation { requested })
+    }
+
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn compare_funded<E>(
         &self,
@@ -214,7 +248,7 @@ impl UniverseId {
 impl UniverseId {
     /// Carry the admitted node id of the least root type declaration.
     pub fn new(root_type: NodeKey) -> Self {
-        Self(Box::new(root_type))
+        Self(FallibleBox::new(root_type))
     }
 
     /// The least root type declaration node.
@@ -264,6 +298,15 @@ impl fmt::Debug for UnitId {
 }
 
 impl UnitId {
+    /// Compare borrowed unit identities through the original caller policy.
+    pub fn same_with_funding<E>(
+        &self,
+        other: &Self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        self.equal_funded(other, &mut crate::value_funding::Funding::new(before))
+    }
+
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn compare_funded<E>(
         &self,
@@ -416,6 +459,16 @@ impl fmt::Debug for VariantId {
 }
 
 impl VariantId {
+    /// Compare the original borrowed identity through the caller's work and
+    /// native-storage policy, preserving the native order and typed refusal.
+    pub fn compare_with_funding<E>(
+        &self,
+        other: &Self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+        self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
+    }
+
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn compare_funded<E>(
         &self,
@@ -557,10 +610,17 @@ pub struct EmptyObjectIdentity;
 
 /// The authored object half of a `Reference` payload's
 /// `(UniverseId, ObjectId)` pair, carried as exact UTF-8 bytes.
-#[derive(Clone, Debug, Eq)]
-pub struct ObjectId(Box<str>);
+#[derive(Debug, Eq)]
+pub struct ObjectId(String);
 
 impl ObjectId {
+    pub(crate) fn copy_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        copy_text(self.as_str(), funding).map(Self)
+    }
+
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn compare_funded<E>(
         &self,
@@ -581,7 +641,7 @@ impl ObjectId {
         if identity.is_empty() {
             return Err(EmptyObjectIdentity);
         }
-        Ok(Self(identity.into_boxed_str()))
+        Ok(Self(identity.into_boxed_str().into_string()))
     }
 
     /// The identity's own exact UTF-8 bytes.
@@ -758,6 +818,24 @@ impl core::hash::Hash for UnitId {
             Self::Declared(node) => core::hash::Hash::hash(node, state),
             Self::Compound(terms) => core::hash::Hash::hash(terms, state),
         }
+    }
+}
+
+impl Clone for EffectiveId {
+    fn clone(&self) -> Self {
+        crate::value_funding::permitting(|funding| self.copy_controlled(funding))
+    }
+}
+
+impl Clone for UniverseId {
+    fn clone(&self) -> Self {
+        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+
+impl Clone for ObjectId {
+    fn clone(&self) -> Self {
+        crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 

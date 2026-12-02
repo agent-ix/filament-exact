@@ -83,7 +83,7 @@ pub use native::{Timestamp, Uuid};
 /// The admitted identity of one union member, retaining its case name
 /// alongside the FR-441 structural pair. This is a
 /// member handle, not a member registry or a declaration-position rank.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq)]
 pub struct UnionMember {
     declaration: NodeKey,
     variant: VariantId,
@@ -91,6 +91,35 @@ pub struct UnionMember {
 }
 
 impl UnionMember {
+    /// Compare this borrowed binding through the caller's original policy.
+    pub fn same_with_funding<E>(
+        &self,
+        other: &Self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        self.same_funded(other, &mut crate::value_funding::Funding::new(before))
+    }
+
+    fn same_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        if self
+            .declaration
+            .compare_funded(&other.declaration, funding)?
+            .is_ne()
+        {
+            return Ok(false);
+        }
+        if !self.variant.equal_funded(&other.variant, funding)? {
+            return Ok(false);
+        }
+        funding
+            .bytes(self.identifier.as_bytes(), other.identifier.as_bytes())
+            .map(core::cmp::Ordering::is_eq)
+    }
+
     /// Retain an admitted union declaration and exact member name.
     /// The caller checks that this member belongs to the declaration.
     pub fn from_admitted(
@@ -119,6 +148,12 @@ impl UnionMember {
     /// The admitted case name, whose UTF-8 bytes define key order.
     pub fn identifier(&self) -> &str {
         &self.identifier
+    }
+}
+
+impl PartialEq for UnionMember {
+    fn eq(&self, other: &Self) -> bool {
+        crate::value_funding::permitting(|funding| self.same_funded(other, funding))
     }
 }
 
@@ -586,30 +621,10 @@ impl ValueType {
         Ok(match (self, value) {
             (Self::Boolean, Value::Boolean(_)) | (Self::Integer, Value::Integer(_)) => true,
             (Self::Int(interval), Value::Integer(integer)) => {
-                interval.lower().compare_funded(integer, funding)?.is_le()
-                    && interval.upper().compare_funded(integer, funding)?.is_ge()
+                interval.contains_funded(integer, funding)?
             }
             (Self::Rational(domain), Value::Rational(rational)) => {
-                domain
-                    .numerator()
-                    .lower()
-                    .compare_funded(rational.numerator(), funding)?
-                    .is_le()
-                    && domain
-                        .numerator()
-                        .upper()
-                        .compare_funded(rational.numerator(), funding)?
-                        .is_ge()
-                    && domain
-                        .denominator()
-                        .lower()
-                        .compare_funded(rational.denominator(), funding)?
-                        .is_le()
-                    && domain
-                        .denominator()
-                        .upper()
-                        .compare_funded(rational.denominator(), funding)?
-                        .is_ge()
+                domain.contains_funded(rational, funding)?
             }
             (Self::Decimal(declared), Value::Decimal(decimal)) => {
                 declared.contains_funded(decimal, funding)?

@@ -55,20 +55,51 @@ pub(crate) fn retype<E>(
     }
 }
 
+pub(crate) trait CopyControl<E> {
+    fn work(&mut self, units: u64) -> Result<(), IdentityCopyError<E>>;
+    fn block(&mut self, bytes: usize) -> Result<(), IdentityCopyError<E>>;
+}
+
+pub(crate) struct LegacyCopy<'a, E> {
+    pub(crate) before_reserve: &'a mut dyn FnMut(usize) -> Result<(), E>,
+    pub(crate) native_reserve: &'a mut dyn FnMut(usize) -> bool,
+}
+
+impl<E> CopyControl<E> for LegacyCopy<'_, E> {
+    fn work(&mut self, _: u64) -> Result<(), IdentityCopyError<E>> {
+        Ok(())
+    }
+
+    fn block(&mut self, requested: usize) -> Result<(), IdentityCopyError<E>> {
+        (self.before_reserve)(requested).map_err(IdentityCopyError::Policy)?;
+        if !(self.native_reserve)(requested) {
+            return Err(IdentityCopyError::Allocation { requested });
+        }
+        Ok(())
+    }
+}
+
+impl<E> CopyControl<E> for crate::value_funding::Funding<'_, E> {
+    fn work(&mut self, units: u64) -> Result<(), IdentityCopyError<E>> {
+        self.work(units)
+    }
+
+    fn block(&mut self, requested: usize) -> Result<(), IdentityCopyError<E>> {
+        self.block(requested)
+    }
+}
+
 pub(crate) fn copy_text<E>(
     text: &str,
-    before_reserve: &mut impl FnMut(usize) -> Result<(), E>,
-    native_reserve: &mut impl FnMut(usize) -> bool,
+    control: &mut impl CopyControl<E>,
 ) -> Result<String, IdentityCopyError<E>> {
     let mut copy = String::new();
     if !text.is_empty() {
         let requested = text_bytes(text.len()).map_err(retype)?;
-        before_reserve(requested).map_err(IdentityCopyError::Policy)?;
-        if !native_reserve(requested) {
-            return Err(IdentityCopyError::Allocation { requested });
-        }
+        control.block(requested)?;
         copy.try_reserve_exact(text.len())
             .map_err(|_| IdentityCopyError::Allocation { requested })?;
+        control.work(crate::length_amount(text.len()))?;
         copy.push_str(text);
     }
     Ok(copy)

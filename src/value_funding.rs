@@ -27,6 +27,17 @@ pub enum ValueFundingRequest {
 /// Original caller refusal, impossible capacity, or admitted allocator failure.
 pub type ValueFundingError<E> = IdentityCopyError<E>;
 
+/// Compare borrowed octets in native lexicographic order through the caller's
+/// original policy. Each byte and the final length comparison is admitted
+/// before execution; no owned string or value wrapper is constructed.
+pub fn compare_bytes_with_funding<E>(
+    left: &[u8],
+    right: &[u8],
+    before: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>,
+) -> Result<Ordering, ValueFundingError<E>> {
+    Funding::new(before).bytes(left, right)
+}
+
 pub(crate) struct Funding<'a, E> {
     policy: &'a mut dyn FnMut(ValueFundingRequest) -> Result<(), E>,
     native: fn(usize) -> bool,

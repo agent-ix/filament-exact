@@ -98,7 +98,7 @@ use vstd::prelude::*;
 /// charge change inside its grid; it does not catch a change outside the grid,
 /// a change to verification cost, or re-recorded expectations without a bump,
 /// which review has to catch.
-pub const KERNEL_VERSION: u32 = 3;
+pub const KERNEL_VERSION: u32 = 4;
 
 mod accounting;
 mod cancel;
@@ -287,4 +287,4 @@ pub use value::{
     ConstructionRefusal, Deferred, EnumMember, EnumShape, FieldDeclaration, FieldExpression,
     FieldValue, OptionValue, Presence, Timestamp, UnionMember, UnionValue, Uuid, Value, ValueType,
 };
-pub use value_funding::{ValueFundingError, ValueFundingRequest};
+pub use value_funding::{compare_bytes_with_funding, ValueFundingError, ValueFundingRequest};
