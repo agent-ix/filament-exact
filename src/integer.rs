@@ -317,6 +317,14 @@ impl Integer {
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
     ) -> Result<Self, crate::IntegerReserveError> {
+        self.try_clone_with_budget_using(budget, Integer::try_clone)
+    }
+
+    fn try_clone_with_budget_using(
+        &self,
+        budget: &mut (impl IntegerDecimalBudget + ?Sized),
+        copy: impl FnOnce(&Self) -> Result<Self, IntegerCopyError>,
+    ) -> Result<Self, crate::IntegerReserveError> {
         budget
             .work(1)
             .map_err(|_| crate::IntegerReserveError::Denied)?;
@@ -329,7 +337,7 @@ impl Integer {
                 .reserve(requested)
                 .map_err(|_| crate::IntegerReserveError::Denied)?;
         }
-        self.try_clone().map_err(|error| match error {
+        copy(self).map_err(|error| match error {
             IntegerCopyError::Allocation { requested } => {
                 crate::IntegerReserveError::Allocation { requested }
             }
@@ -2063,6 +2071,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[trace("FR-390-AC-10")]
+    fn budgeted_native_copy_failure_keeps_the_exact_allocator_request() {
+        let source = Integer::from_str("340282366920938463463374607431768211456")
+            .expect("valid multi-limb integer");
+        let source_value = source.to_string();
+        let requested = source.copy_footprint().bytes;
+        let mut budget = DecimalAdmission::new(requested, u64::MAX);
+
+        let result = source.try_clone_with_budget_using(&mut budget, |_| {
+            Err(IntegerCopyError::Allocation { requested })
+        });
+
+        assert_eq!(
+            result,
+            Err(crate::IntegerReserveError::Allocation { requested })
+        );
+        assert_eq!(budget.requests, [requested]);
+        assert_eq!(budget.work, 1);
+        assert_eq!(source.to_string(), source_value);
     }
 
     #[test]

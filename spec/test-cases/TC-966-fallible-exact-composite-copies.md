@@ -32,7 +32,13 @@ through the public `try_clone_with_budget` methods on `Rational`, `Decimal`,
    Assert `IntegerReserveError::Denied`, no returned value, no request after the
    denial and an unchanged source. Run an all-admitting copy after each refusal
    to show the source remains usable.
-4. Check inline-only fields and a declared UnitId make no storage request.
+4. In the crate-internal native Integer copy seam, admit a multi-limb copy's
+   exact `copy_footprint().bytes`, inject `IntegerCopyError::Allocation` at the
+   native copy step, and assert the budgeted-copy result is exactly
+   `IntegerReserveError::Allocation { requested }` with that same amount. The
+   denied native allocation makes no later request and leaves the source
+   unchanged; composite callers propagate that typed Integer error unchanged.
+5. Check inline-only fields and a declared UnitId make no storage request.
    Keep caller-retained node ownership and fixed object/collection bookkeeping
    outside the native copy reservation record; those bytes are not copy
    allocator requests. Confirm that reservations do not alter retained-length
@@ -46,6 +52,9 @@ through the public `try_clone_with_budget` methods on `Rational`, `Decimal`,
 2. Every work/storage denial returns the typed denial before the refused
    operation, with no partial result and no later request. The source remains
    unchanged and a subsequent admitted copy succeeds.
-3. Storage request sizes are exactly the underlying Integer limb block sizes
+3. An injected native-copy allocation refusal becomes
+   `IntegerReserveError::Allocation { requested }` with the exact admitted
+   byte amount; it is not changed to `Denied` by the composite-copy boundary.
+4. Storage request sizes are exactly the underlying Integer limb block sizes
    and compound term-array byte size; declared NodeKey backing is not copied.
    These physical requests remain distinct from FR-379 retained-length values.
