@@ -535,12 +535,12 @@ impl<'a, 'b> SlotArray<'a, 'b> {
         {
             return false;
         }
-        let Some((digits, length)) = decimal_digits(position) else {
+        let Some((digits, start, length)) = decimal_digits(position) else {
             return false;
         };
         if self
             .cursor
-            .string(Some(&digits[..length]))
+            .string(Some(&digits[start..start + length]))
             .is_none_or(|value| !value.matches_expected || !value.decimal)
             || self.cursor.expect(b',').is_none()
             || self.cursor.string(None).is_none_or(|value| !value.decimal)
@@ -577,7 +577,9 @@ fn root_nonempty_string(component: &[u8]) -> bool {
 }
 
 #[cfg(feature = "json-object")]
-fn decimal_digits(mut value: usize) -> Option<([u8; core::mem::size_of::<usize>() * 3], usize)> {
+fn decimal_digits(
+    mut value: usize,
+) -> Option<([u8; core::mem::size_of::<usize>() * 3], usize, usize)> {
     let mut bytes = [0; core::mem::size_of::<usize>() * 3];
     let mut start = bytes.len();
     loop {
@@ -588,7 +590,7 @@ fn decimal_digits(mut value: usize) -> Option<([u8; core::mem::size_of::<usize>(
             break;
         }
     }
-    Some((bytes, bytes.len() - start))
+    Some((bytes, start, bytes.len() - start))
 }
 
 #[cfg(feature = "json-object")]
