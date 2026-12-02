@@ -744,6 +744,7 @@ mod tests {
 
         let payload = TextPayload::from_utf8_reserved("e\u{301}".as_bytes(), &mut reservation)
             .expect("valid UTF-8");
+        assert_eq!(payload.as_str(), "e\u{301}");
         assert_eq!(reservation.requests, [3]);
         let original = TextPayload::from_source_literal("e\u{301}", "\"e\\u0301\"");
         let text_type = TextType::new(1, 1, TextProfile::Nfc).expect("valid bounds");
