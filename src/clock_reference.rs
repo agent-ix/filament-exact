@@ -166,7 +166,7 @@ fn is_canonical_place_id(text: &str) -> bool {
     if components.next().is_some() {
         return false;
     };
-    let (Some(mut p), Some(mut k), Some(mut s), Some(mut t), Some(mut j)) = (
+    let (Some(p), Some(k), Some(s), Some(mut t), Some(mut j)) = (
         HexJson::new(p),
         HexJson::new(k),
         HexJson::new(s),
