@@ -1279,7 +1279,16 @@ pub fn sbits(coefficient: &Integer, shift: u64) -> Integer {
 /// `sdigits(c,k)` from `filament.value.accounting/v1`: `digits(c) + k`. Every
 /// shifted-coefficient `decimal_digits` amount routes through this function.
 pub fn sdigits(coefficient: &Integer, shift: u64) -> Integer {
-    Integer::from(coefficient.decimal_digits()).add(&Integer::from(shift))
+    crate::value_funding::permitting(|funding| sdigits_funded(coefficient, shift, funding))
+}
+
+pub(crate) fn sdigits_funded<E>(
+    coefficient: &Integer,
+    shift: u64,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Integer, crate::ValueFundingError<E>> {
+    let digits = coefficient.decimal_digits_funded(funding)?;
+    funding.add(&Integer::from(digits), &Integer::from(shift))
 }
 
 /// `digits(c × 10^shift)` of a membership comparison, which zero keeps at one.

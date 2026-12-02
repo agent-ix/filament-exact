@@ -114,6 +114,53 @@ trait DecimalControl {
 
     fn work(&mut self, units: u64) -> Result<(), Self::Error>;
     fn reserve(&mut self, additional: usize, capacity: usize) -> Result<(), Self::Error>;
+    fn allocation_failure(&self, additional: usize, _capacity: usize) -> Self::Error {
+        IntegerDecimalError::Allocation {
+            requested: additional,
+        }
+        .into()
+    }
+}
+
+struct FundedDecimal<'a, 'p, E>(&'a mut crate::value_funding::Funding<'p, E>);
+struct DecimalFundingFailure<E>(crate::ValueFundingError<E>);
+impl<E> From<IntegerDecimalError> for DecimalFundingFailure<E> {
+    fn from(error: IntegerDecimalError) -> Self {
+        Self(match error {
+            IntegerDecimalError::Allocation { requested } => {
+                if core::alloc::Layout::array::<u8>(requested).is_err() {
+                    crate::IdentityCopyError::Capacity { requested }
+                } else {
+                    crate::IdentityCopyError::Allocation { requested }
+                }
+            }
+            IntegerDecimalError::ByteLimit { required, .. } => crate::IdentityCopyError::Capacity {
+                requested: required,
+            },
+            IntegerDecimalError::OutputSizeOverflow => crate::IdentityCopyError::Capacity {
+                requested: usize::MAX,
+            },
+        })
+    }
+}
+impl<E> DecimalControl for FundedDecimal<'_, '_, E> {
+    type Error = DecimalFundingFailure<E>;
+    fn work(&mut self, units: u64) -> Result<(), Self::Error> {
+        self.0.work(units).map_err(DecimalFundingFailure)
+    }
+    fn reserve(&mut self, _: usize, capacity: usize) -> Result<(), Self::Error> {
+        core::alloc::Layout::array::<u8>(capacity).map_err(|_| {
+            DecimalFundingFailure(crate::IdentityCopyError::Capacity {
+                requested: capacity,
+            })
+        })?;
+        self.0.block(capacity).map_err(DecimalFundingFailure)
+    }
+    fn allocation_failure(&self, _: usize, capacity: usize) -> Self::Error {
+        DecimalFundingFailure(crate::IdentityCopyError::Allocation {
+            requested: capacity,
+        })
+    }
 }
 
 struct LegacyDecimal<'a, F>(&'a mut F);
@@ -221,7 +268,7 @@ fn append_binary_limb<C: DecimalControl>(
             control.reserve(requested, capacity)?;
             chunks
                 .try_reserve_exact(1)
-                .map_err(|_| IntegerDecimalError::Allocation { requested })?;
+                .map_err(|_| control.allocation_failure(requested, capacity))?;
         }
         chunks.push((carry % DECIMAL_CHUNK_BASE) as u32);
         carry /= DECIMAL_CHUNK_BASE;
@@ -248,9 +295,7 @@ fn reserve_decimal_output<C: DecimalControl>(
     control.reserve(required, required)?;
     output
         .try_reserve_exact(required)
-        .map_err(|_| IntegerDecimalError::Allocation {
-            requested: required,
-        })?;
+        .map_err(|_| control.allocation_failure(required, required))?;
     Ok(())
 }
 
@@ -466,6 +511,32 @@ impl Integer {
         max_bytes: usize,
         control: &mut C,
     ) -> Result<String, C::Error> {
+        let chunks = self.decimal_chunks(control)?;
+        let negative = self.is_negative();
+        let highest = chunks.last().copied().unwrap_or(0);
+        let highest_digits = if highest == 0 {
+            1
+        } else {
+            highest.ilog10() as usize + 1
+        };
+        let count = chunks.len().max(1);
+        let required = decimal_length(count, highest_digits, negative, max_bytes)?;
+        let mut output = String::new();
+        reserve_decimal_output(&mut output, required, control)?;
+        if negative {
+            control.work(1)?;
+            output.push('-');
+        }
+        control.work(highest_digits as u64)?;
+        write_decimal_chunk(&mut output, highest, highest_digits);
+        for chunk in chunks.iter().rev().skip(1) {
+            control.work(9)?;
+            write_decimal_chunk(&mut output, *chunk, 9);
+        }
+        Ok(output)
+    }
+
+    fn decimal_chunks<C: DecimalControl>(&self, control: &mut C) -> Result<Vec<u32>, C::Error> {
         control.work(1)?;
         let mut chunks = Vec::new();
         match &self.0 {
@@ -501,28 +572,25 @@ impl Integer {
                 }
             }
         }
-        let negative = self.is_negative();
+        Ok(chunks)
+    }
+
+    pub(crate) fn decimal_digits_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<u64, crate::ValueFundingError<E>> {
+        let mut control = FundedDecimal(funding);
+        let chunks = self.decimal_chunks(&mut control).map_err(|error| error.0)?;
+        control.0.work(1)?;
         let highest = chunks.last().copied().unwrap_or(0);
         let highest_digits = if highest == 0 {
             1
         } else {
             highest.ilog10() as usize + 1
         };
-        let count = chunks.len().max(1);
-        let required = decimal_length(count, highest_digits, negative, max_bytes)?;
-        let mut output = String::new();
-        reserve_decimal_output(&mut output, required, control)?;
-        if negative {
-            control.work(1)?;
-            output.push('-');
-        }
-        control.work(highest_digits as u64)?;
-        write_decimal_chunk(&mut output, highest, highest_digits);
-        for chunk in chunks.iter().rev().skip(1) {
-            control.work(9)?;
-            write_decimal_chunk(&mut output, *chunk, 9);
-        }
-        Ok(output)
+        let len = decimal_length(chunks.len().max(1), highest_digits, false, usize::MAX)
+            .map_err(|error| DecimalFundingFailure::<E>::from(error).0)?;
+        u64::try_from(len).map_err(|_| crate::IdentityCopyError::Capacity { requested: len })
     }
 
     pub(crate) fn native(&self) -> Option<i128> {
@@ -832,7 +900,7 @@ impl Integer {
     /// `digits(x)` from `filament.value.accounting/v1`: the base-ten magnitude
     /// digit count, where zero has one digit.
     pub fn decimal_digits(&self) -> u64 {
-        length_amount(self.as_big().magnitude().to_str_radix(10).len())
+        crate::value_funding::permitting(|funding| self.decimal_digits_funded(funding))
     }
 
     /// The value as a `u64`, if it is one.

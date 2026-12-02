@@ -19,7 +19,7 @@ use core::cmp::Ordering;
 use vstd::prelude::verus_spec;
 
 use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
-use crate::decimal::{sbits, sdigits, Decimal};
+use crate::decimal::{sbits, Decimal};
 use crate::integer::{Integer, IntegerInterval};
 use crate::outcome::{Outcome, Refusal, Stop, Undefined};
 use crate::rational::{Rational, RationalDomain};
@@ -84,14 +84,33 @@ pub fn order_numbers(
     operands: OrderedOperands<'_>,
     meter: &mut Meter,
 ) -> Outcome<bool> {
-    Outcome::from_stop(order(operator, operands, meter))
+    crate::value_funding::permitting(|funding| {
+        crate::scalar_funding::finish(order(operator, operands, meter, funding))
+    })
 }
 
-fn order(
+/// Order exact numbers using the original Meter and caller-funded native work
+/// and storage, including decimal size measurement and rational products.
+pub fn order_numbers_with_funding<E>(
     operator: OrderingOperator,
     operands: OrderedOperands<'_>,
     meter: &mut Meter,
-) -> Result<bool, Stop> {
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<bool>, crate::ValueFundingError<E>> {
+    crate::scalar_funding::finish(order(
+        operator,
+        operands,
+        meter,
+        &mut crate::value_funding::Funding::new(before),
+    ))
+}
+
+fn order<E>(
+    operator: OrderingOperator,
+    operands: OrderedOperands<'_>,
+    meter: &mut Meter,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<bool, crate::scalar_funding::Failure<E>> {
     let occurrences = LimitKind::ValueOccurrences;
     let ordering = match operands {
         OrderedOperands::Integers(left, right) => {
@@ -104,7 +123,7 @@ fn order(
             meter.charge(
                 Charge::new(ChargePoint::OrderingArithmetic).size(LimitKind::IntegerBits, bits),
             )?;
-            left.cmp(right)
+            left.compare_funded(right, funding)?
         }
         OrderedOperands::Rationals(left, right) => {
             let bits = left.max_part_bits().max(right.max_part_bits());
@@ -117,7 +136,7 @@ fn order(
                 Charge::new(ChargePoint::OrderingArithmetic)
                     .exact_size(LimitKind::IntegerBits, rational_ordering_bits(left, right)),
             )?;
-            left.cmp(right)
+            left.compare_funded(right, funding)?
         }
         OrderedOperands::Decimals(left, right) => {
             let (left_repr, right_repr) = (left.representation(), right.representation());
@@ -134,8 +153,8 @@ fn order(
                     .size(
                         LimitKind::DecimalDigits,
                         left_coefficient
-                            .decimal_digits()
-                            .max(right_coefficient.decimal_digits()),
+                            .decimal_digits_funded(funding)?
+                            .max(right_coefficient.decimal_digits_funded(funding)?),
                     )
                     .size(occurrences, 2),
             )?;
@@ -153,11 +172,16 @@ fn order(
                     )
                     .exact_size(
                         LimitKind::DecimalDigits,
-                        sdigits(left_coefficient, left_shift)
-                            .max(sdigits(right_coefficient, right_shift)),
+                        crate::decimal::sdigits_funded(left_coefficient, left_shift, funding)?.max(
+                            crate::decimal::sdigits_funded(
+                                right_coefficient,
+                                right_shift,
+                                funding,
+                            )?,
+                        ),
                     ),
             )?;
-            left.compare(right)
+            left.compare_funded(right, funding)?
         }
     };
     meter.charge(Charge::new(ChargePoint::OrderingResultRetain).results(1))?;

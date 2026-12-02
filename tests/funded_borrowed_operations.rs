@@ -511,3 +511,41 @@ fn native_rational_normalization_stops_at_each_original_funding_event() {
         assert_eq!(seen, denied + 1);
     }
 }
+
+#[trace("FR-418-AC-9")]
+#[test]
+fn funded_numeric_ordering_preserves_independent_integer_rational_decimal_relations() {
+    use filament_exact::{
+        order_numbers_with_funding, Decimal, Meter, OrderedOperands, OrderingOperator,
+    };
+    let a = Integer::from(-2_i64);
+    let b = Integer::from(3_i64);
+    let x = Rational::new(Integer::one(), Integer::from(3_i64)).unwrap();
+    let y = Rational::new(Integer::one(), Integer::from(2_i64)).unwrap();
+    let m = Decimal::new(Integer::from(12_i64), 1);
+    let n = Decimal::new(Integer::from(13_i64), 1);
+    for operands in [
+        OrderedOperands::Integers(&a, &b),
+        OrderedOperands::Rationals(&x, &y),
+        OrderedOperands::Decimals(&m, &n),
+    ] {
+        assert!(order_numbers_with_funding(
+            OrderingOperator::Less,
+            operands,
+            &mut Meter::new(scalar_limits()),
+            &mut permit
+        )
+        .unwrap()
+        .completed()
+        .unwrap());
+        assert!(!order_numbers_with_funding(
+            OrderingOperator::Greater,
+            operands,
+            &mut Meter::new(scalar_limits()),
+            &mut permit
+        )
+        .unwrap()
+        .completed()
+        .unwrap());
+    }
+}
