@@ -528,6 +528,10 @@ pub fn admit_text(payload: &TextPayload, text_type: &TextType, meter: &mut Meter
 /// before it grows. The payload and its provenance move into the returned
 /// `Text`; scalar meter outcomes remain `Outcome` values, while caller storage
 /// denial is returned separately.
+///
+/// Normalizing profiles retain the dependency's internal unreserved combining
+/// buffers and canonical-sort work. This capability covers native text/output
+/// and Meter metadata; transitive normalization admission remains FR-418-AC-12.
 #[implements("FR-417-AC-2", "FR-418-AC-11")]
 pub fn admit_text_reserved(
     payload: TextPayload,

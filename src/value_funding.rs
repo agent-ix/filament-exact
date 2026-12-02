@@ -26,7 +26,10 @@ pub enum ValueFundingRequest {
         /// previous-plus-new and previous lengths, times eight bytes.
         initialized_limbs32: usize,
     },
-    /// Actual newly initialized nonnumeric native buffer length.
+    /// Actual newly initialized nonnumeric native buffer length. Container
+    /// entries describe newly occupied native slots; separately owned child
+    /// buffers have their own events. Moving an owned value or replacing an
+    /// initialized slot does not initialize its retained length again.
     InitializePayload {
         /// Bytes initialized, excluding an existing prefix moved during growth.
         initialized_bytes: usize,

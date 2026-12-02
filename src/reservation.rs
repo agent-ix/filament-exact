@@ -41,8 +41,8 @@ pub trait Reservation {
         Ok(())
     }
 
-    /// Admit newly initialized nonnumeric payload bytes before a text copy or
-    /// append. This is a logical length notification, distinct from physical
+    /// Admit newly initialized nonnumeric buffer bytes, including text copies,
+    /// appends and new native container cells. This is a logical length notification, distinct from physical
     /// capacity permission. Reallocation does not initialize the old prefix
     /// again, and moving an owned payload does not copy it.
     ///
