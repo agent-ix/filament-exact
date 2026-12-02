@@ -26,8 +26,7 @@ use core::str::FromStr;
 
 use ix_trace_rs::implements;
 use num_bigint::{BigInt, Sign};
-use num_integer::Integer as _;
-use num_traits::{One, Zero};
+use num_traits::One;
 
 /// An exact, arbitrary-precision mathematical integer.
 ///

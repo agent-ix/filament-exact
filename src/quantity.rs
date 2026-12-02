@@ -21,7 +21,6 @@ use crate::integer::{IntegerDecimalBudget, IntegerInterval, IntegerReserveError}
 use crate::numeric::{evaluate_rational_arithmetic, rational_ordering_bits, RationalArithmetic};
 use crate::outcome::{Outcome, Refusal, Stop};
 use crate::rational::{Rational, RationalDomain};
-use alloc::boxed::Box;
 use ix_trace_rs::implements;
 
 /// A quantity value: a magnitude in exactly one unit.

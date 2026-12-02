@@ -15,7 +15,6 @@ use crate::identity_copy::{
 };
 use crate::integer::{Integer, IntegerDecimalBudget, IntegerReserveError};
 use crate::node::NodeKey;
-use allocator_api2::boxed::Box as FallibleBox;
 
 /// The original declaration key retained by model intake.
 #[derive(Clone, Debug, Eq)]
@@ -220,19 +219,16 @@ impl EffectiveId {
 /// The owned node is boxed so a refusal carrying two universe ids remains a
 /// small error value; the public identity and its component order are unchanged.
 #[derive(Debug, Eq)]
-pub struct UniverseId(FallibleBox<NodeKey>);
+pub struct UniverseId(Box<NodeKey>);
 
 impl UniverseId {
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
-        let requested = core::mem::size_of::<NodeKey>();
         funding.work(1)?;
-        funding.block(requested)?;
-        FallibleBox::try_new(self.root_type().clone())
-            .map(Self)
-            .map_err(|_| IdentityCopyError::Allocation { requested })
+        let root = self.root_type().clone();
+        funding.boxed(root).map(Self)
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
@@ -248,7 +244,7 @@ impl UniverseId {
 impl UniverseId {
     /// Carry the admitted node id of the least root type declaration.
     pub fn new(root_type: NodeKey) -> Self {
-        Self(FallibleBox::new(root_type))
+        Self(Box::new(root_type))
     }
 
     /// The least root type declaration node.
