@@ -446,7 +446,7 @@ fn order_rationals(
     })
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
 fn order_rationals_funded<E>(
     left: &Rational,
     right: &Rational,

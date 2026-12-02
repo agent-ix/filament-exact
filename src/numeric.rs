@@ -108,7 +108,7 @@ pub fn order_numbers_with_funding<E>(
     ))
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
 fn order<E>(
     operator: OrderingOperator,
     operands: OrderedOperands<'_>,
@@ -228,6 +228,7 @@ fn order<E>(
 // changes in exactly one place. Every amount derives from operand sizes.
 
 /// `bits(n)` as a newly initialized exact amount.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn bits_funded<E>(
     value: &Integer,
     funding: &mut crate::value_funding::Funding<'_, E>,
@@ -237,6 +238,7 @@ fn bits_funded<E>(
 }
 
 /// Move the larger sizing amount, retaining the native max tie choice.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn max_size_funded<E>(
     left: Integer,
     right: Integer,
@@ -250,6 +252,7 @@ fn max_size_funded<E>(
 }
 
 /// The shared native `max(bits(a)+bits(d), bits(c)+bits(b))` owner.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub(crate) fn rational_ordering_bits_funded<E>(
     left: &Rational,
     right: &Rational,
@@ -261,6 +264,7 @@ pub(crate) fn rational_ordering_bits_funded<E>(
 }
 
 /// `bits(a)+bits(d)` for `a/b` and `c/d`.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn cross_bits_funded<E>(
     left: &Rational,
     right: &Rational,
@@ -300,6 +304,7 @@ fn integer_bit_sum_charge(left: u64, right: u64) -> Charge {
 /// and `c/d`: `max(N,D)`, with `N` and `D` bounding the unreduced parts, and
 /// `max(bits(a),bits(b))` for unary `-`. A caller's
 /// `unit.rational-arithmetic` charge can reuse it, sized before the event.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn rational_arithmetic_bits(operation: RationalArithmetic<'_>) -> Integer {
     crate::value_funding::permitting(|funding| rational_arithmetic_bits_funded(operation, funding))
 }
@@ -307,6 +312,7 @@ pub fn rational_arithmetic_bits(operation: RationalArithmetic<'_>) -> Integer {
 /// Derive the raw Rational arithmetic size through the original caller.
 /// This admits sizing work and initialized numeric temporaries without a Meter
 /// or semantic charge, so a unit operation can retain its own charge schedule.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn rational_arithmetic_bits_with_funding<E>(
     operation: RationalArithmetic<'_>,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
@@ -314,6 +320,7 @@ pub fn rational_arithmetic_bits_with_funding<E>(
     rational_arithmetic_bits_funded(operation, &mut crate::value_funding::Funding::new(before))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn rational_arithmetic_bits_funded<E>(
     operation: RationalArithmetic<'_>,
     funding: &mut crate::value_funding::Funding<'_, E>,
@@ -486,7 +493,7 @@ pub fn evaluate_rational_arithmetic_with_funding<E>(
     ))
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
 fn rational_arithmetic<E>(
     operation: RationalArithmetic<'_>,
     domain: Option<&RationalDomain>,
