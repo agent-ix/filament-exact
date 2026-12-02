@@ -370,10 +370,48 @@ impl<'k, N: RankedNode + ?Sized> Table<'k, N> {
         policy: &mut impl FnMut(usize) -> Result<(), E>,
         native: &mut impl FnMut(usize) -> bool,
     ) -> Result<Self, RankError<E>> {
-        let _ = (inputs.into_iter().count(), policy, native);
-        Err(IdentityCopyError::Capacity {
-            requested: usize::MAX,
-        })
+        let mut table = Self {
+            entries: Vec::new(),
+            addresses: AddressTable::new(),
+            root: NONE,
+            head: NONE,
+            random: 0x9e37_79b9_7f4a_7c15,
+        };
+        let mut pending: Vec<(&'k N, bool)> = Vec::new();
+        for input in inputs {
+            if table.addresses.get(address(input)).is_some() {
+                continue;
+            }
+            push(&mut pending, (input, false), policy, native)?;
+            while let Some((node, finish)) = pending.pop() {
+                let at = address(node);
+                if table.addresses.get(at).is_some() {
+                    continue;
+                }
+                if finish {
+                    let entry = table.insert(node, policy, native)?;
+                    table.addresses.insert(at, entry, policy, native)?;
+                    continue;
+                }
+                push(&mut pending, (node, true), policy, native)?;
+                for segment in node.segments() {
+                    step();
+                    if let RankedSegment::Child(child) = segment {
+                        if table.addresses.get(address(child)).is_none() {
+                            push(&mut pending, (child, false), policy, native)?;
+                        }
+                    }
+                }
+            }
+        }
+        let (mut at, mut rank) = (table.head, 0);
+        while at != NONE {
+            step();
+            table.entries[at].rank = rank;
+            rank += 1;
+            at = table.entries[at].next;
+        }
+        Ok(table)
     }
 
     /// The order label of a node already in the table, by sharing address.
@@ -633,8 +671,45 @@ impl<'k, N: RankedNode + ?Sized> Table<'k, N> {
         policy: &mut impl FnMut(usize) -> Result<(), E>,
         native: &mut impl FnMut(usize) -> bool,
     ) -> Result<Option<usize>, RankError<E>> {
-        let _ = (probe, policy, native);
-        Ok(None)
+        if let Some(entry) = self.addresses.get(address(probe)) {
+            return Ok(Some(entry));
+        }
+        let mut local = AddressTable::new();
+        let mut pending: Vec<(&'p N, bool)> = Vec::new();
+        push(&mut pending, (probe, false), policy, native)?;
+        while let Some((node, finish)) = pending.pop() {
+            let at = address(node);
+            if self.addresses.get(at).is_some() || local.get(at).is_some() {
+                continue;
+            }
+            if finish {
+                let resolve = |child: &N| {
+                    let at = address(child);
+                    let entry = match self.addresses.get(at) {
+                        Some(entry) => entry,
+                        None => local.get(at).filter(|entry| *entry != NONE)?,
+                    };
+                    Some(self.entries[entry].label)
+                };
+                let entry = match self.search(node, &resolve) {
+                    Some(Ok(entry)) => entry,
+                    Some(Err(_)) | None => NONE,
+                };
+                local.insert(at, entry, policy, native)?;
+                continue;
+            }
+            push(&mut pending, (node, true), policy, native)?;
+            for segment in node.segments() {
+                step();
+                if let RankedSegment::Child(child) = segment {
+                    let at = address(child);
+                    if self.addresses.get(at).is_none() && local.get(at).is_none() {
+                        push(&mut pending, (child, false), policy, native)?;
+                    }
+                }
+            }
+        }
+        Ok(local.get(address(probe)).filter(|entry| *entry != NONE))
     }
 }
 
@@ -754,6 +829,23 @@ mod tests {
         assert!(seen.iter().copied().eq(0..distinct.len()));
         // Nested operands that are not inputs are ranked too.
         assert!(len >= distinct.len());
+    }
+
+    /// The `NodeRanks` compile-fail example differs from this only in
+    /// comparing the branded ranks instead of their indices.
+    #[trace("FR-389-AC-16", "TC-967")]
+    #[test]
+    fn nested_tables_share_indices_but_not_branded_ranks() {
+        let key = key("p", vec![text("a")], 0);
+        let same = with_node_ranks([&key], &mut accept, |outer, accept| {
+            let x = outer.rank(&key).unwrap();
+            with_node_ranks([&key], accept, |inner, _| {
+                let y = inner.rank(&key).unwrap();
+                x.index() == y.index()
+            })
+        })
+        .unwrap();
+        assert_eq!(same, Ok(true));
     }
 
     #[trace("FR-389-AC-16", "TC-967")]
@@ -943,7 +1035,7 @@ mod tests {
                 .unwrap();
             assert_eq!(found, expected);
             assert!(!requests.is_empty());
-            for refused in 0..requests.len() {
+            for (refused, requested) in requests.iter().copied().enumerate() {
                 let mut seen = 0;
                 let result = ranks.rank_probe(&probe, &mut |_| {
                     seen += 1;
@@ -959,12 +1051,7 @@ mod tests {
                     calls += 1;
                     calls <= refused
                 });
-                assert_eq!(
-                    result,
-                    Err(IdentityCopyError::Allocation {
-                        requested: requests[refused]
-                    })
-                );
+                assert_eq!(result, Err(IdentityCopyError::Allocation { requested }));
             }
         })
         .unwrap();
