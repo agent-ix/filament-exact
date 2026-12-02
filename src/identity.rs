@@ -157,6 +157,7 @@ impl EffectiveId {
     /// Copy the original flat identity chain through the caller's mechanical
     /// work, initialized-length and native block admission. The reserve-only
     /// copy method retains its storage-only callback contract.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6", "FR-418-AC-11")]
     pub fn try_clone_with_funding<E>(
         &self,
         before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
