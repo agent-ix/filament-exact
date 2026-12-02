@@ -102,7 +102,7 @@ fn reference_copy_has_one_prior_permission_for_every_real_native_block() {
     });
     let copied = result.unwrap().unwrap();
     assert_eq!(allocation.count_total, reservations);
-    assert_eq!(allocation.bytes_total, bytes);
+    assert_eq!(allocation.bytes_total, u64::try_from(bytes).unwrap());
     assert_eq!(
         reservations, 5,
         "universe box, effective chain, its two strings, object string"
