@@ -482,6 +482,7 @@ enum ReservedTextFailure {
     Storage(TextReservationError),
 }
 
+#[implements("FR-417-AC-1")]
 fn copy_text_reserved(
     text: &str,
     reservation: &mut (impl Reservation + ?Sized),
@@ -498,6 +499,7 @@ fn copy_text_reserved(
     Ok(copy)
 }
 
+#[implements("FR-417-AC-4")]
 fn push_text_reserved(
     buffer: &mut String,
     scalar: char,
@@ -523,6 +525,7 @@ fn push_text_reserved(
     Ok(())
 }
 
+#[implements("FR-417-AC-2", "FR-417-AC-3")]
 fn prepare_admission_reserved(
     profile: TextProfile,
     payload: &TextPayload,
@@ -786,6 +789,47 @@ mod tests {
             Ok(Outcome::Incomplete(_))
         ));
         assert!(no_storage.requests.is_empty());
+    }
+
+    #[test]
+    #[trace("FR-417-AC-2", "FR-417-AC-3", "FR-417-AC-4")]
+    fn reserved_admission_matches_existing_profiles_for_both_provenances() {
+        for profile in TextProfile::ALL {
+            let text_type = TextType::new(0, u64::MAX, profile).expect("valid bounds");
+            for source_literal in [false, true] {
+                let payload = if source_literal {
+                    TextPayload::from_source_literal("e\u{301}", "\"e\\u0301\"")
+                } else {
+                    TextPayload::from_utf8("e\u{301}".as_bytes()).expect("valid UTF-8")
+                };
+                let baseline_payload = payload.clone();
+                let mut baseline_meter = generous_meter();
+                let baseline = admit_text(&baseline_payload, &text_type, &mut baseline_meter);
+                let mut meter = generous_meter();
+                let mut reservation = Recorder::default();
+                let outcome =
+                    admit_text_reserved(payload, &text_type, &mut meter, &mut reservation)
+                        .expect("all storage admitted");
+                let baseline = baseline.completed().expect("within maximum");
+                let outcome = outcome.completed().expect("within maximum");
+                assert_eq!(outcome.retained(), baseline.retained(), "{profile:?}");
+                assert_eq!(outcome.payload().as_str(), baseline.payload().as_str());
+                assert_eq!(
+                    outcome.payload().provenance(),
+                    baseline.payload().provenance()
+                );
+                assert_eq!(outcome.length(), baseline.length(), "{profile:?}");
+                assert_eq!(
+                    meter.consumed(LimitKind::TextScalars),
+                    baseline_meter.consumed(LimitKind::TextScalars)
+                );
+                if profile.normalization().is_none() {
+                    assert!(reservation.requests.is_empty(), "{profile:?}");
+                } else {
+                    assert!(!reservation.requests.is_empty(), "{profile:?}");
+                }
+            }
+        }
     }
 
     /// a runtime UTF-8 payload within its declared length bounds is
