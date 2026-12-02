@@ -173,21 +173,28 @@ impl Decimal {
     /// larger scale without materializing a power of ten larger than the
     /// operands (see `compare_shifted` below).
     pub fn compare(&self, other: &Self) -> Ordering {
+        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+    }
+
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    pub(crate) fn compare_funded<E>(&self, other: &Self, funding: &mut crate::value_funding::Funding<'_, E>) -> Result<Ordering, crate::ValueFundingError<E>> {
         let (left, right) = (&self.normalized, &other.normalized);
         let (left_scale, right_scale) = (u64::from(left.scale), u64::from(right.scale));
         // `l / 10^ls` against `r / 10^rs`, both sides multiplied by `10^max(ls, rs)`.
         if left_scale >= right_scale {
-            compare_shifted(
+            crate::decimal_membership::compare_shifted_funded(
                 &right.coefficient,
                 left_scale - right_scale,
                 &left.coefficient,
+                funding,
             )
-            .reverse()
+            .map(core::cmp::Ordering::reverse)
         } else {
-            compare_shifted(
+            crate::decimal_membership::compare_shifted_funded(
                 &left.coefficient,
                 right_scale - left_scale,
                 &right.coefficient,
+                funding,
             )
         }
     }
@@ -482,15 +489,7 @@ impl DecimalType {
     /// `lo <= c × 10^(s* - s) <= hi`. The lifted coefficient is never
     /// materialized and no charge is made.
     pub fn contains(&self, value: &Decimal) -> bool {
-        let normalized = value.normalized();
-        let scale = normalized.scale().max(self.min_scale);
-        if scale > self.max_scale {
-            return false;
-        }
-        let shift = u64::from(scale - normalized.scale());
-        let coefficient = normalized.coefficient();
-        compare_shifted(coefficient, shift, &self.lower).is_ge()
-            && compare_shifted(coefficient, shift, &self.upper).is_le()
+        crate::value_funding::permitting(|funding| self.contains_funded(value, funding))
     }
 }
 

@@ -31,251 +31,255 @@
 //! numerically reproduces QSpec-FR-144's order for *both* cases at once, with no
 //! declaration lookup and no case-name string needed here.
 
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 use core::cmp::Ordering;
+use ix_trace_rs::implements;
 
 use crate::value::{FieldValue, Value};
-
-/// One pending key comparison.
-enum Task<'a> {
-    Values(&'a Value, &'a Value, KeyRelation),
-    Slots(&'a FieldValue, &'a FieldValue, KeyRelation),
-    /// The proper-prefix tiebreak of two element lists whose common prefix
-    /// has equal keys.
-    Lengths(usize, usize),
-}
+use crate::value_funding::{permitting, Funding};
+use crate::{ValueFundingError, ValueFundingRequest};
 
 #[derive(Clone, Copy)]
-enum KeyRelation {
-    Equality,
-    Membership,
+enum KeyRelation { Equality, Membership }
+
+enum Task<'a> {
+    Values(&'a Value, &'a Value, KeyRelation),
+    Children(Children<'a>),
+    Sort(Sort<'a>),
+    LeftSorted(&'a [(Value, Value)], KeyRelation),
+    RightSorted(Vec<&'a (Value, Value)>, KeyRelation),
 }
 
-/// Compare the canonical keys of two values of one declared type. Two
-/// composites of different declarations order by the ascending bytes of their
-/// 32-byte declaration keys before any slot, because a slot of a declared
-/// type can hold a conforming descendant (FR-377). `None` means the pair has
-/// no key: unlike value variants, a composite against a non-composite, two
-/// composites of one declaration with different slot counts, two enum members
-/// of equal rank and different variants, a `Float`, or a population. `pub`:
-/// an evaluator groups adjacent equal elements with this key before
-/// [`crate::form_grouped`] and in `Contains`, so it must order exactly as
-/// [`crate::form`]'s canonical sort does.
+enum Children<'a> {
+    Values(&'a [Value], &'a [Value], usize, KeyRelation, bool),
+    Slots(&'a [FieldValue], &'a [FieldValue], usize, KeyRelation),
+    Map(Vec<&'a (Value, Value)>, Vec<&'a (Value, Value)>, usize, bool, KeyRelation),
+}
+
+struct Sort<'a> {
+    source: Vec<&'a (Value, Value)>,
+    output: Vec<&'a (Value, Value)>,
+    width: usize,
+    start: usize,
+    left: usize,
+    middle: usize,
+    right: usize,
+    end: usize,
+    waiting: bool,
+}
+
+impl<'a> Sort<'a> {
+    fn new<E>(entries: &'a [(Value, Value)], funding: &mut Funding<'_, E>) -> Result<Self, ValueFundingError<E>> {
+        let mut source = Vec::new();
+        funding.reserve(&mut source, entries.len())?;
+        for entry in entries { funding.push(&mut source, entry)?; }
+        let mut output = Vec::new();
+        funding.reserve(&mut output, entries.len())?;
+        Ok(Self { source, output, width: 1, start: 0, left: 0, middle: 0, right: 0, end: 0, waiting: false })
+    }
+
+    // Each merge comparison is an ordinary engine task. Nested map keys never
+    // enter another native invocation of the engine.
+    fn advance<E>(mut self, result: Option<Ordering>, tasks: &mut Vec<Task<'a>>, sorted: &mut Option<Vec<&'a (Value, Value)>>, funding: &mut Funding<'_, E>) -> Result<Option<Ordering>, ValueFundingError<E>> {
+        if self.waiting {
+            let Some(order) = result else { *sorted = None; return Ok(None); };
+            let at = if order.is_le() { let at = self.left; self.left += 1; at } else { let at = self.right; self.right += 1; at };
+            funding.push(&mut self.output, self.source[at])?;
+            self.waiting = false;
+        }
+        loop {
+            funding.work(1)?;
+            if self.width >= self.source.len() { *sorted = Some(self.source); return Ok(Some(Ordering::Equal)); }
+            if self.left < self.middle && self.right < self.end {
+                let (left, right) = (&self.source[self.left].0, &self.source[self.right].0);
+                self.waiting = true;
+                funding.push(tasks, Task::Sort(self))?;
+                funding.push(tasks, Task::Values(left, right, KeyRelation::Membership))?;
+                return Ok(Some(Ordering::Equal));
+            }
+            if self.left < self.middle {
+                funding.push(&mut self.output, self.source[self.left])?;
+                self.left += 1;
+            } else if self.right < self.end {
+                funding.push(&mut self.output, self.source[self.right])?;
+                self.right += 1;
+            } else if self.start < self.source.len() {
+                self.left = self.start;
+                self.middle = self.start.saturating_add(self.width).min(self.source.len());
+                self.right = self.middle;
+                self.end = self.middle.saturating_add(self.width).min(self.source.len());
+                self.start = self.end;
+            } else {
+                core::mem::swap(&mut self.source, &mut self.output);
+                self.output.clear();
+                self.width = self.width.saturating_mul(2);
+                self.start = 0;
+                self.left = 0; self.middle = 0; self.right = 0; self.end = 0;
+            }
+        }
+    }
+}
+
+/// Compare canonical value keys under ordinary equality. `None` means that
+/// the pair has no key. Maps compare sorted keys before values; collection
+/// membership uses Float bit identity while ordinary Float equality has no key.
+#[implements("FR-410-AC-7", "FR-418-AC-1")]
 pub fn compare_keys(left: &Value, right: &Value) -> Option<Ordering> {
-    compare_keys_with_relation(left, right, KeyRelation::Equality)
+    permitting(|funding| compare_keys_with_relation(left, right, KeyRelation::Equality, funding))
 }
 
-/// Compare canonical keys under the collection-membership relation, where
-/// float leaves use bit identity rather than numeric equality.
+/// Compare canonical value keys, admitting mechanical work and each actual
+/// native storage block through the caller's existing funding callback.
+///
+/// The callback may poll its original cancellation handle and charge its
+/// already-consumed scope. Its error is returned unchanged in `Policy`, with
+/// no later request or execution of the denied step. Capacity and allocator
+/// failures retain their native provenance. Inputs are borrowed unchanged.
+/// Legacy comparison uses this same engine with permitting admission.
+#[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-3", "FR-418-AC-4", "FR-418-AC-5")]
+pub fn compare_keys_with_funding<E>(left: &Value, right: &Value, funding: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>) -> Result<Option<Ordering>, ValueFundingError<E>> {
+    compare_keys_with_relation(left, right, KeyRelation::Equality, &mut Funding::new(funding))
+}
+
 pub(crate) fn compare_membership_keys(left: &Value, right: &Value) -> Option<Ordering> {
-    compare_keys_with_relation(left, right, KeyRelation::Membership)
+    permitting(|funding| compare_keys_with_relation(left, right, KeyRelation::Membership, funding))
 }
 
-fn compare_keys_with_relation(
-    left: &Value,
-    right: &Value,
-    relation: KeyRelation,
-) -> Option<Ordering> {
-    let mut tasks = vec![Task::Values(left, right, relation)];
-    while let Some(task) = tasks.pop() {
-        let ordering = match task {
-            Task::Lengths(left, right) => left.cmp(&right),
-            Task::Slots(left, right, relation) => match (left, right) {
-                (FieldValue::Present(left), FieldValue::Present(right)) => {
-                    tasks.push(Task::Values(left, right, relation));
-                    continue;
+#[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
+fn compare_keys_with_relation<'a, E>(left: &'a Value, right: &'a Value, relation: KeyRelation, funding: &mut Funding<'_, E>) -> Result<Option<Ordering>, ValueFundingError<E>> {
+    let mut tasks = Vec::new();
+    funding.push(&mut tasks, Task::Values(left, right, relation))?;
+    let mut result = Some(Ordering::Equal);
+    let mut sorted = None;
+    while !tasks.is_empty() {
+        funding.work(1)?;
+        let Some(task) = tasks.pop() else { break; };
+        match task {
+            Task::Values(left, right, relation) => result = leaf(left, right, relation, &mut tasks, funding)?,
+            Task::Children(children) => {
+                if result != Some(Ordering::Equal) { continue; }
+                result = children.advance(&mut tasks, funding)?;
+            }
+            Task::Sort(sort) => result = sort.advance(result, &mut tasks, &mut sorted, funding)?,
+            Task::LeftSorted(right, relation) => {
+                if let Some(left) = sorted.take() {
+                    funding.push(&mut tasks, Task::RightSorted(left, relation))?;
+                    let sort = Sort::new(right, funding)?;
+                    funding.push(&mut tasks, Task::Sort(sort))?;
                 }
-                (left, right) => slot_rank(left).cmp(&slot_rank(right)),
-            },
-            Task::Values(left, right, relation) => match leaf(left, right, relation, &mut tasks)? {
-                Some(ordering) => ordering,
-                None => continue,
-            },
-        };
-        if ordering.is_ne() {
-            return Some(ordering);
+            }
+            Task::RightSorted(left, relation) => {
+                if let Some(right) = sorted.take() {
+                    result = Some(Ordering::Equal);
+                    funding.push(&mut tasks, Task::Children(Children::Map(left, right, 0, false, relation)))?;
+                }
+            }
         }
     }
-    Some(Ordering::Equal)
+    Ok(result)
 }
 
-/// `absent` before `null` before a present value.
+impl<'a> Children<'a> {
+    fn advance<E>(self, tasks: &mut Vec<Task<'a>>, funding: &mut Funding<'_, E>) -> Result<Option<Ordering>, ValueFundingError<E>> {
+        funding.work(1)?;
+        match self {
+            Self::Values(left, right, at, relation, length) => {
+                if let (Some(a), Some(b)) = (left.get(at), right.get(at)) {
+                    funding.push(tasks, Task::Children(Self::Values(left, right, at + 1, relation, length)))?;
+                    funding.push(tasks, Task::Values(a, b, relation))?;
+                } else { return Ok(Some(if length { left.len().cmp(&right.len()) } else { Ordering::Equal })); }
+            }
+            Self::Slots(left, right, at, relation) => {
+                let (Some(a), Some(b)) = (left.get(at), right.get(at)) else { return Ok(Some(Ordering::Equal)); };
+                match (a, b) {
+                    (FieldValue::Present(a), FieldValue::Present(b)) => {
+                        funding.push(tasks, Task::Children(Self::Slots(left, right, at + 1, relation)))?;
+                        funding.push(tasks, Task::Values(a, b, relation))?;
+                    }
+                    _ => {
+                        let order = slot_rank(a).cmp(&slot_rank(b));
+                        if order.is_ne() { return Ok(Some(order)); }
+                        funding.push(tasks, Task::Children(Self::Slots(left, right, at + 1, relation)))?;
+                    }
+                }
+            }
+            Self::Map(left, right, at, value, relation) => {
+                let (Some(a), Some(b)) = (left.get(at), right.get(at)) else { return Ok(Some(left.len().cmp(&right.len()))); };
+                let (a, b, next, key_relation) = if value { (&a.1, &b.1, at + 1, relation) } else { (&a.0, &b.0, at, KeyRelation::Membership) };
+                funding.push(tasks, Task::Children(Self::Map(left, right, next, !value, relation)))?;
+                funding.push(tasks, Task::Values(a, b, key_relation))?;
+            }
+        }
+        Ok(Some(Ordering::Equal))
+    }
+}
+
 fn slot_rank(slot: &FieldValue) -> u8 {
-    match slot {
-        FieldValue::Absent => 0,
-        FieldValue::Null => 1,
-        FieldValue::Present(_) => 2,
-    }
+    match slot { FieldValue::Absent => 0, FieldValue::Null => 1, FieldValue::Present(_) => 2 }
 }
 
-/// The ordering of a leaf pair, or `Some(None)` after scheduling the children
-/// of a structured pair in comparison order.
-fn leaf<'a>(
-    left: &'a Value,
-    right: &'a Value,
-    relation: KeyRelation,
-    tasks: &mut Vec<Task<'a>>,
-) -> Option<Option<Ordering>> {
-    let ordering = match (left, right) {
-        (Value::Float(left), Value::Float(right))
-            if matches!(relation, KeyRelation::Membership) && left.width() == right.width() =>
-        {
-            left.total_order_key().cmp(&right.total_order_key())
+#[implements("FR-418-AC-1", "FR-418-AC-2")]
+fn leaf<'a, E>(left: &'a Value, right: &'a Value, relation: KeyRelation, tasks: &mut Vec<Task<'a>>, funding: &mut Funding<'_, E>) -> Result<Option<Ordering>, ValueFundingError<E>> {
+    funding.work(1)?;
+    let order = match (left, right) {
+        (Value::Float(a), Value::Float(b)) if matches!(relation, KeyRelation::Membership) && a.width() == b.width() => a.total_order_key().cmp(&b.total_order_key()),
+        (Value::Boolean(a), Value::Boolean(b)) => a.cmp(b),
+        (Value::Integer(a), Value::Integer(b)) => a.compare_funded(b, funding)?,
+        (Value::Rational(a), Value::Rational(b)) => a.compare_funded(b, funding)?,
+        (Value::Decimal(a), Value::Decimal(b)) => a.compare_funded(b, funding)?,
+        (Value::Quantity(a), Value::Quantity(b)) => {
+            if !funding.unit_equal(a.unit(), b.unit())? { return Ok(None); }
+            a.magnitude().compare_funded(b.magnitude(), funding)?
         }
-        (Value::Boolean(left), Value::Boolean(right)) => left.cmp(right),
-        (Value::Integer(left), Value::Integer(right)) => left.cmp(right),
-        (Value::Rational(left), Value::Rational(right)) => left.cmp(right),
-        (Value::Decimal(left), Value::Decimal(right)) => left.compare(right),
-        (Value::Quantity(left), Value::Quantity(right)) if left.unit() == right.unit() => {
-            left.magnitude().cmp(right.magnitude())
+        (Value::Text(a), Value::Text(b)) => funding.bytes(a.retained().as_bytes(), b.retained().as_bytes())?,
+        (Value::String(a), Value::String(b)) => funding.bytes(a.as_bytes(), b.as_bytes())?,
+        (Value::Bytes(a), Value::Bytes(b)) => funding.bytes(a, b)?,
+        (Value::JsonObject(a), Value::JsonObject(b)) => funding.bytes(a.canonical_text().as_bytes(), b.canonical_text().as_bytes())?,
+        (Value::Uuid(a), Value::Uuid(b)) => a.canonical_bytes().cmp(&b.canonical_bytes()),
+        (Value::Timestamp(a), Value::Timestamp(b)) => funding.bytes(a.canonical_text().as_bytes(), b.canonical_text().as_bytes())?,
+        (Value::Enum(a), Value::Enum(b)) => {
+            let order = a.rank().cmp(&b.rank());
+            if order.is_eq() && !funding.variant_equal(a.variant(), b.variant())? { return Ok(None); }
+            order
         }
-        (Value::Text(left), Value::Text(right)) => {
-            left.retained().as_bytes().cmp(right.retained().as_bytes())
-        }
-        (Value::String(left), Value::String(right)) => left.as_bytes().cmp(right.as_bytes()),
-        (Value::Bytes(left), Value::Bytes(right)) => left.cmp(right),
-        (Value::JsonObject(left), Value::JsonObject(right)) => left
-            .canonical_text()
-            .as_bytes()
-            .cmp(right.canonical_text().as_bytes()),
-        (Value::Uuid(left), Value::Uuid(right)) => {
-            left.canonical_bytes().cmp(&right.canonical_bytes())
-        }
-        (Value::Timestamp(left), Value::Timestamp(right)) => left
-            .canonical_text()
-            .as_bytes()
-            .cmp(right.canonical_text().as_bytes()),
-        // A rank alone does not name a declaration. Two
-        // members of *different* enum declarations can share a rank without
-        // being equal under `crate::equality` (they have different
-        // `VariantId`s), and this leaf carries no declaration to guard on.
-        // When ranks are equal but the `VariantId`s differ, the pair is not
-        // one keyed type, so this returns `None` rather than reporting a
-        // false `Equal` -- the same contract `crate::equality`'s leaf match
-        // already enforces on a `VariantId` mismatch.
-        (Value::Enum(left), Value::Enum(right)) => {
-            let ordering = left.rank().cmp(&right.rank());
-            if ordering.is_eq() && left.variant() != right.variant() {
-                return None;
-            }
-            ordering
-        }
-        (Value::Reference(left), Value::Reference(right)) => left.cmp(right),
-        (Value::ClockReference(left), Value::ClockReference(right)) => left.cmp(right),
-        (Value::Option(left), Value::Option(right)) => match (left.payload(), right.payload()) {
-            (Some(left), Some(right)) => {
-                tasks.push(Task::Values(left, right, relation));
-                return Some(None);
-            }
-            (left, right) => left.is_some().cmp(&right.is_some()),
+        (Value::Reference(a), Value::Reference(b)) => funding.reference_compare(a, b)?,
+        (Value::ClockReference(a), Value::ClockReference(b)) => funding.bytes(a.text().as_bytes(), b.text().as_bytes())?,
+        (Value::Option(a), Value::Option(b)) => match (a.payload(), b.payload()) {
+            (Some(a), Some(b)) => { funding.push(tasks, Task::Values(a, b, relation))?; Ordering::Equal }
+            (a, b) => a.is_some().cmp(&b.is_some()),
         },
-        // Composites of different declarations order by their structural
-        // declaration keys, before any slot (FR-377).
-        (Value::Composite(left), Value::Composite(right))
-            if left.declaration() != right.declaration() =>
-        {
-            left.declaration().cmp(right.declaration())
-        }
-        (Value::Composite(left), Value::Composite(right))
-            if left.slots().len() == right.slots().len() =>
-        {
-            let slots = left.slots().iter().zip(right.slots()).rev();
-            tasks.extend(slots.map(|(left, right)| Task::Slots(left, right, relation)));
-            return Some(None);
-        }
-        (Value::Union(left), Value::Union(right)) if left.declaration() == right.declaration() => {
-            let ordering = left
-                .member()
-                .identifier()
-                .as_bytes()
-                .cmp(right.member().identifier().as_bytes());
-            if ordering.is_eq() {
-                if left.variant() != right.variant()
-                    || left.payload().len() != right.payload().len()
-                {
-                    return None;
-                }
-                tasks.extend(
-                    left.payload()
-                        .iter()
-                        .zip(right.payload())
-                        .rev()
-                        .map(|(left, right)| Task::Values(left, right, relation)),
-                );
-                return Some(None);
-            }
-            if left.variant() == right.variant() {
-                return None;
-            }
-            ordering
-        }
-        (Value::Collection(left), Value::Collection(right)) => {
-            let relation =
-                if left.collection_type().kind() == crate::collection::CollectionKind::Sequence {
-                    relation
-                } else {
-                    KeyRelation::Membership
-                };
-            let (left, right) = (left.elements(), right.elements());
-            tasks.push(Task::Lengths(left.len(), right.len()));
-            let elements = left.iter().zip(right).rev();
-            tasks.extend(elements.map(|(left, right)| Task::Values(left, right, relation)));
-            return Some(None);
-        }
-        (Value::Map(left), Value::Map(right)) => {
-            let left_entries = ordered_map_entries(left.entries())?;
-            let right_entries = ordered_map_entries(right.entries())?;
-            tasks.push(Task::Lengths(left_entries.len(), right_entries.len()));
-            for (left, right) in left_entries.iter().zip(&right_entries).rev() {
-                tasks.push(Task::Values(&left.1, &right.1, relation));
-                tasks.push(Task::Values(&left.0, &right.0, KeyRelation::Membership));
-            }
-            return Some(None);
-        }
-        (
-            Value::Boolean(_)
-            | Value::Integer(_)
-            | Value::Rational(_)
-            | Value::Decimal(_)
-            | Value::Float(_)
-            | Value::Quantity(_)
-            | Value::Text(_)
-            | Value::String(_)
-            | Value::Bytes(_)
-            | Value::JsonObject(_)
-            | Value::ClockReference(_)
-            | Value::Uuid(_)
-            | Value::Timestamp(_)
-            | Value::Enum(_)
-            | Value::Population(_)
-            | Value::Reference(_)
-            | Value::UnavailableSequenceOccurrence
-            | Value::Option(_)
-            | Value::Composite(_)
-            | Value::Union(_)
-            | Value::Collection(_)
-            | Value::Map(_),
-            _,
-        ) => return None,
-    };
-    Some(Some(ordering))
-}
-
-/// Return map entries in ascending canonical key order. Map keys use the
-/// membership key so float keys retain their total-order identity.
-fn ordered_map_entries(entries: &[(Value, Value)]) -> Option<Vec<&(Value, Value)>> {
-    let mut ordered: Vec<_> = entries.iter().collect();
-    let mut incomparable = false;
-    ordered.sort_unstable_by(
-        |left, right| match compare_membership_keys(&left.0, &right.0) {
-            Some(ordering) => ordering,
-            None => {
-                incomparable = true;
+        (Value::Composite(a), Value::Composite(b)) => {
+            let order = a.declaration().compare_funded(b.declaration(), funding)?;
+            if order.is_ne() { order } else {
+                if a.slots().len() != b.slots().len() { return Ok(None); }
+                funding.push(tasks, Task::Children(Children::Slots(a.slots(), b.slots(), 0, relation)))?;
                 Ordering::Equal
             }
-        },
-    );
-    (!incomparable).then_some(ordered)
+        }
+        (Value::Union(a), Value::Union(b)) => {
+            if a.declaration().compare_funded(b.declaration(), funding)?.is_ne() { return Ok(None); }
+            let order = funding.bytes(a.member().identifier().as_bytes(), b.member().identifier().as_bytes())?;
+            let equal = funding.variant_equal(a.variant(), b.variant())?;
+            if order.is_eq() {
+                if !equal || a.payload().len() != b.payload().len() { return Ok(None); }
+                funding.push(tasks, Task::Children(Children::Values(a.payload(), b.payload(), 0, relation, false)))?;
+            } else if equal { return Ok(None); }
+            order
+        }
+        (Value::Collection(a), Value::Collection(b)) => {
+            let relation = if a.collection_type().kind() == crate::CollectionKind::Sequence { relation } else { KeyRelation::Membership };
+            funding.push(tasks, Task::Children(Children::Values(a.elements(), b.elements(), 0, relation, true)))?;
+            Ordering::Equal
+        }
+        (Value::Map(a), Value::Map(b)) => {
+            funding.push(tasks, Task::LeftSorted(b.entries(), relation))?;
+            let sort = Sort::new(a.entries(), funding)?;
+            funding.push(tasks, Task::Sort(sort))?;
+            Ordering::Equal
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(order))
 }
 
 #[cfg(test)]

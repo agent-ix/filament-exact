@@ -147,6 +147,7 @@ mod reference;
 mod reservation;
 mod text;
 mod value;
+mod value_funding;
 #[cfg(verus_keep_ghost)]
 mod verus_kernel_model;
 #[cfg(verus_keep_ghost)]
@@ -216,7 +217,8 @@ pub use integer::{
     OutOfDomain, ZeroDivisor,
 };
 pub use json_object::{JsonObject, JsonObjectError};
-pub use key::compare_keys;
+pub use key::{compare_keys, compare_keys_with_funding};
+pub use value_funding::{ValueFundingError, ValueFundingRequest};
 pub use location::{Location, Origin, Role};
 pub use native_decimal::{
     evaluate_native_decimal, order_native_decimals, AdmittedNativeDecimalOperation, NativeDecimal,

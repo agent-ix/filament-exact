@@ -567,44 +567,32 @@ impl PartialOrd for Integer {
 }
 impl Ord for Integer {
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        match (&self.0, &other.0) {
-            (
-                IntegerRepr::Small64 { value: left, .. },
-                IntegerRepr::Small64 { value: right, .. },
-            ) => left.cmp(right),
-            (
-                IntegerRepr::Small64 { value: left, .. },
-                IntegerRepr::Small128 { value: right, .. },
-            ) => i128::from(*left).cmp(right),
-            (
-                IntegerRepr::Small128 { value: left, .. },
-                IntegerRepr::Small64 { value: right, .. },
-            ) => left.cmp(&i128::from(*right)),
-            (
-                IntegerRepr::Small128 { value: left, .. },
-                IntegerRepr::Small128 { value: right, .. },
-            ) => left.cmp(right),
-            (IntegerRepr::LargeDigits { .. }, _) | (_, IntegerRepr::LargeDigits { .. }) => {
-                let (left, right) = (self.is_negative(), other.is_negative());
-                match (left, right) {
-                    (true, false) => core::cmp::Ordering::Less,
-                    (false, true) => core::cmp::Ordering::Greater,
-                    _ => {
-                        let magnitude = reserved::compare_magnitudes(
-                            self.magnitude().as_slice(),
-                            other.magnitude().as_slice(),
-                        );
-                        if left {
-                            magnitude.reverse()
-                        } else {
-                            magnitude
-                        }
-                    }
-                }
-            }
-        }
+        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
     }
 }
+
+impl Integer {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    pub(crate) fn compare_funded<E>(&self, other: &Self, funding: &mut crate::value_funding::Funding<'_, E>) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        let negative = self.is_negative();
+        if negative != other.is_negative() {
+            return Ok(if negative { core::cmp::Ordering::Less } else { core::cmp::Ordering::Greater });
+        }
+        let (a, b) = (self.magnitude(), other.magnitude());
+        let (a, b) = (a.as_slice(), b.as_slice());
+        let mut order = a.len().cmp(&b.len());
+        if order.is_eq() {
+            for (a, b) in a.iter().rev().zip(b.iter().rev()) {
+                funding.work(1)?;
+                order = a.cmp(b);
+                if order.is_ne() { break; }
+            }
+        }
+        Ok(if negative { order.reverse() } else { order })
+    }
+}
+
 impl Hash for Integer {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.as_big().hash(state);

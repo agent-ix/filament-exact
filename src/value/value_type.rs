@@ -17,6 +17,9 @@
 
 use alloc::{sync::Arc, vec::Vec};
 use core::fmt;
+use ix_trace_rs::implements;
+use crate::value_funding::{Funding, permitting};
+use crate::ValueFundingError;
 use core::hash::{Hash, Hasher};
 
 use super::{
@@ -95,8 +98,10 @@ impl ValueType {
 
     /// Whether this link and `other`'s agree on variant and on everything
     /// but their nested types.
-    fn shallow_eq(&self, other: &Self) -> bool {
-        match (self, other) {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    fn shallow_eq<E>(&self, other: &Self, funding: &mut Funding<'_, E>) -> Result<bool, ValueFundingError<E>> {
+        funding.work(1)?;
+        Ok(match (self, other) {
             (Self::Boolean, Self::Boolean)
             | (Self::Integer, Self::Integer)
             | (Self::Uuid, Self::Uuid)
@@ -106,23 +111,35 @@ impl ValueType {
             | (Self::JsonObject, Self::JsonObject)
             | (Self::ClockReference, Self::ClockReference)
             | (Self::Option(_), Self::Option(_)) => true,
-            (Self::Int(left), Self::Int(right)) => left == right,
-            (Self::Rational(left), Self::Rational(right)) => left == right,
-            (Self::Decimal(left), Self::Decimal(right)) => left == right,
+            (Self::Int(left), Self::Int(right)) => funding.interval_equal(left, right)?,
+            (Self::Rational(left), Self::Rational(right)) => funding.rational_domain_equal(left, right)?,
+            (Self::Decimal(left), Self::Decimal(right)) => funding.decimal_type_equal(left, right)?,
             (Self::Float(left), Self::Float(right)) => left == right,
-            (Self::Quantity(left), Self::Quantity(right)) => left == right,
-            (Self::CarriedQuantity(left), Self::CarriedQuantity(right)) => left == right,
-            (Self::BoundedQuantity(left), Self::BoundedQuantity(right)) => left == right,
+            (Self::Quantity(left), Self::Quantity(right)) => funding.unit_equal(left, right)?,
+            (Self::CarriedQuantity(left), Self::CarriedQuantity(right)) => funding.carried_quantity_equal(left, right)?,
+            (Self::BoundedQuantity(left), Self::BoundedQuantity(right)) => funding.bounded_quantity_equal(left, right)?,
             (Self::Text(left), Self::Text(right)) => left == right,
-            (Self::Enum(left), Self::Enum(right)) => left == right,
-            (Self::Composite(left), Self::Composite(right)) => left == right,
+            (Self::Enum(left), Self::Enum(right)) => {
+                if left.is_ordered() != right.is_ordered() { false } else {
+                    let mut a = left.variants(); let mut b = right.variants();
+                    loop {
+                        funding.work(1)?;
+                        match (a.next(), b.next()) {
+                            (Some(a), Some(b)) if funding.variant_equal(a, b)? => {},
+                            (None, None) => break true,
+                            _ => break false,
+                        }
+                    }
+                }
+            },
+            (Self::Composite(left), Self::Composite(right)) => left.compare_funded(right, funding)?.is_eq(),
             (Self::Collection(left), Self::Collection(right)) => {
                 left.kind() == right.kind() && left.bound() == right.bound()
             }
             (Self::Map(left), Self::Map(right)) => {
-                left.key() == right.key() && left.bound() == right.bound()
+                left.key().equal_funded(right.key(), funding)? && left.bound() == right.bound()
             }
-            (Self::Reference(left), Self::Reference(right)) => left == right,
+            (Self::Reference(left), Self::Reference(right)) => funding.effective_compare(left, right)?.is_eq(),
             (Self::Population(left), Self::Population(right)) => left == right,
             (
                 Self::Boolean
@@ -150,7 +167,7 @@ impl ValueType {
                 | Self::Population(_),
                 _,
             ) => false,
-        }
+        })
     }
 
     /// Hash this link's variant and everything but its nested type: exactly
@@ -223,21 +240,28 @@ impl Clone for ValueType {
     }
 }
 
-impl PartialEq for ValueType {
+impl ValueType {
     /// Compares the two chains link by link.
-    fn eq(&self, other: &Self) -> bool {
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
+    pub(crate) fn equal_funded<E>(&self, other: &Self, funding: &mut Funding<'_, E>) -> Result<bool, ValueFundingError<E>> {
         let (mut left, mut right) = (self, other);
         loop {
-            if !left.shallow_eq(right) {
-                return false;
+            if !left.shallow_eq(right, funding)? {
+                return Ok(false);
             }
             // `shallow_eq` matched the variants, so both have a child or
             // neither has.
             match (left.child(), right.child()) {
                 (Some(next_left), Some(next_right)) => (left, right) = (next_left, next_right),
-                _ => return true,
+                _ => return Ok(true),
             }
         }
+    }
+}
+
+impl PartialEq for ValueType {
+    fn eq(&self, other: &Self) -> bool {
+        permitting(|funding| self.equal_funded(other, funding))
     }
 }
 
@@ -389,6 +413,9 @@ mod tests {
     use alloc::vec::Vec;
     use core::cell::Cell;
     use core::fmt;
+use ix_trace_rs::implements;
+use crate::value_funding::{Funding, permitting};
+use crate::ValueFundingError;
     use core::hash::{Hash, Hasher};
     use ix_trace_rs::trace;
     use std::collections::hash_map::DefaultHasher;

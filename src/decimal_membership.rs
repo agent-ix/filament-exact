@@ -8,6 +8,9 @@
 //! limb step. Allocator calls themselves have no elapsed-time bound.
 
 use core::alloc::Layout;
+use ix_trace_rs::implements;
+use crate::value_funding::Funding;
+use crate::{ValueFundingError, IdentityCopyError};
 use core::cmp::Ordering;
 use core::mem::size_of;
 
@@ -104,47 +107,77 @@ fn checked_scratch_layout(
     Ok((limbs, layout))
 }
 
-fn contains_in<A: Allocator, O: Observation>(
-    target: &DecimalType,
-    value: &Decimal,
-    cancel: &Cancel,
-    allocator: A,
-    observation: &O,
-) -> Result<bool, DecimalMembershipFailure> {
-    poll(cancel)?;
+trait Control {
+    type Error;
+    fn work(&mut self) -> Result<(), Self::Error>;
+    fn before_reserve(&mut self, bytes: usize) -> Result<(), Self::Error>;
+    fn error(&self, failure: DecimalMembershipFailure) -> Self::Error;
+    fn reserved(&self) {}
+    fn step(&self, _kind: LimbStep) {}
+}
+
+struct Legacy<'a, O> { cancel: &'a Cancel, observation: &'a O }
+impl<O: Observation> Control for Legacy<'_, O> {
+    type Error = DecimalMembershipFailure;
+    fn work(&mut self) -> Result<(), Self::Error> { poll(self.cancel) }
+    fn before_reserve(&mut self, _: usize) -> Result<(), Self::Error> { Ok(()) }
+    fn error(&self, failure: Self::Error) -> Self::Error { failure }
+    fn reserved(&self) { self.observation.reserved(); }
+    fn step(&self, kind: LimbStep) { self.observation.step(kind); }
+}
+
+struct Funded<'a, 'p, E>(&'a mut Funding<'p, E>);
+impl<E> Control for Funded<'_, '_, E> {
+    type Error = ValueFundingError<E>;
+    fn work(&mut self) -> Result<(), Self::Error> { self.0.work(1) }
+    fn before_reserve(&mut self, bytes: usize) -> Result<(), Self::Error> { self.0.block(bytes) }
+    fn error(&self, failure: DecimalMembershipFailure) -> Self::Error {
+        match failure {
+            DecimalMembershipFailure::Capacity { magnitude_bits } => IdentityCopyError::Capacity { requested: usize::try_from(magnitude_bits.div_ceil(32)).ok().and_then(|n| n.checked_mul(4)).unwrap_or(usize::MAX) },
+            DecimalMembershipFailure::Allocation { layout_bytes, .. } => IdentityCopyError::Allocation { requested: layout_bytes },
+            DecimalMembershipFailure::Cancelled(_) => unreachable!("funded control returns the original caller cancellation"),
+        }
+    }
+}
+
+fn contains_in<A: Allocator, O: Observation>(target: &DecimalType, value: &Decimal, cancel: &Cancel, allocator: A, observation: &O) -> Result<bool, DecimalMembershipFailure> {
+    contains_controlled(target, value, allocator, Legacy { cancel, observation })
+}
+
+#[implements("FR-418-AC-1", "FR-418-AC-2")]
+fn contains_controlled<A: Allocator, C: Control>(target: &DecimalType, value: &Decimal, allocator: A, mut control: C) -> Result<bool, C::Error> {
+    control.work()?;
     let normalized = value.normalized();
     let scale = normalized.scale().max(target.min_scale());
-    if scale > target.max_scale() {
-        poll(cancel)?;
-        return Ok(false);
-    }
+    if scale > target.max_scale() { control.work()?; return Ok(false); }
     let coefficient = normalized.coefficient();
-    let magnitude_bits = coefficient
-        .magnitude_bits()
-        .max(target.lower().magnitude_bits())
-        .max(target.upper().magnitude_bits());
+    let magnitude_bits = coefficient.magnitude_bits().max(target.lower().magnitude_bits()).max(target.upper().magnitude_bits());
     let shift = u64::from(scale - normalized.scale());
-    let mut comparison = Comparison {
-        scratch: Vec::new_in(allocator),
-        magnitude_bits,
-        cancel,
-        observation,
-    };
-    let admitted = comparison
-        .compare(coefficient, shift, target.lower())?
-        .is_ge()
-        && comparison
-            .compare(coefficient, shift, target.upper())?
-            .is_le();
-    poll(cancel)?;
+    let mut comparison = Comparison { scratch: Vec::new_in(allocator), magnitude_bits, control };
+    let admitted = comparison.compare(coefficient, shift, target.lower())?.is_ge()
+        && comparison.compare(coefficient, shift, target.upper())?.is_le();
+    comparison.control.work()?;
     Ok(admitted)
 }
 
-struct Comparison<'a, A: Allocator, O: Observation> {
+impl DecimalType {
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4")]
+    pub(crate) fn contains_funded<E>(&self, value: &Decimal, funding: &mut Funding<'_, E>) -> Result<bool, ValueFundingError<E>> {
+        contains_controlled(self, value, Global, Funded(funding))
+    }
+}
+
+#[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4")]
+pub(crate) fn compare_shifted_funded<E>(coefficient: &Integer, shift: u64, endpoint: &Integer, funding: &mut Funding<'_, E>) -> Result<Ordering, ValueFundingError<E>> {
+    funding.work(1)?;
+    let magnitude_bits = coefficient.magnitude_bits().max(endpoint.magnitude_bits());
+    Comparison { scratch: Vec::new_in(Global), magnitude_bits, control: Funded(funding) }.compare(coefficient, shift, endpoint)
+}
+
+struct Comparison<A: Allocator, C> {
     scratch: Vec<u32, A>,
     magnitude_bits: u64,
-    cancel: &'a Cancel,
-    observation: &'a O,
+    control: C,
 }
 
 fn sign(value: &Integer) -> Ordering {
@@ -157,12 +190,13 @@ fn sign(value: &Integer) -> Ordering {
     }
 }
 
-impl<A: Allocator, O: Observation> Comparison<'_, A, O> {
-    fn copy_endpoint(&mut self, endpoint: &Integer) -> Result<(), DecimalMembershipFailure> {
+impl<A: Allocator, C: Control> Comparison<A, C> {
+    fn copy_endpoint(&mut self, endpoint: &Integer) -> Result<(), C::Error> {
         let mut digits = endpoint.magnitude_limbs();
         if self.scratch.is_empty() {
-            let (limbs, _layout) = scratch_layout(self.magnitude_bits)?;
-            poll(self.cancel)?;
+            let (limbs, layout) = scratch_layout(self.magnitude_bits).map_err(|error| self.control.error(error))?;
+            self.control.before_reserve(layout.size())?;
+            self.control.work()?;
             self.scratch
                 .try_reserve_exact(limbs)
                 .map_err(|error| match error.kind() {
@@ -176,38 +210,38 @@ impl<A: Allocator, O: Observation> Comparison<'_, A, O> {
                             layout_bytes: layout.size(),
                         }
                     }
-                })?;
-            self.observation.reserved();
-            poll(self.cancel)?;
+                }).map_err(|error| self.control.error(error))?;
+            self.control.reserved();
+            self.control.work()?;
             for _ in 0..limbs {
-                poll(self.cancel)?;
+                self.control.work()?;
                 // The fallible reservation has admitted every push in this loop.
                 self.scratch.push(digits.next().unwrap_or(0));
-                self.observation.step(LimbStep::Copy);
+                self.control.step(LimbStep::Copy);
             }
         } else {
             for limb in &mut self.scratch {
-                poll(self.cancel)?;
+                self.control.work()?;
                 *limb = digits.next().unwrap_or(0);
-                self.observation.step(LimbStep::Copy);
+                self.control.step(LimbStep::Copy);
             }
         }
         Ok(())
     }
 
-    fn divide_endpoint(&mut self, shift: u64) -> Result<bool, DecimalMembershipFailure> {
+    fn divide_endpoint(&mut self, shift: u64) -> Result<bool, C::Error> {
         let mut discarded = false;
         for _ in 0..shift.min(self.magnitude_bits) {
             let mut carry = 0_u64;
             let mut nonzero = false;
             for limb in self.scratch.iter_mut().rev() {
-                poll(self.cancel)?;
+                self.control.work()?;
                 let combined = (carry << 32) + u64::from(*limb);
                 // carry < 10, so combined / 10 fits one u32 magnitude limb.
                 *limb = (combined / 10) as u32;
                 carry = combined % 10;
                 nonzero |= *limb != 0;
-                self.observation.step(LimbStep::Divide);
+                self.control.step(LimbStep::Divide);
             }
             discarded |= carry != 0;
             if !nonzero {
@@ -222,7 +256,8 @@ impl<A: Allocator, O: Observation> Comparison<'_, A, O> {
         coefficient: &Integer,
         shift: u64,
         endpoint: &Integer,
-    ) -> Result<Ordering, DecimalMembershipFailure> {
+    ) -> Result<Ordering, C::Error> {
+        self.control.work()?;
         let coefficient_sign = sign(coefficient);
         let signs = coefficient_sign.cmp(&sign(endpoint));
         if signs != Ordering::Equal || coefficient_sign == Ordering::Equal {
@@ -236,12 +271,12 @@ impl<A: Allocator, O: Observation> Comparison<'_, A, O> {
         // the previous comparison. This pads the borrowed coefficient without
         // a scan or a second scratch buffer.
         for limb in &self.scratch {
-            poll(self.cancel)?;
+            self.control.work()?;
             let order = digits.next().unwrap_or(0).cmp(limb);
             if order != Ordering::Equal {
                 magnitude = order;
             }
-            self.observation.step(LimbStep::Compare);
+            self.control.step(LimbStep::Compare);
         }
         // endpoint = q * 10^k + remainder: equality with q lies below an
         // endpoint with any discarded nonzero remainder.

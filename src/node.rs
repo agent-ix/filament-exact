@@ -556,24 +556,27 @@ fn compare_streaming(left: &NodeKey, right: &NodeKey) -> Option<Ordering> {
     }
 }
 
-fn compare_part_at(mut node: &NodeKey, mut index: usize) -> ComparePart<'_> {
+#[implements("FR-418-AC-2")]
+fn compare_part_at<'a, E>(mut node: &'a NodeKey, mut index: usize, funding: &mut crate::value_funding::Funding<'_, E>) -> Result<ComparePart<'a>, crate::ValueFundingError<E>> {
     loop {
+        funding.work(1)?;
         if index == 0 {
-            return ComparePart::Package(&node.inner.package);
+            return Ok(ComparePart::Package(&node.inner.package));
         }
         index -= 1;
         let mut descended = false;
         for segment in &node.inner.path {
+            funding.work(1)?;
             match segment {
                 FlatSegment::Text(text) => {
                     if index == 0 {
-                        return ComparePart::Text(text);
+                        return Ok(ComparePart::Text(text));
                     }
                     index -= 1;
                 }
                 FlatSegment::Node(child) => {
                     if index == 0 {
-                        return ComparePart::NodeStart;
+                        return Ok(ComparePart::NodeStart);
                     }
                     index -= 1;
                     if index < child.inner.token_count {
@@ -588,11 +591,11 @@ fn compare_part_at(mut node: &NodeKey, mut index: usize) -> ComparePart<'_> {
         if descended {
             continue;
         }
-        return match index {
+        return Ok(match index {
             0 => ComparePart::PathEnd,
             1 => ComparePart::Ordinal(node.inner.ordinal),
             _ => ComparePart::Done,
-        };
+        });
     }
 }
 
@@ -622,18 +625,26 @@ fn largest_matching_child<'a>(
 }
 
 fn compare_indexed(left: &NodeKey, right: &NodeKey) -> Ordering {
-    if Arc::ptr_eq(&left.inner, &right.inner) {
-        return Ordering::Equal;
-    }
-    let mut index = 0;
-    loop {
-        let a = compare_part_at(left, index);
-        let b = compare_part_at(right, index);
-        let order = a.cmp(&b);
-        if !order.is_eq() || a == ComparePart::Done {
-            return order;
+    crate::value_funding::permitting(|funding| left.compare_funded(right, funding))
+}
+
+impl NodeKey {
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
+    pub(crate) fn compare_funded<E>(&self, other: &Self, funding: &mut crate::value_funding::Funding<'_, E>) -> Result<Ordering, crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        if Arc::ptr_eq(&self.inner, &other.inner) { return Ok(Ordering::Equal); }
+        let mut index = 0usize;
+        loop {
+            let a = compare_part_at(self, index, funding)?;
+            let b = compare_part_at(other, index, funding)?;
+            funding.work(1)?;
+            let order = match (&a, &b) {
+                (ComparePart::Package(a), ComparePart::Package(b)) | (ComparePart::Text(a), ComparePart::Text(b)) => funding.bytes(a.as_bytes(), b.as_bytes())?,
+                _ => a.cmp(&b),
+            };
+            if order.is_ne() || a == ComparePart::Done { return Ok(order); }
+            index = index.checked_add(1).ok_or(crate::IdentityCopyError::Capacity { requested: usize::MAX })?;
         }
-        index += 1;
     }
 }
 
