@@ -107,7 +107,10 @@ impl Rational {
         "FR-416-AC-2",
         "FR-416-AC-3",
         "FR-416-AC-4",
-        "FR-416-AC-5"
+        "FR-416-AC-5",
+        "FR-418-AC-2",
+        "FR-418-AC-9",
+        "FR-418-AC-11"
     )]
     pub fn new_reserved(
         numerator: &Integer,
@@ -185,10 +188,12 @@ impl Rational {
     }
 
     /// The exact integer `value/1`.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn from_integer(value: Integer) -> Self {
         crate::value_funding::permitting(|funding| Self::from_integer_funded(value, funding))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn from_integer_funded<E>(
         value: Integer,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -201,6 +206,7 @@ impl Rational {
         adapter.finish(result)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn from_integer_reserved(
         value: Integer,
         reservation: &mut (impl Reservation + ?Sized),
