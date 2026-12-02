@@ -5,8 +5,8 @@ use filament_exact::{
     ClockPlaceReference, ClockPlaceReferenceError, NodeKey, PathSegment, Reservation,
     ReservationDenied, UniverseId,
 };
-use std::string::String;
 use ix_trace_rs::trace;
+use std::string::String;
 
 const P: &str = r#"["source","a","i","ix://i/calls"]"#;
 const S: &str = r#"["source","a","i","ix://i/C"]"#;
@@ -101,7 +101,13 @@ fn noncanonical_places(slot_t: &str) -> Vec<String> {
         place(P, r#""c/d""#, S, TQ, r#"[["slots","1","7"]]"#),
         place(P, r#""c/d""#, S, TQ, r#"[["slot","1","07"]]"#),
         place(P, r#""c/d""#, S, TQ, "[ ]"),
-        place(P, r#""c/d""#, S, TQ, r#"[["slot","1","7"],["slot","1","7"]]"#),
+        place(
+            P,
+            r#""c/d""#,
+            S,
+            TQ,
+            r#"[["slot","1","7"],["slot","1","7"]]"#,
+        ),
         place(P, r#""c/d""#, S, TQ, r#"[["slot","1",7]]"#),
         place(P, r#""c/d""#, S, TQ, "{}"),
         place(r#""x""#, r#""c/d""#, S, TQ, "[]"),
@@ -115,12 +121,7 @@ fn noncanonical_places(slot_t: &str) -> Vec<String> {
 
 fn universe(ordinal: &str) -> UniverseId {
     UniverseId::new(
-        NodeKey::new(
-            "test",
-            vec![PathSegment::Text(ordinal.into())],
-            0,
-        )
-        .expect("valid identity"),
+        NodeKey::new("test", vec![PathSegment::Text(ordinal.into())], 0).expect("valid identity"),
     )
 }
 
@@ -158,11 +159,7 @@ fn accepted_place_ids_reserve_exactly_the_single_retained_string() {
         let mut result = None;
         let owner = universe("rejected");
         let info = allocation_counter::measure(|| {
-            result = Some(ClockPlaceReference::new(
-                owner,
-                text,
-                &mut reservation,
-            ));
+            result = Some(ClockPlaceReference::new(owner, text, &mut reservation));
         });
         assert!(matches!(
             result.expect("constructor result"),

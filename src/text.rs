@@ -818,10 +818,12 @@ mod tests {
         let payload = TextPayload::from_source_literal("é", "\"é\"");
         let mut exact_meter = generous_meter();
         let mut exact = Recorder::limited(total);
-        assert!(admit_text_reserved(payload, &text_type, &mut exact_meter, &mut exact)
-            .expect("exact storage admitted")
-            .completed()
-            .is_ok());
+        assert!(
+            admit_text_reserved(payload, &text_type, &mut exact_meter, &mut exact)
+                .expect("exact storage admitted")
+                .completed()
+                .is_ok()
+        );
         assert_eq!(exact.requests, admission.requests);
         assert_eq!(exact.remaining, Some(0));
 
@@ -837,14 +839,23 @@ mod tests {
                 &mut one_byte_short,
             ));
         });
-        assert!(matches!(short_result, Some(Err(TextReservationError::Denied))));
+        assert!(matches!(
+            short_result,
+            Some(Err(TextReservationError::Denied))
+        ));
         assert_eq!(
             one_byte_short.requests,
             admission.requests[..admission.requests.len() - 1]
         );
         assert_eq!(
             one_byte_short.remaining,
-            Some(total - 1 - admission.requests[..admission.requests.len() - 1].iter().sum::<usize>())
+            Some(
+                total
+                    - 1
+                    - admission.requests[..admission.requests.len() - 1]
+                        .iter()
+                        .sum::<usize>()
+            )
         );
         assert_eq!(short_info.count_total, 0);
         assert_eq!(short_info.bytes_total, 0);
