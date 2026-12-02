@@ -149,6 +149,7 @@ impl ClockPlaceReference {
 
 /// The five rules of FR-415 Behavior 3, in order.
 #[cfg(feature = "json-object")]
+#[implements("FR-415-AC-7")]
 fn is_canonical_place_id(text: &str) -> bool {
     let Some(rest) = text.strip_prefix("place/v2/") else {
         return false;
@@ -703,7 +704,15 @@ mod tests {
     }
 
     fn refusal(text: &str) -> Result<ClockPlaceReference, ConstructionRefusal> {
-        match ClockPlaceReference::new(u1(), text, &mut Unlimited) {
+        let mut reservation = Recorder::new(false);
+        let mut result = None;
+        let allocations = allocation_counter::measure(|| {
+            result = Some(ClockPlaceReference::new(u1(), text, &mut reservation));
+        });
+        assert!(reservation.requests.is_empty());
+        assert_eq!(allocations.count_total, 0);
+        assert_eq!(allocations.bytes_total, 0);
+        match result.expect("constructor result") {
             Ok(value) => Ok(value),
             Err(ClockPlaceReferenceError::Construction(error)) => Err(error),
             Err(ClockPlaceReferenceError::Reservation(ClockPlaceReferenceReserveError::Denied)) => {
@@ -761,6 +770,20 @@ mod tests {
         assert_eq!(reservation.requests, [A.len()]);
         assert_eq!(info.count_total, 1);
         assert_eq!(info.bytes_total, A.len() as u64);
+
+        let slot = place(P, r#""c/d""#, S, TQ, r#"[["slot","1","7"]]"#);
+        let mut slot_reservation = Recorder::new(false);
+        let mut slot_result = None;
+        let slot_allocations = allocation_counter::measure(|| {
+            slot_result = Some(
+                ClockPlaceReference::new(u1(), &slot, &mut slot_reservation)
+                    .expect("canonical slot text admitted"),
+            );
+        });
+        assert_eq!(slot_reservation.requests, [slot.len()]);
+        assert_eq!(slot_allocations.count_total, 1);
+        assert_eq!(slot_allocations.bytes_total, slot.len() as u64);
+        assert_eq!(slot_result.expect("slot constructor result").text(), slot);
 
         let mut denied = Recorder::new(true);
         assert!(matches!(
