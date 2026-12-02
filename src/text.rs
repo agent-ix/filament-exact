@@ -857,8 +857,13 @@ mod tests {
                         .sum::<usize>()
             )
         );
-        assert_eq!(short_info.count_total, 0);
-        assert_eq!(short_info.bytes_total, 0);
+        assert_eq!(short_info.count_total, admission.requests.len() as u64 - 1);
+        assert_eq!(
+            short_info.bytes_total,
+            admission.requests[..admission.requests.len() - 1]
+                .iter()
+                .sum::<usize>() as u64
+        );
 
         for denied_request in 0..admission.requests.len() {
             let mut denied = Recorder {
