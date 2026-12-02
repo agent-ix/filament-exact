@@ -7,71 +7,7 @@ use filament_exact::{
     UnitId, UniverseId, ValueFundingError, ValueFundingRequest, VariantId,
 };
 use ix_trace_rs::trace;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::cmp::Ordering;
-
-thread_local! {
-    static TRACK: Cell<bool> = const { Cell::new(false) };
-    static PERMITTED: Cell<Option<usize>> = const { Cell::new(None) };
-    static BLOCKS: Cell<usize> = const { Cell::new(0) };
-    static BAD: Cell<bool> = const { Cell::new(false) };
-}
-
-struct Observed;
-
-fn observe(bytes: usize) {
-    if TRACK.get() {
-        BLOCKS.set(BLOCKS.get() + 1);
-        if PERMITTED.replace(None) != Some(bytes) {
-            BAD.set(true);
-        }
-    }
-}
-
-// SAFETY: this test allocator preserves System's layouts, pointers and return
-// values unchanged. Thread-local, allocation-free counters only observe calls;
-// they neither allocate recursively nor access the allocation being forwarded.
-unsafe impl GlobalAlloc for Observed {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        observe(layout.size());
-        // SAFETY: forward the allocator's unchanged valid layout.
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        observe(layout.size());
-        // SAFETY: forward the allocator's unchanged valid layout.
-        unsafe { System.alloc_zeroed(layout) }
-    }
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        // SAFETY: forward the original pointer and matching layout.
-        unsafe { System.dealloc(pointer, layout) }
-    }
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, bytes: usize) -> *mut u8 {
-        observe(bytes);
-        // SAFETY: forward the original allocation and valid requested size.
-        unsafe { System.realloc(pointer, layout, bytes) }
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: Observed = Observed;
-
-struct Tracking;
-impl Tracking {
-    fn start() -> Self {
-        PERMITTED.set(None);
-        BLOCKS.set(0);
-        BAD.set(false);
-        TRACK.set(true);
-        Self
-    }
-}
-impl Drop for Tracking {
-    fn drop(&mut self) {
-        TRACK.set(false);
-    }
-}
 
 fn node(name: &str) -> NodeKey {
     NodeKey::new("p", vec![PathSegment::Text(name.into())], 0).unwrap()
@@ -151,24 +87,22 @@ fn borrowed_identity_owners_preserve_independent_expected_relations() {
 fn reference_copy_has_one_prior_permission_for_every_real_native_block() {
     let source = reference("an authored object");
     let mut reservations = 0;
-    let tracking = Tracking::start();
-    let copied = source
-        .try_clone_with_funding(&mut |request| {
-            if let ValueFundingRequest::Reserve { bytes } = request {
-                if bytes != 0 {
+    let mut bytes = 0;
+    let mut result = None;
+    let allocation = allocation_counter::measure(|| {
+        result = Some(source.try_clone_with_funding(&mut |request| {
+            if let ValueFundingRequest::Reserve { bytes: requested } = request {
+                if requested != 0 {
                     reservations += 1;
-                    PERMITTED.set(Some(bytes));
+                    bytes += requested;
                 }
             }
             Ok::<_, usize>(())
-        })
-        .unwrap();
-    drop(tracking);
-    assert!(
-        !BAD.get(),
-        "each physical allocation must follow its exact owner request"
-    );
-    assert_eq!(BLOCKS.get(), reservations);
+        }));
+    });
+    let copied = result.unwrap().unwrap();
+    assert_eq!(allocation.count_total, reservations);
+    assert_eq!(allocation.bytes_total, bytes);
     assert_eq!(
         reservations, 5,
         "universe box, effective chain, its two strings, object string"
