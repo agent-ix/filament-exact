@@ -258,8 +258,7 @@ impl UnitId {
                 budget.work(1).map_err(|_| IntegerReserveError::Denied)?;
                 let requested = terms
                     .len()
-                    .checked_mul(core::mem::size_of::<(NodeKey, Integer)>())
-                    .unwrap_or(usize::MAX);
+                    .saturating_mul(core::mem::size_of::<(NodeKey, Integer)>());
                 if requested == usize::MAX {
                     return Err(IntegerReserveError::Allocation { requested });
                 }
