@@ -154,6 +154,16 @@ impl EffectiveId {
         self.try_clone_with_native_hook(before_reserve, &mut |_| true)
     }
 
+    /// Copy the original flat identity chain through the caller's mechanical
+    /// work, initialized-length and native block admission. The reserve-only
+    /// copy method retains its storage-only callback contract.
+    pub fn try_clone_with_funding<E>(
+        &self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        self.copy_controlled(&mut crate::value_funding::Funding::new(before))
+    }
+
     #[implements("FR-418-AC-6")]
     fn try_clone_with_native_hook<E>(
         &self,

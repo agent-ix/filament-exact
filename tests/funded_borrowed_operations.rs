@@ -1422,3 +1422,65 @@ fn native_charge_callbacks_use_the_original_consumed_scope_outside_its_lock() {
     assert_eq!(scope.consumed_work(), 7 + mechanical + 1);
     assert_eq!(meter.consumed(LimitKind::WorkUnits), scope.consumed_work());
 }
+
+#[trace("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6", "FR-418-AC-11")]
+#[test]
+fn effective_identity_copy_exposes_each_real_chain_slot_string_and_block_before_action() {
+    let source = EffectiveId::new(
+        Some(effective("parent")),
+        OriginalDeclarationKey::new("package", "member"),
+    );
+    let expected = EffectiveId::new(
+        Some(effective("parent")),
+        OriginalDeclarationKey::new("package", "member"),
+    );
+    let mut events = Vec::new();
+    assert_eq!(
+        source
+            .try_clone_with_funding(&mut |request| {
+                events.push(request);
+                Ok::<_, usize>(())
+            })
+            .unwrap(),
+        expected
+    );
+    let slot_bytes = std::mem::size_of::<OriginalDeclarationKey>();
+    assert_eq!(events.iter().filter(|event| matches!(event, ValueFundingRequest::InitializePayload { initialized_bytes } if *initialized_bytes == slot_bytes)).count(), 2);
+    for denied in 0..events.len() {
+        let mut seen = 0;
+        let stopped = source.try_clone_with_funding(&mut |request| {
+            assert_eq!(request, events[seen]);
+            let at = seen;
+            seen += 1;
+            if at == denied {
+                Err(at)
+            } else {
+                Ok(())
+            }
+        });
+        assert!(matches!(stopped, Err(ValueFundingError::Policy(at)) if at == denied));
+        assert_eq!(seen, denied + 1);
+        assert_eq!(source, expected);
+    }
+    let mut blocks = 0_u64;
+    let mut bytes = 0_u64;
+    let mut copied = None;
+    let actual = allocation_counter::measure(|| {
+        copied = Some(source.try_clone_with_funding(&mut |request| {
+            if let ValueFundingRequest::Reserve { bytes: size } = request {
+                if size != 0 {
+                    blocks += 1;
+                    bytes += u64::try_from(size).unwrap();
+                }
+            }
+            Ok::<_, usize>(())
+        }));
+    });
+    assert_eq!(copied.unwrap().unwrap(), expected);
+    assert_eq!(
+        blocks, 5,
+        "one flat chain plus both strings of each component"
+    );
+    assert_eq!(actual.count_total, blocks);
+    assert_eq!(actual.bytes_total, bytes);
+}
