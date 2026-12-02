@@ -39,7 +39,7 @@ use ix_trace_rs::implements;
 
 use crate::accounting::{length_amount, Charge, ChargePoint, LimitKind, Meter};
 use crate::comparison::{IllTyped, IllTypedCause};
-use crate::integer::{Integer, NonZeroInteger};
+use crate::integer::{Integer, IntegerDecimalBudget, IntegerReserveError, NonZeroInteger};
 use crate::outcome::{InexactTarget, Outcome, Refusal, Stop, Undefined};
 use crate::rational::Rational;
 
@@ -129,6 +129,30 @@ impl Decimal {
             representation,
             normalized,
         }
+    }
+
+    /// Copy both retained representations through a caller budget.
+    ///
+    /// The authored representation and its normalized form are copied
+    /// independently so the original provenance and scale remain unchanged.
+    #[implements("FR-390-AC-10")]
+    pub fn try_clone_with_budget(
+        &self,
+        budget: &mut (impl IntegerDecimalBudget + ?Sized),
+    ) -> Result<Self, IntegerReserveError> {
+        Ok(Self {
+            representation: DecimalRepresentation {
+                coefficient: self
+                    .representation
+                    .coefficient
+                    .try_clone_with_budget(budget)?,
+                scale: self.representation.scale,
+            },
+            normalized: DecimalRepresentation {
+                coefficient: self.normalized.coefficient.try_clone_with_budget(budget)?,
+                scale: self.normalized.scale,
+            },
+        })
     }
 
     /// Pre-normalized provenance.

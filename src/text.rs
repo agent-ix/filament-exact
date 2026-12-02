@@ -822,7 +822,7 @@ mod tests {
             admit_text_reserved(payload, &text_type, &mut exact_meter, &mut exact)
                 .expect("exact storage admitted")
                 .completed()
-                .is_ok()
+                .is_some()
         );
         assert_eq!(exact.requests, admission.requests);
         assert_eq!(exact.remaining, Some(0));

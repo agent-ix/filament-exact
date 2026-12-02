@@ -311,6 +311,31 @@ impl Integer {
         self.try_clone_with(&mut |_| Ok(()))
     }
 
+    /// Copy this integer after admitting its copy work and exact limb storage.
+    #[implements("FR-390-AC-10")]
+    pub(crate) fn try_clone_with_budget(
+        &self,
+        budget: &mut (impl IntegerDecimalBudget + ?Sized),
+    ) -> Result<Self, crate::IntegerReserveError> {
+        budget
+            .work(1)
+            .map_err(|_| crate::IntegerReserveError::Denied)?;
+        let requested = self.copy_footprint().bytes;
+        if requested == usize::MAX {
+            return Err(crate::IntegerReserveError::Allocation { requested });
+        }
+        if requested > 0 {
+            budget
+                .reserve(requested)
+                .map_err(|_| crate::IntegerReserveError::Denied)?;
+        }
+        self.try_clone().map_err(|error| match error {
+            IntegerCopyError::Allocation { requested } => {
+                crate::IntegerReserveError::Allocation { requested }
+            }
+        })
+    }
+
     /// The storage [`try_clone`](Self::try_clone) or [`Clone::clone`] reserves,
     /// without allocating or materializing a lazy `BigInt` image. Both copy paths
     /// retain the same exact-capacity base-2^32 payload, including for cold values.

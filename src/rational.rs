@@ -16,7 +16,9 @@ use core::cmp::Ordering;
 use core::fmt;
 use ix_trace_rs::implements;
 
-use crate::integer::{Integer, IntegerInterval, IntegerReserveError, NonZeroInteger};
+use crate::integer::{
+    Integer, IntegerDecimalBudget, IntegerInterval, IntegerReserveError, NonZeroInteger,
+};
 use crate::numeric::ArithmeticOperator;
 use crate::reservation::Reservation;
 
@@ -113,6 +115,20 @@ impl Rational {
         Ok(Self {
             numerator: numerator.exact_div_reserved(divisor, reservation)?,
             denominator: denominator.exact_div_reserved(divisor, reservation)?,
+        })
+    }
+
+    /// Copy the original numerator and denominator through a caller budget.
+    /// The stored fraction is preserved as-is; this does not reduce or
+    /// otherwise reconstruct it.
+    #[implements("FR-390-AC-10")]
+    pub fn try_clone_with_budget(
+        &self,
+        budget: &mut (impl IntegerDecimalBudget + ?Sized),
+    ) -> Result<Self, IntegerReserveError> {
+        Ok(Self {
+            numerator: self.numerator.try_clone_with_budget(budget)?,
+            denominator: self.denominator.try_clone_with_budget(budget)?,
         })
     }
 

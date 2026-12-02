@@ -17,7 +17,7 @@ use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::decimal::{DecimalType, RoundingMode};
 use crate::identity::UnitId;
-use crate::integer::IntegerInterval;
+use crate::integer::{IntegerDecimalBudget, IntegerInterval, IntegerReserveError};
 use crate::numeric::{evaluate_rational_arithmetic, rational_ordering_bits, RationalArithmetic};
 use crate::outcome::{Outcome, Refusal, Stop};
 use crate::rational::{Rational, RationalDomain};
@@ -153,6 +153,19 @@ impl Quantity {
     /// A quantity of `magnitude` in `unit`.
     pub fn new(magnitude: Rational, unit: UnitId) -> Self {
         Self { magnitude, unit }
+    }
+
+    /// Copy the original magnitude and unit identity through a caller budget.
+    #[implements("FR-390-AC-10")]
+    pub fn try_clone_with_budget(
+        &self,
+        budget: &mut (impl IntegerDecimalBudget + ?Sized),
+    ) -> Result<Self, IntegerReserveError> {
+        budget.work(1).map_err(|_| IntegerReserveError::Denied)?;
+        Ok(Self {
+            magnitude: self.magnitude.try_clone_with_budget(budget)?,
+            unit: self.unit.try_clone_with_budget(budget)?,
+        })
     }
 
     /// The magnitude.
