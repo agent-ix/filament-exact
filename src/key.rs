@@ -84,12 +84,10 @@ impl<'a> Sort<'a> {
         funding: &mut Funding<'_, E>,
     ) -> Result<Self, ValueFundingError<E>> {
         let mut source = Vec::new();
-        funding.reserve(&mut source, entries.len())?;
         for entry in entries {
             funding.push(&mut source, entry)?;
         }
-        let mut output = Vec::new();
-        funding.reserve(&mut output, entries.len())?;
+        let output = Vec::new();
         Ok(Self {
             source,
             output,
@@ -208,9 +206,12 @@ pub fn compare_keys_with_funding<E>(
     )
 }
 
-#[implements("FR-418-AC-1")]
-pub(crate) fn compare_membership_keys(left: &Value, right: &Value) -> Option<Ordering> {
-    permitting(|funding| compare_keys_with_relation(left, right, KeyRelation::Membership, funding))
+pub(crate) fn compare_membership_keys_funded<E>(
+    left: &Value,
+    right: &Value,
+    funding: &mut Funding<'_, E>,
+) -> Result<Option<Ordering>, ValueFundingError<E>> {
+    compare_keys_with_relation(left, right, KeyRelation::Membership, funding)
 }
 
 #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]

@@ -24,7 +24,7 @@ use crate::rational::{Rational, RationalDomain};
 use ix_trace_rs::implements;
 
 /// A quantity value: a magnitude in exactly one unit.
-#[derive(Clone, Debug, Eq)]
+#[derive(Debug, Eq)]
 pub struct Quantity {
     magnitude: Rational,
     unit: UnitId,
@@ -452,17 +452,28 @@ fn order_rationals_funded<E>(
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<core::cmp::Ordering, crate::scalar_funding::Failure<E>> {
     let bits = left.max_part_bits().max(right.max_part_bits());
-    meter.charge(
+    Meter::charge_funded(
+        meter,
         Charge::new(ChargePoint::OrderingOperands)
-            .size(LimitKind::IntegerBits, bits)
-            .size(LimitKind::ValueOccurrences, 2),
+            .push_units_funded(LimitKind::IntegerBits, bits, funding)?
+            .push_units_funded(LimitKind::ValueOccurrences, 2, funding)?,
+        funding,
     )?;
-    meter.charge(
-        Charge::new(ChargePoint::OrderingArithmetic)
-            .exact_size(LimitKind::IntegerBits, rational_ordering_bits(left, right)),
+    Meter::charge_funded(
+        meter,
+        Charge::new(ChargePoint::OrderingArithmetic).exact_size_funded(
+            LimitKind::IntegerBits,
+            rational_ordering_bits(left, right),
+            funding,
+        )?,
+        funding,
     )?;
     let ordering = left.compare_funded(right, funding)?;
-    meter.charge(Charge::new(ChargePoint::OrderingResultRetain).results(1))?;
+    Meter::charge_funded(
+        meter,
+        Charge::new(ChargePoint::OrderingResultRetain).results(1),
+        funding,
+    )?;
     Ok(ordering)
 }
 
@@ -555,6 +566,12 @@ impl core::hash::Hash for QuantityCarrier {
             }
             Self::Rational(domain) => core::hash::Hash::hash(domain, state),
         }
+    }
+}
+
+impl Clone for Quantity {
+    fn clone(&self) -> Self {
+        crate::value_funding::permitting(|funding| funding.copy_quantity(self))
     }
 }
 

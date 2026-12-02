@@ -15,10 +15,9 @@ use core::{
     sync::atomic::AtomicUsize,
 };
 
-use allocator_api2::boxed::Box;
+use alloc::boxed::Box;
 use arrayvec::ArrayVec;
 use ix_trace_rs::implements;
-use spin::Mutex;
 use triomphe::Arc;
 
 use crate::identity_copy::{array_bytes, copy_text, retype, IdentityCopyError};
@@ -327,20 +326,9 @@ impl Clone for FlatSegment {
     }
 }
 
-struct DropFrame {
-    pending: Vec<FlatSegment>,
-    next: Option<Box<DropFrame>>,
-}
-
-struct DropQueue {
-    head: Option<Box<DropFrame>>,
-    draining: bool,
-}
-
-static DROP_QUEUE: Mutex<DropQueue> = Mutex::new(DropQueue {
-    head: None,
-    draining: false,
-});
+type DropFrame = crate::drop_queue::DropFrame<Vec<FlatSegment>>;
+static DROP_QUEUE: crate::drop_queue::DropQueue<Vec<FlatSegment>> =
+    crate::drop_queue::DropQueue::new();
 
 impl Drop for NodeData {
     fn drop(&mut self) {
@@ -348,36 +336,7 @@ impl Drop for NodeData {
             return;
         };
         frame.pending = core::mem::take(&mut self.path);
-        let mut queue = DROP_QUEUE.lock();
-        frame.next = queue.head.take();
-        queue.head = Some(frame);
-        if queue.draining {
-            return;
-        }
-        queue.draining = true;
-        drop(queue);
-
-        loop {
-            let next = {
-                let mut queue = DROP_QUEUE.lock();
-                match queue.head.take() {
-                    Some(mut frame) => {
-                        queue.head = frame.next.take();
-                        Some(frame)
-                    }
-                    None => {
-                        queue.draining = false;
-                        None
-                    }
-                }
-            };
-            let Some(mut frame) = next else {
-                break;
-            };
-            while let Some(segment) = frame.pending.pop() {
-                drop(segment);
-            }
-        }
+        DROP_QUEUE.enqueue(frame);
     }
 }
 
@@ -1172,7 +1131,7 @@ impl NodeKey {
         }
         let frame_request = core::mem::size_of::<DropFrame>();
         before_reserve(frame_request).map_err(NodeKeyConstructionError::Policy)?;
-        let frame = Box::try_new(DropFrame {
+        let frame = trybox::or_drop(DropFrame {
             pending: Vec::new(),
             next: None,
         })
@@ -1327,7 +1286,7 @@ impl NodeKey {
                     requested: frame_request,
                 });
             }
-            let drop_frame = Box::try_new(DropFrame {
+            let drop_frame = trybox::or_drop(DropFrame {
                 pending: Vec::new(),
                 next: None,
             })

@@ -33,7 +33,8 @@
 //! let _ = admitted.retain(&narrow);
 //! ```
 
-use alloc::{boxed::Box, vec, vec::Vec};
+#[cfg(test)]
+use alloc::boxed::Box;
 use core::cmp::Ordering;
 use ix_trace_rs::implements;
 
@@ -113,7 +114,7 @@ impl DecimalRepresentation {
 ///
 /// Equality and ordering are mathematical and use [`Decimal::normalized`];
 /// the type deliberately has no structural `PartialEq`.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Decimal {
     representation: DecimalRepresentation,
     normalized: DecimalRepresentation,
@@ -244,7 +245,22 @@ impl Decimal {
 
     /// Mathematical equality over normalized values.
     pub fn numerically_equal(&self, other: &Self) -> bool {
-        self.normalized == other.normalized
+        crate::value_funding::permitting(|funding| self.numerically_equal_funded(other, funding))
+    }
+    pub(crate) fn numerically_equal_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        if self.normalized.scale != other.normalized.scale {
+            return Ok(false);
+        }
+        Ok(self
+            .normalized
+            .coefficient
+            .compare_funded(&other.normalized.coefficient, funding)?
+            .is_eq())
     }
 }
 
@@ -322,74 +338,54 @@ struct ExactLossValue {
 impl ExactLossValue {
     /// The canonical form of `value / 10^ten_exponent` for a reduced `value`.
     fn scaled(value: &Rational, ten_exponent: u64) -> Self {
+        crate::value_funding::permitting(|funding| {
+            Self::scaled_funded(value, ten_exponent, funding)
+        })
+    }
+
+    fn scaled_funded<E>(
+        value: &Rational,
+        ten_exponent: u64,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        funding.work(1)?;
         if value.is_zero() {
-            return Self {
+            return Ok(Self {
                 numerator: Integer::zero(),
                 cofactor: Integer::one(),
                 twos: 0,
                 fives: 0,
-            };
+            });
         }
-        // Cancel the common twos and fives of the numerator and `10^e`; a
-        // reduced denominator shares no factor with the numerator.
-        let (numerator, cancelled_twos) = value.numerator().split_factor_two(ten_exponent);
-        let (numerator, cancelled_fives) = split_factor_five(&numerator, ten_exponent);
-        let (cofactor, denominator_twos) = value.denominator().split_factor_two(u64::MAX);
-        let (cofactor, denominator_fives) = split_factor_five(&cofactor, u64::MAX);
-        // Each count is an in-memory bit length or a `u64` scale, so the sums
-        // stay far below `u64::MAX`.
-        Self {
+        let (numerator, cancelled_twos) =
+            value
+                .numerator()
+                .split_factor_prime_funded(2, ten_exponent, funding)?;
+        let (numerator, cancelled_fives) =
+            numerator.split_factor_prime_funded(5, ten_exponent, funding)?;
+        let (cofactor, denominator_twos) =
+            value
+                .denominator()
+                .split_factor_prime_funded(2, u64::MAX, funding)?;
+        let (cofactor, denominator_fives) =
+            cofactor.split_factor_prime_funded(5, u64::MAX, funding)?;
+        let twos = denominator_twos
+            .checked_add(ten_exponent - cancelled_twos)
+            .ok_or(crate::IdentityCopyError::Capacity {
+                requested: usize::MAX,
+            })?;
+        let fives = denominator_fives
+            .checked_add(ten_exponent - cancelled_fives)
+            .ok_or(crate::IdentityCopyError::Capacity {
+                requested: usize::MAX,
+            })?;
+        Ok(Self {
             numerator,
             cofactor,
-            twos: denominator_twos + (ten_exponent - cancelled_twos),
-            fives: denominator_fives + (ten_exponent - cancelled_fives),
-        }
+            twos,
+            fives,
+        })
     }
-}
-
-/// `(value / 5^k, k)` for the greatest `k <= limit` with `5^k | value`, for a
-/// nonzero `value`, in `O(log k)` divisions.
-///
-/// The ascending pass divides out `5^1, 5^2, 5^4, ...` while each divides and
-/// fits the limit, so it stops with the remaining multiplicity `m` and limit
-/// `l` satisfying `min(m, l) < 2^(J+1)` for the last squared exponent `2^J`.
-/// The descending pass then takes each `5^(2^j)`, `j = J..0`, exactly when
-/// `2^j <= min(m, l)`, which strips the binary digits of `min(m, l)`.
-fn split_factor_five(value: &Integer, limit: u64) -> (Integer, u64) {
-    let mut remaining = value.clone();
-    let mut count = 0_u64;
-    // `(5^width, width)` with `width = 2^j`.
-    let mut powers = vec![(Integer::from(5_i64), 1_u64)];
-    loop {
-        let (power, width) = powers.last().expect("the ladder starts with 5^1");
-        if *width > limit - count {
-            break;
-        }
-        // Every ladder entry starts at positive five and is only squared.
-        let divisor = NonZeroInteger::from_proven_nonzero(power);
-        let (quotient, remainder) = remaining.div_rem_truncating(divisor);
-        if !remainder.is_zero() {
-            break;
-        }
-        remaining = quotient;
-        count += width;
-        // `width <= multiplicity < bits(value)`, so doubling stays in `u64`.
-        let next = (power.mul(power), width * 2);
-        powers.push(next);
-    }
-    for (power, width) in powers.iter().rev() {
-        if *width > limit - count {
-            continue;
-        }
-        // Every ladder entry starts at positive five and is only squared.
-        let divisor = NonZeroInteger::from_proven_nonzero(power);
-        let (quotient, remainder) = remaining.div_rem_truncating(divisor);
-        if remainder.is_zero() {
-            remaining = quotient;
-            count += width;
-        }
-    }
-    (remaining, count)
 }
 
 impl DecimalLoss {
@@ -466,7 +462,7 @@ impl DecimalLoss {
 /// A well-formed `Decimal[lo, hi; smin, smax; mode]` type: inclusive
 /// membership coefficient and scale bounds plus the rounding spelling. Its
 /// target scale is `smax`.
-#[derive(Clone, Debug, Eq)]
+#[derive(Debug, Eq)]
 pub struct DecimalType {
     lower: Integer,
     upper: Integer,
@@ -475,7 +471,27 @@ pub struct DecimalType {
     rounding: RoundingMode,
 }
 
+impl Clone for DecimalType {
+    fn clone(&self) -> Self {
+        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+
 impl DecimalType {
+    pub(crate) fn copy_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        Ok(Self {
+            lower: funding.copy_integer(&self.lower)?,
+            upper: funding.copy_integer(&self.upper)?,
+            min_scale: self.min_scale,
+            max_scale: self.max_scale,
+            rounding: self.rounding,
+        })
+    }
+
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn equal_funded<E>(
         &self,
@@ -641,11 +657,29 @@ pub fn evaluate_decimal(
     target: &DecimalType,
     meter: &mut Meter,
 ) -> Outcome<DecimalResult> {
-    Outcome::from_stop(evaluate(operation, target, meter))
+    crate::value_funding::permitting(|funding| {
+        crate::scalar_funding::finish(evaluate(operation, target, meter, funding))
+    })
 }
 
 /// One retained coefficient multiplied by `10^shift`.
 type Shifted<'a> = (&'a Integer, u64);
+
+/// Evaluate Decimal arithmetic with original Meter and caller funding for
+/// size measurement, intermediate arithmetic, loss/refusal and result blocks.
+pub fn evaluate_decimal_with_funding<E>(
+    operation: DecimalOperation<'_>,
+    target: &DecimalType,
+    meter: &mut Meter,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<DecimalResult>, crate::ValueFundingError<E>> {
+    crate::scalar_funding::finish(evaluate(
+        operation,
+        target,
+        meter,
+        &mut crate::value_funding::Funding::new(before),
+    ))
+}
 
 /// The retained-representation plan of an operation.
 enum Plan<'a> {
@@ -711,17 +745,27 @@ impl<'a> Plan<'a> {
 impl Plan<'_> {
     /// The `decimal.arithmetic` `(integer_bits, decimal_digits)` from the
     /// aligned operands `A_i = sbits(c_i,k_i)` and `G_i = sdigits(c_i,k_i)`.
-    fn arithmetic_sizes(&self) -> (Integer, Integer) {
+    fn arithmetic_sizes_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<(Integer, Integer), crate::ValueFundingError<E>> {
+        funding.work(1)?;
         let one = Integer::one();
-        match self {
+        Ok(match self {
             Self::Combine {
                 combine,
                 left,
                 right,
                 ..
             } => {
-                let (a1, a2) = (sbits(left.0, left.1), sbits(right.0, right.1));
-                let (g1, g2) = (sdigits(left.0, left.1), sdigits(right.0, right.1));
+                let (a1, a2) = (
+                    sbits_funded(left.0, left.1, funding)?,
+                    sbits_funded(right.0, right.1, funding)?,
+                );
+                let (g1, g2) = (
+                    sdigits_funded(left.0, left.1, funding)?,
+                    sdigits_funded(right.0, right.1, funding)?,
+                );
                 match combine {
                     Combine::Add | Combine::Subtract => {
                         (a1.max(a2).add(&one), g1.max(g2).add(&one))
@@ -733,15 +777,30 @@ impl Plan<'_> {
                 numerator,
                 denominator,
             } => (
-                sbits(numerator.0, numerator.1).max(sbits(denominator.0, denominator.1)),
-                sdigits(numerator.0, numerator.1).max(sdigits(denominator.0, denominator.1)),
+                sbits_funded(numerator.0, numerator.1, funding)?.max(sbits_funded(
+                    denominator.0,
+                    denominator.1,
+                    funding,
+                )?),
+                sdigits_funded(numerator.0, numerator.1, funding)?.max(sdigits_funded(
+                    denominator.0,
+                    denominator.1,
+                    funding,
+                )?),
             ),
-            Self::Unary { operand, .. } => (sbits(operand, 0), sdigits(operand, 0)),
-        }
+            Self::Unary { operand, .. } => (
+                sbits_funded(operand, 0, funding)?,
+                sdigits_funded(operand, 0, funding)?,
+            ),
+        })
     }
 
     /// The exact intermediate, formed after `decimal.arithmetic` is granted.
-    fn intermediate(self) -> Result<Intermediate, Stop> {
+    fn intermediate_funded<E>(
+        self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Intermediate, crate::scalar_funding::Failure<E>> {
+        funding.work(1)?;
         Ok(match self {
             Self::Combine {
                 combine,
@@ -749,30 +808,35 @@ impl Plan<'_> {
                 right,
                 scale,
             } => {
-                let (a, b) = (expand_one(left), expand_one(right));
+                let a = expand_one_funded(left, funding)?;
+                let b = expand_one_funded(right, funding)?;
                 let value = match combine {
-                    Combine::Add => a.add(&b),
-                    Combine::Subtract => a.sub(&b),
-                    Combine::Multiply => a.mul(&b),
+                    Combine::Add => funding.add(&a, &b)?,
+                    Combine::Subtract => funding.subtract(&a, &b)?,
+                    Combine::Multiply => funding.multiply(&a, &b)?,
                 };
                 Intermediate::Scaled { value, scale }
             }
             Self::Divide {
                 numerator,
                 denominator,
-            } => Intermediate::Quotient(
-                Rational::new(expand_one(numerator), expand_one(denominator))
-                    .map_err(|_| Stop::Undefined(Undefined::DivisionByZero))?,
-            ),
+            } => {
+                let n = expand_one_funded(numerator, funding)?;
+                let d = expand_one_funded(denominator, funding)?;
+                Intermediate::Quotient(
+                    Rational::normalize_funded(&n, &d, funding)?
+                        .map_err(|_| Stop::Undefined(Undefined::DivisionByZero))?,
+                )
+            }
             Self::Unary {
                 negate,
                 operand,
                 scale,
             } => {
                 let value = if negate {
-                    operand.neg()
+                    funding.subtract(&Integer::zero(), operand)?
                 } else {
-                    operand.clone()
+                    funding.copy_integer(operand)?
                 };
                 Intermediate::Scaled { value, scale }
             }
@@ -827,58 +891,70 @@ fn plan(operation: DecimalOperation<'_>, target_scale: u64) -> Plan<'_> {
     }
 }
 
-fn evaluate(
+fn evaluate<E>(
     operation: DecimalOperation<'_>,
     target: &DecimalType,
     meter: &mut Meter,
-) -> Result<DecimalResult, Stop> {
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<DecimalResult, crate::scalar_funding::Failure<E>> {
+    funding.work(1)?;
     let inputs = operands(operation);
     let count = length_amount(inputs.len());
-    meter.charge(
+    let mut input_bits = 0;
+    let mut input_digits = 0;
+    for value in inputs {
+        funding.work(1)?;
+        input_bits = input_bits.max(value.coefficient().magnitude_bits());
+        input_digits = input_digits.max(value.coefficient().decimal_digits_funded(funding)?);
+    }
+    Meter::charge_funded(
+        meter,
         Charge::new(ChargePoint::DecimalOperands)
-            .size(
-                LimitKind::IntegerBits,
-                max_of(
-                    inputs
-                        .iter()
-                        .map(|value| value.coefficient().magnitude_bits()),
-                ),
-            )
-            .size(
-                LimitKind::DecimalDigits,
-                max_of(
-                    inputs
-                        .iter()
-                        .map(|value| value.coefficient().decimal_digits()),
-                ),
-            )
-            .size(LimitKind::ValueOccurrences, count),
+            .push_units_funded(LimitKind::IntegerBits, input_bits, funding)?
+            .push_units_funded(LimitKind::DecimalDigits, input_digits, funding)?
+            .push_units_funded(LimitKind::ValueOccurrences, count, funding)?,
+        funding,
     )?;
     reject_zero_divisor(operation)?;
-
-    let target_scale = u64::from(target.max_scale());
-    let plan = plan(operation, target_scale);
+    let plan = plan(operation, u64::from(target.max_scale()));
     let (shift, expanded) = plan.expansion();
-    let mut expansion =
-        Charge::new(ChargePoint::DecimalScaleExpansion).size(LimitKind::ScaleExpansion, shift);
+    let mut expansion = Charge::new(ChargePoint::DecimalScaleExpansion).push_units_funded(
+        LimitKind::ScaleExpansion,
+        shift,
+        funding,
+    )?;
     if let Some((coefficient, shift)) = expanded {
         expansion = expansion
-            .exact_size(LimitKind::IntegerBits, sbits(coefficient, shift))
-            .exact_size(LimitKind::DecimalDigits, sdigits(coefficient, shift));
+            .exact_size_funded(
+                LimitKind::IntegerBits,
+                sbits_funded(coefficient, shift, funding)?,
+                funding,
+            )?
+            .exact_size_funded(
+                LimitKind::DecimalDigits,
+                sdigits_funded(coefficient, shift, funding)?,
+                funding,
+            )?;
     }
-    meter.charge(expansion)?;
-
-    // `decimal.arithmetic` and any `decimal.rounding` carry the same
-    // operand-derived amounts, charged before the intermediate exists.
-    let (bits, digits) = plan.arithmetic_sizes();
-    meter.charge(
+    Meter::charge_funded(meter, expansion, funding)?;
+    let (bits, digits) = plan.arithmetic_sizes_funded(funding)?;
+    Meter::charge_funded(
+        meter,
         Charge::new(ChargePoint::DecimalArithmetic)
-            .exact_size(LimitKind::IntegerBits, bits.clone())
-            .exact_size(LimitKind::DecimalDigits, digits.clone()),
+            .exact_size_funded(
+                LimitKind::IntegerBits,
+                funding.copy_integer(&bits)?,
+                funding,
+            )?
+            .exact_size_funded(
+                LimitKind::DecimalDigits,
+                funding.copy_integer(&digits)?,
+                funding,
+            )?,
+        funding,
     )?;
-    let intermediate = plan.intermediate()?;
-
-    let placed = match in_target_units(&intermediate, target.max_scale()) {
+    let intermediate = plan.intermediate_funded(funding)?;
+    let placed = match in_target_units_funded(&intermediate, target.max_scale(), funding)? {
         TargetUnits::Exact { coefficient, scale } => Coefficient {
             coefficient,
             scale,
@@ -886,20 +962,25 @@ fn evaluate(
         },
         TargetUnits::RoundingStep(units) => {
             let mode = target.rounding();
-            // Strict `exact` refuses here, before any charge or loss record.
             if mode == RoundingMode::Exact {
-                return Err(Stop::Refused(target.inexact()));
+                return Err(Stop::Refused(target.inexact_funded(funding)?).into());
             }
-            meter.charge(
+            Meter::charge_funded(
+                meter,
                 Charge::new(ChargePoint::DecimalRounding)
-                    .exact_size(LimitKind::IntegerBits, bits)
-                    .exact_size(LimitKind::DecimalDigits, digits),
+                    .exact_size_funded(LimitKind::IntegerBits, bits, funding)?
+                    .exact_size_funded(LimitKind::DecimalDigits, digits, funding)?,
+                funding,
             )?;
-            let rounded = round(&units, mode).ok_or_else(|| Stop::Refused(target.inexact()))?;
+            let Some(rounded) = round_funded(&units, mode, funding)? else {
+                return Err(Stop::Refused(target.inexact_funded(funding)?).into());
+            };
+            let exact = intermediate.exact_loss_value_funded(target.max_scale(), funding)?;
+            let rounded_copy = funding.copy_integer(&rounded)?;
             Coefficient {
                 loss: Some(DecimalLoss {
-                    exact: intermediate.exact_loss_value(target.max_scale()),
-                    rounded: DecimalRepresentation::new(rounded.clone(), target.max_scale()),
+                    exact,
+                    rounded: DecimalRepresentation::new(rounded_copy, target.max_scale()),
                     mode,
                 }),
                 coefficient: rounded,
@@ -907,9 +988,12 @@ fn evaluate(
             }
         }
     };
-    placed.check_membership(target).map_err(Stop::Refused)?;
-    meter.charge(placed.retain_charge(target))?;
-    Ok(placed.retain(target))
+    if let Err(refusal) = placed.check_membership_funded(target, funding)? {
+        return Err(Stop::Refused(refusal).into());
+    }
+    let charge = placed.retain_charge_funded(target, funding)?;
+    Meter::charge_funded(meter, charge, funding)?;
+    Ok(placed.retain_funded(target, funding)?)
 }
 
 /// An exact coefficient placed at scale `scale <= T` of some target, with its
@@ -925,16 +1009,32 @@ struct Coefficient {
 impl DecimalType {
     /// The strict-`exact` refusal for this declared target.
     pub(crate) fn inexact(&self) -> Refusal {
-        Refusal::InexactDecimal {
-            target: InexactTarget::Decimal(Box::new(self.clone())),
-        }
+        crate::value_funding::permitting(|funding| self.inexact_funded(funding))
+    }
+
+    fn inexact_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Refusal, crate::ValueFundingError<E>> {
+        let target = self.copy_funded(funding)?;
+        Ok(Refusal::InexactDecimal {
+            target: InexactTarget::Decimal(funding.boxed(target)?),
+        })
     }
 
     /// The refusal for a value outside this target's membership.
     pub(crate) fn out_of_domain(&self) -> Refusal {
-        Refusal::DecimalOutOfDomain {
-            target: Box::new(self.clone()),
-        }
+        crate::value_funding::permitting(|funding| self.out_of_domain_funded(funding))
+    }
+
+    fn out_of_domain_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Refusal, crate::ValueFundingError<E>> {
+        let target = self.copy_funded(funding)?;
+        Ok(Refusal::DecimalOutOfDomain {
+            target: funding.boxed(target)?,
+        })
     }
 
     /// Decide how `value` is placed at this type's scale `T` under its
@@ -1133,32 +1233,71 @@ impl Coefficient {
     /// `s`, upscaled by `k = T - s`: `scale_expansion=k`,
     /// `integer_bits=sbits(c,k)`, `decimal_digits=sdigits(c,k)`, sized before
     /// `c × 10^k` exists.
-    fn retain_charge(&self, target: &DecimalType) -> Charge {
+    fn retain_charge_funded<E>(
+        &self,
+        target: &DecimalType,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Charge, crate::ValueFundingError<E>> {
+        funding.work(1)?;
         let lift = self.lift(target);
-        Charge::new(ChargePoint::DecimalResultRetain)
-            .size(LimitKind::ScaleExpansion, lift)
-            .exact_size(LimitKind::IntegerBits, sbits(&self.coefficient, lift))
-            .exact_size(LimitKind::DecimalDigits, sdigits(&self.coefficient, lift))
-            .size(LimitKind::ValueOccurrences, 1)
-            .results(1)
+        Ok(Charge::new(ChargePoint::DecimalResultRetain)
+            .push_units_funded(LimitKind::ScaleExpansion, lift, funding)?
+            .exact_size_funded(
+                LimitKind::IntegerBits,
+                sbits_funded(&self.coefficient, lift, funding)?,
+                funding,
+            )?
+            .exact_size_funded(
+                LimitKind::DecimalDigits,
+                sdigits_funded(&self.coefficient, lift, funding)?,
+                funding,
+            )?
+            .push_units_funded(LimitKind::ValueOccurrences, 1, funding)?
+            .results(1))
     }
 
     /// Refuse a value outside the target's declared membership.
     fn check_membership(&self, target: &DecimalType) -> Result<(), Refusal> {
-        if target.contains(&Decimal::new(self.coefficient.clone(), self.scale)) {
-            Ok(())
+        crate::value_funding::permitting(|funding| self.check_membership_funded(target, funding))
+    }
+
+    fn check_membership_funded<E>(
+        &self,
+        target: &DecimalType,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Result<(), Refusal>, crate::ValueFundingError<E>> {
+        let coefficient = funding.copy_integer(&self.coefficient)?;
+        let value = Decimal::from_representation_funded(
+            DecimalRepresentation::new(coefficient, self.scale),
+            funding,
+        )?;
+        if target.contains_funded(&value, funding)? {
+            Ok(Ok(()))
         } else {
-            Err(target.out_of_domain())
+            Ok(Err(target.out_of_domain_funded(funding)?))
         }
     }
 
-    /// The completed result retaining `(v × 10^T, T)`.
+    /// The completed result retaining the actual expanded target pair.
     fn retain(self, target: &DecimalType) -> DecimalResult {
+        crate::value_funding::permitting(|funding| self.retain_funded(target, funding))
+    }
+
+    fn retain_funded<E>(
+        self,
+        target: &DecimalType,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<DecimalResult, crate::ValueFundingError<E>> {
+        funding.work(1)?;
         let lift = self.lift(target);
-        DecimalResult {
-            value: Decimal::new(expand_one((&self.coefficient, lift)), target.max_scale),
+        let coefficient = expand_one_funded((&self.coefficient, lift), funding)?;
+        Ok(DecimalResult {
+            value: Decimal::from_representation_funded(
+                DecimalRepresentation::new(coefficient, target.max_scale),
+                funding,
+            )?,
             loss: self.loss,
-        }
+        })
     }
 }
 
@@ -1182,12 +1321,19 @@ enum Intermediate {
 impl Intermediate {
     /// The loss record's exact value, keeping the working-scale power of ten
     /// factored.
-    fn exact_loss_value(&self, target_scale: u32) -> ExactLossValue {
+    fn exact_loss_value_funded<E>(
+        &self,
+        target_scale: u32,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<ExactLossValue, crate::ValueFundingError<E>> {
         match self {
             Self::Scaled { value, scale } => {
-                ExactLossValue::scaled(&Rational::from_integer(value.clone()), *scale)
+                let value = Rational::from_integer(funding.copy_integer(value)?);
+                ExactLossValue::scaled_funded(&value, *scale, funding)
             }
-            Self::Quotient(value) => ExactLossValue::scaled(value, u64::from(target_scale)),
+            Self::Quotient(value) => {
+                ExactLossValue::scaled_funded(value, u64::from(target_scale), funding)
+            }
         }
     }
 }
@@ -1209,68 +1355,91 @@ enum TargetUnits {
 /// `0 < |v| < 10^(k-1)`, so `v / 10^k` is a non-integer strictly inside
 /// `(-1/10, 1/10)`; `sign(v) / 10` lies in the same interval on the same side
 /// of zero, and every rounding mode rounds both to the same integer.
-fn in_target_units(intermediate: &Intermediate, target_scale: u32) -> TargetUnits {
+fn in_target_units_funded<E>(
+    intermediate: &Intermediate,
+    target_scale: u32,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<TargetUnits, crate::ValueFundingError<E>> {
+    funding.work(1)?;
     let (value, scale) = match intermediate {
         Intermediate::Quotient(quotient) if quotient.is_integer() => {
-            return TargetUnits::Exact {
-                coefficient: quotient.numerator().clone(),
+            return Ok(TargetUnits::Exact {
+                coefficient: funding.copy_integer(quotient.numerator())?,
                 scale: target_scale,
-            }
+            })
         }
-        Intermediate::Quotient(quotient) => return TargetUnits::RoundingStep(quotient.clone()),
+        Intermediate::Quotient(quotient) => {
+            return Ok(TargetUnits::RoundingStep(funding.copy_rational(quotient)?))
+        }
         Intermediate::Scaled { value, scale } => (value, *scale),
     };
     let excess = match u32::try_from(scale) {
         Ok(scale) if scale <= target_scale => {
-            return TargetUnits::Exact {
-                coefficient: value.clone(),
+            return Ok(TargetUnits::Exact {
+                coefficient: funding.copy_integer(value)?,
                 scale,
-            }
+            })
         }
         _ => scale - u64::from(target_scale),
     };
+    funding.work(1)?;
     if value.is_zero() {
-        return TargetUnits::Exact {
+        return Ok(TargetUnits::Exact {
             coefficient: Integer::zero(),
             scale: target_scale,
-        };
+        });
     }
-    if excess > value.decimal_digits() {
+    if excess > value.decimal_digits_funded(funding)? {
         let sign = if value.is_negative() { -1_i64 } else { 1 };
-        let proxy = Rational::new(Integer::from(sign), Integer::from(10_i64))
-            .expect("ten is a nonzero denominator");
-        return TargetUnits::RoundingStep(proxy);
+        let proxy =
+            Rational::normalize_funded(&Integer::from(sign), &Integer::from(10_i64), funding)?
+                .expect("ten is nonzero");
+        return Ok(TargetUnits::RoundingStep(proxy));
     }
-    let power = Integer::power_of_ten(excess);
-    // Ten to any nonnegative exponent is positive.
+    let power = funding.power(&Integer::from(10_i64), excess)?;
     let divisor = NonZeroInteger::from_proven_nonzero(&power);
-    let (quotient, remainder) = value.div_rem_truncating(divisor);
+    let (quotient, remainder) =
+        crate::division::DivisionProfile::Truncating.apply_funded(value, divisor, funding)?;
+    funding.work(1)?;
     if remainder.is_zero() {
-        TargetUnits::Exact {
+        Ok(TargetUnits::Exact {
             coefficient: quotient,
             scale: target_scale,
-        }
+        })
     } else {
-        TargetUnits::RoundingStep(
-            Rational::new(value.clone(), power).expect("a power of ten is nonzero"),
-        )
+        Ok(TargetUnits::RoundingStep(
+            Rational::normalize_funded(value, &power, funding)?.expect("a power of ten is nonzero"),
+        ))
     }
 }
 
-fn expand_one((coefficient, shift): Shifted<'_>) -> Integer {
+fn expand_one_funded<E>(
+    (coefficient, shift): Shifted<'_>,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Integer, crate::ValueFundingError<E>> {
+    funding.work(1)?;
     if shift == 0 {
-        coefficient.clone()
+        funding.copy_integer(coefficient)
     } else {
-        coefficient.mul(&Integer::power_of_ten(shift))
+        let power = funding.power(&Integer::from(10_i64), shift)?;
+        funding.multiply(coefficient, &power)
     }
 }
 
 /// `bits(10^k)`, derived without allocating the power of ten.
 pub fn power_of_ten_bits(shift: u64) -> Integer {
-    Integer::power_product_bits(
+    crate::value_funding::permitting(|funding| power_of_ten_bits_funded(shift, funding))
+}
+
+fn power_of_ten_bits_funded<E>(
+    shift: u64,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Integer, crate::ValueFundingError<E>> {
+    Integer::power_product_bits_funded(
         &Integer::one(),
         &Integer::from(10_i64),
         &Integer::from(shift),
+        funding,
     )
 }
 
@@ -1278,11 +1447,21 @@ pub fn power_of_ten_bits(shift: u64) -> Integer {
 /// `bits(c) + bits(10^k)` otherwise, from the unshifted coefficient. Every
 /// shifted-coefficient `integer_bits` amount routes through this function.
 pub fn sbits(coefficient: &Integer, shift: u64) -> Integer {
+    crate::value_funding::permitting(|funding| sbits_funded(coefficient, shift, funding))
+}
+
+pub(crate) fn sbits_funded<E>(
+    coefficient: &Integer,
+    shift: u64,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Integer, crate::ValueFundingError<E>> {
+    funding.work(1)?;
     let bits = Integer::from(coefficient.magnitude_bits());
     if shift == 0 {
-        bits
+        Ok(bits)
     } else {
-        bits.add(&power_of_ten_bits(shift))
+        let power = power_of_ten_bits_funded(shift, funding)?;
+        funding.add(&bits, &power)
     }
 }
 
@@ -1314,50 +1493,57 @@ fn shifted_digits(value: &Integer, shift: u64) -> u64 {
 
 /// Round a non-integer reduced rational to an integer, or `None` for `exact`.
 fn round(value: &Rational, mode: RoundingMode) -> Option<Integer> {
-    // Canonical Rational construction establishes a positive denominator.
+    crate::value_funding::permitting(|funding| round_funded(value, mode, funding))
+}
+
+fn round_funded<E>(
+    value: &Rational,
+    mode: RoundingMode,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Option<Integer>, crate::ValueFundingError<E>> {
     let divisor = NonZeroInteger::from_proven_nonzero(value.denominator());
-    let (floor, remainder) = value.numerator().div_mod_floor(divisor);
-    let ceiling = floor.add(&Integer::one());
+    let (floor, remainder) = funding.divide_floor(value.numerator(), divisor)?;
+    let ceiling = funding.add(&floor, &Integer::one())?;
+    funding.work(1)?;
     let negative = value.numerator().is_negative();
-    let nearest = || match remainder.add(&remainder).cmp(value.denominator()) {
-        Ordering::Less => Some(floor.clone()),
-        Ordering::Greater => Some(ceiling.clone()),
-        Ordering::Equal => None,
-    };
     match mode {
-        RoundingMode::Exact => None,
-        RoundingMode::TowardZero => Some(if negative { ceiling } else { floor }),
-        RoundingMode::TowardPositive => Some(ceiling),
-        RoundingMode::TowardNegative => Some(floor),
-        RoundingMode::NearestEven => Some(nearest().unwrap_or_else(|| {
-            if floor.is_even() {
-                floor.clone()
-            } else {
-                ceiling.clone()
-            }
-        })),
-        RoundingMode::NearestAway => Some(nearest().unwrap_or_else(|| {
-            if negative {
-                floor.clone()
-            } else {
-                ceiling.clone()
-            }
-        })),
+        RoundingMode::Exact => Ok(None),
+        RoundingMode::TowardZero => Ok(Some(if negative { ceiling } else { floor })),
+        RoundingMode::TowardPositive => Ok(Some(ceiling)),
+        RoundingMode::TowardNegative => Ok(Some(floor)),
+        RoundingMode::NearestEven | RoundingMode::NearestAway => {
+            let twice = funding.add(&remainder, &remainder)?;
+            let order = twice.compare_funded(value.denominator(), funding)?;
+            let down = match order {
+                Ordering::Less => true,
+                Ordering::Greater => false,
+                Ordering::Equal => {
+                    funding.work(1)?;
+                    if mode == RoundingMode::NearestEven {
+                        floor.is_even()
+                    } else {
+                        negative
+                    }
+                }
+            };
+            Ok(Some(if down { floor } else { ceiling }))
+        }
     }
 }
 
-fn operands(operation: DecimalOperation<'_>) -> Vec<&DecimalRepresentation> {
+fn operands(operation: DecimalOperation<'_>) -> arrayvec::ArrayVec<&DecimalRepresentation, 2> {
+    let mut result = arrayvec::ArrayVec::new();
     match operation {
         DecimalOperation::Add(a, b)
         | DecimalOperation::Subtract(a, b)
         | DecimalOperation::Multiply(a, b)
-        | DecimalOperation::Divide(a, b) => vec![a.representation(), b.representation()],
-        DecimalOperation::Negate(a) | DecimalOperation::Round(a) => vec![a.representation()],
+        | DecimalOperation::Divide(a, b) => {
+            result.push(a.representation());
+            result.push(b.representation());
+        }
+        DecimalOperation::Negate(a) | DecimalOperation::Round(a) => result.push(a.representation()),
     }
-}
-
-fn max_of(values: impl Iterator<Item = u64>) -> u64 {
-    values.max().unwrap_or(0)
+    result
 }
 
 impl PartialEq for DecimalType {
@@ -1374,6 +1560,12 @@ impl core::hash::Hash for DecimalType {
         core::hash::Hash::hash(&self.min_scale, state);
         core::hash::Hash::hash(&self.max_scale, state);
         core::hash::Hash::hash(&self.rounding, state);
+    }
+}
+
+impl Clone for Decimal {
+    fn clone(&self) -> Self {
+        crate::value_funding::permitting(|funding| funding.copy_decimal(self))
     }
 }
 

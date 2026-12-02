@@ -2,9 +2,9 @@
 //! Kernel union construction and traversal controls. These exercise trusted
 //! kernel seams, not package admission, SV registry eligibility or v2 transport.
 
+use filament_exact::ValueArc as Arc;
 use std::cmp::Ordering;
 use std::fmt::{self, Write};
-use std::sync::Arc;
 
 use filament_exact::{
     compare_keys, evaluate_union, form_collection, form_grouped, from_admitted_slots,

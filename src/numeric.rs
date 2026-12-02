@@ -20,7 +20,7 @@ use ix_trace_rs::implements;
 use vstd::prelude::verus_spec;
 
 use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
-use crate::decimal::{sbits, Decimal};
+use crate::decimal::Decimal;
 use crate::integer::{Integer, IntegerInterval};
 use crate::outcome::{Outcome, Refusal, Stop, Undefined};
 use crate::rational::{Rational, RationalDomain};
@@ -119,26 +119,41 @@ fn order<E>(
     let ordering = match operands {
         OrderedOperands::Integers(left, right) => {
             let bits = left.magnitude_bits().max(right.magnitude_bits());
-            meter.charge(
+            Meter::charge_funded(
+                meter,
                 Charge::new(ChargePoint::OrderingOperands)
-                    .size(LimitKind::IntegerBits, bits)
-                    .size(occurrences, 2),
+                    .push_units_funded(LimitKind::IntegerBits, bits, funding)?
+                    .push_units_funded(occurrences, 2, funding)?,
+                funding,
             )?;
-            meter.charge(
-                Charge::new(ChargePoint::OrderingArithmetic).size(LimitKind::IntegerBits, bits),
+            Meter::charge_funded(
+                meter,
+                Charge::new(ChargePoint::OrderingArithmetic).push_units_funded(
+                    LimitKind::IntegerBits,
+                    bits,
+                    funding,
+                )?,
+                funding,
             )?;
             left.compare_funded(right, funding)?
         }
         OrderedOperands::Rationals(left, right) => {
             let bits = left.max_part_bits().max(right.max_part_bits());
-            meter.charge(
+            Meter::charge_funded(
+                meter,
                 Charge::new(ChargePoint::OrderingOperands)
-                    .size(LimitKind::IntegerBits, bits)
-                    .size(occurrences, 2),
+                    .push_units_funded(LimitKind::IntegerBits, bits, funding)?
+                    .push_units_funded(occurrences, 2, funding)?,
+                funding,
             )?;
-            meter.charge(
-                Charge::new(ChargePoint::OrderingArithmetic)
-                    .exact_size(LimitKind::IntegerBits, rational_ordering_bits(left, right)),
+            Meter::charge_funded(
+                meter,
+                Charge::new(ChargePoint::OrderingArithmetic).exact_size_funded(
+                    LimitKind::IntegerBits,
+                    rational_ordering_bits(left, right),
+                    funding,
+                )?,
+                funding,
             )?;
             left.compare_funded(right, funding)?
         }
@@ -146,35 +161,46 @@ fn order<E>(
             let (left_repr, right_repr) = (left.representation(), right.representation());
             let (left_coefficient, right_coefficient) =
                 (left_repr.coefficient(), right_repr.coefficient());
-            meter.charge(
+            Meter::charge_funded(
+                meter,
                 Charge::new(ChargePoint::OrderingOperands)
-                    .size(
+                    .push_units_funded(
                         LimitKind::IntegerBits,
                         left_coefficient
                             .magnitude_bits()
                             .max(right_coefficient.magnitude_bits()),
-                    )
-                    .size(
+                        funding,
+                    )?
+                    .push_units_funded(
                         LimitKind::DecimalDigits,
                         left_coefficient
                             .decimal_digits_funded(funding)?
                             .max(right_coefficient.decimal_digits_funded(funding)?),
-                    )
-                    .size(occurrences, 2),
+                        funding,
+                    )?
+                    .push_units_funded(occurrences, 2, funding)?,
+                funding,
             )?;
             let (left_scale, right_scale) =
                 (u64::from(left_repr.scale()), u64::from(right_repr.scale()));
             let aligned = left_scale.max(right_scale);
             let (left_shift, right_shift) = (aligned - left_scale, aligned - right_scale);
-            meter.charge(
+            Meter::charge_funded(
+                meter,
                 Charge::new(ChargePoint::OrderingArithmetic)
-                    .size(LimitKind::ScaleExpansion, left_shift.max(right_shift))
-                    .exact_size(
+                    .push_units_funded(
+                        LimitKind::ScaleExpansion,
+                        left_shift.max(right_shift),
+                        funding,
+                    )?
+                    .exact_size_funded(
                         LimitKind::IntegerBits,
-                        sbits(left_coefficient, left_shift)
-                            .max(sbits(right_coefficient, right_shift)),
-                    )
-                    .exact_size(
+                        crate::decimal::sbits_funded(left_coefficient, left_shift, funding)?.max(
+                            crate::decimal::sbits_funded(right_coefficient, right_shift, funding)?,
+                        ),
+                        funding,
+                    )?
+                    .exact_size_funded(
                         LimitKind::DecimalDigits,
                         crate::decimal::sdigits_funded(left_coefficient, left_shift, funding)?.max(
                             crate::decimal::sdigits_funded(
@@ -183,12 +209,18 @@ fn order<E>(
                                 funding,
                             )?,
                         ),
-                    ),
+                        funding,
+                    )?,
+                funding,
             )?;
             left.compare_funded(right, funding)?
         }
     };
-    meter.charge(Charge::new(ChargePoint::OrderingResultRetain).results(1))?;
+    Meter::charge_funded(
+        meter,
+        Charge::new(ChargePoint::OrderingResultRetain).results(1),
+        funding,
+    )?;
     Ok(operator.holds(ordering))
 }
 
@@ -322,12 +354,14 @@ fn integer_arithmetic<E>(
         }
         IntegerArithmetic::Negate(operand) => (operand.magnitude_bits(), 1),
     };
-    meter.charge(
+    Meter::charge_funded(
+        meter,
         Charge::new(ChargePoint::IntegerArithmeticOperands)
-            .size(LimitKind::IntegerBits, bits)
-            .size(LimitKind::ValueOccurrences, count),
+            .push_units_funded(LimitKind::IntegerBits, bits, funding)?
+            .push_units_funded(LimitKind::ValueOccurrences, count, funding)?,
+        funding,
     )?;
-    meter.charge(integer_arithmetic_charge(operation))?;
+    Meter::charge_funded(meter, integer_arithmetic_charge(operation), funding)?;
     let result = match operation {
         IntegerArithmetic::Add(left, right) => funding.add(left, right)?,
         IntegerArithmetic::Subtract(left, right) => funding.subtract(left, right)?,
@@ -341,7 +375,11 @@ fn integer_arithmetic<E>(
             return Err(Stop::Refused(Refusal::IntegerOutOfDomain { target }).into());
         }
     }
-    meter.charge(Charge::new(ChargePoint::IntegerArithmeticResultRetain).results(1))?;
+    Meter::charge_funded(
+        meter,
+        Charge::new(ChargePoint::IntegerArithmeticResultRetain).results(1),
+        funding,
+    )?;
     Ok(result)
 }
 
@@ -410,25 +448,37 @@ fn rational_arithmetic<E>(
         }
         RationalArithmetic::Negate(operand) => (operand.max_part_bits(), 1),
     };
-    meter.charge(
+    Meter::charge_funded(
+        meter,
         Charge::new(ChargePoint::RationalArithmeticOperands)
-            .size(LimitKind::IntegerBits, bits)
-            .size(LimitKind::ValueOccurrences, count),
+            .push_units_funded(LimitKind::IntegerBits, bits, funding)?
+            .push_units_funded(LimitKind::ValueOccurrences, count, funding)?,
+        funding,
     )?;
     if let RationalArithmetic::Divide(_, divisor) = operation {
         if divisor.is_zero() {
             return Err(Stop::Undefined(Undefined::DivisionByZero).into());
         }
     }
-    meter.charge(
-        Charge::new(ChargePoint::RationalArithmeticArithmetic)
-            .exact_size(LimitKind::IntegerBits, rational_arithmetic_bits(operation)),
+    Meter::charge_funded(
+        meter,
+        Charge::new(ChargePoint::RationalArithmeticArithmetic).exact_size_funded(
+            LimitKind::IntegerBits,
+            rational_arithmetic_bits(operation),
+            funding,
+        )?,
+        funding,
     )?;
     let (numerator, denominator) = Rational::arithmetic_parts_funded(operation, funding)?;
-    meter.charge(Charge::new(ChargePoint::RationalArithmeticNormalize).size(
-        LimitKind::IntegerBits,
-        numerator.magnitude_bits().max(denominator.magnitude_bits()),
-    ))?;
+    Meter::charge_funded(
+        meter,
+        Charge::new(ChargePoint::RationalArithmeticNormalize).push_units_funded(
+            LimitKind::IntegerBits,
+            numerator.magnitude_bits().max(denominator.magnitude_bits()),
+            funding,
+        )?,
+        funding,
+    )?;
     let result = Rational::normalize_funded(&numerator, &denominator, funding)?
         .map_err(|_| Stop::Undefined(Undefined::DivisionByZero))?;
     if let Some(domain) = domain {
@@ -438,7 +488,11 @@ fn rational_arithmetic<E>(
             return Err(Stop::Refused(Refusal::RationalOutOfDomain { target }).into());
         }
     }
-    meter.charge(Charge::new(ChargePoint::RationalArithmeticResultRetain).results(1))?;
+    Meter::charge_funded(
+        meter,
+        Charge::new(ChargePoint::RationalArithmeticResultRetain).results(1),
+        funding,
+    )?;
     Ok(result)
 }
 
@@ -457,13 +511,37 @@ pub enum BooleanConnective {
 
 /// Decide a connective, then charge `boolean.result-retain`.
 pub fn evaluate_boolean(connective: BooleanConnective, meter: &mut Meter) -> Outcome<bool> {
+    crate::value_funding::permitting(|funding| {
+        crate::scalar_funding::finish(evaluate_boolean_funded(connective, meter, funding))
+    })
+}
+
+/// Decide the connective and admit actual result-retention metadata through
+/// the original caller, keeping the existing Boolean semantic charge.
+pub fn evaluate_boolean_with_funding<E>(
+    connective: BooleanConnective,
+    meter: &mut Meter,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<bool>, crate::ValueFundingError<E>> {
+    crate::scalar_funding::finish(evaluate_boolean_funded(
+        connective,
+        meter,
+        &mut crate::value_funding::Funding::new(before),
+    ))
+}
+fn evaluate_boolean_funded<E>(
+    connective: BooleanConnective,
+    meter: &mut Meter,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<bool, crate::scalar_funding::Failure<E>> {
+    funding.work(1)?;
     let result = match connective {
         BooleanConnective::And(left, right) => left && right,
         BooleanConnective::Or(left, right) => left || right,
         BooleanConnective::Implies(left, right) => !left || right,
         BooleanConnective::Not(operand) => !operand,
     };
-    Outcome::from_stop(retain_boolean(result, meter).map_err(Stop::from))
+    retain_boolean_funded(result, meter, funding)
 }
 
 /// Charge `boolean.result-retain` for a decided connective result.
@@ -480,8 +558,32 @@ pub fn retain_boolean(
     result: bool,
     meter: &mut Meter,
 ) -> Result<bool, crate::accounting::Incomplete> {
-    meter.charge_units(
-        crate::accounting::UnitsCharge::new(ChargePoint::BooleanResultRetain).results(1),
+    crate::value_funding::permitting(|funding| {
+        crate::scalar_funding::incomplete(retain_boolean_funded(result, meter, funding))
+    })
+}
+
+/// Retain an already-decided Boolean, admitting native Meter capture storage.
+pub fn retain_boolean_with_funding<E>(
+    result: bool,
+    meter: &mut Meter,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Result<bool, crate::accounting::Incomplete>, crate::ValueFundingError<E>> {
+    crate::scalar_funding::incomplete(retain_boolean_funded(
+        result,
+        meter,
+        &mut crate::value_funding::Funding::new(before),
+    ))
+}
+fn retain_boolean_funded<E>(
+    result: bool,
+    meter: &mut Meter,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<bool, crate::scalar_funding::Failure<E>> {
+    Meter::charge_funded(
+        meter,
+        Charge::new(ChargePoint::BooleanResultRetain).results(1),
+        funding,
     )?;
     Ok(result)
 }

@@ -46,3 +46,14 @@ pub(crate) fn finish<T, E>(
 ) -> Result<Outcome<T>, ValueFundingError<E>> {
     split(result).map(Outcome::from_stop)
 }
+
+/// Keep the semantic-only incomplete channel of native charge helpers.
+pub(crate) fn incomplete<T, E>(
+    result: Result<T, Failure<E>>,
+) -> Result<Result<T, Incomplete>, ValueFundingError<E>> {
+    match split(result)? {
+        Ok(value) => Ok(Ok(value)),
+        Err(Stop::Incomplete(error)) => Ok(Err(error)),
+        Err(_) => unreachable!("native charge returns only incomplete"),
+    }
+}

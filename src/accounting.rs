@@ -14,7 +14,8 @@
 
 use crate::cancel::Cancel;
 use crate::integer::Integer;
-use alloc::boxed::Box;
+use crate::scalar_funding::Failure;
+use crate::value_funding::{permitting, Funding};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
@@ -620,6 +621,8 @@ pub struct Charge {
 }
 
 #[derive(Clone)]
+// Keeping the owned exact refusal amount inline avoids an unadmitted Box.
+#[allow(clippy::large_enum_variant)]
 enum ChargeStorage {
     Common(CommonCharge),
     General(GeneralCharge),
@@ -726,21 +729,15 @@ impl fmt::Debug for Charge {
 }
 
 /// Amounts admissible under a `u64` limit stay in machine width. An exact
-/// amount outside that domain is retained out of line only for refusal.
+/// amount outside that domain is owned only for refusal; moving it into the
+/// refusal avoids a hidden box allocation and a second integer payload copy.
 #[derive(Clone, Eq, PartialEq)]
 enum ChargeAmount {
     Units(u64),
-    Exact(Box<Integer>),
+    Exact(Integer),
 }
 
 impl ChargeAmount {
-    fn exact(amount: Integer) -> Self {
-        match amount.to_u64() {
-            Some(units) => Self::Units(units),
-            None => Self::Exact(Box::new(amount)),
-        }
-    }
-
     fn units(&self) -> Option<u64> {
         match self {
             Self::Units(units) => Some(*units),
@@ -748,10 +745,27 @@ impl ChargeAmount {
         }
     }
 
+    fn into_integer(self) -> Integer {
+        match self {
+            Self::Units(units) => Integer::from(units),
+            Self::Exact(exact) => exact,
+        }
+    }
+
+    fn integer_funded<E>(
+        &self,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Integer, crate::ValueFundingError<E>> {
+        match self {
+            Self::Units(units) => funding.integer_units(*units),
+            Self::Exact(value) => funding.copy_integer(value),
+        }
+    }
+
     fn integer(&self) -> Integer {
         match self {
             Self::Units(units) => Integer::from(*units),
-            Self::Exact(exact) => exact.as_ref().clone(),
+            Self::Exact(exact) => exact.clone(),
         }
     }
 }
@@ -772,14 +786,28 @@ struct InlineSizes {
 }
 
 impl InlineSizes {
-    fn push(&mut self, kind: LimitKind, amount: ChargeAmount) {
+    fn push_funded<E>(
+        &mut self,
+        kind: LimitKind,
+        amount: ChargeAmount,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<(), crate::ValueFundingError<E>> {
+        funding.work(1)?;
         if self.first.is_none() {
             self.first = Some((kind, amount));
         } else if self.second.is_none() {
             self.second = Some((kind, amount));
         } else {
-            self.overflow.push((kind, amount));
+            funding.push(&mut self.overflow, (kind, amount))?;
         }
+        Ok(())
+    }
+
+    fn into_iter(self) -> impl Iterator<Item = (LimitKind, ChargeAmount)> {
+        self.first
+            .into_iter()
+            .chain(self.second)
+            .chain(self.overflow)
     }
 
     fn iter(&self) -> impl Iterator<Item = &(LimitKind, ChargeAmount)> {
@@ -813,9 +841,19 @@ impl Charge {
         }
     }
 
-    fn push_units(mut self, kind: LimitKind, amount: u64) -> Self {
+    fn push_units(self, kind: LimitKind, amount: u64) -> Self {
+        permitting(|funding| self.push_units_funded(kind, amount, funding))
+    }
+
+    pub(crate) fn push_units_funded<E>(
+        mut self,
+        kind: LimitKind,
+        amount: u64,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        funding.work(1)?;
         if kind == LimitKind::LiveOccurrences {
-            return self;
+            return Ok(self);
         }
         self.storage = match self.storage {
             ChargeStorage::Common(mut common) => {
@@ -827,16 +865,20 @@ impl Charge {
                     ChargeStorage::Common(common)
                 } else {
                     let mut general = common.into_general();
-                    general.sizes.push(kind, ChargeAmount::Units(amount));
+                    general
+                        .sizes
+                        .push_funded(kind, ChargeAmount::Units(amount), funding)?;
                     ChargeStorage::General(general)
                 }
             }
             ChargeStorage::General(mut general) => {
-                general.sizes.push(kind, ChargeAmount::Units(amount));
+                general
+                    .sizes
+                    .push_funded(kind, ChargeAmount::Units(amount), funding)?;
                 ChargeStorage::General(general)
             }
         };
-        self
+        Ok(self)
     }
 
     fn into_general(self) -> GeneralCharge {
@@ -869,7 +911,7 @@ impl Charge {
     fn set_exact(self, amount: Integer, result: bool) -> Self {
         let point = self.point;
         let mut general = self.into_general();
-        let exact = ChargeAmount::Exact(Box::new(amount));
+        let exact = ChargeAmount::Exact(amount);
         if result {
             general.result_units = exact;
         } else {
@@ -886,23 +928,54 @@ impl Charge {
         self.push_units(kind, amount)
     }
 
-    /// A semantic-size amount that may exceed `u64::MAX`.
+    /// A semantic-size amount, admitting any native request-list growth first.
+    pub fn size_with_funding<E>(
+        self,
+        kind: LimitKind,
+        amount: u64,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        self.push_units_funded(kind, amount, &mut Funding::new(before))
+    }
+
+    /// A semantic-size amount that may exceed u64::MAX.
     pub fn exact_size(self, kind: LimitKind, amount: Integer) -> Self {
+        permitting(|funding| self.exact_size_funded(kind, amount, funding))
+    }
+
+    /// Admit native request-list growth for an owned exact amount. The amount
+    /// itself moves into the charge; it is not boxed or copied for a refusal.
+    pub fn exact_size_with_funding<E>(
+        self,
+        kind: LimitKind,
+        amount: Integer,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        self.exact_size_funded(kind, amount, &mut Funding::new(before))
+    }
+
+    pub(crate) fn exact_size_funded<E>(
+        self,
+        kind: LimitKind,
+        amount: Integer,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        funding.work(1)?;
         if kind == LimitKind::LiveOccurrences {
-            return self;
+            return Ok(self);
         }
         match amount.to_u64() {
-            Some(units) => self.push_units(kind, units),
+            Some(units) => self.push_units_funded(kind, units, funding),
             None => {
                 let point = self.point;
                 let mut general = self.into_general();
                 general
                     .sizes
-                    .push(kind, ChargeAmount::Exact(Box::new(amount)));
-                Self {
+                    .push_funded(kind, ChargeAmount::Exact(amount), funding)?;
+                Ok(Self {
                     point,
                     storage: ChargeStorage::General(general),
-                }
+                })
             }
         }
     }
@@ -1438,6 +1511,8 @@ pub struct Meter {
     #[cfg(feature = "test-support")]
     admitted: Vec<AdmittedCharge>,
     #[cfg(feature = "test-support")]
+    pending_admission: Option<AdmittedCharge>,
+    #[cfg(feature = "test-support")]
     charge_log_truncated: bool,
 }
 
@@ -1488,6 +1563,8 @@ impl Meter {
             cancel: None,
             #[cfg(feature = "test-support")]
             admitted: Vec::new(),
+            #[cfg(feature = "test-support")]
+            pending_admission: None,
             #[cfg(feature = "test-support")]
             charge_log_truncated: false,
         }
@@ -1541,31 +1618,70 @@ impl Meter {
         self.charge_capture.take().map(ChargeCapture::finish)
     }
 
-    fn capture_request(&self, charge: &Charge) -> Option<Option<ChargeEvent>> {
-        let capture = self.charge_capture.as_ref()?;
+    fn capture_request_funded<E>(
+        &mut self,
+        charge: &Charge,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Option<Option<ChargeEvent>>, crate::ValueFundingError<E>> {
+        let Some(capture) = self.charge_capture.as_ref() else {
+            return Ok(None);
+        };
         let size_requests = match &charge.storage {
             ChargeStorage::Common(common) => {
                 common.sizes.first.iter().count() + common.sizes.second.iter().count()
             }
-            ChargeStorage::General(general) => general.sizes.iter().count(),
+            ChargeStorage::General(general) => {
+                general.sizes.first.iter().count()
+                    + general.sizes.second.iter().count()
+                    + general.sizes.overflow.len()
+            }
         };
         if !capture.can_record(size_requests) {
-            return Some(None);
+            return Ok(Some(None));
         }
-        let general = charge.clone().into_general();
-        Some(Some(ChargeEvent {
+        let mut sizes = Vec::new();
+        let (work_units, result_units) = match &charge.storage {
+            ChargeStorage::Common(common) => {
+                for (kind, amount) in common.sizes {
+                    funding.work(1)?;
+                    let amount = funding.integer_units(amount)?;
+                    funding.push(&mut sizes, (kind, amount))?;
+                }
+                (
+                    funding.integer_units(common.work_units)?,
+                    funding.integer_units(common.result_units)?,
+                )
+            }
+            ChargeStorage::General(general) => {
+                for (kind, amount) in general.sizes.iter() {
+                    funding.work(1)?;
+                    let amount = amount.integer_funded(funding)?;
+                    funding.push(&mut sizes, (*kind, amount))?;
+                }
+                (
+                    general.work_units.integer_funded(funding)?,
+                    general.result_units.integer_funded(funding)?,
+                )
+            }
+        };
+        // Prepare this one real capture slot before the semantic transition;
+        // recording its admission result later only moves this owned event.
+        funding.prepare_push(
+            &mut self
+                .charge_capture
+                .as_mut()
+                .expect("capture remains enabled")
+                .events,
+        )?;
+        Ok(Some(Some(ChargeEvent {
             point: charge.point,
-            work_units: general.work_units.integer(),
-            result_units: general.result_units.integer(),
+            work_units,
+            result_units,
             work_reservation: None,
             result_reservation: None,
-            sizes: general
-                .sizes
-                .iter()
-                .map(|(kind, amount)| (*kind, amount.integer()))
-                .collect(),
+            sizes,
             admission: ChargeAdmission::Denied,
-        }))
+        })))
     }
 
     fn record_capture(&mut self, request: Option<Option<ChargeEvent>>, admitted: bool) {
@@ -1726,24 +1842,6 @@ impl Meter {
         }
     }
 
-    fn check_injected(
-        &mut self,
-        point: ChargePoint,
-        work_units: &ChargeAmount,
-    ) -> Result<(), Incomplete> {
-        if let Some(consumed) = self.injected_denial(point) {
-            Err(Incomplete {
-                limit_kind: LimitKind::WorkUnits,
-                limit: consumed,
-                consumed,
-                next_charge: work_units.integer(),
-                charge_point: point,
-            })
-        } else {
-            Ok(())
-        }
-    }
-
     /// Atomically admit `charge` or return the first unavailable counter in
     /// `ScalarLimitsV1` field order.
     ///
@@ -1774,35 +1872,72 @@ impl Meter {
 
         match units {
             Some(units) => self.charge_units(units),
-            None => {
-                let request = self.capture_request(&charge);
-                let result = self.charge_general(charge);
-                self.record_capture(request, result.is_ok());
-                result
-            }
+            None => self.charge_general(charge),
         }
     }
 
     fn charge_general(&mut self, charge: Charge) -> Result<(), Incomplete> {
-        let point = charge.point;
-        let general = charge.into_general();
-        self.check_injected(point, &general.work_units)?;
-        self.with_work_scope(|meter| meter.charge_general_checked(point, general))
+        permitting(|funding| Self::incomplete_only(self.charge_funded(charge, funding)))
     }
 
-    fn charge_general_checked(
+    fn incomplete_only<E>(
+        result: Result<(), Failure<E>>,
+    ) -> Result<Result<(), Incomplete>, crate::ValueFundingError<E>> {
+        crate::scalar_funding::incomplete(result)
+    }
+
+    /// Admit native charge metadata and storage through the original callback,
+    /// retaining the original semantic Incomplete separately from funding.
+    pub fn charge_with_funding<E>(
+        &mut self,
+        charge: Charge,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<Result<(), Incomplete>, crate::ValueFundingError<E>> {
+        Self::incomplete_only(self.charge_funded(charge, &mut Funding::new(before)))
+    }
+
+    pub(crate) fn charge_funded<E>(
+        &mut self,
+        charge: Charge,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<(), Failure<E>> {
+        funding.work(1)?;
+        let request = self.capture_request_funded(&charge, funding)?;
+        let result = match UnitsCharge::from_charge(&charge) {
+            Some(units) => self.charge_units_inner(units),
+            None => {
+                let point = charge.point;
+                let general = charge.into_general();
+                if let Some(consumed) = self.injected_denial(point) {
+                    Err(Incomplete {
+                        limit_kind: LimitKind::WorkUnits,
+                        limit: consumed,
+                        consumed,
+                        next_charge: general.work_units.into_integer(),
+                        charge_point: point,
+                    })
+                } else {
+                    self.charge_general_funded(point, general, funding)?
+                }
+            }
+        };
+        self.record_capture(request, result.is_ok());
+        self.flush_log_funded(funding)?;
+        result.map_err(Into::into)
+    }
+
+    fn charge_general_funded<E>(
         &mut self,
         point: ChargePoint,
         general: GeneralCharge,
-    ) -> Result<(), Incomplete> {
-        // Keep validation and per-admission maxima local until every counter
-        // is known to fit. An earlier field wins even when requested later;
-        // an equal field keeps its first failing request.
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Result<(), Incomplete>, Failure<E>> {
         let mut sizes = [None; LimitKind::COUNT];
-        let mut first_fail: Option<(LimitKind, &ChargeAmount)> = None;
+        let mut first_fail: Option<(LimitKind, ChargeAmount)> = None;
         #[cfg(feature = "test-support")]
         let mut record = AdmittedCharge::new(point);
-        for (kind, amount) in general.sizes.iter() {
+        for (kind, amount) in general.sizes.into_iter() {
+            funding.work(1)?;
             let valid = amount
                 .units()
                 .filter(|amount| *amount <= kind.limit(&self.counters.limits));
@@ -1810,35 +1945,42 @@ impl Meter {
                 let slot = &mut sizes[kind.index()];
                 *slot = Some(slot.map_or(amount, |previous: u64| previous.max(amount)));
                 #[cfg(feature = "test-support")]
-                record.observe(*kind, amount);
+                record.observe(kind, amount);
             } else if first_fail
                 .as_ref()
                 .is_none_or(|(first_kind, _)| kind.index() < first_kind.index())
             {
-                first_fail = Some((*kind, amount));
+                first_fail = Some((kind, amount));
             }
         }
         if let Some((kind, amount)) = first_fail {
-            return Err(self.incomplete(kind, amount.integer(), point));
+            return Ok(Err(self.incomplete(kind, amount.into_integer(), point)));
         }
-        let cumulative = |kind: LimitKind, amount: &ChargeAmount| {
-            amount
-                .units()
-                .and_then(|addition| self.counters.consumed[kind.index()].checked_add(addition))
-                .filter(|total| *total <= kind.limit(&self.counters.limits))
-                .ok_or_else(|| self.incomplete(kind, amount.integer(), point))
-        };
-        let work = cumulative(LimitKind::WorkUnits, &general.work_units)?;
-        let results = cumulative(LimitKind::ResultUnits, &general.result_units)?;
-        self.commit_charge(
-            point,
-            sizes,
-            work,
-            results,
-            #[cfg(feature = "test-support")]
-            record,
-        );
-        Ok(())
+        // Only this fixed native counter transition takes the shared lock.
+        // All variable size scans, copies, growth and callbacks run above it.
+        funding.work(1)?;
+        Ok(self.with_work_scope(|meter| {
+            let cumulative = |kind: LimitKind, amount: ChargeAmount| {
+                amount
+                    .units()
+                    .and_then(|addition| {
+                        meter.counters.consumed[kind.index()].checked_add(addition)
+                    })
+                    .filter(|total| *total <= kind.limit(&meter.counters.limits))
+                    .ok_or_else(|| meter.incomplete(kind, amount.into_integer(), point))
+            };
+            let work = cumulative(LimitKind::WorkUnits, general.work_units)?;
+            let results = cumulative(LimitKind::ResultUnits, general.result_units)?;
+            meter.commit_charge(
+                point,
+                sizes,
+                work,
+                results,
+                #[cfg(feature = "test-support")]
+                record,
+            );
+            Ok(())
+        }))
     }
 
     fn commit_charge(
@@ -1945,55 +2087,122 @@ impl Meter {
         }
         self.counters.admissions = self.counters.admissions.saturating_add(1);
         #[cfg(feature = "test-support")]
-        if self.admitted.len() < CHARGE_LOG_CAPACITY {
-            self.admitted.push(record);
+        if !self.charge_log_truncated && self.admitted.len() < CHARGE_LOG_CAPACITY {
+            self.pending_admission = Some(record);
         } else {
             self.charge_log_truncated = true;
         }
     }
 
-    /// The QSpec-FR-149 `equality.plan` charge: size `value_occurrences` is the
-    /// planned pair count; without changing any consumed counter it requires
-    /// `pairs + 2` remaining work units and one remaining result unit, then
-    /// consumes the plan's own work unit.
-    ///
-    /// **`pub` (an export gap).** Was `pub(crate)`, same
-    /// reason as [`Self::charge`].
+    /// The QSpec-FR-149 equality.plan charge, retaining its original availability
+    /// reservation and ordered semantic result. Native metadata uses the same owner.
     pub fn charge_plan(&mut self, pairs: &Integer) -> Result<(), Incomplete> {
-        let request = self.charge_capture.as_ref().map(|capture| {
-            capture.can_record(1).then(|| ChargeEvent {
-                point: ChargePoint::EqualityPlan,
-                work_units: Integer::one(),
-                result_units: Integer::from(0_u64),
-                work_reservation: Some(pairs.add(&Integer::from(2_u64))),
-                result_reservation: Some(Integer::one()),
-                sizes: alloc::vec![(LimitKind::ValueOccurrences, pairs.clone())],
-                admission: ChargeAdmission::Denied,
-            })
-        });
-        let result = self.charge_plan_inner(pairs);
-        self.record_capture(request, result.is_ok());
-        result
+        permitting(|funding| Self::incomplete_only(self.charge_plan_funded(pairs, funding)))
     }
 
-    fn charge_plan_inner(&mut self, pairs: &Integer) -> Result<(), Incomplete> {
-        let point = ChargePoint::EqualityPlan;
-        let reservation = pairs.add(&Integer::from(2_u64));
-        self.check_injected(point, &ChargeAmount::exact(reservation.clone()))?;
-        self.with_work_scope(|meter| meter.charge_plan_checked(pairs, reservation))
-    }
-
-    fn charge_plan_checked(
+    pub(crate) fn capture_plan_funded<E>(
         &mut self,
         pairs: &Integer,
-        reservation: Integer,
-    ) -> Result<(), Incomplete> {
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Option<Option<ChargeEvent>>, crate::ValueFundingError<E>> {
+        let Some(capture) = self.charge_capture.as_ref() else {
+            return Ok(None);
+        };
+        if !capture.can_record(1) {
+            return Ok(Some(None));
+        }
+        let mut sizes = Vec::new();
+        let pair_copy = funding.copy_integer(pairs)?;
+        funding.push(&mut sizes, (LimitKind::ValueOccurrences, pair_copy))?;
+        let work_reservation = funding.add(pairs, &Integer::from(2_u64))?;
+        let work_units = funding.integer_units(1)?;
+        let result_units = funding.integer_units(0)?;
+        let result_reservation = funding.integer_units(1)?;
+        funding.prepare_push(
+            &mut self
+                .charge_capture
+                .as_mut()
+                .expect("capture remains enabled")
+                .events,
+        )?;
+        Ok(Some(Some(ChargeEvent {
+            point: ChargePoint::EqualityPlan,
+            work_units,
+            result_units,
+            work_reservation: Some(work_reservation),
+            result_reservation: Some(result_reservation),
+            sizes,
+            admission: ChargeAdmission::Denied,
+        })))
+    }
+
+    fn flush_log_funded<E>(
+        &mut self,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<(), crate::ValueFundingError<E>> {
+        #[cfg(feature = "test-support")]
+        if let Some(record) = self.pending_admission.take() {
+            if let Err(error) = funding.push(&mut self.admitted, record) {
+                self.charge_log_truncated = true;
+                return Err(error);
+            }
+        }
+        #[cfg(not(feature = "test-support"))]
+        let _ = funding;
+        Ok(())
+    }
+
+    pub(crate) fn charge_plan_funded<E>(
+        &mut self,
+        pairs: &Integer,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<(), Failure<E>> {
+        funding.work(1)?;
+        let request = self.capture_plan_funded(pairs, funding)?;
+        let result = self.charge_plan_inner_funded(pairs, funding)?;
+        self.record_capture(request, result.is_ok());
+        self.flush_log_funded(funding)?;
+        result.map_err(Into::into)
+    }
+
+    fn charge_plan_inner_funded<E>(
+        &mut self,
+        pairs: &Integer,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Result<(), Incomplete>, Failure<E>> {
+        let point = ChargePoint::EqualityPlan;
+        let reservation = funding.add(pairs, &Integer::from(2_u64))?;
+        if let Some(consumed) = self.injected_denial(point) {
+            return Ok(Err(Incomplete {
+                limit_kind: LimitKind::WorkUnits,
+                limit: consumed,
+                consumed,
+                next_charge: reservation,
+                charge_point: point,
+            }));
+        }
+        funding.work(1)?;
+        let Some(size) = pairs
+            .to_u64()
+            .filter(|size| *size <= LimitKind::ValueOccurrences.limit(&self.counters.limits))
+        else {
+            let next = funding.copy_integer(pairs)?;
+            return Ok(Err(self.incomplete(
+                LimitKind::ValueOccurrences,
+                next,
+                point,
+            )));
+        };
+        // size <= u64::MAX proves reservation <= u64::MAX + 2. All exact
+        // arithmetic/comparisons under this fixed counter transition are
+        // therefore inline (at most 65 magnitude bits), with no allocation.
+        funding.work(1)?;
+        Ok(self.with_work_scope(|meter| meter.charge_plan_checked(size, reservation)))
+    }
+
+    fn charge_plan_checked(&mut self, size: u64, reservation: Integer) -> Result<(), Incomplete> {
         let point = ChargePoint::EqualityPlan;
         let kind = LimitKind::ValueOccurrences;
-        let size = pairs
-            .to_u64()
-            .filter(|size| *size <= kind.limit(&self.counters.limits))
-            .ok_or_else(|| self.incomplete(kind, pairs.clone(), point))?;
         let remaining = |kind: LimitKind| {
             Integer::from(kind.limit(&self.counters.limits))
                 .sub(&Integer::from(self.counters.consumed[kind.index()]))

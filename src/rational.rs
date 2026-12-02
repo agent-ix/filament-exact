@@ -24,7 +24,7 @@ use crate::reservation::Reservation;
 
 /// A reduced rational: positive denominator, `gcd(numerator, denominator) = 1`,
 /// and zero is exactly `0/1`. Construction is the only way to obtain one.
-#[derive(Clone, Debug, Eq)]
+#[derive(Debug, Eq)]
 pub struct Rational {
     numerator: Integer,
     denominator: Integer,
@@ -275,11 +275,7 @@ impl Rational {
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn arithmetic_unlimited(operation: crate::RationalArithmetic<'_>) -> Self {
-        crate::value_funding::permitting(|funding| {
-            let (numerator, denominator) = Self::arithmetic_parts_funded(operation, funding)?;
-            Self::normalize_funded(&numerator, &denominator, funding)
-        })
-        .expect("rational operation has a proven nonzero denominator")
+        crate::value_funding::permitting(|funding| Self::arithmetic_funded(operation, funding))
     }
 
     /// Exact `self + other`. Unmetered; a caller charges before calling.
@@ -297,14 +293,7 @@ impl Rational {
     /// Exact `-self`.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub fn neg(&self) -> Self {
-        crate::value_funding::permitting(|funding| {
-            let (numerator, denominator) =
-                Self::arithmetic_parts_funded(crate::RationalArithmetic::Negate(self), funding)?;
-            Ok(Self {
-                numerator,
-                denominator,
-            })
-        })
+        crate::value_funding::permitting(|funding| self.neg_funded(funding))
     }
 
     /// Exact `self × other`. Unmetered; a caller charges before calling.
@@ -317,20 +306,138 @@ impl Rational {
     /// caller charges before calling.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub fn div(&self, other: &Self) -> Option<Self> {
-        (!other.is_zero())
-            .then(|| Self::arithmetic_unlimited(crate::RationalArithmetic::Divide(self, other)))
+        crate::value_funding::permitting(|funding| self.div_funded(other, funding))
     }
 
-    /// Exact `self^exponent`, or `None` for zero raised to a negative power.
+    /// Exact raw addition, admitting native work/storage without semantic Meter charges.
+    pub fn add_with_funding<E>(
+        &self,
+        other: &Self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        Self::arithmetic_funded(
+            crate::RationalArithmetic::Add(self, other),
+            &mut crate::value_funding::Funding::new(before),
+        )
+    }
+
+    /// Exact raw subtraction, admitting native work/storage without semantic Meter charges.
+    pub fn sub_with_funding<E>(
+        &self,
+        other: &Self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        Self::arithmetic_funded(
+            crate::RationalArithmetic::Subtract(self, other),
+            &mut crate::value_funding::Funding::new(before),
+        )
+    }
+
+    /// Exact raw multiplication, admitting native work/storage without semantic Meter charges.
+    pub fn mul_with_funding<E>(
+        &self,
+        other: &Self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        Self::arithmetic_funded(
+            crate::RationalArithmetic::Multiply(self, other),
+            &mut crate::value_funding::Funding::new(before),
+        )
+    }
+
+    /// Exact raw division, retaining None for a zero divisor.
+    pub fn div_with_funding<E>(
+        &self,
+        other: &Self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<Option<Self>, crate::ValueFundingError<E>> {
+        self.div_funded(other, &mut crate::value_funding::Funding::new(before))
+    }
+    fn div_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Option<Self>, crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        if other.is_zero() {
+            return Ok(None);
+        }
+        Self::arithmetic_funded(crate::RationalArithmetic::Divide(self, other), funding).map(Some)
+    }
+    /// Exact raw negation without semantic Meter charges.
+    pub fn neg_with_funding<E>(
+        &self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        self.neg_funded(&mut crate::value_funding::Funding::new(before))
+    }
+    fn neg_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        let (numerator, denominator) =
+            Self::arithmetic_parts_funded(crate::RationalArithmetic::Negate(self), funding)?;
+        Ok(Self {
+            numerator,
+            denominator,
+        })
+    }
+    fn arithmetic_funded<E>(
+        operation: crate::RationalArithmetic<'_>,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        let (numerator, denominator) = Self::arithmetic_parts_funded(operation, funding)?;
+        Ok(Self::normalize_funded(&numerator, &denominator, funding)?
+            .expect("rational operation has a proven nonzero denominator"))
+    }
+    /// Exact self^exponent, or None for zero raised to a negative power.
     /// Callers bound the result size before calling.
     pub fn pow(&self, exponent: &Integer) -> Option<Self> {
-        let (numerator, denominator) =
-            (self.numerator.pow(exponent), self.denominator.pow(exponent));
+        crate::value_funding::permitting(|funding| self.pow_funded(exponent, funding))
+    }
+    /// Raw Integer-exponent power with native admission and no scalar charges.
+    pub fn pow_with_funding<E>(
+        &self,
+        exponent: &Integer,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<Option<Self>, crate::ValueFundingError<E>> {
+        self.pow_funded(exponent, &mut crate::value_funding::Funding::new(before))
+    }
+    fn pow_funded<E>(
+        &self,
+        exponent: &Integer,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Option<Self>, crate::ValueFundingError<E>> {
+        let numerator = funding.power_integer(&self.numerator, exponent)?;
+        let denominator = funding.power_integer(&self.denominator, exponent)?;
+        funding.work(1)?;
         if exponent.is_negative() {
-            (!numerator.is_zero()).then(|| Self::reduce(denominator, numerator))
+            funding.work(1)?;
+            if numerator.is_zero() {
+                return Ok(None);
+            }
+            Self::normalize_funded(&denominator, &numerator, funding).map(Result::ok)
         } else {
-            Some(Self::reduce(numerator, denominator))
+            Self::normalize_funded(&numerator, &denominator, funding).map(Result::ok)
         }
+    }
+    /// Reduced-part native equality without cross-product allocation or
+    /// additional semantic Meter charges.
+    pub fn same_with_funding<E>(
+        &self,
+        other: &Self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        self.equal_funded(other, &mut crate::value_funding::Funding::new(before))
+    }
+
+    /// Borrowed native rational ordering without scalar Meter charges.
+    pub fn compare_with_funding<E>(
+        &self,
+        other: &Self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<Ordering, crate::ValueFundingError<E>> {
+        self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
     }
 }
 
@@ -612,6 +719,12 @@ impl core::hash::Hash for RationalDomain {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         core::hash::Hash::hash(&self.numerator, state);
         core::hash::Hash::hash(&self.denominator, state);
+    }
+}
+
+impl Clone for Rational {
+    fn clone(&self) -> Self {
+        crate::value_funding::permitting(|funding| funding.copy_rational(self))
     }
 }
 

@@ -108,6 +108,7 @@ mod comparison;
 mod decimal;
 mod decimal_membership;
 mod division;
+mod drop_queue;
 mod equality;
 mod identity;
 mod identity_copy;
@@ -184,23 +185,25 @@ pub use clock_reference::{
     ClockPlaceReference, ClockPlaceReferenceError, ClockPlaceReferenceReserveError,
 };
 pub use collection::{
-    build_typed_prestate, construct_collection, form, form_collection, form_grouped, from_admitted,
-    from_admitted_map, inspect_typed_poststate, member_equal, CardinalityBound, CollectionKind,
-    CollectionType, CollectionValue, ElementAdmission, EmptyCardinalityBound, MapType, MapValue,
-    NestedMapKey,
+    build_typed_prestate, construct_collection, form, form_collection, form_grouped,
+    form_grouped_with_funding, form_with_funding, from_admitted, from_admitted_map,
+    from_admitted_map_with_funding, from_admitted_with_funding, inspect_typed_poststate,
+    member_equal, member_equal_with_funding, CardinalityBound, CollectionKind, CollectionType,
+    CollectionValue, ElementAdmission, EmptyCardinalityBound, MapType, MapValue, NestedMapKey,
 };
 pub use comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 pub use decimal::{
-    compare_shifted, evaluate_decimal, power_of_ten_bits, sbits, sdigits, Admitted, Decimal,
-    DecimalLoss, DecimalOperation, DecimalRepresentation, DecimalResult, DecimalType, Placed,
-    Placement, RoundingMode,
+    compare_shifted, evaluate_decimal, evaluate_decimal_with_funding, power_of_ten_bits, sbits,
+    sdigits, Admitted, Decimal, DecimalLoss, DecimalOperation, DecimalRepresentation,
+    DecimalResult, DecimalType, Placed, Placement, RoundingMode,
 };
 pub use decimal_membership::DecimalMembershipFailure;
 pub use division::{
     divide, divide_with_funding, modulo, modulo_with_funding, DivisionMember, DivisionProfile,
 };
 pub use equality::{
-    plan_equality, planned_equality, planned_equality_with_plan, EqualityEvaluation, EqualityPlan,
+    plan_equality, planned_equality, planned_equality_with_plan,
+    planned_equality_with_plan_with_funding, EqualityEvaluation, EqualityPlan,
 };
 pub use identity::{
     EffectiveId, EmptyMemberName, EmptyObjectIdentity, EmptyVariantName, MemberId, MemberOwner,
@@ -208,10 +211,11 @@ pub use identity::{
 };
 pub use identity_copy::IdentityCopyError;
 pub use ieee::{
-    compare_ieee, convert_ieee_width, evaluate_ieee, exact_to_ieee, ieee_intrinsic_identities,
-    ieee_to_exact, ExactScalar, FloatType, IeeeComparison, IeeeExact, IeeeExactLoss, IeeeFlag,
-    IeeeFlags, IeeeOperand, IeeeOperation, IeeeOperationKind, IeeeProvenance, IeeeResult,
-    IeeeValue, IeeeWidth, IEEE_DEFINITION,
+    compare_ieee, compare_ieee_with_funding, convert_ieee_width, convert_ieee_width_with_funding,
+    evaluate_ieee, evaluate_ieee_with_funding, exact_to_ieee, exact_to_ieee_with_funding,
+    ieee_intrinsic_identities, ieee_to_exact, ieee_to_exact_with_funding, ExactScalar, FloatType,
+    IeeeComparison, IeeeExact, IeeeExactLoss, IeeeFlag, IeeeFlags, IeeeOperand, IeeeOperation,
+    IeeeOperationKind, IeeeProvenance, IeeeResult, IeeeValue, IeeeWidth, IEEE_DEFINITION,
 };
 pub use integer::{
     BoundedInteger, EmptyInterval, Integer, IntegerCopyError, IntegerCopyFootprint,
@@ -261,9 +265,10 @@ pub use node_rank::{
     RankedNode, RankedSegment,
 };
 pub use numeric::{
-    evaluate_boolean, evaluate_integer_arithmetic, evaluate_integer_arithmetic_with_funding,
-    evaluate_rational_arithmetic, evaluate_rational_arithmetic_with_funding, order_numbers,
-    order_numbers_with_funding, rational_arithmetic_bits, retain_boolean, ArithmeticOperator,
+    evaluate_boolean, evaluate_boolean_with_funding, evaluate_integer_arithmetic,
+    evaluate_integer_arithmetic_with_funding, evaluate_rational_arithmetic,
+    evaluate_rational_arithmetic_with_funding, order_numbers, order_numbers_with_funding,
+    rational_arithmetic_bits, retain_boolean, retain_boolean_with_funding, ArithmeticOperator,
     BooleanConnective, IntegerArithmetic, OrderedOperands, OrderingOperator, RationalArithmetic,
 };
 pub use numeric_membership::{NumericMembershipFailure, NumericMembershipOperand};
@@ -282,14 +287,22 @@ pub use rational::{
 pub use reference::ObjectReference;
 pub use reservation::{Reservation, ReservationDenied};
 pub use text::{
-    admit_text, admit_text_reserved, compare_text, EmptyTextBounds, InvalidUtf8, NormalizationForm,
-    Text, TextNotAdmittedCause, TextPayload, TextPayloadError, TextProfile, TextProvenance,
-    TextReservationError, TextType, UNICODE_TEXT_DEFINITION, UNICODE_VERSION,
+    admit_text, admit_text_reserved, compare_text, compare_text_with_funding, EmptyTextBounds,
+    InvalidUtf8, NormalizationForm, Text, TextNotAdmittedCause, TextPayload, TextPayloadError,
+    TextProfile, TextProvenance, TextReservationError, TextType, UNICODE_TEXT_DEFINITION,
+    UNICODE_VERSION,
 };
+/// The native fallible shared owner used by retained Value payload nodes.
+/// Descriptor links retain their existing standard Arc type. This owner offers
+/// count/as_ptr/ptr_eq and shared Clone; it does not expose Weak pointers.
+pub use triomphe::Arc as ValueArc;
+
 pub use value::{
-    evaluate_record, evaluate_tuple, evaluate_union, fill_slots, from_admitted_slots, record,
-    retain_composite, tuple, union, Component, CompositeValue, ConstructionCause,
-    ConstructionRefusal, Deferred, EnumMember, EnumShape, FieldDeclaration, FieldExpression,
-    FieldValue, OptionValue, Presence, Timestamp, UnionMember, UnionValue, Uuid, Value, ValueType,
+    evaluate_record, evaluate_tuple, evaluate_union, fill_slots, from_admitted_slots,
+    from_admitted_slots_with_funding, record, record_with_funding, retain_composite,
+    retain_composite_with_funding, tuple, tuple_with_funding, union, union_with_funding, Component,
+    CompositeValue, ConstructionCause, ConstructionRefusal, Deferred, EnumMember, EnumShape,
+    FieldDeclaration, FieldExpression, FieldValue, OptionValue, Presence, Timestamp, UnionMember,
+    UnionValue, Uuid, Value, ValueType,
 };
 pub use value_funding::{compare_bytes_with_funding, ValueFundingError, ValueFundingRequest};

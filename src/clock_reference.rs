@@ -57,12 +57,27 @@ pub enum ClockPlaceReferenceError {
 /// order of FR-415 Behavior 6. The
 /// language defines no ordering operator over place ids; the order serves
 /// canonical collection order and state keys only.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ClockPlaceReference {
     universe: UniverseId,
     text: String,
 }
 
+impl Clone for ClockPlaceReference {
+    fn clone(&self) -> Self {
+        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+impl ClockPlaceReference {
+    pub(crate) fn copy_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        let universe = self.universe.copy_funded(funding)?;
+        let text = crate::identity_copy::copy_text_controlled(&self.text, funding)?;
+        Ok(Self { universe, text })
+    }
+}
 impl PartialEq for ClockPlaceReference {
     fn eq(&self, other: &Self) -> bool {
         self.text == other.text
@@ -182,6 +197,14 @@ struct ClockCopy<'a, R: ?Sized>(&'a mut R);
 impl<R: Reservation + ?Sized> crate::identity_copy::CopyControl<ReservationDenied>
     for ClockCopy<'_, R>
 {
+    fn initialize_payload(
+        &mut self,
+        bytes: usize,
+    ) -> Result<(), crate::IdentityCopyError<ReservationDenied>> {
+        self.0
+            .initialize_payload(bytes)
+            .map_err(crate::IdentityCopyError::Policy)
+    }
     #[implements("FR-418-AC-2", "FR-418-AC-10")]
     fn work(&mut self, _: u64) -> Result<(), crate::IdentityCopyError<ReservationDenied>> {
         Ok(())
