@@ -132,7 +132,7 @@ impl ValueType {
             }
             (Self::Text(left), Self::Text(right)) => left == right,
             (Self::Enum(left), Self::Enum(right)) => {
-                if left.is_ordered() != right.is_ordered() {
+                if left.is_ordered() != right.is_ordered() || left.variants.len() != right.variants.len() {
                     false
                 } else {
                     let mut a = left.variants();
@@ -442,13 +442,10 @@ mod tests {
     use crate::ieee::IeeeWidth;
     use crate::quantity::QuantityCarrier;
     use crate::text::TextProfile;
-    use crate::value_funding::{permitting, Funding};
-    use crate::ValueFundingError;
     use alloc::vec::Vec;
     use core::cell::Cell;
     use core::fmt;
     use core::hash::{Hash, Hasher};
-    use ix_trace_rs::implements;
     use ix_trace_rs::trace;
     use std::collections::hash_map::DefaultHasher;
 
