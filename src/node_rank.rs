@@ -4,10 +4,11 @@
 //! A rank table orders every structural identity reachable from its inputs in
 //! QSpec FR-322's componentwise order. A node enters the table after its
 //! nested nodes, so comparing it with an entry reads the nested nodes' order
-//! from the table instead of descending into them. Nodes are found by their
-//! sharing address, so a node whose storage is already in the table costs one
-//! lookup however deep it is. Every table and worklist reservation is
-//! presented to the caller's policy first.
+//! from the table instead of descending into them. Entries sit in a
+//! height-balanced tree and nodes are found by sharing address in a second
+//! one, so every search is logarithmic in the worst case, whatever order the
+//! inputs come in. Every reservation is presented to the caller's policy first
+//! with its kind and minimum byte amount.
 
 use alloc::vec::Vec;
 use core::{cmp::Ordering, marker::PhantomData};
@@ -18,6 +19,26 @@ use crate::identity_copy::{array_bytes, retype, IdentityCopyError};
 
 /// A rank table failed at the caller's policy or at a native reservation.
 pub type RankError<PolicyRefusal> = IdentityCopyError<PolicyRefusal>;
+
+/// The storage a rank-table reservation grows.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum RankReservation {
+    /// The entry list: one entry per distinct structural identity.
+    Entries,
+    /// The sharing-address index: one record per pointer-distinct node.
+    Addresses,
+    /// The traversal worklist of nodes waiting for their nested nodes.
+    Worklist,
+}
+
+/// One reservation a rank table is about to make.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct RankRequest {
+    /// The storage the reservation grows.
+    pub kind: RankReservation,
+    /// The minimum additional bytes of the reservation.
+    pub bytes: usize,
+}
 
 /// One direct path segment of a [`RankedNode`].
 #[derive(Clone, Copy, Debug)]
@@ -66,7 +87,36 @@ pub trait RankedNode {
     fn sharing_address(&self) -> *const ();
 }
 
-/// A dense rank, usable only with the table that produced it.
+/// The dense ranks of every structural identity reachable from a list of
+/// nodes, borrowed for `'k`. Equal nodes, whichever caller built them, share
+/// one rank index.
+///
+/// A node whose shared storage is in the table is ranked without allocating;
+/// any other node is ranked as a probe, which may allocate through the policy:
+///
+/// ```
+/// use filament_exact::{NodeKey, NodeRankTable, PathSegment, RankRequest};
+/// let leaf = |text: &str| NodeKey::new("p", vec![PathSegment::Text(text.into())], 0).unwrap();
+/// let (a, c) = (leaf("a"), leaf("c"));
+/// let mut accept = |_: RankRequest| Ok::<(), ()>(());
+/// let table = NodeRankTable::build([&c, &a], 2, &mut accept).unwrap();
+/// // A clone shares its storage, so it is a member.
+/// assert_eq!(table.rank_index(&c.clone()), Some(1));
+/// // An independently built equal key is a probe with the member's rank.
+/// assert_eq!(table.rank_probe_index(&leaf("c"), &mut accept), Ok(Some(1)));
+/// // A key equal to no member has no rank.
+/// assert_eq!(table.rank_index(&leaf("b")), None);
+/// assert_eq!(table.rank_probe_index(&leaf("b"), &mut accept), Ok(None));
+/// ```
+pub struct NodeRankTable<'k, N: ?Sized> {
+    entries: Vec<Entry<'k, N>>,
+    addresses: Vec<AddressRecord>,
+    root: usize,
+    address_root: usize,
+    head: usize,
+}
+
+/// A dense rank, usable only with the table view that produced it.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Rank<'t> {
     index: usize,
@@ -80,41 +130,39 @@ impl Rank<'_> {
     }
 }
 
-/// The ranks of every structural identity reachable from a list of nodes.
-///
-/// Equal nodes, whichever caller built them, share one rank. The table borrows
-/// its input nodes for `'k`; its ranks carry the brand `'t` of the scope that
-/// built it, so ranks of two tables cannot be compared:
+/// A branded view of a [`NodeRankTable`]: its ranks carry the brand `'t` of
+/// the scope that lent the view, so ranks of two views cannot be compared:
 ///
 /// ```compile_fail
-/// use filament_exact::{with_node_ranks, NodeKey, PathSegment};
+/// use filament_exact::{with_node_ranks, NodeKey, PathSegment, RankRequest};
 /// let key = NodeKey::new("p", vec![PathSegment::Text("a".into())], 0).unwrap();
-/// let mut accept = |_: usize| Ok::<(), ()>(());
-/// let _ = with_node_ranks([&key], &mut accept, |outer, accept| {
+/// let mut accept = |_: RankRequest| Ok::<(), ()>(());
+/// let _ = with_node_ranks([&key], 0, &mut accept, |outer, accept| {
 ///     let x = outer.rank(&key).unwrap();
-///     with_node_ranks([&key], accept, |inner, _| {
+///     with_node_ranks([&key], 0, accept, |inner, _| {
 ///         let y = inner.rank(&key).unwrap();
 ///         x < y
 ///     })
 /// });
 /// ```
-pub struct NodeRanks<'k, 't, N: ?Sized> {
-    table: Table<'k, N>,
+pub struct NodeRanks<'r, 't, N: ?Sized> {
+    table: &'r NodeRankTable<'r, N>,
     brand: PhantomData<&'t mut &'t ()>,
 }
 
 /// Build the rank table of `inputs` and every node reachable from them, and
-/// lend it, with `policy`, to `use_ranks`. `policy` sees each internal
-/// reservation's minimum additional byte request before it is made; its
-/// refusal is returned unchanged, and no table is built.
+/// lend a branded view of it, with `policy`, to `use_ranks`. `capacity` nodes
+/// are reserved up front. `policy` sees each reservation's kind and minimum
+/// additional bytes before it is made; its refusal is returned unchanged, and
+/// no table is built.
 ///
 /// ```
-/// use filament_exact::{with_node_ranks, NodeKey, PathSegment};
+/// use filament_exact::{with_node_ranks, NodeKey, PathSegment, RankRequest};
 /// let leaf = |text: &str| NodeKey::new("p", vec![PathSegment::Text(text.into())], 0).unwrap();
 /// let (a, b) = (leaf("a"), leaf("b"));
 /// let derived = NodeKey::new("p", vec![PathSegment::Node(b.clone())], 0).unwrap();
-/// let mut accept = |_: usize| Ok::<(), ()>(());
-/// let indices = with_node_ranks([&derived, &a], &mut accept, |ranks, accept| {
+/// let mut accept = |_: RankRequest| Ok::<(), ()>(());
+/// let indices = with_node_ranks([&derived, &a], 0, &mut accept, |ranks, accept| {
 ///     // An independently built equal key is ranked as a probe.
 ///     let probe = ranks.rank_probe(&leaf("b"), accept).unwrap();
 ///     assert_eq!(probe, ranks.rank(&b));
@@ -126,77 +174,124 @@ pub struct NodeRanks<'k, 't, N: ?Sized> {
 #[implements("FR-389-AC-16")]
 pub fn with_node_ranks<'k, N, P, E, R>(
     inputs: impl IntoIterator<Item = &'k N>,
+    capacity: usize,
     policy: &mut P,
-    use_ranks: impl for<'t> FnOnce(NodeRanks<'k, 't, N>, &mut P) -> R,
+    use_ranks: impl for<'r, 't> FnOnce(NodeRanks<'r, 't, N>, &mut P) -> R,
 ) -> Result<R, RankError<E>>
 where
     N: RankedNode + ?Sized + 'k,
-    P: FnMut(usize) -> Result<(), E>,
+    P: FnMut(RankRequest) -> Result<(), E>,
 {
-    let table = Table::build(inputs, policy, &mut |_| true)?;
-    Ok(use_ranks(
-        NodeRanks {
-            table,
-            brand: PhantomData,
-        },
-        policy,
-    ))
+    let table = NodeRankTable::build(inputs, capacity, policy)?;
+    Ok(table.with_ranks(|ranks| use_ranks(ranks, policy)))
 }
 
-impl<'k, 't, N: RankedNode + ?Sized> NodeRanks<'k, 't, N> {
+impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
+    /// Build the rank table of `inputs` and every node reachable from them,
+    /// reserving room for `capacity` nodes up front. `policy` sees each
+    /// reservation's kind and minimum additional bytes before it is made; its
+    /// refusal is returned unchanged, and no table is built.
+    #[implements("FR-389-AC-16")]
+    pub fn build<P, E>(
+        inputs: impl IntoIterator<Item = &'k N>,
+        capacity: usize,
+        policy: &mut P,
+    ) -> Result<Self, RankError<E>>
+    where
+        P: FnMut(RankRequest) -> Result<(), E>,
+    {
+        Self::build_with_native_hook(inputs, capacity, policy, &mut |_| true)
+    }
+
     /// The number of distinct structural identities in the table.
     pub fn len(&self) -> usize {
-        self.table.entries.len()
+        self.entries.len()
     }
 
     /// Whether the table holds no identity.
     pub fn is_empty(&self) -> bool {
-        self.table.entries.is_empty()
+        self.entries.is_empty()
+    }
+
+    /// The rank index of a node whose shared storage is in the table, found
+    /// by sharing address without allocating or comparing nodes; `None` for
+    /// any other node.
+    #[implements("FR-389-AC-16")]
+    pub fn rank_index(&self, node: &N) -> Option<usize> {
+        let entry = find_address(&self.addresses, self.address_root, address(node))?;
+        Some(self.entries[entry].rank)
+    }
+
+    /// The rank index of the table identity equal to `probe`, or `None` when
+    /// no identity equals it. Only the probe's nodes whose storage is not in
+    /// the table are visited; `policy` sees each reservation first.
+    #[implements("FR-389-AC-16")]
+    pub fn rank_probe_index<P, E>(
+        &self,
+        probe: &N,
+        policy: &mut P,
+    ) -> Result<Option<usize>, RankError<E>>
+    where
+        P: FnMut(RankRequest) -> Result<(), E>,
+    {
+        self.rank_probe_with_native_hook(probe, policy, &mut |_| true)
+    }
+
+    /// Lend a branded view of this table to `use_ranks`.
+    #[implements("FR-389-AC-17")]
+    pub fn with_ranks<R>(
+        &self,
+        use_ranks: impl for<'r, 't> FnOnce(NodeRanks<'r, 't, N>) -> R,
+    ) -> R {
+        use_ranks(NodeRanks {
+            table: self,
+            brand: PhantomData,
+        })
+    }
+}
+
+impl<'t, N: RankedNode + ?Sized> NodeRanks<'_, 't, N> {
+    /// The unbranded table this view lends.
+    pub fn table(&self) -> &NodeRankTable<'_, N> {
+        self.table
+    }
+
+    /// The number of distinct structural identities in the table.
+    pub fn len(&self) -> usize {
+        self.table.len()
+    }
+
+    /// Whether the table holds no identity.
+    pub fn is_empty(&self) -> bool {
+        self.table.is_empty()
     }
 
     /// The rank of a node whose shared storage is in the table, found without
-    /// allocating or comparing; `None` for any other node.
-    #[implements("FR-389-AC-16")]
+    /// allocating or comparing nodes; `None` for any other node.
+    #[implements("FR-389-AC-17")]
     pub fn rank(&self, node: &N) -> Option<Rank<'t>> {
-        let entry = self.table.addresses.get(address(node))?;
-        Some(self.brand(entry))
+        self.table.rank_index(node).map(brand)
     }
 
     /// The rank of the table identity equal to `probe`, or `None` when no
-    /// identity equals it. Only the probe's nodes whose storage is not in the
-    /// table are visited; `policy` sees each reservation first.
-    #[implements("FR-389-AC-16")]
+    /// identity equals it. See [`NodeRankTable::rank_probe_index`].
+    #[implements("FR-389-AC-17")]
     pub fn rank_probe<P, E>(
         &self,
         probe: &N,
         policy: &mut P,
     ) -> Result<Option<Rank<'t>>, RankError<E>>
     where
-        P: FnMut(usize) -> Result<(), E>,
+        P: FnMut(RankRequest) -> Result<(), E>,
     {
-        self.rank_probe_with_native_hook(probe, policy, &mut |_| true)
+        Ok(self.table.rank_probe_index(probe, policy)?.map(brand))
     }
+}
 
-    fn rank_probe_with_native_hook<P, E>(
-        &self,
-        probe: &N,
-        policy: &mut P,
-        native: &mut impl FnMut(usize) -> bool,
-    ) -> Result<Option<Rank<'t>>, RankError<E>>
-    where
-        P: FnMut(usize) -> Result<(), E>,
-    {
-        Ok(self
-            .table
-            .probe(probe, policy, native)?
-            .map(|entry| self.brand(entry)))
-    }
-
-    fn brand(&self, entry: usize) -> Rank<'t> {
-        Rank {
-            index: self.table.entries[entry].rank,
-            brand: PhantomData,
-        }
+fn brand<'t>(index: usize) -> Rank<'t> {
+    Rank {
+        index,
+        brand: PhantomData,
     }
 }
 
@@ -225,180 +320,355 @@ pub(crate) mod work_probe {
         WORK.with(Cell::get)
     }
 
-    pub(super) fn step() {
-        WORK.with(|work| work.set(work.get() + 1));
+    pub(super) fn add(steps: usize) {
+        WORK.with(|work| work.set(work.get() + steps));
     }
 }
 
-fn step() {
+/// Count `steps` units of work: a tree level, a segment pair, a compared
+/// byte, a relabelled entry or a traversal visit.
+fn work(steps: usize) {
     #[cfg(test)]
-    work_probe::step();
+    work_probe::add(steps);
+    #[cfg(not(test))]
+    let _ = steps;
 }
 
-/// Reserve `additional` items in `list`, presenting the byte request first.
+/// Compare two strings, counting the bytes a comparison may read.
+fn compare_text(left: &str, right: &str) -> Ordering {
+    work(left.len().min(right.len()));
+    left.cmp(right)
+}
+
+/// Reserve `additional` items in `list`, presenting the request first.
 #[implements("FR-389-AC-16")]
 fn reserve<T, E>(
     list: &mut Vec<T>,
+    kind: RankReservation,
     additional: usize,
-    policy: &mut impl FnMut(usize) -> Result<(), E>,
+    policy: &mut impl FnMut(RankRequest) -> Result<(), E>,
     native: &mut impl FnMut(usize) -> bool,
 ) -> Result<(), RankError<E>> {
-    let requested = array_bytes::<T>(additional).map_err(retype)?;
-    policy(requested).map_err(IdentityCopyError::Policy)?;
-    if !native(requested) {
-        return Err(IdentityCopyError::Allocation { requested });
+    let bytes = array_bytes::<T>(additional).map_err(retype)?;
+    policy(RankRequest { kind, bytes }).map_err(IdentityCopyError::Policy)?;
+    if !native(bytes) {
+        return Err(IdentityCopyError::Allocation { requested: bytes });
     }
     list.try_reserve_exact(additional)
-        .map_err(|_| IdentityCopyError::Allocation { requested })
+        .map_err(|_| IdentityCopyError::Allocation { requested: bytes })
 }
 
 /// Push `item`, doubling the reservation from four when the list is full.
 fn push<T, E>(
     list: &mut Vec<T>,
+    kind: RankReservation,
     item: T,
-    policy: &mut impl FnMut(usize) -> Result<(), E>,
+    policy: &mut impl FnMut(RankRequest) -> Result<(), E>,
     native: &mut impl FnMut(usize) -> bool,
 ) -> Result<(), RankError<E>> {
     if list.len() == list.capacity() {
         let additional = list.capacity().max(MINIMUM_CAPACITY);
-        reserve(list, additional, policy, native)?;
+        reserve(list, kind, additional, policy, native)?;
     }
     list.push(item);
     Ok(())
 }
 
-/// An open-addressing map from sharing address to an entry index.
-struct AddressTable {
-    slots: Vec<Option<(usize, usize)>>,
-    len: usize,
+/// Height-balanced tree links stored beside each record.
+#[derive(Clone, Copy)]
+struct Links {
+    left: usize,
+    right: usize,
+    parent: usize,
+    height: u8,
 }
 
-impl AddressTable {
-    const fn new() -> Self {
+impl Links {
+    const fn leaf(parent: usize) -> Self {
         Self {
-            slots: Vec::new(),
-            len: 0,
+            left: NONE,
+            right: NONE,
+            parent,
+            height: 1,
         }
     }
+}
 
-    fn home(address: usize, mask: usize) -> usize {
-        let mixed = (address as u64 >> 3).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        (mixed >> 32) as usize & mask
+trait Linked {
+    fn links(&self) -> &Links;
+    fn links_mut(&mut self) -> &mut Links;
+}
+
+fn height<T: Linked>(nodes: &[T], at: usize) -> u8 {
+    if at == NONE {
+        0
+    } else {
+        nodes[at].links().height
     }
+}
 
-    fn get(&self, address: usize) -> Option<usize> {
-        let mask = self.slots.len().checked_sub(1)?;
-        let mut at = Self::home(address, mask);
-        loop {
-            match self.slots[at] {
-                None => return None,
-                Some((key, value)) if key == address => return Some(value),
-                Some(_) => at = (at + 1) & mask,
+fn update_height<T: Linked>(nodes: &mut [T], at: usize) {
+    let links = *nodes[at].links();
+    nodes[at].links_mut().height = height(nodes, links.left).max(height(nodes, links.right)) + 1;
+}
+
+/// Replace `old` by `new` as the child of `parent`, or as the root.
+fn replace_child<T: Linked>(
+    nodes: &mut [T],
+    root: &mut usize,
+    parent: usize,
+    old: usize,
+    new: usize,
+) {
+    if parent == NONE {
+        *root = new;
+    } else if nodes[parent].links().left == old {
+        nodes[parent].links_mut().left = new;
+    } else {
+        nodes[parent].links_mut().right = new;
+    }
+}
+
+/// Rotate the subtree at `top` toward `left` and return its new top.
+fn rotate<T: Linked>(nodes: &mut [T], root: &mut usize, top: usize, left: bool) -> usize {
+    let parent = nodes[top].links().parent;
+    let lifted = if left {
+        nodes[top].links().right
+    } else {
+        nodes[top].links().left
+    };
+    let moved = if left {
+        nodes[lifted].links().left
+    } else {
+        nodes[lifted].links().right
+    };
+    if left {
+        nodes[top].links_mut().right = moved;
+        nodes[lifted].links_mut().left = top;
+    } else {
+        nodes[top].links_mut().left = moved;
+        nodes[lifted].links_mut().right = top;
+    }
+    if moved != NONE {
+        nodes[moved].links_mut().parent = top;
+    }
+    nodes[top].links_mut().parent = lifted;
+    nodes[lifted].links_mut().parent = parent;
+    replace_child(nodes, root, parent, top, lifted);
+    update_height(nodes, top);
+    update_height(nodes, lifted);
+    lifted
+}
+
+/// Attach the leaf `new` under `parent` and restore balance up to the root.
+/// The tree's height stays within 1.45 log₂ of its size.
+#[implements("FR-389-AC-16")]
+fn attach<T: Linked>(nodes: &mut [T], root: &mut usize, parent: usize, left: bool, new: usize) {
+    *nodes[new].links_mut() = Links::leaf(parent);
+    if parent == NONE {
+        *root = new;
+        return;
+    }
+    if left {
+        nodes[parent].links_mut().left = new;
+    } else {
+        nodes[parent].links_mut().right = new;
+    }
+    let mut at = parent;
+    while at != NONE {
+        work(1);
+        update_height(nodes, at);
+        let links = *nodes[at].links();
+        let (low, high) = (height(nodes, links.left), height(nodes, links.right));
+        if low > high + 1 {
+            let child = links.left;
+            let inner = *nodes[child].links();
+            if height(nodes, inner.left) < height(nodes, inner.right) {
+                rotate(nodes, root, child, true);
             }
-        }
-    }
-
-    /// Insert an address known to be absent, growing at half load.
-    fn insert<E>(
-        &mut self,
-        address: usize,
-        value: usize,
-        policy: &mut impl FnMut(usize) -> Result<(), E>,
-        native: &mut impl FnMut(usize) -> bool,
-    ) -> Result<(), RankError<E>> {
-        let needed = self.len.checked_add(1).and_then(|len| len.checked_mul(2));
-        if needed.is_none_or(|needed| needed > self.slots.len()) {
-            let capacity = self
-                .slots
-                .len()
-                .checked_mul(2)
-                .ok_or(IdentityCopyError::Capacity {
-                    requested: usize::MAX,
-                })?
-                .max(16);
-            let mut slots = Vec::new();
-            reserve(&mut slots, capacity, policy, native)?;
-            slots.resize(capacity, None);
-            for (key, value) in core::mem::take(&mut self.slots).into_iter().flatten() {
-                Self::place(&mut slots, key, value);
+            at = rotate(nodes, root, at, false);
+        } else if high > low + 1 {
+            let child = links.right;
+            let inner = *nodes[child].links();
+            if height(nodes, inner.right) < height(nodes, inner.left) {
+                rotate(nodes, root, child, false);
             }
-            self.slots = slots;
+            at = rotate(nodes, root, at, true);
         }
-        Self::place(&mut self.slots, address, value);
-        self.len += 1;
-        Ok(())
+        at = nodes[at].links().parent;
     }
+}
 
-    fn place(slots: &mut [Option<(usize, usize)>], address: usize, value: usize) {
-        let mask = slots.len() - 1;
-        let mut at = Self::home(address, mask);
-        while slots[at].is_some() {
-            at = (at + 1) & mask;
-        }
-        slots[at] = Some((address, value));
+/// One sharing address and the entry (or probe result) it maps to.
+struct AddressRecord {
+    address: usize,
+    value: usize,
+    links: Links,
+}
+
+impl Linked for AddressRecord {
+    fn links(&self) -> &Links {
+        &self.links
     }
+    fn links_mut(&mut self) -> &mut Links {
+        &mut self.links
+    }
+}
+
+fn find_address(records: &[AddressRecord], root: usize, address: usize) -> Option<usize> {
+    let mut at = root;
+    while at != NONE {
+        work(1);
+        let record = &records[at];
+        at = match address.cmp(&record.address) {
+            Ordering::Equal => return Some(record.value),
+            Ordering::Less => record.links.left,
+            Ordering::Greater => record.links.right,
+        };
+    }
+    None
+}
+
+/// Record an address known to be absent.
+fn insert_address<E>(
+    records: &mut Vec<AddressRecord>,
+    root: &mut usize,
+    address: usize,
+    value: usize,
+    policy: &mut impl FnMut(RankRequest) -> Result<(), E>,
+    native: &mut impl FnMut(usize) -> bool,
+) -> Result<(), RankError<E>> {
+    let (mut parent, mut left, mut at) = (NONE, false, *root);
+    while at != NONE {
+        work(1);
+        parent = at;
+        left = address < records[at].address;
+        at = if left {
+            records[at].links.left
+        } else {
+            records[at].links.right
+        };
+    }
+    let new = records.len();
+    push(
+        records,
+        RankReservation::Addresses,
+        AddressRecord {
+            address,
+            value,
+            links: Links::leaf(parent),
+        },
+        policy,
+        native,
+    )?;
+    attach(records, root, parent, left, new);
+    Ok(())
 }
 
 struct Entry<'k, N: ?Sized> {
     node: &'k N,
-    left: usize,
-    right: usize,
-    parent: usize,
+    links: Links,
     /// The neighbours in rank order.
     previous: usize,
     next: usize,
-    priority: u64,
     /// Order-maintenance label: entries' labels increase in rank order.
     label: u64,
     rank: usize,
 }
 
-/// A treap of distinct identities in rank order, with an order list whose
-/// labels compare two entries in constant time while entries are inserted.
-struct Table<'k, N: ?Sized> {
-    entries: Vec<Entry<'k, N>>,
-    addresses: AddressTable,
-    root: usize,
-    head: usize,
-    random: u64,
+impl<N: ?Sized> Linked for Entry<'_, N> {
+    fn links(&self) -> &Links {
+        &self.links
+    }
+    fn links_mut(&mut self) -> &mut Links {
+        &mut self.links
+    }
 }
 
-impl<'k, N: RankedNode + ?Sized> Table<'k, N> {
-    #[implements("FR-389-AC-16")]
-    fn build<E>(
+/// Where a node absent from the order tree would be attached.
+struct Slot {
+    parent: usize,
+    left: bool,
+    previous: usize,
+    next: usize,
+}
+
+impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
+    fn build_with_native_hook<E>(
         inputs: impl IntoIterator<Item = &'k N>,
-        policy: &mut impl FnMut(usize) -> Result<(), E>,
+        capacity: usize,
+        policy: &mut impl FnMut(RankRequest) -> Result<(), E>,
         native: &mut impl FnMut(usize) -> bool,
     ) -> Result<Self, RankError<E>> {
         let mut table = Self {
             entries: Vec::new(),
-            addresses: AddressTable::new(),
+            addresses: Vec::new(),
             root: NONE,
+            address_root: NONE,
             head: NONE,
-            random: 0x9e37_79b9_7f4a_7c15,
         };
+        if capacity > 0 {
+            reserve(
+                &mut table.addresses,
+                RankReservation::Addresses,
+                capacity,
+                policy,
+                native,
+            )?;
+            reserve(
+                &mut table.entries,
+                RankReservation::Entries,
+                capacity,
+                policy,
+                native,
+            )?;
+        }
         let mut pending: Vec<(&'k N, bool)> = Vec::new();
         for input in inputs {
-            if table.addresses.get(address(input)).is_some() {
+            if table.find(input).is_some() {
                 continue;
             }
-            push(&mut pending, (input, false), policy, native)?;
+            push(
+                &mut pending,
+                RankReservation::Worklist,
+                (input, false),
+                policy,
+                native,
+            )?;
             while let Some((node, finish)) = pending.pop() {
-                let at = address(node);
-                if table.addresses.get(at).is_some() {
+                if table.find(node).is_some() {
                     continue;
                 }
                 if finish {
                     let entry = table.insert(node, policy, native)?;
-                    table.addresses.insert(at, entry, policy, native)?;
+                    insert_address(
+                        &mut table.addresses,
+                        &mut table.address_root,
+                        address(node),
+                        entry,
+                        policy,
+                        native,
+                    )?;
                     continue;
                 }
-                push(&mut pending, (node, true), policy, native)?;
+                push(
+                    &mut pending,
+                    RankReservation::Worklist,
+                    (node, true),
+                    policy,
+                    native,
+                )?;
                 for segment in node.segments() {
-                    step();
+                    work(1);
                     if let RankedSegment::Child(child) = segment {
-                        if table.addresses.get(address(child)).is_none() {
-                            push(&mut pending, (child, false), policy, native)?;
+                        if table.find(child).is_none() {
+                            push(
+                                &mut pending,
+                                RankReservation::Worklist,
+                                (child, false),
+                                policy,
+                                native,
+                            )?;
                         }
                     }
                 }
@@ -406,7 +676,7 @@ impl<'k, N: RankedNode + ?Sized> Table<'k, N> {
         }
         let (mut at, mut rank) = (table.head, 0);
         while at != NONE {
-            step();
+            work(1);
             table.entries[at].rank = rank;
             rank += 1;
             at = table.entries[at].next;
@@ -414,14 +684,18 @@ impl<'k, N: RankedNode + ?Sized> Table<'k, N> {
         Ok(table)
     }
 
-    /// The order label of a node already in the table, by sharing address.
+    /// The entry of a node already in the table, by sharing address.
+    fn find(&self, node: &N) -> Option<usize> {
+        find_address(&self.addresses, self.address_root, address(node))
+    }
+
     fn label_of(&self, node: &N) -> Option<u64> {
-        let entry = self.addresses.get(address(node))?;
-        Some(self.entries[entry].label)
+        Some(self.entries[self.find(node)?].label)
     }
 
     /// The order of `node` against entry `at`. A nested node of `node` is
-    /// resolved by `resolve`; `None` when one has no table identity.
+    /// resolved to a label by `resolve`; `None` when one has no identity in
+    /// the table.
     #[implements("FR-389-AC-16")]
     fn compare(
         &self,
@@ -429,14 +703,15 @@ impl<'k, N: RankedNode + ?Sized> Table<'k, N> {
         at: usize,
         resolve: &impl Fn(&N) -> Option<u64>,
     ) -> Option<Ordering> {
+        work(1);
         let other = self.entries[at].node;
-        let package = node.package().cmp(other.package());
+        let package = compare_text(node.package(), other.package());
         if package.is_ne() {
             return Some(package);
         }
         let (mut left, mut right) = (node.segments(), other.segments());
         loop {
-            step();
+            work(1);
             let order = match (left.next(), right.next()) {
                 (None, None) => return Some(node.ordinal().cmp(&other.ordinal())),
                 (None, Some(_)) => return Some(Ordering::Less),
@@ -453,7 +728,7 @@ impl<'k, N: RankedNode + ?Sized> Table<'k, N> {
                             text: y,
                             number: n,
                         },
-                    ) => a.cmp(&b).then_with(|| x.cmp(y)).then(m.cmp(&n)),
+                    ) => a.cmp(&b).then_with(|| compare_text(x, y)).then(m.cmp(&n)),
                     (RankedSegment::Leaf { kind, .. }, RankedSegment::Child(_)) => {
                         kind.cmp(&N::CHILD_KIND).then(Ordering::Less)
                     }
@@ -471,7 +746,7 @@ impl<'k, N: RankedNode + ?Sized> Table<'k, N> {
         }
     }
 
-    /// The entry equal to `node`, or the in-order neighbours where it belongs.
+    /// The entry equal to `node`, or the place it belongs in the order tree.
     fn search(
         &self,
         node: &N,
@@ -491,12 +766,12 @@ impl<'k, N: RankedNode + ?Sized> Table<'k, N> {
                 Ordering::Less => {
                     slot.left = true;
                     slot.next = at;
-                    at = self.entries[at].left;
+                    at = self.entries[at].links.left;
                 }
                 Ordering::Greater => {
                     slot.left = false;
                     slot.previous = at;
-                    at = self.entries[at].right;
+                    at = self.entries[at].links.right;
                 }
             }
         }
@@ -508,7 +783,7 @@ impl<'k, N: RankedNode + ?Sized> Table<'k, N> {
     fn insert<E>(
         &mut self,
         node: &'k N,
-        policy: &mut impl FnMut(usize) -> Result<(), E>,
+        policy: &mut impl FnMut(RankRequest) -> Result<(), E>,
         native: &mut impl FnMut(usize) -> bool,
     ) -> Result<usize, RankError<E>> {
         let found = self
@@ -518,33 +793,21 @@ impl<'k, N: RankedNode + ?Sized> Table<'k, N> {
             Ok(entry) => return Ok(entry),
             Err(slot) => slot,
         };
-        self.random ^= self.random << 13;
-        self.random ^= self.random >> 7;
-        self.random ^= self.random << 17;
         let entry = self.entries.len();
         push(
             &mut self.entries,
+            RankReservation::Entries,
             Entry {
                 node,
-                left: NONE,
-                right: NONE,
-                parent: slot.parent,
+                links: Links::leaf(slot.parent),
                 previous: slot.previous,
                 next: slot.next,
-                priority: self.random,
                 label: 0,
                 rank: 0,
             },
             policy,
             native,
         )?;
-        if slot.parent == NONE {
-            self.root = entry;
-        } else if slot.left {
-            self.entries[slot.parent].left = entry;
-        } else {
-            self.entries[slot.parent].right = entry;
-        }
         if slot.previous == NONE {
             self.head = entry;
         } else {
@@ -553,24 +816,26 @@ impl<'k, N: RankedNode + ?Sized> Table<'k, N> {
         if slot.next != NONE {
             self.entries[slot.next].previous = entry;
         }
-        self.label(entry)
-            .map_err(|()| IdentityCopyError::Capacity {
+        if self.label(entry).is_none() {
+            return Err(IdentityCopyError::Capacity {
                 requested: usize::MAX,
-            })?;
-        loop {
-            let parent = self.entries[entry].parent;
-            if parent == NONE || self.entries[parent].priority >= self.entries[entry].priority {
-                break;
-            }
-            self.rotate_up(entry);
+            });
         }
+        attach(
+            &mut self.entries,
+            &mut self.root,
+            slot.parent,
+            slot.left,
+            entry,
+        );
         Ok(entry)
     }
 
     /// Give a newly linked entry a label between its neighbours, spreading
     /// the labels of the smallest sparse enclosing range when they touch.
+    /// `None` when the label space is exhausted.
     #[implements("FR-389-AC-16")]
-    fn label(&mut self, entry: usize) -> Result<(), ()> {
+    fn label(&mut self, entry: usize) -> Option<()> {
         let previous = self.entries[entry].previous;
         let next = self.entries[entry].next;
         let low = if previous == NONE {
@@ -585,7 +850,7 @@ impl<'k, N: RankedNode + ?Sized> Table<'k, N> {
         };
         if high - low >= 2 {
             self.entries[entry].label = low + (high - low) / 2;
-            return Ok(());
+            return Some(());
         }
         let (mut first, mut last, mut count) = (entry, entry, 1_u64);
         // The density allowed in a range of 2^bits labels is 1.6^bits, held
@@ -594,14 +859,14 @@ impl<'k, N: RankedNode + ?Sized> Table<'k, N> {
         for bits in 1..=63_u32 {
             density = density * 8 / 5;
             let size = 1_u64 << bits;
-            let start = (low & !(size - 1)).max(1);
-            let end = (low & !(size - 1)) + size;
+            let base = low & !(size - 1);
+            let (start, end) = (base.max(1), base + size);
             loop {
                 let before = self.entries[first].previous;
                 if before == NONE || self.entries[before].label < start {
                     break;
                 }
-                step();
+                work(1);
                 first = before;
                 count += 1;
             }
@@ -610,7 +875,7 @@ impl<'k, N: RankedNode + ?Sized> Table<'k, N> {
                 if after == NONE || self.entries[after].label >= end {
                     break;
                 }
-                step();
+                work(1);
                 last = after;
                 count += 1;
             }
@@ -619,47 +884,17 @@ impl<'k, N: RankedNode + ?Sized> Table<'k, N> {
                 let spacing = span / count;
                 let (mut at, mut label) = (first, start);
                 loop {
-                    step();
+                    work(1);
                     self.entries[at].label = label;
                     if at == last {
-                        return Ok(());
+                        return Some(());
                     }
                     label += spacing;
                     at = self.entries[at].next;
                 }
             }
         }
-        Err(())
-    }
-
-    fn rotate_up(&mut self, child: usize) {
-        step();
-        let parent = self.entries[child].parent;
-        let grand = self.entries[parent].parent;
-        if self.entries[parent].left == child {
-            let moved = self.entries[child].right;
-            self.entries[parent].left = moved;
-            if moved != NONE {
-                self.entries[moved].parent = parent;
-            }
-            self.entries[child].right = parent;
-        } else {
-            let moved = self.entries[child].left;
-            self.entries[parent].right = moved;
-            if moved != NONE {
-                self.entries[moved].parent = parent;
-            }
-            self.entries[child].left = parent;
-        }
-        self.entries[parent].parent = child;
-        self.entries[child].parent = grand;
-        if grand == NONE {
-            self.root = child;
-        } else if self.entries[grand].left == parent {
-            self.entries[grand].left = child;
-        } else {
-            self.entries[grand].right = child;
-        }
+        None
     }
 
     /// The entry equal to `probe`, visiting only probe nodes whose storage is
@@ -668,26 +903,33 @@ impl<'k, N: RankedNode + ?Sized> Table<'k, N> {
     fn probe<'p, E>(
         &self,
         probe: &'p N,
-        policy: &mut impl FnMut(usize) -> Result<(), E>,
+        policy: &mut impl FnMut(RankRequest) -> Result<(), E>,
         native: &mut impl FnMut(usize) -> bool,
     ) -> Result<Option<usize>, RankError<E>> {
-        if let Some(entry) = self.addresses.get(address(probe)) {
+        if let Some(entry) = self.find(probe) {
             return Ok(Some(entry));
         }
-        let mut local = AddressTable::new();
+        let mut local: Vec<AddressRecord> = Vec::new();
+        let mut local_root = NONE;
         let mut pending: Vec<(&'p N, bool)> = Vec::new();
-        push(&mut pending, (probe, false), policy, native)?;
+        push(
+            &mut pending,
+            RankReservation::Worklist,
+            (probe, false),
+            policy,
+            native,
+        )?;
         while let Some((node, finish)) = pending.pop() {
             let at = address(node);
-            if self.addresses.get(at).is_some() || local.get(at).is_some() {
+            if self.find(node).is_some() || find_address(&local, local_root, at).is_some() {
                 continue;
             }
             if finish {
                 let resolve = |child: &N| {
-                    let at = address(child);
-                    let entry = match self.addresses.get(at) {
+                    let entry = match self.find(child) {
                         Some(entry) => entry,
-                        None => local.get(at).filter(|entry| *entry != NONE)?,
+                        None => find_address(&local, local_root, address(child))
+                            .filter(|entry| *entry != NONE)?,
                     };
                     Some(self.entries[entry].label)
                 };
@@ -695,36 +937,53 @@ impl<'k, N: RankedNode + ?Sized> Table<'k, N> {
                     Some(Ok(entry)) => entry,
                     Some(Err(_)) | None => NONE,
                 };
-                local.insert(at, entry, policy, native)?;
+                insert_address(&mut local, &mut local_root, at, entry, policy, native)?;
                 continue;
             }
-            push(&mut pending, (node, true), policy, native)?;
+            push(
+                &mut pending,
+                RankReservation::Worklist,
+                (node, true),
+                policy,
+                native,
+            )?;
             for segment in node.segments() {
-                step();
+                work(1);
                 if let RankedSegment::Child(child) = segment {
-                    let at = address(child);
-                    if self.addresses.get(at).is_none() && local.get(at).is_none() {
-                        push(&mut pending, (child, false), policy, native)?;
+                    if self.find(child).is_none()
+                        && find_address(&local, local_root, address(child)).is_none()
+                    {
+                        push(
+                            &mut pending,
+                            RankReservation::Worklist,
+                            (child, false),
+                            policy,
+                            native,
+                        )?;
                     }
                 }
             }
         }
-        Ok(local.get(address(probe)).filter(|entry| *entry != NONE))
+        Ok(find_address(&local, local_root, address(probe)).filter(|entry| *entry != NONE))
     }
-}
 
-/// Where a node absent from the treap would be attached.
-struct Slot {
-    parent: usize,
-    left: bool,
-    previous: usize,
-    next: usize,
+    fn rank_probe_with_native_hook<E>(
+        &self,
+        probe: &N,
+        policy: &mut impl FnMut(RankRequest) -> Result<(), E>,
+        native: &mut impl FnMut(usize) -> bool,
+    ) -> Result<Option<usize>, RankError<E>> {
+        Ok(self
+            .probe(probe, policy, native)?
+            .map(|entry| self.entries[entry].rank))
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::{string::ToString, vec::Vec};
+    use alloc::{format, string::ToString, vec::Vec};
     use std::collections::hash_map::DefaultHasher;
+    use std::collections::HashSet;
     use std::hash::{Hash, Hasher};
 
     use ix_trace_rs::trace;
@@ -732,8 +991,8 @@ mod tests {
     use super::*;
     use crate::node::{construction_probe, NodeKey, PathSegment};
 
-    /// The constant of FR-389-AC-16's linear work bound in this
-    /// implementation's counted steps.
+    /// The constant of FR-389-AC-16's linear work bound in the counted units
+    /// described in TC-967.
     const WORK_FACTOR: usize = 8;
 
     fn key(package: &str, path: Vec<PathSegment>, ordinal: u64) -> NodeKey {
@@ -744,11 +1003,11 @@ mod tests {
         PathSegment::Text(value.to_string())
     }
 
-    fn log_bound(entries: usize) -> usize {
-        (usize::BITS - entries.leading_zeros()) as usize
+    fn log_bound(nodes: usize) -> usize {
+        (usize::BITS - nodes.leading_zeros()) as usize
     }
 
-    fn accept(_: usize) -> Result<(), ()> {
+    fn accept(_: RankRequest) -> Result<(), ()> {
         Ok(())
     }
 
@@ -756,6 +1015,39 @@ mod tests {
         let mut hasher = DefaultHasher::new();
         key.hash(&mut hasher);
         hasher.finish()
+    }
+
+    /// The pointer-distinct nodes reachable from `roots` and not in `known`,
+    /// and their summed weight (1 + direct segments + package and text bytes).
+    fn weight(roots: &[&NodeKey], known: &HashSet<usize>) -> (HashSet<usize>, usize) {
+        let mut seen = HashSet::new();
+        let mut pending: Vec<&NodeKey> = roots.to_vec();
+        let mut total = 0;
+        while let Some(node) = pending.pop() {
+            let at = address(node);
+            if known.contains(&at) || !seen.insert(at) {
+                continue;
+            }
+            total += 1 + node.package().len();
+            for segment in node.segments() {
+                total += 1;
+                match segment {
+                    RankedSegment::Leaf { text, .. } => total += text.len(),
+                    RankedSegment::Child(child) => pending.push(child),
+                }
+            }
+        }
+        (seen, total)
+    }
+
+    fn assert_build_within_bound(inputs: &[&NodeKey], label: &str) {
+        let (nodes, total) = weight(inputs, &HashSet::new());
+        work_probe::reset();
+        let table = NodeRankTable::build(inputs.iter().copied(), 0, &mut accept).unwrap();
+        let work = work_probe::snapshot();
+        let bound = WORK_FACTOR * total * log_bound(nodes.len());
+        assert!(work <= bound, "{label}: build work {work} above {bound}");
+        assert_eq!(table.len(), nodes.len());
     }
 
     /// Keys from several packages, texts, ordinals and prefixes, with nested
@@ -802,15 +1094,11 @@ mod tests {
     #[test]
     fn ranks_are_dense_and_agree_with_node_key_order() {
         let keys = corpus();
-        let ranks = with_node_ranks(&keys, &mut accept, |ranks, _| {
-            let indices: Vec<usize> = keys
-                .iter()
-                .map(|key| ranks.rank(key).expect("every input is ranked").index())
-                .collect();
-            (indices, ranks.len())
-        })
-        .unwrap();
-        let (indices, len) = ranks;
+        let table = NodeRankTable::build(&keys, 0, &mut accept).unwrap();
+        let indices: Vec<usize> = keys
+            .iter()
+            .map(|key| table.rank_index(key).expect("every input is ranked"))
+            .collect();
         for (left, left_rank) in keys.iter().zip(&indices) {
             for (right, right_rank) in keys.iter().zip(&indices) {
                 assert_eq!(
@@ -828,24 +1116,7 @@ mod tests {
         seen.dedup();
         assert!(seen.iter().copied().eq(0..distinct.len()));
         // Nested operands that are not inputs are ranked too.
-        assert!(len >= distinct.len());
-    }
-
-    /// The `NodeRanks` compile-fail example differs from this only in
-    /// comparing the branded ranks instead of their indices.
-    #[trace("FR-389-AC-16", "TC-967")]
-    #[test]
-    fn nested_tables_share_indices_but_not_branded_ranks() {
-        let key = key("p", vec![text("a")], 0);
-        let same = with_node_ranks([&key], &mut accept, |outer, accept| {
-            let x = outer.rank(&key).unwrap();
-            with_node_ranks([&key], accept, |inner, _| {
-                let y = inner.rank(&key).unwrap();
-                x.index() == y.index()
-            })
-        })
-        .unwrap();
-        assert_eq!(same, Ok(true));
+        assert!(table.len() >= distinct.len());
     }
 
     #[trace("FR-389-AC-16", "TC-967")]
@@ -854,20 +1125,17 @@ mod tests {
         let keys = corpus();
         let probes: Vec<NodeKey> = keys.iter().map(|key| key.try_clone().unwrap()).collect();
         construction_probe::reset();
-        let matched = with_node_ranks(&keys, &mut accept, |ranks, accept| {
-            probes
-                .iter()
-                .zip(&keys)
-                .all(|(probe, key)| ranks.rank_probe(probe, accept).unwrap() == ranks.rank(key))
-        })
-        .unwrap();
+        let table = NodeRankTable::build(&keys, 0, &mut accept).unwrap();
+        let matched = probes.iter().zip(&keys).all(|(probe, key)| {
+            table.rank_probe_index(probe, &mut accept).unwrap() == table.rank_index(key)
+        });
         assert!(matched);
         assert_eq!(construction_probe::snapshot().compare_visits, 0);
     }
 
     #[trace("FR-389-AC-16", "TC-967")]
     #[test]
-    fn deep_chains_rank_within_the_segment_work_bound_on_a_small_stack() {
+    fn deep_chains_rank_within_the_work_bound_on_a_small_stack() {
         std::thread::Builder::new()
             .stack_size(512 * 1024)
             .spawn(|| {
@@ -881,58 +1149,88 @@ mod tests {
                 let (first, second) = (chain(), chain());
                 let shared = key("top", vec![PathSegment::Node(first.clone())], 0);
                 let inputs = [&first, &second, &shared];
-                // Pointer-distinct reachable nodes: two chains of one leaf and
-                // 10,000 two-segment levels, and one one-segment top.
-                let segments = 2 * (1 + 2 * 10_000) + 1;
+                let (nodes, total) = weight(&inputs, &HashSet::new());
+                assert_eq!(nodes.len(), 2 * 10_001 + 1);
                 work_probe::reset();
-                with_node_ranks(inputs, &mut accept, |ranks, accept| {
-                    let work = work_probe::snapshot();
-                    let entries = ranks.len();
-                    assert_eq!(entries, 10_002);
-                    let bound = WORK_FACTOR * segments * log_bound(entries);
-                    assert!(work <= bound, "build work {work} above {bound}");
-                    assert_eq!(ranks.rank(&first), ranks.rank(&second));
-                    assert!(ranks.rank(&first) < ranks.rank(&shared));
+                let table = NodeRankTable::build(inputs, 0, &mut accept).unwrap();
+                let work = work_probe::snapshot();
+                assert_eq!(table.len(), 10_002);
+                let bound = WORK_FACTOR * total * log_bound(nodes.len());
+                assert!(work <= bound, "build work {work} above {bound}");
+                assert_eq!(table.rank_index(&first), table.rank_index(&second));
+                assert!(table.rank_index(&first) < table.rank_index(&shared));
 
-                    // A key sharing a table node is found without allocating.
-                    let member = shared.clone();
-                    let mut found = None;
-                    let allocations = allocation_counter::measure(|| {
-                        found = Some(ranks.rank_probe(&member, accept).unwrap());
-                    });
-                    assert_eq!(allocations.count_total, 0);
-                    assert_eq!(found, Some(ranks.rank(&shared)));
+                // A key sharing a table node is found without allocating.
+                let member = shared.clone();
+                let mut found = None;
+                let allocations = allocation_counter::measure(|| {
+                    found = Some(table.rank_probe_index(&member, &mut accept).unwrap());
+                });
+                assert_eq!(allocations.count_total, 0);
+                assert_eq!(found, Some(table.rank_index(&shared)));
 
-                    // A new top over a shared operand visits only the top.
-                    let derived = key("top", vec![PathSegment::Node(first.clone())], 0);
-                    work_probe::reset();
-                    let mut found = None;
-                    let allocations = allocation_counter::measure(|| {
-                        found = Some(ranks.rank_probe(&derived, accept).unwrap());
-                    });
-                    let work = work_probe::snapshot();
-                    let bound = WORK_FACTOR * log_bound(entries);
-                    assert!(work <= bound, "derived probe work {work} above {bound}");
-                    assert!(allocations.bytes_total <= 1024);
-                    assert_eq!(found, Some(ranks.rank(&shared)));
+                // A new top over a shared operand visits only the top.
+                let derived = key("top", vec![PathSegment::Node(first.clone())], 0);
+                let (new, total) = weight(&[&derived], &nodes);
+                assert_eq!(new.len(), 1);
+                work_probe::reset();
+                let mut found = None;
+                let allocations = allocation_counter::measure(|| {
+                    found = Some(table.rank_probe_index(&derived, &mut accept).unwrap());
+                });
+                let work = work_probe::snapshot();
+                let bound = WORK_FACTOR * total * log_bound(nodes.len() + 1);
+                assert!(work <= bound, "derived probe work {work} above {bound}");
+                assert!(allocations.bytes_total <= 1024);
+                assert_eq!(found, Some(table.rank_index(&shared)));
 
-                    // An independently built probe chain is visited whole.
-                    let probe = chain();
-                    work_probe::reset();
-                    let found = ranks.rank_probe(&probe, accept).unwrap();
-                    let work = work_probe::snapshot();
-                    let bound = WORK_FACTOR * (1 + 2 * 10_000) * log_bound(entries);
-                    assert!(work <= bound, "independent probe work {work} above {bound}");
-                    assert_eq!(found, ranks.rank(&first));
+                // An independently built probe chain is visited whole.
+                let probe = chain();
+                let (new, total) = weight(&[&probe], &nodes);
+                work_probe::reset();
+                let found = table.rank_probe_index(&probe, &mut accept).unwrap();
+                let work = work_probe::snapshot();
+                let bound = WORK_FACTOR * total * log_bound(nodes.len() + new.len());
+                assert!(work <= bound, "independent probe work {work} above {bound}");
+                assert_eq!(found, table.rank_index(&first));
 
-                    let absent = key("outer", vec![text("w"), PathSegment::Node(probe)], 0);
-                    assert_eq!(ranks.rank_probe(&absent, accept).unwrap(), None);
-                })
-                .unwrap();
+                let absent = key("outer", vec![text("w"), PathSegment::Node(probe)], 0);
+                assert_eq!(table.rank_probe_index(&absent, &mut accept), Ok(None));
             })
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    #[trace("FR-389-AC-16", "TC-967")]
+    #[test]
+    fn adversarial_input_orders_stay_within_the_work_bound() {
+        let sorted: Vec<NodeKey> = (0..4_096)
+            .map(|at| key("p", vec![text(&format!("{at:05}"))], 0))
+            .collect();
+        let reversed: Vec<&NodeKey> = sorted.iter().rev().collect();
+        let mut alternating = Vec::new();
+        let (mut low, mut high) = (0, sorted.len());
+        while low < high {
+            alternating.push(&sorted[low]);
+            low += 1;
+            if low < high {
+                high -= 1;
+                alternating.push(&sorted[high]);
+            }
+        }
+        let in_order: Vec<&NodeKey> = sorted.iter().collect();
+        for (label, inputs) in [
+            ("sorted", in_order),
+            ("reverse-sorted", reversed),
+            ("alternating", alternating),
+        ] {
+            assert_build_within_bound(&inputs, label);
+            let table = NodeRankTable::build(inputs.iter().copied(), 0, &mut accept).unwrap();
+            assert!(inputs
+                .iter()
+                .all(|key| table.rank_index(key) == sorted.binary_search(key).ok()));
+        }
     }
 
     fn refusal_corpus() -> Vec<NodeKey> {
@@ -951,49 +1249,71 @@ mod tests {
         let keys = refusal_corpus();
         let copies: Vec<NodeKey> = keys.iter().map(|key| key.try_clone().unwrap()).collect();
         let hashes: Vec<u64> = keys.iter().map(hash).collect();
-        let mut requests = Vec::new();
-        with_node_ranks(
-            &keys,
-            &mut |bytes| {
-                requests.push(bytes);
+        for capacity in [0, 16] {
+            let mut requests = Vec::new();
+            NodeRankTable::build(&keys, capacity, &mut |request| {
+                requests.push(request);
                 Ok::<(), ()>(())
-            },
-            |_, _| (),
-        )
-        .unwrap();
-        assert!(requests.len() > 8, "{requests:?}");
-        assert!(requests.iter().all(|bytes| *bytes > 0));
+            })
+            .unwrap();
+            for kind in [
+                RankReservation::Addresses,
+                RankReservation::Entries,
+                RankReservation::Worklist,
+            ] {
+                assert!(requests.iter().any(|request| request.kind == kind));
+            }
+            assert!(requests.iter().all(|request| request.bytes > 0));
+            if capacity > 0 {
+                assert_eq!(
+                    requests[..2],
+                    [
+                        RankRequest {
+                            kind: RankReservation::Addresses,
+                            bytes: capacity * core::mem::size_of::<AddressRecord>(),
+                        },
+                        RankRequest {
+                            kind: RankReservation::Entries,
+                            bytes: capacity * core::mem::size_of::<Entry<'_, NodeKey>>(),
+                        },
+                    ]
+                );
+            }
 
-        for refused in 0..requests.len() {
-            let mut seen = Vec::new();
-            let mut built = false;
-            let result = with_node_ranks(
-                &keys,
-                &mut |bytes| {
-                    seen.push(bytes);
+            for (refused, recorded) in requests.iter().copied().enumerate() {
+                let mut seen = Vec::new();
+                let result = NodeRankTable::build(&keys, capacity, &mut |request| {
+                    seen.push(request);
                     if seen.len() > refused {
                         Err(refused)
                     } else {
                         Ok(())
                     }
-                },
-                |_, _| built = true,
-            );
-            assert_eq!(result, Err(IdentityCopyError::Policy(refused)));
-            assert!(!built);
-            assert_eq!(seen, requests[..=refused]);
+                });
+                assert_eq!(result.err(), Some(IdentityCopyError::Policy(refused)));
+                assert_eq!(seen, requests[..=refused]);
 
-            let mut calls = 0;
-            let result = Table::build(&keys, &mut accept, &mut |_| {
-                calls += 1;
-                calls <= refused
-            });
-            assert_eq!(
-                result.err(),
-                Some(IdentityCopyError::Allocation {
-                    requested: requests[refused]
-                })
-            );
+                let mut calls = 0;
+                let result = NodeRankTable::build_with_native_hook(
+                    &keys,
+                    capacity,
+                    &mut accept,
+                    &mut |_| {
+                        calls += 1;
+                        calls <= refused
+                    },
+                );
+                assert_eq!(
+                    result.err(),
+                    Some(IdentityCopyError::Allocation {
+                        requested: recorded.bytes
+                    })
+                );
+            }
+            let mut built = false;
+            let result = with_node_ranks(&keys, capacity, &mut |_| Err(()), |_, _| built = true);
+            assert_eq!(result, Err(IdentityCopyError::Policy(())));
+            assert!(!built);
         }
         for ((key, copy), hashed) in keys.iter().zip(&copies).zip(&hashes) {
             assert_eq!(key, copy);
@@ -1003,6 +1323,7 @@ mod tests {
         let mut called = false;
         let result = reserve::<u64, ()>(
             &mut Vec::new(),
+            RankReservation::Entries,
             usize::MAX,
             &mut |_| {
                 called = true;
@@ -1024,36 +1345,87 @@ mod tests {
     fn each_probe_reservation_refusal_returns_the_caller_error() {
         let keys = refusal_corpus();
         let probe = keys.last().unwrap().try_clone().unwrap();
-        with_node_ranks(&keys, &mut accept, |ranks, _| {
-            let mut requests = Vec::new();
-            let expected = ranks.rank(keys.last().unwrap());
-            let found = ranks
-                .rank_probe(&probe, &mut |bytes| {
-                    requests.push(bytes);
-                    Ok::<(), usize>(())
+        let table = NodeRankTable::build(&keys, 0, &mut accept).unwrap();
+        let mut requests = Vec::new();
+        let found = table
+            .rank_probe_index(&probe, &mut |request| {
+                requests.push(request);
+                Ok::<(), usize>(())
+            })
+            .unwrap();
+        assert_eq!(found, table.rank_index(keys.last().unwrap()));
+        assert!(!requests.is_empty());
+        for (refused, recorded) in requests.iter().copied().enumerate() {
+            let mut seen = 0;
+            let result = table.rank_probe_index(&probe, &mut |_| {
+                seen += 1;
+                if seen > refused {
+                    Err(refused)
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(result, Err(IdentityCopyError::Policy(refused)));
+            let mut calls = 0;
+            let result = table.rank_probe_with_native_hook(&probe, &mut accept, &mut |_| {
+                calls += 1;
+                calls <= refused
+            });
+            assert_eq!(
+                result,
+                Err(IdentityCopyError::Allocation {
+                    requested: recorded.bytes
                 })
-                .unwrap();
-            assert_eq!(found, expected);
-            assert!(!requests.is_empty());
-            for (refused, requested) in requests.iter().copied().enumerate() {
-                let mut seen = 0;
-                let result = ranks.rank_probe(&probe, &mut |_| {
-                    seen += 1;
-                    if seen > refused {
-                        Err(refused)
-                    } else {
-                        Ok(())
-                    }
-                });
-                assert_eq!(result, Err(IdentityCopyError::Policy(refused)));
-                let mut calls = 0;
-                let result = ranks.rank_probe_with_native_hook(&probe, &mut accept, &mut |_| {
-                    calls += 1;
-                    calls <= refused
-                });
-                assert_eq!(result, Err(IdentityCopyError::Allocation { requested }));
-            }
+            );
+        }
+    }
+
+    struct Holder<'k> {
+        table: NodeRankTable<'k, NodeKey>,
+    }
+
+    /// The `NodeRanks` compile-fail example differs from the branded part of
+    /// this test only in comparing the branded ranks instead of their indices.
+    #[trace("FR-389-AC-17", "TC-967")]
+    #[test]
+    fn a_stored_table_and_branded_views_give_the_same_indices() {
+        let keys = corpus();
+        let copies: Vec<NodeKey> = keys.iter().map(|key| key.try_clone().unwrap()).collect();
+        let mut requests = 0;
+        let holder = Holder {
+            table: NodeRankTable::build(&keys, 0, &mut |_| {
+                requests += 1;
+                Ok::<(), ()>(())
+            })
+            .unwrap(),
+        };
+        // The policy borrow ended with the build.
+        requests += 1;
+        assert!(requests > 1);
+        let stored: Vec<Option<usize>> = keys
+            .iter()
+            .map(|key| holder.table.rank_index(key))
+            .collect();
+        let viewed = with_node_ranks(&keys, 0, &mut accept, |outer, accept| {
+            with_node_ranks(&copies, 0, accept, |inner, _| {
+                keys.iter()
+                    .zip(&copies)
+                    .map(|(key, copy)| {
+                        let (x, y) = (outer.rank(key).unwrap(), inner.rank(copy).unwrap());
+                        assert_eq!(x.index(), y.index());
+                        Some(x.index())
+                    })
+                    .collect::<Vec<_>>()
+            })
         })
+        .unwrap()
         .unwrap();
+        assert_eq!(stored, viewed);
+        holder.table.with_ranks(|ranks| {
+            assert!(keys
+                .iter()
+                .zip(&stored)
+                .all(|(key, index)| ranks.rank(key).map(Rank::index) == *index));
+        });
     }
 }
