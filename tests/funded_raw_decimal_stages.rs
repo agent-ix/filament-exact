@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Raw quantity-conversion stages retain their native order and funding owner.
 use filament_exact::{
-    rational_arithmetic_bits, rational_arithmetic_bits_with_funding, sbits, sbits_with_funding,
-    sdigits, sdigits_with_funding, Admitted, Cancel, CancelCause, Charge, ChargePoint,
-    DecimalResult, DecimalType, IllTypedCause, InexactTarget, Integer, IntegerInterval, LimitKind,
-    Meter, Placed, Placement, Rational, RationalArithmetic, Refusal, RoundingMode, ScalarLimits,
-    ValueFundingError, ValueFundingRequest, WorkScope,
+    power_of_ten_bits, power_of_ten_bits_with_funding, rational_arithmetic_bits,
+    rational_arithmetic_bits_with_funding, sbits, sbits_with_funding, sdigits,
+    sdigits_with_funding, Admitted, Cancel, CancelCause, Charge, ChargePoint,
+    DecimalRepresentation, DecimalResult, DecimalType, IllTypedCause, InexactTarget, Integer,
+    IntegerInterval, LimitKind, Meter, Placed, Placement, Rational, RationalArithmetic, Refusal,
+    RoundingMode, ScalarLimits, ValueFundingError, ValueFundingRequest, WorkScope,
 };
 use ix_trace_rs::trace;
 
@@ -287,6 +288,9 @@ enum Stage {
     Bits(Integer),
     Digits(Integer),
     IntegerAdmit(IntegerInterval, Integer),
+    RationalBits(Rational, Rational),
+    PowerBits,
+    Representation(DecimalRepresentation),
 }
 impl Stage {
     fn prepare(which: usize) -> Self {
@@ -330,6 +334,9 @@ impl Stage {
                     .materialize()
                     .unwrap(),
             ),
+            10 => Self::RationalBits(value, Rational::from_integer(n(7))),
+            11 => Self::PowerBits,
+            12 => Self::Representation(DecimalRepresentation::new(wide, 5)),
             _ => unreachable!(),
         }
     }
@@ -363,6 +370,21 @@ impl Stage {
                 false
             }
             Self::IntegerAdmit(domain, value) => domain.admit_with_funding(value, before)?.is_err(),
+            Self::RationalBits(left, right) => {
+                rational_arithmetic_bits_with_funding(
+                    RationalArithmetic::Add(&left, &right),
+                    before,
+                )?;
+                false
+            }
+            Self::PowerBits => {
+                power_of_ten_bits_with_funding(40, before)?;
+                false
+            }
+            Self::Representation(value) => {
+                value.to_rational_with_funding(before)?;
+                false
+            }
         };
         Ok(refused)
     }
@@ -371,7 +393,7 @@ impl Stage {
 #[trace("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
 #[test]
 fn every_raw_stage_admits_each_actual_block_and_stops_at_each_event_before_action() {
-    for which in 0..10 {
+    for which in 0..13 {
         let stage = Stage::prepare(which);
         let mut events = Vec::with_capacity(50_000);
         let mut result = None;
@@ -382,7 +404,7 @@ fn every_raw_stage_admits_each_actual_block_and_stops_at_each_event_before_actio
                 Ok::<_, usize>(())
             }));
         });
-        assert_eq!(result, Some(Ok(which >= 8)));
+        assert_eq!(result, Some(Ok(which == 8 || which == 9)));
         assert!(!events.is_empty());
         let blocks: Vec<_> = events
             .iter()
@@ -468,7 +490,7 @@ fn limits(work_units: u64) -> ScalarLimits {
 #[trace("FR-418-AC-2", "FR-418-AC-3", "FR-418-AC-9")]
 #[test]
 fn raw_stages_keep_original_consumed_scope_narrowing_and_cancellation() {
-    for which in 0..10 {
+    for which in 0..13 {
         let scope = WorkScope::new(limits(100));
         scope
             .meter()
@@ -716,4 +738,62 @@ fn raw_rational_sizing_admits_actual_inline_amounts_and_preserves_native_size_ru
             assert_eq!(seen, denied + 1);
         }
     }
+}
+
+#[trace("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
+#[test]
+fn decimal_representation_conversion_preserves_authored_scale_and_reduced_value() {
+    for (coefficient, scale, expected) in [
+        (11_750, 3, ratio(47, 4)),
+        (-2_500, 3, ratio(-5, 2)),
+        (0, 40, ratio(0, 1)),
+        (7, 0, ratio(7, 1)),
+    ] {
+        let representation = DecimalRepresentation::new(n(coefficient), scale);
+        let result = representation
+            .to_rational_with_funding(&mut permit)
+            .unwrap();
+        assert_eq!(result, expected);
+        assert_eq!(representation.to_rational(), expected);
+        assert_eq!(representation.coefficient(), &n(coefficient));
+        assert_eq!(representation.scale(), scale);
+    }
+    let representation = DecimalRepresentation::new(n(1), u32::MAX);
+    assert_eq!(
+        representation.to_rational_with_funding(&mut |_| Err("pre-existing stop")),
+        Err(ValueFundingError::Policy("pre-existing stop"))
+    );
+}
+
+#[trace("FR-418-AC-9", "FR-418-AC-11")]
+#[test]
+fn power_of_ten_sizing_preserves_exact_counts_and_admits_its_exponent_zero_result() {
+    for (shift, expected) in [(0, 1), (1, 4), (2, 7), (9, 30), (40, 133), (200, 665)] {
+        assert_eq!(
+            power_of_ten_bits_with_funding(shift, &mut permit),
+            Ok(n(expected))
+        );
+        assert_eq!(power_of_ten_bits(shift), n(expected));
+    }
+    let mut numeric = Vec::with_capacity(16);
+    let mut blocks = 0;
+    let value = power_of_ten_bits_with_funding(0, &mut |event| {
+        match event {
+            ValueFundingRequest::InitializeInteger {
+                previous_limbs32,
+                initialized_limbs32,
+            } => numeric.push((previous_limbs32, initialized_limbs32)),
+            ValueFundingRequest::Reserve { .. } => blocks += 1,
+            _ => {}
+        }
+        Ok::<_, usize>(())
+    })
+    .unwrap();
+    assert_eq!(value, n(1));
+    assert_eq!(blocks, 0);
+    assert_eq!(
+        numeric,
+        vec![(0, 1); 5],
+        "shift amount, three absolute copies, fresh bit count; no repeated adoption"
+    );
 }
