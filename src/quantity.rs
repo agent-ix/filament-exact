@@ -36,14 +36,31 @@ pub struct Quantity {
 /// This is the typed target retained by a bounded conversion refusal. The
 /// caller has already converted the result into `unit` and charged the unit
 /// conversion work before checking membership here.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct QuantityResultInterval {
     unit: UnitId,
     min: Rational,
     max: Rational,
 }
 
+impl Clone for QuantityResultInterval {
+    fn clone(&self) -> Self {
+        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+
 impl QuantityResultInterval {
+    fn copy_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        Ok(Self {
+            unit: funding.copy_unit(&self.unit)?,
+            min: funding.copy_rational(&self.min)?,
+            max: funding.copy_rational(&self.max)?,
+        })
+    }
+
     /// Construct an inclusive target in one unit. Reversed bounds form an empty target.
     pub fn new(unit: UnitId, min: Rational, max: Rational) -> Self {
         Self { unit, min, max }
@@ -75,22 +92,47 @@ pub fn admit_quantity_result(
     target: &QuantityResultInterval,
     meter: &mut Meter,
 ) -> Result<Outcome<Quantity>, IllTyped> {
-    if result.unit != target.unit {
-        return Err(IllTyped {
+    crate::value_funding::permitting(|funding| admit_result_funded(result, target, meter, funding))
+}
+
+/// Admit a converted result through the original Meter and caller funding.
+/// Ill-typed unit mismatch retains its separate original result channel.
+pub fn admit_quantity_result_with_funding<E>(
+    result: Quantity,
+    target: &QuantityResultInterval,
+    meter: &mut Meter,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Result<Outcome<Quantity>, IllTyped>, crate::ValueFundingError<E>> {
+    admit_result_funded(
+        result,
+        target,
+        meter,
+        &mut crate::value_funding::Funding::new(before),
+    )
+}
+
+fn admit_result_funded<E>(
+    result: Quantity,
+    target: &QuantityResultInterval,
+    meter: &mut Meter,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Result<Outcome<Quantity>, IllTyped>, crate::ValueFundingError<E>> {
+    if !result.unit.equal_funded(&target.unit, funding)? {
+        return Ok(Err(IllTyped {
             cause: IllTypedCause::DistinctUnits,
-        });
+        }));
     }
-    let admission = (|| {
-        let below = order_rationals(&result.magnitude, &target.min, meter)?.is_lt();
-        let above = order_rationals(&result.magnitude, &target.max, meter)?.is_gt();
+    let admission = (|| -> Result<Quantity, crate::scalar_funding::Failure<E>> {
+        let below = order_rationals_funded(&result.magnitude, &target.min, meter, funding)?.is_lt();
+        let above = order_rationals_funded(&result.magnitude, &target.max, meter, funding)?.is_gt();
         if below || above {
-            return Err(Stop::Refused(Refusal::BoundedQuantityOutOfDomain {
-                target: Box::new(target.clone()),
-            }));
+            let target = target.copy_funded(funding)?;
+            let target = funding.boxed(target)?;
+            return Err(Stop::Refused(Refusal::BoundedQuantityOutOfDomain { target }).into());
         }
         Ok(result)
     })();
-    Ok(Outcome::from_stop(admission))
+    crate::scalar_funding::finish(admission).map(Ok)
 }
 
 /// The bounded scalar representation carried by a quantity type.
@@ -392,6 +434,17 @@ fn order_rationals(
     right: &Rational,
     meter: &mut Meter,
 ) -> Result<core::cmp::Ordering, Stop> {
+    crate::value_funding::permitting(|funding| {
+        crate::scalar_funding::split(order_rationals_funded(left, right, meter, funding))
+    })
+}
+
+fn order_rationals_funded<E>(
+    left: &Rational,
+    right: &Rational,
+    meter: &mut Meter,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<core::cmp::Ordering, crate::scalar_funding::Failure<E>> {
     let bits = left.max_part_bits().max(right.max_part_bits());
     meter.charge(
         Charge::new(ChargePoint::OrderingOperands)
@@ -402,7 +455,7 @@ fn order_rationals(
         Charge::new(ChargePoint::OrderingArithmetic)
             .exact_size(LimitKind::IntegerBits, rational_ordering_bits(left, right)),
     )?;
-    let ordering = left.cmp(right);
+    let ordering = left.compare_funded(right, funding)?;
     meter.charge(Charge::new(ChargePoint::OrderingResultRetain).results(1))?;
     Ok(ordering)
 }

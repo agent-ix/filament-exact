@@ -29,8 +29,6 @@ use num_bigint::{BigInt, BigUint, Sign};
 use num_integer::Integer as _;
 use num_traits::{One, Zero};
 
-use crate::accounting::length_amount;
-
 /// An exact, arbitrary-precision mathematical integer.
 ///
 /// Values that fit `i128` are stored inline, with separate private i64 and
@@ -1019,11 +1017,7 @@ impl Integer {
 
     /// Truncating quotient/remainder; `divisor` is nonzero.
     pub fn div_rem_truncating(&self, divisor: NonZeroInteger<'_>) -> (Self, Self) {
-        let (quotient, remainder) = self.as_big().div_rem(divisor.get().as_big());
-        (
-            Self::from_big_normalized(quotient),
-            Self::from_big_normalized(remainder),
-        )
+        crate::division::DivisionProfile::Truncating.apply(self, divisor)
     }
 
     /// Floor quotient/remainder; `divisor` is nonzero.
@@ -1353,9 +1347,18 @@ pub enum IntegerDomain {
 impl IntegerDomain {
     /// Whether `value` belongs to this domain.
     pub fn contains(&self, value: &Integer) -> bool {
+        crate::value_funding::permitting(|funding| self.contains_funded(value, funding))
+    }
+
+    pub(crate) fn contains_funded<E>(
+        &self,
+        value: &Integer,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        funding.work(1)?;
         match self {
-            Self::Mathematical => true,
-            Self::Bounded(interval) => interval.contains(value),
+            Self::Mathematical => Ok(true),
+            Self::Bounded(interval) => interval.contains_funded(value, funding),
         }
     }
 }

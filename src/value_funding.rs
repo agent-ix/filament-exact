@@ -89,6 +89,30 @@ impl<'a, E> Funding<'a, E> {
         adapter.finish(result)
     }
 
+    pub(crate) fn copy_rational(
+        &mut self,
+        value: &crate::Rational,
+    ) -> Result<crate::Rational, ValueFundingError<E>> {
+        let mut adapter = NumericReservation {
+            funding: self,
+            failure: None,
+        };
+        let result = value.try_clone_with_budget(&mut adapter);
+        adapter.finish(result)
+    }
+
+    pub(crate) fn copy_unit(
+        &mut self,
+        value: &crate::UnitId,
+    ) -> Result<crate::UnitId, ValueFundingError<E>> {
+        let mut adapter = NumericReservation {
+            funding: self,
+            failure: None,
+        };
+        let result = value.try_clone_with_budget(&mut adapter);
+        adapter.finish(result)
+    }
+
     pub(crate) fn copy_integer(
         &mut self,
         value: &crate::Integer,

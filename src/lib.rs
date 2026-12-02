@@ -196,7 +196,9 @@ pub use decimal::{
     Placement, RoundingMode,
 };
 pub use decimal_membership::DecimalMembershipFailure;
-pub use division::{divide, modulo, DivisionMember, DivisionProfile};
+pub use division::{
+    divide, divide_with_funding, modulo, modulo_with_funding, DivisionMember, DivisionProfile,
+};
 pub use equality::{
     plan_equality, planned_equality, planned_equality_with_plan, EqualityEvaluation, EqualityPlan,
 };
@@ -270,8 +272,9 @@ pub use outcome::{
     BoundViolation, CheckedInvariantCause, InexactTarget, Outcome, Refusal, Undefined,
 };
 pub use quantity::{
-    admit_quantity_result, compare_quantity, evaluate_quantity_arithmetic, BoundedQuantityType,
-    CarriedQuantityType, Quantity, QuantityArithmetic, QuantityCarrier, QuantityResultInterval,
+    admit_quantity_result, admit_quantity_result_with_funding, compare_quantity,
+    evaluate_quantity_arithmetic, BoundedQuantityType, CarriedQuantityType, Quantity,
+    QuantityArithmetic, QuantityCarrier, QuantityResultInterval,
 };
 pub use rational::{
     NonPositiveDenominatorBound, Rational, RationalDomain, RationalReserveError, ZeroDenominator,

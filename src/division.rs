@@ -39,19 +39,36 @@ impl DivisionProfile {
     }
 
     /// The unique `(q, r)` with `a = b*q + r` under this law; `b` is nonzero.
-    fn apply(self, dividend: &Integer, divisor: NonZeroInteger<'_>) -> (Integer, Integer) {
-        match self {
-            Self::Truncating => dividend.div_rem_truncating(divisor),
-            Self::Floor => dividend.div_mod_floor(divisor),
-            Self::Euclidean => {
-                let (quotient, remainder) = dividend.div_mod_floor(divisor);
-                if remainder.is_negative() {
-                    // Only a negative divisor yields a negative floor remainder.
-                    (quotient.add(&Integer::one()), remainder.sub(divisor.get()))
-                } else {
-                    (quotient, remainder)
-                }
+    pub(crate) fn apply(
+        self,
+        dividend: &Integer,
+        divisor: NonZeroInteger<'_>,
+    ) -> (Integer, Integer) {
+        crate::value_funding::permitting(|funding| self.apply_funded(dividend, divisor, funding))
+    }
+
+    fn apply_funded<E>(
+        self,
+        dividend: &Integer,
+        divisor: NonZeroInteger<'_>,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<(Integer, Integer), crate::ValueFundingError<E>> {
+        let (quotient, remainder) = funding.divide_floor(dividend, divisor)?;
+        funding.work(1)?;
+        let adjust = match self {
+            Self::Floor => false,
+            Self::Truncating => {
+                dividend.is_negative() != divisor.get().is_negative() && !remainder.is_zero()
             }
+            Self::Euclidean => remainder.is_negative(),
+        };
+        if adjust {
+            Ok((
+                funding.add(&quotient, &Integer::one())?,
+                funding.subtract(&remainder, divisor.get())?,
+            ))
+        } else {
+            Ok((quotient, remainder))
         }
     }
 }
@@ -84,7 +101,11 @@ pub fn divide(
     domain: &IntegerDomain,
     meter: &mut Meter,
 ) -> Outcome<Integer> {
-    Outcome::from_stop(member_of(profile, member, dividend, divisor, domain, meter))
+    crate::value_funding::permitting(|funding| {
+        crate::scalar_funding::finish(member_of(
+            profile, member, dividend, divisor, domain, meter, funding,
+        ))
+    })
 }
 
 /// Evaluate `mod`: always the Euclidean remainder, independent of any
@@ -96,7 +117,49 @@ pub fn modulo(
     domain: &IntegerDomain,
     meter: &mut Meter,
 ) -> Outcome<Integer> {
-    Outcome::from_stop(euclidean_remainder(dividend, divisor, domain, meter))
+    crate::value_funding::permitting(|funding| {
+        crate::scalar_funding::finish(euclidean_remainder(
+            dividend, divisor, domain, meter, funding,
+        ))
+    })
+}
+
+/// Evaluate the selected division member with original Meter and funding.
+pub fn divide_with_funding<E>(
+    profile: DivisionProfile,
+    member: DivisionMember,
+    dividend: &Integer,
+    divisor: &Integer,
+    domain: &IntegerDomain,
+    meter: &mut Meter,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<Integer>, crate::ValueFundingError<E>> {
+    crate::scalar_funding::finish(member_of(
+        profile,
+        member,
+        dividend,
+        divisor,
+        domain,
+        meter,
+        &mut crate::value_funding::Funding::new(before),
+    ))
+}
+
+/// Evaluate Euclidean modulus with original Meter and funding.
+pub fn modulo_with_funding<E>(
+    dividend: &Integer,
+    divisor: &Integer,
+    domain: &IntegerDomain,
+    meter: &mut Meter,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<Integer>, crate::ValueFundingError<E>> {
+    crate::scalar_funding::finish(euclidean_remainder(
+        dividend,
+        divisor,
+        domain,
+        meter,
+        &mut crate::value_funding::Funding::new(before),
+    ))
 }
 
 /// Which of the two named division charge families a step belongs to. The
@@ -182,25 +245,33 @@ fn admit_divisor(divisor: &Integer) -> Result<NonZeroInteger<'_>, Stop> {
 /// The bounded consumer interval a failed membership decision was made
 /// against. Only a bounded domain can refuse a member, so a mathematical
 /// domain here is a checked-program invariant failure.
-fn refused_interval(domain: &IntegerDomain) -> Result<Box<IntegerInterval>, Stop> {
+fn refused_interval<E>(
+    domain: &IntegerDomain,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Box<IntegerInterval>, crate::scalar_funding::Failure<E>> {
     match domain {
-        IntegerDomain::Bounded(interval) => Ok(Box::new(interval.clone())),
+        IntegerDomain::Bounded(interval) => {
+            let target = interval.copy_funded(funding)?;
+            Ok(funding.boxed(target)?)
+        }
         IntegerDomain::Mathematical => Err(Stop::Refused(Refusal::CheckedInvariant {
             cause: CheckedInvariantCause::BoundedDivisionExpected,
-        })),
+        })
+        .into()),
     }
 }
 
 /// Charge, compute and admit the exposed member. Membership is decided after
 /// `integer-division.domain` and before `integer-division.result-retain`.
-fn member_of(
+fn member_of<E>(
     profile: DivisionProfile,
     member: DivisionMember,
     dividend: &Integer,
     divisor: &Integer,
     domain: &IntegerDomain,
     meter: &mut Meter,
-) -> Result<Integer, Stop> {
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Integer, crate::scalar_funding::Failure<E>> {
     charge_operands(
         DivisionSchedule::Division,
         operand_bits(dividend, divisor),
@@ -212,25 +283,27 @@ fn member_of(
         arithmetic_bits(dividend, divisor),
         meter,
     )?;
-    let (quotient, remainder) = profile.apply(dividend, admitted_divisor);
+    let (quotient, remainder) = profile.apply_funded(dividend, admitted_divisor, funding)?;
     let exposed = member.select(quotient, remainder);
     charge_domain(DivisionSchedule::Division, meter)?;
-    if !domain.contains(&exposed) {
+    if !domain.contains_funded(&exposed, funding)? {
         return Err(Stop::Refused(Refusal::DivisionOutOfDomain {
-            domain: refused_interval(domain)?,
+            domain: refused_interval(domain, funding)?,
             member,
-        }));
+        })
+        .into());
     }
     charge_result_retain(DivisionSchedule::Division, meter)?;
     Ok(exposed)
 }
 
-fn euclidean_remainder(
+fn euclidean_remainder<E>(
     dividend: &Integer,
     divisor: &Integer,
     domain: &IntegerDomain,
     meter: &mut Meter,
-) -> Result<Integer, Stop> {
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Integer, crate::scalar_funding::Failure<E>> {
     charge_operands(
         DivisionSchedule::Modulus,
         operand_bits(dividend, divisor),
@@ -242,12 +315,14 @@ fn euclidean_remainder(
         arithmetic_bits(dividend, divisor),
         meter,
     )?;
-    let (_, remainder) = DivisionProfile::Euclidean.apply(dividend, admitted_divisor);
+    let (_, remainder) =
+        DivisionProfile::Euclidean.apply_funded(dividend, admitted_divisor, funding)?;
     charge_domain(DivisionSchedule::Modulus, meter)?;
-    if !domain.contains(&remainder) {
+    if !domain.contains_funded(&remainder, funding)? {
         return Err(Stop::Refused(Refusal::ModuloOutOfDomain {
-            domain: refused_interval(domain)?,
-        }));
+            domain: refused_interval(domain, funding)?,
+        })
+        .into());
     }
     charge_result_retain(DivisionSchedule::Modulus, meter)?;
     Ok(remainder)

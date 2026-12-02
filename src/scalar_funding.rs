@@ -25,12 +25,18 @@ impl<E> From<ValueFundingError<E>> for Failure<E> {
     }
 }
 
+pub(crate) fn split<T, E>(
+    result: Result<T, Failure<E>>,
+) -> Result<Result<T, Stop>, ValueFundingError<E>> {
+    match result {
+        Ok(value) => Ok(Ok(value)),
+        Err(Failure::Semantic(stop)) => Ok(Err(stop)),
+        Err(Failure::Funding(error)) => Err(error),
+    }
+}
+
 pub(crate) fn finish<T, E>(
     result: Result<T, Failure<E>>,
 ) -> Result<Outcome<T>, ValueFundingError<E>> {
-    match result {
-        Ok(value) => Ok(Outcome::Completed(value)),
-        Err(Failure::Semantic(stop)) => Ok(Outcome::from_stop(Err(stop))),
-        Err(Failure::Funding(error)) => Err(error),
-    }
+    split(result).map(Outcome::from_stop)
 }

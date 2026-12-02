@@ -549,3 +549,87 @@ fn funded_numeric_ordering_preserves_independent_integer_rational_decimal_relati
         .unwrap());
     }
 }
+
+#[trace("FR-418-AC-9")]
+#[test]
+fn funded_integer_division_retains_each_native_law_and_independent_modulus() {
+    use filament_exact::{
+        divide_with_funding, modulo_with_funding, DivisionMember, DivisionProfile, IntegerDomain,
+        Meter,
+    };
+    for (profile, a, b, q, r) in [
+        (DivisionProfile::Floor, -7_i64, 3_i64, -3_i64, 2_i64),
+        (DivisionProfile::Truncating, -7, 3, -2, -1),
+        (DivisionProfile::Euclidean, -7, -3, 3, 2),
+    ] {
+        for (member, expected) in [
+            (DivisionMember::Quotient, q),
+            (DivisionMember::Remainder, r),
+        ] {
+            let actual = divide_with_funding(
+                profile,
+                member,
+                &Integer::from(a),
+                &Integer::from(b),
+                &IntegerDomain::Mathematical,
+                &mut Meter::new(scalar_limits()),
+                &mut permit,
+            )
+            .unwrap()
+            .completed()
+            .unwrap();
+            assert_eq!(actual, Integer::from(expected));
+        }
+        let actual = modulo_with_funding(
+            &Integer::from(a),
+            &Integer::from(b),
+            &IntegerDomain::Mathematical,
+            &mut Meter::new(scalar_limits()),
+            &mut permit,
+        )
+        .unwrap()
+        .completed()
+        .unwrap();
+        assert_eq!(actual, Integer::from(2_i64));
+    }
+}
+
+#[trace("FR-418-AC-9")]
+#[test]
+fn funded_quantity_result_keeps_unit_typing_and_interval_answers() {
+    use filament_exact::{
+        admit_quantity_result_with_funding, Meter, Outcome, Quantity, QuantityResultInterval,
+    };
+    let target = QuantityResultInterval::new(
+        UnitId::declared(node("u")),
+        Rational::from_integer(Integer::zero()),
+        Rational::from_integer(Integer::from(2_i64)),
+    );
+    for (n, expected) in [(1_i64, true), (3, false)] {
+        let quantity = Quantity::new(
+            Rational::from_integer(Integer::from(n)),
+            UnitId::declared(node("u")),
+        );
+        let actual = admit_quantity_result_with_funding(
+            quantity,
+            &target,
+            &mut Meter::new(scalar_limits()),
+            &mut permit,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(matches!(actual, Outcome::Completed(_)), expected);
+    }
+    let other = Quantity::new(
+        Rational::from_integer(Integer::one()),
+        UnitId::declared(node("v")),
+    );
+    assert!(admit_quantity_result_with_funding(
+        other,
+        &target,
+        &mut Meter::new(scalar_limits()),
+        &mut permit
+    )
+    .unwrap()
+    .is_err());
+}
