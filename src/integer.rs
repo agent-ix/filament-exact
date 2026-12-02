@@ -566,6 +566,7 @@ impl PartialOrd for Integer {
     }
 }
 impl Ord for Integer {
+    #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
         crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
     }

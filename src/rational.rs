@@ -290,6 +290,7 @@ impl Rational {
 }
 
 impl Ord for Rational {
+    #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> Ordering {
         crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
     }

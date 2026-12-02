@@ -172,6 +172,7 @@ impl Decimal {
     /// Signs decide first; equal signs compare the magnitudes aligned to the
     /// larger scale without materializing a power of ten larger than the
     /// operands (see `compare_shifted` below).
+    #[implements("FR-418-AC-1")]
     pub fn compare(&self, other: &Self) -> Ordering {
         crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
     }
@@ -492,6 +493,7 @@ impl DecimalType {
     /// member exactly when `s* = max(s, smin) <= smax` and
     /// `lo <= c × 10^(s* - s) <= hi`. The lifted coefficient is never
     /// materialized and no charge is made.
+    #[implements("FR-418-AC-1")]
     pub fn contains(&self, value: &Decimal) -> bool {
         crate::value_funding::permitting(|funding| self.contains_funded(value, funding))
     }

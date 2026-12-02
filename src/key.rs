@@ -206,6 +206,7 @@ pub fn compare_keys_with_funding<E>(
     )
 }
 
+#[implements("FR-418-AC-1")]
 pub(crate) fn compare_membership_keys(left: &Value, right: &Value) -> Option<Ordering> {
     permitting(|funding| compare_keys_with_relation(left, right, KeyRelation::Membership, funding))
 }

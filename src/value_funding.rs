@@ -45,6 +45,7 @@ impl<'a, E> Funding<'a, E> {
         (self.policy)(ValueFundingRequest::Work { units }).map_err(IdentityCopyError::Policy)
     }
 
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn block(&mut self, bytes: usize) -> Result<(), ValueFundingError<E>> {
         (self.policy)(ValueFundingRequest::Reserve { bytes }).map_err(IdentityCopyError::Policy)?;
         if !(self.native)(bytes) {
@@ -75,6 +76,7 @@ impl<'a, E> Funding<'a, E> {
             .map_err(|_| IdentityCopyError::Allocation { requested: bytes })
     }
 
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn push<T>(
         &mut self,
         values: &mut Vec<T>,
@@ -114,6 +116,7 @@ impl<'a, E> Funding<'a, E> {
     }
 }
 
+#[implements("FR-418-AC-1")]
 pub(crate) fn permitting<T>(
     operation: impl FnOnce(&mut Funding<'_, Infallible>) -> Result<T, ValueFundingError<Infallible>>,
 ) -> T {
@@ -129,6 +132,7 @@ pub(crate) fn permitting<T>(
 }
 
 impl<E> Funding<'_, E> {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn variant_equal(
         &mut self,
         left: &crate::VariantId,
@@ -140,6 +144,7 @@ impl<E> Funding<'_, E> {
                 .is_eq())
     }
 
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn unit_equal(
         &mut self,
         left: &crate::UnitId,
@@ -166,6 +171,7 @@ impl<E> Funding<'_, E> {
         }
     }
 
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn effective_compare(
         &mut self,
         left: &crate::EffectiveId,
@@ -191,6 +197,7 @@ impl<E> Funding<'_, E> {
         Ok(Ordering::Equal)
     }
 
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn reference_compare(
         &mut self,
         left: &crate::ObjectReference,
@@ -213,6 +220,7 @@ impl<E> Funding<'_, E> {
         )
     }
 
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn interval_equal(
         &mut self,
         left: &crate::IntegerInterval,
@@ -222,6 +230,7 @@ impl<E> Funding<'_, E> {
             && left.upper().compare_funded(right.upper(), self)?.is_eq())
     }
 
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn rational_domain_equal(
         &mut self,
         left: &crate::RationalDomain,
@@ -231,6 +240,7 @@ impl<E> Funding<'_, E> {
             && self.interval_equal(left.denominator(), right.denominator())?)
     }
 
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn decimal_type_equal(
         &mut self,
         left: &crate::DecimalType,
@@ -243,6 +253,7 @@ impl<E> Funding<'_, E> {
             && left.rounding() == right.rounding())
     }
 
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn quantity_equal(
         &mut self,
         left: &crate::Quantity,
@@ -262,6 +273,7 @@ impl<E> Funding<'_, E> {
             && self.unit_equal(left.unit(), right.unit())?)
     }
 
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn bounded_quantity_equal(
         &mut self,
         left: &crate::BoundedQuantityType,
@@ -281,6 +293,7 @@ impl<E> Funding<'_, E> {
         Ok(true)
     }
 
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn carried_quantity_equal(
         &mut self,
         left: &crate::CarriedQuantityType,
@@ -333,6 +346,7 @@ impl<E> NumericReservation<'_, '_, E> {
             }
         }
     }
+    #[implements("FR-418-AC-2", "FR-418-AC-4")]
     pub(crate) fn finish<T>(
         &mut self,
         result: Result<T, crate::IntegerReserveError>,
@@ -355,6 +369,7 @@ impl<E> NumericReservation<'_, '_, E> {
 }
 
 impl<E> crate::Reservation for NumericReservation<'_, '_, E> {
+    #[implements("FR-418-AC-2", "FR-418-AC-4")]
     fn reserve(&mut self, bytes: usize) -> Result<(), crate::ReservationDenied> {
         let result = (|| {
             // Integer blocks contain u32 limbs. Check their native layout before
@@ -370,6 +385,7 @@ impl<E> crate::Reservation for NumericReservation<'_, '_, E> {
         })();
         self.retain(result)
     }
+    #[implements("FR-418-AC-2")]
     fn mechanical_work(&mut self, units: u64) -> Result<(), crate::ReservationDenied> {
         let result = self.funding.work(units);
         self.retain(result)

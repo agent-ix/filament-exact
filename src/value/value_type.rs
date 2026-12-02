@@ -292,6 +292,7 @@ impl ValueType {
 }
 
 impl PartialEq for ValueType {
+    #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
         permitting(|funding| self.equal_funded(other, funding))
     }

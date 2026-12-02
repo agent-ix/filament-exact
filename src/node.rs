@@ -628,6 +628,7 @@ fn largest_matching_child<'a>(
     largest.map(|(index, left_child, right_child, _)| (index, left_child, right_child))
 }
 
+#[implements("FR-418-AC-1")]
 fn compare_indexed(left: &NodeKey, right: &NodeKey) -> Ordering {
     crate::value_funding::permitting(|funding| left.compare_funded(right, funding))
 }
