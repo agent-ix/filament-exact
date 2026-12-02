@@ -112,7 +112,7 @@ impl<'a, E> Funding<'a, E> {
     ) -> Result<crate::Integer, ValueFundingError<E>> {
         self.work(1)?;
         if value.is_zero() {
-            return Ok(crate::Integer::zero());
+            return self.integer_units(0);
         }
         let factor = self.power(&crate::Integer::from(2_i64), shift)?;
         self.multiply(value, &factor)
@@ -126,7 +126,7 @@ impl<'a, E> Funding<'a, E> {
     ) -> Result<crate::Integer, ValueFundingError<E>> {
         self.work(1)?;
         if !value.is_negative() && shift >= value.magnitude_bits() {
-            return Ok(crate::Integer::zero());
+            return self.integer_units(0);
         }
         let factor = self.power(&crate::Integer::from(2_i64), shift)?;
         let divisor = crate::NonZeroInteger::from_proven_nonzero(&factor);
@@ -261,7 +261,8 @@ impl<'a, E> Funding<'a, E> {
         base: &crate::Integer,
         exponent: u64,
     ) -> Result<crate::Integer, ValueFundingError<E>> {
-        self.power_integer(base, &crate::Integer::from(exponent))
+        let exponent = self.integer_units(exponent)?;
+        self.power_integer(base, &exponent)
     }
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn power_integer(

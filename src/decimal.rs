@@ -120,13 +120,15 @@ impl DecimalRepresentation {
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    fn to_rational_funded<E>(
+    pub(crate) fn to_rational_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Rational, crate::ValueFundingError<E>> {
-        let coefficient = funding.copy_integer(&self.coefficient)?;
-        let value = Rational::from_integer_funded(coefficient, funding)?;
-        value.divided_by_power_of_ten_funded(u64::from(self.scale), funding)
+        let denominator = funding.power(&Integer::from(10_i64), u64::from(self.scale))?;
+        Ok(
+            Rational::normalize_funded(&self.coefficient, &denominator, funding)?
+                .expect("a power of ten is nonzero"),
+        )
     }
 }
 
