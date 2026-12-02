@@ -87,13 +87,13 @@ impl Rational {
     /// Neither input is changed or cloned. Zero and inline arithmetic request
     /// no storage, except where an intermediate exceeds the inline range.
     ///
-    /// This controls allocation admission, not work or cancellation. Before
-    /// calling, the caller bounds admitted input sizes and prepays a finite
-    /// conservative bound for gcd, division and sign normalization work. The
-    /// caller checks its original cancellation handle before and after the
-    /// call and may also poll it inside `reserve`. Allocation-free work has no
-    /// cancellation callback. A reservation retains its precise denial cause
-    /// externally; [`crate::ReservationDenied`] itself carries no cause.
+    /// The optional [`Reservation::mechanical_work`] and
+    /// [`Reservation::initialize_integer`] hooks admit native limb work and
+    /// actual initialized numeric length, including canonical zero's inline
+    /// `0/1` parts. Their defaults permit without a debit or cancellation poll,
+    /// so a storage-only reservation still controls only allocation. A
+    /// reservation retains its precise denial cause externally;
+    /// [`crate::ReservationDenied`] itself carries no cause.
     ///
     /// # Errors
     ///
