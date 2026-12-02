@@ -33,8 +33,10 @@ measurement window.
 3. Use a normalizing input whose output grows beyond the initial String
    capacity. Record the requested full capacities in order and compare them
    with allocator-observed requests in the call window. Admit with the exact
-   cumulative total, then deny each recorded request and assert a typed storage
-   denial, no `Text`, and no request after the denied one.
+   cumulative total, then retry with a provision one byte smaller than that
+   total. The exact provision succeeds; the shorter provision denies the final
+   growth request without allocating it or making a later request. Also deny
+   each recorded request in turn and assert typed storage denial and no `Text`.
 4. Deny `TextInputBytes`, `TextDecodeScalars`, `TextNormalizeInput`, one
    `TextNormalizeOutput`, and `TextResultRetain` in turn using scalar limits.
    Assert the same `Outcome` variant, refusal or incomplete record, charge

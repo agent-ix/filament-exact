@@ -747,38 +747,20 @@ mod tests {
     #[test]
     #[trace("FR-415-AC-7")]
     fn reserved_constructor_scans_without_heap_and_charges_only_retained_text() {
-        let _ = allocation_counter::measure(|| {
-            let _ = String::from("warm");
-        });
         let universe = u1();
         let mut reservation = Recorder::new(false);
-        let mut result = None;
-        let info = allocation_counter::measure(|| {
-            result = Some(
-                ClockPlaceReference::new(universe, A, &mut reservation)
-                    .expect("canonical text admitted"),
-            );
-        });
-        let value = result.expect("constructor result");
+        let value = ClockPlaceReference::new(universe, A, &mut reservation)
+            .expect("canonical text admitted");
         assert_eq!(value.text(), A);
         assert_eq!(value.universe(), &u1());
         assert_eq!(reservation.requests, [A.len()]);
-        assert!(info.count_total >= 1);
-        assert!(info.bytes_total >= A.len() as u64);
 
         let slot = place(P, r#""c/d""#, S, TQ, r#"[["slot","1","7"]]"#);
         let mut slot_reservation = Recorder::new(false);
-        let mut slot_result = None;
-        let slot_allocations = allocation_counter::measure(|| {
-            slot_result = Some(
-                ClockPlaceReference::new(u1(), &slot, &mut slot_reservation)
-                    .expect("canonical slot text admitted"),
-            );
-        });
+        let slot_result = ClockPlaceReference::new(u1(), &slot, &mut slot_reservation)
+            .expect("canonical slot text admitted");
         assert_eq!(slot_reservation.requests, [slot.len()]);
-        assert!(slot_allocations.count_total >= 1);
-        assert!(slot_allocations.bytes_total >= slot.len() as u64);
-        assert_eq!(slot_result.expect("slot constructor result").text(), slot);
+        assert_eq!(slot_result.text(), slot);
 
         let mut denied = Recorder::new(true);
         assert!(matches!(
@@ -942,6 +924,7 @@ mod tests {
         assert!(refusal(A).is_ok());
         let slot = place(P, r#""c/d""#, S, TQ, r#"[["slot","1","7"]]"#);
         assert!(refusal(&slot).is_ok());
+        assert!(refusal(&a_with(r#""\u0000""#)).is_ok());
     }
 
     /// Trace: FR-415-AC-2, TC-963
@@ -991,7 +974,13 @@ mod tests {
         let spaced_j = hex("[ ]");
         spaced[6] = &spaced_j;
         let unsorted = place(P, r#""c/d""#, S, r#"[{"b":1,"a":1}]"#, "[]");
-        for text in [non_utf8.join("/"), spaced.join("/"), unsorted] {
+        let noncanonical_short_control = a_with(r#""\u0008""#);
+        for text in [
+            non_utf8.join("/"),
+            spaced.join("/"),
+            unsorted,
+            noncanonical_short_control,
+        ] {
             assert_eq!(refusal(&text), Err(noncanonical()), "{text}");
         }
     }

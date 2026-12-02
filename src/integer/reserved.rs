@@ -19,6 +19,7 @@
 use alloc::alloc::{handle_alloc_error, Layout};
 use alloc::vec::Vec;
 use core::cmp::Ordering;
+use ix_trace_rs::implements;
 
 use num_bigint::Sign;
 
@@ -508,6 +509,7 @@ impl Integer {
     ///
     /// [`IntegerReserveError`] if the reservation denies the block (no value is
     /// returned) or the allocator refuses it.
+    #[implements("FR-396-AC-2")]
     pub fn add_reserved(
         &self,
         other: &Self,
@@ -518,7 +520,7 @@ impl Integer {
 
     /// `self - other`, asking the same exact result-block reservation as
     /// [`add_reserved`](Self::add_reserved) before requesting storage.
-    #[ix_trace_rs::implements("FR-396-AC-9")]
+    #[implements("FR-396-AC-9")]
     pub fn sub_reserved(
         &self,
         other: &Self,
@@ -527,6 +529,7 @@ impl Integer {
         self.add_or_sub_reserved(other, true, reservation)
     }
 
+    #[implements("FR-396-AC-2", "FR-396-AC-9")]
     fn add_or_sub_reserved(
         &self,
         other: &Self,
@@ -577,7 +580,7 @@ impl Integer {
 
     /// `|self|`, reserving the copied magnitude when it cannot be represented
     /// inline. Native values other than `i128::MIN` require no storage.
-    #[ix_trace_rs::implements("FR-396-AC-9")]
+    #[implements("FR-396-AC-9")]
     pub fn abs_reserved(
         &self,
         reservation: &mut (impl Reservation + ?Sized),
@@ -595,7 +598,7 @@ impl Integer {
 
     /// `self^|exponent|` by square-and-multiply. The base copy and every
     /// product/scratch block are admitted in operation order.
-    #[ix_trace_rs::implements("FR-396-AC-10")]
+    #[implements("FR-396-AC-10")]
     pub fn pow_reserved(
         &self,
         exponent: &Self,
@@ -625,7 +628,7 @@ impl Integer {
 
     /// Floor quotient and divisor-signed remainder, reserving the exact work
     /// blocks before requesting them.
-    #[ix_trace_rs::implements("FR-396-AC-11")]
+    #[implements("FR-396-AC-11")]
     pub fn div_mod_floor_reserved(
         &self,
         divisor: NonZeroInteger<'_>,

@@ -78,11 +78,13 @@ components. `U1` and `U2` are two distinct `UniverseId` fixtures.
 6. For AC-6, read `occ` and `text()` of `c`, taking the text's byte length as the caller's charge, then rerun
    the existing object-reference, scalar, composite, Bytes, JsonObject, UUID
    and Timestamp admission, equality, key and accounting vectors.
-7. For AC-7, call `ClockPlaceReference::new` with a preallocated recording
-   reservation and allocator counter on each accepted and refused text from
-   AC-2. Assert that accepted texts allocate only their retained String after
-   one request for the exact text length; refusals request no storage. Deny
-   the retained-text request and assert typed storage denial and no value.
+7. For AC-7, exercise every accepted and refused text from AC-2 with a
+   preallocated recording reservation. The isolated allocation-counter test
+   measures both accepted texts and asserts exactly one allocation of exactly
+   `text.len()` after the matching reservation; it measures every refused
+   text and asserts no allocation and no storage request. Deny the retained-
+   text request and assert typed storage denial, one exact request and no
+   allocation or value.
 
 ## Expected Results
 

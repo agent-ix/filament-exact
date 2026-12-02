@@ -705,6 +705,7 @@ mod tests {
     struct Recorder {
         requests: Vec<usize>,
         deny_at: Option<usize>,
+        remaining: Option<usize>,
     }
 
     impl Recorder {
@@ -712,14 +713,28 @@ mod tests {
             Self {
                 requests: Vec::with_capacity(16),
                 deny_at: None,
+                remaining: None,
+            }
+        }
+
+        fn limited(bytes: usize) -> Self {
+            Self {
+                requests: Vec::with_capacity(16),
+                deny_at: None,
+                remaining: Some(bytes),
             }
         }
     }
 
     impl Reservation for Recorder {
         fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
-            if self.deny_at == Some(self.requests.len()) {
+            if self.deny_at == Some(self.requests.len())
+                || self.remaining.is_some_and(|remaining| bytes > remaining)
+            {
                 return Err(ReservationDenied);
+            }
+            if let Some(remaining) = &mut self.remaining {
+                *remaining -= bytes;
             }
             self.requests.push(bytes);
             Ok(())
@@ -799,10 +814,46 @@ mod tests {
         );
         assert_eq!(meter.consumed(LimitKind::TextScalars), 1);
 
+        let total: usize = admission.requests.iter().sum();
+        let payload = TextPayload::from_source_literal("é", "\"é\"");
+        let mut exact_meter = generous_meter();
+        let mut exact = Recorder::limited(total);
+        assert!(admit_text_reserved(payload, &text_type, &mut exact_meter, &mut exact)
+            .expect("exact storage admitted")
+            .completed()
+            .is_ok());
+        assert_eq!(exact.requests, admission.requests);
+        assert_eq!(exact.remaining, Some(0));
+
+        let payload = TextPayload::from_source_literal("é", "\"é\"");
+        let mut short_meter = generous_meter();
+        let mut one_byte_short = Recorder::limited(total - 1);
+        let mut short_result = None;
+        let short_info = allocation_counter::measure(|| {
+            short_result = Some(admit_text_reserved(
+                payload,
+                &text_type,
+                &mut short_meter,
+                &mut one_byte_short,
+            ));
+        });
+        assert!(matches!(short_result, Some(Err(TextReservationError::Denied))));
+        assert_eq!(
+            one_byte_short.requests,
+            admission.requests[..admission.requests.len() - 1]
+        );
+        assert_eq!(
+            one_byte_short.remaining,
+            Some(total - 1 - admission.requests[..admission.requests.len() - 1].iter().sum::<usize>())
+        );
+        assert_eq!(short_info.count_total, 0);
+        assert_eq!(short_info.bytes_total, 0);
+
         for denied_request in 0..admission.requests.len() {
             let mut denied = Recorder {
                 requests: Vec::with_capacity(16),
                 deny_at: Some(denied_request),
+                remaining: None,
             };
             let payload = TextPayload::from_source_literal("é", "\"é\"");
             let mut meter = generous_meter();

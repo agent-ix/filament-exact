@@ -20,6 +20,7 @@ struct Provision {
     remaining: usize,
     admitted: usize,
     requests: usize,
+    request_sizes: Vec<usize>,
 }
 
 impl Provision {
@@ -28,6 +29,7 @@ impl Provision {
             remaining: bytes,
             admitted: 0,
             requests: 0,
+            request_sizes: Vec::with_capacity(4096),
         }
     }
 }
@@ -40,6 +42,7 @@ impl Reservation for Provision {
         self.remaining -= bytes;
         self.admitted += bytes;
         self.requests += 1;
+        self.request_sizes.push(bytes);
         Ok(())
     }
 }
@@ -111,6 +114,7 @@ fn check<T: PartialEq + core::fmt::Debug>(
     let again = call(&mut exact).unwrap_or_else(|error| panic!("{label}: exact provision {error}"));
     assert_eq!(&again, expected, "{label}: exact provision");
     assert_eq!(exact.remaining, 0, "{label}");
+    assert_eq!(exact.request_sizes, recording.request_sizes, "{label}");
 
     for budget in 0..recording.admitted {
         let mut short = Provision::new(budget);
@@ -123,6 +127,11 @@ fn check<T: PartialEq + core::fmt::Debug>(
         assert_eq!(
             info.bytes_total, short.admitted as u64,
             "{label}: budget {budget} allocates only what it admitted"
+        );
+        assert_eq!(
+            short.request_sizes,
+            recording.request_sizes[..short.requests],
+            "{label}: budget {budget} preserves the admitted request prefix"
         );
     }
 }
@@ -316,6 +325,33 @@ fn powers_charge_each_square_and_multiply_result() {
         });
         assert_eq!(base.pow(&exponent), expected);
     }
+
+    let base = int("170141183460469231731687303715884105728");
+    let exponent = int("5");
+    let mut actual = Provision::new(usize::MAX);
+    let actual_result = base
+        .pow_reserved(&exponent, &mut actual)
+        .expect("record square-and-multiply requests");
+
+    let mut expected_sizes = vec![base.copy_footprint().bytes()];
+    let mut expected_reservation = Provision::new(usize::MAX);
+    let mut factor = base.clone();
+    let mut result = Integer::one();
+    for bit in 0..3 {
+        if 5_u32 & (1 << bit) != 0 {
+            result = result
+                .mul_reserved(&factor, &mut expected_reservation)
+                .expect("record result multiply requests");
+        }
+        if bit + 1 < 3 {
+            factor = factor
+                .mul_reserved(&factor, &mut expected_reservation)
+                .expect("record square requests");
+        }
+    }
+    expected_sizes.extend(expected_reservation.request_sizes);
+    assert_eq!(actual_result, result);
+    assert_eq!(actual.request_sizes, expected_sizes);
 }
 
 #[test]
@@ -369,6 +405,7 @@ fn unmetered_entries_agree_with_the_reserved_ones() {
         for right_text in SPELLINGS {
             let (right, right_big) = (int(right_text), big(right_text));
             assert_eq!(left.add(&right).as_big(), &(&left_big + &right_big));
+            assert_eq!(left.sub(&right).as_big(), &(&left_big - &right_big));
             assert_eq!(left.mul(&right).as_big(), &(&left_big * &right_big));
             if let Ok(divisor) = NonZeroInteger::try_from(&right) {
                 let product = left.mul(&right);
