@@ -2,9 +2,9 @@
 //! Raw quantity-conversion stages retain their native order and funding owner.
 use filament_exact::{
     sbits, sbits_with_funding, sdigits, sdigits_with_funding, Admitted, Cancel, CancelCause,
-    Charge, ChargePoint, DecimalResult, DecimalType, IllTypedCause, Integer, IntegerInterval,
-    LimitKind, Meter, Placed, Placement, Rational, Refusal, RoundingMode, ScalarLimits,
-    ValueFundingError, ValueFundingRequest, WorkScope,
+    Charge, ChargePoint, DecimalResult, DecimalType, IllTypedCause, InexactTarget, Integer,
+    IntegerInterval, LimitKind, Meter, Placed, Placement, Rational, Refusal, RoundingMode,
+    ScalarLimits, ValueFundingError, ValueFundingRequest, WorkScope,
 };
 use ix_trace_rs::trace;
 
@@ -54,11 +54,14 @@ fn raw_exact_stages_preserve_authored_grid_normalization_and_semantic_refusal() 
             .admit()
             .unwrap()
             .retain();
-        assert_eq!(result.value(), legacy.value());
+        assert_eq!(
+            result.value().representation(),
+            legacy.value().representation()
+        );
     }
     for value in [ratio(1, 3), ratio(1, 16)] {
         assert!(
-            matches!(funded(&ty, &value), Err(Refusal::InexactDecimal { target }) if *target == ty)
+            matches!(funded(&ty, &value), Err(Refusal::InexactDecimal { target: InexactTarget::Decimal(target) }) if *target == ty)
         );
     }
     // Placement is exact but outside this type's normalized membership.
