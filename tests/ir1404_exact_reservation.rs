@@ -314,7 +314,7 @@ fn powers_charge_each_square_and_multiply_result() {
         check(&format!("{base_text}^4294967296"), &expected, |r| {
             base.pow_reserved(&exponent, r)
         });
-        assert_eq!(base.pow(&exponent).as_big(), &expected);
+        assert_eq!(base.pow(&exponent), expected);
     }
 }
 
