@@ -145,6 +145,7 @@ mod quantity;
 mod rational;
 mod reference;
 mod reservation;
+mod scalar_funding;
 mod text;
 mod value;
 mod value_funding;
@@ -258,9 +259,10 @@ pub use node_rank::{
     RankedNode, RankedSegment,
 };
 pub use numeric::{
-    evaluate_boolean, evaluate_integer_arithmetic, evaluate_rational_arithmetic, order_numbers,
-    rational_arithmetic_bits, retain_boolean, ArithmeticOperator, BooleanConnective,
-    IntegerArithmetic, OrderedOperands, OrderingOperator, RationalArithmetic,
+    evaluate_boolean, evaluate_integer_arithmetic, evaluate_integer_arithmetic_with_funding,
+    evaluate_rational_arithmetic, order_numbers, rational_arithmetic_bits, retain_boolean,
+    ArithmeticOperator, BooleanConnective, IntegerArithmetic, OrderedOperands, OrderingOperator,
+    RationalArithmetic,
 };
 pub use numeric_membership::{NumericMembershipFailure, NumericMembershipOperand};
 pub use numeric_type_equality::{NumericTypeEndpoint, NumericTypeEqualityFailure};

@@ -935,21 +935,7 @@ impl Integer {
 
     /// `-self`.
     pub fn neg(&self) -> Self {
-        if let IntegerRepr::Small64 { value, .. } = &self.0 {
-            return Self::small128(-i128::from(*value));
-        }
-        match self.native() {
-            Some(value) => {
-                if let Ok(value) = i64::try_from(value) {
-                    return Self::small128(-i128::from(value));
-                }
-                value
-                    .checked_neg()
-                    .map(Self::small128)
-                    .unwrap_or_else(|| Self::from_big_normalized(-self.as_big()))
-            }
-            None => Self::from_big_normalized(-self.as_big()),
-        }
+        Self::zero().sub_unlimited(self)
     }
 
     /// The greatest common divisor of `self` and `other`, non-negative.
@@ -1139,7 +1125,7 @@ impl FromStr for Integer {
 ///
 /// This is the finite domain descriptor consumed by bounded backends; it is
 /// never inferred from a host integer width.
-#[derive(Clone, Debug, Eq)]
+#[derive(Debug, Eq)]
 pub struct IntegerInterval {
     lower: Integer,
     upper: Integer,
@@ -1150,7 +1136,24 @@ pub struct IntegerInterval {
 #[error("empty integer interval")]
 pub struct EmptyInterval;
 
+impl Clone for IntegerInterval {
+    fn clone(&self) -> Self {
+        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+
 impl IntegerInterval {
+    pub(crate) fn copy_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        Ok(Self {
+            lower: funding.copy_integer(&self.lower)?,
+            upper: funding.copy_integer(&self.upper)?,
+        })
+    }
+
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn equal_funded<E>(
         &self,

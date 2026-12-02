@@ -420,9 +420,15 @@ impl Text {
     /// The retained sequence: normalized under a normalizing profile, the
     /// payload otherwise.
     pub fn retained(&self) -> &str {
-        self.retained
-            .as_deref()
+        self.retained_storage()
             .unwrap_or_else(|| self.payload.as_str())
+    }
+
+    /// The actual separately owned retained buffer, when present. None means
+    /// the retained sequence aliases the payload. Profile and content do not
+    /// establish this ownership distinction.
+    pub fn retained_storage(&self) -> Option<&str> {
+        self.retained.as_deref()
     }
 
     /// Profile length of the retained sequence.
@@ -1140,6 +1146,32 @@ mod tests {
                 );
                 assert_eq!(result.retained(), "é");
             }
+        }
+    }
+    #[trace("FR-418-AC-11")]
+    #[test]
+    fn borrowed_text_storage_view_distinguishes_equal_legacy_and_reserved_buffers() {
+        for profile in [TextProfile::BinaryUtf8, TextProfile::UnicodeScalars] {
+            let target = TextType::new(0, 4, profile).unwrap();
+            let payload = TextPayload::from_utf8(b"same").unwrap();
+            let legacy = admit_text(&payload, &target, &mut generous_meter())
+                .completed()
+                .unwrap();
+            let reserved = admit_text_reserved(
+                payload,
+                &target,
+                &mut generous_meter(),
+                &mut crate::reservation::Unlimited,
+            )
+            .unwrap()
+            .completed()
+            .unwrap();
+            assert_eq!(legacy.retained(), reserved.retained());
+            assert_eq!(legacy.text_type(), reserved.text_type());
+            assert_eq!(legacy.retained_storage(), Some("same"));
+            assert_eq!(reserved.retained_storage(), None);
+            assert_eq!(legacy.clone().retained_storage(), Some("same"));
+            assert_eq!(reserved.clone().retained_storage(), None);
         }
     }
 }

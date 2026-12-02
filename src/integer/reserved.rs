@@ -625,6 +625,7 @@ impl Integer {
         subtract: bool,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
+        reservation.mechanical_work(1)?;
         if let (Some(left), Some(right)) = (self.native(), other.native()) {
             let value = if subtract {
                 left.checked_sub(right)

@@ -51,6 +51,44 @@ impl<'a, E> Funding<'a, E> {
         }
     }
 
+    pub(crate) fn boxed<T>(
+        &mut self,
+        value: T,
+    ) -> Result<alloc::boxed::Box<T>, ValueFundingError<E>> {
+        let bytes = core::mem::size_of::<T>();
+        self.work(1)?;
+        if bytes != 0 {
+            self.block(bytes)?;
+        }
+        trybox::or_drop(value).map_err(|_| IdentityCopyError::Allocation { requested: bytes })
+    }
+
+    pub(crate) fn add(
+        &mut self,
+        left: &crate::Integer,
+        right: &crate::Integer,
+    ) -> Result<crate::Integer, ValueFundingError<E>> {
+        let mut adapter = NumericReservation {
+            funding: self,
+            failure: None,
+        };
+        let result = left.add_reserved(right, &mut adapter);
+        adapter.finish(result)
+    }
+
+    pub(crate) fn subtract(
+        &mut self,
+        left: &crate::Integer,
+        right: &crate::Integer,
+    ) -> Result<crate::Integer, ValueFundingError<E>> {
+        let mut adapter = NumericReservation {
+            funding: self,
+            failure: None,
+        };
+        let result = left.sub_reserved(right, &mut adapter);
+        adapter.finish(result)
+    }
+
     pub(crate) fn copy_integer(
         &mut self,
         value: &crate::Integer,

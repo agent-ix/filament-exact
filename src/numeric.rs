@@ -257,14 +257,33 @@ pub fn evaluate_integer_arithmetic(
     bound: Option<&IntegerInterval>,
     meter: &mut Meter,
 ) -> Outcome<Integer> {
-    Outcome::from_stop(integer_arithmetic(operation, bound, meter))
+    crate::value_funding::permitting(|funding| {
+        crate::scalar_funding::finish(integer_arithmetic(operation, bound, meter, funding))
+    })
 }
 
-fn integer_arithmetic(
+/// Evaluate native integer arithmetic with the original semantic Meter and
+/// caller funding for actual work, output and refusal storage.
+pub fn evaluate_integer_arithmetic_with_funding<E>(
     operation: IntegerArithmetic<'_>,
     bound: Option<&IntegerInterval>,
     meter: &mut Meter,
-) -> Result<Integer, Stop> {
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<Integer>, crate::ValueFundingError<E>> {
+    crate::scalar_funding::finish(integer_arithmetic(
+        operation,
+        bound,
+        meter,
+        &mut crate::value_funding::Funding::new(before),
+    ))
+}
+
+fn integer_arithmetic<E>(
+    operation: IntegerArithmetic<'_>,
+    bound: Option<&IntegerInterval>,
+    meter: &mut Meter,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Integer, crate::scalar_funding::Failure<E>> {
     let (bits, count) = match operation {
         IntegerArithmetic::Add(left, right)
         | IntegerArithmetic::Subtract(left, right)
@@ -280,15 +299,17 @@ fn integer_arithmetic(
     )?;
     meter.charge(integer_arithmetic_charge(operation))?;
     let result = match operation {
-        IntegerArithmetic::Add(left, right) => left.add(right),
-        IntegerArithmetic::Subtract(left, right) => left.sub(right),
-        IntegerArithmetic::Negate(operand) => operand.neg(),
-        IntegerArithmetic::Multiply(left, right) => left.mul(right),
+        IntegerArithmetic::Add(left, right) => funding.add(left, right)?,
+        IntegerArithmetic::Subtract(left, right) => funding.subtract(left, right)?,
+        IntegerArithmetic::Negate(operand) => funding.subtract(&Integer::zero(), operand)?,
+        IntegerArithmetic::Multiply(left, right) => funding.multiply(left, right)?,
     };
-    if let Some(bound) = bound.filter(|bound| !bound.contains(&result)) {
-        return Err(Stop::Refused(Refusal::IntegerOutOfDomain {
-            target: Box::new(bound.clone()),
-        }));
+    if let Some(bound) = bound {
+        if !bound.contains_funded(&result, funding)? {
+            let target = bound.copy_funded(funding)?;
+            let target = funding.boxed(target)?;
+            return Err(Stop::Refused(Refusal::IntegerOutOfDomain { target }).into());
+        }
     }
     meter.charge(Charge::new(ChargePoint::IntegerArithmeticResultRetain).results(1))?;
     Ok(result)
