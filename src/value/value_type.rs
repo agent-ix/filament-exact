@@ -12,12 +12,16 @@
 //! `Value`'s `Debug` worklist, which holds a constant number of steps per
 //! link.
 //!
-//! The derived traits of `CollectionType` stay derived: each calls these
-//! impls once for its element, and these impls never call back into them.
+//! Collection and map descriptors own their outer-link comparisons. This
+//! cursor then follows their child types without re-entering full descriptor
+//! equality, keeping the native call stack bounded.
 
+use crate::value_funding::{permitting, Funding};
+use crate::ValueFundingError;
 use alloc::{sync::Arc, vec::Vec};
 use core::fmt;
 use core::hash::{Hash, Hasher};
+use ix_trace_rs::implements;
 
 use super::{
     schedule, tuple_steps, Bracket, CollectionType, DebugWriter, MapType, Step, ValueType,
@@ -95,8 +99,14 @@ impl ValueType {
 
     /// Whether this link and `other`'s agree on variant and on everything
     /// but their nested types.
-    fn shallow_eq(&self, other: &Self) -> bool {
-        match (self, other) {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    fn shallow_eq<E>(
+        &self,
+        other: &Self,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<bool, ValueFundingError<E>> {
+        funding.work(1)?;
+        Ok(match (self, other) {
             (Self::Boolean, Self::Boolean)
             | (Self::Integer, Self::Integer)
             | (Self::Uuid, Self::Uuid)
@@ -106,23 +116,29 @@ impl ValueType {
             | (Self::JsonObject, Self::JsonObject)
             | (Self::ClockReference, Self::ClockReference)
             | (Self::Option(_), Self::Option(_)) => true,
-            (Self::Int(left), Self::Int(right)) => left == right,
-            (Self::Rational(left), Self::Rational(right)) => left == right,
-            (Self::Decimal(left), Self::Decimal(right)) => left == right,
+            (Self::Int(left), Self::Int(right)) => left.equal_funded(right, funding)?,
+            (Self::Rational(left), Self::Rational(right)) => left.equal_funded(right, funding)?,
+            (Self::Decimal(left), Self::Decimal(right)) => left.equal_funded(right, funding)?,
             (Self::Float(left), Self::Float(right)) => left == right,
-            (Self::Quantity(left), Self::Quantity(right)) => left == right,
-            (Self::CarriedQuantity(left), Self::CarriedQuantity(right)) => left == right,
-            (Self::BoundedQuantity(left), Self::BoundedQuantity(right)) => left == right,
+            (Self::Quantity(left), Self::Quantity(right)) => left.equal_funded(right, funding)?,
+            (Self::CarriedQuantity(left), Self::CarriedQuantity(right)) => {
+                left.equal_funded(right, funding)?
+            }
+            (Self::BoundedQuantity(left), Self::BoundedQuantity(right)) => {
+                left.equal_funded(right, funding)?
+            }
             (Self::Text(left), Self::Text(right)) => left == right,
-            (Self::Enum(left), Self::Enum(right)) => left == right,
-            (Self::Composite(left), Self::Composite(right)) => left == right,
+            (Self::Enum(left), Self::Enum(right)) => left.equal_funded(right, funding)?,
+            (Self::Composite(left), Self::Composite(right)) => {
+                left.compare_funded(right, funding)?.is_eq()
+            }
             (Self::Collection(left), Self::Collection(right)) => {
-                left.kind() == right.kind() && left.bound() == right.bound()
+                left.same_outer_funded(right, funding)?
             }
-            (Self::Map(left), Self::Map(right)) => {
-                left.key() == right.key() && left.bound() == right.bound()
+            (Self::Map(left), Self::Map(right)) => left.same_outer_funded(right, funding)?,
+            (Self::Reference(left), Self::Reference(right)) => {
+                left.compare_funded(right, funding)?.is_eq()
             }
-            (Self::Reference(left), Self::Reference(right)) => left == right,
             (Self::Population(left), Self::Population(right)) => left == right,
             (
                 Self::Boolean
@@ -150,7 +166,7 @@ impl ValueType {
                 | Self::Population(_),
                 _,
             ) => false,
-        }
+        })
     }
 
     /// Hash this link's variant and everything but its nested type: exactly
@@ -223,21 +239,46 @@ impl Clone for ValueType {
     }
 }
 
-impl PartialEq for ValueType {
+impl ValueType {
+    /// Compare retained declared types using exact type identity, admitting
+    /// each link and numeric or structural component through the supplied
+    /// caller callback. This is the same primitive used by `PartialEq` and
+    /// funded membership, and preserves the original typed caller refusal.
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-3", "FR-418-AC-5")]
+    pub fn same_with_funding<E>(
+        &self,
+        other: &Self,
+        funding: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<bool, ValueFundingError<E>> {
+        self.equal_funded(other, &mut Funding::new(funding))
+    }
+
     /// Compares the two chains link by link.
-    fn eq(&self, other: &Self) -> bool {
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
+    pub(crate) fn equal_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<bool, ValueFundingError<E>> {
         let (mut left, mut right) = (self, other);
         loop {
-            if !left.shallow_eq(right) {
-                return false;
+            if !left.shallow_eq(right, funding)? {
+                return Ok(false);
             }
             // `shallow_eq` matched the variants, so both have a child or
             // neither has.
             match (left.child(), right.child()) {
                 (Some(next_left), Some(next_right)) => (left, right) = (next_left, next_right),
-                _ => return true,
+                _ => return Ok(true),
             }
         }
+    }
+}
+
+impl PartialEq for ValueType {
+    #[implements("FR-418-AC-1")]
+    fn eq(&self, other: &Self) -> bool {
+        permitting(|funding| self.equal_funded(other, funding))
     }
 }
 

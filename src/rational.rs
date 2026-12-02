@@ -24,7 +24,7 @@ use crate::reservation::Reservation;
 
 /// A reduced rational: positive denominator, `gcd(numerator, denominator) = 1`,
 /// and zero is exactly `0/1`. Construction is the only way to obtain one.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq)]
 pub struct Rational {
     numerator: Integer,
     denominator: Integer,
@@ -45,6 +45,24 @@ pub enum RationalReserveError {
     /// The caller denied storage or the allocator refused an admitted block.
     #[error(transparent)]
     Reserve(#[from] IntegerReserveError),
+}
+
+impl Rational {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    pub(crate) fn equal_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        Ok(self
+            .numerator
+            .compare_funded(&other.numerator, funding)?
+            .is_eq()
+            && self
+                .denominator
+                .compare_funded(&other.denominator, funding)?
+                .is_eq())
+    }
 }
 
 impl Rational {
@@ -265,16 +283,39 @@ impl Rational {
     }
 }
 
-impl Ord for Rational {
-    fn cmp(&self, other: &Self) -> Ordering {
+impl Rational {
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4")]
+    pub(crate) fn compare_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Ordering, crate::ValueFundingError<E>> {
+        let mut reservation = crate::value_funding::NumericReservation {
+            funding,
+            failure: None,
+        };
         // Denominators are positive, so cross multiplication preserves order.
-        self.numerator
-            .mul(&other.denominator)
-            .cmp(&other.numerator.mul(&self.denominator))
+        let left = self
+            .numerator
+            .mul_reserved(&other.denominator, &mut reservation);
+        let left = reservation.finish(left)?;
+        let right = other
+            .numerator
+            .mul_reserved(&self.denominator, &mut reservation);
+        let right = reservation.finish(right)?;
+        left.compare_funded(&right, reservation.funding)
+    }
+}
+
+impl Ord for Rational {
+    #[implements("FR-418-AC-1")]
+    fn cmp(&self, other: &Self) -> Ordering {
+        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
     }
 }
 
 impl PartialOrd for Rational {
+    #[implements("FR-418-AC-1")]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
@@ -289,7 +330,7 @@ impl fmt::Display for Rational {
 /// A grammar-named `Rational[lo, hi; dmin, dmax]` domain: the reduced
 /// numerator lies in `[lo, hi]` and the positive denominator in
 /// `[dmin, dmax]`.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq)]
 pub struct RationalDomain {
     numerator: IntegerInterval,
     denominator: IntegerInterval,
@@ -299,6 +340,18 @@ pub struct RationalDomain {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("rational denominator bound below one")]
 pub struct NonPositiveDenominatorBound;
+
+impl RationalDomain {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    pub(crate) fn equal_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        Ok(self.numerator.equal_funded(&other.numerator, funding)?
+            && self.denominator.equal_funded(&other.denominator, funding)?)
+    }
+}
 
 impl RationalDomain {
     /// Construct the domain, refusing a denominator interval that reaches
@@ -439,6 +492,34 @@ fn product(left: &IntegerInterval, right: &IntegerInterval) -> IntegerInterval {
         a.max(b).max(c).max(d),
     );
     ordered(lower, upper)
+}
+
+impl PartialEq for RationalDomain {
+    #[implements("FR-418-AC-1")]
+    fn eq(&self, other: &Self) -> bool {
+        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+    }
+}
+
+impl PartialEq for Rational {
+    #[implements("FR-418-AC-1")]
+    fn eq(&self, other: &Self) -> bool {
+        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+    }
+}
+
+impl core::hash::Hash for Rational {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        core::hash::Hash::hash(&self.numerator, state);
+        core::hash::Hash::hash(&self.denominator, state);
+    }
+}
+
+impl core::hash::Hash for RationalDomain {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        core::hash::Hash::hash(&self.numerator, state);
+        core::hash::Hash::hash(&self.denominator, state);
+    }
 }
 
 #[cfg(test)]

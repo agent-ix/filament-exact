@@ -172,22 +172,34 @@ impl Decimal {
     /// Signs decide first; equal signs compare the magnitudes aligned to the
     /// larger scale without materializing a power of ten larger than the
     /// operands (see `compare_shifted` below).
+    #[implements("FR-418-AC-1")]
     pub fn compare(&self, other: &Self) -> Ordering {
+        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+    }
+
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    pub(crate) fn compare_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Ordering, crate::ValueFundingError<E>> {
         let (left, right) = (&self.normalized, &other.normalized);
         let (left_scale, right_scale) = (u64::from(left.scale), u64::from(right.scale));
         // `l / 10^ls` against `r / 10^rs`, both sides multiplied by `10^max(ls, rs)`.
         if left_scale >= right_scale {
-            compare_shifted(
+            crate::decimal_membership::compare_shifted_funded(
                 &right.coefficient,
                 left_scale - right_scale,
                 &left.coefficient,
+                funding,
             )
-            .reverse()
+            .map(core::cmp::Ordering::reverse)
         } else {
-            compare_shifted(
+            crate::decimal_membership::compare_shifted_funded(
                 &left.coefficient,
                 right_scale - left_scale,
                 &right.coefficient,
+                funding,
             )
         }
     }
@@ -416,13 +428,28 @@ impl DecimalLoss {
 /// A well-formed `Decimal[lo, hi; smin, smax; mode]` type: inclusive
 /// membership coefficient and scale bounds plus the rounding spelling. Its
 /// target scale is `smax`.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq)]
 pub struct DecimalType {
     lower: Integer,
     upper: Integer,
     min_scale: u32,
     max_scale: u32,
     rounding: RoundingMode,
+}
+
+impl DecimalType {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    pub(crate) fn equal_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        Ok(self.lower.compare_funded(&other.lower, funding)?.is_eq()
+            && self.upper.compare_funded(&other.upper, funding)?.is_eq()
+            && self.min_scale == other.min_scale
+            && self.max_scale == other.max_scale
+            && self.rounding == other.rounding)
+    }
 }
 
 impl DecimalType {
@@ -481,16 +508,9 @@ impl DecimalType {
     /// member exactly when `s* = max(s, smin) <= smax` and
     /// `lo <= c × 10^(s* - s) <= hi`. The lifted coefficient is never
     /// materialized and no charge is made.
+    #[implements("FR-418-AC-1")]
     pub fn contains(&self, value: &Decimal) -> bool {
-        let normalized = value.normalized();
-        let scale = normalized.scale().max(self.min_scale);
-        if scale > self.max_scale {
-            return false;
-        }
-        let shift = u64::from(scale - normalized.scale());
-        let coefficient = normalized.coefficient();
-        compare_shifted(coefficient, shift, &self.lower).is_ge()
-            && compare_shifted(coefficient, shift, &self.upper).is_le()
+        crate::value_funding::permitting(|funding| self.contains_funded(value, funding))
     }
 }
 
@@ -1248,6 +1268,23 @@ fn operands(operation: DecimalOperation<'_>) -> Vec<&DecimalRepresentation> {
 
 fn max_of(values: impl Iterator<Item = u64>) -> u64 {
     values.max().unwrap_or(0)
+}
+
+impl PartialEq for DecimalType {
+    #[implements("FR-418-AC-1")]
+    fn eq(&self, other: &Self) -> bool {
+        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+    }
+}
+
+impl core::hash::Hash for DecimalType {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        core::hash::Hash::hash(&self.lower, state);
+        core::hash::Hash::hash(&self.upper, state);
+        core::hash::Hash::hash(&self.min_scale, state);
+        core::hash::Hash::hash(&self.max_scale, state);
+        core::hash::Hash::hash(&self.rounding, state);
+    }
 }
 
 #[cfg(test)]

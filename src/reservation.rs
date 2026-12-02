@@ -21,6 +21,13 @@ pub trait Reservation {
     /// [`ReservationDenied`] to refuse. The operation allocates nothing for the
     /// refused request, releases what it holds and returns the denial.
     fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied>;
+
+    /// Admit mechanical limb work before an arithmetic step. Storage-only
+    /// policies retain their existing behavior; funded value operations also
+    /// implement this hook to use their original work and cancellation scope.
+    fn mechanical_work(&mut self, _units: u64) -> Result<(), ReservationDenied> {
+        Ok(())
+    }
 }
 
 /// A [`Reservation`] refused a request.
@@ -30,6 +37,9 @@ pub struct ReservationDenied;
 impl<R: Reservation + ?Sized> Reservation for &mut R {
     fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
         (**self).reserve(bytes)
+    }
+    fn mechanical_work(&mut self, units: u64) -> Result<(), ReservationDenied> {
+        (**self).mechanical_work(units)
     }
 }
 

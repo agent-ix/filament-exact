@@ -7,7 +7,7 @@
 //! model selections and population bindings before constructing values.
 
 use alloc::{boxed::Box, string::String, vec::Vec};
-use core::{cmp::Ordering, fmt};
+use core::fmt;
 use ix_trace_rs::implements;
 
 use crate::identity_copy::{array_bytes, copy_text, retype, IdentityCopyError};
@@ -15,10 +15,25 @@ use crate::integer::{Integer, IntegerDecimalBudget, IntegerReserveError};
 use crate::node::NodeKey;
 
 /// The original declaration key retained by model intake.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq)]
 pub struct OriginalDeclarationKey {
     package: String,
     node: String,
+}
+
+impl OriginalDeclarationKey {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    pub(crate) fn compare_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+        let order = funding.bytes(self.package.as_bytes(), other.package.as_bytes())?;
+        if order.is_ne() {
+            return Ok(order);
+        }
+        funding.bytes(self.node.as_bytes(), other.node.as_bytes())
+    }
 }
 
 impl OriginalDeclarationKey {
@@ -47,7 +62,7 @@ impl OriginalDeclarationKey {
 }
 
 /// A structural effective declaration identity from QSpec FR-150.
-#[derive(Clone, Eq, Hash, PartialEq)]
+#[derive(Clone, Eq)]
 pub struct EffectiveId {
     // Root effective type first, then each member in owner order. This is
     // the recursive FR-150 value in flat form, so Clone and Drop use no
@@ -58,6 +73,31 @@ pub struct EffectiveId {
 impl fmt::Debug for EffectiveId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "EffectiveId({:?})", self.chain)
+    }
+}
+
+impl EffectiveId {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    pub(crate) fn compare_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+        // Recursive owner identity reaches the null owner first: depth wins
+        // before the root-to-leaf original declaration components.
+        funding.work(1)?;
+        let order = self.chain.len().cmp(&other.chain.len());
+        if order.is_ne() {
+            return Ok(order);
+        }
+        for (left, right) in self.chain.iter().zip(&other.chain) {
+            funding.work(1)?;
+            let order = left.compare_funded(right, funding)?;
+            if order.is_ne() {
+                return Ok(order);
+            }
+        }
+        Ok(core::cmp::Ordering::Equal)
     }
 }
 
@@ -153,30 +193,23 @@ impl EffectiveId {
     }
 }
 
-impl Ord for EffectiveId {
-    fn cmp(&self, other: &Self) -> Ordering {
-        // Recursive FR-150 compares null versus owner before any original.
-        // A shorter chain reaches null first; equal depths compare the
-        // original keys from the root owner through the leaf.
-        self.chain
-            .len()
-            .cmp(&other.chain.len())
-            .then_with(|| self.chain.cmp(&other.chain))
-    }
-}
-
-impl PartialOrd for EffectiveId {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
 /// The least root type node of an object universe.
 ///
 /// The owned node is boxed so a refusal carrying two universe ids remains a
 /// small error value; the public identity and its component order are unchanged.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq)]
 pub struct UniverseId(Box<NodeKey>);
+
+impl UniverseId {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    pub(crate) fn compare_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+        self.0.compare_funded(&other.0, funding)
+    }
+}
 
 impl UniverseId {
     /// Carry the admitted node id of the least root type declaration.
@@ -211,7 +244,7 @@ pub enum UnitDomain {
 
 /// A quantity's unit identity: a declared unit node or canonical compound terms.
 /// The two domains remain distinct even when their displayed parts coincide.
-#[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Eq)]
 pub enum UnitId {
     /// One declared unit node.
     Declared(NodeKey),
@@ -227,6 +260,46 @@ impl fmt::Debug for UnitId {
             Self::Declared(node) => write!(f, "UnitId(Declared({node:?}))"),
             Self::Compound(terms) => write!(f, "UnitId(Compound({terms:?}))"),
         }
+    }
+}
+
+impl UnitId {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    pub(crate) fn compare_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+        use core::cmp::Ordering;
+        funding.work(1)?;
+        match (self, other) {
+            (Self::Declared(left), Self::Declared(right)) => left.compare_funded(right, funding),
+            (Self::Declared(_), Self::Compound(_)) => Ok(Ordering::Less),
+            (Self::Compound(_), Self::Declared(_)) => Ok(Ordering::Greater),
+            (Self::Compound(left), Self::Compound(right)) => {
+                for ((a, x), (b, y)) in left.iter().zip(right.iter()) {
+                    funding.work(1)?;
+                    let order = a.compare_funded(b, funding)?;
+                    if order.is_ne() {
+                        return Ok(order);
+                    }
+                    let order = x.compare_funded(y, funding)?;
+                    if order.is_ne() {
+                        return Ok(order);
+                    }
+                }
+                Ok(left.len().cmp(&right.len()))
+            }
+        }
+    }
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    pub(crate) fn equal_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        self.compare_funded(other, funding)
+            .map(core::cmp::Ordering::is_eq)
     }
 }
 
@@ -330,7 +403,7 @@ impl UnitId {
 pub struct EmptyVariantName;
 
 /// The declaration node and exact case name of an enum or union member.
-#[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Eq)]
 pub struct VariantId {
     owner: NodeKey,
     case: String,
@@ -339,6 +412,30 @@ pub struct VariantId {
 impl fmt::Debug for VariantId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "VariantId({:?}, {:?})", self.owner, self.case)
+    }
+}
+
+impl VariantId {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    pub(crate) fn compare_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+        let order = self.owner.compare_funded(&other.owner, funding)?;
+        if order.is_ne() {
+            return Ok(order);
+        }
+        funding.bytes(self.case.as_bytes(), other.case.as_bytes())
+    }
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    pub(crate) fn equal_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        self.compare_funded(other, funding)
+            .map(core::cmp::Ordering::is_eq)
     }
 }
 
@@ -460,8 +557,19 @@ pub struct EmptyObjectIdentity;
 
 /// The authored object half of a `Reference` payload's
 /// `(UniverseId, ObjectId)` pair, carried as exact UTF-8 bytes.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq)]
 pub struct ObjectId(Box<str>);
+
+impl ObjectId {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    pub(crate) fn compare_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+        funding.bytes(self.0.as_bytes(), other.0.as_bytes())
+    }
+}
 
 impl ObjectId {
     /// The one public constructor: `identity`'s own authored UTF-8 bytes,
@@ -493,10 +601,171 @@ impl fmt::Display for ObjectId {
     }
 }
 
+impl Ord for OriginalDeclarationKey {
+    #[implements("FR-418-AC-1")]
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+    }
+}
+impl PartialOrd for OriginalDeclarationKey {
+    #[implements("FR-418-AC-1")]
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl PartialEq for OriginalDeclarationKey {
+    #[implements("FR-418-AC-1")]
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Ord for EffectiveId {
+    #[implements("FR-418-AC-1")]
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+    }
+}
+impl PartialOrd for EffectiveId {
+    #[implements("FR-418-AC-1")]
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl PartialEq for EffectiveId {
+    #[implements("FR-418-AC-1")]
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Ord for UniverseId {
+    #[implements("FR-418-AC-1")]
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+    }
+}
+impl PartialOrd for UniverseId {
+    #[implements("FR-418-AC-1")]
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl PartialEq for UniverseId {
+    #[implements("FR-418-AC-1")]
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Ord for UnitId {
+    #[implements("FR-418-AC-1")]
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+    }
+}
+impl PartialOrd for UnitId {
+    #[implements("FR-418-AC-1")]
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl PartialEq for UnitId {
+    #[implements("FR-418-AC-1")]
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Ord for VariantId {
+    #[implements("FR-418-AC-1")]
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+    }
+}
+impl PartialOrd for VariantId {
+    #[implements("FR-418-AC-1")]
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl PartialEq for VariantId {
+    #[implements("FR-418-AC-1")]
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Ord for ObjectId {
+    #[implements("FR-418-AC-1")]
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+    }
+}
+impl PartialOrd for ObjectId {
+    #[implements("FR-418-AC-1")]
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl PartialEq for ObjectId {
+    #[implements("FR-418-AC-1")]
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl core::hash::Hash for OriginalDeclarationKey {
+    #[implements("FR-389-AC-3")]
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        core::hash::Hash::hash(&self.package, state);
+        core::hash::Hash::hash(&self.node, state);
+    }
+}
+
+impl core::hash::Hash for EffectiveId {
+    #[implements("FR-389-AC-3")]
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        core::hash::Hash::hash(&self.chain, state);
+    }
+}
+
+impl core::hash::Hash for UniverseId {
+    #[implements("FR-389-AC-3")]
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        core::hash::Hash::hash(&self.0, state);
+    }
+}
+
+impl core::hash::Hash for VariantId {
+    #[implements("FR-389-AC-4")]
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        core::hash::Hash::hash(&self.owner, state);
+        core::hash::Hash::hash(&self.case, state);
+    }
+}
+
+impl core::hash::Hash for ObjectId {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        core::hash::Hash::hash(&self.0, state);
+    }
+}
+
+impl core::hash::Hash for UnitId {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        core::hash::Hash::hash(&core::mem::discriminant(self), state);
+        match self {
+            Self::Declared(node) => core::hash::Hash::hash(node, state),
+            Self::Compound(terms) => core::hash::Hash::hash(terms, state),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use alloc::string::ToString;
+    use core::cmp::Ordering;
     use ix_trace_rs::trace;
     use std::collections::{hash_map::DefaultHasher, HashSet};
     use std::hash::{Hash, Hasher};

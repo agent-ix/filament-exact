@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Canonical native UUID and POSIX-epoch nanosecond values.
 
-use alloc::string::ToString;
 use core::fmt::{self, Write};
+use ix_trace_rs::implements;
 
 use super::{Component, ConstructionCause, ConstructionRefusal};
 
@@ -116,20 +116,62 @@ impl Timestamp {
         self.0
     }
 
-    pub(crate) fn canonical_text(self) -> alloc::string::String {
-        self.0.to_string()
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    pub(crate) fn key_bytes<'a, E>(
+        self,
+        bytes: &'a mut [u8; 40],
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<&'a [u8], crate::ValueFundingError<E>> {
+        // Every i128 magnitude has at most 39 decimal digits, plus one sign.
+        // The same fixed buffer handles MIN through unsigned_abs, without an
+        // allocating formatter or an integer-image cache.
+        let mut magnitude = self.0.unsigned_abs();
+        let mut start = bytes.len();
+        loop {
+            funding.work(1)?;
+            start -= 1;
+            bytes[start] = b'0' + (magnitude % 10) as u8;
+            magnitude /= 10;
+            if magnitude == 0 {
+                break;
+            }
+        }
+        if self.0 < 0 {
+            funding.work(1)?;
+            start -= 1;
+            bytes[start] = b'-';
+        }
+        Ok(&bytes[start..])
+    }
+
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    pub(crate) fn compare_funded<E>(
+        self,
+        other: Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+        let (mut left, mut right) = ([0; 40], [0; 40]);
+        let left = self.key_bytes(&mut left, funding)?;
+        let right = other.key_bytes(&mut right, funding)?;
+        funding.bytes(left, right)
     }
 }
 
 impl fmt::Display for Timestamp {
+    #[implements("FR-370-AC-7", "FR-418-AC-1")]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
+        let mut bytes = [0; 40];
+        let bytes = crate::value_funding::permitting(|funding| self.key_bytes(&mut bytes, funding));
+        let text = core::str::from_utf8(bytes).map_err(|_| fmt::Error)?;
+        let magnitude = text.strip_prefix('-').unwrap_or(text);
+        formatter.pad_integral(self.0 >= 0, "", magnitude)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::string::ToString;
     use ix_trace_rs::trace;
 
     /// Native UUID octets retain all bits and reject every noncanonical spelling.

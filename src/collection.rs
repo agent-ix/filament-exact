@@ -136,7 +136,7 @@ impl CardinalityBound {
 /// (QSpec FR-144-AC-13).
 ///
 /// An absent bound means unbounded, never "unspecified".
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq)]
 pub struct CollectionType {
     kind: CollectionKind,
     element: ValueType,
@@ -144,6 +144,26 @@ pub struct CollectionType {
 }
 
 impl CollectionType {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    pub(crate) fn same_outer_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        Ok(self.kind == other.kind && self.bound == other.bound)
+    }
+
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
+    pub(crate) fn equal_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        Ok(self.same_outer_funded(other, funding)?
+            && self.element.equal_funded(&other.element, funding)?)
+    }
+
     /// `kind<element>[bound]`, or the unbounded `kind<element>` for `None`.
     /// Whether a set, bag or ordered-set element type admits `=` is a check
     /// made above the kernel, against the declaration registry that knows
@@ -210,7 +230,7 @@ fn admits_element(collection_type: &CollectionType, value: &Value) -> bool {
 /// element is the value. Two map types are the same type exactly when the
 /// key type, the value type and the bound are equal, and bound presence is
 /// part of that identity, as for [`CollectionType`].
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq)]
 pub struct MapType {
     key: ValueType,
     values: ValueType,
@@ -276,6 +296,26 @@ impl Drop for MapValue {
 pub struct NestedMapKey;
 
 impl MapType {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    pub(crate) fn same_outer_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        Ok(self.key.equal_funded(&other.key, funding)? && self.bound == other.bound)
+    }
+
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
+    pub(crate) fn equal_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        Ok(self.same_outer_funded(other, funding)?
+            && self.values.equal_funded(&other.values, funding)?)
+    }
+
     /// `Map<key, values>[bound]`, or the unbounded `Map<key, values>` for
     /// `None`. Refuses a `key` that nests another type.
     pub fn new(
@@ -850,6 +890,20 @@ fn sort_by_key(elements: &mut [Value]) -> Result<(), Stop> {
         }));
     }
     Ok(())
+}
+
+impl PartialEq for CollectionType {
+    #[implements("FR-418-AC-1")]
+    fn eq(&self, other: &Self) -> bool {
+        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+    }
+}
+
+impl PartialEq for MapType {
+    #[implements("FR-418-AC-1")]
+    fn eq(&self, other: &Self) -> bool {
+        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+    }
 }
 
 #[cfg(test)]

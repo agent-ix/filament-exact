@@ -259,10 +259,42 @@ fn check_union_arity(shape: &[ValueType], supplied: usize) -> Result<(), Constru
 /// carries its `VariantId` and its rank). Two shapes are the same shape
 /// exactly when they admit the same variants in the same canonical order and
 /// agree on [`Self::is_ordered`].
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq)]
 pub struct EnumShape {
     ordered: bool,
     variants: Vec<VariantId>,
+}
+
+impl EnumShape {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    pub(crate) fn compare_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        let order = self.ordered.cmp(&other.ordered);
+        if order.is_ne() {
+            return Ok(order);
+        }
+        for (left, right) in self.variants.iter().zip(&other.variants) {
+            funding.work(1)?;
+            let order = left.compare_funded(right, funding)?;
+            if order.is_ne() {
+                return Ok(order);
+            }
+        }
+        Ok(self.variants.len().cmp(&other.variants.len()))
+    }
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    pub(crate) fn equal_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        self.compare_funded(other, funding)
+            .map(core::cmp::Ordering::is_eq)
+    }
 }
 
 impl EnumShape {
@@ -456,54 +488,193 @@ impl ValueType {
     /// pure lookup against the shape, no declaration lookup needed. A map
     /// value is admitted by its exact declared `MapType`. A collection admits
     /// an unavailable occurrence marker only when its kind is `Sequence`.
-    #[implements("FSpec-FR-144-AC-29")]
+    #[implements("FSpec-FR-144-AC-29", "FR-410-AC-4", "FR-418-AC-1")]
     pub fn admits(&self, value: &Value) -> bool {
-        match (self, value) {
+        crate::value_funding::permitting(|funding| self.admits_funded(value, funding))
+    }
+
+    /// Exact membership, admitting each traversal, retained-type comparison,
+    /// numeric step and actual temporary block through the supplied callback.
+    /// The callback uses its original consumed scope and cancellation handle;
+    /// a refusal is returned unchanged, with no later request or denied action.
+    #[implements(
+        "FR-418-AC-1",
+        "FR-418-AC-2",
+        "FR-418-AC-3",
+        "FR-418-AC-4",
+        "FR-418-AC-5"
+    )]
+    pub fn admits_with_funding<E>(
+        &self,
+        value: &Value,
+        funding: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        self.admits_funded(value, &mut crate::value_funding::Funding::new(funding))
+    }
+
+    #[implements("FR-410-AC-4", "FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
+    fn admits_funded<'a, E>(
+        &'a self,
+        value: &'a Value,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        enum Task<'a> {
+            Value(&'a ValueType, &'a Value),
+            Entries(&'a MapType, &'a [(Value, Value)], usize, bool),
+        }
+        let mut tasks = Vec::new();
+        funding.push(&mut tasks, Task::Value(self, value))?;
+        while !tasks.is_empty() {
+            funding.work(1)?;
+            match tasks.pop() {
+                Some(Task::Value(declared, value)) => {
+                    if let (Self::Map(declared), Value::Map(map)) = (declared, value) {
+                        if !map.map_type().equal_funded(declared, funding)?
+                            || !u64::try_from(map.entries().len())
+                                .ok()
+                                .is_some_and(|count| {
+                                    declared
+                                        .bound()
+                                        .is_none_or(|bound| bound.violation(count).is_none())
+                                })
+                        {
+                            return Ok(false);
+                        }
+                        funding
+                            .push(&mut tasks, Task::Entries(declared, map.entries(), 0, false))?;
+                    } else if !declared.admits_leaf_funded(value, funding)? {
+                        return Ok(false);
+                    }
+                }
+                Some(Task::Entries(declared, entries, at, mapped)) => {
+                    if let Some((key, value)) = entries.get(at) {
+                        funding.push(
+                            &mut tasks,
+                            Task::Entries(
+                                declared,
+                                entries,
+                                if mapped { at + 1 } else { at },
+                                !mapped,
+                            ),
+                        )?;
+                        funding.push(
+                            &mut tasks,
+                            Task::Value(
+                                if mapped {
+                                    declared.values()
+                                } else {
+                                    declared.key()
+                                },
+                                if mapped { value } else { key },
+                            ),
+                        )?;
+                    }
+                }
+                None => break,
+            }
+        }
+        Ok(true)
+    }
+
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    fn admits_leaf_funded<E>(
+        &self,
+        value: &Value,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        Ok(match (self, value) {
             (Self::Boolean, Value::Boolean(_)) | (Self::Integer, Value::Integer(_)) => true,
-            (Self::Int(interval), Value::Integer(integer)) => interval.contains(integer),
-            (Self::Rational(domain), Value::Rational(rational)) => domain.contains(rational),
-            (Self::Decimal(declared), Value::Decimal(decimal)) => declared.contains(decimal),
+            (Self::Int(interval), Value::Integer(integer)) => {
+                interval.lower().compare_funded(integer, funding)?.is_le()
+                    && interval.upper().compare_funded(integer, funding)?.is_ge()
+            }
+            (Self::Rational(domain), Value::Rational(rational)) => {
+                domain
+                    .numerator()
+                    .lower()
+                    .compare_funded(rational.numerator(), funding)?
+                    .is_le()
+                    && domain
+                        .numerator()
+                        .upper()
+                        .compare_funded(rational.numerator(), funding)?
+                        .is_ge()
+                    && domain
+                        .denominator()
+                        .lower()
+                        .compare_funded(rational.denominator(), funding)?
+                        .is_le()
+                    && domain
+                        .denominator()
+                        .upper()
+                        .compare_funded(rational.denominator(), funding)?
+                        .is_ge()
+            }
+            (Self::Decimal(declared), Value::Decimal(decimal)) => {
+                declared.contains_funded(decimal, funding)?
+            }
             (Self::Float(declared), Value::Float(float)) => float.width() == declared.width(),
-            (Self::Quantity(unit), Value::Quantity(quantity)) => quantity.unit() == unit,
-            (Self::BoundedQuantity(bounded), Value::Quantity(quantity)) => bounded.admits(quantity),
+            (Self::Quantity(unit), Value::Quantity(quantity)) => {
+                quantity.unit().equal_funded(unit, funding)?
+            }
+            (Self::BoundedQuantity(bounded), Value::Quantity(quantity)) => {
+                bounded.admits_funded(quantity, funding)?
+            }
             (Self::Text(declared), Value::Text(text)) => text.text_type() == declared,
             (Self::String, Value::String(_)) => true,
             (Self::Bytes, Value::Bytes(_)) | (Self::JsonObject, Value::JsonObject(_)) => true,
             (Self::ClockReference, Value::ClockReference(_)) => true,
             (Self::Uuid, Value::Uuid(_)) | (Self::Timestamp, Value::Timestamp(_)) => true,
             (Self::Enum(shape), Value::Enum(member)) => {
-                shape.rank(member.variant()) == Some(member.rank())
+                let mut rank = None;
+                for (at, variant) in shape.variants().enumerate() {
+                    funding.work(1)?;
+                    if variant.equal_funded(member.variant(), funding)? {
+                        rank = Some(
+                            u32::try_from(at)
+                                .expect("an admitted enum has fewer than u32::MAX variants"),
+                        );
+                        break;
+                    }
+                }
+                rank == Some(member.rank())
             }
-            (Self::Option(payload), Value::Option(option)) => option.payload_type() == &**payload,
-            (Self::Composite(declaration), Value::Composite(composite)) => {
-                composite.declaration() == declaration
+            (Self::Option(payload), Value::Option(option)) => {
+                option.payload_type().equal_funded(payload, funding)?
             }
-            (Self::Composite(declaration), Value::Union(union)) => {
-                union.declaration() == declaration
-            }
+            (Self::Composite(declaration), Value::Composite(composite)) => composite
+                .declaration()
+                .compare_funded(declaration, funding)?
+                .is_eq(),
+            (Self::Composite(declaration), Value::Union(union)) => union
+                .declaration()
+                .compare_funded(declaration, funding)?
+                .is_eq(),
             (Self::Collection(declared), Value::Collection(collection)) => {
-                collection.collection_type() == &**declared
-                    && (declared.kind() == crate::collection::CollectionKind::Sequence
-                        || collection.elements().iter().all(|element| {
-                            !matches!(element, Value::UnavailableSequenceOccurrence)
-                        }))
+                if !collection
+                    .collection_type()
+                    .equal_funded(declared, funding)?
+                {
+                    false
+                } else if declared.kind() == crate::collection::CollectionKind::Sequence {
+                    true
+                } else {
+                    let mut valid = true;
+                    for element in collection.elements() {
+                        funding.work(1)?;
+                        if matches!(element, Value::UnavailableSequenceOccurrence) {
+                            valid = false;
+                            break;
+                        }
+                    }
+                    valid
+                }
             }
-            (Self::Map(declared), Value::Map(map)) => {
-                map.map_type() == &**declared
-                    && u64::try_from(map.entries().len())
-                        .ok()
-                        .is_some_and(|count| {
-                            declared
-                                .bound()
-                                .is_none_or(|bound| bound.violation(count).is_none())
-                        })
-                    && map.entries().iter().all(|(key, value)| {
-                        declared.key().admits(key) && declared.values().admits(value)
-                    })
-            }
-            (Self::Reference(object_type), Value::Reference(reference)) => {
-                reference.object_type() == object_type
-            }
+            (Self::Reference(object_type), Value::Reference(reference)) => reference
+                .object_type()
+                .compare_funded(object_type, funding)?
+                .is_eq(),
             // `ValueType::Population` does not pair with `Value::Population`
             // here (see this module's doc comment): the
             // declared-maximum comparison is a caller-layer check, performed by
@@ -557,7 +728,7 @@ impl ValueType {
                 | Value::UnavailableSequenceOccurrence
                 | Value::Reference(_),
             ) => false,
-        }
+        })
     }
 }
 
@@ -576,8 +747,8 @@ impl ValueType {
 /// - `Clone` is shallow: a nested value is one `Arc`.
 /// - Equality and the canonical key ([`crate::plan_equality`],
 ///   [`crate::compare_keys`]) are worklist walks.
-/// - [`ValueType::admits`] reads only the outermost value, since a nested
-///   value carries a type that was checked when it was built.
+/// - [`ValueType::admits`] follows map entries with an explicit worklist;
+///   other nested values carry types checked when they were built.
 ///
 /// filament:canonical
 #[derive(Clone)]
@@ -1915,6 +2086,32 @@ impl Drop for CompositeValue {
     /// `drop_nested`), so the stack depth stays fixed at any value depth.
     fn drop(&mut self) {
         drop_nested(take_present(&mut self.slots));
+    }
+}
+
+impl Ord for EnumShape {
+    #[implements("FR-418-AC-1")]
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+    }
+}
+impl PartialOrd for EnumShape {
+    #[implements("FR-418-AC-1")]
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl PartialEq for EnumShape {
+    #[implements("FR-418-AC-1")]
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl core::hash::Hash for EnumShape {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        core::hash::Hash::hash(&self.ordered, state);
+        core::hash::Hash::hash(&self.variants, state);
     }
 }
 
