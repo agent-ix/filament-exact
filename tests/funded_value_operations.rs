@@ -103,7 +103,8 @@ fn funded_numeric_keys_match_independent_rational_and_decimal_orders() {
         }
     }
     let wide = Integer::one().shifted_left(4096);
-    let left = Value::Rational(Rational::new(wide.add(&Integer::one()), Integer::from(3_i64)).unwrap());
+    let left =
+        Value::Rational(Rational::new(wide.add(&Integer::one()), Integer::from(3_i64)).unwrap());
     let right = Value::Rational(Rational::new(wide, Integer::from(3_i64)).unwrap());
     assert_eq!(
         compare_keys_with_funding(&left, &right, &mut accept),
@@ -147,8 +148,9 @@ fn funded_map_membership_preserves_types_bounds_and_first_failure() {
         );
         assert_eq!(declared.admits(value), expected);
     }
-    let bounded =
-        ValueType::Int(IntegerInterval::new(Integer::from(-10_i64), Integer::from(10_i64)).unwrap());
+    let bounded = ValueType::Int(
+        IntegerInterval::new(Integer::from(-10_i64), Integer::from(10_i64)).unwrap(),
+    );
     let declared = ValueType::map(MapType::new(ValueType::String, bounded, None).unwrap());
     let ValueType::Map(shape) = &declared else {
         unreachable!()
@@ -222,10 +224,13 @@ fn every_traversal_comparison_and_growth_refusal_stops_immediately() {
     let ratio =
         Value::Rational(Rational::new(wide.add(&Integer::one()), Integer::from(3_i64)).unwrap());
     let left = map(
-        ValueType::Rational(filament_exact::RationalDomain::new(
-            IntegerInterval::new(Integer::from(-100_i64), Integer::from(100_i64)).unwrap(),
-            IntegerInterval::new(Integer::one(), Integer::from(100_i64)).unwrap(),
-        ).unwrap()),
+        ValueType::Rational(
+            filament_exact::RationalDomain::new(
+                IntegerInterval::new(Integer::from(-100_i64), Integer::from(100_i64)).unwrap(),
+                IntegerInterval::new(Integer::one(), Integer::from(100_i64)).unwrap(),
+            )
+            .unwrap(),
+        ),
         vec![(string("b"), ratio.clone()), (string("a"), ratio.clone())],
     );
     let right = left.clone();
@@ -312,7 +317,9 @@ fn original_cancellation_is_preserved_before_and_during_both_operations() {
     for admission in [false, true] {
         for at in [0usize, 9] {
             let cancel = Cancel::new();
-            if at == 0 { cancel.cancel(CancelCause::Deadline); }
+            if at == 0 {
+                cancel.cancel(CancelCause::Deadline);
+            }
             let mut events = 0;
             let mut callback = |_| {
                 if events == at {
@@ -375,20 +382,45 @@ fn deeply_nested_maps_and_retained_types_use_bounded_native_stack() {
 #[trace("FR-418-AC-1", "FR-418-AC-2")]
 #[test]
 fn retained_type_equality_uses_the_same_funded_leaf_owners() {
-    let make = |upper| ValueType::option(ValueType::map(MapType::new(ValueType::String,
-        ValueType::Int(IntegerInterval::new(Integer::from(-10_i64), Integer::from(upper)).unwrap()),
-        Some(CardinalityBound::new(0, 5).unwrap())).unwrap()));
+    let make = |upper| {
+        ValueType::option(ValueType::map(
+            MapType::new(
+                ValueType::String,
+                ValueType::Int(
+                    IntegerInterval::new(Integer::from(-10_i64), Integer::from(upper)).unwrap(),
+                ),
+                Some(CardinalityBound::new(0, 5).unwrap()),
+            )
+            .unwrap(),
+        ))
+    };
     let left = make(10_i64);
     let equal = make(10_i64);
     let different = make(11_i64);
     assert_eq!(left.same_with_funding(&equal, &mut accept), Ok(true));
     assert_eq!(left.same_with_funding(&different, &mut accept), Ok(false));
     let mut events = Vec::new();
-    assert_eq!(left.same_with_funding(&equal, &mut |event| { events.push(event); Ok::<_, usize>(()) }), Ok(true));
+    assert_eq!(
+        left.same_with_funding(&equal, &mut |event| {
+            events.push(event);
+            Ok::<_, usize>(())
+        }),
+        Ok(true)
+    );
     assert!(!events.is_empty());
     for denied in 0..events.len() {
         let mut prefix = Vec::new();
-        assert_eq!(left.same_with_funding(&equal, &mut |event| { prefix.push(event); if prefix.len() == denied + 1 { Err(denied) } else { Ok(()) } }), Err(ValueFundingError::Policy(denied)));
+        assert_eq!(
+            left.same_with_funding(&equal, &mut |event| {
+                prefix.push(event);
+                if prefix.len() == denied + 1 {
+                    Err(denied)
+                } else {
+                    Ok(())
+                }
+            }),
+            Err(ValueFundingError::Policy(denied))
+        );
         assert_eq!(prefix, events[..=denied]);
     }
 }

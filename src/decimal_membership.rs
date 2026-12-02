@@ -729,7 +729,10 @@ mod tests {
     fn funded_decimal_returns_actual_allocator_failure() {
         let state = PolicyState::default();
         state.deny.set(true);
-        let allocator = StdCompat::new(Faulty::new(InlineBacked::<64>::new(), RecordingPolicy(&state)));
+        let allocator = StdCompat::new(Faulty::new(
+            InlineBacked::<64>::new(),
+            RecordingPolicy(&state),
+        ));
         let mut callback = |_| Ok::<_, ()>(());
         let mut funding = Funding::new(&mut callback);
         let coefficient = Integer::from(12_i64);

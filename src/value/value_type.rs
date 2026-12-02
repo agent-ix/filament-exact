@@ -132,7 +132,9 @@ impl ValueType {
             }
             (Self::Text(left), Self::Text(right)) => left == right,
             (Self::Enum(left), Self::Enum(right)) => {
-                if left.is_ordered() != right.is_ordered() || left.variants.len() != right.variants.len() {
+                if left.is_ordered() != right.is_ordered()
+                    || left.variants.len() != right.variants.len()
+                {
                     false
                 } else {
                     let mut a = left.variants();
@@ -265,7 +267,11 @@ impl ValueType {
     /// caller callback. This is the same primitive used by `PartialEq` and
     /// funded membership, and preserves the original typed caller refusal.
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-3", "FR-418-AC-5")]
-    pub fn same_with_funding<E>(&self, other: &Self, funding: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>) -> Result<bool, ValueFundingError<E>> {
+    pub fn same_with_funding<E>(
+        &self,
+        other: &Self,
+        funding: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<bool, ValueFundingError<E>> {
         self.equal_funded(other, &mut Funding::new(funding))
     }
 
