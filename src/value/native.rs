@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Canonical native UUID and POSIX-epoch nanosecond values.
 
-use ix_trace_rs::implements;
 use core::fmt::{self, Write};
+use ix_trace_rs::implements;
 
 use super::{Component, ConstructionCause, ConstructionRefusal};
 
@@ -117,7 +117,11 @@ impl Timestamp {
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
-    pub(crate) fn key_bytes<'a, E>(self, bytes: &'a mut [u8; 40], funding: &mut crate::value_funding::Funding<'_, E>) -> Result<&'a [u8], crate::ValueFundingError<E>> {
+    pub(crate) fn key_bytes<'a, E>(
+        self,
+        bytes: &'a mut [u8; 40],
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<&'a [u8], crate::ValueFundingError<E>> {
         // Every i128 magnitude has at most 39 decimal digits, plus one sign.
         // The same fixed buffer handles MIN through unsigned_abs, without an
         // allocating formatter or an integer-image cache.
@@ -128,7 +132,9 @@ impl Timestamp {
             start -= 1;
             bytes[start] = b'0' + (magnitude % 10) as u8;
             magnitude /= 10;
-            if magnitude == 0 { break; }
+            if magnitude == 0 {
+                break;
+            }
         }
         if self.0 < 0 {
             funding.work(1)?;
@@ -139,13 +145,16 @@ impl Timestamp {
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
-    pub(crate) fn compare_funded<E>(self, other: Self, funding: &mut crate::value_funding::Funding<'_, E>) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+    pub(crate) fn compare_funded<E>(
+        self,
+        other: Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
         let (mut left, mut right) = ([0; 40], [0; 40]);
         let left = self.key_bytes(&mut left, funding)?;
         let right = other.key_bytes(&mut right, funding)?;
         funding.bytes(left, right)
     }
-
 }
 
 impl fmt::Display for Timestamp {
@@ -153,8 +162,9 @@ impl fmt::Display for Timestamp {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut bytes = [0; 40];
         let bytes = crate::value_funding::permitting(|funding| self.key_bytes(&mut bytes, funding));
-        for &byte in bytes { formatter.write_char(char::from(byte))?; }
-        Ok(())
+        let text = core::str::from_utf8(bytes).map_err(|_| fmt::Error)?;
+        let magnitude = text.strip_prefix('-').unwrap_or(text);
+        formatter.pad_integral(self.0 >= 0, "", magnitude)
     }
 }
 
