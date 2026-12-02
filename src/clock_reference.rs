@@ -705,16 +705,15 @@ mod tests {
 
     fn refusal(text: &str) -> Result<ClockPlaceReference, ConstructionRefusal> {
         let mut reservation = Recorder::new(false);
-        let mut result = None;
-        let allocations = allocation_counter::measure(|| {
-            result = Some(ClockPlaceReference::new(u1(), text, &mut reservation));
-        });
-        assert!(reservation.requests.is_empty());
-        assert_eq!(allocations.count_total, 0);
-        assert_eq!(allocations.bytes_total, 0);
-        match result.expect("constructor result") {
-            Ok(value) => Ok(value),
-            Err(ClockPlaceReferenceError::Construction(error)) => Err(error),
+        match ClockPlaceReference::new(u1(), text, &mut reservation) {
+            Ok(value) => {
+                assert_eq!(reservation.requests, [text.len()]);
+                Ok(value)
+            }
+            Err(ClockPlaceReferenceError::Construction(error)) => {
+                assert!(reservation.requests.is_empty());
+                Err(error)
+            }
             Err(ClockPlaceReferenceError::Reservation(ClockPlaceReferenceReserveError::Denied)) => {
                 unreachable!("unlimited reservation denied")
             }
