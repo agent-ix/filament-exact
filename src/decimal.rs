@@ -68,10 +68,12 @@ impl DecimalRepresentation {
     }
 
     /// Remove trailing decimal zeros while `scale > 0`; zero becomes `(0, 0)`.
+    #[implements("FR-418-AC-8")]
     pub fn normalized(&self) -> Self {
         crate::value_funding::permitting(|funding| self.normalized_funded(funding))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-8")]
     fn normalized_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -127,11 +129,13 @@ impl Decimal {
     }
 
     /// A decimal with this exact representation.
+    #[implements("FR-418-AC-8")]
     pub fn new(coefficient: Integer, scale: u32) -> Self {
         Self::from_representation(DecimalRepresentation::new(coefficient, scale))
     }
 
     /// A decimal retaining `representation` as provenance.
+    #[implements("FR-418-AC-8")]
     pub fn from_representation(representation: DecimalRepresentation) -> Self {
         crate::value_funding::permitting(|funding| {
             Self::from_representation_funded(representation, funding)
@@ -140,6 +144,7 @@ impl Decimal {
 
     /// Construct a decimal through the caller's original work/storage policy,
     /// retaining the authored pair and computing the shared normalized pair.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-8")]
     pub fn new_with_funding<E>(
         coefficient: Integer,
         scale: u32,
@@ -151,6 +156,7 @@ impl Decimal {
         )
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-8")]
     fn from_representation_funded<E>(
         representation: DecimalRepresentation,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -193,6 +199,7 @@ impl Decimal {
     }
 
     /// Canonical mathematical representation.
+    #[implements("FR-418-AC-8")]
     pub fn normalized(&self) -> &DecimalRepresentation {
         &self.normalized
     }
@@ -935,6 +942,7 @@ impl DecimalType {
     /// inputs. Strict `exact` refuses a nonzero discarded digit. The
     /// placement carries this type, so every later step reads the one
     /// target it was placed for.
+    #[implements("FR-418-AC-7")]
     pub fn placement(&self, value: &Rational) -> Result<Placement, Refusal> {
         let exact = crate::value_funding::permitting(|funding| {
             exact_coefficient_funded(value, self.max_scale, funding)
@@ -956,6 +964,7 @@ impl DecimalType {
 
     /// Test strict retained rational membership in this decimal grid/domain.
     /// Production rounding is deliberately not applied to retained admission.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
     pub fn contains_rational_exact_with_funding<E>(
         &self,
         value: &Rational,
@@ -1062,6 +1071,7 @@ impl Admitted {
 /// The exact coefficient uses the same denominator factorization for strict
 /// membership and legacy placement. A reduced positive denominator containing
 /// any prime other than two/five cannot be represented on a decimal grid.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
 fn exact_coefficient_funded<E>(
     value: &Rational,
     max_scale: u32,
@@ -1278,10 +1288,12 @@ pub fn sbits(coefficient: &Integer, shift: u64) -> Integer {
 
 /// `sdigits(c,k)` from `filament.value.accounting/v1`: `digits(c) + k`. Every
 /// shifted-coefficient `decimal_digits` amount routes through this function.
+#[implements("FR-418-AC-9")]
 pub fn sdigits(coefficient: &Integer, shift: u64) -> Integer {
     crate::value_funding::permitting(|funding| sdigits_funded(coefficient, shift, funding))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub(crate) fn sdigits_funded<E>(
     coefficient: &Integer,
     shift: u64,

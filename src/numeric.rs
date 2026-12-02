@@ -15,6 +15,7 @@
 //! computation.
 
 use core::cmp::Ordering;
+use ix_trace_rs::implements;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::verus_spec;
 
@@ -79,6 +80,7 @@ pub enum OrderedOperands<'a> {
 
 /// Order two exact numbers: `ordering.operands`, `ordering.arithmetic`, then
 /// `ordering.result-retain`.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn order_numbers(
     operator: OrderingOperator,
     operands: OrderedOperands<'_>,
@@ -91,6 +93,7 @@ pub fn order_numbers(
 
 /// Order exact numbers using the original Meter and caller-funded native work
 /// and storage, including decimal size measurement and rational products.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn order_numbers_with_funding<E>(
     operator: OrderingOperator,
     operands: OrderedOperands<'_>,
@@ -105,6 +108,7 @@ pub fn order_numbers_with_funding<E>(
     ))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn order<E>(
     operator: OrderingOperator,
     operands: OrderedOperands<'_>,
@@ -275,6 +279,7 @@ pub enum IntegerArithmetic<'a> {
 /// Evaluate integer arithmetic: `integer-arithmetic.operands`,
 /// `integer-arithmetic.arithmetic`, the uncharged membership of an optional
 /// result bound, then `integer-arithmetic.result-retain`.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn evaluate_integer_arithmetic(
     operation: IntegerArithmetic<'_>,
     bound: Option<&IntegerInterval>,
@@ -287,6 +292,7 @@ pub fn evaluate_integer_arithmetic(
 
 /// Evaluate native integer arithmetic with the original semantic Meter and
 /// caller funding for actual work, output and refusal storage.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn evaluate_integer_arithmetic_with_funding<E>(
     operation: IntegerArithmetic<'_>,
     bound: Option<&IntegerInterval>,
@@ -301,6 +307,7 @@ pub fn evaluate_integer_arithmetic_with_funding<E>(
     ))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn integer_arithmetic<E>(
     operation: IntegerArithmetic<'_>,
     bound: Option<&IntegerInterval>,
@@ -359,6 +366,7 @@ pub enum RationalArithmetic<'a> {
 /// `rational-arithmetic.normalize` on the unreduced intermediate, the
 /// uncharged membership of
 /// an optional result domain, then `rational-arithmetic.result-retain`.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn evaluate_rational_arithmetic(
     operation: RationalArithmetic<'_>,
     domain: Option<&RationalDomain>,
@@ -371,6 +379,7 @@ pub fn evaluate_rational_arithmetic(
 
 /// Evaluate rational arithmetic through the original scalar Meter and caller
 /// funding, retaining semantic outcomes separately from funding failure.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn evaluate_rational_arithmetic_with_funding<E>(
     operation: RationalArithmetic<'_>,
     domain: Option<&RationalDomain>,
@@ -385,6 +394,7 @@ pub fn evaluate_rational_arithmetic_with_funding<E>(
     ))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn rational_arithmetic<E>(
     operation: RationalArithmetic<'_>,
     domain: Option<&RationalDomain>,

@@ -703,6 +703,7 @@ fn compare_parts<E>(
 impl NodeKey {
     /// Compare the original borrowed identity through the caller's work and
     /// native-storage policy, preserving the native order and typed refusal.
+    #[implements("FR-418-AC-2", "FR-418-AC-6")]
     pub fn compare_with_funding<E>(
         &self,
         other: &Self,
@@ -711,7 +712,7 @@ impl NodeKey {
         self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
     }
 
-    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5", "FR-418-AC-6")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,

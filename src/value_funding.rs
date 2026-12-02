@@ -30,6 +30,7 @@ pub type ValueFundingError<E> = IdentityCopyError<E>;
 /// Compare borrowed octets in native lexicographic order through the caller's
 /// original policy. Each byte and the final length comparison is admitted
 /// before execution; no owned string or value wrapper is constructed.
+#[implements("FR-418-AC-2", "FR-418-AC-6")]
 pub fn compare_bytes_with_funding<E>(
     left: &[u8],
     right: &[u8],
@@ -51,6 +52,7 @@ impl<'a, E> Funding<'a, E> {
         }
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn absolute(
         &mut self,
         value: &crate::Integer,
@@ -64,6 +66,7 @@ impl<'a, E> Funding<'a, E> {
         adapter.finish(result)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn shift_left(
         &mut self,
         value: &crate::Integer,
@@ -77,6 +80,7 @@ impl<'a, E> Funding<'a, E> {
         self.multiply(value, &factor)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn shift_right(
         &mut self,
         value: &crate::Integer,
@@ -92,6 +96,7 @@ impl<'a, E> Funding<'a, E> {
             .map(|(quotient, _)| quotient)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn boxed<T>(
         &mut self,
         value: T,
@@ -104,6 +109,7 @@ impl<'a, E> Funding<'a, E> {
         trybox::or_drop(value).map_err(|_| IdentityCopyError::Allocation { requested: bytes })
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn add(
         &mut self,
         left: &crate::Integer,
@@ -117,6 +123,7 @@ impl<'a, E> Funding<'a, E> {
         adapter.finish(result)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn subtract(
         &mut self,
         left: &crate::Integer,
@@ -130,6 +137,7 @@ impl<'a, E> Funding<'a, E> {
         adapter.finish(result)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn copy_rational(
         &mut self,
         value: &crate::Rational,
@@ -142,6 +150,7 @@ impl<'a, E> Funding<'a, E> {
         adapter.finish(result)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn copy_unit(
         &mut self,
         value: &crate::UnitId,
@@ -154,6 +163,7 @@ impl<'a, E> Funding<'a, E> {
         adapter.finish(result)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn copy_integer(
         &mut self,
         value: &crate::Integer,
@@ -166,6 +176,7 @@ impl<'a, E> Funding<'a, E> {
         adapter.finish(result)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn divide_floor(
         &mut self,
         value: &crate::Integer,
@@ -179,6 +190,7 @@ impl<'a, E> Funding<'a, E> {
         adapter.finish(result)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn power(
         &mut self,
         base: &crate::Integer,
@@ -192,6 +204,7 @@ impl<'a, E> Funding<'a, E> {
         adapter.finish(result)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn multiply(
         &mut self,
         left: &crate::Integer,
@@ -205,7 +218,7 @@ impl<'a, E> Funding<'a, E> {
         adapter.finish(result)
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-3")]
+    #[implements("FR-418-AC-2", "FR-418-AC-3", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn work(&mut self, units: u64) -> Result<(), ValueFundingError<E>> {
         (self.policy)(ValueFundingRequest::Work { units }).map_err(IdentityCopyError::Policy)
     }
@@ -263,7 +276,7 @@ impl<'a, E> Funding<'a, E> {
         Ok(())
     }
 
-    #[implements("FR-418-AC-2")]
+    #[implements("FR-418-AC-2", "FR-418-AC-6")]
     pub(crate) fn bytes(
         &mut self,
         left: &[u8],
@@ -339,6 +352,7 @@ impl<E> NumericReservation<'_, '_, E> {
 }
 
 impl<E> crate::IntegerDecimalBudget for NumericReservation<'_, '_, E> {
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn work(&mut self, units: u64) -> Result<(), crate::ReservationDenied> {
         let result = self.funding.work(units);
         self.retain(result)

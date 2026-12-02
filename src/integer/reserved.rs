@@ -53,6 +53,7 @@ impl From<ReservationDenied> for IntegerReserveError {
     }
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7", "FR-418-AC-9")]
 fn copy_magnitude_reserved(
     magnitude: &[u32],
     negative: bool,
@@ -64,6 +65,7 @@ fn copy_magnitude_reserved(
     Ok(Integer::from_limbs(negative, limbs, reservation)?)
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7", "FR-418-AC-9")]
 fn copy_reserved(
     value: &Integer,
     reservation: &mut (impl Reservation + ?Sized),
@@ -127,6 +129,7 @@ fn infallible<T>(result: Result<T, IntegerReserveError>) -> T {
 }
 
 /// Compare magnitudes without allocating.
+#[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-8", "FR-418-AC-9")]
 fn compare_magnitudes_reserved(
     left: &[u32],
     right: &[u32],
@@ -148,6 +151,7 @@ fn compare_magnitudes_reserved(
 }
 
 /// Drop high zero limbs, keeping the block's capacity.
+#[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-8", "FR-418-AC-9")]
 fn trim_reserved(
     limbs: &mut Vec<u32>,
     reservation: &mut (impl Reservation + ?Sized),
@@ -161,6 +165,7 @@ fn trim_reserved(
     }
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9")]
 fn trimmed<'a>(
     mut limbs: &'a [u32],
     reservation: &mut (impl Reservation + ?Sized),
@@ -189,6 +194,7 @@ fn pair(limbs: &[u32]) -> u64 {
 }
 
 /// Add `carry` into `limbs`, propagating; the sum must fit.
+#[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-8", "FR-418-AC-9")]
 fn add_carry(
     limbs: &mut [u32],
     carry: u64,
@@ -208,6 +214,7 @@ fn add_carry(
 }
 
 /// `dst += src` where `src.len() <= dst.len()`; the sum must fit `dst`.
+#[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-8", "FR-418-AC-9")]
 fn add_assign(
     dst: &mut [u32],
     src: &[u32],
@@ -226,6 +233,7 @@ fn add_assign(
 }
 
 /// `dst -= src` where `src.len() <= dst.len()` and `dst >= src`.
+#[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-8", "FR-418-AC-9")]
 fn sub_assign(
     dst: &mut [u32],
     src: &[u32],
@@ -342,7 +350,7 @@ fn mul_scratch(
 /// `out = a * b` for `a.len() >= b.len()` and `out.len() == a.len() + b.len()`,
 /// using Karatsuba above [`KARATSUBA_LIMBS`] with `scratch` of at least
 /// `mul_scratch(a.len(), b.len())` limbs.
-#[implements("FR-418-AC-2")]
+#[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9")]
 fn mul_limbs(
     out: &mut [u32],
     a: &[u32],
@@ -397,6 +405,7 @@ fn mul_limbs(
 
 /// Divide the value in `quotient` (a dividend padded to whole digits) by a
 /// one-digit divisor in place.
+#[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-8", "FR-418-AC-9")]
 fn divide_short(
     quotient: &mut [u32],
     divisor: u64,
@@ -413,6 +422,7 @@ fn divide_short(
 }
 
 /// Shift a block of whole digits left by `bits < 64`, in place.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn shift_left_digits(
     limbs: &mut [u32],
     bits: u32,
@@ -434,6 +444,7 @@ fn shift_left_digits(
 /// Knuth's algorithm D in base 2^64: `quotient = u / v` for a normalized `v` of
 /// at least two digits (top bit set) and a dividend work copy `u` one digit
 /// longer than the dividend. The remainder is left in `u`.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn divide_normalized(
     u: &mut [u32],
     v: &[u32],
@@ -499,6 +510,7 @@ fn divide_normalized(
     Ok(())
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn trailing_zero_bits(
     limbs: &[u32],
     reservation: &mut (impl Reservation + ?Sized),
@@ -513,6 +525,7 @@ fn trailing_zero_bits(
 }
 
 /// Keep a block of whole digits no longer than its significant limbs need.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn trim_to_digits(
     limbs: &mut Vec<u32>,
     reservation: &mut (impl Reservation + ?Sized),
@@ -523,6 +536,7 @@ fn trim_to_digits(
 }
 
 /// `x -= y` for blocks of whole digits with `x >= y`.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn sub_digits(
     x: &mut [u32],
     y: &[u32],
@@ -553,6 +567,7 @@ fn sub_digits(
 
 /// `x >>= bits` for a block of whole digits, leaving a trimmed block of whole
 /// digits.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn shift_right_digits(
     x: &mut Vec<u32>,
     bits: usize,
@@ -579,6 +594,7 @@ fn shift_right_digits(
 
 /// Shift left by `bits`; the result is no larger than the block's capacity
 /// because the caller shifts back a value no larger than the first operand.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn shift_left_in_capacity(
     limbs: &mut Vec<u32>,
     bits: usize,
@@ -608,6 +624,7 @@ fn shift_left_in_capacity(
     Ok(())
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn binary_gcd_u128(
     mut left: u128,
     mut right: u128,
@@ -632,6 +649,7 @@ fn binary_gcd_u128(
 
 impl Integer {
     /// A value from a sign and a limb block, inline when it fits `i128`.
+    #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-8", "FR-418-AC-9")]
     fn from_limbs(
         negative: bool,
         mut limbs: Vec<u32>,
@@ -689,7 +707,13 @@ impl Integer {
         self.add_or_sub_reserved(other, true, reservation)
     }
 
-    #[implements("FR-396-AC-2", "FR-396-AC-9")]
+    #[implements(
+        "FR-396-AC-2",
+        "FR-396-AC-9",
+        "FR-418-AC-2",
+        "FR-418-AC-4",
+        "FR-418-AC-9"
+    )]
     fn add_or_sub_reserved(
         &self,
         other: &Self,
@@ -744,7 +768,7 @@ impl Integer {
 
     /// `|self|`, reserving the copied magnitude when it cannot be represented
     /// inline. Native values other than `i128::MIN` require no storage.
-    #[implements("FR-396-AC-9")]
+    #[implements("FR-396-AC-9", "FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub fn abs_reserved(
         &self,
         reservation: &mut (impl Reservation + ?Sized),
@@ -763,7 +787,13 @@ impl Integer {
 
     /// `self^|exponent|` by square-and-multiply. The base copy and every
     /// product/scratch block are admitted in operation order.
-    #[implements("FR-396-AC-10")]
+    #[implements(
+        "FR-396-AC-10",
+        "FR-418-AC-2",
+        "FR-418-AC-4",
+        "FR-418-AC-7",
+        "FR-418-AC-9"
+    )]
     pub fn pow_reserved(
         &self,
         exponent: &Self,
@@ -803,7 +833,13 @@ impl Integer {
 
     /// Floor quotient and divisor-signed remainder, reserving the exact work
     /// blocks before requesting them.
-    #[implements("FR-396-AC-11")]
+    #[implements(
+        "FR-396-AC-11",
+        "FR-418-AC-2",
+        "FR-418-AC-7",
+        "FR-418-AC-8",
+        "FR-418-AC-9"
+    )]
     pub fn div_mod_floor_reserved(
         &self,
         divisor: NonZeroInteger<'_>,
@@ -920,7 +956,7 @@ impl Integer {
     ///
     /// [`IntegerReserveError`] if the reservation denies a block (no value is
     /// returned) or the allocator refuses it.
-    #[implements("FR-418-AC-2")]
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7", "FR-418-AC-9")]
     pub fn mul_reserved(
         &self,
         other: &Self,
@@ -961,6 +997,7 @@ impl Integer {
     ///
     /// [`IntegerReserveError`] if the reservation denies a block (no value is
     /// returned) or the allocator refuses it.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub fn exact_div_reserved(
         &self,
         divisor: NonZeroInteger<'_>,
@@ -1012,6 +1049,7 @@ impl Integer {
     ///
     /// [`IntegerReserveError`] if the reservation denies a block (no value is
     /// returned) or the allocator refuses it.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub fn gcd_reserved(
         &self,
         other: &Self,
@@ -1080,6 +1118,7 @@ impl Integer {
     /// [`IntegerParseError::NonCanonical`] for any other spelling, before any
     /// request; [`IntegerParseError::Reserve`] if the block is denied (no value
     /// is returned) or refused by the allocator.
+    #[implements("FR-418-AC-2", "FR-418-AC-4")]
     pub fn parse_reserved(
         spelling: &str,
         reservation: &mut (impl Reservation + ?Sized),

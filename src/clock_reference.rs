@@ -118,7 +118,7 @@ impl ClockPlaceReference {
     /// `ConstructionRefusal { component: Component::Value, cause:
     /// ConstructionCause::PlaceIdNoncanonical }` for noncanonical text, or
     /// [`ClockPlaceReferenceReserveError`] if retained text storage is refused.
-    #[implements("FR-415-AC-7")]
+    #[implements("FR-415-AC-7", "FR-418-AC-2", "FR-418-AC-10")]
     pub fn new(
         universe: UniverseId,
         text: &str,
@@ -144,6 +144,7 @@ impl ClockPlaceReference {
     /// Validate and copy through the caller's original funding policy.
     /// The outer result preserves typed funding/capacity/allocation failure;
     /// the inner result retains the original canonical construction refusal.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-10")]
     pub fn new_with_funding<E>(
         universe: UniverseId,
         text: &str,
@@ -167,6 +168,7 @@ impl ClockPlaceReference {
 }
 
 #[cfg(feature = "json-object")]
+#[implements("FR-418-AC-2", "FR-418-AC-10")]
 fn noncanonical_place() -> crate::ConstructionRefusal {
     crate::ConstructionRefusal {
         component: crate::Component::Value,
@@ -180,9 +182,11 @@ struct ClockCopy<'a, R: ?Sized>(&'a mut R);
 impl<R: Reservation + ?Sized> crate::identity_copy::CopyControl<ReservationDenied>
     for ClockCopy<'_, R>
 {
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
     fn work(&mut self, _: u64) -> Result<(), crate::IdentityCopyError<ReservationDenied>> {
         Ok(())
     }
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
     fn block(&mut self, bytes: usize) -> Result<(), crate::IdentityCopyError<ReservationDenied>> {
         self.0
             .reserve(bytes)
@@ -198,6 +202,7 @@ trait Scan {
 struct PermittingScan;
 #[cfg(feature = "json-object")]
 impl Scan for PermittingScan {
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
     fn step(&self) -> bool {
         true
     }
@@ -210,6 +215,7 @@ struct FundedScan<'a, 'p, E> {
 }
 #[cfg(feature = "json-object")]
 impl<E> Scan for FundedScan<'_, '_, E> {
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
     fn step(&self) -> bool {
         if self.failure.borrow().is_some() {
             return false;
@@ -225,6 +231,7 @@ impl<E> Scan for FundedScan<'_, '_, E> {
 }
 
 #[cfg(feature = "json-object")]
+#[implements("FR-418-AC-2", "FR-418-AC-10")]
 fn next_component<'a>(rest: &mut Option<&'a str>, scan: &dyn Scan) -> Option<&'a str> {
     let current = rest.take()?;
     for (position, byte) in current.bytes().enumerate() {
@@ -241,12 +248,13 @@ fn next_component<'a>(rest: &mut Option<&'a str>, scan: &dyn Scan) -> Option<&'a
 
 /// The five rules of FR-415 Behavior 3, in order.
 #[cfg(feature = "json-object")]
-#[implements("FR-415-AC-7")]
+#[implements("FR-415-AC-7", "FR-418-AC-2", "FR-418-AC-10")]
 fn is_canonical_place_id(text: &str) -> bool {
     is_canonical_place_id_controlled(text, &PermittingScan)
 }
 
 #[cfg(feature = "json-object")]
+#[implements("FR-418-AC-2", "FR-418-AC-10")]
 fn is_canonical_place_id_controlled(text: &str, scan: &dyn Scan) -> bool {
     let prefix = b"place/v2/";
     for (position, expected) in prefix.iter().enumerate() {
@@ -330,6 +338,7 @@ struct HexJson<'a> {
 
 #[cfg(feature = "json-object")]
 impl<'a> HexJson<'a> {
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
     fn new(component: &'a str, scan: &'a dyn Scan) -> Option<Self> {
         (!component.is_empty() && component.len().is_multiple_of(2)).then_some(Self {
             hex: component.as_bytes(),
@@ -338,6 +347,7 @@ impl<'a> HexJson<'a> {
         })
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
     fn byte_at(&self, position: usize) -> Option<u8> {
         if !self.scan.step() {
             return None;
@@ -375,6 +385,7 @@ impl<'a> HexJson<'a> {
         self.position == self.hex.len()
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
     fn root_array(&mut self, mut visit: impl FnMut(usize, JsonSummary) -> bool) -> Option<bool> {
         self.expect(b'[')?;
         if self.peek()? == b']' {
@@ -490,6 +501,7 @@ impl<'a> HexJson<'a> {
         }
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
     fn number(&mut self) -> Option<()> {
         let mut bytes = [0_u8; 32];
         let mut length = 0;
@@ -626,6 +638,7 @@ struct SlotArray<'a, 'b> {
 
 #[cfg(feature = "json-object")]
 impl<'a, 'b> SlotArray<'a, 'b> {
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
     fn new(cursor: &'a mut HexJson<'b>) -> Option<Self> {
         cursor.expect(b'[')?;
         Some(Self {
@@ -672,6 +685,7 @@ impl<'a, 'b> SlotArray<'a, 'b> {
 }
 
 #[cfg(feature = "json-object")]
+#[implements("FR-418-AC-2", "FR-418-AC-10")]
 fn root_array(component: &[u8], scan: &dyn Scan) -> bool {
     let mut cursor = HexJson {
         hex: component,
@@ -682,6 +696,7 @@ fn root_array(component: &[u8], scan: &dyn Scan) -> bool {
 }
 
 #[cfg(feature = "json-object")]
+#[implements("FR-418-AC-2", "FR-418-AC-10")]
 fn root_nonempty_string(component: &[u8], scan: &dyn Scan) -> bool {
     let mut cursor = HexJson {
         hex: component,
@@ -711,6 +726,7 @@ fn decimal_digits(
 }
 
 #[cfg(feature = "json-object")]
+#[implements("FR-418-AC-2", "FR-418-AC-10")]
 fn compare_json_strings(
     hex: &[u8],
     left: JsonStringRange,

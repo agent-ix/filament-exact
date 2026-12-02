@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! A caller's say over the heap an exact-integer operation requests (FR-396).
 
+use ix_trace_rs::implements;
 /// A caller's decision on heap growth, asked before each request.
 ///
 /// A reserved integer operation calls [`Reservation::reserve`] once for every
@@ -36,6 +37,7 @@ pub trait Reservation {
     ///
     /// Storage-only policies retain their behavior: the default permits
     /// without a counter, debit or cancellation poll.
+    #[implements("FR-418-AC-11")]
     fn initialize_payload(&mut self, _initialized_bytes: usize) -> Result<(), ReservationDenied> {
         Ok(())
     }
@@ -52,6 +54,7 @@ impl<R: Reservation + ?Sized> Reservation for &mut R {
     fn mechanical_work(&mut self, units: u64) -> Result<(), ReservationDenied> {
         (**self).mechanical_work(units)
     }
+    #[implements("FR-418-AC-11")]
     fn initialize_payload(&mut self, initialized_bytes: usize) -> Result<(), ReservationDenied> {
         (**self).initialize_payload(initialized_bytes)
     }

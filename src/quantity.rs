@@ -43,12 +43,14 @@ pub struct QuantityResultInterval {
 }
 
 impl Clone for QuantityResultInterval {
+    #[implements("FR-418-AC-9")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 
 impl QuantityResultInterval {
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -86,6 +88,7 @@ impl QuantityResultInterval {
 /// The caller owns the diagnostic locus. Both exact comparisons are charged
 /// before cross multiplication. A quantity in another unit is ill-typed. A
 /// refusal carries the target, never the converted magnitude.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn admit_quantity_result(
     result: Quantity,
     target: &QuantityResultInterval,
@@ -96,6 +99,7 @@ pub fn admit_quantity_result(
 
 /// Admit a converted result through the original Meter and caller funding.
 /// Ill-typed unit mismatch retains its separate original result channel.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn admit_quantity_result_with_funding<E>(
     result: Quantity,
     target: &QuantityResultInterval,
@@ -110,6 +114,7 @@ pub fn admit_quantity_result_with_funding<E>(
     )
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn admit_result_funded<E>(
     result: Quantity,
     target: &QuantityResultInterval,
@@ -428,6 +433,7 @@ fn compare(
     Ok(operator.holds(ordering))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn order_rationals(
     left: &Rational,
     right: &Rational,
@@ -438,6 +444,7 @@ fn order_rationals(
     })
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn order_rationals_funded<E>(
     left: &Rational,
     right: &Rational,

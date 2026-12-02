@@ -23,6 +23,7 @@ pub struct ObjectReference {
 impl ObjectReference {
     /// Copy the original reference triple through the caller's work and
     /// storage policy. Structural NodeKey payload remains shared.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
     pub fn try_clone_with_funding<E>(
         &self,
         before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
@@ -30,6 +31,7 @@ impl ObjectReference {
         self.copy_funded(&mut crate::value_funding::Funding::new(before))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
     fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -44,6 +46,7 @@ impl ObjectReference {
 
     /// Compare the original borrowed identity through the caller's work and
     /// native-storage policy, preserving the native order and typed refusal.
+    #[implements("FR-418-AC-2", "FR-418-AC-6")]
     pub fn compare_with_funding<E>(
         &self,
         other: &Self,
@@ -52,7 +55,7 @@ impl ObjectReference {
         self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
     }
 
-    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
@@ -108,6 +111,7 @@ impl ObjectReference {
 }
 
 impl Clone for ObjectReference {
+    #[implements("FR-418-AC-6")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }

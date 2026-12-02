@@ -186,7 +186,7 @@ fn contains_in<A: Allocator, O: Observation>(
     )
 }
 
-#[implements("FR-418-AC-1", "FR-418-AC-2")]
+#[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
 fn contains_controlled<A: Allocator, C: Control>(
     target: &DecimalType,
     value: &Decimal,
@@ -203,6 +203,7 @@ fn contains_controlled<A: Allocator, C: Control>(
     )
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
 fn contains_parts_controlled<A: Allocator, C: Control>(
     target: &DecimalType,
     coefficient: &Integer,
@@ -237,6 +238,7 @@ fn contains_parts_controlled<A: Allocator, C: Control>(
 }
 
 impl DecimalType {
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
     pub(crate) fn contains_parts_funded<E>(
         &self,
         coefficient: &Integer,
@@ -246,7 +248,7 @@ impl DecimalType {
         contains_parts_controlled(self, coefficient, normalized_scale, Global, Funded(funding))
     }
 
-    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4")]
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
     pub(crate) fn contains_funded<E>(
         &self,
         value: &Decimal,

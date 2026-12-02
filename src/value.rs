@@ -92,6 +92,7 @@ pub struct UnionMember {
 
 impl UnionMember {
     /// Compare this borrowed binding through the caller's original policy.
+    #[implements("FR-418-AC-2", "FR-418-AC-6")]
     pub fn same_with_funding<E>(
         &self,
         other: &Self,
@@ -100,6 +101,7 @@ impl UnionMember {
         self.same_funded(other, &mut crate::value_funding::Funding::new(before))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-6")]
     fn same_funded<E>(
         &self,
         other: &Self,
@@ -152,6 +154,7 @@ impl UnionMember {
 }
 
 impl PartialEq for UnionMember {
+    #[implements("FR-418-AC-6")]
     fn eq(&self, other: &Self) -> bool {
         crate::value_funding::permitting(|funding| self.same_funded(other, funding))
     }
@@ -611,7 +614,7 @@ impl ValueType {
         Ok(true)
     }
 
-    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-7")]
     fn admits_leaf_funded<E>(
         &self,
         value: &Value,

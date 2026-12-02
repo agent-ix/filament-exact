@@ -24,7 +24,7 @@ pub struct OriginalDeclarationKey {
 }
 
 impl OriginalDeclarationKey {
-    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
@@ -81,6 +81,7 @@ impl fmt::Debug for EffectiveId {
 impl EffectiveId {
     /// Compare the original borrowed identity through the caller's work and
     /// native-storage policy, preserving the native order and typed refusal.
+    #[implements("FR-418-AC-2", "FR-418-AC-6")]
     pub fn compare_with_funding<E>(
         &self,
         other: &Self,
@@ -89,7 +90,7 @@ impl EffectiveId {
         self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
     }
 
-    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
@@ -153,6 +154,7 @@ impl EffectiveId {
         self.try_clone_with_native_hook(before_reserve, &mut |_| true)
     }
 
+    #[implements("FR-418-AC-6")]
     fn try_clone_with_native_hook<E>(
         &self,
         before_reserve: &mut impl FnMut(usize) -> Result<(), E>,
@@ -164,6 +166,7 @@ impl EffectiveId {
         })
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
     pub(crate) fn copy_controlled<E>(
         &self,
         control: &mut impl CopyControl<E>,
@@ -222,6 +225,7 @@ impl EffectiveId {
 pub struct UniverseId(Box<NodeKey>);
 
 impl UniverseId {
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -231,7 +235,7 @@ impl UniverseId {
         funding.boxed(root).map(Self)
     }
 
-    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
@@ -295,6 +299,7 @@ impl fmt::Debug for UnitId {
 
 impl UnitId {
     /// Compare borrowed unit identities through the original caller policy.
+    #[implements("FR-418-AC-2", "FR-418-AC-6")]
     pub fn same_with_funding<E>(
         &self,
         other: &Self,
@@ -303,7 +308,7 @@ impl UnitId {
         self.equal_funded(other, &mut crate::value_funding::Funding::new(before))
     }
 
-    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
@@ -457,6 +462,7 @@ impl fmt::Debug for VariantId {
 impl VariantId {
     /// Compare the original borrowed identity through the caller's work and
     /// native-storage policy, preserving the native order and typed refusal.
+    #[implements("FR-418-AC-2", "FR-418-AC-6")]
     pub fn compare_with_funding<E>(
         &self,
         other: &Self,
@@ -465,7 +471,7 @@ impl VariantId {
         self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
     }
 
-    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
@@ -610,6 +616,7 @@ pub struct EmptyObjectIdentity;
 pub struct ObjectId(String);
 
 impl ObjectId {
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -617,7 +624,7 @@ impl ObjectId {
         copy_text_controlled(self.as_str(), funding).map(Self)
     }
 
-    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
@@ -632,6 +639,7 @@ impl ObjectId {
     /// exactly as supplied. Refuses only when `identity` is empty (QSpec
     /// QSpec-FR-035); this crate performs no other validation of the authored
     /// identity.
+    #[implements("FR-418-AC-6")]
     pub fn new(identity: impl Into<String>) -> Result<Self, EmptyObjectIdentity> {
         let identity = identity.into();
         if identity.is_empty() {
@@ -818,18 +826,21 @@ impl core::hash::Hash for UnitId {
 }
 
 impl Clone for EffectiveId {
+    #[implements("FR-418-AC-6")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_controlled(funding))
     }
 }
 
 impl Clone for UniverseId {
+    #[implements("FR-418-AC-6")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 
 impl Clone for ObjectId {
+    #[implements("FR-418-AC-6")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }

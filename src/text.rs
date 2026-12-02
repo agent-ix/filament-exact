@@ -341,7 +341,7 @@ impl TextPayload {
 
     /// Read runtime payload bytes, reserving the full owned String capacity
     /// before copying valid UTF-8.
-    #[implements("FR-417-AC-1")]
+    #[implements("FR-417-AC-1", "FR-418-AC-11")]
     pub fn from_utf8_reserved(
         bytes: &[u8],
         reservation: &mut (impl Reservation + ?Sized),
@@ -419,6 +419,7 @@ impl Text {
 
     /// The retained sequence: normalized under a normalizing profile, the
     /// payload otherwise.
+    #[implements("FR-418-AC-11")]
     pub fn retained(&self) -> &str {
         self.retained_storage()
             .unwrap_or_else(|| self.payload.as_str())
@@ -427,6 +428,7 @@ impl Text {
     /// The actual separately owned retained buffer, when present. None means
     /// the retained sequence aliases the payload. Profile and content do not
     /// establish this ownership distinction.
+    #[implements("FR-418-AC-11")]
     pub fn retained_storage(&self) -> Option<&str> {
         self.retained.as_deref()
     }
@@ -453,7 +455,7 @@ pub fn admit_text(payload: &TextPayload, text_type: &TextType, meter: &mut Meter
 /// before it grows. The payload and its provenance move into the returned
 /// `Text`; scalar meter outcomes remain `Outcome` values, while caller storage
 /// denial is returned separately.
-#[implements("FR-417-AC-2")]
+#[implements("FR-417-AC-2", "FR-418-AC-11")]
 pub fn admit_text_reserved(
     payload: TextPayload,
     text_type: &TextType,
@@ -488,7 +490,7 @@ enum ReservedTextFailure {
     Storage(TextReservationError),
 }
 
-#[implements("FR-417-AC-1")]
+#[implements("FR-417-AC-1", "FR-418-AC-2", "FR-418-AC-11")]
 fn copy_text_reserved(
     text: &str,
     reservation: &mut (impl Reservation + ?Sized),
@@ -506,7 +508,7 @@ fn copy_text_reserved(
     Ok(copy)
 }
 
-#[implements("FR-417-AC-4")]
+#[implements("FR-417-AC-4", "FR-418-AC-2", "FR-418-AC-11")]
 fn push_text_reserved(
     buffer: &mut String,
     scalar: char,
@@ -533,7 +535,7 @@ fn push_text_reserved(
     Ok(())
 }
 
-#[implements("FR-417-AC-2", "FR-417-AC-3")]
+#[implements("FR-417-AC-2", "FR-417-AC-3", "FR-418-AC-11")]
 fn prepare_admission_reserved(
     profile: TextProfile,
     payload: &TextPayload,

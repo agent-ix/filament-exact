@@ -111,6 +111,7 @@ trait DecimalControl {
 
     fn work(&mut self, units: u64) -> Result<(), Self::Error>;
     fn reserve(&mut self, additional: usize, capacity: usize) -> Result<(), Self::Error>;
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn allocation_failure(&self, additional: usize, _capacity: usize) -> Self::Error {
         IntegerDecimalError::Allocation {
             requested: additional,
@@ -122,6 +123,7 @@ trait DecimalControl {
 struct FundedDecimal<'a, 'p, E>(&'a mut crate::value_funding::Funding<'p, E>);
 struct DecimalFundingFailure<E>(crate::ValueFundingError<E>);
 impl<E> From<IntegerDecimalError> for DecimalFundingFailure<E> {
+    #[implements("FR-418-AC-4", "FR-418-AC-9")]
     fn from(error: IntegerDecimalError) -> Self {
         Self(match error {
             IntegerDecimalError::Allocation { requested } => {
@@ -142,9 +144,11 @@ impl<E> From<IntegerDecimalError> for DecimalFundingFailure<E> {
 }
 impl<E> DecimalControl for FundedDecimal<'_, '_, E> {
     type Error = DecimalFundingFailure<E>;
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn work(&mut self, units: u64) -> Result<(), Self::Error> {
         self.0.work(units).map_err(DecimalFundingFailure)
     }
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn reserve(&mut self, _: usize, capacity: usize) -> Result<(), Self::Error> {
         core::alloc::Layout::array::<u8>(capacity).map_err(|_| {
             DecimalFundingFailure(crate::IdentityCopyError::Capacity {
@@ -153,6 +157,7 @@ impl<E> DecimalControl for FundedDecimal<'_, '_, E> {
         })?;
         self.0.block(capacity).map_err(DecimalFundingFailure)
     }
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn allocation_failure(&self, _: usize, capacity: usize) -> Self::Error {
         DecimalFundingFailure(crate::IdentityCopyError::Allocation {
             requested: capacity,
@@ -533,6 +538,7 @@ impl Integer {
         Ok(output)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn decimal_chunks<C: DecimalControl>(&self, control: &mut C) -> Result<Vec<u32>, C::Error> {
         control.work(1)?;
         let mut chunks = Vec::new();
@@ -572,6 +578,7 @@ impl Integer {
         Ok(chunks)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn decimal_digits_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -896,6 +903,7 @@ impl Integer {
 
     /// `digits(x)` from `filament.value.accounting/v1`: the base-ten magnitude
     /// digit count, where zero has one digit.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub fn decimal_digits(&self) -> u64 {
         crate::value_funding::permitting(|funding| self.decimal_digits_funded(funding))
     }
@@ -968,6 +976,7 @@ impl Integer {
     }
 
     /// `self × 2^shift`. Callers bound the result size before calling.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub fn shifted_left(&self, shift: u64) -> Self {
         crate::value_funding::permitting(|funding| funding.shift_left(self, shift))
     }
@@ -999,6 +1008,7 @@ impl Integer {
     }
 
     /// `-self`.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub fn neg(&self) -> Self {
         Self::zero().sub_unlimited(self)
     }
@@ -1015,6 +1025,7 @@ impl Integer {
     }
 
     /// Truncating quotient/remainder; `divisor` is nonzero.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub fn div_rem_truncating(&self, divisor: NonZeroInteger<'_>) -> (Self, Self) {
         crate::division::DivisionProfile::Truncating.apply(self, divisor)
     }
@@ -1050,12 +1061,14 @@ impl Integer {
     /// exponent, and `P` doubles until both brackets have one bit length. The
     /// product is then not a power of two, so a finite precision separates it
     /// from the nearest power of two and the loop terminates.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub fn power_product_bits(factor: &Self, base: &Self, exponent: &Self) -> Self {
         crate::value_funding::permitting(|funding| {
             Self::power_product_bits_funded(factor, base, exponent, funding)
         })
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn power_product_bits_funded<E>(
         factor: &Self,
         base: &Self,
@@ -1095,6 +1108,7 @@ impl Integer {
 
 /// Bit lengths of a lower and upper bound of `factor × base^exponent`, each kept
 /// to at most `precision` mantissa bits.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn bracket_bits<E>(
     factor: &Integer,
     base: &Integer,
@@ -1111,6 +1125,7 @@ fn bracket_bits<E>(
 
 /// The original bounded-mantissa interval power, sharing funded Integer
 /// arithmetic instead of privately allocating BigUint operations.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn bracket<E>(
     factor: &Integer,
     base: &Integer,
@@ -1225,12 +1240,14 @@ pub struct IntegerInterval {
 pub struct EmptyInterval;
 
 impl Clone for IntegerInterval {
+    #[implements("FR-418-AC-9")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 
 impl IntegerInterval {
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -1302,11 +1319,13 @@ impl IntegerInterval {
     }
 
     /// Whether `value` is a member.
+    #[implements("FR-418-AC-2", "FR-418-AC-7")]
     pub fn contains(&self, value: &Integer) -> bool {
         crate::value_funding::permitting(|funding| self.contains_funded(value, funding))
     }
 
     /// Test the original inclusive domain through the caller's policy.
+    #[implements("FR-418-AC-2", "FR-418-AC-7")]
     pub fn contains_with_funding<E>(
         &self,
         value: &Integer,
@@ -1315,6 +1334,7 @@ impl IntegerInterval {
         self.contains_funded(value, &mut crate::value_funding::Funding::new(before))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-7")]
     pub(crate) fn contains_funded<E>(
         &self,
         value: &Integer,
@@ -1372,10 +1392,12 @@ pub enum IntegerDomain {
 
 impl IntegerDomain {
     /// Whether `value` belongs to this domain.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn contains(&self, value: &Integer) -> bool {
         crate::value_funding::permitting(|funding| self.contains_funded(value, funding))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn contains_funded<E>(
         &self,
         value: &Integer,

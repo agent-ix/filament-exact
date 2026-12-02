@@ -3,6 +3,7 @@
 
 use alloc::string::String;
 use core::alloc::Layout;
+use ix_trace_rs::implements;
 
 /// A fallible structural identity copy failed at a caller policy or native reservation.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -66,10 +67,12 @@ pub(crate) struct LegacyCopy<'a, E> {
 }
 
 impl<E> CopyControl<E> for LegacyCopy<'_, E> {
+    #[implements("FR-418-AC-2", "FR-418-AC-6")]
     fn work(&mut self, _: u64) -> Result<(), IdentityCopyError<E>> {
         Ok(())
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
     fn block(&mut self, requested: usize) -> Result<(), IdentityCopyError<E>> {
         (self.before_reserve)(requested).map_err(IdentityCopyError::Policy)?;
         if !(self.native_reserve)(requested) {
@@ -80,15 +83,18 @@ impl<E> CopyControl<E> for LegacyCopy<'_, E> {
 }
 
 impl<E> CopyControl<E> for crate::value_funding::Funding<'_, E> {
+    #[implements("FR-418-AC-2", "FR-418-AC-6")]
     fn work(&mut self, units: u64) -> Result<(), IdentityCopyError<E>> {
         self.work(units)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
     fn block(&mut self, requested: usize) -> Result<(), IdentityCopyError<E>> {
         self.block(requested)
     }
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
 pub(crate) fn copy_text<E>(
     text: &str,
     before_reserve: &mut impl FnMut(usize) -> Result<(), E>,
@@ -103,6 +109,7 @@ pub(crate) fn copy_text<E>(
     )
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
 pub(crate) fn copy_text_controlled<E>(
     text: &str,
     control: &mut impl CopyControl<E>,

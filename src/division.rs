@@ -13,6 +13,7 @@ use crate::accounting::{Charge, ChargePoint, Incomplete, LimitKind, Meter};
 use crate::integer::{Integer, IntegerDomain, IntegerInterval, NonZeroInteger};
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop, Undefined};
 use alloc::boxed::Box;
+use ix_trace_rs::implements;
 
 /// A selectable `div`/`rem` law.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -39,6 +40,7 @@ impl DivisionProfile {
     }
 
     /// The unique `(q, r)` with `a = b*q + r` under this law; `b` is nonzero.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn apply(
         self,
         dividend: &Integer,
@@ -47,6 +49,7 @@ impl DivisionProfile {
         crate::value_funding::permitting(|funding| self.apply_funded(dividend, divisor, funding))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn apply_funded<E>(
         self,
         dividend: &Integer,
@@ -93,6 +96,7 @@ impl DivisionMember {
 
 /// Evaluate one member of `div`/`rem` under the selected law. Both members
 /// are computed exactly; only the exposed `member` must be in `domain`.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn divide(
     profile: DivisionProfile,
     member: DivisionMember,
@@ -111,6 +115,7 @@ pub fn divide(
 /// Evaluate `mod`: always the Euclidean remainder, independent of any
 /// selected `div`/`rem` law, charged only at the four `integer-modulus.*`
 /// points.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn modulo(
     dividend: &Integer,
     divisor: &Integer,
@@ -125,6 +130,7 @@ pub fn modulo(
 }
 
 /// Evaluate the selected division member with original Meter and funding.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn divide_with_funding<E>(
     profile: DivisionProfile,
     member: DivisionMember,
@@ -146,6 +152,7 @@ pub fn divide_with_funding<E>(
 }
 
 /// Evaluate Euclidean modulus with original Meter and funding.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn modulo_with_funding<E>(
     dividend: &Integer,
     divisor: &Integer,
@@ -245,6 +252,7 @@ fn admit_divisor(divisor: &Integer) -> Result<NonZeroInteger<'_>, Stop> {
 /// The bounded consumer interval a failed membership decision was made
 /// against. Only a bounded domain can refuse a member, so a mathematical
 /// domain here is a checked-program invariant failure.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn refused_interval<E>(
     domain: &IntegerDomain,
     funding: &mut crate::value_funding::Funding<'_, E>,
@@ -263,6 +271,7 @@ fn refused_interval<E>(
 
 /// Charge, compute and admit the exposed member. Membership is decided after
 /// `integer-division.domain` and before `integer-division.result-retain`.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn member_of<E>(
     profile: DivisionProfile,
     member: DivisionMember,
@@ -297,6 +306,7 @@ fn member_of<E>(
     Ok(exposed)
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn euclidean_remainder<E>(
     dividend: &Integer,
     divisor: &Integer,
