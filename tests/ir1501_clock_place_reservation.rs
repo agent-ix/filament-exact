@@ -80,16 +80,17 @@ fn replace_component(text: &str, index: usize, value: &str) -> String {
 
 fn noncanonical_places(slot_t: &str) -> Vec<String> {
     let components = A.split('/').collect::<Vec<_>>();
-    let canonical_t = components[5];
+    let canonical_s = components[4];
     let mut cases = vec![
         A.replacen("place/v2/", "place/v1/", 1),
         components[..6].join("/"),
         format!("{A}/"),
         String::from("place/v2/"),
         A.replacen('b', "B", 1),
-        replace_component(A, 3, ""),
-        replace_component(A, 5, &canonical_t[..canonical_t.len() - 1]),
-        replace_component(A, 5, &canonical_t.replacen('5', "g", 1)),
+        replace_component(A, 3, "ff"),
+        replace_component(A, 4, ""),
+        replace_component(A, 4, &canonical_s[..canonical_s.len() - 1]),
+        replace_component(A, 4, &canonical_s.replacen('5', "g", 1)),
         place(P, r#""""#, S, TQ, "[]"),
         place(P, "1", S, TQ, "[]"),
         place(P, r#""c/d""#, S, "[]", "[]"),

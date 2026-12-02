@@ -746,7 +746,7 @@ mod tests {
 
     #[test]
     #[trace("FR-415-AC-7")]
-    fn reserved_constructor_scans_without_heap_and_charges_only_retained_text() {
+    fn reserved_constructor_charges_only_retained_text() {
         let universe = u1();
         let mut reservation = Recorder::new(false);
         let value = ClockPlaceReference::new(universe, A, &mut reservation)
