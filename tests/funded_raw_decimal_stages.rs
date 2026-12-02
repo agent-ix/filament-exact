@@ -592,3 +592,65 @@ fn exact_materialization_moves_its_initialized_coefficient_without_a_second_adop
         .unwrap();
     assert_eq!(result.value().representation().coefficient(), &n(50));
 }
+
+#[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[test]
+fn canonical_zero_reserved_sibling_initializes_two_inline_parts_without_a_block() {
+    use filament_exact::{RationalReserveError, Reservation, ReservationDenied};
+    struct InlinePolicy {
+        initialized: usize,
+        denied: Option<usize>,
+    }
+    impl Reservation for InlinePolicy {
+        fn reserve(&mut self, _: usize) -> Result<(), ReservationDenied> {
+            panic!("inline0/1 has no physical block")
+        }
+        fn initialize_integer(
+            &mut self,
+            previous: usize,
+            limbs: usize,
+        ) -> Result<(), ReservationDenied> {
+            assert_eq!((previous, limbs), (0, 1));
+            let at = self.initialized;
+            self.initialized += 1;
+            if self.denied == Some(at) {
+                Err(ReservationDenied)
+            } else {
+                Ok(())
+            }
+        }
+    }
+    let mut policy = InlinePolicy {
+        initialized: 0,
+        denied: None,
+    };
+    let zero = Rational::new_reserved(&n(0), &n(7), &mut policy).unwrap();
+    assert_eq!(zero.numerator(), &n(0));
+    assert_eq!(zero.denominator(), &n(1));
+    assert_eq!(policy.initialized, 2);
+    for denied in 0..2 {
+        let mut policy = InlinePolicy {
+            initialized: 0,
+            denied: Some(denied),
+        };
+        assert!(matches!(
+            Rational::new_reserved(&n(0), &n(7), &mut policy),
+            Err(RationalReserveError::Reserve(
+                filament_exact::IntegerReserveError::Denied
+            ))
+        ));
+        assert_eq!(policy.initialized, denied + 1);
+    }
+    let mut policy = InlinePolicy {
+        initialized: 0,
+        denied: Some(0),
+    };
+    assert!(matches!(
+        Rational::new_reserved(&n(0), &n(0), &mut policy),
+        Err(RationalReserveError::ZeroDenominator(_))
+    ));
+    assert_eq!(
+        policy.initialized, 0,
+        "zero denominator keeps its original first failure"
+    );
+}

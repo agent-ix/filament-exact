@@ -1162,8 +1162,9 @@ impl DecimalType {
         let numerator = funding.multiply(numerator, &power)?;
         let denominator = funding.copy_integer(denominator)?;
         // A reduced denominator is positive, so the division exists.
-        let units = Rational::from_integer(numerator)
-            .div_funded(&Rational::from_integer(denominator), funding)?;
+        let numerator = Rational::from_integer_funded(numerator, funding)?;
+        let denominator = Rational::from_integer_funded(denominator, funding)?;
+        let units = numerator.div_funded(&denominator, funding)?;
         let Some(units) = units else {
             return Ok(Err(self.inexact_funded(funding)?));
         };

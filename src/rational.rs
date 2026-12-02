@@ -118,7 +118,13 @@ impl Rational {
             return Err(ZeroDenominator.into());
         }
         if numerator.is_zero() {
-            return Ok(Self::from_integer(Integer::zero()));
+            reservation
+                .mechanical_work(1)
+                .map_err(|_| IntegerReserveError::Denied)?;
+            reservation
+                .initialize_integer(0, 1)
+                .map_err(|_| IntegerReserveError::Denied)?;
+            return Self::from_integer_reserved(Integer::zero(), reservation).map_err(Into::into);
         }
         let divisor = numerator.gcd_reserved(denominator, reservation)?;
         // Divide both parts by a gcd with the denominator's sign. In particular,
@@ -180,10 +186,35 @@ impl Rational {
 
     /// The exact integer `value/1`.
     pub fn from_integer(value: Integer) -> Self {
-        Self {
+        crate::value_funding::permitting(|funding| Self::from_integer_funded(value, funding))
+    }
+
+    pub(crate) fn from_integer_funded<E>(
+        value: Integer,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        let mut adapter = crate::value_funding::NumericReservation {
+            funding,
+            failure: None,
+        };
+        let result = Self::from_integer_reserved(value, &mut adapter);
+        adapter.finish(result)
+    }
+
+    fn from_integer_reserved(
+        value: Integer,
+        reservation: &mut (impl Reservation + ?Sized),
+    ) -> Result<Self, IntegerReserveError> {
+        reservation
+            .mechanical_work(1)
+            .map_err(|_| IntegerReserveError::Denied)?;
+        reservation
+            .initialize_integer(0, 1)
+            .map_err(|_| IntegerReserveError::Denied)?;
+        Ok(Self {
             numerator: value,
             denominator: Integer::one(),
-        }
+        })
     }
 
     /// Reduced signed numerator.
