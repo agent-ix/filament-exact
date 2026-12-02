@@ -745,41 +745,63 @@ mod tests {
         assert!(reservation.requests.is_empty());
         drop(empty);
 
-        let payload = TextPayload::from_utf8_reserved("e\u{301}".as_bytes(), &mut reservation)
-            .expect("valid UTF-8");
-        assert_eq!(payload.as_str(), "e\u{301}");
-        assert_eq!(reservation.requests, [3]);
-        let original = TextPayload::from_source_literal("e\u{301}", "\"e\\u0301\"");
-        let text_type = TextType::new(1, 1, TextProfile::Nfc).expect("valid bounds");
+        let mut payload_result = None;
+        let input_info = allocation_counter::measure(|| {
+            payload_result = Some(
+                TextPayload::from_utf8_reserved("é".as_bytes(), &mut reservation)
+                    .expect("valid UTF-8"),
+            );
+        });
+        let payload = payload_result.expect("payload result");
+        assert_eq!(payload.as_str(), "é");
+        assert_eq!(reservation.requests, [2]);
+        assert_eq!(
+            input_info.bytes_total,
+            reservation.requests.iter().sum::<usize>() as u64
+        );
+        let original = TextPayload::from_source_literal("é", "\"é\"");
+        let text_type = TextType::new(2, 2, TextProfile::Nfd).expect("valid bounds");
         let mut meter = generous_meter();
         let mut admission = Recorder::default();
-        let admitted = admit_text_reserved(original, &text_type, &mut meter, &mut admission)
-            .expect("storage admitted")
-            .completed()
-            .expect("scalar meter admitted");
-        assert_eq!(admitted.retained(), "é");
-        assert_eq!(admitted.payload().as_str(), "e\u{301}");
+        let mut admitted_result = None;
+        let output_info = allocation_counter::measure(|| {
+            admitted_result = Some(
+                admit_text_reserved(original, &text_type, &mut meter, &mut admission)
+                    .expect("storage admitted")
+                    .completed()
+                    .expect("scalar meter admitted"),
+            );
+        });
+        let admitted = admitted_result.expect("admission result");
+        assert_eq!(admitted.retained(), "e\u{301}");
+        assert_eq!(admitted.payload().as_str(), "é");
         assert_eq!(
             admitted.payload().provenance(),
-            &TextProvenance::SourceLiteral(Box::from("\"e\\u0301\""))
+            &TextProvenance::SourceLiteral(Box::from("\"é\""))
         );
-        assert_eq!(admission.requests, [2]);
-        assert_eq!(meter.consumed(LimitKind::TextScalars), 2);
+        assert_eq!(admission.requests, [1, 3]);
+        assert_eq!(
+            output_info.bytes_total,
+            admission.requests.iter().sum::<usize>() as u64
+        );
+        assert_eq!(meter.consumed(LimitKind::TextScalars), 1);
 
-        let mut denied = Recorder {
-            requests: Vec::new(),
-            deny_at: Some(0),
-        };
-        let payload = TextPayload::from_source_literal("e\u{301}", "\"e\\u0301\"");
-        let mut meter = generous_meter();
-        assert!(matches!(
-            admit_text_reserved(payload, &text_type, &mut meter, &mut denied),
-            Err(TextReservationError::Denied)
-        ));
-        assert!(denied.requests.is_empty());
-        assert_eq!(meter.consumed(LimitKind::TextScalars), 2);
+        for denied_request in 0..admission.requests.len() {
+            let mut denied = Recorder {
+                requests: Vec::new(),
+                deny_at: Some(denied_request),
+            };
+            let payload = TextPayload::from_source_literal("é", "\"é\"");
+            let mut meter = generous_meter();
+            assert!(matches!(
+                admit_text_reserved(payload, &text_type, &mut meter, &mut denied),
+                Err(TextReservationError::Denied)
+            ));
+            assert_eq!(denied.requests, admission.requests[..denied_request]);
+            assert_eq!(meter.consumed(LimitKind::TextScalars), 1);
+        }
 
-        let payload = TextPayload::from_source_literal("e\u{301}", "\"e\\u0301\"");
+        let payload = TextPayload::from_source_literal("é", "\"é\"");
         let mut limits = *generous_meter().limits();
         limits.text_scalars = 1;
         let mut meter = Meter::new(limits);
