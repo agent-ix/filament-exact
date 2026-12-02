@@ -22,6 +22,7 @@ pub struct OriginalDeclarationKey {
 }
 
 impl OriginalDeclarationKey {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
@@ -76,6 +77,7 @@ impl fmt::Debug for EffectiveId {
 }
 
 impl EffectiveId {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
@@ -199,6 +201,7 @@ impl EffectiveId {
 pub struct UniverseId(Box<NodeKey>);
 
 impl UniverseId {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
@@ -261,6 +264,7 @@ impl fmt::Debug for UnitId {
 }
 
 impl UnitId {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
@@ -288,6 +292,7 @@ impl UnitId {
             }
         }
     }
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn equal_funded<E>(
         &self,
         other: &Self,
@@ -411,6 +416,7 @@ impl fmt::Debug for VariantId {
 }
 
 impl VariantId {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
@@ -422,6 +428,7 @@ impl VariantId {
         }
         funding.bytes(self.case.as_bytes(), other.case.as_bytes())
     }
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn equal_funded<E>(
         &self,
         other: &Self,
@@ -554,6 +561,7 @@ pub struct EmptyObjectIdentity;
 pub struct ObjectId(Box<str>);
 
 impl ObjectId {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
@@ -594,102 +602,121 @@ impl fmt::Display for ObjectId {
 }
 
 impl Ord for OriginalDeclarationKey {
+    #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
         crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
     }
 }
 impl PartialOrd for OriginalDeclarationKey {
+    #[implements("FR-418-AC-1")]
     fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 impl PartialEq for OriginalDeclarationKey {
+    #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
         self.cmp(other).is_eq()
     }
 }
 
 impl Ord for EffectiveId {
+    #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
         crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
     }
 }
 impl PartialOrd for EffectiveId {
+    #[implements("FR-418-AC-1")]
     fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 impl PartialEq for EffectiveId {
+    #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
         self.cmp(other).is_eq()
     }
 }
 
 impl Ord for UniverseId {
+    #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
         crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
     }
 }
 impl PartialOrd for UniverseId {
+    #[implements("FR-418-AC-1")]
     fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 impl PartialEq for UniverseId {
+    #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
         self.cmp(other).is_eq()
     }
 }
 
 impl Ord for UnitId {
+    #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
         crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
     }
 }
 impl PartialOrd for UnitId {
+    #[implements("FR-418-AC-1")]
     fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 impl PartialEq for UnitId {
+    #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
         self.cmp(other).is_eq()
     }
 }
 
 impl Ord for VariantId {
+    #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
         crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
     }
 }
 impl PartialOrd for VariantId {
+    #[implements("FR-418-AC-1")]
     fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 impl PartialEq for VariantId {
+    #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
         self.cmp(other).is_eq()
     }
 }
 
 impl Ord for ObjectId {
+    #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
         crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
     }
 }
 impl PartialOrd for ObjectId {
+    #[implements("FR-418-AC-1")]
     fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 impl PartialEq for ObjectId {
+    #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
         self.cmp(other).is_eq()
     }
 }
 
 impl core::hash::Hash for OriginalDeclarationKey {
+    #[implements("FR-389-AC-3")]
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         core::hash::Hash::hash(&self.package, state);
         core::hash::Hash::hash(&self.node, state);
@@ -697,18 +724,21 @@ impl core::hash::Hash for OriginalDeclarationKey {
 }
 
 impl core::hash::Hash for EffectiveId {
+    #[implements("FR-389-AC-3")]
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         core::hash::Hash::hash(&self.chain, state);
     }
 }
 
 impl core::hash::Hash for UniverseId {
+    #[implements("FR-389-AC-3")]
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         core::hash::Hash::hash(&self.0, state);
     }
 }
 
 impl core::hash::Hash for VariantId {
+    #[implements("FR-389-AC-4")]
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         core::hash::Hash::hash(&self.owner, state);
         core::hash::Hash::hash(&self.case, state);

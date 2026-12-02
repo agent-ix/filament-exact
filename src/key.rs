@@ -78,6 +78,7 @@ struct Sort<'a> {
 }
 
 impl<'a> Sort<'a> {
+    #[implements("FR-418-AC-2", "FR-418-AC-4")]
     fn new<E>(
         entries: &'a [(Value, Value)],
         funding: &mut Funding<'_, E>,
@@ -104,6 +105,7 @@ impl<'a> Sort<'a> {
 
     // Each merge comparison is an ordinary engine task. Nested map keys never
     // enter another native invocation of the engine.
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-5")]
     fn advance<E>(
         mut self,
         result: Option<Ordering>,
@@ -260,6 +262,7 @@ fn compare_keys_with_relation<'a, E>(
 }
 
 impl<'a> Children<'a> {
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
     fn advance<E>(
         self,
         tasks: &mut Vec<Task<'a>>,

@@ -126,6 +126,7 @@ pub struct CarriedQuantityType {
 }
 
 impl CarriedQuantityType {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn equal_funded<E>(
         &self,
         other: &Self,
@@ -154,6 +155,7 @@ impl CarriedQuantityType {
 }
 
 impl Quantity {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn equal_funded<E>(
         &self,
         other: &Self,
@@ -217,6 +219,7 @@ pub struct BoundedQuantityType {
 }
 
 impl BoundedQuantityType {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn equal_funded<E>(
         &self,
         other: &Self,
@@ -405,6 +408,7 @@ fn order_rationals(
 }
 
 impl QuantityCarrier {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn equal_funded<E>(
         &self,
         other: &Self,
@@ -432,24 +436,28 @@ impl QuantityCarrier {
 }
 
 impl PartialEq for Quantity {
+    #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
         crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
     }
 }
 
 impl PartialEq for QuantityCarrier {
+    #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
         crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
     }
 }
 
 impl PartialEq for CarriedQuantityType {
+    #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
         crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
     }
 }
 
 impl PartialEq for BoundedQuantityType {
+    #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
         crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
     }

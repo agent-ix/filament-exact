@@ -438,6 +438,7 @@ pub struct DecimalType {
 }
 
 impl DecimalType {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn equal_funded<E>(
         &self,
         other: &Self,
@@ -1270,6 +1271,7 @@ fn max_of(values: impl Iterator<Item = u64>) -> u64 {
 }
 
 impl PartialEq for DecimalType {
+    #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
         crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
     }

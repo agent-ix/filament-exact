@@ -266,6 +266,7 @@ pub struct EnumShape {
 }
 
 impl EnumShape {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
@@ -285,6 +286,7 @@ impl EnumShape {
         }
         Ok(self.variants.len().cmp(&other.variants.len()))
     }
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn equal_funded<E>(
         &self,
         other: &Self,
@@ -2088,16 +2090,19 @@ impl Drop for CompositeValue {
 }
 
 impl Ord for EnumShape {
+    #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
         crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
     }
 }
 impl PartialOrd for EnumShape {
+    #[implements("FR-418-AC-1")]
     fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 impl PartialEq for EnumShape {
+    #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
         self.cmp(other).is_eq()
     }

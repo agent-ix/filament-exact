@@ -1151,6 +1151,7 @@ pub struct IntegerInterval {
 pub struct EmptyInterval;
 
 impl IntegerInterval {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn equal_funded<E>(
         &self,
         other: &Self,
@@ -1300,6 +1301,7 @@ impl Integer {
 }
 
 impl PartialEq for IntegerInterval {
+    #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
         crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
     }

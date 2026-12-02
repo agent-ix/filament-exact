@@ -488,6 +488,7 @@ impl<'a> CompareCursor<'a> {
 
     // None means the inline frames filled; the caller restarts the comparison
     // with the index-based traversal.
+    #[implements("FR-418-AC-2")]
     fn next_part<E>(
         &mut self,
         funding: &mut crate::value_funding::Funding<'_, E>,

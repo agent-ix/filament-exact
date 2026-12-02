@@ -144,6 +144,7 @@ pub struct CollectionType {
 }
 
 impl CollectionType {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn same_outer_funded<E>(
         &self,
         other: &Self,
@@ -153,6 +154,7 @@ impl CollectionType {
         Ok(self.kind == other.kind && self.bound == other.bound)
     }
 
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
     pub(crate) fn equal_funded<E>(
         &self,
         other: &Self,
@@ -294,6 +296,7 @@ impl Drop for MapValue {
 pub struct NestedMapKey;
 
 impl MapType {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn same_outer_funded<E>(
         &self,
         other: &Self,
@@ -303,6 +306,7 @@ impl MapType {
         Ok(self.key.equal_funded(&other.key, funding)? && self.bound == other.bound)
     }
 
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
     pub(crate) fn equal_funded<E>(
         &self,
         other: &Self,
@@ -889,12 +893,14 @@ fn sort_by_key(elements: &mut [Value]) -> Result<(), Stop> {
 }
 
 impl PartialEq for CollectionType {
+    #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
         crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
     }
 }
 
 impl PartialEq for MapType {
+    #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
         crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
     }

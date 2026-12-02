@@ -48,6 +48,7 @@ pub enum RationalReserveError {
 }
 
 impl Rational {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn equal_funded<E>(
         &self,
         other: &Self,
@@ -314,6 +315,7 @@ impl Ord for Rational {
 }
 
 impl PartialOrd for Rational {
+    #[implements("FR-418-AC-1")]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
@@ -340,6 +342,7 @@ pub struct RationalDomain {
 pub struct NonPositiveDenominatorBound;
 
 impl RationalDomain {
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn equal_funded<E>(
         &self,
         other: &Self,
@@ -492,12 +495,14 @@ fn product(left: &IntegerInterval, right: &IntegerInterval) -> IntegerInterval {
 }
 
 impl PartialEq for RationalDomain {
+    #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
         crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
     }
 }
 
 impl PartialEq for Rational {
+    #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
         crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
     }
