@@ -794,7 +794,8 @@ mod tests {
         assert_eq!(admission.requests, [1, 3]);
         assert_eq!(
             output_info.bytes_total,
-            admission.requests.iter().sum::<usize>() as u64
+            admission.requests.iter().sum::<usize>() as u64,
+            "{output_info:?}"
         );
         assert_eq!(meter.consumed(LimitKind::TextScalars), 1);
 
