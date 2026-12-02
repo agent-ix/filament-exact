@@ -193,10 +193,10 @@ pub use collection::{
 };
 pub use comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 pub use decimal::{
-    compare_shifted, evaluate_decimal, evaluate_decimal_with_funding, power_of_ten_bits, sbits,
-    sbits_with_funding, sdigits, sdigits_with_funding, Admitted, Decimal, DecimalLoss,
-    DecimalOperation, DecimalRepresentation, DecimalResult, DecimalType, Placed, Placement,
-    RoundingMode,
+    compare_shifted, evaluate_decimal, evaluate_decimal_with_funding, power_of_ten_bits,
+    power_of_ten_bits_with_funding, sbits, sbits_with_funding, sdigits, sdigits_with_funding,
+    Admitted, Decimal, DecimalLoss, DecimalOperation, DecimalRepresentation, DecimalResult,
+    DecimalType, Placed, Placement, RoundingMode,
 };
 pub use decimal_membership::DecimalMembershipFailure;
 pub use division::{

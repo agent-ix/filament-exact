@@ -241,15 +241,22 @@ impl Rational {
     /// The exact value `self / 10^exponent`. Callers bound or charge
     /// `exponent` before calling.
     pub fn divided_by_power_of_ten(&self, exponent: u64) -> Self {
-        let denominator = self.denominator.mul(&Integer::power_of_ten(exponent));
-        let divisor = self.numerator.gcd(&denominator);
-        // The positive denominator times 10^exponent stays positive, so its
-        // gcd is nonzero even when the numerator is zero.
-        let divisor = NonZeroInteger::from_proven_nonzero(&divisor);
-        Self {
-            numerator: self.numerator.exact_div(divisor),
-            denominator: denominator.exact_div(divisor),
-        }
+        crate::value_funding::permitting(|funding| {
+            self.divided_by_power_of_ten_funded(exponent, funding)
+        })
+    }
+
+    pub(crate) fn divided_by_power_of_ten_funded<E>(
+        &self,
+        exponent: u64,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        let power = funding.power(&Integer::from(10_i64), exponent)?;
+        let denominator = funding.multiply(&self.denominator, &power)?;
+        Ok(
+            Self::normalize_funded(&self.numerator, &denominator, funding)?
+                .expect("a positive denominator times a power of ten is nonzero"),
+        )
     }
 
     /// Whether the value is zero.

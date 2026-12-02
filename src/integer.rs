@@ -1195,10 +1195,10 @@ impl Integer {
         let exponent = funding.absolute(exponent)?;
         funding.work(1)?;
         if factor.is_zero() || base.is_zero() && !exponent.is_zero() {
-            return Ok(Self::one());
+            return funding.integer_units(1);
         }
         if exponent.is_zero() || base.compare_funded(&Self::one(), funding)?.is_eq() {
-            return Ok(Self::from(factor.magnitude_bits()));
+            return funding.integer_units(factor.magnitude_bits());
         }
         let magnitude = base.magnitude();
         let mut power_shift = None;
@@ -1225,8 +1225,10 @@ impl Integer {
         }
         if power_of_two {
             if let Some(shift) = power_shift {
-                let shift = funding.multiply(&Integer::from(shift), &exponent)?;
-                return funding.add(&Integer::from(factor.magnitude_bits()), &shift);
+                let shift = funding.integer_units(shift)?;
+                let shift = funding.multiply(&shift, &exponent)?;
+                let bits = funding.integer_units(factor.magnitude_bits())?;
+                return funding.add(&bits, &shift);
             }
         }
         let mut precision = 64_u64;
@@ -1272,9 +1274,11 @@ fn bracket_bits<E>(
     } else {
         high.magnitude_bits()
     };
+    let low_bits = funding.integer_units(low_bits)?;
+    let high_bits = funding.integer_units(high_bits)?;
     Ok((
-        funding.add(&Integer::from(low_bits), &shift)?,
-        funding.add(&Integer::from(high_bits), &shift)?,
+        funding.add(&low_bits, &shift)?,
+        funding.add(&high_bits, &shift)?,
     ))
 }
 
@@ -1288,9 +1292,9 @@ fn bracket<E>(
     precision: u64,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<(Integer, Integer, Integer), crate::ValueFundingError<E>> {
-    let mut low = Integer::one();
-    let mut high = Integer::one();
-    let mut shift = Integer::zero();
+    let mut low = funding.integer_units(1)?;
+    let mut high = funding.integer_units(1)?;
+    let mut shift = funding.integer_units(0)?;
     let truncate = |low: &mut Integer,
                     high: &mut Integer,
                     shift: &mut Integer,
@@ -1304,7 +1308,8 @@ fn bracket<E>(
             let mask = funding.subtract(&power, &Integer::one())?;
             let rounded = funding.add(high, &mask)?;
             *high = funding.shift_right(&rounded, excess)?;
-            *shift = funding.add(shift, &Integer::from(excess))?;
+            let excess = funding.integer_units(excess)?;
+            *shift = funding.add(shift, &excess)?;
         }
         Ok(())
     };
