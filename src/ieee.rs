@@ -370,7 +370,7 @@ impl<'a> From<&'a Decimal> for ExactScalar<'a> {
 impl ExactScalar<'_> {
     /// `ieee.operands` size of the source: `bits(n)`, `maxparts`, or
     /// `max(bits(coefficient), bits(10^scale))` of the retained decimal.
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn operand_bits_funded<E>(
         self,
         funding: &mut Funding<'_, E>,
@@ -395,7 +395,7 @@ impl ExactScalar<'_> {
         })
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn exact_value_funded<E>(
         self,
         funding: &mut Funding<'_, E>,

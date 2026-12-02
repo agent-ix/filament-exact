@@ -104,7 +104,7 @@ impl<'a, E> Funding<'a, E> {
         adapter.finish(result)
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn shift_left(
         &mut self,
         value: &crate::Integer,
@@ -118,7 +118,7 @@ impl<'a, E> Funding<'a, E> {
         self.multiply(value, &factor)
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn shift_right(
         &mut self,
         value: &crate::Integer,
@@ -255,7 +255,7 @@ impl<'a, E> Funding<'a, E> {
         adapter.finish(result)
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn power(
         &mut self,
         base: &crate::Integer,
