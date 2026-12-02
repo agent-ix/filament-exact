@@ -569,6 +569,7 @@ impl RationalDomain {
     /// Copy this validated domain into its native owned refusal target.
     /// The caller moves the box into its original semantic refusal variant;
     /// no endpoint validation or semantic Meter charge is repeated.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn refusal_target_with_funding<E>(
         &self,
         before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
