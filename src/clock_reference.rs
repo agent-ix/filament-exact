@@ -14,7 +14,6 @@ use core::hash::{Hash, Hasher};
 use ix_trace_rs::implements;
 
 use crate::identity::UniverseId;
-#[cfg(feature = "json-object")]
 use crate::reservation::{Reservation, ReservationDenied};
 
 /// The retained clock-place text allocation was refused or failed.
