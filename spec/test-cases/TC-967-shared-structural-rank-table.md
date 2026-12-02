@@ -11,8 +11,14 @@ relationships:
 
 ## Description
 
-Verify [FR-389-AC-16](../functional/FR-389-carry-admitted-structural-identities.md)
+Verify [FR-389-AC-16 and FR-389-AC-17](../functional/FR-389-carry-admitted-structural-identities.md)
 through the public rank table over `NodeKey`.
+
+The work counter adds one unit per tree level visited, per compare call,
+per segment pair compared, per byte of the shorter string in each package or
+text comparison, per traversal visit and per relabelled order entry. The
+bound's weight for a node is 1 + its direct segments + its package and text
+bytes.
 
 ## Test Procedure
 
@@ -26,20 +32,27 @@ through the public rank table over `NodeKey`.
    then assert that no `NodeKey` structural comparison was visited.
 3. On a 512 KiB worker stack, build a table over an independently built
    10,000-level chain, a second equal chain built independently, and a key
-   that shares the first chain's storage. Count the table's segment work and
-   assert it is at most a constant times Σ (direct segments) over the
-   pointer-distinct reachable nodes times ⌈log₂(n+1)⌉. Rank a key that shares
-   a table node, and a derived key whose operand is a table node; assert the
-   first allocates nothing and the second does work bounded by its own direct
-   segments times ⌈log₂(n+1)⌉, independent of depth. Rank an independently
+   that shares the first chain's storage. Assert the counted work is at most a
+   constant times the summed node weight times ⌈log₂(a+1)⌉. Rank a key that
+   shares a table node and a derived key whose operand is a table node; assert
+   the first allocates nothing and the second does work bounded by its own
+   weight times ⌈log₂(a+1)⌉, independent of depth. Rank an independently
    built probe chain and assert its equal rank.
-4. Record the policy requests of an accepted build. For each request in turn,
+4. Build tables over 4,096 flat keys given in sorted, reverse-sorted and
+   alternating (smallest, largest, next smallest, ...) order; assert the same
+   work bound for each.
+5. Record the kind and byte amount of each policy request of an accepted
+   build, with and without an up-front node count. For each request in turn,
    refuse it with a distinct caller error, and separately fail its native
    reservation. Assert the caller's error is returned unchanged, the native
    failure returns `Allocation { requested }` with the recorded amount, no
    table is returned, and every input key keeps its value and hash. Assert a
    byte count that cannot be represented returns
-   `Capacity { requested: usize::MAX }`.
+   `Capacity { requested: usize::MAX }`. Repeat the refusal table for a probe.
+6. Build an owned table, end the policy borrow, and rank members and probes
+   by index; compare those indices with two branded views of tables built
+   from equal keys. The compile-fail example on `NodeRanks` shows that
+   comparing ranks of two views does not compile.
 
 ## Expected Results
 
@@ -50,5 +63,9 @@ through the public rank table over `NodeKey`.
    a shared member is ranked without allocating, a derived probe's work does
    not depend on its operand's depth, and the independent chain gets the same
    rank as its equal member.
-4. Each refusal or native failure returns its typed result with the recorded
-   amount and no table, leaving the inputs unchanged.
+4. Every input order stays within the bound.
+5. Requests carry their reservation kind in a fixed order; each refusal or
+   native failure returns its typed result with the recorded amount and no
+   table, leaving the inputs unchanged.
+6. The stored table gives the same indices as the branded views; branded
+   ranks of different views do not compare.
