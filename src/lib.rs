@@ -98,7 +98,7 @@ use vstd::prelude::*;
 /// charge change inside its grid; it does not catch a change outside the grid,
 /// a change to verification cost, or re-recorded expectations without a bump,
 /// which review has to catch.
-pub const KERNEL_VERSION: u32 = 4;
+pub const KERNEL_VERSION: u32 = 5;
 
 mod accounting;
 mod cancel;
@@ -193,9 +193,10 @@ pub use collection::{
 };
 pub use comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 pub use decimal::{
-    compare_shifted, evaluate_decimal, evaluate_decimal_with_funding, power_of_ten_bits, sbits,
-    sdigits, Admitted, Decimal, DecimalLoss, DecimalOperation, DecimalRepresentation,
-    DecimalResult, DecimalType, Placed, Placement, RoundingMode,
+    compare_shifted, evaluate_decimal, evaluate_decimal_with_funding, power_of_ten_bits,
+    power_of_ten_bits_with_funding, sbits, sbits_with_funding, sdigits, sdigits_with_funding,
+    Admitted, Decimal, DecimalLoss, DecimalOperation, DecimalRepresentation, DecimalResult,
+    DecimalType, Placed, Placement, RoundingMode,
 };
 pub use decimal_membership::DecimalMembershipFailure;
 pub use division::{
@@ -268,8 +269,9 @@ pub use numeric::{
     evaluate_boolean, evaluate_boolean_with_funding, evaluate_integer_arithmetic,
     evaluate_integer_arithmetic_with_funding, evaluate_rational_arithmetic,
     evaluate_rational_arithmetic_with_funding, order_numbers, order_numbers_with_funding,
-    rational_arithmetic_bits, retain_boolean, retain_boolean_with_funding, ArithmeticOperator,
-    BooleanConnective, IntegerArithmetic, OrderedOperands, OrderingOperator, RationalArithmetic,
+    rational_arithmetic_bits, rational_arithmetic_bits_with_funding, retain_boolean,
+    retain_boolean_with_funding, ArithmeticOperator, BooleanConnective, IntegerArithmetic,
+    OrderedOperands, OrderingOperator, RationalArithmetic,
 };
 pub use numeric_membership::{NumericMembershipFailure, NumericMembershipOperand};
 pub use numeric_type_equality::{NumericTypeEndpoint, NumericTypeEqualityFailure};

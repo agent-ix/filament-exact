@@ -370,7 +370,7 @@ impl<'a> From<&'a Decimal> for ExactScalar<'a> {
 impl ExactScalar<'_> {
     /// `ieee.operands` size of the source: `bits(n)`, `maxparts`, or
     /// `max(bits(coefficient), bits(10^scale))` of the retained decimal.
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn operand_bits_funded<E>(
         self,
         funding: &mut Funding<'_, E>,
@@ -381,10 +381,11 @@ impl ExactScalar<'_> {
             Self::Rational(value) => value.max_part_bits(),
             Self::Decimal(value) => {
                 let retained = value.representation();
+                let scale = funding.integer_units(u64::from(retained.scale()))?;
                 let power_bits = Integer::power_product_bits_funded(
                     &Integer::one(),
                     &Integer::from(10_i64),
-                    &Integer::from(u64::from(retained.scale())),
+                    &scale,
                     funding,
                 )?
                 .to_u64()
@@ -394,21 +395,18 @@ impl ExactScalar<'_> {
         })
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn exact_value_funded<E>(
         self,
         funding: &mut Funding<'_, E>,
     ) -> Result<Rational, crate::ValueFundingError<E>> {
         match self {
-            Self::Integer(value) => Ok(Rational::from_integer(funding.copy_integer(value)?)),
-            Self::Rational(value) => funding.copy_rational(value),
-            Self::Decimal(value) => {
-                let retained = value.representation();
-                let denominator =
-                    funding.power(&Integer::from(10_i64), u64::from(retained.scale()))?;
-                Rational::normalize_funded(retained.coefficient(), &denominator, funding)
-                    .map(|value| value.expect("a power of ten is nonzero"))
+            Self::Integer(value) => {
+                let value = funding.copy_integer(value)?;
+                Rational::from_integer_funded(value, funding)
             }
+            Self::Rational(value) => funding.copy_rational(value),
+            Self::Decimal(value) => value.representation().to_rational_funded(funding),
         }
     }
 }

@@ -1183,7 +1183,7 @@ impl Integer {
         })
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn power_product_bits_funded<E>(
         factor: &Self,
         base: &Self,
@@ -1195,10 +1195,10 @@ impl Integer {
         let exponent = funding.absolute(exponent)?;
         funding.work(1)?;
         if factor.is_zero() || base.is_zero() && !exponent.is_zero() {
-            return Ok(Self::one());
+            return funding.integer_units(1);
         }
         if exponent.is_zero() || base.compare_funded(&Self::one(), funding)?.is_eq() {
-            return Ok(Self::from(factor.magnitude_bits()));
+            return funding.integer_units(factor.magnitude_bits());
         }
         let magnitude = base.magnitude();
         let mut power_shift = None;
@@ -1225,8 +1225,10 @@ impl Integer {
         }
         if power_of_two {
             if let Some(shift) = power_shift {
-                let shift = funding.multiply(&Integer::from(shift), &exponent)?;
-                return funding.add(&Integer::from(factor.magnitude_bits()), &shift);
+                let shift = funding.integer_units(shift)?;
+                let shift = funding.multiply(&shift, &exponent)?;
+                let bits = funding.integer_units(factor.magnitude_bits())?;
+                return funding.add(&bits, &shift);
             }
         }
         let mut precision = 64_u64;
@@ -1252,7 +1254,7 @@ impl Integer {
 
 /// Bit lengths of a lower and upper bound of `factor × base^exponent`, each kept
 /// to at most `precision` mantissa bits.
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
 fn bracket_bits<E>(
     factor: &Integer,
     base: &Integer,
@@ -1272,15 +1274,17 @@ fn bracket_bits<E>(
     } else {
         high.magnitude_bits()
     };
+    let low_bits = funding.integer_units(low_bits)?;
+    let high_bits = funding.integer_units(high_bits)?;
     Ok((
-        funding.add(&Integer::from(low_bits), &shift)?,
-        funding.add(&Integer::from(high_bits), &shift)?,
+        funding.add(&low_bits, &shift)?,
+        funding.add(&high_bits, &shift)?,
     ))
 }
 
 /// The original bounded-mantissa interval power, sharing funded Integer
 /// arithmetic instead of privately allocating BigUint operations.
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
 fn bracket<E>(
     factor: &Integer,
     base: &Integer,
@@ -1288,9 +1292,9 @@ fn bracket<E>(
     precision: u64,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<(Integer, Integer, Integer), crate::ValueFundingError<E>> {
-    let mut low = Integer::one();
-    let mut high = Integer::one();
-    let mut shift = Integer::zero();
+    let mut low = funding.integer_units(1)?;
+    let mut high = funding.integer_units(1)?;
+    let mut shift = funding.integer_units(0)?;
     let truncate = |low: &mut Integer,
                     high: &mut Integer,
                     shift: &mut Integer,
@@ -1304,7 +1308,8 @@ fn bracket<E>(
             let mask = funding.subtract(&power, &Integer::one())?;
             let rounded = funding.add(high, &mask)?;
             *high = funding.shift_right(&rounded, excess)?;
-            *shift = funding.add(shift, &Integer::from(excess))?;
+            let excess = funding.integer_units(excess)?;
+            *shift = funding.add(shift, &excess)?;
         }
         Ok(())
     };
@@ -1402,6 +1407,19 @@ impl Clone for IntegerInterval {
 }
 
 impl IntegerInterval {
+    /// Copy this validated domain into its native owned refusal target.
+    /// The caller moves the box into its original semantic refusal variant;
+    /// no endpoint validation or semantic Meter charge is repeated.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
+    pub fn refusal_target_with_funding<E>(
+        &self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<alloc::boxed::Box<Self>, crate::ValueFundingError<E>> {
+        let mut funding = crate::value_funding::Funding::new(before);
+        let target = self.copy_funded(&mut funding)?;
+        funding.boxed(target)
+    }
+
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn copy_funded<E>(
         &self,
@@ -1500,14 +1518,35 @@ impl IntegerInterval {
     }
 
     /// Admit `value` into this domain without narrowing or saturation.
+    #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn admit(&self, value: Integer) -> Result<BoundedInteger, OutOfDomain> {
-        if self.contains(&value) {
-            Ok(BoundedInteger {
+        crate::value_funding::permitting(|funding| self.admit_funded(value, funding))
+    }
+
+    /// Admit and retain an owned integer using caller-funded native owners.
+    /// Domain refusal remains the inner result; this adds no semantic charge.
+    #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9", "FR-418-AC-11")]
+    pub fn admit_with_funding<E>(
+        &self,
+        value: Integer,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<Result<BoundedInteger, OutOfDomain>, crate::ValueFundingError<E>> {
+        self.admit_funded(value, &mut crate::value_funding::Funding::new(before))
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9", "FR-418-AC-11")]
+    fn admit_funded<E>(
+        &self,
+        value: Integer,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Result<BoundedInteger, OutOfDomain>, crate::ValueFundingError<E>> {
+        if self.contains_funded(&value, funding)? {
+            Ok(Ok(BoundedInteger {
                 value,
-                domain: self.clone(),
-            })
+                domain: self.copy_funded(funding)?,
+            }))
         } else {
-            Err(OutOfDomain)
+            Ok(Err(OutOfDomain))
         }
     }
 }

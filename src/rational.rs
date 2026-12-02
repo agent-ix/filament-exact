@@ -87,13 +87,13 @@ impl Rational {
     /// Neither input is changed or cloned. Zero and inline arithmetic request
     /// no storage, except where an intermediate exceeds the inline range.
     ///
-    /// This controls allocation admission, not work or cancellation. Before
-    /// calling, the caller bounds admitted input sizes and prepays a finite
-    /// conservative bound for gcd, division and sign normalization work. The
-    /// caller checks its original cancellation handle before and after the
-    /// call and may also poll it inside `reserve`. Allocation-free work has no
-    /// cancellation callback. A reservation retains its precise denial cause
-    /// externally; [`crate::ReservationDenied`] itself carries no cause.
+    /// The optional [`Reservation::mechanical_work`] and
+    /// [`Reservation::initialize_integer`] hooks admit native limb work and
+    /// actual initialized numeric length, including canonical zero's inline
+    /// `0/1` parts. Their defaults permit without a debit or cancellation poll,
+    /// so a storage-only reservation still controls only allocation. A
+    /// reservation retains its precise denial cause externally;
+    /// [`crate::ReservationDenied`] itself carries no cause.
     ///
     /// # Errors
     ///
@@ -107,7 +107,10 @@ impl Rational {
         "FR-416-AC-2",
         "FR-416-AC-3",
         "FR-416-AC-4",
-        "FR-416-AC-5"
+        "FR-416-AC-5",
+        "FR-418-AC-2",
+        "FR-418-AC-9",
+        "FR-418-AC-11"
     )]
     pub fn new_reserved(
         numerator: &Integer,
@@ -118,7 +121,13 @@ impl Rational {
             return Err(ZeroDenominator.into());
         }
         if numerator.is_zero() {
-            return Ok(Self::from_integer(Integer::zero()));
+            reservation
+                .mechanical_work(1)
+                .map_err(|_| IntegerReserveError::Denied)?;
+            reservation
+                .initialize_integer(0, 1)
+                .map_err(|_| IntegerReserveError::Denied)?;
+            return Self::from_integer_reserved(Integer::zero(), reservation).map_err(Into::into);
         }
         let divisor = numerator.gcd_reserved(denominator, reservation)?;
         // Divide both parts by a gcd with the denominator's sign. In particular,
@@ -179,11 +188,39 @@ impl Rational {
     }
 
     /// The exact integer `value/1`.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn from_integer(value: Integer) -> Self {
-        Self {
+        crate::value_funding::permitting(|funding| Self::from_integer_funded(value, funding))
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    pub(crate) fn from_integer_funded<E>(
+        value: Integer,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        let mut adapter = crate::value_funding::NumericReservation {
+            funding,
+            failure: None,
+        };
+        let result = Self::from_integer_reserved(value, &mut adapter);
+        adapter.finish(result)
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    fn from_integer_reserved(
+        value: Integer,
+        reservation: &mut (impl Reservation + ?Sized),
+    ) -> Result<Self, IntegerReserveError> {
+        reservation
+            .mechanical_work(1)
+            .map_err(|_| IntegerReserveError::Denied)?;
+        reservation
+            .initialize_integer(0, 1)
+            .map_err(|_| IntegerReserveError::Denied)?;
+        Ok(Self {
             numerator: value,
             denominator: Integer::one(),
-        }
+        })
     }
 
     /// Reduced signed numerator.
@@ -358,7 +395,7 @@ impl Rational {
         self.div_funded(other, &mut crate::value_funding::Funding::new(before))
     }
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn div_funded<E>(
+    pub(crate) fn div_funded<E>(
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -520,6 +557,19 @@ impl Clone for RationalDomain {
 }
 
 impl RationalDomain {
+    /// Copy this validated domain into its native owned refusal target.
+    /// The caller moves the box into its original semantic refusal variant;
+    /// no endpoint validation or semantic Meter charge is repeated.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
+    pub fn refusal_target_with_funding<E>(
+        &self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<alloc::boxed::Box<Self>, crate::ValueFundingError<E>> {
+        let mut funding = crate::value_funding::Funding::new(before);
+        let target = self.copy_funded(&mut funding)?;
+        funding.boxed(target)
+    }
+
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn copy_funded<E>(
         &self,
