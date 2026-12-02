@@ -132,7 +132,9 @@ impl ClockPlaceReference {
             .into());
         }
         let requested = text.len();
-        reservation.reserve(requested)?;
+        reservation
+            .reserve(requested)
+            .map_err(ClockPlaceReferenceReserveError::from)?;
         let mut owned = String::new();
         owned
             .try_reserve_exact(requested)
@@ -555,17 +557,19 @@ impl<'a, 'b> SlotArray<'a, 'b> {
 }
 
 #[cfg(feature = "json-object")]
-fn root_array(component: &str) -> bool {
-    let Some(mut cursor) = HexJson::new(component) else {
-        return false;
+fn root_array(component: &[u8]) -> bool {
+    let mut cursor = HexJson {
+        hex: component,
+        position: 0,
     };
     cursor.root_array(|_, _| true).is_some() && cursor.finish()
 }
 
 #[cfg(feature = "json-object")]
-fn root_nonempty_string(component: &str) -> bool {
-    let Some(mut cursor) = HexJson::new(component) else {
-        return false;
+fn root_nonempty_string(component: &[u8]) -> bool {
+    let mut cursor = HexJson {
+        hex: component,
+        position: 0,
     };
     cursor
         .string(None)
@@ -613,7 +617,8 @@ fn compare_json_strings(
                 let mut right_units = [0_u16; 2];
                 match left
                     .encode_utf16(&mut left_units)
-                    .cmp(right.encode_utf16(&mut right_units))
+                    .iter()
+                    .cmp(right.encode_utf16(&mut right_units).iter())
                 {
                     core::cmp::Ordering::Equal => {}
                     order => return Some(order),
