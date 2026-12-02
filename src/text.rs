@@ -707,6 +707,15 @@ mod tests {
         deny_at: Option<usize>,
     }
 
+    impl Recorder {
+        fn new() -> Self {
+            Self {
+                requests: Vec::with_capacity(16),
+                deny_at: None,
+            }
+        }
+    }
+
     impl Reservation for Recorder {
         fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
             if self.deny_at == Some(self.requests.len()) {
@@ -735,7 +744,7 @@ mod tests {
     #[test]
     #[trace("FR-417-AC-1", "FR-417-AC-2", "FR-417-AC-3", "FR-417-AC-4")]
     fn reserved_payload_and_admission_preserve_text_and_charge_storage() {
-        let mut reservation = Recorder::default();
+        let mut reservation = Recorder::new();
         assert!(matches!(
             TextPayload::from_utf8_reserved(&[0x80], &mut reservation),
             Err(TextPayloadError::InvalidUtf8(_))
@@ -791,7 +800,7 @@ mod tests {
 
         for denied_request in 0..admission.requests.len() {
             let mut denied = Recorder {
-                requests: Vec::new(),
+                requests: Vec::with_capacity(16),
                 deny_at: Some(denied_request),
             };
             let payload = TextPayload::from_source_literal("é", "\"é\"");
@@ -808,7 +817,7 @@ mod tests {
         let mut limits = *generous_meter().limits();
         limits.text_scalars = 1;
         let mut meter = Meter::new(limits);
-        let mut no_storage = Recorder::default();
+        let mut no_storage = Recorder::new();
         assert!(matches!(
             admit_text_reserved(payload, &text_type, &mut meter, &mut no_storage),
             Ok(Outcome::Incomplete(_))
@@ -831,7 +840,7 @@ mod tests {
                 let mut baseline_meter = generous_meter();
                 let baseline = admit_text(&baseline_payload, &text_type, &mut baseline_meter);
                 let mut meter = generous_meter();
-                let mut reservation = Recorder::default();
+                let mut reservation = Recorder::new();
                 let outcome =
                     admit_text_reserved(payload, &text_type, &mut meter, &mut reservation)
                         .expect("all storage admitted");
