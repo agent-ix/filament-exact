@@ -3,6 +3,7 @@
 
 use alloc::string::String;
 use core::alloc::Layout;
+use ix_trace_rs::implements;
 
 /// A fallible structural identity copy failed at a caller policy or native reservation.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -55,20 +56,80 @@ pub(crate) fn retype<E>(
     }
 }
 
+pub(crate) trait CopyControl<E> {
+    fn work(&mut self, units: u64) -> Result<(), IdentityCopyError<E>>;
+    fn block(&mut self, bytes: usize) -> Result<(), IdentityCopyError<E>>;
+    #[implements("FR-418-AC-11")]
+    fn initialize_payload(&mut self, _bytes: usize) -> Result<(), IdentityCopyError<E>> {
+        Ok(())
+    }
+}
+
+pub(crate) struct LegacyCopy<'a, E> {
+    pub(crate) before_reserve: &'a mut dyn FnMut(usize) -> Result<(), E>,
+    pub(crate) native_reserve: &'a mut dyn FnMut(usize) -> bool,
+}
+
+impl<E> CopyControl<E> for LegacyCopy<'_, E> {
+    #[implements("FR-418-AC-2", "FR-418-AC-6")]
+    fn work(&mut self, _: u64) -> Result<(), IdentityCopyError<E>> {
+        Ok(())
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
+    fn block(&mut self, requested: usize) -> Result<(), IdentityCopyError<E>> {
+        (self.before_reserve)(requested).map_err(IdentityCopyError::Policy)?;
+        if !(self.native_reserve)(requested) {
+            return Err(IdentityCopyError::Allocation { requested });
+        }
+        Ok(())
+    }
+}
+
+impl<E> CopyControl<E> for crate::value_funding::Funding<'_, E> {
+    #[implements("FR-418-AC-11")]
+    fn initialize_payload(&mut self, bytes: usize) -> Result<(), IdentityCopyError<E>> {
+        self.initialize_payload(bytes)
+    }
+    #[implements("FR-418-AC-2", "FR-418-AC-6")]
+    fn work(&mut self, units: u64) -> Result<(), IdentityCopyError<E>> {
+        self.work(units)
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
+    fn block(&mut self, requested: usize) -> Result<(), IdentityCopyError<E>> {
+        self.block(requested)
+    }
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
 pub(crate) fn copy_text<E>(
     text: &str,
     before_reserve: &mut impl FnMut(usize) -> Result<(), E>,
     native_reserve: &mut impl FnMut(usize) -> bool,
 ) -> Result<String, IdentityCopyError<E>> {
+    copy_text_controlled(
+        text,
+        &mut LegacyCopy {
+            before_reserve,
+            native_reserve,
+        },
+    )
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
+pub(crate) fn copy_text_controlled<E>(
+    text: &str,
+    control: &mut impl CopyControl<E>,
+) -> Result<String, IdentityCopyError<E>> {
     let mut copy = String::new();
     if !text.is_empty() {
         let requested = text_bytes(text.len()).map_err(retype)?;
-        before_reserve(requested).map_err(IdentityCopyError::Policy)?;
-        if !native_reserve(requested) {
-            return Err(IdentityCopyError::Allocation { requested });
-        }
+        control.initialize_payload(text.len())?;
+        control.block(requested)?;
         copy.try_reserve_exact(text.len())
             .map_err(|_| IdentityCopyError::Allocation { requested })?;
+        control.work(crate::length_amount(text.len()))?;
         copy.push_str(text);
     }
     Ok(copy)

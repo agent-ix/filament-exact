@@ -28,14 +28,15 @@
 //! composite against a non-composite, and two composites of one declaration
 //! with different slot counts, still refuse with the checked invariant.
 
-use crate::accounting::{Charge, ChargePoint, Incomplete, LimitKind, Meter};
+use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
 use crate::integer::Integer;
-use crate::key::compare_membership_keys;
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop};
+use crate::scalar_funding::Failure;
 use crate::value::{FieldValue, Value};
-use alloc::vec;
+use crate::value_funding::{permitting, Funding};
 use alloc::vec::Vec;
 use core::cmp::Ordering;
+use ix_trace_rs::implements;
 
 /// The complete occurrence-pair plan of one planned equality.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -122,22 +123,47 @@ pub fn planned_equality(left: &Value, right: &Value, meter: &mut Meter) -> Outco
 
 /// Evaluate equality and return the relation and pair count from the same plan.
 /// The returned record exists only after every scheduled meter charge succeeds.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn planned_equality_with_plan(
     left: &Value,
     right: &Value,
     meter: &mut Meter,
 ) -> Outcome<EqualityEvaluation> {
-    Outcome::from_stop(planned_equality_stop(left, right, meter))
+    permitting(|funding| {
+        crate::scalar_funding::finish(planned_equality_funded(left, right, meter, funding))
+    })
 }
 
-fn planned_equality_stop(
+/// Form the native equality plan and retain its relation and pair count using
+/// the original Meter schedule and caller mechanical admission.
+/// Funding failure preserves the original callback error separately from Outcome.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub fn planned_equality_with_plan_with_funding<E>(
     left: &Value,
     right: &Value,
     meter: &mut Meter,
-) -> Result<EqualityEvaluation, Stop> {
-    charge_plan_form(&left.occ(), &right.occ(), meter)?;
-    let plan = plan_pairs(left, right).map_err(Stop::Refused)?;
-    charge_pairs(&plan.pairs, meter)?;
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<EqualityEvaluation>, crate::ValueFundingError<E>> {
+    crate::scalar_funding::finish(planned_equality_funded(
+        left,
+        right,
+        meter,
+        &mut Funding::new(before),
+    ))
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn planned_equality_funded<E>(
+    left: &Value,
+    right: &Value,
+    meter: &mut Meter,
+    funding: &mut Funding<'_, E>,
+) -> Result<EqualityEvaluation, Failure<E>> {
+    let left_occ = left.occ_funded(funding)?;
+    let right_occ = right.occ_funded(funding)?;
+    charge_plan_form_funded(&left_occ, &right_occ, meter, funding)?;
+    let plan = plan_pairs_funded(left, right, LeafRelation::Ordinary, funding)?;
+    charge_pairs_funded(&plan.pairs, meter, funding)?;
     Ok(EqualityEvaluation {
         equal: plan.equal,
         plan: EqualityPlan {
@@ -146,34 +172,55 @@ fn planned_equality_stop(
     })
 }
 
-/// `equality.plan-form`: the larger occurrence count as size and the sum of
-/// both counts as work. The native equality entries charge the same amounts in `u64`
-/// units (`charge_equality_schedule`), pinned equal by their differential tests.
-pub(crate) fn charge_plan_form(
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn charge_plan_form_funded<E>(
     left_occ: &Integer,
     right_occ: &Integer,
     meter: &mut Meter,
-) -> Result<(), Incomplete> {
-    meter.charge(
+    funding: &mut Funding<'_, E>,
+) -> Result<(), Failure<E>> {
+    let size = if left_occ.compare_funded(right_occ, funding)?.is_lt() {
+        right_occ
+    } else {
+        left_occ
+    };
+    let size = funding.copy_integer(size)?;
+    let work = funding.add(left_occ, right_occ)?;
+    funding.work(1)?;
+    Meter::charge_funded(
+        meter,
         Charge::new(ChargePoint::EqualityPlanForm)
-            .exact_size(
-                LimitKind::ValueOccurrences,
-                left_occ.clone().max(right_occ.clone()),
-            )
-            .work(left_occ.add(right_occ)),
-    )
+            .exact_size_funded(LimitKind::ValueOccurrences, size, funding)?
+            .work(work),
+        funding,
+    )?;
+    Ok(())
 }
 
-/// `equality.plan`, one `equality.pair` per planned pair and
-/// `equality.result-retain`.
-pub(crate) fn charge_pairs(pairs: &Integer, meter: &mut Meter) -> Result<(), Incomplete> {
-    meter.charge_plan(pairs)?;
-    let mut remaining = pairs.clone();
-    while !remaining.is_zero() {
-        meter.charge(Charge::new(ChargePoint::EqualityPair))?;
-        remaining = remaining.sub(&Integer::one());
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn charge_pairs_funded<E>(
+    pairs: &Integer,
+    meter: &mut Meter,
+    funding: &mut Funding<'_, E>,
+) -> Result<(), Failure<E>> {
+    funding.work(1)?;
+    meter.charge_plan_funded(pairs, funding)?;
+    let mut remaining = funding.copy_integer(pairs)?;
+    loop {
+        funding.work(1)?;
+        if remaining.is_zero() {
+            break;
+        }
+        Meter::charge_funded(meter, Charge::new(ChargePoint::EqualityPair), funding)?;
+        remaining = funding.subtract(&remaining, &Integer::one())?;
     }
-    meter.charge(Charge::new(ChargePoint::EqualityResultRetain).results(1))
+    funding.work(1)?;
+    Meter::charge_funded(
+        meter,
+        Charge::new(ChargePoint::EqualityResultRetain).results(1),
+        funding,
+    )?;
+    Ok(())
 }
 
 /// A formed plan: its pair count and the relation's Boolean.
@@ -199,97 +246,119 @@ type MapEntryMatch<'a> = (&'a Value, &'a Value, &'a Value, &'a Value);
 /// Operands of unlike variants, two composites of one declaration with
 /// different slot counts, two populations and two collections of different
 /// kinds are malformed, and refuse with the checked invariant.
+#[implements("FR-418-AC-9")]
 pub(crate) fn plan_pairs(left: &Value, right: &Value) -> Result<PlannedPairs, Refusal> {
     plan_pairs_with_relation(left, right, LeafRelation::Ordinary)
 }
 
-/// Collection membership uses bit identity at float leaves, including nested ones.
-pub(crate) fn plan_membership_pairs(left: &Value, right: &Value) -> Result<PlannedPairs, Refusal> {
-    plan_pairs_with_relation(left, right, LeafRelation::Membership)
-}
-
 #[derive(Clone, Copy)]
-enum LeafRelation {
+pub(crate) enum LeafRelation {
     Ordinary,
     Membership,
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn plan_pairs_with_relation(
     left: &Value,
     right: &Value,
     relation: LeafRelation,
 ) -> Result<PlannedPairs, Refusal> {
+    permitting(|funding| {
+        match crate::scalar_funding::split(plan_pairs_funded(left, right, relation, funding))? {
+            Ok(plan) => Ok(Ok(plan)),
+            Err(Stop::Refused(refusal)) => Ok(Err(refusal)),
+            Err(_) => unreachable!("pair planning has no semantic meter"),
+        }
+    })
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub(crate) fn plan_pairs_funded<E>(
+    left: &Value,
+    right: &Value,
+    relation: LeafRelation,
+    funding: &mut Funding<'_, E>,
+) -> Result<PlannedPairs, Failure<E>> {
     let mut pairs = Integer::zero();
     let mut equal = true;
-    let mut pending = vec![Pair::Values(left, right, relation)];
-    while let Some(pair) = pending.pop() {
+    let mut pending = Vec::new();
+    funding.push(&mut pending, Pair::Values(left, right, relation))?;
+    while !pending.is_empty() {
+        funding.work(1)?;
+        let Some(pair) = pending.pop() else {
+            break;
+        };
         let (left, right, relation) = match pair {
-            Pair::MapKeys(left, right, relation) => {
-                let key_plan = match relation {
-                    LeafRelation::Ordinary => plan_pairs(left, right)?,
-                    LeafRelation::Membership => plan_membership_pairs(left, right)?,
-                };
-                pairs = pairs.add(&key_plan.pairs);
-                equal &= key_plan.equal;
-                continue;
-            }
             Pair::Slots(FieldValue::Present(left), FieldValue::Present(right), relation) => {
                 (left, right, relation)
             }
             Pair::Slots(FieldValue::Absent, FieldValue::Absent, _)
             | Pair::Slots(FieldValue::Null, FieldValue::Null, _) => {
-                pairs = pairs.add(&Integer::one());
+                pairs = funding.add(&pairs, &Integer::one())?;
                 continue;
             }
             Pair::Slots(FieldValue::Present(_) | FieldValue::Absent | FieldValue::Null, _, _) => {
-                pairs = pairs.add(&Integer::one());
+                pairs = funding.add(&pairs, &Integer::one())?;
                 equal = false;
                 continue;
             }
-            Pair::Values(left, right, relation) => (left, right, relation),
+            Pair::Values(left, right, relation) | Pair::MapKeys(left, right, relation) => {
+                (left, right, relation)
+            }
         };
-        pairs = pairs.add(&Integer::one());
+        pairs = funding.add(&pairs, &Integer::one())?;
+        funding.work(1)?;
         let leaf = match (left, right) {
             (Value::Float(l), Value::Float(r)) if l.width() == r.width() => match relation {
                 LeafRelation::Ordinary => l.numeric_equal(*r),
                 LeafRelation::Membership => l.bits() == r.bits(),
             },
             (Value::Boolean(l), Value::Boolean(r)) => l == r,
-            (Value::Integer(l), Value::Integer(r)) => l == r,
-            (Value::Rational(l), Value::Rational(r)) => l == r,
-            (Value::Decimal(l), Value::Decimal(r)) => l.numerically_equal(r),
-            (Value::Quantity(l), Value::Quantity(r)) if l.unit() == r.unit() => {
-                l.magnitude() == r.magnitude()
+            (Value::Integer(l), Value::Integer(r)) => l.compare_funded(r, funding)?.is_eq(),
+            (Value::Rational(l), Value::Rational(r)) => l.equal_funded(r, funding)?,
+            (Value::Decimal(l), Value::Decimal(r)) => l.numerically_equal_funded(r, funding)?,
+            (Value::Quantity(l), Value::Quantity(r))
+                if l.unit().equal_funded(r.unit(), funding)? =>
+            {
+                l.magnitude().equal_funded(r.magnitude(), funding)?
             }
             (Value::Text(l), Value::Text(r))
                 if l.text_type().profile() == r.text_type().profile() =>
             {
-                l.retained() == r.retained()
+                funding
+                    .bytes(l.retained().as_bytes(), r.retained().as_bytes())?
+                    .is_eq()
             }
-            (Value::String(l), Value::String(r)) => l == r,
-            (Value::Bytes(l), Value::Bytes(r)) => l == r,
-            (Value::JsonObject(l), Value::JsonObject(r)) => {
-                l.canonical_text().as_bytes() == r.canonical_text().as_bytes()
+            (Value::String(l), Value::String(r)) => {
+                funding.bytes(l.as_bytes(), r.as_bytes())?.is_eq()
             }
+            (Value::Bytes(l), Value::Bytes(r)) => funding.bytes(l, r)?.is_eq(),
+            (Value::JsonObject(l), Value::JsonObject(r)) => funding
+                .bytes(l.canonical_text().as_bytes(), r.canonical_text().as_bytes())?
+                .is_eq(),
             (Value::Uuid(l), Value::Uuid(r)) => l == r,
             (Value::Timestamp(l), Value::Timestamp(r)) => l == r,
             // Identity and equality use the `VariantId` only
             // -- the paired rank is ignored here, exactly as it is
             // absent from `ValueType::Enum`'s own admission-checked identity.
-            (Value::Enum(l), Value::Enum(r)) => l.variant() == r.variant(),
+            (Value::Enum(l), Value::Enum(r)) => l.variant().equal_funded(r.variant(), funding)?,
             (Value::Reference(l), Value::Reference(r)) => {
-                if l.universe() != r.universe() {
-                    return Err(Refusal::ForeignReference {
-                        required: l.universe().clone(),
-                        supplied: r.universe().clone(),
-                    });
+                if !l.universe().compare_funded(r.universe(), funding)?.is_eq() {
+                    return Err(Failure::Semantic(Stop::Refused(
+                        Refusal::ForeignReference {
+                            required: l.universe().copy_funded(funding)?,
+                            supplied: r.universe().copy_funded(funding)?,
+                        },
+                    )));
                 }
-                l == r
+                l.compare_funded(r, funding)?.is_eq()
             }
-            (Value::ClockReference(l), Value::ClockReference(r)) => l.text() == r.text(),
+            (Value::ClockReference(l), Value::ClockReference(r)) => funding
+                .bytes(l.text().as_bytes(), r.text().as_bytes())?
+                .is_eq(),
             (Value::Option(l), Value::Option(r)) => match (l.payload(), r.payload()) {
                 (Some(l), Some(r)) => {
-                    pending.push(Pair::Values(l, r, relation));
+                    funding.push(&mut pending, Pair::Values(l, r, relation))?;
                     continue;
                 }
                 (l, r) => l.is_some() == r.is_some(),
@@ -297,38 +366,49 @@ fn plan_pairs_with_relation(
             // Composites of different declarations are unequal; the kernel
             // holds no declaration graph, so the keys alone decide and no
             // slot of either value is visited (FR-376).
-            (Value::Composite(l), Value::Composite(r)) if l.declaration() != r.declaration() => {
+            (Value::Composite(l), Value::Composite(r))
+                if !l
+                    .declaration()
+                    .compare_funded(r.declaration(), funding)?
+                    .is_eq() =>
+            {
                 false
             }
             (Value::Composite(l), Value::Composite(r)) if l.slots().len() == r.slots().len() => {
                 let slots = l.slots().iter().zip(r.slots()).rev();
-                pending.extend(slots.map(|(l, r)| Pair::Slots(l, r, relation)));
+                for (l, r) in slots {
+                    funding.push(&mut pending, Pair::Slots(l, r, relation))?;
+                }
                 continue;
             }
-            (Value::Union(l), Value::Union(r)) if l.declaration() == r.declaration() => {
-                if l.variant() != r.variant() {
+            (Value::Union(l), Value::Union(r))
+                if l.declaration()
+                    .compare_funded(r.declaration(), funding)?
+                    .is_eq() =>
+            {
+                if !l.variant().equal_funded(r.variant(), funding)? {
                     false
                 } else if l.payload().len() != r.payload().len() {
-                    return Err(Refusal::CheckedInvariant {
-                        cause: CheckedInvariantCause::ValueKindMismatch,
-                    });
+                    return Err(Failure::Semantic(Stop::Refused(
+                        Refusal::CheckedInvariant {
+                            cause: CheckedInvariantCause::ValueKindMismatch,
+                        },
+                    )));
                 } else {
-                    pending.extend(
-                        l.payload()
-                            .iter()
-                            .zip(r.payload())
-                            .rev()
-                            .map(|(l, r)| Pair::Values(l, r, relation)),
-                    );
+                    for (l, r) in l.payload().iter().zip(r.payload()).rev() {
+                        funding.push(&mut pending, Pair::Values(l, r, relation))?;
+                    }
                     continue;
                 }
             }
             (Value::Collection(l), Value::Collection(r)) => {
                 let kind = l.collection_type().kind();
                 if kind != r.collection_type().kind() {
-                    return Err(Refusal::CheckedInvariant {
-                        cause: CheckedInvariantCause::CollectionKindMismatch,
-                    });
+                    return Err(Failure::Semantic(Stop::Refused(
+                        Refusal::CheckedInvariant {
+                            cause: CheckedInvariantCause::CollectionKindMismatch,
+                        },
+                    )));
                 }
                 let (l, r) = (l.elements(), r.elements());
                 if l.len() != r.len() {
@@ -340,37 +420,31 @@ fn plan_pairs_with_relation(
                         LeafRelation::Membership
                     };
                     let ranks = l.iter().zip(r).rev();
-                    pending.extend(ranks.map(|(l, r)| Pair::Values(l, r, element_relation)));
+                    for (l, r) in ranks {
+                        funding.push(&mut pending, Pair::Values(l, r, element_relation))?;
+                    }
                     continue;
                 }
             }
             (Value::Map(l), Value::Map(r)) => {
-                if l.map_type() != r.map_type() || l.entries().len() != r.entries().len() {
+                if !l.map_type().equal_funded(r.map_type(), funding)?
+                    || l.entries().len() != r.entries().len()
+                {
                     false
                 } else {
-                    let mut order_keys = compare_map_membership_keys;
-                    let mut equal_keys = match relation {
-                        LeafRelation::Ordinary => compare_map_keys,
-                        LeafRelation::Membership => compare_map_membership_keys,
-                    };
-                    let matches = map_entry_matches_by(
-                        l.entries(),
-                        r.entries(),
-                        &mut order_keys,
-                        &mut equal_keys,
-                    )
-                    .map_err(|()| Refusal::CheckedInvariant {
-                        cause: CheckedInvariantCause::ValueKindMismatch,
-                    })?;
+                    let matches =
+                        map_entry_matches_funded(l.entries(), r.entries(), relation, funding)?;
                     if let Some(matches) = matches {
-                        pending.extend(matches.into_iter().rev().flat_map(
-                            |(left_key, left_value, right_key, right_value)| {
-                                [
-                                    Pair::MapKeys(left_key, right_key, relation),
-                                    Pair::Values(left_value, right_value, relation),
-                                ]
-                            },
-                        ));
+                        for (left_key, left_value, right_key, right_value) in
+                            matches.into_iter().rev()
+                        {
+                            funding
+                                .push(&mut pending, Pair::MapKeys(left_key, right_key, relation))?;
+                            funding.push(
+                                &mut pending,
+                                Pair::Values(left_value, right_value, relation),
+                            )?;
+                        }
                         continue;
                     } else {
                         false
@@ -378,9 +452,11 @@ fn plan_pairs_with_relation(
                 }
             }
             (Value::Population(_), Value::Population(_)) => {
-                return Err(Refusal::CheckedInvariant {
-                    cause: CheckedInvariantCause::PopulationPair,
-                });
+                return Err(Failure::Semantic(Stop::Refused(
+                    Refusal::CheckedInvariant {
+                        cause: CheckedInvariantCause::PopulationPair,
+                    },
+                )));
             }
             (
                 Value::Boolean(_)
@@ -407,9 +483,11 @@ fn plan_pairs_with_relation(
                 | Value::Map(_),
                 _,
             ) => {
-                return Err(Refusal::CheckedInvariant {
-                    cause: CheckedInvariantCause::ValueKindMismatch,
-                });
+                return Err(Failure::Semantic(Stop::Refused(
+                    Refusal::CheckedInvariant {
+                        cause: CheckedInvariantCause::ValueKindMismatch,
+                    },
+                )));
             }
         };
         equal = equal && leaf;
@@ -417,73 +495,56 @@ fn plan_pairs_with_relation(
     Ok(PlannedPairs { pairs, equal })
 }
 
-/// Match two entry lists after sorting their borrowed views by key, retaining
-/// the source maps' entry order. `Err(())` means a key pair lacks a canonical
-/// typed order; `Ok(None)` means the maps have different keys.
-fn map_entry_matches_by<'a>(
+#[implements("FR-410-AC-6", "FR-418-AC-2", "FR-418-AC-9")]
+fn map_entry_matches_funded<'a, E>(
     left: &'a [(Value, Value)],
     right: &'a [(Value, Value)],
-    order_keys: &mut impl FnMut(&Value, &Value) -> Option<Ordering>,
-    equal_keys: &mut impl FnMut(&Value, &Value) -> Option<Ordering>,
-) -> Result<Option<Vec<MapEntryMatch<'a>>>, ()> {
-    if left.len() != right.len() {
-        return Ok(None);
-    }
-    let left = ordered_map_entries_by(left, order_keys)?;
-    let right = ordered_map_entries_by(right, order_keys)?;
-    let mut matches = Vec::with_capacity(left.len());
-    for (left_entry, right_entry) in left.into_iter().zip(right) {
-        match equal_keys(&left_entry.0, &right_entry.0).ok_or(())? {
-            Ordering::Equal => {
-                matches.push((&left_entry.0, &left_entry.1, &right_entry.0, &right_entry.1))
+    relation: LeafRelation,
+    funding: &mut Funding<'_, E>,
+) -> Result<Option<Vec<MapEntryMatch<'a>>>, Failure<E>> {
+    let invariant = || {
+        Failure::Semantic(Stop::Refused(Refusal::CheckedInvariant {
+            cause: CheckedInvariantCause::ValueKindMismatch,
+        }))
+    };
+    let sort = |entries: &[(Value, Value)], funding: &mut Funding<'_, E>| {
+        funding.sorted_indices::<Failure<E>>(entries.len(), |l, r, funding| {
+            crate::key::compare_membership_keys_funded(&entries[l].0, &entries[r].0, funding)?
+                .ok_or_else(invariant)
+        })
+    };
+    let left_order = sort(left, funding)?;
+    let right_order = sort(right, funding)?;
+    let mut matches = Vec::new();
+    for (l, r) in left_order.into_iter().zip(right_order) {
+        funding.work(1)?;
+        let left_entry = &left[l];
+        let right_entry = &right[r];
+        let order = match (&left_entry.0, &right_entry.0, relation) {
+            (Value::Float(l), Value::Float(r), LeafRelation::Ordinary)
+                if l.width() == r.width() =>
+            {
+                funding.work(1)?;
+                Some(if l.numeric_equal(*r) {
+                    Ordering::Equal
+                } else {
+                    l.total_order_key().cmp(&r.total_order_key())
+                })
             }
-            Ordering::Less | Ordering::Greater => return Ok(None),
+            _ => {
+                crate::key::compare_membership_keys_funded(&left_entry.0, &right_entry.0, funding)?
+            }
         }
+        .ok_or_else(invariant)?;
+        if order != Ordering::Equal {
+            return Ok(None);
+        }
+        funding.push(
+            &mut matches,
+            (&left_entry.0, &left_entry.1, &right_entry.0, &right_entry.1),
+        )?;
     }
     Ok(Some(matches))
-}
-
-/// Return a borrowed view in ascending canonical key order.
-fn ordered_map_entries_by<'a>(
-    entries: &'a [(Value, Value)],
-    compare: &mut impl FnMut(&Value, &Value) -> Option<Ordering>,
-) -> Result<Vec<&'a (Value, Value)>, ()> {
-    let mut ordered: Vec<_> = entries.iter().collect();
-    let mut incomparable = false;
-    ordered.sort_unstable_by(|left, right| match compare(&left.0, &right.0) {
-        Some(ordering) => ordering,
-        None => {
-            incomparable = true;
-            Ordering::Equal
-        }
-    });
-    if incomparable {
-        Err(())
-    } else {
-        Ok(ordered)
-    }
-}
-
-/// Compare map keys for ordinary equality. Float's equality collapses signed
-/// zero, matching `numericEqual`; NaNs retain their total-order position so
-/// they can be aligned and then correctly fail ordinary equality.
-fn compare_map_keys(left: &Value, right: &Value) -> Option<Ordering> {
-    match (left, right) {
-        (Value::Float(left), Value::Float(right)) if left.width() == right.width() => {
-            if left.numeric_equal(*right) {
-                Some(Ordering::Equal)
-            } else {
-                Some(left.total_order_key().cmp(&right.total_order_key()))
-            }
-        }
-        _ => compare_membership_keys(left, right),
-    }
-}
-
-/// Compare map keys by membership identity, keeping signed zeros and NaN bit
-/// patterns distinct. This provides a stable sort order for equality matching.
-fn compare_map_membership_keys(left: &Value, right: &Value) -> Option<Ordering> {
-    compare_membership_keys(left, right)
 }
 
 #[cfg(test)]
@@ -654,7 +715,7 @@ mod tests {
 
     /// The map matcher uses a sort-and-merge key comparison budget, not a
     /// nested scan whose comparison count grows quadratically.
-    #[trace("TC-958", "FR-410-AC-6")]
+    #[trace("TC-958", "FR-410-AC-6", "FR-418-AC-9")]
     #[test]
     fn map_entry_matching_scales_by_sorting_key_order() {
         const ENTRY_COUNT: usize = 1_024;
@@ -665,28 +726,20 @@ mod tests {
         let right: Vec<_> = (0..ENTRY_COUNT)
             .map(|key| (Value::Integer(Integer::from(key)), Value::Boolean(true)))
             .collect();
-        let comparisons = core::cell::Cell::new(0_usize);
-        let mut compare_order = |left: &Value, right: &Value| {
-            comparisons.set(comparisons.get() + 1);
-            compare_map_membership_keys(left, right)
-        };
-        let mut compare_equal = |left: &Value, right: &Value| {
-            comparisons.set(comparisons.get() + 1);
-            compare_map_keys(left, right)
-        };
-
-        let matches = map_entry_matches_by(&left, &right, &mut compare_order, &mut compare_equal)
-            .expect("integer map keys have total canonical keys");
-        assert_eq!(matches.as_ref().map(Vec::len), Some(ENTRY_COUNT));
-        assert!(
-            comparisons.get() < ENTRY_COUNT * 32,
-            "{} key comparisons exceeded the deterministic sort budget",
-            comparisons.get()
-        );
         let map_type = MapType::new(ValueType::Integer, ValueType::Boolean, None).unwrap();
         let left_map = from_admitted_map(map_type.clone(), left).unwrap();
         let right_map = from_admitted_map(map_type, right).unwrap();
-        assert!(plan_pairs(&left_map, &right_map).unwrap().equal);
+        let (plan, comparisons) =
+            crate::key::observe_key_comparisons(|| plan_pairs(&left_map, &right_map));
+        assert!(plan.unwrap().equal);
+        assert!(
+            comparisons >= ENTRY_COUNT,
+            "matching both maps reaches their actual key owner"
+        );
+        assert!(
+            comparisons < ENTRY_COUNT * 32,
+            "{comparisons} key comparisons exceeded the two-map equality budget",
+        );
     }
 
     /// Map construction rejects a key outside K at its source entry.

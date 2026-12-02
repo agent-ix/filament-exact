@@ -210,8 +210,20 @@ impl ValueType {
 impl Clone for ValueType {
     /// Copies this link: a nested type is shared, not copied, so the clone
     /// costs one `Arc` increment however deep the chain below it runs.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn clone(&self) -> Self {
-        match self {
+        permitting(|funding| self.copy_funded(funding))
+    }
+}
+
+impl ValueType {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    pub(crate) fn copy_funded<E>(
+        &self,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Self, ValueFundingError<E>> {
+        funding.work(1)?;
+        Ok(match self {
             Self::Boolean => Self::Boolean,
             Self::Integer => Self::Integer,
             Self::Uuid => Self::Uuid,
@@ -220,22 +232,22 @@ impl Clone for ValueType {
             Self::Bytes => Self::Bytes,
             Self::JsonObject => Self::JsonObject,
             Self::ClockReference => Self::ClockReference,
-            Self::Int(interval) => Self::Int(interval.clone()),
-            Self::Rational(domain) => Self::Rational(domain.clone()),
-            Self::Decimal(declared) => Self::Decimal(declared.clone()),
+            Self::Int(interval) => Self::Int(interval.copy_funded(funding)?),
+            Self::Rational(domain) => Self::Rational(domain.copy_funded(funding)?),
+            Self::Decimal(declared) => Self::Decimal(declared.copy_funded(funding)?),
             Self::Float(declared) => Self::Float(*declared),
-            Self::Quantity(unit) => Self::Quantity(unit.clone()),
+            Self::Quantity(unit) => Self::Quantity(funding.copy_unit(unit)?),
             Self::CarriedQuantity(carried) => Self::CarriedQuantity(Arc::clone(carried)),
             Self::BoundedQuantity(bounded) => Self::BoundedQuantity(Arc::clone(bounded)),
             Self::Text(declared) => Self::Text(*declared),
-            Self::Enum(shape) => Self::Enum(shape.clone()),
+            Self::Enum(shape) => Self::Enum(shape.copy_funded(funding)?),
             Self::Option(payload) => Self::Option(Arc::clone(payload)),
             Self::Composite(declaration) => Self::Composite(declaration.clone()),
             Self::Collection(collection) => Self::Collection(Arc::clone(collection)),
             Self::Map(map) => Self::Map(Arc::clone(map)),
-            Self::Reference(object_type) => Self::Reference(object_type.clone()),
+            Self::Reference(object_type) => Self::Reference(object_type.copy_controlled(funding)?),
             Self::Population(maximum) => Self::Population(*maximum),
-        }
+        })
     }
 }
 

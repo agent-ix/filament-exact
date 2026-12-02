@@ -3,6 +3,7 @@
 //! and unrestricted request collections remain behind the public Charge adapter.
 
 use super::*;
+use ix_trace_rs::implements;
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::{verus, verus_spec, verus_verify};
@@ -146,30 +147,33 @@ impl UnitsCharge {
 }
 
 impl Meter {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn charge_units(&mut self, charge: UnitsCharge) -> Result<(), Incomplete> {
-        let request = self.charge_capture.as_ref().map(|capture| {
-            let size_requests = charge.first.iter().count() + charge.second.iter().count();
-            capture.can_record(size_requests).then(|| ChargeEvent {
-                point: charge.point,
-                work_units: Integer::from(charge.work),
-                result_units: Integer::from(charge.results),
-                work_reservation: None,
-                result_reservation: None,
-                sizes: charge
-                    .first
-                    .into_iter()
-                    .chain(charge.second)
-                    .map(|(kind, amount)| (kind, Integer::from(amount)))
-                    .collect(),
-                admission: ChargeAdmission::Denied,
-            })
-        });
-        let result = self.charge_units_inner(charge);
-        self.record_capture(request, result.is_ok());
-        result
+        permitting(|funding| Meter::incomplete_only(self.charge_units_funded(charge, funding)))
     }
 
-    fn charge_units_inner(&mut self, charge: UnitsCharge) -> Result<(), Incomplete> {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn charge_units_funded<E>(
+        &mut self,
+        charge: UnitsCharge,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<(), Failure<E>> {
+        let native = Charge {
+            point: charge.point,
+            storage: ChargeStorage::Common(CommonCharge {
+                sizes: CommonRequests {
+                    first: charge.first,
+                    second: charge.second,
+                },
+                work_units: charge.work,
+                result_units: charge.results,
+            }),
+        };
+        self.charge_funded(native, funding)
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(super) fn charge_units_inner(&mut self, charge: UnitsCharge) -> Result<(), Incomplete> {
         let point = charge.point;
         if let Some(consumed) = self.injected_denial(point) {
             return Err(Incomplete {
@@ -230,21 +234,22 @@ impl Meter {
     /// arithmetic: the same denial, reservation, size and consumption as
     /// [`Meter::charge_plan`] with `pairs = 1`, which needs 3 remaining work
     /// units and 1 remaining result unit and consumes one work unit.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn charge_plan_one_pair(&mut self) -> Result<(), Incomplete> {
-        let request = self.charge_capture.as_ref().map(|capture| {
-            capture.can_record(1).then(|| ChargeEvent {
-                point: ChargePoint::EqualityPlan,
-                work_units: Integer::one(),
-                result_units: Integer::from(0_u64),
-                work_reservation: Some(Integer::from(PLAN_RESERVATION)),
-                result_reservation: Some(Integer::one()),
-                sizes: alloc::vec![(LimitKind::ValueOccurrences, Integer::from(PLAN_PAIRS))],
-                admission: ChargeAdmission::Denied,
-            })
-        });
+        permitting(|funding| Meter::incomplete_only(self.charge_plan_one_pair_funded(funding)))
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn charge_plan_one_pair_funded<E>(
+        &mut self,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<(), Failure<E>> {
+        funding.work(1)?;
+        let request = self.capture_plan_funded(&Integer::from(PLAN_PAIRS), funding)?;
         let result = self.charge_plan_one_pair_inner();
         self.record_capture(request, result.is_ok());
-        result
+        self.flush_log_funded(funding)?;
+        result.map_err(Into::into)
     }
 
     fn charge_plan_one_pair_inner(&mut self) -> Result<(), Incomplete> {

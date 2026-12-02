@@ -25,11 +25,8 @@ use core::num::NonZeroU32;
 use core::str::FromStr;
 
 use ix_trace_rs::implements;
-use num_bigint::{BigInt, BigUint, Sign};
-use num_integer::Integer as _;
-use num_traits::{One, Zero};
-
-use crate::accounting::length_amount;
+use num_bigint::{BigInt, Sign};
+use num_traits::One;
 
 /// An exact, arbitrary-precision mathematical integer.
 ///
@@ -114,6 +111,78 @@ trait DecimalControl {
 
     fn work(&mut self, units: u64) -> Result<(), Self::Error>;
     fn reserve(&mut self, additional: usize, capacity: usize) -> Result<(), Self::Error>;
+    #[implements("FR-418-AC-11")]
+    fn initialize_integer(&mut self, _previous: usize, _limbs: usize) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    #[implements("FR-418-AC-11")]
+    fn initialize_payload(&mut self, _bytes: usize) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    fn allocation_failure(&self, additional: usize, _capacity: usize) -> Self::Error {
+        IntegerDecimalError::Allocation {
+            requested: additional,
+        }
+        .into()
+    }
+}
+
+struct FundedDecimal<'a, 'p, E>(&'a mut crate::value_funding::Funding<'p, E>);
+struct DecimalFundingFailure<E>(crate::ValueFundingError<E>);
+impl<E> From<IntegerDecimalError> for DecimalFundingFailure<E> {
+    #[implements("FR-418-AC-4", "FR-418-AC-9")]
+    fn from(error: IntegerDecimalError) -> Self {
+        Self(match error {
+            IntegerDecimalError::Allocation { requested } => {
+                if core::alloc::Layout::array::<u8>(requested).is_err() {
+                    crate::IdentityCopyError::Capacity { requested }
+                } else {
+                    crate::IdentityCopyError::Allocation { requested }
+                }
+            }
+            IntegerDecimalError::ByteLimit { required, .. } => crate::IdentityCopyError::Capacity {
+                requested: required,
+            },
+            IntegerDecimalError::OutputSizeOverflow => crate::IdentityCopyError::Capacity {
+                requested: usize::MAX,
+            },
+        })
+    }
+}
+impl<E> DecimalControl for FundedDecimal<'_, '_, E> {
+    type Error = DecimalFundingFailure<E>;
+    #[implements("FR-418-AC-11")]
+    fn initialize_integer(&mut self, previous: usize, limbs: usize) -> Result<(), Self::Error> {
+        self.0
+            .initialize_integer(previous, limbs)
+            .map_err(DecimalFundingFailure)
+    }
+    #[implements("FR-418-AC-11")]
+    fn initialize_payload(&mut self, bytes: usize) -> Result<(), Self::Error> {
+        self.0
+            .initialize_payload(bytes)
+            .map_err(DecimalFundingFailure)
+    }
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    fn work(&mut self, units: u64) -> Result<(), Self::Error> {
+        self.0.work(units).map_err(DecimalFundingFailure)
+    }
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    fn reserve(&mut self, _: usize, capacity: usize) -> Result<(), Self::Error> {
+        core::alloc::Layout::array::<u8>(capacity).map_err(|_| {
+            DecimalFundingFailure(crate::IdentityCopyError::Capacity {
+                requested: capacity,
+            })
+        })?;
+        self.0.block(capacity).map_err(DecimalFundingFailure)
+    }
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    fn allocation_failure(&self, _: usize, capacity: usize) -> Self::Error {
+        DecimalFundingFailure(crate::IdentityCopyError::Allocation {
+            requested: capacity,
+        })
+    }
 }
 
 struct LegacyDecimal<'a, F>(&'a mut F);
@@ -135,6 +204,18 @@ struct BudgetedDecimal<'a, B: ?Sized>(&'a mut B);
 impl<B: IntegerDecimalBudget + ?Sized> DecimalControl for BudgetedDecimal<'_, B> {
     type Error = IntegerDecimalBudgetError;
 
+    #[implements("FR-418-AC-11")]
+    fn initialize_integer(&mut self, previous: usize, limbs: usize) -> Result<(), Self::Error> {
+        self.0
+            .initialize_integer(previous, limbs)
+            .map_err(|_| IntegerDecimalBudgetError::Denied)
+    }
+    #[implements("FR-418-AC-11")]
+    fn initialize_payload(&mut self, bytes: usize) -> Result<(), Self::Error> {
+        self.0
+            .initialize_payload(bytes)
+            .map_err(|_| IntegerDecimalBudgetError::Denied)
+    }
     fn work(&mut self, units: u64) -> Result<(), Self::Error> {
         self.0
             .work(units)
@@ -191,6 +272,7 @@ fn decimal_length(
 const DECIMAL_CHUNK_BASE: u64 = 1_000_000_000;
 const BINARY_LIMB_BASE: u64 = 1_u64 << 32;
 
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn append_binary_limb<C: DecimalControl>(
     chunks: &mut Vec<u32>,
     limb: u32,
@@ -206,6 +288,8 @@ fn append_binary_limb<C: DecimalControl>(
     }
     while carry != 0 {
         control.work(1)?;
+        // One new initialized radix chunk; an existing prefix is only moved.
+        control.initialize_integer(chunks.len(), 1)?;
         if chunks.len() == chunks.capacity() {
             let requested = reservation_bytes::<u32>(chunks.len(), 1);
             if requested == usize::MAX {
@@ -221,7 +305,7 @@ fn append_binary_limb<C: DecimalControl>(
             control.reserve(requested, capacity)?;
             chunks
                 .try_reserve_exact(1)
-                .map_err(|_| IntegerDecimalError::Allocation { requested })?;
+                .map_err(|_| control.allocation_failure(requested, capacity))?;
         }
         chunks.push((carry % DECIMAL_CHUNK_BASE) as u32);
         carry /= DECIMAL_CHUNK_BASE;
@@ -240,17 +324,22 @@ fn write_decimal_chunk(output: &mut String, mut chunk: u32, width: usize) {
     }
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn reserve_decimal_output<C: DecimalControl>(
     output: &mut String,
     required: usize,
     control: &mut C,
 ) -> Result<(), C::Error> {
+    let _ = core::alloc::Layout::array::<u8>(required).map_err(|_| {
+        IntegerDecimalError::Allocation {
+            requested: required,
+        }
+    })?;
+    control.initialize_payload(required)?;
     control.reserve(required, required)?;
     output
         .try_reserve_exact(required)
-        .map_err(|_| IntegerDecimalError::Allocation {
-            requested: required,
-        })?;
+        .map_err(|_| control.allocation_failure(required, required))?;
     Ok(())
 }
 
@@ -320,18 +409,24 @@ impl Integer {
         self.try_clone_with_budget_using(budget, Integer::try_clone)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn try_clone_with_budget_using(
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
         copy: impl FnOnce(&Self) -> Result<Self, IntegerCopyError>,
     ) -> Result<Self, crate::IntegerReserveError> {
         budget
-            .work(1)
+            .work(crate::length_amount(
+                self.magnitude().as_slice().len().max(1),
+            ))
             .map_err(|_| crate::IntegerReserveError::Denied)?;
         let requested = self.copy_footprint().bytes;
         if requested == usize::MAX {
             return Err(crate::IntegerReserveError::Allocation { requested });
         }
+        budget
+            .initialize_integer(0, self.magnitude().as_slice().len().max(1))
+            .map_err(|_| crate::IntegerReserveError::Denied)?;
         if requested > 0 {
             budget
                 .reserve(requested)
@@ -461,11 +556,39 @@ impl Integer {
         self.decimal_string(max_bytes, &mut LegacyDecimal(before_reserve))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn decimal_string<C: DecimalControl>(
         &self,
         max_bytes: usize,
         control: &mut C,
     ) -> Result<String, C::Error> {
+        let chunks = self.decimal_chunks(control)?;
+        let negative = self.is_negative();
+        let highest = chunks.last().copied().unwrap_or(0);
+        let highest_digits = if highest == 0 {
+            1
+        } else {
+            highest.ilog10() as usize + 1
+        };
+        let count = chunks.len().max(1);
+        let required = decimal_length(count, highest_digits, negative, max_bytes)?;
+        let mut output = String::new();
+        reserve_decimal_output(&mut output, required, control)?;
+        if negative {
+            control.work(1)?;
+            output.push('-');
+        }
+        control.work(highest_digits as u64)?;
+        write_decimal_chunk(&mut output, highest, highest_digits);
+        for chunk in chunks.iter().rev().skip(1) {
+            control.work(9)?;
+            write_decimal_chunk(&mut output, *chunk, 9);
+        }
+        Ok(output)
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    fn decimal_chunks<C: DecimalControl>(&self, control: &mut C) -> Result<Vec<u32>, C::Error> {
         control.work(1)?;
         let mut chunks = Vec::new();
         match &self.0 {
@@ -501,28 +624,26 @@ impl Integer {
                 }
             }
         }
-        let negative = self.is_negative();
+        Ok(chunks)
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    pub(crate) fn decimal_digits_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<u64, crate::ValueFundingError<E>> {
+        let mut control = FundedDecimal(funding);
+        let chunks = self.decimal_chunks(&mut control).map_err(|error| error.0)?;
+        control.0.work(1)?;
         let highest = chunks.last().copied().unwrap_or(0);
         let highest_digits = if highest == 0 {
             1
         } else {
             highest.ilog10() as usize + 1
         };
-        let count = chunks.len().max(1);
-        let required = decimal_length(count, highest_digits, negative, max_bytes)?;
-        let mut output = String::new();
-        reserve_decimal_output(&mut output, required, control)?;
-        if negative {
-            control.work(1)?;
-            output.push('-');
-        }
-        control.work(highest_digits as u64)?;
-        write_decimal_chunk(&mut output, highest, highest_digits);
-        for chunk in chunks.iter().rev().skip(1) {
-            control.work(9)?;
-            write_decimal_chunk(&mut output, *chunk, 9);
-        }
-        Ok(output)
+        let len = decimal_length(chunks.len().max(1), highest_digits, false, usize::MAX)
+            .map_err(|error| DecimalFundingFailure::<E>::from(error).0)?;
+        u64::try_from(len).map_err(|_| crate::IdentityCopyError::Capacity { requested: len })
     }
 
     pub(crate) fn native(&self) -> Option<i128> {
@@ -573,6 +694,17 @@ impl Ord for Integer {
 }
 
 impl Integer {
+    /// Borrowed native integer order through the caller's original mechanical
+    /// capability, without semantic Meter charges or a synthetic Value.
+    #[implements("FR-418-AC-2", "FR-418-AC-6")]
+    pub fn compare_with_funding<E>(
+        &self,
+        other: &Self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+        self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
+    }
+
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn compare_funded<E>(
         &self,
@@ -831,16 +963,18 @@ impl Integer {
 
     /// `digits(x)` from `filament.value.accounting/v1`: the base-ten magnitude
     /// digit count, where zero has one digit.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub fn decimal_digits(&self) -> u64 {
-        length_amount(self.as_big().magnitude().to_str_radix(10).len())
+        crate::value_funding::permitting(|funding| self.decimal_digits_funded(funding))
     }
 
     /// The value as a `u64`, if it is one.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn to_u64(&self) -> Option<u64> {
-        match self.native() {
-            Some(value) => u64::try_from(value).ok(),
-            None => u64::try_from(self.as_big()).ok(),
-        }
+        // LargeDigits is canonical and outside the signed i128 range, so
+        // none of those values can fit u64. Do not materialize a BigInt image
+        // merely to reject that bounded conversion.
+        self.native().and_then(|value| u64::try_from(value).ok())
     }
 
     /// The magnitude as a limb slice, least significant first, without high zero
@@ -892,19 +1026,74 @@ impl Integer {
 
     /// `(self / 2^k, k)` for the greatest `k <= limit` with `2^k | self`.
     /// Zero has no greatest such `k` and is returned with `k = 0`.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn split_factor_two(&self, limit: u64) -> (Self, u64) {
-        match self.as_big().trailing_zeros() {
-            None => (self.clone(), 0),
-            Some(zeros) => {
-                let shift = zeros.min(limit);
-                (Self::from_big_normalized(self.as_big() >> shift), shift)
+        crate::value_funding::permitting(|funding| {
+            self.split_factor_prime_funded(2, limit, funding)
+        })
+    }
+
+    // The ascending ladder strips prime^(1,2,4,...) while it fits and divides;
+    // the descending pass strips the remaining binary multiplicity. Thus the
+    // existing factorization takes logarithmically many whole divisions, and
+    // each division/ladder block is admitted by its actual shared owner.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn split_factor_prime_funded<E>(
+        &self,
+        prime: u32,
+        limit: u64,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<(Self, u64), crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        let mut remaining = funding.copy_integer(self)?;
+        if remaining.is_zero() {
+            return Ok((remaining, 0));
+        }
+        let mut count = 0_u64;
+        let mut powers = Vec::new();
+        funding.push(&mut powers, (Self::from(i64::from(prime)), 1_u64))?;
+        loop {
+            funding.work(1)?;
+            let (power, width) = powers.last().expect("the ladder starts with its prime");
+            if *width > limit - count {
+                break;
+            }
+            let divisor = NonZeroInteger::from_proven_nonzero(power);
+            let (quotient, remainder) = funding.divide_floor(&remaining, divisor)?;
+            funding.work(1)?;
+            if !remainder.is_zero() {
+                break;
+            }
+            remaining = quotient;
+            count += width;
+            let next_width = width
+                .checked_mul(2)
+                .ok_or(crate::IdentityCopyError::Capacity {
+                    requested: usize::MAX,
+                })?;
+            let next = (funding.multiply(power, power)?, next_width);
+            funding.push(&mut powers, next)?;
+        }
+        for (power, width) in powers.iter().rev() {
+            funding.work(1)?;
+            if *width > limit - count {
+                continue;
+            }
+            let divisor = NonZeroInteger::from_proven_nonzero(power);
+            let (quotient, remainder) = funding.divide_floor(&remaining, divisor)?;
+            funding.work(1)?;
+            if remainder.is_zero() {
+                remaining = quotient;
+                count += width;
             }
         }
+        Ok((remaining, count))
     }
 
     /// `self × 2^shift`. Callers bound the result size before calling.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub fn shifted_left(&self, shift: u64) -> Self {
-        Self::from_big_normalized(self.as_big() << shift)
+        crate::value_funding::permitting(|funding| funding.shift_left(self, shift))
     }
 
     /// Whether this integer is even.
@@ -934,22 +1123,9 @@ impl Integer {
     }
 
     /// `-self`.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub fn neg(&self) -> Self {
-        if let IntegerRepr::Small64 { value, .. } = &self.0 {
-            return Self::small128(-i128::from(*value));
-        }
-        match self.native() {
-            Some(value) => {
-                if let Ok(value) = i64::try_from(value) {
-                    return Self::small128(-i128::from(value));
-                }
-                value
-                    .checked_neg()
-                    .map(Self::small128)
-                    .unwrap_or_else(|| Self::from_big_normalized(-self.as_big()))
-            }
-            None => Self::from_big_normalized(-self.as_big()),
-        }
+        Self::zero().sub_unlimited(self)
     }
 
     /// The greatest common divisor of `self` and `other`, non-negative.
@@ -964,12 +1140,9 @@ impl Integer {
     }
 
     /// Truncating quotient/remainder; `divisor` is nonzero.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub fn div_rem_truncating(&self, divisor: NonZeroInteger<'_>) -> (Self, Self) {
-        let (quotient, remainder) = self.as_big().div_rem(divisor.get().as_big());
-        (
-            Self::from_big_normalized(quotient),
-            Self::from_big_normalized(remainder),
-        )
+        crate::division::DivisionProfile::Truncating.apply(self, divisor)
     }
 
     /// Floor quotient/remainder; `divisor` is nonzero.
@@ -1003,28 +1176,71 @@ impl Integer {
     /// exponent, and `P` doubles until both brackets have one bit length. The
     /// product is then not a power of two, so a finite precision separates it
     /// from the nearest power of two and the loop terminates.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub fn power_product_bits(factor: &Self, base: &Self, exponent: &Self) -> Self {
-        let factor = factor.as_big().magnitude();
-        let base = base.as_big().magnitude();
-        let exponent = exponent.as_big().magnitude();
-        let factor_bits = BigUint::from(factor.bits().max(1));
+        crate::value_funding::permitting(|funding| {
+            Self::power_product_bits_funded(factor, base, exponent, funding)
+        })
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    pub(crate) fn power_product_bits_funded<E>(
+        factor: &Self,
+        base: &Self,
+        exponent: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        let factor = funding.absolute(factor)?;
+        let base = funding.absolute(base)?;
+        let exponent = funding.absolute(exponent)?;
+        funding.work(1)?;
         if factor.is_zero() || base.is_zero() && !exponent.is_zero() {
-            return Self::one();
+            return Ok(Self::one());
         }
-        if exponent.is_zero() || base.is_one() {
-            return Self::from_big_normalized(BigInt::from(factor_bits));
+        if exponent.is_zero() || base.compare_funded(&Self::one(), funding)?.is_eq() {
+            return Ok(Self::from(factor.magnitude_bits()));
         }
-        if base.count_ones() == 1 {
-            let shift = BigUint::from(base.bits() - 1);
-            return Self::from_big_normalized(BigInt::from(factor_bits + shift * exponent));
+        let magnitude = base.magnitude();
+        let mut power_shift = None;
+        let mut power_of_two = true;
+        for (at, limb) in magnitude.as_slice().iter().enumerate() {
+            funding.work(1)?;
+            if *limb == 0 {
+                continue;
+            }
+            if power_shift.is_some() || !limb.is_power_of_two() {
+                power_of_two = false;
+                break;
+            }
+            let at = u64::try_from(at).map_err(|_| crate::IdentityCopyError::Capacity {
+                requested: usize::MAX,
+            })?;
+            power_shift = Some(
+                at.checked_mul(32)
+                    .and_then(|value| value.checked_add(u64::from(limb.trailing_zeros())))
+                    .ok_or(crate::IdentityCopyError::Capacity {
+                        requested: usize::MAX,
+                    })?,
+            );
+        }
+        if power_of_two {
+            if let Some(shift) = power_shift {
+                let shift = funding.multiply(&Integer::from(shift), &exponent)?;
+                return funding.add(&Integer::from(factor.magnitude_bits()), &shift);
+            }
         }
         let mut precision = 64_u64;
         loop {
-            let (low, high) = bracket_bits(factor, base, exponent, precision);
-            if low == high {
-                return Self::from_big_normalized(BigInt::from(low));
+            funding.work(1)?;
+            let (low, high) = bracket_bits(&factor, &base, &exponent, precision, funding)?;
+            if low.compare_funded(&high, funding)?.is_eq() {
+                return Ok(low);
             }
-            precision = precision.saturating_mul(2);
+            precision = precision
+                .checked_mul(2)
+                .ok_or(crate::IdentityCopyError::Capacity {
+                    requested: usize::MAX,
+                })?;
         }
     }
 
@@ -1036,53 +1252,81 @@ impl Integer {
 
 /// Bit lengths of a lower and upper bound of `factor × base^exponent`, each kept
 /// to at most `precision` mantissa bits.
-fn bracket_bits(
-    factor: &BigUint,
-    base: &BigUint,
-    exponent: &BigUint,
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+fn bracket_bits<E>(
+    factor: &Integer,
+    base: &Integer,
+    exponent: &Integer,
     precision: u64,
-) -> (BigUint, BigUint) {
-    let (low, high, shift) = bracket(factor, base, exponent, precision);
-    (
-        BigUint::from(low.bits()) + &shift,
-        BigUint::from(high.bits()) + shift,
-    )
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<(Integer, Integer), crate::ValueFundingError<E>> {
+    let (low, high, shift) = bracket(factor, base, exponent, precision, funding)?;
+    funding.work(1)?;
+    let low_bits = if low.is_zero() {
+        0
+    } else {
+        low.magnitude_bits()
+    };
+    let high_bits = if high.is_zero() {
+        0
+    } else {
+        high.magnitude_bits()
+    };
+    Ok((
+        funding.add(&Integer::from(low_bits), &shift)?,
+        funding.add(&Integer::from(high_bits), &shift)?,
+    ))
 }
 
-/// `(low, high, shift)` with `low × 2^shift <= factor × base^exponent <=
-/// high × 2^shift`, the power's mantissas kept to at most `precision` bits.
-/// With no truncation `low == high` is the exact value and `shift` is zero.
-fn bracket(
-    factor: &BigUint,
-    base: &BigUint,
-    exponent: &BigUint,
+/// The original bounded-mantissa interval power, sharing funded Integer
+/// arithmetic instead of privately allocating BigUint operations.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+fn bracket<E>(
+    factor: &Integer,
+    base: &Integer,
+    exponent: &Integer,
     precision: u64,
-) -> (BigUint, BigUint, BigUint) {
-    let mut low = BigUint::one();
-    let mut high = BigUint::one();
-    let mut shift = BigUint::zero();
-    let truncate = |low: &mut BigUint, high: &mut BigUint, shift: &mut BigUint| {
-        let excess = high.bits().saturating_sub(precision);
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<(Integer, Integer, Integer), crate::ValueFundingError<E>> {
+    let mut low = Integer::one();
+    let mut high = Integer::one();
+    let mut shift = Integer::zero();
+    let truncate = |low: &mut Integer,
+                    high: &mut Integer,
+                    shift: &mut Integer,
+                    funding: &mut crate::value_funding::Funding<'_, E>|
+     -> Result<(), crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        let excess = high.magnitude_bits().saturating_sub(precision);
         if excess > 0 {
-            *low >>= excess;
-            *high = (&*high + ((BigUint::one() << excess) - 1_u8)) >> excess;
-            *shift += excess;
+            *low = funding.shift_right(low, excess)?;
+            let power = funding.shift_left(&Integer::one(), excess)?;
+            let mask = funding.subtract(&power, &Integer::one())?;
+            let rounded = funding.add(high, &mask)?;
+            *high = funding.shift_right(&rounded, excess)?;
+            *shift = funding.add(shift, &Integer::from(excess))?;
         }
+        Ok(())
     };
-    for bit in (0..exponent.bits()).rev() {
-        low = &low * &low;
-        high = &high * &high;
-        shift = &shift << 1_u8;
-        truncate(&mut low, &mut high, &mut shift);
-        if exponent.bit(bit) {
-            low *= base;
-            high *= base;
-            truncate(&mut low, &mut high, &mut shift);
+    let limbs = exponent.magnitude();
+    for bit in (0..exponent.magnitude_bits()).rev() {
+        funding.work(1)?;
+        low = funding.multiply(&low, &low)?;
+        high = funding.multiply(&high, &high)?;
+        shift = funding.add(&shift, &shift)?;
+        truncate(&mut low, &mut high, &mut shift, funding)?;
+        let at = usize::try_from(bit / 32).map_err(|_| crate::IdentityCopyError::Capacity {
+            requested: usize::MAX,
+        })?;
+        if limbs.as_slice()[at] & (1_u32 << (bit % 32)) != 0 {
+            low = funding.multiply(&low, base)?;
+            high = funding.multiply(&high, base)?;
+            truncate(&mut low, &mut high, &mut shift, funding)?;
         }
     }
-    low *= factor;
-    high *= factor;
-    (low, high, shift)
+    low = funding.multiply(&low, factor)?;
+    high = funding.multiply(&high, factor)?;
+    Ok((low, high, shift))
 }
 
 impl From<i64> for Integer {
@@ -1139,7 +1383,7 @@ impl FromStr for Integer {
 ///
 /// This is the finite domain descriptor consumed by bounded backends; it is
 /// never inferred from a host integer width.
-#[derive(Clone, Debug, Eq)]
+#[derive(Debug, Eq)]
 pub struct IntegerInterval {
     lower: Integer,
     upper: Integer,
@@ -1150,7 +1394,26 @@ pub struct IntegerInterval {
 #[error("empty integer interval")]
 pub struct EmptyInterval;
 
+impl Clone for IntegerInterval {
+    #[implements("FR-418-AC-9")]
+    fn clone(&self) -> Self {
+        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+
 impl IntegerInterval {
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    pub(crate) fn copy_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        Ok(Self {
+            lower: funding.copy_integer(&self.lower)?,
+            upper: funding.copy_integer(&self.upper)?,
+        })
+    }
+
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn equal_funded<E>(
         &self,
@@ -1211,8 +1474,29 @@ impl IntegerInterval {
     }
 
     /// Whether `value` is a member.
+    #[implements("FR-418-AC-2", "FR-418-AC-7")]
     pub fn contains(&self, value: &Integer) -> bool {
-        &self.lower <= value && value <= &self.upper
+        crate::value_funding::permitting(|funding| self.contains_funded(value, funding))
+    }
+
+    /// Test the original inclusive domain through the caller's policy.
+    #[implements("FR-418-AC-2", "FR-418-AC-7")]
+    pub fn contains_with_funding<E>(
+        &self,
+        value: &Integer,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        self.contains_funded(value, &mut crate::value_funding::Funding::new(before))
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-7")]
+    pub(crate) fn contains_funded<E>(
+        &self,
+        value: &Integer,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        Ok(self.lower.compare_funded(value, funding)?.is_le()
+            && value.compare_funded(&self.upper, funding)?.is_le())
     }
 
     /// Admit `value` into this domain without narrowing or saturation.
@@ -1263,10 +1547,21 @@ pub enum IntegerDomain {
 
 impl IntegerDomain {
     /// Whether `value` belongs to this domain.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn contains(&self, value: &Integer) -> bool {
+        crate::value_funding::permitting(|funding| self.contains_funded(value, funding))
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn contains_funded<E>(
+        &self,
+        value: &Integer,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        funding.work(1)?;
         match self {
-            Self::Mathematical => true,
-            Self::Bounded(interval) => interval.contains(value),
+            Self::Mathematical => Ok(true),
+            Self::Bounded(interval) => interval.contains_funded(value, funding),
         }
     }
 }
@@ -1341,6 +1636,69 @@ mod tests {
                 panic!("expected an inline value")
             }
         }
+    }
+
+    #[trace("FR-418-AC-2", "FR-418-AC-11")]
+    #[test]
+    fn canonical_copy_separates_twenty_physical_bytes_from_twenty_four_logical_bytes() {
+        struct CopyBudget {
+            initialized: usize,
+            physical: usize,
+            denied: bool,
+        }
+        impl crate::Reservation for CopyBudget {
+            fn reserve(&mut self, bytes: usize) -> Result<(), crate::ReservationDenied> {
+                assert_eq!(
+                    self.initialized, 5,
+                    "logical admission precedes native allocation"
+                );
+                self.physical += bytes;
+                Ok(())
+            }
+            fn initialize_integer(
+                &mut self,
+                previous: usize,
+                limbs: usize,
+            ) -> Result<(), crate::ReservationDenied> {
+                assert_eq!(previous, 0);
+                self.initialized += limbs;
+                if self.denied {
+                    Err(crate::ReservationDenied)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        impl IntegerDecimalBudget for CopyBudget {
+            fn work(&mut self, _: u64) -> Result<(), crate::ReservationDenied> {
+                Ok(())
+            }
+        }
+        let source: Integer = "340282366920938463463374607431768211456".parse().unwrap();
+        let mut budget = CopyBudget {
+            initialized: 0,
+            physical: 0,
+            denied: false,
+        };
+        assert_eq!(source.try_clone_with_budget(&mut budget).unwrap(), source);
+        assert_eq!(budget.physical, 20);
+        assert_eq!(budget.initialized.div_ceil(2) * 8, 24);
+        let mut denied = CopyBudget {
+            initialized: 0,
+            physical: 0,
+            denied: true,
+        };
+        let actual = allocation_counter::measure(|| {
+            assert_eq!(
+                source.try_clone_with_budget(&mut denied),
+                Err(crate::IntegerReserveError::Denied)
+            );
+        });
+        assert_eq!(denied.physical, 0);
+        assert_eq!(
+            actual.count_total, 0,
+            "no allocator call follows denied initialization"
+        );
     }
 
     #[test]
@@ -2099,7 +2457,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-390-AC-10")]
+    #[trace("FR-390-AC-10", "FR-418-AC-9")]
     fn budgeted_native_copy_failure_keeps_the_exact_allocator_request() {
         let source = Integer::from_str("340282366920938463463374607431768211456")
             .expect("valid multi-limb integer");
@@ -2116,7 +2474,10 @@ mod tests {
             Err(crate::IntegerReserveError::Allocation { requested })
         );
         assert_eq!(budget.requests, [requested]);
-        assert_eq!(budget.work, 1);
+        assert_eq!(
+            budget.work, 5,
+            "one work unit per actual canonical u32 copy limb"
+        );
         assert_eq!(source.to_string(), source_value);
     }
 

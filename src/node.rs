@@ -15,10 +15,9 @@ use core::{
     sync::atomic::AtomicUsize,
 };
 
-use allocator_api2::boxed::Box;
+use alloc::boxed::Box;
 use arrayvec::ArrayVec;
 use ix_trace_rs::implements;
-use spin::Mutex;
 use triomphe::Arc;
 
 use crate::identity_copy::{array_bytes, copy_text, retype, IdentityCopyError};
@@ -327,57 +326,18 @@ impl Clone for FlatSegment {
     }
 }
 
-struct DropFrame {
-    pending: Vec<FlatSegment>,
-    next: Option<Box<DropFrame>>,
-}
-
-struct DropQueue {
-    head: Option<Box<DropFrame>>,
-    draining: bool,
-}
-
-static DROP_QUEUE: Mutex<DropQueue> = Mutex::new(DropQueue {
-    head: None,
-    draining: false,
-});
+type DropFrame = crate::drop_queue::DropFrame<Vec<FlatSegment>>;
+static DROP_QUEUE: crate::drop_queue::DropQueue<Vec<FlatSegment>> =
+    crate::drop_queue::DropQueue::new();
 
 impl Drop for NodeData {
+    #[implements("FR-418-AC-4", "FR-418-AC-5")]
     fn drop(&mut self) {
         let Some(mut frame) = self.drop_frame.take() else {
             return;
         };
         frame.pending = core::mem::take(&mut self.path);
-        let mut queue = DROP_QUEUE.lock();
-        frame.next = queue.head.take();
-        queue.head = Some(frame);
-        if queue.draining {
-            return;
-        }
-        queue.draining = true;
-        drop(queue);
-
-        loop {
-            let next = {
-                let mut queue = DROP_QUEUE.lock();
-                match queue.head.take() {
-                    Some(mut frame) => {
-                        queue.head = frame.next.take();
-                        Some(frame)
-                    }
-                    None => {
-                        queue.draining = false;
-                        None
-                    }
-                }
-            };
-            let Some(mut frame) = next else {
-                break;
-            };
-            while let Some(segment) = frame.pending.pop() {
-                drop(segment);
-            }
-        }
+        DROP_QUEUE.enqueue(frame);
     }
 }
 
@@ -701,7 +661,18 @@ fn compare_parts<E>(
 }
 
 impl NodeKey {
-    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
+    /// Compare the original borrowed identity through the caller's work and
+    /// native-storage policy, preserving the native order and typed refusal.
+    #[implements("FR-418-AC-2", "FR-418-AC-6")]
+    pub fn compare_with_funding<E>(
+        &self,
+        other: &Self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+        self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
+    }
+
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5", "FR-418-AC-6")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
@@ -1108,6 +1079,7 @@ impl NodeKey {
     /// reservation's minimum additional payload bytes to `before_reserve` first.
     /// A caller refusal remains distinct from invalid shape and native allocation
     /// failure; package and path input allocations belong to the caller.
+    #[implements("FR-418-AC-4", "FR-418-AC-5", "FR-389-AC-1", "FR-389-AC-7")]
     pub fn try_new_with<PolicyRefusal>(
         package: String,
         path: Vec<PathSegment>,
@@ -1161,7 +1133,7 @@ impl NodeKey {
         }
         let frame_request = core::mem::size_of::<DropFrame>();
         before_reserve(frame_request).map_err(NodeKeyConstructionError::Policy)?;
-        let frame = Box::try_new(DropFrame {
+        let frame = trybox::or_drop(DropFrame {
             pending: Vec::new(),
             next: None,
         })
@@ -1243,6 +1215,7 @@ impl NodeKey {
         self.try_clone_with_native_hook(before_reserve, &mut |_| true)
     }
 
+    #[implements("FR-418-AC-4", "FR-418-AC-5", "FR-389-AC-1", "FR-389-AC-7")]
     fn try_clone_with_native_hook<E>(
         &self,
         before_reserve: &mut impl FnMut(usize) -> Result<(), E>,
@@ -1316,7 +1289,7 @@ impl NodeKey {
                     requested: frame_request,
                 });
             }
-            let drop_frame = Box::try_new(DropFrame {
+            let drop_frame = trybox::or_drop(DropFrame {
                 pending: Vec::new(),
                 next: None,
             })

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! A caller's say over the heap an exact-integer operation requests (FR-396).
 
+use ix_trace_rs::implements;
 /// A caller's decision on heap growth, asked before each request.
 ///
 /// A reserved integer operation calls [`Reservation::reserve`] once for every
@@ -28,6 +29,29 @@ pub trait Reservation {
     fn mechanical_work(&mut self, _units: u64) -> Result<(), ReservationDenied> {
         Ok(())
     }
+
+    /// Admit the actual newly initialized base-2^32 numeric length, including
+    /// high-zero temporary limbs. This is distinct from physical capacity.
+    #[implements("FR-418-AC-11")]
+    fn initialize_integer(
+        &mut self,
+        _previous_limbs32: usize,
+        _initialized_limbs32: usize,
+    ) -> Result<(), ReservationDenied> {
+        Ok(())
+    }
+
+    /// Admit newly initialized nonnumeric buffer bytes, including text copies,
+    /// appends and new native container cells. This is a logical length notification, distinct from physical
+    /// capacity permission. Reallocation does not initialize the old prefix
+    /// again, and moving an owned payload does not copy it.
+    ///
+    /// Storage-only policies retain their behavior: the default permits
+    /// without a counter, debit or cancellation poll.
+    #[implements("FR-418-AC-11")]
+    fn initialize_payload(&mut self, _initialized_bytes: usize) -> Result<(), ReservationDenied> {
+        Ok(())
+    }
 }
 
 /// A [`Reservation`] refused a request.
@@ -40,6 +64,18 @@ impl<R: Reservation + ?Sized> Reservation for &mut R {
     }
     fn mechanical_work(&mut self, units: u64) -> Result<(), ReservationDenied> {
         (**self).mechanical_work(units)
+    }
+    #[implements("FR-418-AC-11")]
+    fn initialize_integer(
+        &mut self,
+        previous_limbs32: usize,
+        initialized_limbs32: usize,
+    ) -> Result<(), ReservationDenied> {
+        (**self).initialize_integer(previous_limbs32, initialized_limbs32)
+    }
+    #[implements("FR-418-AC-11")]
+    fn initialize_payload(&mut self, initialized_bytes: usize) -> Result<(), ReservationDenied> {
+        (**self).initialize_payload(initialized_bytes)
     }
 }
 

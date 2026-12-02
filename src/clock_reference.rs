@@ -57,12 +57,29 @@ pub enum ClockPlaceReferenceError {
 /// order of FR-415 Behavior 6. The
 /// language defines no ordering operator over place ids; the order serves
 /// canonical collection order and state keys only.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ClockPlaceReference {
     universe: UniverseId,
     text: String,
 }
 
+impl Clone for ClockPlaceReference {
+    #[implements("FR-418-AC-2", "FR-418-AC-10", "FR-418-AC-11")]
+    fn clone(&self) -> Self {
+        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+impl ClockPlaceReference {
+    #[implements("FR-418-AC-2", "FR-418-AC-10", "FR-418-AC-11")]
+    pub(crate) fn copy_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        let universe = self.universe.copy_funded(funding)?;
+        let text = crate::identity_copy::copy_text_controlled(&self.text, funding)?;
+        Ok(Self { universe, text })
+    }
+}
 impl PartialEq for ClockPlaceReference {
     fn eq(&self, other: &Self) -> bool {
         self.text == other.text
@@ -118,61 +135,178 @@ impl ClockPlaceReference {
     /// `ConstructionRefusal { component: Component::Value, cause:
     /// ConstructionCause::PlaceIdNoncanonical }` for noncanonical text, or
     /// [`ClockPlaceReferenceReserveError`] if retained text storage is refused.
-    #[implements("FR-415-AC-7")]
+    #[implements("FR-415-AC-7", "FR-418-AC-2", "FR-418-AC-10")]
     pub fn new(
         universe: UniverseId,
         text: &str,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, ClockPlaceReferenceError> {
         if !is_canonical_place_id(text) {
-            return Err(crate::ConstructionRefusal {
-                component: crate::Component::Value,
-                cause: crate::ConstructionCause::PlaceIdNoncanonical,
-            }
-            .into());
+            return Err(noncanonical_place().into());
         }
-        let requested = text.len();
-        reservation
-            .reserve(requested)
-            .map_err(ClockPlaceReferenceReserveError::from)?;
-        let mut owned = String::new();
-        owned
-            .try_reserve_exact(requested)
-            .map_err(|_| ClockPlaceReferenceReserveError::Allocation { requested })?;
-        owned.push_str(text);
-        Ok(Self {
-            universe,
-            text: owned,
-        })
+        let mut control = ClockCopy(reservation);
+        let text =
+            crate::identity_copy::copy_text_controlled(text, &mut control).map_err(|error| {
+                match error {
+                    crate::IdentityCopyError::Policy(_) => ClockPlaceReferenceReserveError::Denied,
+                    crate::IdentityCopyError::Allocation { requested }
+                    | crate::IdentityCopyError::Capacity { requested } => {
+                        ClockPlaceReferenceReserveError::Allocation { requested }
+                    }
+                }
+            })?;
+        Ok(Self { universe, text })
     }
+
+    /// Validate and copy through the caller's original funding policy.
+    /// The outer result preserves typed funding/capacity/allocation failure;
+    /// the inner result retains the original canonical construction refusal.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-10")]
+    pub fn new_with_funding<E>(
+        universe: UniverseId,
+        text: &str,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<Result<Self, crate::ConstructionRefusal>, crate::ValueFundingError<E>> {
+        let mut funding = crate::value_funding::Funding::new(before);
+        let scan = FundedScan {
+            funding: core::cell::RefCell::new(&mut funding),
+            failure: core::cell::RefCell::new(None),
+        };
+        let canonical = is_canonical_place_id_controlled(text, &scan);
+        if let Some(error) = scan.failure.into_inner() {
+            return Err(error);
+        }
+        if !canonical {
+            return Ok(Err(noncanonical_place()));
+        }
+        let text = crate::identity_copy::copy_text_controlled(text, &mut funding)?;
+        Ok(Ok(Self { universe, text }))
+    }
+}
+
+#[cfg(feature = "json-object")]
+#[implements("FR-418-AC-2", "FR-418-AC-10")]
+fn noncanonical_place() -> crate::ConstructionRefusal {
+    crate::ConstructionRefusal {
+        component: crate::Component::Value,
+        cause: crate::ConstructionCause::PlaceIdNoncanonical,
+    }
+}
+
+#[cfg(feature = "json-object")]
+struct ClockCopy<'a, R: ?Sized>(&'a mut R);
+#[cfg(feature = "json-object")]
+impl<R: Reservation + ?Sized> crate::identity_copy::CopyControl<ReservationDenied>
+    for ClockCopy<'_, R>
+{
+    #[implements("FR-418-AC-2", "FR-418-AC-10", "FR-418-AC-11")]
+    fn initialize_payload(
+        &mut self,
+        bytes: usize,
+    ) -> Result<(), crate::IdentityCopyError<ReservationDenied>> {
+        self.0
+            .initialize_payload(bytes)
+            .map_err(crate::IdentityCopyError::Policy)
+    }
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
+    fn work(&mut self, _: u64) -> Result<(), crate::IdentityCopyError<ReservationDenied>> {
+        Ok(())
+    }
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
+    fn block(&mut self, bytes: usize) -> Result<(), crate::IdentityCopyError<ReservationDenied>> {
+        self.0
+            .reserve(bytes)
+            .map_err(crate::IdentityCopyError::Policy)
+    }
+}
+
+#[cfg(feature = "json-object")]
+trait Scan {
+    fn step(&self) -> bool;
+}
+#[cfg(feature = "json-object")]
+struct PermittingScan;
+#[cfg(feature = "json-object")]
+impl Scan for PermittingScan {
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
+    fn step(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(feature = "json-object")]
+struct FundedScan<'a, 'p, E> {
+    funding: core::cell::RefCell<&'a mut crate::value_funding::Funding<'p, E>>,
+    failure: core::cell::RefCell<Option<crate::ValueFundingError<E>>>,
+}
+#[cfg(feature = "json-object")]
+impl<E> Scan for FundedScan<'_, '_, E> {
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
+    fn step(&self) -> bool {
+        if self.failure.borrow().is_some() {
+            return false;
+        }
+        match self.funding.borrow_mut().work(1) {
+            Ok(()) => true,
+            Err(error) => {
+                *self.failure.borrow_mut() = Some(error);
+                false
+            }
+        }
+    }
+}
+
+#[cfg(feature = "json-object")]
+#[implements("FR-418-AC-2", "FR-418-AC-10")]
+fn next_component<'a>(rest: &mut Option<&'a str>, scan: &dyn Scan) -> Option<&'a str> {
+    let current = rest.take()?;
+    for (position, byte) in current.bytes().enumerate() {
+        if !scan.step() {
+            return None;
+        }
+        if byte == b'/' {
+            *rest = Some(&current[position + 1..]);
+            return Some(&current[..position]);
+        }
+    }
+    Some(current)
 }
 
 /// The five rules of FR-415 Behavior 3, in order.
 #[cfg(feature = "json-object")]
-#[implements("FR-415-AC-7")]
+#[implements("FR-415-AC-7", "FR-418-AC-2", "FR-418-AC-10")]
 fn is_canonical_place_id(text: &str) -> bool {
-    let Some(rest) = text.strip_prefix("place/v2/") else {
-        return false;
-    };
-    let mut components = rest.split('/');
+    is_canonical_place_id_controlled(text, &PermittingScan)
+}
+
+#[cfg(feature = "json-object")]
+#[implements("FR-418-AC-2", "FR-418-AC-10")]
+fn is_canonical_place_id_controlled(text: &str, scan: &dyn Scan) -> bool {
+    let prefix = b"place/v2/";
+    for (position, expected) in prefix.iter().enumerate() {
+        if !scan.step() || text.as_bytes().get(position) != Some(expected) {
+            return false;
+        }
+    }
+    let mut components = Some(&text[prefix.len()..]);
     let (Some(p), Some(k), Some(s), Some(t), Some(j)) = (
-        components.next(),
-        components.next(),
-        components.next(),
-        components.next(),
-        components.next(),
+        next_component(&mut components, scan),
+        next_component(&mut components, scan),
+        next_component(&mut components, scan),
+        next_component(&mut components, scan),
+        next_component(&mut components, scan),
     ) else {
         return false;
     };
-    if components.next().is_some() {
+    if next_component(&mut components, scan).is_some() {
         return false;
-    };
+    }
     let (Some(p), Some(k), Some(s), Some(mut t), Some(mut j)) = (
-        HexJson::new(p),
-        HexJson::new(k),
-        HexJson::new(s),
-        HexJson::new(t),
-        HexJson::new(j),
+        HexJson::new(p, scan),
+        HexJson::new(k, scan),
+        HexJson::new(s, scan),
+        HexJson::new(t, scan),
+        HexJson::new(j, scan),
     ) else {
         return false;
     };
@@ -182,9 +316,9 @@ fn is_canonical_place_id(text: &str) -> bool {
     let t_nonempty = t
         .root_array(|position, entry| !entry.first_is_collection || slots.take(position))
         .is_some_and(|nonempty| nonempty && t.finish());
-    root_array(p.hex)
-        && root_nonempty_string(k.hex)
-        && root_array(s.hex)
+    root_array(p.hex, scan)
+        && root_nonempty_string(k.hex, scan)
+        && root_array(s.hex, scan)
         && t_nonempty
         && slots.finish()
 }
@@ -224,20 +358,30 @@ struct JsonStringInfo {
 #[cfg(feature = "json-object")]
 struct HexJson<'a> {
     hex: &'a [u8],
+    scan: &'a dyn Scan,
     position: usize,
 }
 
 #[cfg(feature = "json-object")]
 impl<'a> HexJson<'a> {
-    fn new(component: &'a str) -> Option<Self> {
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
+    fn new(component: &'a str, scan: &'a dyn Scan) -> Option<Self> {
         (!component.is_empty() && component.len().is_multiple_of(2)).then_some(Self {
             hex: component.as_bytes(),
+            scan,
             position: 0,
         })
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
     fn byte_at(&self, position: usize) -> Option<u8> {
+        if !self.scan.step() {
+            return None;
+        }
         let high = hex_value(*self.hex.get(position)?)?;
+        if !self.scan.step() {
+            return None;
+        }
         let low = hex_value(*self.hex.get(position.checked_add(1)?)?)?;
         Some((high << 4) | low)
     }
@@ -267,6 +411,7 @@ impl<'a> HexJson<'a> {
         self.position == self.hex.len()
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
     fn root_array(&mut self, mut visit: impl FnMut(usize, JsonSummary) -> bool) -> Option<bool> {
         self.expect(b'[')?;
         if self.peek()? == b']' {
@@ -366,7 +511,8 @@ impl<'a> HexJson<'a> {
         loop {
             let range = self.string(None)?.range;
             if previous.is_some_and(|old| {
-                compare_json_strings(self.hex, old, range) != Some(core::cmp::Ordering::Less)
+                compare_json_strings(self.hex, old, range, self.scan)
+                    != Some(core::cmp::Ordering::Less)
             }) {
                 return None;
             }
@@ -381,6 +527,7 @@ impl<'a> HexJson<'a> {
         }
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
     fn number(&mut self) -> Option<()> {
         let mut bytes = [0_u8; 32];
         let mut length = 0;
@@ -392,12 +539,21 @@ impl<'a> HexJson<'a> {
             length += 1;
             self.take();
         }
+        if !self.scan.step() {
+            return None;
+        }
         let spelling = core::str::from_utf8(&bytes[..length]).ok()?;
+        if !self.scan.step() {
+            return None;
+        }
         let value = spelling.parse::<f64>().ok()?;
         if !value.is_finite() {
             return None;
         }
         let mut buffer = ryu_js::Buffer::new();
+        if !self.scan.step() {
+            return None;
+        }
         (buffer.format_finite(value) == spelling).then_some(())
     }
 
@@ -436,6 +592,7 @@ impl<'a> HexJson<'a> {
         })
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
     fn string_char(&mut self) -> Option<Option<char>> {
         match self.take()? {
             b'"' => Some(None),
@@ -508,6 +665,7 @@ struct SlotArray<'a, 'b> {
 
 #[cfg(feature = "json-object")]
 impl<'a, 'b> SlotArray<'a, 'b> {
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
     fn new(cursor: &'a mut HexJson<'b>) -> Option<Self> {
         cursor.expect(b'[')?;
         Some(Self {
@@ -554,18 +712,22 @@ impl<'a, 'b> SlotArray<'a, 'b> {
 }
 
 #[cfg(feature = "json-object")]
-fn root_array(component: &[u8]) -> bool {
+#[implements("FR-418-AC-2", "FR-418-AC-10")]
+fn root_array(component: &[u8], scan: &dyn Scan) -> bool {
     let mut cursor = HexJson {
         hex: component,
+        scan,
         position: 0,
     };
     cursor.root_array(|_, _| true).is_some() && cursor.finish()
 }
 
 #[cfg(feature = "json-object")]
-fn root_nonempty_string(component: &[u8]) -> bool {
+#[implements("FR-418-AC-2", "FR-418-AC-10")]
+fn root_nonempty_string(component: &[u8], scan: &dyn Scan) -> bool {
     let mut cursor = HexJson {
         hex: component,
+        scan,
         position: 0,
     };
     cursor
@@ -591,17 +753,21 @@ fn decimal_digits(
 }
 
 #[cfg(feature = "json-object")]
+#[implements("FR-418-AC-2", "FR-418-AC-10")]
 fn compare_json_strings(
     hex: &[u8],
     left: JsonStringRange,
     right: JsonStringRange,
+    scan: &dyn Scan,
 ) -> Option<core::cmp::Ordering> {
     let mut left_cursor = HexJson {
         hex,
+        scan,
         position: left.start,
     };
     let mut right_cursor = HexJson {
         hex,
+        scan,
         position: right.start,
     };
     left_cursor.expect(b'"')?;
@@ -614,6 +780,9 @@ fn compare_json_strings(
             (Some(left), Some(right)) => {
                 let mut left_units = [0_u16; 2];
                 let mut right_units = [0_u16; 2];
+                if !scan.step() {
+                    return None;
+                }
                 match left
                     .encode_utf16(&mut left_units)
                     .iter()
@@ -1295,5 +1464,50 @@ mod tests {
             panic!("a clock reference");
         };
         assert_eq!(reference.text().as_bytes(), A.as_bytes());
+    }
+    #[trace("FR-418-AC-2", "FR-418-AC-10")]
+    #[test]
+    fn funded_clock_validator_stops_at_each_action_and_retains_native_results() {
+        use crate::{ValueFundingError, ValueFundingRequest};
+        let text = a_with("\"clock\"");
+        let mut events = 0;
+        let mut blocks = 0;
+        let funded = ClockPlaceReference::new_with_funding(u1(), &text, &mut |request| {
+            events += 1;
+            if let ValueFundingRequest::Reserve { bytes } = request {
+                assert_eq!(bytes, text.len());
+                blocks += 1;
+            }
+            Ok::<_, usize>(())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(funded, make(u1(), &text));
+        assert_eq!(blocks, 1);
+        for denied in 0..events {
+            let mut seen = 0;
+            let result = ClockPlaceReference::new_with_funding(u1(), &text, &mut |_| {
+                let at = seen;
+                seen += 1;
+                if at == denied {
+                    Err(at)
+                } else {
+                    Ok(())
+                }
+            });
+            assert!(matches!(result, Err(ValueFundingError::Policy(at)) if at == denied));
+            assert_eq!(seen, denied + 1);
+        }
+        let mut blocks = 0;
+        let invalid =
+            ClockPlaceReference::new_with_funding(u1(), "place/v2/notcanonical", &mut |request| {
+                if matches!(request, ValueFundingRequest::Reserve { .. }) {
+                    blocks += 1;
+                }
+                Ok::<_, usize>(())
+            })
+            .unwrap();
+        assert_eq!(invalid, Err(noncanonical()));
+        assert_eq!(blocks, 0);
     }
 }

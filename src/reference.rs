@@ -13,7 +13,7 @@ use ix_trace_rs::implements;
 
 /// A `Reference<T>` value: its identity triple. Cloning preserves its
 /// structural universe and type ids and its authored object identity.
-#[derive(Clone, Debug, Eq)]
+#[derive(Debug, Eq)]
 pub struct ObjectReference {
     universe: UniverseId,
     object_type: EffectiveId,
@@ -21,7 +21,41 @@ pub struct ObjectReference {
 }
 
 impl ObjectReference {
-    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    /// Copy the original reference triple through the caller's work and
+    /// storage policy. Structural NodeKey payload remains shared.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
+    pub fn try_clone_with_funding<E>(
+        &self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        self.copy_funded(&mut crate::value_funding::Funding::new(before))
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
+    pub(crate) fn copy_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        Ok(Self {
+            universe: self.universe.copy_funded(funding)?,
+            object_type: self.object_type.copy_controlled(funding)?,
+            object: self.object.copy_funded(funding)?,
+        })
+    }
+
+    /// Compare the original borrowed identity through the caller's work and
+    /// native-storage policy, preserving the native order and typed refusal.
+    #[implements("FR-418-AC-2", "FR-418-AC-6")]
+    pub fn compare_with_funding<E>(
+        &self,
+        other: &Self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+        self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
+    }
+
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
@@ -73,6 +107,13 @@ impl ObjectReference {
             .retained_bytes()
             .saturating_add(self.object_type.retained_bytes())
             .saturating_add(self.object.retained_bytes())
+    }
+}
+
+impl Clone for ObjectReference {
+    #[implements("FR-418-AC-6")]
+    fn clone(&self) -> Self {
+        crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 

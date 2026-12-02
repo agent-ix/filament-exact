@@ -28,7 +28,7 @@ pub enum JsonObjectError {
 /// through `from_json_text`, which parses and canonicalizes their text. Equal
 /// JSON values therefore have equal retained bytes regardless of
 /// object-member insertion order.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Eq, PartialEq)]
 pub struct JsonObject(String);
 
 impl fmt::Debug for JsonObject {
@@ -37,7 +37,21 @@ impl fmt::Debug for JsonObject {
     }
 }
 
+impl Clone for JsonObject {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    fn clone(&self) -> Self {
+        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
 impl JsonObject {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn copy_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        crate::identity_copy::copy_text_controlled(&self.0, funding).map(Self)
+    }
+
     /// Parse and canonicalize one JSON value.
     ///
     /// # Errors

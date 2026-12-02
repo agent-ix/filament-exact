@@ -21,11 +21,10 @@ use crate::integer::{IntegerDecimalBudget, IntegerInterval, IntegerReserveError}
 use crate::numeric::{evaluate_rational_arithmetic, rational_ordering_bits, RationalArithmetic};
 use crate::outcome::{Outcome, Refusal, Stop};
 use crate::rational::{Rational, RationalDomain};
-use alloc::boxed::Box;
 use ix_trace_rs::implements;
 
 /// A quantity value: a magnitude in exactly one unit.
-#[derive(Clone, Debug, Eq)]
+#[derive(Debug, Eq)]
 pub struct Quantity {
     magnitude: Rational,
     unit: UnitId,
@@ -36,14 +35,33 @@ pub struct Quantity {
 /// This is the typed target retained by a bounded conversion refusal. The
 /// caller has already converted the result into `unit` and charged the unit
 /// conversion work before checking membership here.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct QuantityResultInterval {
     unit: UnitId,
     min: Rational,
     max: Rational,
 }
 
+impl Clone for QuantityResultInterval {
+    #[implements("FR-418-AC-9")]
+    fn clone(&self) -> Self {
+        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+
 impl QuantityResultInterval {
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    fn copy_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        Ok(Self {
+            unit: funding.copy_unit(&self.unit)?,
+            min: funding.copy_rational(&self.min)?,
+            max: funding.copy_rational(&self.max)?,
+        })
+    }
+
     /// Construct an inclusive target in one unit. Reversed bounds form an empty target.
     pub fn new(unit: UnitId, min: Rational, max: Rational) -> Self {
         Self { unit, min, max }
@@ -70,27 +88,55 @@ impl QuantityResultInterval {
 /// The caller owns the diagnostic locus. Both exact comparisons are charged
 /// before cross multiplication. A quantity in another unit is ill-typed. A
 /// refusal carries the target, never the converted magnitude.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn admit_quantity_result(
     result: Quantity,
     target: &QuantityResultInterval,
     meter: &mut Meter,
 ) -> Result<Outcome<Quantity>, IllTyped> {
-    if result.unit != target.unit {
-        return Err(IllTyped {
+    crate::value_funding::permitting(|funding| admit_result_funded(result, target, meter, funding))
+}
+
+/// Admit a converted result through the original Meter and caller funding.
+/// Ill-typed unit mismatch retains its separate original result channel.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+pub fn admit_quantity_result_with_funding<E>(
+    result: Quantity,
+    target: &QuantityResultInterval,
+    meter: &mut Meter,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Result<Outcome<Quantity>, IllTyped>, crate::ValueFundingError<E>> {
+    admit_result_funded(
+        result,
+        target,
+        meter,
+        &mut crate::value_funding::Funding::new(before),
+    )
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+fn admit_result_funded<E>(
+    result: Quantity,
+    target: &QuantityResultInterval,
+    meter: &mut Meter,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Result<Outcome<Quantity>, IllTyped>, crate::ValueFundingError<E>> {
+    if !result.unit.equal_funded(&target.unit, funding)? {
+        return Ok(Err(IllTyped {
             cause: IllTypedCause::DistinctUnits,
-        });
+        }));
     }
-    let admission = (|| {
-        let below = order_rationals(&result.magnitude, &target.min, meter)?.is_lt();
-        let above = order_rationals(&result.magnitude, &target.max, meter)?.is_gt();
+    let admission = (|| -> Result<Quantity, crate::scalar_funding::Failure<E>> {
+        let below = order_rationals_funded(&result.magnitude, &target.min, meter, funding)?.is_lt();
+        let above = order_rationals_funded(&result.magnitude, &target.max, meter, funding)?.is_gt();
         if below || above {
-            return Err(Stop::Refused(Refusal::BoundedQuantityOutOfDomain {
-                target: Box::new(target.clone()),
-            }));
+            let target = target.copy_funded(funding)?;
+            let target = funding.boxed(target)?;
+            return Err(Stop::Refused(Refusal::BoundedQuantityOutOfDomain { target }).into());
         }
         Ok(result)
     })();
-    Ok(Outcome::from_stop(admission))
+    crate::scalar_funding::finish(admission).map(Ok)
 }
 
 /// The bounded scalar representation carried by a quantity type.
@@ -387,23 +433,47 @@ fn compare(
     Ok(operator.holds(ordering))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn order_rationals(
     left: &Rational,
     right: &Rational,
     meter: &mut Meter,
 ) -> Result<core::cmp::Ordering, Stop> {
+    crate::value_funding::permitting(|funding| {
+        crate::scalar_funding::split(order_rationals_funded(left, right, meter, funding))
+    })
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+fn order_rationals_funded<E>(
+    left: &Rational,
+    right: &Rational,
+    meter: &mut Meter,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<core::cmp::Ordering, crate::scalar_funding::Failure<E>> {
     let bits = left.max_part_bits().max(right.max_part_bits());
-    meter.charge(
+    Meter::charge_funded(
+        meter,
         Charge::new(ChargePoint::OrderingOperands)
-            .size(LimitKind::IntegerBits, bits)
-            .size(LimitKind::ValueOccurrences, 2),
+            .push_units_funded(LimitKind::IntegerBits, bits, funding)?
+            .push_units_funded(LimitKind::ValueOccurrences, 2, funding)?,
+        funding,
     )?;
-    meter.charge(
-        Charge::new(ChargePoint::OrderingArithmetic)
-            .exact_size(LimitKind::IntegerBits, rational_ordering_bits(left, right)),
+    Meter::charge_funded(
+        meter,
+        Charge::new(ChargePoint::OrderingArithmetic).exact_size_funded(
+            LimitKind::IntegerBits,
+            rational_ordering_bits(left, right),
+            funding,
+        )?,
+        funding,
     )?;
-    let ordering = left.cmp(right);
-    meter.charge(Charge::new(ChargePoint::OrderingResultRetain).results(1))?;
+    let ordering = left.compare_funded(right, funding)?;
+    Meter::charge_funded(
+        meter,
+        Charge::new(ChargePoint::OrderingResultRetain).results(1),
+        funding,
+    )?;
     Ok(ordering)
 }
 
@@ -496,6 +566,13 @@ impl core::hash::Hash for QuantityCarrier {
             }
             Self::Rational(domain) => core::hash::Hash::hash(domain, state),
         }
+    }
+}
+
+impl Clone for Quantity {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    fn clone(&self) -> Self {
+        crate::value_funding::permitting(|funding| funding.copy_quantity(self))
     }
 }
 

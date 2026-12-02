@@ -111,6 +111,10 @@ trait Control {
     type Error;
     fn work(&mut self) -> Result<(), Self::Error>;
     fn before_reserve(&mut self, bytes: usize) -> Result<(), Self::Error>;
+    #[implements("FR-418-AC-11")]
+    fn initialize_integer(&mut self, _limbs: usize) -> Result<(), Self::Error> {
+        Ok(())
+    }
     fn error(&self, failure: DecimalMembershipFailure) -> Self::Error;
     fn reserved(&self) {}
     fn step(&self, _kind: LimbStep) {}
@@ -147,6 +151,10 @@ impl<E> Control for Funded<'_, '_, E> {
     }
     fn before_reserve(&mut self, bytes: usize) -> Result<(), Self::Error> {
         self.0.block(bytes)
+    }
+    #[implements("FR-418-AC-2", "FR-418-AC-11")]
+    fn initialize_integer(&mut self, limbs: usize) -> Result<(), Self::Error> {
+        self.0.initialize_integer(0, limbs)
     }
     fn error(&self, failure: DecimalMembershipFailure) -> Self::Error {
         match failure {
@@ -186,26 +194,42 @@ fn contains_in<A: Allocator, O: Observation>(
     )
 }
 
-#[implements("FR-418-AC-1", "FR-418-AC-2")]
+#[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
 fn contains_controlled<A: Allocator, C: Control>(
     target: &DecimalType,
     value: &Decimal,
     allocator: A,
+    control: C,
+) -> Result<bool, C::Error> {
+    let normalized = value.normalized();
+    contains_parts_controlled(
+        target,
+        normalized.coefficient(),
+        normalized.scale(),
+        allocator,
+        control,
+    )
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
+fn contains_parts_controlled<A: Allocator, C: Control>(
+    target: &DecimalType,
+    coefficient: &Integer,
+    normalized_scale: u32,
+    allocator: A,
     mut control: C,
 ) -> Result<bool, C::Error> {
     control.work()?;
-    let normalized = value.normalized();
-    let scale = normalized.scale().max(target.min_scale());
+    let scale = normalized_scale.max(target.min_scale());
     if scale > target.max_scale() {
         control.work()?;
         return Ok(false);
     }
-    let coefficient = normalized.coefficient();
     let magnitude_bits = coefficient
         .magnitude_bits()
         .max(target.lower().magnitude_bits())
         .max(target.upper().magnitude_bits());
-    let shift = u64::from(scale - normalized.scale());
+    let shift = u64::from(scale - normalized_scale);
     let mut comparison = Comparison {
         scratch: Vec::new_in(allocator),
         magnitude_bits,
@@ -222,7 +246,17 @@ fn contains_controlled<A: Allocator, C: Control>(
 }
 
 impl DecimalType {
-    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4")]
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
+    pub(crate) fn contains_parts_funded<E>(
+        &self,
+        coefficient: &Integer,
+        normalized_scale: u32,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<bool, ValueFundingError<E>> {
+        contains_parts_controlled(self, coefficient, normalized_scale, Global, Funded(funding))
+    }
+
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
     pub(crate) fn contains_funded<E>(
         &self,
         value: &Decimal,
@@ -266,11 +300,13 @@ fn sign(value: &Integer) -> Ordering {
 }
 
 impl<A: Allocator, C: Control> Comparison<A, C> {
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7", "FR-418-AC-11")]
     fn copy_endpoint(&mut self, endpoint: &Integer) -> Result<(), C::Error> {
         let mut digits = endpoint.magnitude_limbs();
         if self.scratch.is_empty() {
             let (limbs, layout) =
                 scratch_layout(self.magnitude_bits).map_err(|error| self.control.error(error))?;
+            self.control.initialize_integer(limbs)?;
             self.control.before_reserve(layout.size())?;
             self.control.work()?;
             self.scratch

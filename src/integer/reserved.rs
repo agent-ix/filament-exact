@@ -53,16 +53,19 @@ impl From<ReservationDenied> for IntegerReserveError {
     }
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7", "FR-418-AC-9")]
 fn copy_magnitude_reserved(
     magnitude: &[u32],
     negative: bool,
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<Integer, IntegerReserveError> {
     let mut limbs = limb_block(magnitude.len(), reservation)?;
+    reservation.mechanical_work(crate::length_amount(magnitude.len()))?;
     limbs.copy_from_slice(magnitude);
-    Ok(Integer::from_limbs(negative, limbs))
+    Integer::from_limbs(negative, limbs, reservation)
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7", "FR-418-AC-9")]
 fn copy_reserved(
     value: &Integer,
     reservation: &mut (impl Reservation + ?Sized),
@@ -82,6 +85,13 @@ pub enum IntegerParseError {
     Reserve(#[from] IntegerReserveError),
 }
 
+impl From<ReservationDenied> for IntegerParseError {
+    #[implements("FR-418-AC-2", "FR-418-AC-4")]
+    fn from(_: ReservationDenied) -> Self {
+        Self::Reserve(IntegerReserveError::Denied)
+    }
+}
+
 /// Request one zeroed block of `len` limbs, asking `reservation` first.
 #[implements("FR-418-AC-2")]
 fn limb_block(
@@ -97,6 +107,9 @@ fn limb_block(
             requested: usize::MAX,
         });
     };
+    let _ = core::alloc::Layout::array::<u32>(len)
+        .map_err(|_| IntegerReserveError::Allocation { requested: bytes })?;
+    reservation.initialize_integer(0, len)?;
     reservation.reserve(bytes)?;
     block
         .try_reserve_exact(len)
@@ -126,24 +139,54 @@ fn infallible<T>(result: Result<T, IntegerReserveError>) -> T {
 }
 
 /// Compare magnitudes without allocating.
-pub(super) fn compare_magnitudes(left: &[u32], right: &[u32]) -> Ordering {
-    left.len()
-        .cmp(&right.len())
-        .then_with(|| left.iter().rev().cmp(right.iter().rev()))
+#[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-8", "FR-418-AC-9")]
+fn compare_magnitudes_reserved(
+    left: &[u32],
+    right: &[u32],
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<Ordering, IntegerReserveError> {
+    reservation.mechanical_work(1)?;
+    let order = left.len().cmp(&right.len());
+    if order.is_ne() {
+        return Ok(order);
+    }
+    for (a, b) in left.iter().rev().zip(right.iter().rev()) {
+        reservation.mechanical_work(1)?;
+        let order = a.cmp(b);
+        if order.is_ne() {
+            return Ok(order);
+        }
+    }
+    Ok(Ordering::Equal)
 }
 
 /// Drop high zero limbs, keeping the block's capacity.
-fn trim(limbs: &mut Vec<u32>) {
-    while limbs.last() == Some(&0) {
+#[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-8", "FR-418-AC-9")]
+fn trim_reserved(
+    limbs: &mut Vec<u32>,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<(), IntegerReserveError> {
+    loop {
+        reservation.mechanical_work(1)?;
+        if limbs.last() != Some(&0) {
+            return Ok(());
+        }
         limbs.pop();
     }
 }
 
-fn trimmed(mut limbs: &[u32]) -> &[u32] {
-    while let [rest @ .., 0] = limbs {
-        limbs = rest;
+#[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9")]
+fn trimmed<'a>(
+    mut limbs: &'a [u32],
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<&'a [u32], IntegerReserveError> {
+    loop {
+        reservation.mechanical_work(1)?;
+        match limbs {
+            [rest @ .., 0] => limbs = rest,
+            _ => return Ok(limbs),
+        }
     }
-    limbs
 }
 
 /// The 64-bit digit at digit index `at` of a limb slice.
@@ -161,48 +204,70 @@ fn pair(limbs: &[u32]) -> u64 {
 }
 
 /// Add `carry` into `limbs`, propagating; the sum must fit.
-fn add_carry(limbs: &mut [u32], carry: u64) {
+#[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-8", "FR-418-AC-9")]
+fn add_carry(
+    limbs: &mut [u32],
+    carry: u64,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<(), IntegerReserveError> {
     let mut carry = u128::from(carry);
     for limb in limbs {
+        reservation.mechanical_work(1)?;
         if carry == 0 {
-            return;
+            return Ok(());
         }
         let sum = u128::from(*limb) + carry;
         *limb = sum as u32;
         carry = sum >> 32;
     }
+    Ok(())
 }
 
 /// `dst += src` where `src.len() <= dst.len()`; the sum must fit `dst`.
-fn add_assign(dst: &mut [u32], src: &[u32]) {
+#[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-8", "FR-418-AC-9")]
+fn add_assign(
+    dst: &mut [u32],
+    src: &[u32],
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<(), IntegerReserveError> {
     let (head, tail) = dst.split_at_mut(src.len());
     let mut carry = 0_u64;
     for (d, s) in head.iter_mut().zip(src) {
+        reservation.mechanical_work(1)?;
         let sum = u64::from(*d) + u64::from(*s) + carry;
         *d = sum as u32;
         carry = sum >> 32;
     }
-    add_carry(tail, carry);
+    add_carry(tail, carry, reservation)?;
+    Ok(())
 }
 
 /// `dst -= src` where `src.len() <= dst.len()` and `dst >= src`.
-fn sub_assign(dst: &mut [u32], src: &[u32]) {
+#[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-8", "FR-418-AC-9")]
+fn sub_assign(
+    dst: &mut [u32],
+    src: &[u32],
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<(), IntegerReserveError> {
     let (head, tail) = dst.split_at_mut(src.len());
     let mut borrow = 0_u64;
     for (d, s) in head.iter_mut().zip(src) {
+        reservation.mechanical_work(1)?;
         let (difference, first) = d.overflowing_sub(*s);
         let (difference, second) = difference.overflowing_sub(borrow as u32);
         *d = difference;
         borrow = u64::from(first | second);
     }
     for limb in tail {
+        reservation.mechanical_work(1)?;
         if borrow == 0 {
-            return;
+            return Ok(());
         }
         let (difference, under) = limb.overflowing_sub(1);
         *limb = difference;
         borrow = u64::from(under);
     }
+    Ok(())
 }
 
 /// `out += x * b` for a row whose limbs from `b.len()` up are still zero (the
@@ -295,7 +360,7 @@ fn mul_scratch(
 /// `out = a * b` for `a.len() >= b.len()` and `out.len() == a.len() + b.len()`,
 /// using Karatsuba above [`KARATSUBA_LIMBS`] with `scratch` of at least
 /// `mul_scratch(a.len(), b.len())` limbs.
-#[implements("FR-418-AC-2")]
+#[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9")]
 fn mul_limbs(
     out: &mut [u32],
     a: &[u32],
@@ -319,14 +384,12 @@ fn mul_limbs(
         for (at, chunk) in a.chunks(nb).enumerate() {
             let product = &mut product[..chunk.len() + nb];
             mul_limbs(product, b, chunk, rest, reservation)?;
-            reservation.mechanical_work(crate::accounting::length_amount(out.len()))?;
-            add_assign(&mut out[at * nb..], product);
+            add_assign(&mut out[at * nb..], product, reservation)?;
         }
         return Ok(());
     }
-    // A slice copy visits its destination once; add/sub visit at most the
-    // destination length (head plus carry/borrow tail). Each bulk operation
-    // below admits that linear bound. Final trimming adds middle.len() visits.
+    // Copies admit exactly their initialized slice plus the padding limb;
+    // add/sub and trimming admit each actual fixed-width step themselves.
     let (a0, a1) = a.split_at(half);
     let (b0, b1) = b.split_at(half);
     let (sum_a, rest) = scratch.split_at_mut(half + 1);
@@ -338,64 +401,81 @@ fn mul_limbs(
     reservation.mechanical_work(crate::accounting::length_amount(sum_a.len()))?;
     sum_a[..half].copy_from_slice(a0);
     sum_a[half] = 0;
-    reservation.mechanical_work(crate::accounting::length_amount(sum_a.len()))?;
-    add_assign(sum_a, a1);
+    add_assign(sum_a, a1, reservation)?;
     reservation.mechanical_work(crate::accounting::length_amount(sum_b.len()))?;
     sum_b[..half].copy_from_slice(b0);
     sum_b[half] = 0;
-    reservation.mechanical_work(crate::accounting::length_amount(sum_b.len()))?;
-    add_assign(sum_b, b1);
+    add_assign(sum_b, b1, reservation)?;
     mul_limbs(middle, sum_a, sum_b, rest, reservation)?;
-    reservation.mechanical_work(crate::accounting::length_amount(middle.len()))?;
-    sub_assign(middle, low);
-    reservation.mechanical_work(crate::accounting::length_amount(middle.len()))?;
-    sub_assign(middle, high);
-    reservation.mechanical_work(crate::accounting::length_amount(
-        out.len().saturating_add(middle.len()),
-    ))?;
-    add_assign(&mut out[half..], trimmed(middle));
+    sub_assign(middle, low, reservation)?;
+    sub_assign(middle, high, reservation)?;
+    add_assign(&mut out[half..], trimmed(middle, reservation)?, reservation)?;
     Ok(())
 }
 
 /// Divide the value in `quotient` (a dividend padded to whole digits) by a
 /// one-digit divisor in place.
-fn divide_short(quotient: &mut [u32], divisor: u64) -> u64 {
+#[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-8", "FR-418-AC-9")]
+fn divide_short(
+    quotient: &mut [u32],
+    divisor: u64,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<u64, IntegerReserveError> {
     let mut remainder = 0_u128;
     for at in (0..quotient.len() / 2).rev() {
+        reservation.mechanical_work(1)?;
         let current = (remainder << 64) | u128::from(digit(quotient, at));
         set_digit(quotient, at, (current / u128::from(divisor)) as u64);
         remainder = current % u128::from(divisor);
     }
-    remainder as u64
+    Ok(remainder as u64)
 }
 
 /// Shift a block of whole digits left by `bits < 64`, in place.
-fn shift_left_digits(limbs: &mut [u32], bits: u32) {
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn shift_left_digits(
+    limbs: &mut [u32],
+    bits: u32,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<(), IntegerReserveError> {
     if bits == 0 {
-        return;
+        return Ok(());
     }
     for at in (1..limbs.len() / 2).rev() {
+        reservation.mechanical_work(1)?;
         let shifted = (digit(limbs, at) << bits) | (digit(limbs, at - 1) >> (64 - bits));
         set_digit(limbs, at, shifted);
     }
     let first = digit(limbs, 0) << bits;
     set_digit(limbs, 0, first);
+    Ok(())
 }
 
 /// Knuth's algorithm D in base 2^64: `quotient = u / v` for a normalized `v` of
 /// at least two digits (top bit set) and a dividend work copy `u` one digit
 /// longer than the dividend. The remainder is left in `u`.
-fn divide_normalized(u: &mut [u32], v: &[u32], quotient: &mut [u32]) {
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn divide_normalized(
+    u: &mut [u32],
+    v: &[u32],
+    quotient: &mut [u32],
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<(), IntegerReserveError> {
     let n = v.len() / 2;
     let top = u128::from(digit(v, n - 1));
     let next = u128::from(digit(v, n - 2));
     for j in (0..quotient.len() / 2).rev() {
+        reservation.mechanical_work(1)?;
         let numerator = (u128::from(digit(u, j + n)) << 64) | u128::from(digit(u, j + n - 1));
         let mut estimate = numerator / top;
         let mut remainder = numerator % top;
-        while estimate >> 64 != 0
-            || estimate * next > ((remainder << 64) | u128::from(digit(u, j + n - 2)))
-        {
+        loop {
+            reservation.mechanical_work(1)?;
+            if !(estimate >> 64 != 0
+                || estimate * next > ((remainder << 64) | u128::from(digit(u, j + n - 2))))
+            {
+                break;
+            }
             estimate -= 1;
             remainder += top;
             if remainder >> 64 != 0 {
@@ -408,6 +488,7 @@ fn divide_normalized(u: &mut [u32], v: &[u32], quotient: &mut [u32]) {
         let mut carry = 0_u64;
         let mut borrow = 0_u64;
         for (u_digit, v_digit) in body.chunks_exact_mut(2).zip(v.chunks_exact(2)) {
+            reservation.mechanical_work(1)?;
             let product = u128::from(estimate) * u128::from(pair(v_digit)) + u128::from(carry);
             carry = (product >> 64) as u64;
             let (difference, first) = pair(u_digit).overflowing_sub(product as u64);
@@ -424,6 +505,7 @@ fn divide_normalized(u: &mut [u32], v: &[u32], quotient: &mut [u32]) {
             estimate -= 1;
             let mut carry = 0_u64;
             for (u_digit, v_digit) in body.chunks_exact_mut(2).zip(v.chunks_exact(2)) {
+                reservation.mechanical_work(1)?;
                 let sum = u128::from(pair(u_digit)) + u128::from(pair(v_digit)) + u128::from(carry);
                 u_digit[0] = sum as u32;
                 u_digit[1] = (sum >> 32) as u32;
@@ -435,26 +517,45 @@ fn divide_normalized(u: &mut [u32], v: &[u32], quotient: &mut [u32]) {
         }
         set_digit(quotient, j, estimate);
     }
+    Ok(())
 }
 
-fn trailing_zero_bits(limbs: &[u32]) -> usize {
-    let zero_limbs = limbs.iter().take_while(|limb| **limb == 0).count();
-    limbs
-        .get(zero_limbs)
-        .map_or(0, |limb| zero_limbs * 32 + limb.trailing_zeros() as usize)
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn trailing_zero_bits(
+    limbs: &[u32],
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<usize, IntegerReserveError> {
+    for (at, limb) in limbs.iter().enumerate() {
+        reservation.mechanical_work(1)?;
+        if *limb != 0 {
+            return Ok(at * 32 + limb.trailing_zeros() as usize);
+        }
+    }
+    Ok(0)
 }
 
 /// Keep a block of whole digits no longer than its significant limbs need.
-fn trim_to_digits(limbs: &mut Vec<u32>) {
-    let significant = trimmed(limbs).len();
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn trim_to_digits(
+    limbs: &mut Vec<u32>,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<(), IntegerReserveError> {
+    let significant = trimmed(limbs, reservation)?.len();
     limbs.truncate(even(significant));
+    Ok(())
 }
 
 /// `x -= y` for blocks of whole digits with `x >= y`.
-fn sub_digits(x: &mut [u32], y: &[u32]) {
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn sub_digits(
+    x: &mut [u32],
+    y: &[u32],
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<(), IntegerReserveError> {
     let (head, tail) = x.split_at_mut(y.len());
     let mut borrow = 0_u64;
     for (xd, yd) in head.chunks_exact_mut(2).zip(y.chunks_exact(2)) {
+        reservation.mechanical_work(1)?;
         let (d, first) = pair(xd).overflowing_sub(pair(yd));
         let (d, second) = d.overflowing_sub(borrow);
         borrow = u64::from(first | second);
@@ -462,24 +563,33 @@ fn sub_digits(x: &mut [u32], y: &[u32]) {
         xd[1] = (d >> 32) as u32;
     }
     for xd in tail.chunks_exact_mut(2) {
+        reservation.mechanical_work(1)?;
         if borrow == 0 {
-            return;
+            return Ok(());
         }
         let (d, under) = pair(xd).overflowing_sub(borrow);
         borrow = u64::from(under);
         xd[0] = d as u32;
         xd[1] = (d >> 32) as u32;
     }
+    Ok(())
 }
 
 /// `x >>= bits` for a block of whole digits, leaving a trimmed block of whole
 /// digits.
-fn shift_right_digits(x: &mut Vec<u32>, bits: usize) {
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn shift_right_digits(
+    x: &mut Vec<u32>,
+    bits: usize,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<(), IntegerReserveError> {
+    reservation.mechanical_work(crate::length_amount(x.len()))?;
     x.drain(..(2 * (bits / 64)).min(x.len()));
     let bits = (bits % 64) as u32;
     if bits != 0 {
         let mut carry = 0_u64;
         for xd in x.chunks_exact_mut(2).rev() {
+            reservation.mechanical_work(1)?;
             let cur = pair(xd);
             let next = cur << (64 - bits);
             let shifted = (cur >> bits) | carry;
@@ -488,20 +598,31 @@ fn shift_right_digits(x: &mut Vec<u32>, bits: usize) {
             xd[1] = (shifted >> 32) as u32;
         }
     }
-    trim_to_digits(x);
+    trim_to_digits(x, reservation)?;
+    Ok(())
 }
 
 /// Shift left by `bits`; the result is no larger than the block's capacity
 /// because the caller shifts back a value no larger than the first operand.
-fn shift_left_in_capacity(limbs: &mut Vec<u32>, bits: usize) {
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn shift_left_in_capacity(
+    limbs: &mut Vec<u32>,
+    bits: usize,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<(), IntegerReserveError> {
     let whole = bits / 32;
     let shifted_len = limbs.len() + whole;
+    reservation.mechanical_work(crate::length_amount(whole))?;
     limbs.resize(shifted_len, 0);
-    limbs.rotate_right(whole);
+    reservation.mechanical_work(crate::length_amount(shifted_len - whole))?;
+    limbs.copy_within(..shifted_len - whole, whole);
+    reservation.mechanical_work(crate::length_amount(whole))?;
+    limbs[..whole].fill(0);
     let bits = (bits % 32) as u32;
     if bits != 0 {
         let mut carry = 0_u32;
         for limb in limbs.iter_mut().skip(whole) {
+            reservation.mechanical_work(1)?;
             let next = *limb >> (32 - bits);
             *limb = (*limb << bits) | carry;
             carry = next;
@@ -510,47 +631,75 @@ fn shift_left_in_capacity(limbs: &mut Vec<u32>, bits: usize) {
             limbs.push(carry);
         }
     }
+    Ok(())
 }
 
-fn binary_gcd_u128(mut left: u128, mut right: u128) -> u128 {
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn binary_gcd_u128(
+    mut left: u128,
+    mut right: u128,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<u128, IntegerReserveError> {
+    reservation.mechanical_work(1)?;
     if left == 0 || right == 0 {
-        return left | right;
+        return Ok(left | right);
     }
     let common = (left | right).trailing_zeros();
     left >>= left.trailing_zeros();
     while right != 0 {
+        reservation.mechanical_work(1)?;
         right >>= right.trailing_zeros();
         if left > right {
             core::mem::swap(&mut left, &mut right);
         }
         right -= left;
     }
-    left << common
+    Ok(left << common)
+}
+
+impl Integer {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    fn inline_reserved(
+        value: i128,
+        reservation: &mut (impl Reservation + ?Sized),
+    ) -> Result<Self, IntegerReserveError> {
+        let limbs = (128 - value.unsigned_abs().leading_zeros())
+            .max(1)
+            .div_ceil(32) as usize;
+        reservation.initialize_integer(0, limbs)?;
+        Ok(Self::small128(value))
+    }
 }
 
 impl Integer {
     /// A value from a sign and a limb block, inline when it fits `i128`.
-    fn from_limbs(negative: bool, mut limbs: Vec<u32>) -> Self {
-        trim(&mut limbs);
+    #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-8", "FR-418-AC-9")]
+    fn from_limbs(
+        negative: bool,
+        mut limbs: Vec<u32>,
+        reservation: &mut (impl Reservation + ?Sized),
+    ) -> Result<Self, IntegerReserveError> {
+        trim_reserved(&mut limbs, reservation)?;
         if limbs.len() <= 4 {
-            let magnitude = limbs
-                .iter()
-                .rev()
-                .fold(0_u128, |acc, limb| (acc << 32) | u128::from(*limb));
+            let mut magnitude = 0_u128;
+            for limb in limbs.iter().rev() {
+                reservation.mechanical_work(1)?;
+                magnitude = (magnitude << 32) | u128::from(*limb);
+            }
             let inline = if negative {
                 0_i128.checked_sub_unsigned(magnitude)
             } else {
                 i128::try_from(magnitude).ok()
             };
             if let Some(value) = inline {
-                return Self::small128(value);
+                return Self::inline_reserved(value, reservation);
             }
         }
-        Self(IntegerRepr::LargeDigits {
+        Ok(Self(IntegerRepr::LargeDigits {
             sign: if negative { Sign::Minus } else { Sign::Plus },
             limbs,
             cache: once_cell::race::OnceBox::new(),
-        })
+        }))
     }
 
     /// `self + other`, asking `reservation` for the full size of the one limb
@@ -582,13 +731,20 @@ impl Integer {
         self.add_or_sub_reserved(other, true, reservation)
     }
 
-    #[implements("FR-396-AC-2", "FR-396-AC-9")]
+    #[implements(
+        "FR-396-AC-2",
+        "FR-396-AC-9",
+        "FR-418-AC-2",
+        "FR-418-AC-4",
+        "FR-418-AC-9"
+    )]
     fn add_or_sub_reserved(
         &self,
         other: &Self,
         subtract: bool,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
+        reservation.mechanical_work(1)?;
         if let (Some(left), Some(right)) = (self.native(), other.native()) {
             let value = if subtract {
                 left.checked_sub(right)
@@ -596,7 +752,7 @@ impl Integer {
                 left.checked_add(right)
             };
             if let Some(value) = value {
-                return Ok(Self::small128(value));
+                return Self::inline_reserved(value, reservation);
             }
         }
         let left_negative = self.is_negative();
@@ -610,48 +766,58 @@ impl Integer {
                 (right, left, right_negative)
             };
             let mut out = limb_block(longer.len().saturating_add(1), reservation)?;
+            reservation.mechanical_work(crate::length_amount(longer.len()))?;
             out[..longer.len()].copy_from_slice(longer);
-            add_assign(&mut out, shorter);
-            return Ok(Self::from_limbs(negative, out));
+            add_assign(&mut out, shorter, reservation)?;
+            return Self::from_limbs(negative, out, reservation);
         }
-        match compare_magnitudes(left, right) {
-            Ordering::Equal => Ok(Self::small128(0)),
+        match compare_magnitudes_reserved(left, right, reservation)? {
+            Ordering::Equal => Self::inline_reserved(0, reservation),
             Ordering::Greater => {
                 let mut out = limb_block(left.len(), reservation)?;
+                reservation.mechanical_work(crate::length_amount(left.len()))?;
                 out.copy_from_slice(left);
-                sub_assign(&mut out, right);
-                Ok(Self::from_limbs(left_negative, out))
+                sub_assign(&mut out, right, reservation)?;
+                Self::from_limbs(left_negative, out, reservation)
             }
             Ordering::Less => {
                 let mut out = limb_block(right.len(), reservation)?;
+                reservation.mechanical_work(crate::length_amount(right.len()))?;
                 out.copy_from_slice(right);
-                sub_assign(&mut out, left);
-                Ok(Self::from_limbs(right_negative, out))
+                sub_assign(&mut out, left, reservation)?;
+                Self::from_limbs(right_negative, out, reservation)
             }
         }
     }
 
     /// `|self|`, reserving the copied magnitude when it cannot be represented
     /// inline. Native values other than `i128::MIN` require no storage.
-    #[implements("FR-396-AC-9")]
+    #[implements("FR-396-AC-9", "FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub fn abs_reserved(
         &self,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
         if let Some(value) = self.native() {
             if let Some(value) = value.checked_abs() {
-                return Ok(Self::small128(value));
+                return Self::inline_reserved(value, reservation);
             }
         }
         let limbs = self.magnitude();
         let mut out = limb_block(limbs.as_slice().len(), reservation)?;
+        reservation.mechanical_work(crate::length_amount(limbs.as_slice().len()))?;
         out.copy_from_slice(limbs.as_slice());
-        Ok(Self::from_limbs(false, out))
+        Self::from_limbs(false, out, reservation)
     }
 
     /// `self^|exponent|` by square-and-multiply. The base copy and every
     /// product/scratch block are admitted in operation order.
-    #[implements("FR-396-AC-10")]
+    #[implements(
+        "FR-396-AC-10",
+        "FR-418-AC-2",
+        "FR-418-AC-4",
+        "FR-418-AC-7",
+        "FR-418-AC-9"
+    )]
     pub fn pow_reserved(
         &self,
         exponent: &Self,
@@ -659,16 +825,26 @@ impl Integer {
     ) -> Result<Self, IntegerReserveError> {
         let exponent_limbs = exponent.magnitude();
         let limbs = exponent_limbs.as_slice();
-        if limbs.iter().all(|limb| *limb == 0) {
-            return Ok(Self::one());
+        reservation.mechanical_work(1)?;
+        let mut nonzero = false;
+        for limb in limbs {
+            reservation.mechanical_work(1)?;
+            if *limb != 0 {
+                nonzero = true;
+                break;
+            }
+        }
+        if !nonzero {
+            return Self::inline_reserved(1, reservation);
         }
         if self.is_zero() {
-            return Ok(Self::zero());
+            return Self::inline_reserved(0, reservation);
         }
         let bits = limbs.len() * 32 - limbs.last().map_or(0, |limb| limb.leading_zeros() as usize);
         let mut base = copy_reserved(self, reservation)?;
-        let mut result = Self::one();
+        let mut result = Self::inline_reserved(1, reservation)?;
         for bit in 0..bits {
+            reservation.mechanical_work(1)?;
             if limbs[bit / 32] & (1_u32 << (bit % 32)) != 0 {
                 result = result.mul_reserved(&base, reservation)?;
             }
@@ -681,12 +857,19 @@ impl Integer {
 
     /// Floor quotient and divisor-signed remainder, reserving the exact work
     /// blocks before requesting them.
-    #[implements("FR-396-AC-11")]
+    #[implements(
+        "FR-396-AC-11",
+        "FR-418-AC-2",
+        "FR-418-AC-7",
+        "FR-418-AC-8",
+        "FR-418-AC-9"
+    )]
     pub fn div_mod_floor_reserved(
         &self,
         divisor: NonZeroInteger<'_>,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<(Self, Self), IntegerReserveError> {
+        reservation.mechanical_work(1)?;
         let divisor = divisor.get();
         if let (Some(dividend), Some(by)) = (self.native(), divisor.native()) {
             if let (Some(mut quotient), Some(mut remainder)) =
@@ -696,33 +879,43 @@ impl Integer {
                     quotient -= 1;
                     remainder += by;
                 }
-                return Ok((Self::small128(quotient), Self::small128(remainder)));
+                return Ok((
+                    Self::inline_reserved(quotient, reservation)?,
+                    Self::inline_reserved(remainder, reservation)?,
+                ));
             }
         }
         if self.is_zero() {
-            return Ok((Self::zero(), Self::zero()));
+            return Ok((
+                Self::inline_reserved(0, reservation)?,
+                Self::inline_reserved(0, reservation)?,
+            ));
         }
         let (dividend, by) = (self.magnitude(), divisor.magnitude());
         let (dividend, by) = (dividend.as_slice(), by.as_slice());
         let signs_differ = self.is_negative() != divisor.is_negative();
-        match compare_magnitudes(dividend, by) {
+        match compare_magnitudes_reserved(dividend, by, reservation)? {
             Ordering::Equal => {
                 let quotient = if signs_differ { -1 } else { 1 };
-                return Ok((Self::small128(quotient), Self::zero()));
+                return Ok((
+                    Self::inline_reserved(quotient, reservation)?,
+                    Self::inline_reserved(0, reservation)?,
+                ));
             }
             Ordering::Less => {
                 if !signs_differ {
                     return Ok((
-                        Self::zero(),
+                        Self::inline_reserved(0, reservation)?,
                         copy_magnitude_reserved(dividend, self.is_negative(), reservation)?,
                     ));
                 }
                 let mut remainder = limb_block(by.len(), reservation)?;
+                reservation.mechanical_work(crate::length_amount(by.len()))?;
                 remainder.copy_from_slice(by);
-                sub_assign(&mut remainder, dividend);
+                sub_assign(&mut remainder, dividend, reservation)?;
                 return Ok((
-                    Self::small128(-1),
-                    Self::from_limbs(divisor.is_negative(), remainder),
+                    Self::inline_reserved(-1, reservation)?,
+                    Self::from_limbs(divisor.is_negative(), remainder, reservation)?,
                 ));
             }
             Ordering::Greater => {}
@@ -731,54 +924,66 @@ impl Integer {
         let quotient_negative = signs_differ;
         if divisor_digits == 1 {
             let mut quotient = limb_block(2 * dividend_digits, reservation)?;
+            reservation.mechanical_work(crate::length_amount(dividend.len()))?;
             quotient[..dividend.len()].copy_from_slice(dividend);
             let mut padded = [0_u32; 2];
+            reservation.mechanical_work(crate::length_amount(by.len()))?;
             padded[..by.len()].copy_from_slice(by);
-            let remainder = divide_short(&mut quotient, pair(&padded));
+            let remainder = divide_short(&mut quotient, pair(&padded), reservation)?;
             if signs_differ && remainder != 0 {
-                add_carry(&mut quotient, 1);
+                add_carry(&mut quotient, 1, reservation)?;
             }
-            let quotient = Self::from_limbs(quotient_negative, quotient);
+            let quotient = Self::from_limbs(quotient_negative, quotient, reservation)?;
             let remainder = if signs_differ && remainder != 0 {
                 let magnitude = i128::from(pair(&padded) - remainder);
-                Self::small128(if divisor.is_negative() {
-                    -magnitude
-                } else {
-                    magnitude
-                })
+                Self::inline_reserved(
+                    if divisor.is_negative() {
+                        -magnitude
+                    } else {
+                        magnitude
+                    },
+                    reservation,
+                )?
             } else {
                 let magnitude = i128::from(remainder);
-                Self::small128(if self.is_negative() {
-                    -magnitude
-                } else {
-                    magnitude
-                })
+                Self::inline_reserved(
+                    if self.is_negative() {
+                        -magnitude
+                    } else {
+                        magnitude
+                    },
+                    reservation,
+                )?
             };
             return Ok((quotient, remainder));
         }
         let mut v = limb_block(2 * divisor_digits, reservation)?;
         let mut u = limb_block(2 * dividend_digits + 2, reservation)?;
         let mut quotient = limb_block(2 * (dividend_digits - divisor_digits + 1), reservation)?;
+        reservation.mechanical_work(crate::length_amount(by.len()))?;
         v[..by.len()].copy_from_slice(by);
+        reservation.mechanical_work(crate::length_amount(dividend.len()))?;
         u[..dividend.len()].copy_from_slice(dividend);
         let shift = digit(&v, divisor_digits - 1).leading_zeros();
-        shift_left_digits(&mut v, shift);
-        shift_left_digits(&mut u, shift);
-        divide_normalized(&mut u, &v, &mut quotient);
-        shift_right_digits(&mut u, shift as usize);
-        trim_to_digits(&mut u);
-        let has_remainder = !trimmed(&u).is_empty();
+        shift_left_digits(&mut v, shift, reservation)?;
+        shift_left_digits(&mut u, shift, reservation)?;
+        divide_normalized(&mut u, &v, &mut quotient, reservation)?;
+        shift_right_digits(&mut u, shift as usize, reservation)?;
+        trim_to_digits(&mut u, reservation)?;
+        let has_remainder = !trimmed(&u, reservation)?.is_empty();
         let remainder = if signs_differ && has_remainder {
-            add_carry(&mut quotient, 1);
+            add_carry(&mut quotient, 1, reservation)?;
+            reservation.mechanical_work(crate::length_amount(v.len()))?;
             v.fill(0);
+            reservation.mechanical_work(crate::length_amount(by.len()))?;
             v[..by.len()].copy_from_slice(by);
-            sub_assign(&mut v, trimmed(&u));
-            trim(&mut v);
-            Self::from_limbs(divisor.is_negative(), v)
+            sub_assign(&mut v, trimmed(&u, reservation)?, reservation)?;
+            trim_reserved(&mut v, reservation)?;
+            Self::from_limbs(divisor.is_negative(), v, reservation)?
         } else {
-            Self::from_limbs(self.is_negative(), u)
+            Self::from_limbs(self.is_negative(), u, reservation)?
         };
-        let quotient = Self::from_limbs(quotient_negative, quotient);
+        let quotient = Self::from_limbs(quotient_negative, quotient, reservation)?;
         Ok((quotient, remainder))
     }
 
@@ -790,7 +995,7 @@ impl Integer {
     ///
     /// [`IntegerReserveError`] if the reservation denies a block (no value is
     /// returned) or the allocator refuses it.
-    #[implements("FR-418-AC-2")]
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7", "FR-418-AC-9")]
     pub fn mul_reserved(
         &self,
         other: &Self,
@@ -799,11 +1004,11 @@ impl Integer {
         reservation.mechanical_work(1)?;
         if let (Some(left), Some(right)) = (self.native(), other.native()) {
             if let Some(product) = left.checked_mul(right) {
-                return Ok(Self::small128(product));
+                return Self::inline_reserved(product, reservation);
             }
         }
         if self.is_zero() || other.is_zero() {
-            return Ok(Self::small128(0));
+            return Self::inline_reserved(0, reservation);
         }
         let negative = self.is_negative() != other.is_negative();
         let (left, right) = (self.magnitude(), other.magnitude());
@@ -819,9 +1024,7 @@ impl Integer {
         mul_limbs(&mut out, longer, shorter, &mut scratch, reservation)?;
         // from_limbs trims at most out.len() limbs and checks at most four
         // inline limbs. This is a linear bound, independent of their values.
-        reservation
-            .mechanical_work(crate::accounting::length_amount(out.len()).saturating_add(4))?;
-        Ok(Self::from_limbs(negative, out))
+        Self::from_limbs(negative, out, reservation)
     }
 
     /// The quotient rounded toward zero, asking `reservation` for the full size
@@ -833,42 +1036,48 @@ impl Integer {
     ///
     /// [`IntegerReserveError`] if the reservation denies a block (no value is
     /// returned) or the allocator refuses it.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub fn exact_div_reserved(
         &self,
         divisor: NonZeroInteger<'_>,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
+        reservation.mechanical_work(1)?;
         let divisor = divisor.get();
         if let (Some(dividend), Some(by)) = (self.native(), divisor.native()) {
             if let Some(quotient) = dividend.checked_div(by) {
-                return Ok(Self::small128(quotient));
+                return Self::inline_reserved(quotient, reservation);
             }
         }
         let (dividend, by) = (self.magnitude(), divisor.magnitude());
         let (dividend, by) = (dividend.as_slice(), by.as_slice());
-        if compare_magnitudes(dividend, by) == Ordering::Less {
-            return Ok(Self::small128(0));
+        if compare_magnitudes_reserved(dividend, by, reservation)? == Ordering::Less {
+            return Self::inline_reserved(0, reservation);
         }
         let negative = self.is_negative() != divisor.is_negative();
         let (dividend_digits, divisor_digits) = (dividend.len().div_ceil(2), by.len().div_ceil(2));
         if divisor_digits == 1 {
             let mut quotient = limb_block(2 * dividend_digits, reservation)?;
+            reservation.mechanical_work(crate::length_amount(dividend.len()))?;
             quotient[..dividend.len()].copy_from_slice(dividend);
             let mut padded = [0_u32; 2];
+            reservation.mechanical_work(crate::length_amount(by.len()))?;
             padded[..by.len()].copy_from_slice(by);
-            divide_short(&mut quotient, pair(&padded));
-            return Ok(Self::from_limbs(negative, quotient));
+            divide_short(&mut quotient, pair(&padded), reservation)?;
+            return Self::from_limbs(negative, quotient, reservation);
         }
         let mut v = limb_block(2 * divisor_digits, reservation)?;
         let mut u = limb_block(2 * dividend_digits + 2, reservation)?;
         let mut quotient = limb_block(2 * (dividend_digits - divisor_digits + 1), reservation)?;
+        reservation.mechanical_work(crate::length_amount(by.len()))?;
         v[..by.len()].copy_from_slice(by);
+        reservation.mechanical_work(crate::length_amount(dividend.len()))?;
         u[..dividend.len()].copy_from_slice(dividend);
         let shift = digit(&v, divisor_digits - 1).leading_zeros();
-        shift_left_digits(&mut v, shift);
-        shift_left_digits(&mut u, shift);
-        divide_normalized(&mut u, &v, &mut quotient);
-        Ok(Self::from_limbs(negative, quotient))
+        shift_left_digits(&mut v, shift, reservation)?;
+        shift_left_digits(&mut u, shift, reservation)?;
+        divide_normalized(&mut u, &v, &mut quotient, reservation)?;
+        Self::from_limbs(negative, quotient, reservation)
     }
 
     /// The non-negative greatest common divisor, asking `reservation` for the
@@ -879,15 +1088,16 @@ impl Integer {
     ///
     /// [`IntegerReserveError`] if the reservation denies a block (no value is
     /// returned) or the allocator refuses it.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub fn gcd_reserved(
         &self,
         other: &Self,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
         if let (Some(left), Some(right)) = (self.native(), other.native()) {
-            let divisor = binary_gcd_u128(left.unsigned_abs(), right.unsigned_abs());
+            let divisor = binary_gcd_u128(left.unsigned_abs(), right.unsigned_abs(), reservation)?;
             if let Ok(divisor) = i128::try_from(divisor) {
-                return Ok(Self::small128(divisor));
+                return Self::inline_reserved(divisor, reservation);
             }
         }
         let (left, right) = (self.magnitude(), other.magnitude());
@@ -895,36 +1105,46 @@ impl Integer {
         if left.is_empty() || right.is_empty() {
             let kept = if left.is_empty() { right } else { left };
             let mut out = limb_block(kept.len(), reservation)?;
+            reservation.mechanical_work(crate::length_amount(kept.len()))?;
             out.copy_from_slice(kept);
-            return Ok(Self::from_limbs(false, out));
+            return Self::from_limbs(false, out, reservation);
         }
         let mut x = limb_block(even(left.len()), reservation)?;
         let mut y = limb_block(even(right.len()), reservation)?;
+        reservation.mechanical_work(crate::length_amount(left.len()))?;
         x[..left.len()].copy_from_slice(left);
+        reservation.mechanical_work(crate::length_amount(right.len()))?;
         y[..right.len()].copy_from_slice(right);
-        let (x_twos, y_twos) = (trailing_zero_bits(&x), trailing_zero_bits(&y));
+        let (x_twos, y_twos) = (
+            trailing_zero_bits(&x, reservation)?,
+            trailing_zero_bits(&y, reservation)?,
+        );
         let common = x_twos.min(y_twos);
-        shift_right_digits(&mut x, x_twos);
-        shift_right_digits(&mut y, y_twos);
+        shift_right_digits(&mut x, x_twos, reservation)?;
+        shift_right_digits(&mut y, y_twos, reservation)?;
         loop {
-            match compare_magnitudes(trimmed(&x), trimmed(&y)) {
+            match compare_magnitudes_reserved(
+                trimmed(&x, reservation)?,
+                trimmed(&y, reservation)?,
+                reservation,
+            )? {
                 Ordering::Equal => break,
                 Ordering::Greater => {
-                    sub_digits(&mut x, &y);
-                    let twos = trailing_zero_bits(&x);
-                    shift_right_digits(&mut x, twos);
+                    sub_digits(&mut x, &y, reservation)?;
+                    let twos = trailing_zero_bits(&x, reservation)?;
+                    shift_right_digits(&mut x, twos, reservation)?;
                 }
                 Ordering::Less => {
-                    sub_digits(&mut y, &x);
-                    let twos = trailing_zero_bits(&y);
-                    shift_right_digits(&mut y, twos);
+                    sub_digits(&mut y, &x, reservation)?;
+                    let twos = trailing_zero_bits(&y, reservation)?;
+                    shift_right_digits(&mut y, twos, reservation)?;
                 }
             }
         }
         drop(y);
-        trim(&mut x);
-        shift_left_in_capacity(&mut x, common);
-        Ok(Self::from_limbs(false, x))
+        trim_reserved(&mut x, reservation)?;
+        shift_left_in_capacity(&mut x, common, reservation)?;
+        Self::from_limbs(false, x, reservation)
     }
 
     /// Parse the canonical spelling `^(0|-?[1-9][0-9]*)$`, asking `reservation`
@@ -935,25 +1155,44 @@ impl Integer {
     /// # Errors
     ///
     /// [`IntegerParseError::NonCanonical`] for any other spelling, before any
-    /// request; [`IntegerParseError::Reserve`] if the block is denied (no value
+    /// storage request (mechanical scanning may stop earlier); [`IntegerParseError::Reserve`] if the block is denied (no value
     /// is returned) or refused by the allocator.
+    #[implements("FR-418-AC-2", "FR-418-AC-4")]
     pub fn parse_reserved(
         spelling: &str,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, IntegerParseError> {
         let digits = spelling.strip_prefix('-').unwrap_or(spelling);
+        reservation.mechanical_work(1)?;
         let canonical = match digits.as_bytes() {
             [] => false,
             [b'0'] => digits.len() == spelling.len(),
             [first, rest @ ..] => {
-                (b'1'..=b'9').contains(first) && rest.iter().all(u8::is_ascii_digit)
+                if !(b'1'..=b'9').contains(first) {
+                    false
+                } else {
+                    let mut valid = true;
+                    for byte in rest {
+                        reservation.mechanical_work(1)?;
+                        if !byte.is_ascii_digit() {
+                            valid = false;
+                            break;
+                        }
+                    }
+                    valid
+                }
             }
         };
         if !canonical {
             return Err(NonCanonicalInteger.into());
         }
-        if let Ok(value) = spelling.parse::<i128>() {
-            return Ok(Self::small128(value));
+        // The native parser is bounded to the i128 decimal width; larger
+        // canonical input proceeds directly to the chunk engine below.
+        if spelling.len() <= 40 {
+            reservation.mechanical_work(crate::length_amount(spelling.len()))?;
+            if let Ok(value) = spelling.parse::<i128>() {
+                return Ok(Self::inline_reserved(value, reservation)?);
+            }
         }
         // 10^n < 2^(10n/3), so ceil(10n/3) bits hold n digits.
         let Some(bits) = digits
@@ -969,11 +1208,15 @@ impl Integer {
         let mut limbs = limb_block(even(bits.div_ceil(32)), reservation)?;
         let mut used = 0_usize;
         for chunk in digits.as_bytes().chunks(DIGIT_CHUNK) {
-            let (mut carry, scale) = chunk.iter().fold((0_u64, 1_u64), |(value, scale), digit| {
-                (value * 10 + u64::from(digit - b'0'), scale * 10)
-            });
+            let (mut carry, mut scale) = (0_u64, 1_u64);
+            for digit in chunk {
+                reservation.mechanical_work(1)?;
+                carry = carry * 10 + u64::from(digit - b'0');
+                scale *= 10;
+            }
             let span = even(used);
             for limb in limbs[..span].chunks_exact_mut(2) {
+                reservation.mechanical_work(1)?;
                 let cell = u128::from(pair(limb)) * u128::from(scale) + u128::from(carry);
                 limb[0] = cell as u32;
                 limb[1] = (cell >> 32) as u32;
@@ -981,15 +1224,24 @@ impl Integer {
             }
             used = span;
             if carry != 0 {
+                reservation.mechanical_work(1)?;
                 limbs[used] = carry as u32;
                 limbs[used + 1] = (carry >> 32) as u32;
                 used += 2;
             }
-            while used > 0 && limbs[used - 1] == 0 {
+            while used > 0 {
+                reservation.mechanical_work(1)?;
+                if limbs[used - 1] != 0 {
+                    break;
+                }
                 used -= 1;
             }
         }
-        Ok(Self::from_limbs(digits.len() != spelling.len(), limbs))
+        Ok(Self::from_limbs(
+            digits.len() != spelling.len(),
+            limbs,
+            reservation,
+        )?)
     }
 }
 

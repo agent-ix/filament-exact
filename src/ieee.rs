@@ -17,19 +17,17 @@
 //! [`compare_ieee`], [`convert_ieee_width`], [`ieee_to_exact`] and
 //! [`exact_to_ieee`] take no profile parameter.
 
-use alloc::{boxed::Box, vec, vec::Vec};
+use arrayvec::ArrayVec;
 use core::cmp::Ordering;
-
-use num_bigint::{BigInt, BigUint, Sign};
-use num_integer::Integer as _;
-use num_traits::{One, Zero};
+use ix_trace_rs::implements;
 
 use crate::accounting::{Charge, ChargePoint, LimitKind, Meter, UnitsCharge};
 use crate::comparison::{IllTyped, IllTypedCause};
 use crate::decimal::{Decimal, RoundingMode};
-use crate::integer::Integer;
+use crate::integer::{Integer, NonZeroInteger};
 use crate::outcome::{Outcome, Refusal, Stop, Undefined};
 use crate::rational::{Rational, RationalDomain};
+use crate::value_funding::Funding;
 
 #[cfg(verus_keep_ghost)]
 #[allow(unused_imports)]
@@ -372,30 +370,45 @@ impl<'a> From<&'a Decimal> for ExactScalar<'a> {
 impl ExactScalar<'_> {
     /// `ieee.operands` size of the source: `bits(n)`, `maxparts`, or
     /// `max(bits(coefficient), bits(10^scale))` of the retained decimal.
-    fn operand_bits(self) -> u64 {
-        match self {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    fn operand_bits_funded<E>(
+        self,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<u64, crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        Ok(match self {
             Self::Integer(value) => value.magnitude_bits(),
             Self::Rational(value) => value.max_part_bits(),
             Self::Decimal(value) => {
                 let retained = value.representation();
-                // `bits(10^scale)` with `scale <= u32::MAX` is below `2^35`.
-                let power_bits = Integer::power_product_bits(
+                let power_bits = Integer::power_product_bits_funded(
                     &Integer::one(),
                     &Integer::from(10_i64),
                     &Integer::from(u64::from(retained.scale())),
-                )
+                    funding,
+                )?
                 .to_u64()
                 .expect("bits(10^scale) of a u32 scale fits u64");
                 retained.coefficient().magnitude_bits().max(power_bits)
             }
-        }
+        })
     }
 
-    fn exact_value(self) -> Rational {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    fn exact_value_funded<E>(
+        self,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Rational, crate::ValueFundingError<E>> {
         match self {
-            Self::Integer(value) => Rational::from_integer(value.clone()),
-            Self::Rational(value) => value.clone(),
-            Self::Decimal(value) => value.representation().to_rational(),
+            Self::Integer(value) => Ok(Rational::from_integer(funding.copy_integer(value)?)),
+            Self::Rational(value) => funding.copy_rational(value),
+            Self::Decimal(value) => {
+                let retained = value.representation();
+                let denominator =
+                    funding.power(&Integer::from(10_i64), u64::from(retained.scale()))?;
+                Rational::normalize_funded(retained.coefficient(), &denominator, funding)
+                    .map(|value| value.expect("a power of ten is nonzero"))
+            }
         }
     }
 }
@@ -490,15 +503,22 @@ impl IeeeOperation {
     }
 
     /// The first operand and the rest, for the width check.
-    fn operands(self) -> (IeeeValue, Vec<IeeeValue>) {
-        match self {
-            Self::Negate(a) => (a, Vec::new()),
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    fn operands(self) -> (IeeeValue, ArrayVec<IeeeValue, 2>) {
+        let mut rest = ArrayVec::new();
+        let first = match self {
+            Self::Negate(a) | Self::SquareRoot(a) => a,
             Self::Add(a, b) | Self::Subtract(a, b) | Self::Multiply(a, b) | Self::Divide(a, b) => {
-                (a, vec![b])
+                rest.push(b);
+                a
             }
-            Self::SquareRoot(a) => (a, Vec::new()),
-            Self::FusedMultiplyAdd(a, b, c) => (a, vec![b, c]),
-        }
+            Self::FusedMultiplyAdd(a, b, c) => {
+                rest.push(b);
+                rest.push(c);
+                a
+            }
+        };
+        (first, rest)
     }
 }
 
@@ -694,50 +714,110 @@ impl IeeeExact {
     }
 }
 
-/// Evaluate one arithmetic operation under `rounding`.
-///
-/// Operands of different widths, or an exact operand, are ill-typed and
-/// consume nothing. Otherwise the result is completed bits and flags, a
-/// strict-`exact` refusal carrying only the would-be flags, or incomplete with
-/// no bits or flags.
+/// Evaluate one IEEE operation under its original scalar charge schedule.
+/// Ill-typed width/kind mismatch consumes no semantic Meter charge.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn evaluate_ieee<'a, O: Into<IeeeOperand<'a>>>(
     operation: IeeeOperation<O>,
     rounding: RoundingMode,
     meter: &mut Meter,
 ) -> Result<Outcome<IeeeResult>, IllTyped> {
-    let operation = operation.try_map(ieee_operand)?;
-    let (first, rest) = operation.operands();
-    let width = same_width(first, &rest)?;
-    Ok(Outcome::from_stop(arithmetic(
-        operation, width, rounding, meter,
-    )))
+    crate::value_funding::permitting(|funding| {
+        evaluate_ieee_funded(operation, rounding, meter, funding)
+    })
 }
 
-/// Evaluate one comparison intrinsic. Cross-width or exact operands are
-/// ill-typed and consume nothing.
+/// Evaluate IEEE arithmetic with original scalar Meter and caller funding.
+/// The inner result retains the existing ill-typed channel.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub fn evaluate_ieee_with_funding<'a, E, O: Into<IeeeOperand<'a>>>(
+    operation: IeeeOperation<O>,
+    rounding: RoundingMode,
+    meter: &mut Meter,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Result<Outcome<IeeeResult>, IllTyped>, crate::ValueFundingError<E>> {
+    evaluate_ieee_funded(operation, rounding, meter, &mut Funding::new(before))
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn evaluate_ieee_funded<'a, E, O: Into<IeeeOperand<'a>>>(
+    operation: IeeeOperation<O>,
+    rounding: RoundingMode,
+    meter: &mut Meter,
+    funding: &mut Funding<'_, E>,
+) -> Result<Result<Outcome<IeeeResult>, IllTyped>, crate::ValueFundingError<E>> {
+    // The closed operation carries at most three fixed-size operands; mapping
+    // and checking their kind/width performs no heap allocation.
+    funding.work(1)?;
+    let operation = match operation.try_map(ieee_operand) {
+        Ok(value) => value,
+        Err(error) => return Ok(Err(error)),
+    };
+    let (first, rest) = operation.operands();
+    let width = match same_width(first, &rest) {
+        Ok(value) => value,
+        Err(error) => return Ok(Err(error)),
+    };
+    crate::scalar_funding::finish(arithmetic(operation, width, rounding, meter, funding)).map(Ok)
+}
+
+/// Compare two same-width IEEE values with the selected intrinsic.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn compare_ieee<'a>(
     comparison: IeeeComparison,
     left: impl Into<IeeeOperand<'a>>,
     right: impl Into<IeeeOperand<'a>>,
     meter: &mut Meter,
 ) -> Result<Outcome<bool>, IllTyped> {
-    let (left, right) = (ieee_operand(left)?, ieee_operand(right)?);
-    // QSpec-FR-148: every comparison whose IEEE operands differ in width is
-    // `ill_typed` before any charge.
-    let width = same_width(left, &[right])?;
-    Ok(Outcome::from_stop(compare(
-        comparison, left, right, width, meter,
-    )))
+    crate::value_funding::permitting(|funding| {
+        compare_ieee_funded(comparison, left, right, meter, funding)
+    })
 }
 
-fn compare(
+/// Compare IEEE values using original Meter and caller funding, preserving
+/// the existing ill-typed result independently from caller refusal.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub fn compare_ieee_with_funding<'a, E>(
+    comparison: IeeeComparison,
+    left: impl Into<IeeeOperand<'a>>,
+    right: impl Into<IeeeOperand<'a>>,
+    meter: &mut Meter,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Result<Outcome<bool>, IllTyped>, crate::ValueFundingError<E>> {
+    compare_ieee_funded(comparison, left, right, meter, &mut Funding::new(before))
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn compare_ieee_funded<'a, E>(
+    comparison: IeeeComparison,
+    left: impl Into<IeeeOperand<'a>>,
+    right: impl Into<IeeeOperand<'a>>,
+    meter: &mut Meter,
+    funding: &mut Funding<'_, E>,
+) -> Result<Result<Outcome<bool>, IllTyped>, crate::ValueFundingError<E>> {
+    funding.work(1)?;
+    let (left, right) = match (ieee_operand(left), ieee_operand(right)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(error), _) | (_, Err(error)) => return Ok(Err(error)),
+    };
+    let width = match same_width(left, &[right]) {
+        Ok(width) => width,
+        Err(error) => return Ok(Err(error)),
+    };
+    crate::scalar_funding::finish(compare(comparison, left, right, width, meter, funding)).map(Ok)
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn compare<E>(
     comparison: IeeeComparison,
     left: IeeeValue,
     right: IeeeValue,
     width: IeeeWidth,
     meter: &mut Meter,
-) -> Result<bool, Stop> {
-    charge_operands(meter, width, 2)?;
+    funding: &mut Funding<'_, E>,
+) -> Result<bool, crate::scalar_funding::Failure<E>> {
+    charge_operands(meter, width, 2, funding)?;
+    funding.work(1)?;
     let result = match comparison {
         IeeeComparison::NumericEqual => match (decode(left), decode(right)) {
             (Class::Nan { .. }, _) | (_, Class::Nan { .. }) => false,
@@ -749,111 +829,163 @@ fn compare(
         IeeeComparison::TotalOrder => left.total_order_key() <= right.total_order_key(),
         IeeeComparison::BitIdentical => left.bits == right.bits,
     };
-    charge_result(meter)?;
+    charge_result(meter, funding)?;
     Ok(result)
 }
 
-/// Explicitly convert `value` to `target` width under `rounding`.
-///
-/// Finite values round once with flags; a NaN keeps its sign and integer
-/// payload, is quieted, and raises `invalid` when signaling. A payload the
-/// target cannot hold is refused rather than truncated.
+/// Explicitly convert an IEEE value to a width under the original schedule.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn convert_ieee_width(
     value: IeeeValue,
     target: IeeeWidth,
     rounding: RoundingMode,
     meter: &mut Meter,
 ) -> Outcome<IeeeResult> {
-    Outcome::from_stop(convert_width(value, target, rounding, meter))
+    crate::value_funding::permitting(|funding| {
+        crate::scalar_funding::finish(convert_width(value, target, rounding, meter, funding))
+    })
 }
 
-/// Explicitly convert an IEEE value to a declared `Rational[..]` target.
-/// NaN and the infinities are undefined; a finite exact value outside the
-/// target domain is refused before retention. Charges use the supplied meter,
-/// preserving its already-spent accounting and original cancellation handle.
+/// Convert IEEE width through the original Meter and caller funding.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub fn convert_ieee_width_with_funding<E>(
+    value: IeeeValue,
+    target: IeeeWidth,
+    rounding: RoundingMode,
+    meter: &mut Meter,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<IeeeResult>, crate::ValueFundingError<E>> {
+    crate::scalar_funding::finish(convert_width(
+        value,
+        target,
+        rounding,
+        meter,
+        &mut Funding::new(before),
+    ))
+}
+
+/// Convert finite IEEE data to a rational domain, preserving signed-zero loss.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn ieee_to_exact(
     value: IeeeValue,
     domain: &RationalDomain,
     meter: &mut Meter,
 ) -> Outcome<IeeeExact> {
-    Outcome::from_stop(to_exact(value, domain, meter))
+    crate::value_funding::permitting(|funding| {
+        crate::scalar_funding::finish(to_exact(value, domain, meter, funding))
+    })
 }
 
-fn to_exact(
+/// Convert IEEE data to an exact rational with original Meter and funding.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub fn ieee_to_exact_with_funding<E>(
     value: IeeeValue,
     domain: &RationalDomain,
     meter: &mut Meter,
-) -> Result<IeeeExact, Stop> {
-    // `value-accounting.md`: `ieee.operands` at the source width, then for a
-    // finite value `ieee.exact-intermediate` at the result's `maxparts`, then
-    // uncharged `Rational[..]` membership, then `ieee.result-retain`.
-    charge_operands(meter, value.width, 1)?;
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<IeeeExact>, crate::ValueFundingError<E>> {
+    crate::scalar_funding::finish(to_exact(value, domain, meter, &mut Funding::new(before)))
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn to_exact<E>(
+    value: IeeeValue,
+    domain: &RationalDomain,
+    meter: &mut Meter,
+    funding: &mut Funding<'_, E>,
+) -> Result<IeeeExact, crate::scalar_funding::Failure<E>> {
+    charge_operands(meter, value.width, 1, funding)?;
+    funding.work(1)?;
     let exact = match decode(value) {
         Class::Nan { .. } | Class::Infinite { .. } => {
-            return Err(Stop::Undefined(Undefined::IeeeNotFinite))
+            return Err(Stop::Undefined(Undefined::IeeeNotFinite).into())
         }
         Class::Zero { negative } => {
-            // `maxparts(0/1) = 1`.
-            charge_exact_result(meter, 1)?;
+            charge_exact_result(meter, 1, funding)?;
             IeeeExact {
                 value: Rational::from_integer(Integer::zero()),
                 loss: negative.then_some(IeeeExactLoss::NegativeZeroSign),
             }
         }
         Class::Finite(finite) => {
-            charge_exact_result(meter, finite.max_part_bits())?;
+            charge_exact_result(meter, finite.max_part_bits(), funding)?;
             IeeeExact {
-                value: finite.to_rational(),
+                value: finite.to_rational_funded(funding)?,
                 loss: None,
             }
         }
     };
-    // Membership charges nothing and refuses before the result is retained.
-    if !domain.contains(&exact.value) {
-        return Err(Stop::Refused(Refusal::IeeeRationalOutOfDomain {
-            target: Box::new(domain.clone()),
-        }));
+    if !domain.contains_funded(&exact.value, funding)? {
+        let target = domain.copy_funded(funding)?;
+        let target = funding.boxed(target)?;
+        return Err(Stop::Refused(Refusal::IeeeRationalOutOfDomain { target }).into());
     }
-    charge_result(meter)?;
+    charge_result(meter, funding)?;
     Ok(exact)
 }
 
-/// Explicitly convert an exact integer, rational or decimal to `width` under
-/// `rounding`, reporting loss through the IEEE flags; strict `exact` refuses
-/// any loss.
+/// Convert an exact scalar to IEEE bits and flags under the original schedule.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn exact_to_ieee<'a>(
     source: impl Into<ExactScalar<'a>>,
     width: IeeeWidth,
     rounding: RoundingMode,
     meter: &mut Meter,
 ) -> Outcome<IeeeResult> {
-    Outcome::from_stop(from_exact(source.into(), width, rounding, meter))
+    crate::value_funding::permitting(|funding| {
+        crate::scalar_funding::finish(from_exact(source.into(), width, rounding, meter, funding))
+    })
 }
 
-fn from_exact(
+/// Convert borrowed exact data through original Meter and funding; no BigInt
+/// convenience image or private arithmetic allocation is used.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub fn exact_to_ieee_with_funding<'a, E>(
+    source: impl Into<ExactScalar<'a>>,
+    width: IeeeWidth,
+    rounding: RoundingMode,
+    meter: &mut Meter,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<IeeeResult>, crate::ValueFundingError<E>> {
+    crate::scalar_funding::finish(from_exact(
+        source.into(),
+        width,
+        rounding,
+        meter,
+        &mut Funding::new(before),
+    ))
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn from_exact<E>(
     source: ExactScalar<'_>,
     width: IeeeWidth,
     rounding: RoundingMode,
     meter: &mut Meter,
-) -> Result<IeeeResult, Stop> {
-    // The source is measured on its own kind, a decimal on its retained
-    // representation; the intermediate and the rounding are charged at the
-    // target width.
-    charge_operand_bits(meter, source.operand_bits(), 1)?;
-    charge_width(meter, ChargePoint::IeeeExactIntermediate, width)?;
-    let value = &source.exact_value();
+    funding: &mut Funding<'_, E>,
+) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
+    let bits = source.operand_bits_funded(funding)?;
+    charge_operand_bits(meter, bits, 1, funding)?;
+    charge_width(meter, ChargePoint::IeeeExactIntermediate, width, funding)?;
+    let value = source.exact_value_funded(funding)?;
+    funding.work(1)?;
     let negative = value.numerator().is_negative();
-    let magnitude = value.numerator().as_big().magnitude().clone();
+    let magnitude = funding.absolute(value.numerator())?;
     let exact = if magnitude.is_zero() {
         Exact::Zero { negative: false }
     } else {
-        let denominator = value.denominator().as_big().magnitude().clone();
         Exact::Real {
             negative,
-            approximation: approximate(&magnitude, &denominator, 0, width.format()),
+            approximation: approximate(
+                &magnitude,
+                value.denominator(),
+                0,
+                width.format(),
+                funding,
+            )?,
         }
     };
-    finish_rounding(meter, exact, width, rounding)
+    finish_rounding(meter, exact, width, rounding, funding)
 }
 
 // ---- format -----------------------------------------------------------------
@@ -961,14 +1093,21 @@ impl Finite {
         }
     }
 
-    fn to_rational(self) -> Rational {
-        let magnitude = BigInt::from(self.significand);
-        let signed = if self.negative { -magnitude } else { magnitude };
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    fn to_rational_funded<E>(
+        self,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Rational, crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        let magnitude = i128::from(self.significand);
+        let signed = Integer::from(if self.negative { -magnitude } else { magnitude });
         let shift = self.exponent.unsigned_abs();
         if self.exponent >= 0 {
-            Rational::from_integer(Integer::from_big(signed << shift))
+            Ok(Rational::from_integer(funding.shift_left(&signed, shift)?))
         } else {
-            Rational::from_integer(Integer::from_big(signed)).divided_by_power_of_two(shift)
+            let denominator = funding.shift_left(&Integer::one(), shift)?;
+            Rational::normalize_funded(&signed, &denominator, funding)
+                .map(|value| value.expect("a power of two is nonzero"))
         }
     }
 }
@@ -1034,33 +1173,74 @@ fn width_bits(width: IeeeWidth) -> u64 {
     u64::from(width.bits())
 }
 
-fn charge_operands(meter: &mut Meter, width: IeeeWidth, arity: u64) -> Result<(), Stop> {
-    charge_operand_bits(meter, width_bits(width), arity)
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn charge_operands<E>(
+    meter: &mut Meter,
+    width: IeeeWidth,
+    arity: u64,
+    funding: &mut Funding<'_, E>,
+) -> Result<(), crate::scalar_funding::Failure<E>> {
+    charge_operand_bits(meter, width_bits(width), arity, funding)
 }
 
-fn charge_operand_bits(meter: &mut Meter, integer_bits: u64, arity: u64) -> Result<(), Stop> {
-    meter.charge_units(UnitsCharge::two(
-        ChargePoint::IeeeOperands,
-        (LimitKind::IntegerBits, integer_bits),
-        (LimitKind::ValueOccurrences, arity),
-    ))?;
-    Ok(())
-}
-
-fn charge_width(meter: &mut Meter, point: ChargePoint, width: IeeeWidth) -> Result<(), Stop> {
-    meter.charge(Charge::new(point).size(LimitKind::IntegerBits, width_bits(width)))?;
-    Ok(())
-}
-
-fn charge_exact_result(meter: &mut Meter, max_part_bits: u64) -> Result<(), Stop> {
-    meter.charge(
-        Charge::new(ChargePoint::IeeeExactIntermediate).size(LimitKind::IntegerBits, max_part_bits),
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn charge_operand_bits<E>(
+    meter: &mut Meter,
+    integer_bits: u64,
+    arity: u64,
+    funding: &mut Funding<'_, E>,
+) -> Result<(), crate::scalar_funding::Failure<E>> {
+    Meter::charge_units_funded(
+        meter,
+        UnitsCharge::two(
+            ChargePoint::IeeeOperands,
+            (LimitKind::IntegerBits, integer_bits),
+            (LimitKind::ValueOccurrences, arity),
+        ),
+        funding,
     )?;
     Ok(())
 }
 
-fn charge_result(meter: &mut Meter) -> Result<(), Stop> {
-    meter.charge_units(UnitsCharge::new(ChargePoint::IeeeResultRetain).results(1))?;
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn charge_width<E>(
+    meter: &mut Meter,
+    point: ChargePoint,
+    width: IeeeWidth,
+    funding: &mut Funding<'_, E>,
+) -> Result<(), crate::scalar_funding::Failure<E>> {
+    Meter::charge_funded(
+        meter,
+        Charge::new(point).size(LimitKind::IntegerBits, width_bits(width)),
+        funding,
+    )?;
+    Ok(())
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn charge_exact_result<E>(
+    meter: &mut Meter,
+    max_part_bits: u64,
+    funding: &mut Funding<'_, E>,
+) -> Result<(), crate::scalar_funding::Failure<E>> {
+    Meter::charge_funded(
+        meter,
+        Charge::new(ChargePoint::IeeeExactIntermediate).size(LimitKind::IntegerBits, max_part_bits),
+        funding,
+    )?;
+    Ok(())
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn charge_result<E>(
+    meter: &mut Meter,
+    funding: &mut Funding<'_, E>,
+) -> Result<(), crate::scalar_funding::Failure<E>> {
+    Meter::charge_units_funded(
+        meter,
+        UnitsCharge::new(ChargePoint::IeeeResultRetain).results(1),
+        funding,
+    )?;
     Ok(())
 }
 
@@ -1121,17 +1301,20 @@ impl Operand {
     }
 }
 
-fn arithmetic(
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn arithmetic<E>(
     operation: IeeeOperation,
     width: IeeeWidth,
     rounding: RoundingMode,
     meter: &mut Meter,
-) -> Result<IeeeResult, Stop> {
+    funding: &mut Funding<'_, E>,
+) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
     let format = width.format();
-    charge_operands(meter, width, operation.arity())?;
+    charge_operands(meter, width, operation.arity(), funding)?;
+    funding.work(1)?;
     let provenance = IeeeProvenance { width, rounding };
     if let IeeeOperation::Negate(value) = operation {
-        charge_result(meter)?;
+        charge_result(meter, funding)?;
         return Ok(IeeeResult {
             value: IeeeValue {
                 width,
@@ -1162,11 +1345,13 @@ fn arithmetic(
     }
     .unwrap_or_else(Plan::Classified);
     match plan {
-        Plan::Classified(classified) => retain_classified(meter, classified, width, provenance),
+        Plan::Classified(classified) => {
+            retain_classified(meter, classified, width, provenance, funding)
+        }
         Plan::Finite(finite) => {
-            charge_width(meter, ChargePoint::IeeeExactIntermediate, width)?;
-            let exact = finite.exact(format, rounding);
-            finish_rounding(meter, exact, width, rounding)
+            charge_width(meter, ChargePoint::IeeeExactIntermediate, width, funding)?;
+            let exact = finite.exact(format, rounding, funding)?;
+            finish_rounding(meter, exact, width, rounding, funding)
         }
     }
 }
@@ -1204,13 +1389,15 @@ fn classify<const N: usize>(
     }
 }
 
-fn retain_classified(
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn retain_classified<E>(
     meter: &mut Meter,
     classified: Classified,
     width: IeeeWidth,
     provenance: IeeeProvenance,
-) -> Result<IeeeResult, Stop> {
-    charge_result(meter)?;
+    funding: &mut Funding<'_, E>,
+) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
+    charge_result(meter, funding)?;
     Ok(IeeeResult {
         value: IeeeValue {
             width,
@@ -1222,13 +1409,17 @@ fn retain_classified(
 }
 
 /// Charge `ieee.round`, round once, apply strict `exact`, then retain.
-fn finish_rounding(
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn finish_rounding<E>(
     meter: &mut Meter,
     exact: Exact,
     width: IeeeWidth,
     rounding: RoundingMode,
-) -> Result<IeeeResult, Stop> {
-    charge_width(meter, ChargePoint::IeeeRound, width)?;
+    funding: &mut Funding<'_, E>,
+) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
+    charge_width(meter, ChargePoint::IeeeRound, width, funding)?;
+    // Rounding uses only fixed-size bits/flags and bounded format fields.
+    funding.work(1)?;
     let (bits, flags) = round(width.format(), exact, rounding);
     // `value-accounting.md`: strict `exact` refuses after `ieee.round` and
     // before `ieee.result-retain`.
@@ -1236,9 +1427,10 @@ fn finish_rounding(
         return Err(Stop::Refused(Refusal::IeeeNotExact {
             target: width,
             would_be: flags,
-        }));
+        })
+        .into());
     }
-    charge_result(meter)?;
+    charge_result(meter, funding)?;
     Ok(IeeeResult {
         value: IeeeValue { width, bits },
         flags,
@@ -1404,103 +1596,118 @@ impl Approximation {
     ///
     /// `scaled(target)` must return `floor(x / 2^target)` and whether that
     /// quotient is exact.
-    fn on_grid(format: Format, log2: i64, scaled: impl FnOnce(i64) -> (BigUint, bool)) -> Self {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    fn on_grid<E>(
+        format: Format,
+        log2: i64,
+        funding: &mut Funding<'_, E>,
+        scaled: impl FnOnce(
+            i64,
+            &mut Funding<'_, E>,
+        ) -> Result<(Integer, bool), crate::ValueFundingError<E>>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        funding.work(1)?;
         let above = log2 - format.fraction() - format.quantum_min();
         let (quantum, index) = if above > 0 {
             (log2 - format.fraction(), above.unsigned_abs())
         } else {
             (format.quantum_min(), 0)
         };
-        let (q, exact) = scaled(quantum - 2);
-        // Proof that `q` fits: `x < 2^(log2 + 1)`, and both branches above
-        // give `quantum ≥ log2 - p` (the first with equality, the second
-        // because `above ≤ 0`). So `q ≤ x / 2^(quantum - 2) < 2^(p + 3)`,
-        // and `p ≤ 52` bounds it by `2^55`.
-        let q = u64::try_from(q).expect("q < 2^(p+3) by the grid choice above");
-        Self {
+        let (q, exact) = scaled(quantum - 2, funding)?;
+        // The grid gives q < 2^(p+3), with p<=52; native conversion is bounded.
+        funding.work(1)?;
+        let q = q.to_u64().expect("q < 2^(p+3) by the grid choice");
+        Ok(Self {
             q,
             sticky: !exact,
             index,
             log2,
-        }
+        })
     }
 }
 
-fn signed_dyadic(operand: Operand) -> (BigInt, i64) {
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn signed_dyadic(operand: Operand) -> (Integer, i64) {
     match operand {
         Operand::Finite(finite) => {
-            let magnitude = BigInt::from(finite.significand);
+            let magnitude = i128::from(finite.significand);
             (
-                if finite.negative {
+                Integer::from(if finite.negative {
                     -magnitude
                 } else {
                     magnitude
-                },
+                }),
                 finite.exponent,
             )
         }
-        Operand::Zero { .. } | Operand::Infinite { .. } => (BigInt::zero(), 0),
+        Operand::Zero { .. } | Operand::Infinite { .. } => (Integer::zero(), 0),
     }
 }
 
-/// Bit length of a `u64`, in the signed exponent domain.
 fn bit_length(value: u64) -> i64 {
     i64::from(u64::BITS - value.leading_zeros())
 }
 
 impl FiniteOperation {
-    fn exact(self, format: Format, rounding: RoundingMode) -> Exact {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    fn exact<E>(
+        self,
+        format: Format,
+        rounding: RoundingMode,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Exact, crate::ValueFundingError<E>> {
+        funding.work(1)?;
         match self {
-            Self::Add(a, b) => sum(format, rounding, dyadic_term(a), dyadic_term(b)),
+            Self::Add(a, b) => sum(format, rounding, dyadic_term(a), dyadic_term(b), funding),
             Self::Multiply(a, b) => {
                 let negative = a.negative() != b.negative();
                 let ((x, ex), (y, ey)) = (signed_dyadic(a), signed_dyadic(b));
-                real_from(format, negative, x * y, ex + ey)
+                let value = funding.multiply(&x, &y)?;
+                real_from(format, negative, value, ex + ey, funding)
             }
             Self::Divide(a, divisor) => {
                 let negative = a.negative() != divisor.negative;
                 match a {
-                    Operand::Finite(dividend) => Exact::Real {
+                    Operand::Finite(dividend) => Ok(Exact::Real {
                         negative,
                         approximation: approximate(
-                            &BigUint::from(dividend.significand),
-                            &BigUint::from(divisor.significand),
+                            &Integer::from(dividend.significand),
+                            &Integer::from(divisor.significand),
                             dividend.exponent - divisor.exponent,
                             format,
-                        ),
-                    },
-                    Operand::Zero { .. } | Operand::Infinite { .. } => Exact::Zero { negative },
+                            funding,
+                        )?,
+                    }),
+                    Operand::Zero { .. } | Operand::Infinite { .. } => Ok(Exact::Zero { negative }),
                 }
             }
             Self::SquareRoot(a) => match a {
-                Operand::Finite(finite) => Exact::Real {
+                Operand::Finite(finite) => Ok(Exact::Real {
                     negative: false,
-                    approximation: square_root(format, finite),
-                },
+                    approximation: square_root(format, finite, funding)?,
+                }),
                 Operand::Zero { negative } | Operand::Infinite { negative } => {
-                    Exact::Zero { negative }
+                    Ok(Exact::Zero { negative })
                 }
             },
             Self::FusedMultiplyAdd(a, b, c) => {
                 let ((x, ex), (y, ey)) = (signed_dyadic(a), signed_dyadic(b));
                 let product = Term {
                     negative: a.negative() != b.negative(),
-                    value: x * y,
+                    value: funding.multiply(&x, &y)?,
                     exponent: ex + ey,
                 };
-                sum(format, rounding, product, dyadic_term(c))
+                sum(format, rounding, product, dyadic_term(c), funding)
             }
         }
     }
 }
 
-/// A signed exact dyadic `value × 2^exponent` whose zero carries an IEEE sign.
 struct Term {
     negative: bool,
-    value: BigInt,
+    value: Integer,
     exponent: i64,
 }
-
 fn dyadic_term(operand: Operand) -> Term {
     let (value, exponent) = signed_dyadic(operand);
     Term {
@@ -1510,131 +1717,174 @@ fn dyadic_term(operand: Operand) -> Term {
     }
 }
 
-fn sum(format: Format, rounding: RoundingMode, left: Term, right: Term) -> Exact {
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn sum<E>(
+    format: Format,
+    rounding: RoundingMode,
+    left: Term,
+    right: Term,
+    funding: &mut Funding<'_, E>,
+) -> Result<Exact, crate::ValueFundingError<E>> {
+    funding.work(1)?;
     if left.value.is_zero() && right.value.is_zero() {
         let negative = if left.negative == right.negative {
             left.negative
         } else {
             rounding == RoundingMode::TowardNegative
         };
-        return Exact::Zero { negative };
+        return Ok(Exact::Zero { negative });
     }
     let exponent = left.exponent.min(right.exponent);
-    let align = |term: Term| term.value << (term.exponent - exponent).unsigned_abs();
-    let total = align(left) + align(right);
+    let left = funding.shift_left(&left.value, (left.exponent - exponent).unsigned_abs())?;
+    let right = funding.shift_left(&right.value, (right.exponent - exponent).unsigned_abs())?;
+    let total = funding.add(&left, &right)?;
+    funding.work(1)?;
     if total.is_zero() {
-        return Exact::Zero {
+        return Ok(Exact::Zero {
             negative: rounding == RoundingMode::TowardNegative,
-        };
+        });
     }
-    let negative = total.sign() == Sign::Minus;
-    real_from(format, negative, total, exponent)
+    let negative = total.is_negative();
+    real_from(format, negative, total, exponent, funding)
 }
 
-fn real_from(format: Format, negative: bool, value: BigInt, exponent: i64) -> Exact {
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn real_from<E>(
+    format: Format,
+    negative: bool,
+    value: Integer,
+    exponent: i64,
+    funding: &mut Funding<'_, E>,
+) -> Result<Exact, crate::ValueFundingError<E>> {
+    funding.work(1)?;
     if value.is_zero() {
-        return Exact::Zero { negative };
+        return Ok(Exact::Zero { negative });
     }
-    Exact::Real {
+    let magnitude = funding.absolute(&value)?;
+    Ok(Exact::Real {
         negative,
-        approximation: approximate(value.magnitude(), &BigUint::one(), exponent, format),
-    }
+        approximation: approximate(&magnitude, &Integer::one(), exponent, format, funding)?,
+    })
 }
 
-/// Approximate the positive real `numerator / denominator × 2^exponent`.
-///
-/// Bit lengths of arbitrary exact inputs are compared in `i128`, where they
-/// cannot overflow. A real whose logarithm lies outside the format's rounding
-/// range is replaced by a representative with the identical rounded result:
-/// beyond `2^(emax+2)` every direction overflows exactly as for `2^(emax+2)`
-/// plus a sticky fraction, and below `2^(quantum_min-2)` every direction
-/// rounds exactly as for a sticky fraction of that quantum.
-fn approximate(
-    numerator: &BigUint,
-    denominator: &BigUint,
+/// The same bounded-grid approximation uses shared fallible Integer operations;
+/// no BigInt cache or private allocation is materialized for a borrowed input.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn approximate<E>(
+    numerator: &Integer,
+    denominator: &Integer,
     exponent: i64,
     format: Format,
-) -> Approximation {
-    let difference = i128::from(numerator.bits()) - i128::from(denominator.bits());
-    let shift = difference.unsigned_abs();
+    funding: &mut Funding<'_, E>,
+) -> Result<Approximation, crate::ValueFundingError<E>> {
+    funding.work(1)?;
+    let difference =
+        i128::from(numerator.magnitude_bits()) - i128::from(denominator.magnitude_bits());
+    let shift = u64::try_from(difference.unsigned_abs())
+        .expect("difference of two u64 bit counts fits u64");
     let at_least = if difference >= 0 {
-        *numerator >= denominator << shift
+        let shifted = funding.shift_left(denominator, shift)?;
+        numerator.compare_funded(&shifted, funding)?.is_ge()
     } else {
-        numerator << shift >= *denominator
+        let shifted = funding.shift_left(numerator, shift)?;
+        shifted.compare_funded(denominator, funding)?.is_ge()
     };
     let log2 = if at_least { difference } else { difference - 1 } + i128::from(exponent);
     let (least, greatest) = (format.quantum_min() - 3, format.emax() + 2);
     match i64::try_from(log2) {
         Ok(log2) if log2 > least && log2 < greatest => {
-            Approximation::on_grid(format, log2, |target| {
+            Approximation::on_grid(format, log2, funding, |target, funding| {
                 let scale = exponent - target;
-                let (scaled_numerator, scaled_denominator) = if scale >= 0 {
-                    (numerator << scale.unsigned_abs(), denominator.clone())
+                let (n, d) = if scale >= 0 {
+                    (
+                        funding.shift_left(numerator, scale.unsigned_abs())?,
+                        funding.copy_integer(denominator)?,
+                    )
                 } else {
-                    (numerator.clone(), denominator << scale.unsigned_abs())
+                    (
+                        funding.copy_integer(numerator)?,
+                        funding.shift_left(denominator, scale.unsigned_abs())?,
+                    )
                 };
-                let (q, remainder) = scaled_numerator.div_rem(&scaled_denominator);
-                (q, remainder.is_zero())
+                let divisor = NonZeroInteger::from_proven_nonzero(&d);
+                let (q, remainder) = funding.divide_floor(&n, divisor)?;
+                funding.work(1)?;
+                Ok((q, remainder.is_zero()))
             })
         }
-        Ok(log2) if log2 <= least => tiny(format),
-        Ok(_) => huge(format),
-        Err(_) if log2 < 0 => tiny(format),
-        Err(_) => huge(format),
+        Ok(log2) if log2 <= least => tiny(format, funding),
+        Ok(_) => huge(format, funding),
+        Err(_) if log2 < 0 => tiny(format, funding),
+        Err(_) => huge(format, funding),
     }
 }
 
-/// A sticky fraction of `2^(quantum_min - 2)`: rounds like any smaller real.
-fn tiny(format: Format) -> Approximation {
-    Approximation::on_grid(format, format.quantum_min() - 3, |_| {
-        (BigUint::zero(), false)
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn tiny<E>(
+    format: Format,
+    funding: &mut Funding<'_, E>,
+) -> Result<Approximation, crate::ValueFundingError<E>> {
+    Approximation::on_grid(format, format.quantum_min() - 3, funding, |_, _| {
+        Ok((Integer::zero(), false))
+    })
+}
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn huge<E>(
+    format: Format,
+    funding: &mut Funding<'_, E>,
+) -> Result<Approximation, crate::ValueFundingError<E>> {
+    Approximation::on_grid(format, format.emax() + 2, funding, |_, _| {
+        Ok((Integer::from(1_u64 << (format.fraction_bits + 2)), false))
     })
 }
 
-/// `2^(emax+2)` plus a sticky fraction: overflows like any larger real.
-fn huge(format: Format) -> Approximation {
-    Approximation::on_grid(format, format.emax() + 2, |_| {
-        (BigUint::one() << (format.fraction_bits + 2), false)
-    })
-}
-
-fn integer_square_root(value: &BigUint) -> BigUint {
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn integer_square_root<E>(
+    value: &Integer,
+    funding: &mut Funding<'_, E>,
+) -> Result<Integer, crate::ValueFundingError<E>> {
+    funding.work(1)?;
     if value.is_zero() {
-        return BigUint::zero();
+        return Ok(Integer::zero());
     }
-    // `value < 2^bits`, so `2^(bits/2 + 1)` is above its square root and
-    // Newton's iteration descends to the floor.
-    let mut estimate = BigUint::one() << (value.bits() / 2 + 1);
+    let mut estimate = funding.shift_left(&Integer::one(), value.magnitude_bits() / 2 + 1)?;
+    let two = Integer::from(2_i64);
     loop {
-        let next = (&estimate + value / &estimate) >> 1_u32;
-        if next >= estimate {
-            return estimate;
+        funding.work(1)?;
+        let divisor = NonZeroInteger::from_proven_nonzero(&estimate);
+        let (quotient, _) = funding.divide_floor(value, divisor)?;
+        let sum = funding.add(&estimate, &quotient)?;
+        let (next, _) = funding.divide_floor(&sum, NonZeroInteger::from_proven_nonzero(&two))?;
+        if next.compare_funded(&estimate, funding)?.is_ge() {
+            return Ok(estimate);
         }
         estimate = next;
     }
 }
 
-/// Approximate `sqrt(significand × 2^exponent)` of a positive finite operand.
-///
-/// For `y` in `[2^L, 2^(L+1))` the root's logarithm floor is `floor(L/2)`, and
-/// `floor(sqrt(y)) = isqrt(floor(y))`, so the quotient needs only integers.
-fn square_root(format: Format, operand: Finite) -> Approximation {
-    let radicand = BigUint::from(operand.significand);
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn square_root<E>(
+    format: Format,
+    operand: Finite,
+    funding: &mut Funding<'_, E>,
+) -> Result<Approximation, crate::ValueFundingError<E>> {
+    let radicand = Integer::from(operand.significand);
     let log2 = (bit_length(operand.significand) - 1 + operand.exponent).div_euclid(2);
-    Approximation::on_grid(format, log2, |target| {
-        // `root / 2^target = sqrt(radicand × 2^(exponent - 2·target))`.
+    Approximation::on_grid(format, log2, funding, |target, funding| {
         let scale = operand.exponent - 2 * target;
         let shift = scale.unsigned_abs();
         let (whole, dropped) = if scale >= 0 {
-            (&radicand << shift, false)
+            (funding.shift_left(&radicand, shift)?, false)
         } else {
-            let whole = &radicand >> shift;
-            let dropped = &whole << shift != radicand;
+            let whole = funding.shift_right(&radicand, shift)?;
+            let lifted = funding.shift_left(&whole, shift)?;
+            let dropped = lifted.compare_funded(&radicand, funding)?.is_ne();
             (whole, dropped)
         };
-        let q = integer_square_root(&whole);
-        let exact = !dropped && &q * &q == whole;
-        (q, exact)
+        let q = integer_square_root(&whole, funding)?;
+        let squared = funding.multiply(&q, &q)?;
+        let exact = !dropped && squared.compare_funded(&whole, funding)?.is_eq();
+        Ok((q, exact))
     })
 }
 
@@ -1728,13 +1978,16 @@ fn round(format: Format, exact: Exact, rounding: RoundingMode) -> (u64, IeeeFlag
     (bits, flags)
 }
 
-fn convert_width(
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn convert_width<E>(
     value: IeeeValue,
     target: IeeeWidth,
     rounding: RoundingMode,
     meter: &mut Meter,
-) -> Result<IeeeResult, Stop> {
-    charge_operands(meter, value.width, 1)?;
+    funding: &mut Funding<'_, E>,
+) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
+    charge_operands(meter, value.width, 1, funding)?;
+    funding.work(1)?;
     let (source, format) = (value.width.format(), target.format());
     let provenance = IeeeProvenance {
         width: target,
@@ -1753,7 +2006,8 @@ fn convert_width(
                 return Err(Stop::Refused(Refusal::IeeeNanPayloadNotRepresentable {
                     target,
                     source: value.width,
-                }));
+                })
+                .into());
             }
             Classified {
                 bits: format.sign(negative) | format.canonical_nan() | payload,
@@ -1766,24 +2020,25 @@ fn convert_width(
         }
         Class::Infinite { negative } => Classified::exact(format.infinity(negative)),
         Class::Zero { negative } => {
-            charge_width(meter, ChargePoint::IeeeExactIntermediate, target)?;
-            return finish_rounding(meter, Exact::Zero { negative }, target, rounding);
+            charge_width(meter, ChargePoint::IeeeExactIntermediate, target, funding)?;
+            return finish_rounding(meter, Exact::Zero { negative }, target, rounding, funding);
         }
         Class::Finite(finite) => {
-            charge_width(meter, ChargePoint::IeeeExactIntermediate, target)?;
+            charge_width(meter, ChargePoint::IeeeExactIntermediate, target, funding)?;
             let exact = Exact::Real {
                 negative: finite.negative,
                 approximation: approximate(
-                    &BigUint::from(finite.significand),
-                    &BigUint::one(),
+                    &Integer::from(finite.significand),
+                    &Integer::one(),
                     finite.exponent,
                     format,
-                ),
+                    funding,
+                )?,
             };
-            return finish_rounding(meter, exact, target, rounding);
+            return finish_rounding(meter, exact, target, rounding, funding);
         }
     };
-    retain_classified(meter, classified, target, provenance)
+    retain_classified(meter, classified, target, provenance, funding)
 }
 
 #[cfg(test)]

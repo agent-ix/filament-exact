@@ -84,12 +84,10 @@ impl<'a> Sort<'a> {
         funding: &mut Funding<'_, E>,
     ) -> Result<Self, ValueFundingError<E>> {
         let mut source = Vec::new();
-        funding.reserve(&mut source, entries.len())?;
         for entry in entries {
             funding.push(&mut source, entry)?;
         }
-        let mut output = Vec::new();
-        funding.reserve(&mut output, entries.len())?;
+        let output = Vec::new();
         Ok(Self {
             source,
             output,
@@ -103,9 +101,34 @@ impl<'a> Sort<'a> {
         })
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-11")]
+    fn emit<E>(
+        &mut self,
+        source: usize,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<(), ValueFundingError<E>> {
+        // The merge positions give the output offset without another cursor.
+        // After the first pass both buffers already own all initialized slots.
+        let target = self.left + (self.right - self.middle);
+        let entry = self.source[source];
+        if let Some(slot) = self.output.get_mut(target) {
+            funding.work(1)?;
+            *slot = entry;
+            Ok(())
+        } else {
+            funding.push(&mut self.output, entry)
+        }
+    }
+
     // Each merge comparison is an ordinary engine task. Nested map keys never
     // enter another native invocation of the engine.
-    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-5")]
+    #[implements(
+        "FR-418-AC-1",
+        "FR-418-AC-2",
+        "FR-418-AC-4",
+        "FR-418-AC-5",
+        "FR-418-AC-11"
+    )]
     fn advance<E>(
         mut self,
         result: Option<Ordering>,
@@ -118,16 +141,13 @@ impl<'a> Sort<'a> {
                 *sorted = None;
                 return Ok(None);
             };
-            let at = if order.is_le() {
-                let at = self.left;
+            if order.is_le() {
+                self.emit(self.left, funding)?;
                 self.left += 1;
-                at
             } else {
-                let at = self.right;
+                self.emit(self.right, funding)?;
                 self.right += 1;
-                at
-            };
-            funding.push(&mut self.output, self.source[at])?;
+            }
             self.waiting = false;
         }
         loop {
@@ -144,10 +164,10 @@ impl<'a> Sort<'a> {
                 return Ok(Some(Ordering::Equal));
             }
             if self.left < self.middle {
-                funding.push(&mut self.output, self.source[self.left])?;
+                self.emit(self.left, funding)?;
                 self.left += 1;
             } else if self.right < self.end {
-                funding.push(&mut self.output, self.source[self.right])?;
+                self.emit(self.right, funding)?;
                 self.right += 1;
             } else if self.start < self.source.len() {
                 self.left = self.start;
@@ -160,7 +180,6 @@ impl<'a> Sort<'a> {
                 self.start = self.end;
             } else {
                 core::mem::swap(&mut self.source, &mut self.output);
-                self.output.clear();
                 self.width = self.width.saturating_mul(2);
                 self.start = 0;
                 self.left = 0;
@@ -208,9 +227,13 @@ pub fn compare_keys_with_funding<E>(
     )
 }
 
-#[implements("FR-418-AC-1")]
-pub(crate) fn compare_membership_keys(left: &Value, right: &Value) -> Option<Ordering> {
-    permitting(|funding| compare_keys_with_relation(left, right, KeyRelation::Membership, funding))
+#[implements("FR-418-AC-1", "FR-418-AC-2")]
+pub(crate) fn compare_membership_keys_funded<E>(
+    left: &Value,
+    right: &Value,
+    funding: &mut Funding<'_, E>,
+) -> Result<Option<Ordering>, ValueFundingError<E>> {
+    compare_keys_with_relation(left, right, KeyRelation::Membership, funding)
 }
 
 #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
@@ -220,6 +243,12 @@ fn compare_keys_with_relation<'a, E>(
     relation: KeyRelation,
     funding: &mut Funding<'_, E>,
 ) -> Result<Option<Ordering>, ValueFundingError<E>> {
+    #[cfg(test)]
+    KEY_COMPARISONS.with(|count| {
+        if let Some(previous) = count.get() {
+            count.set(Some(previous + 1));
+        }
+    });
     let mut tasks = Vec::new();
     funding.push(&mut tasks, Task::Values(left, right, relation))?;
     let mut result = Some(Ordering::Equal);
@@ -464,6 +493,28 @@ fn leaf<'a, E>(
         _ => return Ok(None),
     };
     Ok(Some(order))
+}
+
+// Test-only observation of the actual key engine. It cannot affect admission,
+// choose a relation or select the equality/matching algorithm.
+#[cfg(test)]
+std::thread_local! {
+    static KEY_COMPARISONS: core::cell::Cell<Option<usize>> = const { core::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn observe_key_comparisons<T>(operation: impl FnOnce() -> T) -> (T, usize) {
+    struct Restore(Option<usize>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            KEY_COMPARISONS.with(|count| count.set(self.0));
+        }
+    }
+    let restore = Restore(KEY_COMPARISONS.with(|count| count.replace(Some(0))));
+    let result = operation();
+    let comparisons = KEY_COMPARISONS.with(|count| count.get().expect("observation is active"));
+    drop(restore);
+    (result, comparisons)
 }
 
 #[cfg(test)]

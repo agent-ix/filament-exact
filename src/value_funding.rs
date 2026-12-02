@@ -17,6 +17,23 @@ pub enum ValueFundingRequest {
         /// Number of steps admitted by this request.
         units: u64,
     },
+    /// Actual newly initialized numeric length, independent of capacity.
+    InitializeInteger {
+        /// Already initialized prefix of this buffer, zero for a whole copy.
+        previous_limbs32: usize,
+        /// Newly initialized base-2^32 limbs, including high-zero work limbs.
+        /// For 64-bit logical limbs charge the difference between rounded
+        /// previous-plus-new and previous lengths, times eight bytes.
+        initialized_limbs32: usize,
+    },
+    /// Actual newly initialized nonnumeric native buffer length. Container
+    /// entries describe newly occupied native slots; separately owned child
+    /// buffers have their own events. Moving an owned value or replacing an
+    /// initialized slot does not initialize its retained length again.
+    InitializePayload {
+        /// Bytes initialized, excluding an existing prefix moved during growth.
+        initialized_bytes: usize,
+    },
     /// The full size of the next native storage block.
     Reserve {
         /// Bytes requested from the allocator, without refunds on release.
@@ -26,6 +43,18 @@ pub enum ValueFundingRequest {
 
 /// Original caller refusal, impossible capacity, or admitted allocator failure.
 pub type ValueFundingError<E> = IdentityCopyError<E>;
+
+/// Compare borrowed octets in native lexicographic order through the caller's
+/// original policy. Each byte and the final length comparison is admitted
+/// before execution; no owned string or value wrapper is constructed.
+#[implements("FR-418-AC-2", "FR-418-AC-6")]
+pub fn compare_bytes_with_funding<E>(
+    left: &[u8],
+    right: &[u8],
+    before: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>,
+) -> Result<Ordering, ValueFundingError<E>> {
+    Funding::new(before).bytes(left, right)
+}
 
 pub(crate) struct Funding<'a, E> {
     policy: &'a mut dyn FnMut(ValueFundingRequest) -> Result<(), E>,
@@ -40,7 +69,229 @@ impl<'a, E> Funding<'a, E> {
         }
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-3")]
+    #[implements("FR-418-AC-11")]
+    pub(crate) fn initialize_payload(
+        &mut self,
+        initialized_bytes: usize,
+    ) -> Result<(), ValueFundingError<E>> {
+        (self.policy)(ValueFundingRequest::InitializePayload { initialized_bytes })
+            .map_err(IdentityCopyError::Policy)
+    }
+    #[implements("FR-418-AC-11")]
+    pub(crate) fn initialize_integer(
+        &mut self,
+        previous_limbs32: usize,
+        initialized_limbs32: usize,
+    ) -> Result<(), ValueFundingError<E>> {
+        (self.policy)(ValueFundingRequest::InitializeInteger {
+            previous_limbs32,
+            initialized_limbs32,
+        })
+        .map_err(IdentityCopyError::Policy)
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    pub(crate) fn absolute(
+        &mut self,
+        value: &crate::Integer,
+    ) -> Result<crate::Integer, ValueFundingError<E>> {
+        self.work(1)?;
+        let mut adapter = NumericReservation {
+            funding: self,
+            failure: None,
+        };
+        let result = value.abs_reserved(&mut adapter);
+        adapter.finish(result)
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    pub(crate) fn shift_left(
+        &mut self,
+        value: &crate::Integer,
+        shift: u64,
+    ) -> Result<crate::Integer, ValueFundingError<E>> {
+        self.work(1)?;
+        if value.is_zero() {
+            return Ok(crate::Integer::zero());
+        }
+        let factor = self.power(&crate::Integer::from(2_i64), shift)?;
+        self.multiply(value, &factor)
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    pub(crate) fn shift_right(
+        &mut self,
+        value: &crate::Integer,
+        shift: u64,
+    ) -> Result<crate::Integer, ValueFundingError<E>> {
+        self.work(1)?;
+        if !value.is_negative() && shift >= value.magnitude_bits() {
+            return Ok(crate::Integer::zero());
+        }
+        let factor = self.power(&crate::Integer::from(2_i64), shift)?;
+        let divisor = crate::NonZeroInteger::from_proven_nonzero(&factor);
+        self.divide_floor(value, divisor)
+            .map(|(quotient, _)| quotient)
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    pub(crate) fn boxed<T>(
+        &mut self,
+        value: T,
+    ) -> Result<alloc::boxed::Box<T>, ValueFundingError<E>> {
+        let bytes = core::mem::size_of::<T>();
+        self.work(1)?;
+        // The already initialized value moves into Box; this is not another
+        // initialization or adoption of its payload.
+        if bytes != 0 {
+            self.block(bytes)?;
+        }
+        trybox::or_drop(value).map_err(|_| IdentityCopyError::Allocation { requested: bytes })
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    pub(crate) fn add(
+        &mut self,
+        left: &crate::Integer,
+        right: &crate::Integer,
+    ) -> Result<crate::Integer, ValueFundingError<E>> {
+        let mut adapter = NumericReservation {
+            funding: self,
+            failure: None,
+        };
+        let result = left.add_reserved(right, &mut adapter);
+        adapter.finish(result)
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    pub(crate) fn subtract(
+        &mut self,
+        left: &crate::Integer,
+        right: &crate::Integer,
+    ) -> Result<crate::Integer, ValueFundingError<E>> {
+        let mut adapter = NumericReservation {
+            funding: self,
+            failure: None,
+        };
+        let result = left.sub_reserved(right, &mut adapter);
+        adapter.finish(result)
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    pub(crate) fn copy_rational(
+        &mut self,
+        value: &crate::Rational,
+    ) -> Result<crate::Rational, ValueFundingError<E>> {
+        let mut adapter = NumericReservation {
+            funding: self,
+            failure: None,
+        };
+        let result = value.try_clone_with_budget(&mut adapter);
+        adapter.finish(result)
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    pub(crate) fn copy_unit(
+        &mut self,
+        value: &crate::UnitId,
+    ) -> Result<crate::UnitId, ValueFundingError<E>> {
+        let mut adapter = NumericReservation {
+            funding: self,
+            failure: None,
+        };
+        let result = value.try_clone_with_budget(&mut adapter);
+        adapter.finish(result)
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    pub(crate) fn copy_decimal(
+        &mut self,
+        value: &crate::Decimal,
+    ) -> Result<crate::Decimal, ValueFundingError<E>> {
+        let mut adapter = NumericReservation {
+            funding: self,
+            failure: None,
+        };
+        let result = value.try_clone_with_budget(&mut adapter);
+        adapter.finish(result)
+    }
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    pub(crate) fn copy_quantity(
+        &mut self,
+        value: &crate::Quantity,
+    ) -> Result<crate::Quantity, ValueFundingError<E>> {
+        let mut adapter = NumericReservation {
+            funding: self,
+            failure: None,
+        };
+        let result = value.try_clone_with_budget(&mut adapter);
+        adapter.finish(result)
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    pub(crate) fn copy_integer(
+        &mut self,
+        value: &crate::Integer,
+    ) -> Result<crate::Integer, ValueFundingError<E>> {
+        let mut adapter = NumericReservation {
+            funding: self,
+            failure: None,
+        };
+        let result = value.try_clone_with_budget(&mut adapter);
+        adapter.finish(result)
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    pub(crate) fn divide_floor(
+        &mut self,
+        value: &crate::Integer,
+        by: crate::NonZeroInteger<'_>,
+    ) -> Result<(crate::Integer, crate::Integer), ValueFundingError<E>> {
+        let mut adapter = NumericReservation {
+            funding: self,
+            failure: None,
+        };
+        let result = value.div_mod_floor_reserved(by, &mut adapter);
+        adapter.finish(result)
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    pub(crate) fn power(
+        &mut self,
+        base: &crate::Integer,
+        exponent: u64,
+    ) -> Result<crate::Integer, ValueFundingError<E>> {
+        self.power_integer(base, &crate::Integer::from(exponent))
+    }
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    pub(crate) fn power_integer(
+        &mut self,
+        base: &crate::Integer,
+        exponent: &crate::Integer,
+    ) -> Result<crate::Integer, ValueFundingError<E>> {
+        let mut adapter = NumericReservation {
+            funding: self,
+            failure: None,
+        };
+        let result = base.pow_reserved(exponent, &mut adapter);
+        adapter.finish(result)
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    pub(crate) fn multiply(
+        &mut self,
+        left: &crate::Integer,
+        right: &crate::Integer,
+    ) -> Result<crate::Integer, ValueFundingError<E>> {
+        let mut adapter = NumericReservation {
+            funding: self,
+            failure: None,
+        };
+        let result = left.mul_reserved(right, &mut adapter);
+        adapter.finish(result)
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-3", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn work(&mut self, units: u64) -> Result<(), ValueFundingError<E>> {
         (self.policy)(ValueFundingRequest::Work { units }).map_err(IdentityCopyError::Policy)
     }
@@ -76,13 +327,84 @@ impl<'a, E> Funding<'a, E> {
             .map_err(|_| IdentityCopyError::Allocation { requested: bytes })
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    pub(crate) fn vector<T>(
+        &mut self,
+        initialized_len: usize,
+    ) -> Result<Vec<T>, ValueFundingError<E>> {
+        let bytes = array_bytes::<T>(initialized_len).map_err(retype)?;
+        let mut values = Vec::new();
+        if initialized_len != 0 {
+            self.initialize_payload(bytes)?;
+            self.reserve(&mut values, initialized_len)?;
+        }
+        Ok(values)
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    pub(crate) fn sorted_indices<F>(
+        &mut self,
+        count: usize,
+        mut compare: impl FnMut(usize, usize, &mut Self) -> Result<Ordering, F>,
+    ) -> Result<Vec<usize>, F>
+    where
+        F: From<ValueFundingError<E>>,
+    {
+        let mut source = Vec::new();
+        let mut output = Vec::new();
+        for index in 0..count {
+            self.push(&mut source, index)?;
+            self.push(&mut output, 0)?;
+        }
+        let mut width = 1_usize;
+        while width < count {
+            let mut start = 0;
+            while start < count {
+                let middle = start.saturating_add(width).min(count);
+                let end = middle.saturating_add(width).min(count);
+                let (mut left, mut right) = (start, middle);
+                for target in &mut output[start..end] {
+                    self.work(1)?;
+                    let take_left = left < middle
+                        && (right == end
+                            || compare(source[left], source[right], self)? != Ordering::Greater);
+                    *target = if take_left {
+                        let value = source[left];
+                        left += 1;
+                        value
+                    } else {
+                        let value = source[right];
+                        right += 1;
+                        value
+                    };
+                }
+                start = end;
+            }
+            core::mem::swap(&mut source, &mut output);
+            width = width.saturating_mul(2);
+        }
+        Ok(source)
+    }
+
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn push<T>(
         &mut self,
         values: &mut Vec<T>,
         value: T,
     ) -> Result<(), ValueFundingError<E>> {
+        self.prepare_push(values)?;
+        values.push(value);
+        Ok(())
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    pub(crate) fn prepare_push<T>(
+        &mut self,
+        values: &mut Vec<T>,
+    ) -> Result<(), ValueFundingError<E>> {
         self.work(1)?;
+        let bytes = array_bytes::<T>(1).map_err(retype)?;
+        self.initialize_payload(bytes)?;
         if values.len() == values.capacity() {
             let capacity =
                 values
@@ -94,11 +416,20 @@ impl<'a, E> Funding<'a, E> {
                     })?;
             self.reserve(values, capacity)?;
         }
-        values.push(value);
         Ok(())
     }
 
-    #[implements("FR-418-AC-2")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    pub(crate) fn integer_units(
+        &mut self,
+        value: u64,
+    ) -> Result<crate::Integer, ValueFundingError<E>> {
+        self.work(1)?;
+        self.initialize_integer(0, (64 - value.leading_zeros()).max(1).div_ceil(32) as usize)?;
+        Ok(crate::Integer::from(value))
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-6")]
     pub(crate) fn bytes(
         &mut self,
         left: &[u8],
@@ -173,7 +504,34 @@ impl<E> NumericReservation<'_, '_, E> {
     }
 }
 
+impl<E> crate::IntegerDecimalBudget for NumericReservation<'_, '_, E> {
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    fn work(&mut self, units: u64) -> Result<(), crate::ReservationDenied> {
+        let result = self.funding.work(units);
+        self.retain(result)
+    }
+}
+
 impl<E> crate::Reservation for NumericReservation<'_, '_, E> {
+    #[implements("FR-418-AC-11")]
+    fn initialize_payload(
+        &mut self,
+        initialized_bytes: usize,
+    ) -> Result<(), crate::ReservationDenied> {
+        let result = self.funding.initialize_payload(initialized_bytes);
+        self.retain(result)
+    }
+    #[implements("FR-418-AC-11")]
+    fn initialize_integer(
+        &mut self,
+        previous_limbs32: usize,
+        initialized_limbs32: usize,
+    ) -> Result<(), crate::ReservationDenied> {
+        let result = self
+            .funding
+            .initialize_integer(previous_limbs32, initialized_limbs32);
+        self.retain(result)
+    }
     #[implements("FR-418-AC-2", "FR-418-AC-4")]
     fn reserve(&mut self, bytes: usize) -> Result<(), crate::ReservationDenied> {
         let result = (|| {
