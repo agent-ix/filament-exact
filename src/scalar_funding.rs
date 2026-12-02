@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Preserve semantic scalar stops separately from original caller funding.
 
-use crate::{Incomplete, Outcome, Stop, ValueFundingError};
+use crate::outcome::Stop;
+use crate::{Incomplete, Outcome, ValueFundingError};
 
 pub(crate) enum Failure<E> {
     Semantic(Stop),
