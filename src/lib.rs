@@ -177,7 +177,9 @@ pub use accounting::{
     METER_CELL_LAYOUT_VERSION,
 };
 pub use cancel::{Cancel, CancelCause, ChargeCount};
-pub use clock_reference::ClockPlaceReference;
+pub use clock_reference::{
+    ClockPlaceReference, ClockPlaceReferenceError, ClockPlaceReferenceReserveError,
+};
 pub use collection::{
     build_typed_prestate, construct_collection, form, form_collection, form_grouped, from_admitted,
     from_admitted_map, inspect_typed_poststate, member_equal, CardinalityBound, CollectionKind,

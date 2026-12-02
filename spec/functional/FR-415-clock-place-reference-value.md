@@ -78,7 +78,8 @@ keys a `Set<Reference<Clock>>` in one deterministic order.
    FSL FR-230 keeps beside the place id and checks against the authenticated
    owner context; the text holds no universe. The value carries no object
    type, no clock value and no valuation.
-3. **Canonical encoding check.** `ClockPlaceReference::new(universe, text)`
+3. **Canonical encoding check.** `ClockPlaceReference::new(universe, text,
+   reservation)`
    constructs a value exactly when `text` meets every one of the five rules
    below, and checks no other rule. The five rules are a subset of the
    model-free rules of FSL FR-230 "Canonical text grammar":
@@ -171,6 +172,14 @@ keys a `Set<Reference<Clock>>` in one deterministic order.
     for every other `ValueType` and `Value` variant keep their behavior. In
     particular `ValueType::Reference(EffectiveId)` and `ObjectReference` keep
     their object-reference meaning.
+12. **Reserved construction.** `ClockPlaceReference::new(universe, text,
+    reservation)` scans the five `place/v2` components from borrowed lowercase
+    hex without allocating temporary JSON, normalization or component
+    buffers. It validates the existing JSON/JCS and slot rules unchanged, then
+    asks `reservation` for exactly `text.len()` before allocating and copying
+    the accepted text. Noncanonical text returns `PlaceIdNoncanonical` before
+    any reservation request. A denied retained-text request returns no value
+    and remains distinct from construction refusal.
 
 ## Acceptance Criteria
 
@@ -182,6 +191,7 @@ keys a `Set<Reference<Clock>>` in one deterministic order.
 | FR-415-AC-4 | Under the one-terminal-pair schedule, two values of the AC-43 text are equal in one universe and across two distinct universes. The AC-43 text against the same text with `K` = `"c/e"`, or with the `field` member URI `ix://i/C/y`, or with a different `P` population URI, is `false`, regardless of universe. Equal-text cross-universe references also compare equal when nested in `Option<ClockReference>`, `Sequence<ClockReference>` and `Map<String, ClockReference>` values; different-text references in each shape compare false. The planned pair count and charges of every pair in this criterion equal the Boolean-leaf schedule. A direct plan pairing a clock-place reference with an object `Value::Reference`, a Text or a String returns `CheckedInvariant { cause: ValueKindMismatch }`. | Test (TC-963) |
 | FR-415-AC-5 | `compare_keys` orders by place id text in unsigned octet order, independent of universe: `K` = `"c"` before `K` = `"c/d"` and `"c/d"` before `"c/e"`, with the other components equal; it orders two values that differ in `P` by `P` before considering `K`. Equal place id texts in different universes have key `Equal`. A clock-place reference against an object reference returns `None`. The kernel exposes no ordering operator over clock-place references. A `Set<ClockReference>` built from values in any insertion order holds them in this key order and coalesces equal place id texts across universes. Two `Map<ClockReference, Integer>` values with equal place id text keys under different universes and equal mapped values compare equal. As Rust values, `ClockPlaceReference`s with equal text and different universes compare equal and produce equal hashes. | Test (TC-963) |
 | FR-415-AC-6 | A clock-place reference has `occ` one and returns its place id text through `text()`; the caller charges the byte length of that text through `Charge::size`, which is 279 bytes for the AC-43 text. Existing object-reference, scalar, composite, Bytes, JsonObject, UUID and Timestamp admission, equality, key and accounting vectors keep their results. | Test (TC-963) |
+| FR-415-AC-7 | For every accepted and refused place-id text in AC-2, `ClockPlaceReference::new` produces the same canonical value or `PlaceIdNoncanonical` refusal as before. The borrowed scan allocates no temporary buffers. A valid text requests exactly one reservation of `text.len()` before the only allocation; allocator-observed bytes equal that request. A denied request produces typed storage denial without a value; invalid text makes no reservation request. | Test (TC-963) |
 
 ## Dependencies
 
