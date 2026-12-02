@@ -306,12 +306,14 @@ fn powers_charge_each_square_and_multiply_result() {
     for base_text in ["0", "1", "-1"] {
         let base = int(base_text);
         let exponent = int("4294967296");
-        let expected = big(base_text).pow(4_294_967_296);
-        check(
-            &format!("{base_text}^4294967296"),
-            &Integer::from_big(expected.clone()),
-            |r| base.pow_reserved(&exponent, r),
-        );
+        let expected = Integer::from_big(if base_text == "0" {
+            BigInt::from(0_u8)
+        } else {
+            BigInt::from(1_u8)
+        });
+        check(&format!("{base_text}^4294967296"), &expected, |r| {
+            base.pow_reserved(&exponent, r)
+        });
         assert_eq!(base.pow(&exponent).as_big(), &expected);
     }
 }
