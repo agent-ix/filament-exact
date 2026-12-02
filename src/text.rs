@@ -694,6 +694,24 @@ mod tests {
 
     use super::*;
     use crate::accounting::ScalarLimits;
+    use crate::reservation::ReservationDenied;
+    use ix_trace_rs::trace;
+
+    #[derive(Default)]
+    struct Recorder {
+        requests: Vec<usize>,
+        deny_at: Option<usize>,
+    }
+
+    impl Reservation for Recorder {
+        fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
+            if self.deny_at == Some(self.requests.len()) {
+                return Err(ReservationDenied);
+            }
+            self.requests.push(bytes);
+            Ok(())
+        }
+    }
 
     fn generous_meter() -> Meter {
         Meter::new(ScalarLimits {
@@ -708,6 +726,64 @@ mod tests {
             work_units: u64::MAX,
             result_units: u64::MAX,
         })
+    }
+
+    #[test]
+    #[trace("FR-417-AC-1", "FR-417-AC-2", "FR-417-AC-3", "FR-417-AC-4")]
+    fn reserved_payload_and_admission_preserve_text_and_charge_storage() {
+        let mut reservation = Recorder::default();
+        assert!(matches!(
+            TextPayload::from_utf8_reserved(&[0x80], &mut reservation),
+            Err(TextPayloadError::InvalidUtf8(_))
+        ));
+        assert!(reservation.requests.is_empty());
+        let empty = TextPayload::from_utf8_reserved(b"", &mut reservation).expect("empty UTF-8");
+        assert!(reservation.requests.is_empty());
+        drop(empty);
+
+        let payload = TextPayload::from_utf8_reserved("e\u{301}".as_bytes(), &mut reservation)
+            .expect("valid UTF-8");
+        assert_eq!(reservation.requests, [3]);
+        let original = TextPayload::from_source_literal("e\u{301}", "\"e\\u0301\"");
+        let text_type = TextType::new(1, 1, TextProfile::Nfc).expect("valid bounds");
+        let mut meter = generous_meter();
+        let mut admission = Recorder::default();
+        let admitted = admit_text_reserved(original, &text_type, &mut meter, &mut admission)
+            .expect("storage admitted")
+            .completed()
+            .expect("scalar meter admitted");
+        assert_eq!(admitted.retained(), "é");
+        assert_eq!(admitted.payload().as_str(), "e\u{301}");
+        assert_eq!(
+            admitted.payload().provenance(),
+            &TextProvenance::SourceLiteral(Box::from("\"e\\u0301\""))
+        );
+        assert_eq!(admission.requests, [2]);
+        assert_eq!(meter.consumed(LimitKind::TextScalars), 2);
+
+        let mut denied = Recorder {
+            requests: Vec::new(),
+            deny_at: Some(0),
+        };
+        let payload = TextPayload::from_source_literal("e\u{301}", "\"e\\u0301\"");
+        let mut meter = generous_meter();
+        assert!(matches!(
+            admit_text_reserved(payload, &text_type, &mut meter, &mut denied),
+            Err(TextReservationError::Denied)
+        ));
+        assert!(denied.requests.is_empty());
+        assert_eq!(meter.consumed(LimitKind::TextScalars), 2);
+
+        let payload = TextPayload::from_source_literal("e\u{301}", "\"e\\u0301\"");
+        let mut limits = *generous_meter().limits();
+        limits.text_scalars = 1;
+        let mut meter = Meter::new(limits);
+        let mut no_storage = Recorder::default();
+        assert!(matches!(
+            admit_text_reserved(payload, &text_type, &mut meter, &mut no_storage),
+            Ok(Outcome::Incomplete(_))
+        ));
+        assert!(no_storage.requests.is_empty());
     }
 
     /// a runtime UTF-8 payload within its declared length bounds is
