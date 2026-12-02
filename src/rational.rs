@@ -267,12 +267,23 @@ impl Rational {
 
 impl Rational {
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4")]
-    pub(crate) fn compare_funded<E>(&self, other: &Self, funding: &mut crate::value_funding::Funding<'_, E>) -> Result<Ordering, crate::ValueFundingError<E>> {
-        let mut reservation = crate::value_funding::NumericReservation { funding, failure: None };
+    pub(crate) fn compare_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Ordering, crate::ValueFundingError<E>> {
+        let mut reservation = crate::value_funding::NumericReservation {
+            funding,
+            failure: None,
+        };
         // Denominators are positive, so cross multiplication preserves order.
-        let left = self.numerator.mul_reserved(&other.denominator, &mut reservation);
+        let left = self
+            .numerator
+            .mul_reserved(&other.denominator, &mut reservation);
         let left = reservation.finish(left)?;
-        let right = other.numerator.mul_reserved(&self.denominator, &mut reservation);
+        let right = other
+            .numerator
+            .mul_reserved(&self.denominator, &mut reservation);
         let right = reservation.finish(right)?;
         left.compare_funded(&right, reservation.funding)
     }

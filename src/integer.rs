@@ -573,11 +573,19 @@ impl Ord for Integer {
 
 impl Integer {
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
-    pub(crate) fn compare_funded<E>(&self, other: &Self, funding: &mut crate::value_funding::Funding<'_, E>) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+    pub(crate) fn compare_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
         funding.work(1)?;
         let negative = self.is_negative();
         if negative != other.is_negative() {
-            return Ok(if negative { core::cmp::Ordering::Less } else { core::cmp::Ordering::Greater });
+            return Ok(if negative {
+                core::cmp::Ordering::Less
+            } else {
+                core::cmp::Ordering::Greater
+            });
         }
         let (a, b) = (self.magnitude(), other.magnitude());
         let (a, b) = (a.as_slice(), b.as_slice());
@@ -586,7 +594,9 @@ impl Integer {
             for (a, b) in a.iter().rev().zip(b.iter().rev()) {
                 funding.work(1)?;
                 order = a.cmp(b);
-                if order.is_ne() { break; }
+                if order.is_ne() {
+                    break;
+                }
             }
         }
         Ok(if negative { order.reverse() } else { order })

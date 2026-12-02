@@ -557,7 +557,11 @@ fn compare_streaming(left: &NodeKey, right: &NodeKey) -> Option<Ordering> {
 }
 
 #[implements("FR-418-AC-2")]
-fn compare_part_at<'a, E>(mut node: &'a NodeKey, mut index: usize, funding: &mut crate::value_funding::Funding<'_, E>) -> Result<ComparePart<'a>, crate::ValueFundingError<E>> {
+fn compare_part_at<'a, E>(
+    mut node: &'a NodeKey,
+    mut index: usize,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<ComparePart<'a>, crate::ValueFundingError<E>> {
     loop {
         funding.work(1)?;
         if index == 0 {
@@ -630,20 +634,35 @@ fn compare_indexed(left: &NodeKey, right: &NodeKey) -> Ordering {
 
 impl NodeKey {
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
-    pub(crate) fn compare_funded<E>(&self, other: &Self, funding: &mut crate::value_funding::Funding<'_, E>) -> Result<Ordering, crate::ValueFundingError<E>> {
+    pub(crate) fn compare_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Ordering, crate::ValueFundingError<E>> {
         funding.work(1)?;
-        if Arc::ptr_eq(&self.inner, &other.inner) { return Ok(Ordering::Equal); }
+        if Arc::ptr_eq(&self.inner, &other.inner) {
+            return Ok(Ordering::Equal);
+        }
         let mut index = 0usize;
         loop {
             let a = compare_part_at(self, index, funding)?;
             let b = compare_part_at(other, index, funding)?;
             funding.work(1)?;
             let order = match (&a, &b) {
-                (ComparePart::Package(a), ComparePart::Package(b)) | (ComparePart::Text(a), ComparePart::Text(b)) => funding.bytes(a.as_bytes(), b.as_bytes())?,
+                (ComparePart::Package(a), ComparePart::Package(b))
+                | (ComparePart::Text(a), ComparePart::Text(b)) => {
+                    funding.bytes(a.as_bytes(), b.as_bytes())?
+                }
                 _ => a.cmp(&b),
             };
-            if order.is_ne() || a == ComparePart::Done { return Ok(order); }
-            index = index.checked_add(1).ok_or(crate::IdentityCopyError::Capacity { requested: usize::MAX })?;
+            if order.is_ne() || a == ComparePart::Done {
+                return Ok(order);
+            }
+            index = index
+                .checked_add(1)
+                .ok_or(crate::IdentityCopyError::Capacity {
+                    requested: usize::MAX,
+                })?;
         }
     }
 }

@@ -83,6 +83,7 @@ pub enum IntegerParseError {
 }
 
 /// Request one zeroed block of `len` limbs, asking `reservation` first.
+#[implements("FR-418-AC-2")]
 fn limb_block(
     len: usize,
     reservation: &mut (impl Reservation + ?Sized),
@@ -100,7 +101,10 @@ fn limb_block(
     block
         .try_reserve_exact(len)
         .map_err(|_| IntegerReserveError::Allocation { requested: bytes })?;
-    for _ in 0..len { reservation.mechanical_work(1)?; block.push(0); }
+    for _ in 0..len {
+        reservation.mechanical_work(1)?;
+        block.push(0);
+    }
     Ok(block)
 }
 
@@ -205,7 +209,13 @@ fn sub_assign(dst: &mut [u32], src: &[u32]) {
 /// schoolbook rows climb by two limbs, so the previous row stopped short of
 /// them): the final carry is stored, not added. `out` holds at least
 /// `b.len() + 1` limbs, and `b.len() + 2` when `x` needs 33 or more bits.
-fn add_mul_row(out: &mut [u32], x: u64, b: &[u32], reservation: &mut (impl Reservation + ?Sized)) -> Result<(), IntegerReserveError> {
+#[implements("FR-418-AC-2")]
+fn add_mul_row(
+    out: &mut [u32],
+    x: u64,
+    b: &[u32],
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<(), IntegerReserveError> {
     reservation.mechanical_work(1)?;
     let pairs = b.len() / 2;
     let (head, tail) = out.split_at_mut(2 * pairs);
@@ -236,8 +246,17 @@ fn add_mul_row(out: &mut [u32], x: u64, b: &[u32], reservation: &mut (impl Reser
 }
 
 /// Schoolbook `out = a * b` for `out.len() == a.len() + b.len()`.
-fn mul_school(out: &mut [u32], a: &[u32], b: &[u32], reservation: &mut (impl Reservation + ?Sized)) -> Result<(), IntegerReserveError> {
-    for limb in out.iter_mut() { reservation.mechanical_work(1)?; *limb = 0; }
+#[implements("FR-418-AC-2")]
+fn mul_school(
+    out: &mut [u32],
+    a: &[u32],
+    b: &[u32],
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<(), IntegerReserveError> {
+    for limb in out.iter_mut() {
+        reservation.mechanical_work(1)?;
+        *limb = 0;
+    }
     for (row, x) in a.chunks_exact(2).enumerate() {
         add_mul_row(&mut out[2 * row..], pair(x), b, reservation)?;
     }
@@ -248,29 +267,34 @@ fn mul_school(out: &mut [u32], a: &[u32], b: &[u32], reservation: &mut (impl Res
 }
 
 /// Limbs of scratch `mul_limbs` needs for an `na` by `nb` product, `na >= nb`.
-fn mul_scratch(na: usize, nb: usize) -> usize {
-    if nb < KARATSUBA_LIMBS {
-        return 0;
-    }
+#[implements("FR-418-AC-2")]
+fn mul_scratch(na: usize, nb: usize, reservation: &mut (impl Reservation + ?Sized)) -> Result<usize, IntegerReserveError> {
+    reservation.mechanical_work(1)?;
+    if nb < KARATSUBA_LIMBS { return Ok(0); }
     let half = na.div_ceil(2);
     if nb <= half {
         let remainder = na % nb;
-        let mut deepest = mul_scratch(nb, nb);
-        if remainder != 0 {
-            deepest = deepest.max(mul_scratch(nb, remainder));
-        }
-        return 2 * nb + deepest;
+        let mut deepest = mul_scratch(nb, nb, reservation)?;
+        if remainder != 0 { deepest = deepest.max(mul_scratch(nb, remainder, reservation)?); }
+        return Ok(2 * nb + deepest);
     }
-    let deepest = mul_scratch(half + 1, half + 1)
-        .max(mul_scratch(half, half))
-        .max(mul_scratch(na - half, nb - half));
-    2 * (half + 1) + 2 * half + 2 + deepest
+    let deepest = mul_scratch(half + 1, half + 1, reservation)?
+        .max(mul_scratch(half, half, reservation)?)
+        .max(mul_scratch(na - half, nb - half, reservation)?);
+    Ok(2 * (half + 1) + 2 * half + 2 + deepest)
 }
 
 /// `out = a * b` for `a.len() >= b.len()` and `out.len() == a.len() + b.len()`,
 /// using Karatsuba above [`KARATSUBA_LIMBS`] with `scratch` of at least
 /// `mul_scratch(a.len(), b.len())` limbs.
-fn mul_limbs(out: &mut [u32], a: &[u32], b: &[u32], scratch: &mut [u32], reservation: &mut (impl Reservation + ?Sized)) -> Result<(), IntegerReserveError> {
+#[implements("FR-418-AC-2")]
+fn mul_limbs(
+    out: &mut [u32],
+    a: &[u32],
+    b: &[u32],
+    scratch: &mut [u32],
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<(), IntegerReserveError> {
     reservation.mechanical_work(1)?;
     let (na, nb) = (a.len(), b.len());
     if nb < KARATSUBA_LIMBS {
@@ -280,11 +304,14 @@ fn mul_limbs(out: &mut [u32], a: &[u32], b: &[u32], scratch: &mut [u32], reserva
     if nb <= half {
         // Unbalanced: multiply chunks of `a` the size of `b` and accumulate.
         let (product, rest) = scratch.split_at_mut(2 * nb);
-        for limb in out.iter_mut() { reservation.mechanical_work(1)?; *limb = 0; }
+        for limb in out.iter_mut() {
+            reservation.mechanical_work(1)?;
+            *limb = 0;
+        }
         for (at, chunk) in a.chunks(nb).enumerate() {
             let product = &mut product[..chunk.len() + nb];
             mul_limbs(product, b, chunk, rest, reservation)?;
-    reservation.mechanical_work(crate::accounting::length_amount(out.len()))?;
+            reservation.mechanical_work(crate::accounting::length_amount(out.len()))?;
             add_assign(&mut out[at * nb..], product);
         }
         return Ok(());
@@ -312,7 +339,9 @@ fn mul_limbs(out: &mut [u32], a: &[u32], b: &[u32], scratch: &mut [u32], reserva
     sub_assign(middle, low);
     reservation.mechanical_work(crate::accounting::length_amount(middle.len()))?;
     sub_assign(middle, high);
-    reservation.mechanical_work(crate::accounting::length_amount(out.len().saturating_add(middle.len())))?;
+    reservation.mechanical_work(crate::accounting::length_amount(
+        out.len().saturating_add(middle.len()),
+    ))?;
     add_assign(&mut out[half..], trimmed(middle));
     Ok(())
 }
@@ -750,6 +779,7 @@ impl Integer {
     ///
     /// [`IntegerReserveError`] if the reservation denies a block (no value is
     /// returned) or the allocator refuses it.
+    #[implements("FR-418-AC-2")]
     pub fn mul_reserved(
         &self,
         other: &Self,
@@ -773,11 +803,13 @@ impl Integer {
             (right, left)
         };
         let mut out = limb_block(longer.len().saturating_add(shorter.len()), reservation)?;
-        let mut scratch = limb_block(mul_scratch(longer.len(), shorter.len()), reservation)?;
+        let scratch_len = mul_scratch(longer.len(), shorter.len(), reservation)?;
+        let mut scratch = limb_block(scratch_len, reservation)?;
         mul_limbs(&mut out, longer, shorter, &mut scratch, reservation)?;
         // from_limbs trims at most out.len() limbs and checks at most four
         // inline limbs. This is a linear bound, independent of their values.
-        reservation.mechanical_work(crate::accounting::length_amount(out.len()).saturating_add(4))?;
+        reservation
+            .mechanical_work(crate::accounting::length_amount(out.len()).saturating_add(4))?;
         Ok(Self::from_limbs(negative, out))
     }
 

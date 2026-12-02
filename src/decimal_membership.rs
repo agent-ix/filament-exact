@@ -7,12 +7,12 @@
 //! Copy, division and comparison each poll the original handle before every
 //! limb step. Allocator calls themselves have no elapsed-time bound.
 
-use core::alloc::Layout;
-use ix_trace_rs::implements;
 use crate::value_funding::Funding;
-use crate::{ValueFundingError, IdentityCopyError};
+use crate::{IdentityCopyError, ValueFundingError};
+use core::alloc::Layout;
 use core::cmp::Ordering;
 use core::mem::size_of;
+use ix_trace_rs::implements;
 
 use allocator_api2::alloc::{Allocator, Global};
 use allocator_api2::collections::TryReserveErrorKind;
@@ -116,62 +116,137 @@ trait Control {
     fn step(&self, _kind: LimbStep) {}
 }
 
-struct Legacy<'a, O> { cancel: &'a Cancel, observation: &'a O }
+struct Legacy<'a, O> {
+    cancel: &'a Cancel,
+    observation: &'a O,
+}
 impl<O: Observation> Control for Legacy<'_, O> {
     type Error = DecimalMembershipFailure;
-    fn work(&mut self) -> Result<(), Self::Error> { poll(self.cancel) }
-    fn before_reserve(&mut self, _: usize) -> Result<(), Self::Error> { Ok(()) }
-    fn error(&self, failure: Self::Error) -> Self::Error { failure }
-    fn reserved(&self) { self.observation.reserved(); }
-    fn step(&self, kind: LimbStep) { self.observation.step(kind); }
+    fn work(&mut self) -> Result<(), Self::Error> {
+        poll(self.cancel)
+    }
+    fn before_reserve(&mut self, _: usize) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn error(&self, failure: Self::Error) -> Self::Error {
+        failure
+    }
+    fn reserved(&self) {
+        self.observation.reserved();
+    }
+    fn step(&self, kind: LimbStep) {
+        self.observation.step(kind);
+    }
 }
 
 struct Funded<'a, 'p, E>(&'a mut Funding<'p, E>);
 impl<E> Control for Funded<'_, '_, E> {
     type Error = ValueFundingError<E>;
-    fn work(&mut self) -> Result<(), Self::Error> { self.0.work(1) }
-    fn before_reserve(&mut self, bytes: usize) -> Result<(), Self::Error> { self.0.block(bytes) }
+    fn work(&mut self) -> Result<(), Self::Error> {
+        self.0.work(1)
+    }
+    fn before_reserve(&mut self, bytes: usize) -> Result<(), Self::Error> {
+        self.0.block(bytes)
+    }
     fn error(&self, failure: DecimalMembershipFailure) -> Self::Error {
         match failure {
-            DecimalMembershipFailure::Capacity { magnitude_bits } => IdentityCopyError::Capacity { requested: usize::try_from(magnitude_bits.div_ceil(32)).ok().and_then(|n| n.checked_mul(4)).unwrap_or(usize::MAX) },
-            DecimalMembershipFailure::Allocation { layout_bytes, .. } => IdentityCopyError::Allocation { requested: layout_bytes },
-            DecimalMembershipFailure::Cancelled(_) => unreachable!("funded control returns the original caller cancellation"),
+            DecimalMembershipFailure::Capacity { magnitude_bits } => IdentityCopyError::Capacity {
+                requested: usize::try_from(magnitude_bits.div_ceil(32))
+                    .ok()
+                    .and_then(|n| n.checked_mul(4))
+                    .unwrap_or(usize::MAX),
+            },
+            DecimalMembershipFailure::Allocation { layout_bytes, .. } => {
+                IdentityCopyError::Allocation {
+                    requested: layout_bytes,
+                }
+            }
+            DecimalMembershipFailure::Cancelled(_) => {
+                unreachable!("funded control returns the original caller cancellation")
+            }
         }
     }
 }
 
-fn contains_in<A: Allocator, O: Observation>(target: &DecimalType, value: &Decimal, cancel: &Cancel, allocator: A, observation: &O) -> Result<bool, DecimalMembershipFailure> {
-    contains_controlled(target, value, allocator, Legacy { cancel, observation })
+fn contains_in<A: Allocator, O: Observation>(
+    target: &DecimalType,
+    value: &Decimal,
+    cancel: &Cancel,
+    allocator: A,
+    observation: &O,
+) -> Result<bool, DecimalMembershipFailure> {
+    contains_controlled(
+        target,
+        value,
+        allocator,
+        Legacy {
+            cancel,
+            observation,
+        },
+    )
 }
 
 #[implements("FR-418-AC-1", "FR-418-AC-2")]
-fn contains_controlled<A: Allocator, C: Control>(target: &DecimalType, value: &Decimal, allocator: A, mut control: C) -> Result<bool, C::Error> {
+fn contains_controlled<A: Allocator, C: Control>(
+    target: &DecimalType,
+    value: &Decimal,
+    allocator: A,
+    mut control: C,
+) -> Result<bool, C::Error> {
     control.work()?;
     let normalized = value.normalized();
     let scale = normalized.scale().max(target.min_scale());
-    if scale > target.max_scale() { control.work()?; return Ok(false); }
+    if scale > target.max_scale() {
+        control.work()?;
+        return Ok(false);
+    }
     let coefficient = normalized.coefficient();
-    let magnitude_bits = coefficient.magnitude_bits().max(target.lower().magnitude_bits()).max(target.upper().magnitude_bits());
+    let magnitude_bits = coefficient
+        .magnitude_bits()
+        .max(target.lower().magnitude_bits())
+        .max(target.upper().magnitude_bits());
     let shift = u64::from(scale - normalized.scale());
-    let mut comparison = Comparison { scratch: Vec::new_in(allocator), magnitude_bits, control };
-    let admitted = comparison.compare(coefficient, shift, target.lower())?.is_ge()
-        && comparison.compare(coefficient, shift, target.upper())?.is_le();
+    let mut comparison = Comparison {
+        scratch: Vec::new_in(allocator),
+        magnitude_bits,
+        control,
+    };
+    let admitted = comparison
+        .compare(coefficient, shift, target.lower())?
+        .is_ge()
+        && comparison
+            .compare(coefficient, shift, target.upper())?
+            .is_le();
     comparison.control.work()?;
     Ok(admitted)
 }
 
 impl DecimalType {
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4")]
-    pub(crate) fn contains_funded<E>(&self, value: &Decimal, funding: &mut Funding<'_, E>) -> Result<bool, ValueFundingError<E>> {
+    pub(crate) fn contains_funded<E>(
+        &self,
+        value: &Decimal,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<bool, ValueFundingError<E>> {
         contains_controlled(self, value, Global, Funded(funding))
     }
 }
 
 #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4")]
-pub(crate) fn compare_shifted_funded<E>(coefficient: &Integer, shift: u64, endpoint: &Integer, funding: &mut Funding<'_, E>) -> Result<Ordering, ValueFundingError<E>> {
+pub(crate) fn compare_shifted_funded<E>(
+    coefficient: &Integer,
+    shift: u64,
+    endpoint: &Integer,
+    funding: &mut Funding<'_, E>,
+) -> Result<Ordering, ValueFundingError<E>> {
     funding.work(1)?;
     let magnitude_bits = coefficient.magnitude_bits().max(endpoint.magnitude_bits());
-    Comparison { scratch: Vec::new_in(Global), magnitude_bits, control: Funded(funding) }.compare(coefficient, shift, endpoint)
+    Comparison {
+        scratch: Vec::new_in(Global),
+        magnitude_bits,
+        control: Funded(funding),
+    }
+    .compare(coefficient, shift, endpoint)
 }
 
 struct Comparison<A: Allocator, C> {
@@ -194,7 +269,8 @@ impl<A: Allocator, C: Control> Comparison<A, C> {
     fn copy_endpoint(&mut self, endpoint: &Integer) -> Result<(), C::Error> {
         let mut digits = endpoint.magnitude_limbs();
         if self.scratch.is_empty() {
-            let (limbs, layout) = scratch_layout(self.magnitude_bits).map_err(|error| self.control.error(error))?;
+            let (limbs, layout) =
+                scratch_layout(self.magnitude_bits).map_err(|error| self.control.error(error))?;
             self.control.before_reserve(layout.size())?;
             self.control.work()?;
             self.scratch
@@ -210,7 +286,8 @@ impl<A: Allocator, C: Control> Comparison<A, C> {
                             layout_bytes: layout.size(),
                         }
                     }
-                }).map_err(|error| self.control.error(error))?;
+                })
+                .map_err(|error| self.control.error(error))?;
             self.control.reserved();
             self.control.work()?;
             for _ in 0..limbs {
@@ -646,4 +723,21 @@ mod tests {
             }
         }
     }
+    #[ix_trace_rs::trace("FR-418-AC-4")]
+    #[test]
+    fn funded_decimal_returns_actual_allocator_failure() {
+        let allocator = InlineBacked::<0>::new(StdCompat::default());
+        let faulty = Faulty::new(&allocator, AllocFaultPolicy::Always);
+        let mut callback = |_| Ok::<_, ()>(());
+        let mut funding = Funding::new(&mut callback);
+        let coefficient = Integer::from(12);
+        let endpoint = Integer::from(123);
+        let result = Comparison {
+            scratch: Vec::new_in(&faulty),
+            magnitude_bits: 8,
+            control: Funded(&mut funding),
+        }.compare(&coefficient, 1, &endpoint);
+        assert_eq!(result, Err(IdentityCopyError::Allocation { requested: 4 }));
+    }
+
 }

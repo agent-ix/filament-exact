@@ -177,7 +177,11 @@ impl Decimal {
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
-    pub(crate) fn compare_funded<E>(&self, other: &Self, funding: &mut crate::value_funding::Funding<'_, E>) -> Result<Ordering, crate::ValueFundingError<E>> {
+    pub(crate) fn compare_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Ordering, crate::ValueFundingError<E>> {
         let (left, right) = (&self.normalized, &other.normalized);
         let (left_scale, right_scale) = (u64::from(left.scale), u64::from(right.scale));
         // `l / 10^ls` against `r / 10^rs`, both sides multiplied by `10^max(ls, rs)`.

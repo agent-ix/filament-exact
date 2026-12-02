@@ -40,7 +40,10 @@ use crate::value_funding::{permitting, Funding};
 use crate::{ValueFundingError, ValueFundingRequest};
 
 #[derive(Clone, Copy)]
-enum KeyRelation { Equality, Membership }
+enum KeyRelation {
+    Equality,
+    Membership,
+}
 
 enum Task<'a> {
     Values(&'a Value, &'a Value, KeyRelation),
@@ -53,7 +56,13 @@ enum Task<'a> {
 enum Children<'a> {
     Values(&'a [Value], &'a [Value], usize, KeyRelation, bool),
     Slots(&'a [FieldValue], &'a [FieldValue], usize, KeyRelation),
-    Map(Vec<&'a (Value, Value)>, Vec<&'a (Value, Value)>, usize, bool, KeyRelation),
+    Map(
+        Vec<&'a (Value, Value)>,
+        Vec<&'a (Value, Value)>,
+        usize,
+        bool,
+        KeyRelation,
+    ),
 }
 
 struct Sort<'a> {
@@ -69,27 +78,62 @@ struct Sort<'a> {
 }
 
 impl<'a> Sort<'a> {
-    fn new<E>(entries: &'a [(Value, Value)], funding: &mut Funding<'_, E>) -> Result<Self, ValueFundingError<E>> {
+    fn new<E>(
+        entries: &'a [(Value, Value)],
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Self, ValueFundingError<E>> {
         let mut source = Vec::new();
         funding.reserve(&mut source, entries.len())?;
-        for entry in entries { funding.push(&mut source, entry)?; }
+        for entry in entries {
+            funding.push(&mut source, entry)?;
+        }
         let mut output = Vec::new();
         funding.reserve(&mut output, entries.len())?;
-        Ok(Self { source, output, width: 1, start: 0, left: 0, middle: 0, right: 0, end: 0, waiting: false })
+        Ok(Self {
+            source,
+            output,
+            width: 1,
+            start: 0,
+            left: 0,
+            middle: 0,
+            right: 0,
+            end: 0,
+            waiting: false,
+        })
     }
 
     // Each merge comparison is an ordinary engine task. Nested map keys never
     // enter another native invocation of the engine.
-    fn advance<E>(mut self, result: Option<Ordering>, tasks: &mut Vec<Task<'a>>, sorted: &mut Option<Vec<&'a (Value, Value)>>, funding: &mut Funding<'_, E>) -> Result<Option<Ordering>, ValueFundingError<E>> {
+    fn advance<E>(
+        mut self,
+        result: Option<Ordering>,
+        tasks: &mut Vec<Task<'a>>,
+        sorted: &mut Option<Vec<&'a (Value, Value)>>,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Option<Ordering>, ValueFundingError<E>> {
         if self.waiting {
-            let Some(order) = result else { *sorted = None; return Ok(None); };
-            let at = if order.is_le() { let at = self.left; self.left += 1; at } else { let at = self.right; self.right += 1; at };
+            let Some(order) = result else {
+                *sorted = None;
+                return Ok(None);
+            };
+            let at = if order.is_le() {
+                let at = self.left;
+                self.left += 1;
+                at
+            } else {
+                let at = self.right;
+                self.right += 1;
+                at
+            };
             funding.push(&mut self.output, self.source[at])?;
             self.waiting = false;
         }
         loop {
             funding.work(1)?;
-            if self.width >= self.source.len() { *sorted = Some(self.source); return Ok(Some(Ordering::Equal)); }
+            if self.width >= self.source.len() {
+                *sorted = Some(self.source);
+                return Ok(Some(Ordering::Equal));
+            }
             if self.left < self.middle && self.right < self.end {
                 let (left, right) = (&self.source[self.left].0, &self.source[self.right].0);
                 self.waiting = true;
@@ -107,14 +151,20 @@ impl<'a> Sort<'a> {
                 self.left = self.start;
                 self.middle = self.start.saturating_add(self.width).min(self.source.len());
                 self.right = self.middle;
-                self.end = self.middle.saturating_add(self.width).min(self.source.len());
+                self.end = self
+                    .middle
+                    .saturating_add(self.width)
+                    .min(self.source.len());
                 self.start = self.end;
             } else {
                 core::mem::swap(&mut self.source, &mut self.output);
                 self.output.clear();
                 self.width = self.width.saturating_mul(2);
                 self.start = 0;
-                self.left = 0; self.middle = 0; self.right = 0; self.end = 0;
+                self.left = 0;
+                self.middle = 0;
+                self.right = 0;
+                self.end = 0;
             }
         }
     }
@@ -136,9 +186,24 @@ pub fn compare_keys(left: &Value, right: &Value) -> Option<Ordering> {
 /// no later request or execution of the denied step. Capacity and allocator
 /// failures retain their native provenance. Inputs are borrowed unchanged.
 /// Legacy comparison uses this same engine with permitting admission.
-#[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-3", "FR-418-AC-4", "FR-418-AC-5")]
-pub fn compare_keys_with_funding<E>(left: &Value, right: &Value, funding: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>) -> Result<Option<Ordering>, ValueFundingError<E>> {
-    compare_keys_with_relation(left, right, KeyRelation::Equality, &mut Funding::new(funding))
+#[implements(
+    "FR-418-AC-1",
+    "FR-418-AC-2",
+    "FR-418-AC-3",
+    "FR-418-AC-4",
+    "FR-418-AC-5"
+)]
+pub fn compare_keys_with_funding<E>(
+    left: &Value,
+    right: &Value,
+    funding: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>,
+) -> Result<Option<Ordering>, ValueFundingError<E>> {
+    compare_keys_with_relation(
+        left,
+        right,
+        KeyRelation::Equality,
+        &mut Funding::new(funding),
+    )
 }
 
 pub(crate) fn compare_membership_keys(left: &Value, right: &Value) -> Option<Ordering> {
@@ -146,18 +211,29 @@ pub(crate) fn compare_membership_keys(left: &Value, right: &Value) -> Option<Ord
 }
 
 #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
-fn compare_keys_with_relation<'a, E>(left: &'a Value, right: &'a Value, relation: KeyRelation, funding: &mut Funding<'_, E>) -> Result<Option<Ordering>, ValueFundingError<E>> {
+fn compare_keys_with_relation<'a, E>(
+    left: &'a Value,
+    right: &'a Value,
+    relation: KeyRelation,
+    funding: &mut Funding<'_, E>,
+) -> Result<Option<Ordering>, ValueFundingError<E>> {
     let mut tasks = Vec::new();
     funding.push(&mut tasks, Task::Values(left, right, relation))?;
     let mut result = Some(Ordering::Equal);
     let mut sorted = None;
     while !tasks.is_empty() {
         funding.work(1)?;
-        let Some(task) = tasks.pop() else { break; };
+        let Some(task) = tasks.pop() else {
+            break;
+        };
         match task {
-            Task::Values(left, right, relation) => result = leaf(left, right, relation, &mut tasks, funding)?,
+            Task::Values(left, right, relation) => {
+                result = leaf(left, right, relation, &mut tasks, funding)?
+            }
             Task::Children(children) => {
-                if result != Some(Ordering::Equal) { continue; }
+                if result != Some(Ordering::Equal) {
+                    continue;
+                }
                 result = children.advance(&mut tasks, funding)?;
             }
             Task::Sort(sort) => result = sort.advance(result, &mut tasks, &mut sorted, funding)?,
@@ -171,7 +247,10 @@ fn compare_keys_with_relation<'a, E>(left: &'a Value, right: &'a Value, relation
             Task::RightSorted(left, relation) => {
                 if let Some(right) = sorted.take() {
                     result = Some(Ordering::Equal);
-                    funding.push(&mut tasks, Task::Children(Children::Map(left, right, 0, false, relation)))?;
+                    funding.push(
+                        &mut tasks,
+                        Task::Children(Children::Map(left, right, 0, false, relation)),
+                    )?;
                 }
             }
         }
@@ -180,33 +259,65 @@ fn compare_keys_with_relation<'a, E>(left: &'a Value, right: &'a Value, relation
 }
 
 impl<'a> Children<'a> {
-    fn advance<E>(self, tasks: &mut Vec<Task<'a>>, funding: &mut Funding<'_, E>) -> Result<Option<Ordering>, ValueFundingError<E>> {
+    fn advance<E>(
+        self,
+        tasks: &mut Vec<Task<'a>>,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Option<Ordering>, ValueFundingError<E>> {
         funding.work(1)?;
         match self {
             Self::Values(left, right, at, relation, length) => {
                 if let (Some(a), Some(b)) = (left.get(at), right.get(at)) {
-                    funding.push(tasks, Task::Children(Self::Values(left, right, at + 1, relation, length)))?;
+                    funding.push(
+                        tasks,
+                        Task::Children(Self::Values(left, right, at + 1, relation, length)),
+                    )?;
                     funding.push(tasks, Task::Values(a, b, relation))?;
-                } else { return Ok(Some(if length { left.len().cmp(&right.len()) } else { Ordering::Equal })); }
+                } else {
+                    return Ok(Some(if length {
+                        left.len().cmp(&right.len())
+                    } else {
+                        Ordering::Equal
+                    }));
+                }
             }
             Self::Slots(left, right, at, relation) => {
-                let (Some(a), Some(b)) = (left.get(at), right.get(at)) else { return Ok(Some(Ordering::Equal)); };
+                let (Some(a), Some(b)) = (left.get(at), right.get(at)) else {
+                    return Ok(Some(Ordering::Equal));
+                };
                 match (a, b) {
                     (FieldValue::Present(a), FieldValue::Present(b)) => {
-                        funding.push(tasks, Task::Children(Self::Slots(left, right, at + 1, relation)))?;
+                        funding.push(
+                            tasks,
+                            Task::Children(Self::Slots(left, right, at + 1, relation)),
+                        )?;
                         funding.push(tasks, Task::Values(a, b, relation))?;
                     }
                     _ => {
                         let order = slot_rank(a).cmp(&slot_rank(b));
-                        if order.is_ne() { return Ok(Some(order)); }
-                        funding.push(tasks, Task::Children(Self::Slots(left, right, at + 1, relation)))?;
+                        if order.is_ne() {
+                            return Ok(Some(order));
+                        }
+                        funding.push(
+                            tasks,
+                            Task::Children(Self::Slots(left, right, at + 1, relation)),
+                        )?;
                     }
                 }
             }
             Self::Map(left, right, at, value, relation) => {
-                let (Some(a), Some(b)) = (left.get(at), right.get(at)) else { return Ok(Some(left.len().cmp(&right.len()))); };
-                let (a, b, next, key_relation) = if value { (&a.1, &b.1, at + 1, relation) } else { (&a.0, &b.0, at, KeyRelation::Membership) };
-                funding.push(tasks, Task::Children(Self::Map(left, right, next, !value, relation)))?;
+                let (Some(a), Some(b)) = (left.get(at), right.get(at)) else {
+                    return Ok(Some(left.len().cmp(&right.len())));
+                };
+                let (a, b, next, key_relation) = if value {
+                    (&a.1, &b.1, at + 1, relation)
+                } else {
+                    (&a.0, &b.0, at, KeyRelation::Membership)
+                };
+                funding.push(
+                    tasks,
+                    Task::Children(Self::Map(left, right, next, !value, relation)),
+                )?;
                 funding.push(tasks, Task::Values(a, b, key_relation))?;
             }
         }
@@ -215,60 +326,130 @@ impl<'a> Children<'a> {
 }
 
 fn slot_rank(slot: &FieldValue) -> u8 {
-    match slot { FieldValue::Absent => 0, FieldValue::Null => 1, FieldValue::Present(_) => 2 }
+    match slot {
+        FieldValue::Absent => 0,
+        FieldValue::Null => 1,
+        FieldValue::Present(_) => 2,
+    }
 }
 
 #[implements("FR-418-AC-1", "FR-418-AC-2")]
-fn leaf<'a, E>(left: &'a Value, right: &'a Value, relation: KeyRelation, tasks: &mut Vec<Task<'a>>, funding: &mut Funding<'_, E>) -> Result<Option<Ordering>, ValueFundingError<E>> {
+fn leaf<'a, E>(
+    left: &'a Value,
+    right: &'a Value,
+    relation: KeyRelation,
+    tasks: &mut Vec<Task<'a>>,
+    funding: &mut Funding<'_, E>,
+) -> Result<Option<Ordering>, ValueFundingError<E>> {
     funding.work(1)?;
     let order = match (left, right) {
-        (Value::Float(a), Value::Float(b)) if matches!(relation, KeyRelation::Membership) && a.width() == b.width() => a.total_order_key().cmp(&b.total_order_key()),
+        (Value::Float(a), Value::Float(b))
+            if matches!(relation, KeyRelation::Membership) && a.width() == b.width() =>
+        {
+            a.total_order_key().cmp(&b.total_order_key())
+        }
         (Value::Boolean(a), Value::Boolean(b)) => a.cmp(b),
         (Value::Integer(a), Value::Integer(b)) => a.compare_funded(b, funding)?,
         (Value::Rational(a), Value::Rational(b)) => a.compare_funded(b, funding)?,
         (Value::Decimal(a), Value::Decimal(b)) => a.compare_funded(b, funding)?,
         (Value::Quantity(a), Value::Quantity(b)) => {
-            if !funding.unit_equal(a.unit(), b.unit())? { return Ok(None); }
+            if !funding.unit_equal(a.unit(), b.unit())? {
+                return Ok(None);
+            }
             a.magnitude().compare_funded(b.magnitude(), funding)?
         }
-        (Value::Text(a), Value::Text(b)) => funding.bytes(a.retained().as_bytes(), b.retained().as_bytes())?,
+        (Value::Text(a), Value::Text(b)) => {
+            funding.bytes(a.retained().as_bytes(), b.retained().as_bytes())?
+        }
         (Value::String(a), Value::String(b)) => funding.bytes(a.as_bytes(), b.as_bytes())?,
         (Value::Bytes(a), Value::Bytes(b)) => funding.bytes(a, b)?,
-        (Value::JsonObject(a), Value::JsonObject(b)) => funding.bytes(a.canonical_text().as_bytes(), b.canonical_text().as_bytes())?,
+        (Value::JsonObject(a), Value::JsonObject(b)) => {
+            funding.bytes(a.canonical_text().as_bytes(), b.canonical_text().as_bytes())?
+        }
         (Value::Uuid(a), Value::Uuid(b)) => a.canonical_bytes().cmp(&b.canonical_bytes()),
-        (Value::Timestamp(a), Value::Timestamp(b)) => funding.bytes(a.canonical_text().as_bytes(), b.canonical_text().as_bytes())?,
+        (Value::Timestamp(a), Value::Timestamp(b)) => {
+            funding.bytes(a.canonical_text().as_bytes(), b.canonical_text().as_bytes())?
+        }
         (Value::Enum(a), Value::Enum(b)) => {
             let order = a.rank().cmp(&b.rank());
-            if order.is_eq() && !funding.variant_equal(a.variant(), b.variant())? { return Ok(None); }
+            if order.is_eq() && !funding.variant_equal(a.variant(), b.variant())? {
+                return Ok(None);
+            }
             order
         }
         (Value::Reference(a), Value::Reference(b)) => funding.reference_compare(a, b)?,
-        (Value::ClockReference(a), Value::ClockReference(b)) => funding.bytes(a.text().as_bytes(), b.text().as_bytes())?,
+        (Value::ClockReference(a), Value::ClockReference(b)) => {
+            funding.bytes(a.text().as_bytes(), b.text().as_bytes())?
+        }
         (Value::Option(a), Value::Option(b)) => match (a.payload(), b.payload()) {
-            (Some(a), Some(b)) => { funding.push(tasks, Task::Values(a, b, relation))?; Ordering::Equal }
+            (Some(a), Some(b)) => {
+                funding.push(tasks, Task::Values(a, b, relation))?;
+                Ordering::Equal
+            }
             (a, b) => a.is_some().cmp(&b.is_some()),
         },
         (Value::Composite(a), Value::Composite(b)) => {
             let order = a.declaration().compare_funded(b.declaration(), funding)?;
-            if order.is_ne() { order } else {
-                if a.slots().len() != b.slots().len() { return Ok(None); }
-                funding.push(tasks, Task::Children(Children::Slots(a.slots(), b.slots(), 0, relation)))?;
+            if order.is_ne() {
+                order
+            } else {
+                if a.slots().len() != b.slots().len() {
+                    return Ok(None);
+                }
+                funding.push(
+                    tasks,
+                    Task::Children(Children::Slots(a.slots(), b.slots(), 0, relation)),
+                )?;
                 Ordering::Equal
             }
         }
         (Value::Union(a), Value::Union(b)) => {
-            if a.declaration().compare_funded(b.declaration(), funding)?.is_ne() { return Ok(None); }
-            let order = funding.bytes(a.member().identifier().as_bytes(), b.member().identifier().as_bytes())?;
+            if a.declaration()
+                .compare_funded(b.declaration(), funding)?
+                .is_ne()
+            {
+                return Ok(None);
+            }
+            let order = funding.bytes(
+                a.member().identifier().as_bytes(),
+                b.member().identifier().as_bytes(),
+            )?;
             let equal = funding.variant_equal(a.variant(), b.variant())?;
             if order.is_eq() {
-                if !equal || a.payload().len() != b.payload().len() { return Ok(None); }
-                funding.push(tasks, Task::Children(Children::Values(a.payload(), b.payload(), 0, relation, false)))?;
-            } else if equal { return Ok(None); }
+                if !equal || a.payload().len() != b.payload().len() {
+                    return Ok(None);
+                }
+                funding.push(
+                    tasks,
+                    Task::Children(Children::Values(
+                        a.payload(),
+                        b.payload(),
+                        0,
+                        relation,
+                        false,
+                    )),
+                )?;
+            } else if equal {
+                return Ok(None);
+            }
             order
         }
         (Value::Collection(a), Value::Collection(b)) => {
-            let relation = if a.collection_type().kind() == crate::CollectionKind::Sequence { relation } else { KeyRelation::Membership };
-            funding.push(tasks, Task::Children(Children::Values(a.elements(), b.elements(), 0, relation, true)))?;
+            let relation = if a.collection_type().kind() == crate::CollectionKind::Sequence {
+                relation
+            } else {
+                KeyRelation::Membership
+            };
+            funding.push(
+                tasks,
+                Task::Children(Children::Values(
+                    a.elements(),
+                    b.elements(),
+                    0,
+                    relation,
+                    true,
+                )),
+            )?;
             Ordering::Equal
         }
         (Value::Map(a), Value::Map(b)) => {

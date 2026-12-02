@@ -230,15 +230,33 @@ impl BoundedQuantityType {
 
     /// Whether `quantity` is in this type's unit with a magnitude inside
     /// the bounds. An empty type admits nothing.
-    pub(crate) fn admits(&self, quantity: &Quantity) -> bool {
-        crate::value_funding::permitting(|funding| self.admits_funded(quantity, funding))
-    }
-
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
-    pub(crate) fn admits_funded<E>(&self, quantity: &Quantity, funding: &mut crate::value_funding::Funding<'_, E>) -> Result<bool, crate::ValueFundingError<E>> {
-        if !funding.unit_equal(quantity.unit(), &self.unit)? { return Ok(false); }
-        if let Some(min) = &self.min { if min.magnitude.compare_funded(&quantity.magnitude, funding)?.is_gt() { return Ok(false); } }
-        if let Some(max) = &self.max { if quantity.magnitude.compare_funded(&max.magnitude, funding)?.is_gt() { return Ok(false); } }
+    pub(crate) fn admits_funded<E>(
+        &self,
+        quantity: &Quantity,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        if !funding.unit_equal(quantity.unit(), &self.unit)? {
+            return Ok(false);
+        }
+        if let Some(min) = &self.min {
+            if min
+                .magnitude
+                .compare_funded(&quantity.magnitude, funding)?
+                .is_gt()
+            {
+                return Ok(false);
+            }
+        }
+        if let Some(max) = &self.max {
+            if quantity
+                .magnitude
+                .compare_funded(&max.magnitude, funding)?
+                .is_gt()
+            {
+                return Ok(false);
+            }
+        }
         Ok(true)
     }
 }
