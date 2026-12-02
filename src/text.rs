@@ -695,6 +695,7 @@ mod tests {
     use super::*;
     use crate::accounting::ScalarLimits;
     use crate::reservation::ReservationDenied;
+    use alloc::vec::Vec;
     use ix_trace_rs::trace;
 
     #[derive(Default)]
