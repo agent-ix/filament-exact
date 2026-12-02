@@ -136,6 +136,23 @@ impl Rational {
         })
     }
 
+    pub(crate) fn normalize_funded<E>(
+        numerator: &Integer,
+        denominator: &Integer,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Result<Self, ZeroDenominator>, crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        let mut adapter = crate::value_funding::NumericReservation {
+            funding,
+            failure: None,
+        };
+        match Self::new_reserved(numerator, denominator, &mut adapter) {
+            Ok(value) => Ok(Ok(value)),
+            Err(RationalReserveError::ZeroDenominator(error)) => Ok(Err(error)),
+            Err(RationalReserveError::Reserve(error)) => adapter.finish(Err(error)),
+        }
+    }
+
     /// Copy the original numerator and denominator through a caller budget.
     /// The stored fraction is preserved as-is; this does not reduce or
     /// otherwise reconstruct it.
@@ -153,22 +170,10 @@ impl Rational {
 
     /// Reduce a fraction whose denominator is known to be nonzero.
     fn reduce(numerator: Integer, denominator: Integer) -> Self {
-        if numerator.is_zero() {
-            return Self::from_integer(Integer::zero());
-        }
-        let divisor = numerator.gcd(&denominator);
-        // The nonzero denominator makes this gcd strictly positive.
-        let divisor = NonZeroInteger::from_proven_nonzero(&divisor);
-        let (mut numerator, mut denominator) =
-            (numerator.exact_div(divisor), denominator.exact_div(divisor));
-        if denominator.is_negative() {
-            numerator = numerator.neg();
-            denominator = denominator.neg();
-        }
-        Self {
-            numerator,
-            denominator,
-        }
+        crate::value_funding::permitting(|funding| {
+            Self::normalize_funded(&numerator, &denominator, funding)
+        })
+        .expect("reduce receives a proven nonzero denominator")
     }
 
     /// The exact integer `value/1`.
@@ -228,46 +233,83 @@ impl Rational {
             .max(self.denominator.magnitude_bits())
     }
 
+    pub(crate) fn arithmetic_parts_funded<E>(
+        operation: crate::RationalArithmetic<'_>,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<(Integer, Integer), crate::ValueFundingError<E>> {
+        use crate::RationalArithmetic;
+        Ok(match operation {
+            RationalArithmetic::Add(left, right) => {
+                let first = funding.multiply(left.numerator(), right.denominator())?;
+                let second = funding.multiply(right.numerator(), left.denominator())?;
+                (
+                    funding.add(&first, &second)?,
+                    funding.multiply(left.denominator(), right.denominator())?,
+                )
+            }
+            RationalArithmetic::Subtract(left, right) => {
+                let first = funding.multiply(left.numerator(), right.denominator())?;
+                let second = funding.multiply(right.numerator(), left.denominator())?;
+                (
+                    funding.subtract(&first, &second)?,
+                    funding.multiply(left.denominator(), right.denominator())?,
+                )
+            }
+            RationalArithmetic::Multiply(left, right) => (
+                funding.multiply(left.numerator(), right.numerator())?,
+                funding.multiply(left.denominator(), right.denominator())?,
+            ),
+            RationalArithmetic::Divide(left, right) => (
+                funding.multiply(left.numerator(), right.denominator())?,
+                funding.multiply(left.denominator(), right.numerator())?,
+            ),
+            RationalArithmetic::Negate(operand) => (
+                funding.subtract(&Integer::zero(), operand.numerator())?,
+                funding.copy_integer(operand.denominator())?,
+            ),
+        })
+    }
+
+    fn arithmetic_unlimited(operation: crate::RationalArithmetic<'_>) -> Self {
+        crate::value_funding::permitting(|funding| {
+            let (numerator, denominator) = Self::arithmetic_parts_funded(operation, funding)?;
+            Self::normalize_funded(&numerator, &denominator, funding)
+        })
+        .expect("rational operation has a proven nonzero denominator")
+    }
+
     /// Exact `self + other`. Unmetered; a caller charges before calling.
     pub fn add(&self, other: &Self) -> Self {
-        Self::reduce(
-            self.numerator
-                .mul(&other.denominator)
-                .add(&other.numerator.mul(&self.denominator)),
-            self.denominator.mul(&other.denominator),
-        )
+        Self::arithmetic_unlimited(crate::RationalArithmetic::Add(self, other))
     }
 
     /// Exact `self - other`. Unmetered; a caller charges before calling.
     pub fn sub(&self, other: &Self) -> Self {
-        self.add(&other.neg())
+        Self::arithmetic_unlimited(crate::RationalArithmetic::Subtract(self, other))
     }
 
     /// Exact `-self`.
     pub fn neg(&self) -> Self {
-        Self {
-            numerator: self.numerator.neg(),
-            denominator: self.denominator.clone(),
-        }
+        crate::value_funding::permitting(|funding| {
+            let (numerator, denominator) =
+                Self::arithmetic_parts_funded(crate::RationalArithmetic::Negate(self), funding)?;
+            Ok(Self {
+                numerator,
+                denominator,
+            })
+        })
     }
 
     /// Exact `self × other`. Unmetered; a caller charges before calling.
     pub fn mul(&self, other: &Self) -> Self {
-        Self::reduce(
-            self.numerator.mul(&other.numerator),
-            self.denominator.mul(&other.denominator),
-        )
+        Self::arithmetic_unlimited(crate::RationalArithmetic::Multiply(self, other))
     }
 
-    /// Exact `self / other`, or `None` for a zero divisor. Unmetered; a
+    /// Exact `self / other`, or None for a zero divisor. Unmetered; a
     /// caller charges before calling.
     pub fn div(&self, other: &Self) -> Option<Self> {
-        (!other.is_zero()).then(|| {
-            Self::reduce(
-                self.numerator.mul(&other.denominator),
-                self.denominator.mul(&other.numerator),
-            )
-        })
+        (!other.is_zero())
+            .then(|| Self::arithmetic_unlimited(crate::RationalArithmetic::Divide(self, other)))
     }
 
     /// Exact `self^exponent`, or `None` for zero raised to a negative power.
@@ -330,7 +372,7 @@ impl fmt::Display for Rational {
 /// A grammar-named `Rational[lo, hi; dmin, dmax]` domain: the reduced
 /// numerator lies in `[lo, hi]` and the positive denominator in
 /// `[dmin, dmax]`.
-#[derive(Clone, Debug, Eq)]
+#[derive(Debug, Eq)]
 pub struct RationalDomain {
     numerator: IntegerInterval,
     denominator: IntegerInterval,
@@ -341,7 +383,24 @@ pub struct RationalDomain {
 #[error("rational denominator bound below one")]
 pub struct NonPositiveDenominatorBound;
 
+impl Clone for RationalDomain {
+    fn clone(&self) -> Self {
+        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+
 impl RationalDomain {
+    pub(crate) fn copy_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        Ok(Self {
+            numerator: self.numerator.copy_funded(funding)?,
+            denominator: self.denominator.copy_funded(funding)?,
+        })
+    }
+
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn equal_funded<E>(
         &self,

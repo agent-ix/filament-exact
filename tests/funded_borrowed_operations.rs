@@ -398,7 +398,7 @@ fn native_integer_arithmetic_stops_at_each_actual_action_and_refusal_copy() {
     let b = Integer::from(3_i64);
     let bound = IntegerInterval::new(Integer::zero(), Integer::one()).unwrap();
     let mut events = 0;
-    evaluate_integer_arithmetic_with_funding(
+    let _ = evaluate_integer_arithmetic_with_funding(
         IntegerArithmetic::Add(&a, &b),
         Some(&bound),
         &mut Meter::new(scalar_limits()),
@@ -413,6 +413,89 @@ fn native_integer_arithmetic_stops_at_each_actual_action_and_refusal_copy() {
         let result = evaluate_integer_arithmetic_with_funding(
             IntegerArithmetic::Add(&a, &b),
             Some(&bound),
+            &mut Meter::new(scalar_limits()),
+            &mut |_| {
+                let at = seen;
+                seen += 1;
+                if at == denied {
+                    Err(at)
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(matches!(result, Err(ValueFundingError::Policy(at)) if at == denied));
+        assert_eq!(seen, denied + 1);
+    }
+}
+
+#[trace("FR-418-AC-9")]
+#[test]
+fn native_rational_operations_keep_independent_reduced_answers_and_zero_division() {
+    use filament_exact::{
+        evaluate_rational_arithmetic_with_funding, Meter, Outcome, RationalArithmetic,
+    };
+    let a = Rational::new(Integer::one(), Integer::from(2_i64)).unwrap();
+    let b = Rational::new(Integer::one(), Integer::from(3_i64)).unwrap();
+    for (operation, n, d) in [
+        (RationalArithmetic::Add(&a, &b), 5_i64, 6_i64),
+        (RationalArithmetic::Subtract(&a, &b), 1, 6),
+        (RationalArithmetic::Multiply(&a, &b), 1, 6),
+        (RationalArithmetic::Divide(&a, &b), 3, 2),
+        (RationalArithmetic::Negate(&a), -1, 2),
+    ] {
+        let actual = evaluate_rational_arithmetic_with_funding(
+            operation,
+            None,
+            &mut Meter::new(scalar_limits()),
+            &mut permit,
+        )
+        .unwrap()
+        .completed()
+        .unwrap();
+        assert_eq!(actual.numerator(), &Integer::from(n));
+        assert_eq!(actual.denominator(), &Integer::from(d));
+    }
+    let zero = Rational::from_integer(Integer::zero());
+    let result = evaluate_rational_arithmetic_with_funding(
+        RationalArithmetic::Divide(&a, &zero),
+        None,
+        &mut Meter::new(scalar_limits()),
+        &mut |_| Err(99_usize),
+    )
+    .unwrap();
+    assert!(
+        matches!(result, Outcome::Undefined(_)),
+        "semantic zero division precedes unreached arithmetic funding"
+    );
+}
+
+#[trace("FR-418-AC-2", "FR-418-AC-9")]
+#[test]
+fn native_rational_normalization_stops_at_each_original_funding_event() {
+    use filament_exact::{evaluate_rational_arithmetic_with_funding, Meter, RationalArithmetic};
+    let a = Rational::new(
+        Integer::one().shifted_left(160).add(&Integer::one()),
+        Integer::from(3_i64),
+    )
+    .unwrap();
+    let b = Rational::new(Integer::from(5_i64), Integer::from(7_i64)).unwrap();
+    let mut events = 0;
+    let _ = evaluate_rational_arithmetic_with_funding(
+        RationalArithmetic::Add(&a, &b),
+        None,
+        &mut Meter::new(scalar_limits()),
+        &mut |_| {
+            events += 1;
+            Ok::<_, usize>(())
+        },
+    )
+    .unwrap();
+    for denied in 0..events {
+        let mut seen = 0;
+        let result = evaluate_rational_arithmetic_with_funding(
+            RationalArithmetic::Add(&a, &b),
+            None,
             &mut Meter::new(scalar_limits()),
             &mut |_| {
                 let at = seen;

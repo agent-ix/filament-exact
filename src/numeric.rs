@@ -14,7 +14,6 @@
 //! already-computed `Ordering`, so exposing it exposes no unmetered
 //! computation.
 
-use alloc::boxed::Box;
 use core::cmp::Ordering;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::verus_spec;
@@ -341,14 +340,33 @@ pub fn evaluate_rational_arithmetic(
     domain: Option<&RationalDomain>,
     meter: &mut Meter,
 ) -> Outcome<Rational> {
-    Outcome::from_stop(rational_arithmetic(operation, domain, meter))
+    crate::value_funding::permitting(|funding| {
+        crate::scalar_funding::finish(rational_arithmetic(operation, domain, meter, funding))
+    })
 }
 
-fn rational_arithmetic(
+/// Evaluate rational arithmetic through the original scalar Meter and caller
+/// funding, retaining semantic outcomes separately from funding failure.
+pub fn evaluate_rational_arithmetic_with_funding<E>(
     operation: RationalArithmetic<'_>,
     domain: Option<&RationalDomain>,
     meter: &mut Meter,
-) -> Result<Rational, Stop> {
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<Rational>, crate::ValueFundingError<E>> {
+    crate::scalar_funding::finish(rational_arithmetic(
+        operation,
+        domain,
+        meter,
+        &mut crate::value_funding::Funding::new(before),
+    ))
+}
+
+fn rational_arithmetic<E>(
+    operation: RationalArithmetic<'_>,
+    domain: Option<&RationalDomain>,
+    meter: &mut Meter,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Rational, crate::scalar_funding::Failure<E>> {
     let (bits, count) = match operation {
         RationalArithmetic::Add(left, right)
         | RationalArithmetic::Subtract(left, right)
@@ -365,48 +383,26 @@ fn rational_arithmetic(
     )?;
     if let RationalArithmetic::Divide(_, divisor) = operation {
         if divisor.is_zero() {
-            return Err(Stop::Undefined(Undefined::DivisionByZero));
+            return Err(Stop::Undefined(Undefined::DivisionByZero).into());
         }
     }
     meter.charge(
         Charge::new(ChargePoint::RationalArithmeticArithmetic)
             .exact_size(LimitKind::IntegerBits, rational_arithmetic_bits(operation)),
     )?;
-    let (numerator, denominator) = match operation {
-        RationalArithmetic::Add(left, right) => (
-            left.numerator()
-                .mul(right.denominator())
-                .add(&right.numerator().mul(left.denominator())),
-            left.denominator().mul(right.denominator()),
-        ),
-        RationalArithmetic::Subtract(left, right) => (
-            left.numerator()
-                .mul(right.denominator())
-                .sub(&right.numerator().mul(left.denominator())),
-            left.denominator().mul(right.denominator()),
-        ),
-        RationalArithmetic::Multiply(left, right) => (
-            left.numerator().mul(right.numerator()),
-            left.denominator().mul(right.denominator()),
-        ),
-        RationalArithmetic::Divide(left, right) => (
-            left.numerator().mul(right.denominator()),
-            left.denominator().mul(right.numerator()),
-        ),
-        RationalArithmetic::Negate(operand) => {
-            (operand.numerator().neg(), operand.denominator().clone())
-        }
-    };
+    let (numerator, denominator) = Rational::arithmetic_parts_funded(operation, funding)?;
     meter.charge(Charge::new(ChargePoint::RationalArithmeticNormalize).size(
         LimitKind::IntegerBits,
         numerator.magnitude_bits().max(denominator.magnitude_bits()),
     ))?;
-    let result = Rational::new(numerator, denominator)
+    let result = Rational::normalize_funded(&numerator, &denominator, funding)?
         .map_err(|_| Stop::Undefined(Undefined::DivisionByZero))?;
-    if let Some(domain) = domain.filter(|domain| !domain.contains(&result)) {
-        return Err(Stop::Refused(Refusal::RationalOutOfDomain {
-            target: Box::new(domain.clone()),
-        }));
+    if let Some(domain) = domain {
+        if !domain.contains_funded(&result, funding)? {
+            let target = domain.copy_funded(funding)?;
+            let target = funding.boxed(target)?;
+            return Err(Stop::Refused(Refusal::RationalOutOfDomain { target }).into());
+        }
     }
     meter.charge(Charge::new(ChargePoint::RationalArithmeticResultRetain).results(1))?;
     Ok(result)

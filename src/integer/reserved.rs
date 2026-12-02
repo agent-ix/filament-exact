@@ -366,14 +366,12 @@ fn mul_limbs(
         for (at, chunk) in a.chunks(nb).enumerate() {
             let product = &mut product[..chunk.len() + nb];
             mul_limbs(product, b, chunk, rest, reservation)?;
-            reservation.mechanical_work(crate::accounting::length_amount(out.len()))?;
             add_assign(&mut out[at * nb..], product, reservation)?;
         }
         return Ok(());
     }
-    // A slice copy visits its destination once; add/sub visit at most the
-    // destination length (head plus carry/borrow tail). Each bulk operation
-    // below admits that linear bound. Final trimming adds middle.len() visits.
+    // Copies admit exactly their initialized slice plus the padding limb;
+    // add/sub and trimming admit each actual fixed-width step themselves.
     let (a0, a1) = a.split_at(half);
     let (b0, b1) = b.split_at(half);
     let (sum_a, rest) = scratch.split_at_mut(half + 1);
@@ -385,21 +383,14 @@ fn mul_limbs(
     reservation.mechanical_work(crate::accounting::length_amount(sum_a.len()))?;
     sum_a[..half].copy_from_slice(a0);
     sum_a[half] = 0;
-    reservation.mechanical_work(crate::accounting::length_amount(sum_a.len()))?;
     add_assign(sum_a, a1, reservation)?;
     reservation.mechanical_work(crate::accounting::length_amount(sum_b.len()))?;
     sum_b[..half].copy_from_slice(b0);
     sum_b[half] = 0;
-    reservation.mechanical_work(crate::accounting::length_amount(sum_b.len()))?;
     add_assign(sum_b, b1, reservation)?;
     mul_limbs(middle, sum_a, sum_b, rest, reservation)?;
-    reservation.mechanical_work(crate::accounting::length_amount(middle.len()))?;
     sub_assign(middle, low, reservation)?;
-    reservation.mechanical_work(crate::accounting::length_amount(middle.len()))?;
     sub_assign(middle, high, reservation)?;
-    reservation.mechanical_work(crate::accounting::length_amount(
-        out.len().saturating_add(middle.len()),
-    ))?;
     add_assign(&mut out[half..], trimmed(middle, reservation)?, reservation)?;
     Ok(())
 }
@@ -780,7 +771,16 @@ impl Integer {
     ) -> Result<Self, IntegerReserveError> {
         let exponent_limbs = exponent.magnitude();
         let limbs = exponent_limbs.as_slice();
-        if limbs.iter().all(|limb| *limb == 0) {
+        reservation.mechanical_work(1)?;
+        let mut nonzero = false;
+        for limb in limbs {
+            reservation.mechanical_work(1)?;
+            if *limb != 0 {
+                nonzero = true;
+                break;
+            }
+        }
+        if !nonzero {
             return Ok(Self::one());
         }
         if self.is_zero() {
@@ -841,6 +841,7 @@ impl Integer {
                     ));
                 }
                 let mut remainder = limb_block(by.len(), reservation)?;
+                reservation.mechanical_work(crate::length_amount(by.len()))?;
                 remainder.copy_from_slice(by);
                 sub_assign(&mut remainder, dividend, reservation)?;
                 return Ok((
@@ -857,6 +858,7 @@ impl Integer {
             reservation.mechanical_work(crate::length_amount(dividend.len()))?;
             quotient[..dividend.len()].copy_from_slice(dividend);
             let mut padded = [0_u32; 2];
+            reservation.mechanical_work(crate::length_amount(by.len()))?;
             padded[..by.len()].copy_from_slice(by);
             let remainder = divide_short(&mut quotient, pair(&padded), reservation)?;
             if signs_differ && remainder != 0 {
@@ -883,7 +885,9 @@ impl Integer {
         let mut v = limb_block(2 * divisor_digits, reservation)?;
         let mut u = limb_block(2 * dividend_digits + 2, reservation)?;
         let mut quotient = limb_block(2 * (dividend_digits - divisor_digits + 1), reservation)?;
+        reservation.mechanical_work(crate::length_amount(by.len()))?;
         v[..by.len()].copy_from_slice(by);
+        reservation.mechanical_work(crate::length_amount(dividend.len()))?;
         u[..dividend.len()].copy_from_slice(dividend);
         let shift = digit(&v, divisor_digits - 1).leading_zeros();
         shift_left_digits(&mut v, shift, reservation)?;
@@ -894,7 +898,9 @@ impl Integer {
         let has_remainder = !trimmed(&u, reservation)?.is_empty();
         let remainder = if signs_differ && has_remainder {
             add_carry(&mut quotient, 1, reservation)?;
+            reservation.mechanical_work(crate::length_amount(v.len()))?;
             v.fill(0);
+            reservation.mechanical_work(crate::length_amount(by.len()))?;
             v[..by.len()].copy_from_slice(by);
             sub_assign(&mut v, trimmed(&u, reservation)?, reservation)?;
             trim_reserved(&mut v, reservation)?;
@@ -943,8 +949,6 @@ impl Integer {
         mul_limbs(&mut out, longer, shorter, &mut scratch, reservation)?;
         // from_limbs trims at most out.len() limbs and checks at most four
         // inline limbs. This is a linear bound, independent of their values.
-        reservation
-            .mechanical_work(crate::accounting::length_amount(out.len()).saturating_add(4))?;
         Ok(Self::from_limbs(negative, out, reservation)?)
     }
 
@@ -962,6 +966,7 @@ impl Integer {
         divisor: NonZeroInteger<'_>,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
+        reservation.mechanical_work(1)?;
         let divisor = divisor.get();
         if let (Some(dividend), Some(by)) = (self.native(), divisor.native()) {
             if let Some(quotient) = dividend.checked_div(by) {
@@ -980,6 +985,7 @@ impl Integer {
             reservation.mechanical_work(crate::length_amount(dividend.len()))?;
             quotient[..dividend.len()].copy_from_slice(dividend);
             let mut padded = [0_u32; 2];
+            reservation.mechanical_work(crate::length_amount(by.len()))?;
             padded[..by.len()].copy_from_slice(by);
             divide_short(&mut quotient, pair(&padded), reservation)?;
             return Ok(Self::from_limbs(negative, quotient, reservation)?);
@@ -987,7 +993,9 @@ impl Integer {
         let mut v = limb_block(2 * divisor_digits, reservation)?;
         let mut u = limb_block(2 * dividend_digits + 2, reservation)?;
         let mut quotient = limb_block(2 * (dividend_digits - divisor_digits + 1), reservation)?;
+        reservation.mechanical_work(crate::length_amount(by.len()))?;
         v[..by.len()].copy_from_slice(by);
+        reservation.mechanical_work(crate::length_amount(dividend.len()))?;
         u[..dividend.len()].copy_from_slice(dividend);
         let shift = digit(&v, divisor_digits - 1).leading_zeros();
         shift_left_digits(&mut v, shift, reservation)?;
@@ -1020,12 +1028,15 @@ impl Integer {
         if left.is_empty() || right.is_empty() {
             let kept = if left.is_empty() { right } else { left };
             let mut out = limb_block(kept.len(), reservation)?;
+            reservation.mechanical_work(crate::length_amount(kept.len()))?;
             out.copy_from_slice(kept);
             return Ok(Self::from_limbs(false, out, reservation)?);
         }
         let mut x = limb_block(even(left.len()), reservation)?;
         let mut y = limb_block(even(right.len()), reservation)?;
+        reservation.mechanical_work(crate::length_amount(left.len()))?;
         x[..left.len()].copy_from_slice(left);
+        reservation.mechanical_work(crate::length_amount(right.len()))?;
         y[..right.len()].copy_from_slice(right);
         let (x_twos, y_twos) = (
             trailing_zero_bits(&x, reservation)?,
