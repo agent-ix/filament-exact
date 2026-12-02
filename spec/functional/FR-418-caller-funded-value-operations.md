@@ -15,15 +15,15 @@ relationships:
 
 ## Description
 
-The kernel SHALL expose caller-funded canonical value-key comparison and exact value-type membership and retained-type equality through the existing operation owners, retaining their legacy results and relation when every request is admitted.
+The kernel SHALL expose caller-funded canonical value-key comparison, exact value-type membership and retained-type equality, borrowed identity comparison and reference copying, scalar domain and strict decimal-grid membership, fresh Decimal construction, clock-place construction, and the native scalar operation boundaries below through their existing operation owners. When every request is admitted, these routes SHALL retain the legacy result, relation, provenance and ordered semantic charges.
 
 ## Inputs
 
-Borrowed values and declared types, and one mutable caller callback admitting mechanical work and storage requests. The callback owns the work entitlement, its consumed prefix, effective ceilings and cancellation handle.
+Borrowed values, identities, declared types and scalar operands; owned components moved into a constructor; the original scalar Meter where the operation already requires it; and one mutable caller capability admitting mechanical work and storage requests. The caller owns its work entitlement, consumed prefix, effective ceilings and cancellation handle. Physical block admission is distinct from logical initialized-length admission.
 
 ## Outputs
 
-The canonical `Option<Ordering>` or membership `bool`, or the original typed caller refusal, a native capacity failure, or an allocator failure.
+The operation's existing result, semantic refusal or scalar Outcome, or the original typed caller refusal, a native capacity failure, or an allocator failure. Funding does not translate an existing semantic outcome into a host storage failure.
 
 ## Behavior
 
@@ -34,6 +34,12 @@ The canonical `Option<Ordering>` or membership `bool`, or the original typed cal
 5. The legacy entrypoints SHALL execute the same operation implementation with permitting admission.
 6. The kernel SHALL distinguish impossible count/layout capacity from allocator failure after successful policy admission.
 7. The funded operations SHALL use bounded native call-stack depth for nested values and types.
+8. Borrowed ObjectReference, EffectiveId, NodeKey and VariantId comparison, byte comparison, UnitId equality and UnionMember equality SHALL invoke their actual native comparison owners. Reference copying SHALL preserve all three original identities, sharing existing NodeKey storage while admitting every separately owned block and copy before execution.
+9. IntegerInterval and RationalDomain membership SHALL share the existing lower/upper and numerator/denominator checks in their original short-circuit order. Strict Rational-to-Decimal membership SHALL accept exactly the rational values admitted by exact placement at the declared grid and domain, independently of the type's production rounding mode. The caller retains the higher-layer carried-quantity unit/carrier rule.
+10. Fresh Decimal construction SHALL retain the original authored coefficient/scale and the original normalized coefficient/scale, admitting normalization copies, arithmetic and temporary/output blocks before execution. Existing Decimal-copy APIs do not satisfy fresh construction admission.
+11. Funded native integer/rational/decimal arithmetic, numeric ordering, text comparison, IEEE arithmetic/comparison/width or exact conversion, and quantity-result admission SHALL use the original supplied Meter and operation owner. They SHALL admit actual native mechanical steps and temporary/output/refusal storage without a replacement scalar meter, guessed bulk fee or private dependency patch. Existing semantic charge points, charge order, flags, undefined outcomes and first refusal SHALL remain unchanged when funding permits every action. Allocation-free branches SHALL not invent storage requests. Boolean retention remains the existing allocation-free Meter operation.
+12. Funded clock-place construction SHALL use the existing canonical validator and text-copy owner, admitting each actual validation traversal/comparison and copy before execution. Canonicality failure SHALL retain its existing construction cause and precede text storage, unless the caller stops an earlier validation action. Existing storage-only constructor behavior SHALL remain available.
+13. Native initialization notifications needed by a caller's retention policy SHALL describe actual initialized lengths separately from physical block capacity, including text appends that fit spare capacity. Physical reservation SHALL NOT itself debit logical retained length. Moved or shared input ownership remains the caller's responsibility; the kernel SHALL NOT invent an adoption receipt, retained allowance or retrospective reconciliation.
 
 ## Acceptance Criteria
 
@@ -44,6 +50,12 @@ The canonical `Option<Ordering>` or membership `bool`, or the original typed cal
 | FR-418-AC-3 | A callback using a previously consumed WorkScope and a narrowed ceiling charges that original prefix, retains successful admissions after failure and creates no fresh entitlement. | Test |
 | FR-418-AC-4 | Synthetic unrepresentable count/layout requests return Capacity before policy or allocator execution; an allocator refusal after policy admission returns Allocation with the actual requested bytes. Failed operations release temporary storage and preserve borrowed inputs. | Test |
 | FR-418-AC-5 | Deep nested map values and retained types compare and admit on a small worker stack, with every temporary block routed through the supplied callback. | Test |
+| FR-418-AC-6 | Independently constructed equal and unequal borrowed ObjectReference, EffectiveId, NodeKey and VariantId values return their native expected order; bytes preserve prefix order; UnitId and UnionMember equality preserve their native field order and short circuit. Funded ObjectReference copies preserve the original triple and shared NodeKey storage while every native block has prior admission. | Test |
+| FR-418-AC-7 | Funded interval and rational-domain membership preserve independent boundary/interior/outside answers and first-failure order. Strict Rational-to-Decimal membership covers terminating, nonterminating, negative, zero, out-of-scale and domain-boundary inputs and gives the same answer for every production rounding mode. Denying any reached action returns the original caller failure without executing it. | Test |
+| FR-418-AC-8 | Fresh funded Decimal construction preserves authored and normalized pairs for zero, trailing-zero, non-trailing-zero, negative and multi-limb coefficients. Every normalization step and native block is admitted before action; denial leaves the consumed caller prefix intact and performs no later request. Existing fresh construction uses the same normalization owner. | Test |
+| FR-418-AC-9 | Funded native scalar operation routes preserve independent expected values, flags, semantic Outcome and ordered Meter charges for affected integer/rational/decimal, ordering/text, IEEE and quantity-result branches, including undefined/refused/incomplete cases. Per-event denial and original pre-existing/late cancellation stop before the actual native step or allocation, retain original E and preserve the original Meter prefix. | Test |
+| FR-418-AC-10 | Funded clock-place construction accepts/rejects the existing canonical cases with the original cause, denies validation work before scanning and storage before copy, and emits no storage request for a canonicality failure. All-permit legacy and funded routes share the validator/copy implementation and preserve text/universe. | Test |
+| FR-418-AC-11 | Actual initialized-length events occur before native initialization, including text appends within existing capacity, and remain distinct from physical capacity requests. A caller can retain one129-bit Integer payload as24 logical bytes while permitting its20-byte native copy without charging44 logical bytes; moved/shared inputs are not adopted again by a physical callback. | Test |
 
 ## Dependencies
 
