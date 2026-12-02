@@ -25,7 +25,7 @@ use alloc::boxed::Box;
 use ix_trace_rs::implements;
 
 /// A quantity value: a magnitude in exactly one unit.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq)]
 pub struct Quantity {
     magnitude: Rational,
     unit: UnitId,
@@ -99,7 +99,7 @@ pub fn admit_quantity_result(
 /// integer domain itself has no scale or rounding metadata. Decimal and
 /// rational carriers retain their complete declared types, including bounds,
 /// scale range and rounding mode where applicable.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq)]
 pub enum QuantityCarrier {
     /// A bounded `Decimal[lo, hi; smin, smax; mode]` carrier.
     Decimal(DecimalType),
@@ -119,10 +119,21 @@ pub enum QuantityCarrier {
 /// Identity includes the unit, every carrier bound and scale, and the
 /// rounding mode. This is a type descriptor; the caller performs conversion
 /// and carrier membership when producing a carried quantity value.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq)]
 pub struct CarriedQuantityType {
     unit: UnitId,
     carrier: QuantityCarrier,
+}
+
+impl CarriedQuantityType {
+    pub(crate) fn equal_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        Ok(self.unit.equal_funded(&other.unit, funding)?
+            && self.carrier.equal_funded(&other.carrier, funding)?)
+    }
 }
 
 impl CarriedQuantityType {
@@ -139,6 +150,17 @@ impl CarriedQuantityType {
     /// The bounded scalar carrier and its rounding mode.
     pub fn carrier(&self) -> &QuantityCarrier {
         &self.carrier
+    }
+}
+
+impl Quantity {
+    pub(crate) fn equal_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        Ok(self.magnitude.equal_funded(&other.magnitude, funding)?
+            && self.unit.equal_funded(&other.unit, funding)?)
     }
 }
 
@@ -187,11 +209,36 @@ impl Quantity {
 /// empty type that admits nothing; the kernel does not normalise empty
 /// types, so `[5, 3]` and `[4, 2]` are different types. Type identity is
 /// the unit plus both bounds, and bound presence is part of it.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq)]
 pub struct BoundedQuantityType {
     unit: UnitId,
     min: Option<Quantity>,
     max: Option<Quantity>,
+}
+
+impl BoundedQuantityType {
+    pub(crate) fn equal_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        if !self.unit.equal_funded(&other.unit, funding)? {
+            return Ok(false);
+        }
+        for (left, right) in [(&self.min, &other.min), (&self.max, &other.max)] {
+            funding.work(1)?;
+            match (left, right) {
+                (Some(left), Some(right)) => {
+                    if !left.equal_funded(right, funding)? {
+                        return Ok(false);
+                    }
+                }
+                (None, None) => {}
+                (Some(_), None) | (None, Some(_)) => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
 }
 
 impl BoundedQuantityType {
@@ -236,7 +283,7 @@ impl BoundedQuantityType {
         quantity: &Quantity,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<bool, crate::ValueFundingError<E>> {
-        if !funding.unit_equal(quantity.unit(), &self.unit)? {
+        if !quantity.unit().equal_funded(&self.unit, funding)? {
             return Ok(false);
         }
         if let Some(min) = &self.min {
@@ -355,6 +402,93 @@ fn order_rationals(
     let ordering = left.cmp(right);
     meter.charge(Charge::new(ChargePoint::OrderingResultRetain).results(1))?;
     Ok(ordering)
+}
+
+impl QuantityCarrier {
+    pub(crate) fn equal_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        match (self, other) {
+            (Self::Decimal(left), Self::Decimal(right)) => left.equal_funded(right, funding),
+            (
+                Self::Integer {
+                    domain: left,
+                    rounding: a,
+                },
+                Self::Integer {
+                    domain: right,
+                    rounding: b,
+                },
+            ) => Ok(left.equal_funded(right, funding)? && a == b),
+            (Self::Rational(left), Self::Rational(right)) => left.equal_funded(right, funding),
+            (Self::Decimal(_), Self::Integer { .. } | Self::Rational(_))
+            | (Self::Integer { .. }, Self::Decimal(_) | Self::Rational(_))
+            | (Self::Rational(_), Self::Decimal(_) | Self::Integer { .. }) => Ok(false),
+        }
+    }
+}
+
+impl PartialEq for Quantity {
+    fn eq(&self, other: &Self) -> bool {
+        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+    }
+}
+
+impl PartialEq for QuantityCarrier {
+    fn eq(&self, other: &Self) -> bool {
+        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+    }
+}
+
+impl PartialEq for CarriedQuantityType {
+    fn eq(&self, other: &Self) -> bool {
+        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+    }
+}
+
+impl PartialEq for BoundedQuantityType {
+    fn eq(&self, other: &Self) -> bool {
+        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+    }
+}
+
+impl core::hash::Hash for Quantity {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        core::hash::Hash::hash(&self.magnitude, state);
+        core::hash::Hash::hash(&self.unit, state);
+    }
+}
+
+impl core::hash::Hash for CarriedQuantityType {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        core::hash::Hash::hash(&self.unit, state);
+        core::hash::Hash::hash(&self.carrier, state);
+    }
+}
+
+impl core::hash::Hash for BoundedQuantityType {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        core::hash::Hash::hash(&self.unit, state);
+        core::hash::Hash::hash(&self.min, state);
+        core::hash::Hash::hash(&self.max, state);
+    }
+}
+
+impl core::hash::Hash for QuantityCarrier {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        core::hash::Hash::hash(&core::mem::discriminant(self), state);
+        match self {
+            Self::Decimal(domain) => core::hash::Hash::hash(domain, state),
+            Self::Integer { domain, rounding } => {
+                core::hash::Hash::hash(domain, state);
+                core::hash::Hash::hash(rounding, state);
+            }
+            Self::Rational(domain) => core::hash::Hash::hash(domain, state),
+        }
+    }
 }
 
 #[cfg(test)]

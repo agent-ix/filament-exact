@@ -1139,7 +1139,7 @@ impl FromStr for Integer {
 ///
 /// This is the finite domain descriptor consumed by bounded backends; it is
 /// never inferred from a host integer width.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq)]
 pub struct IntegerInterval {
     lower: Integer,
     upper: Integer,
@@ -1149,6 +1149,17 @@ pub struct IntegerInterval {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("empty integer interval")]
 pub struct EmptyInterval;
+
+impl IntegerInterval {
+    pub(crate) fn equal_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        Ok(self.lower.compare_funded(&other.lower, funding)?.is_eq()
+            && self.upper.compare_funded(&other.upper, funding)?.is_eq())
+    }
+}
 
 impl IntegerInterval {
     /// Construct `[lower, upper]`, refusing an empty interval.
@@ -1285,6 +1296,19 @@ impl Integer {
                 cache.get_or_init(|| alloc::boxed::Box::new(BigInt::new(*sign, limbs.clone())))
             }
         }
+    }
+}
+
+impl PartialEq for IntegerInterval {
+    fn eq(&self, other: &Self) -> bool {
+        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+    }
+}
+
+impl core::hash::Hash for IntegerInterval {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        core::hash::Hash::hash(&self.lower, state);
+        core::hash::Hash::hash(&self.upper, state);
     }
 }
 

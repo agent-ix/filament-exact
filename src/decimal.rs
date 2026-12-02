@@ -428,13 +428,27 @@ impl DecimalLoss {
 /// A well-formed `Decimal[lo, hi; smin, smax; mode]` type: inclusive
 /// membership coefficient and scale bounds plus the rounding spelling. Its
 /// target scale is `smax`.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq)]
 pub struct DecimalType {
     lower: Integer,
     upper: Integer,
     min_scale: u32,
     max_scale: u32,
     rounding: RoundingMode,
+}
+
+impl DecimalType {
+    pub(crate) fn equal_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        Ok(self.lower.compare_funded(&other.lower, funding)?.is_eq()
+            && self.upper.compare_funded(&other.upper, funding)?.is_eq()
+            && self.min_scale == other.min_scale
+            && self.max_scale == other.max_scale
+            && self.rounding == other.rounding)
+    }
 }
 
 impl DecimalType {
@@ -1253,6 +1267,22 @@ fn operands(operation: DecimalOperation<'_>) -> Vec<&DecimalRepresentation> {
 
 fn max_of(values: impl Iterator<Item = u64>) -> u64 {
     values.max().unwrap_or(0)
+}
+
+impl PartialEq for DecimalType {
+    fn eq(&self, other: &Self) -> bool {
+        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+    }
+}
+
+impl core::hash::Hash for DecimalType {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        core::hash::Hash::hash(&self.lower, state);
+        core::hash::Hash::hash(&self.upper, state);
+        core::hash::Hash::hash(&self.min_scale, state);
+        core::hash::Hash::hash(&self.max_scale, state);
+        core::hash::Hash::hash(&self.rounding, state);
+    }
 }
 
 #[cfg(test)]

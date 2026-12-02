@@ -498,3 +498,205 @@ fn timestamp_keys_preserve_spelling_order_without_hidden_format_allocations() {
         );
     }
 }
+
+#[trace("FR-418-AC-1", "FR-418-AC-2")]
+#[test]
+fn independently_built_structural_retained_types_and_nested_membership() {
+    use filament_exact::{
+        BoundedQuantityType, CarriedQuantityType, EffectiveId, EnumShape, NodeKey, OptionValue,
+        OriginalDeclarationKey, PathSegment, Quantity, QuantityCarrier, UnitId, VariantId,
+    };
+    let node = |name: &str| NodeKey::new("p", vec![PathSegment::Text(name.into())], 0).unwrap();
+    let effective = |name: &str| EffectiveId::new(None, OriginalDeclarationKey::new("p", name));
+    let shape = |owner: &str, case: &str| {
+        EnumShape::new(false, [VariantId::new(node(owner), case).unwrap()])
+    };
+    let quantity = |unit: &str, exponent: i64| {
+        ValueType::Quantity(UnitId::compound(vec![(
+            node(unit),
+            Integer::from(exponent),
+        )]))
+    };
+    let bounded = |unit: &str, minimum: i64| {
+        let unit = UnitId::declared(node(unit));
+        ValueType::bounded_quantity(
+            BoundedQuantityType::new(
+                unit.clone(),
+                Some(Quantity::new(
+                    Rational::from_integer(Integer::from(minimum)),
+                    unit,
+                )),
+                None,
+            )
+            .unwrap(),
+        )
+    };
+    let carried = |unit: &str| {
+        ValueType::carried_quantity(CarriedQuantityType::new(
+            UnitId::declared(node(unit)),
+            QuantityCarrier::Integer {
+                domain: IntegerInterval::new(Integer::from(-2_i64), Integer::from(2_i64)).unwrap(),
+                rounding: RoundingMode::Exact,
+            },
+        ))
+    };
+    let cases = [
+        (
+            ValueType::Composite(node("record")),
+            ValueType::Composite(node("record")),
+            true,
+        ),
+        (
+            ValueType::Composite(node("record")),
+            ValueType::Composite(node("other")),
+            false,
+        ),
+        (
+            ValueType::Reference(effective("Object")),
+            ValueType::Reference(effective("Object")),
+            true,
+        ),
+        (
+            ValueType::Reference(effective("Object")),
+            ValueType::Reference(effective("Other")),
+            false,
+        ),
+        (
+            ValueType::Reference(effective("Object")),
+            ValueType::Reference(EffectiveId::new(
+                Some(effective("Object")),
+                OriginalDeclarationKey::new("p", "Member"),
+            )),
+            false,
+        ),
+        (
+            ValueType::Enum(shape("enum", "Case")),
+            ValueType::Enum(shape("enum", "Case")),
+            true,
+        ),
+        (
+            ValueType::Enum(shape("enum", "Case")),
+            ValueType::Enum(shape("other", "Case")),
+            false,
+        ),
+        (
+            ValueType::Enum(shape("enum", "Case")),
+            ValueType::Enum(shape("enum", "Other")),
+            false,
+        ),
+        (quantity("metre", 1), quantity("metre", 1), true),
+        (quantity("metre", 1), quantity("second", 1), false),
+        (quantity("metre", 1), quantity("metre", 2), false),
+        (bounded("metre", 1), bounded("metre", 1), true),
+        (bounded("metre", 1), bounded("second", 1), false),
+        (bounded("metre", 1), bounded("metre", 2), false),
+        (carried("metre"), carried("metre"), true),
+        (carried("metre"), carried("second"), false),
+    ];
+    for (left, right, expected) in cases {
+        assert_eq!(left.same_with_funding(&right, &mut accept), Ok(expected));
+        assert_eq!(left == right, expected);
+        if expected {
+            use std::hash::{Hash, Hasher};
+            let mut a = std::collections::hash_map::DefaultHasher::new();
+            let mut b = std::collections::hash_map::DefaultHasher::new();
+            left.hash(&mut a);
+            right.hash(&mut b);
+            assert_eq!(
+                a.finish(),
+                b.finish(),
+                "equal independent retained identities hash equally"
+            );
+        }
+        let mut events = Vec::new();
+        assert_eq!(
+            left.same_with_funding(&right, &mut |event| {
+                events.push(event);
+                Ok::<_, usize>(())
+            }),
+            Ok(expected)
+        );
+        assert!(!events.is_empty());
+        for denied in 0..events.len() {
+            let mut prefix = Vec::new();
+            assert_eq!(
+                left.same_with_funding(&right, &mut |event| {
+                    prefix.push(event);
+                    if prefix.len() == denied + 1 {
+                        Err(denied)
+                    } else {
+                        Ok(())
+                    }
+                }),
+                Err(ValueFundingError::Policy(denied))
+            );
+            assert_eq!(prefix, events[..=denied]);
+        }
+        // A distinct actual descriptor travels through option admission. It
+        // cannot pass merely because both equality wrappers share a producer.
+        let declared = ValueType::option(left);
+        let value = OptionValue::from_admitted(right, None);
+        assert_eq!(
+            declared.admits_with_funding(&value, &mut accept),
+            Ok(expected)
+        );
+        assert_eq!(declared.admits(&value), expected);
+        assert_all_event_denials(
+            |policy| declared.admits_with_funding(&value, &mut |event| policy(event)),
+            expected,
+        );
+    }
+}
+
+#[trace("FR-418-AC-1")]
+#[test]
+fn shared_identity_owner_preserves_depth_component_and_term_order() {
+    use filament_exact::{
+        EffectiveId, NodeKey, ObjectId, ObjectReference, OriginalDeclarationKey, PathSegment,
+        UnitId, UniverseId, VariantId,
+    };
+    let key = |name: &str| NodeKey::new("p", vec![PathSegment::Text(name.into())], 0).unwrap();
+    let effective = |name: &str| EffectiveId::new(None, OriginalDeclarationKey::new("p", name));
+    let shallow = effective("z");
+    let deep = EffectiveId::new(Some(effective("a")), OriginalDeclarationKey::new("p", "a"));
+    assert!(shallow < deep, "owner depth precedes component spelling");
+    assert!(effective("a") < effective("b"));
+    assert!(
+        UnitId::compound(vec![(key("z"), Integer::one())])
+            > UnitId::compound(vec![(key("a"), Integer::one()), (key("b"), Integer::one())]),
+        "compound term content precedes list length"
+    );
+    assert!(
+        VariantId::new(key("a"), "z").unwrap() < VariantId::new(key("b"), "a").unwrap(),
+        "variant owner precedes case"
+    );
+    let reference = |universe: &str, of: EffectiveId, object: &str| {
+        ObjectReference::new(
+            UniverseId::new(key(universe)),
+            of,
+            ObjectId::new(object).unwrap(),
+        )
+    };
+    for (left, right) in [
+        (
+            reference("a", effective("z"), "z"),
+            reference("b", effective("a"), "a"),
+        ),
+        (reference("a", shallow, "z"), reference("a", deep, "a")),
+        (
+            reference("a", effective("a"), "a"),
+            reference("a", effective("a"), "b"),
+        ),
+    ] {
+        assert!(left < right);
+        assert_ne!(left, right);
+        assert_eq!(
+            compare_keys_with_funding(
+                &Value::Reference(left),
+                &Value::Reference(right),
+                &mut accept
+            ),
+            Ok(Some(Ordering::Less))
+        );
+    }
+}

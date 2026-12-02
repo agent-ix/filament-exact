@@ -12,8 +12,9 @@
 //! `Value`'s `Debug` worklist, which holds a constant number of steps per
 //! link.
 //!
-//! The derived traits of `CollectionType` stay derived: each calls these
-//! impls once for its element, and these impls never call back into them.
+//! Collection and map descriptors own their outer-link comparisons. This
+//! cursor then follows their child types without re-entering full descriptor
+//! equality, keeping the native call stack bounded.
 
 use crate::value_funding::{permitting, Funding};
 use crate::ValueFundingError;
@@ -115,51 +116,28 @@ impl ValueType {
             | (Self::JsonObject, Self::JsonObject)
             | (Self::ClockReference, Self::ClockReference)
             | (Self::Option(_), Self::Option(_)) => true,
-            (Self::Int(left), Self::Int(right)) => funding.interval_equal(left, right)?,
-            (Self::Rational(left), Self::Rational(right)) => {
-                funding.rational_domain_equal(left, right)?
-            }
-            (Self::Decimal(left), Self::Decimal(right)) => {
-                funding.decimal_type_equal(left, right)?
-            }
+            (Self::Int(left), Self::Int(right)) => left.equal_funded(right, funding)?,
+            (Self::Rational(left), Self::Rational(right)) => left.equal_funded(right, funding)?,
+            (Self::Decimal(left), Self::Decimal(right)) => left.equal_funded(right, funding)?,
             (Self::Float(left), Self::Float(right)) => left == right,
-            (Self::Quantity(left), Self::Quantity(right)) => funding.unit_equal(left, right)?,
+            (Self::Quantity(left), Self::Quantity(right)) => left.equal_funded(right, funding)?,
             (Self::CarriedQuantity(left), Self::CarriedQuantity(right)) => {
-                funding.carried_quantity_equal(left, right)?
+                left.equal_funded(right, funding)?
             }
             (Self::BoundedQuantity(left), Self::BoundedQuantity(right)) => {
-                funding.bounded_quantity_equal(left, right)?
+                left.equal_funded(right, funding)?
             }
             (Self::Text(left), Self::Text(right)) => left == right,
-            (Self::Enum(left), Self::Enum(right)) => {
-                if left.is_ordered() != right.is_ordered()
-                    || left.variants.len() != right.variants.len()
-                {
-                    false
-                } else {
-                    let mut a = left.variants();
-                    let mut b = right.variants();
-                    loop {
-                        funding.work(1)?;
-                        match (a.next(), b.next()) {
-                            (Some(a), Some(b)) if funding.variant_equal(a, b)? => {}
-                            (None, None) => break true,
-                            _ => break false,
-                        }
-                    }
-                }
-            }
+            (Self::Enum(left), Self::Enum(right)) => left.equal_funded(right, funding)?,
             (Self::Composite(left), Self::Composite(right)) => {
                 left.compare_funded(right, funding)?.is_eq()
             }
             (Self::Collection(left), Self::Collection(right)) => {
-                left.kind() == right.kind() && left.bound() == right.bound()
+                left.same_outer_funded(right, funding)?
             }
-            (Self::Map(left), Self::Map(right)) => {
-                left.key().equal_funded(right.key(), funding)? && left.bound() == right.bound()
-            }
+            (Self::Map(left), Self::Map(right)) => left.same_outer_funded(right, funding)?,
             (Self::Reference(left), Self::Reference(right)) => {
-                funding.effective_compare(left, right)?.is_eq()
+                left.compare_funded(right, funding)?.is_eq()
             }
             (Self::Population(left), Self::Population(right)) => left == right,
             (

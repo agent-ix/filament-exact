@@ -354,7 +354,7 @@ fn leaf<'a, E>(
         (Value::Rational(a), Value::Rational(b)) => a.compare_funded(b, funding)?,
         (Value::Decimal(a), Value::Decimal(b)) => a.compare_funded(b, funding)?,
         (Value::Quantity(a), Value::Quantity(b)) => {
-            if !funding.unit_equal(a.unit(), b.unit())? {
+            if !a.unit().equal_funded(b.unit(), funding)? {
                 return Ok(None);
             }
             a.magnitude().compare_funded(b.magnitude(), funding)?
@@ -372,12 +372,12 @@ fn leaf<'a, E>(
         (Value::Timestamp(a), Value::Timestamp(b)) => a.compare_funded(*b, funding)?,
         (Value::Enum(a), Value::Enum(b)) => {
             let order = a.rank().cmp(&b.rank());
-            if order.is_eq() && !funding.variant_equal(a.variant(), b.variant())? {
+            if order.is_eq() && !a.variant().equal_funded(b.variant(), funding)? {
                 return Ok(None);
             }
             order
         }
-        (Value::Reference(a), Value::Reference(b)) => funding.reference_compare(a, b)?,
+        (Value::Reference(a), Value::Reference(b)) => a.compare_funded(b, funding)?,
         (Value::ClockReference(a), Value::ClockReference(b)) => {
             funding.bytes(a.text().as_bytes(), b.text().as_bytes())?
         }
@@ -414,7 +414,7 @@ fn leaf<'a, E>(
                 a.member().identifier().as_bytes(),
                 b.member().identifier().as_bytes(),
             )?;
-            let equal = funding.variant_equal(a.variant(), b.variant())?;
+            let equal = a.variant().equal_funded(b.variant(), funding)?;
             if order.is_eq() {
                 if !equal || a.payload().len() != b.payload().len() {
                     return Ok(None);

@@ -13,11 +13,31 @@ use ix_trace_rs::implements;
 
 /// A `Reference<T>` value: its identity triple. Cloning preserves its
 /// structural universe and type ids and its authored object identity.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq)]
 pub struct ObjectReference {
     universe: UniverseId,
     object_type: EffectiveId,
     object: ObjectId,
+}
+
+impl ObjectReference {
+    pub(crate) fn compare_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+        let order = self.universe.compare_funded(&other.universe, funding)?;
+        if order.is_ne() {
+            return Ok(order);
+        }
+        let order = self
+            .object_type
+            .compare_funded(&other.object_type, funding)?;
+        if order.is_ne() {
+            return Ok(order);
+        }
+        self.object.compare_funded(&other.object, funding)
+    }
 }
 
 impl ObjectReference {
@@ -52,6 +72,30 @@ impl ObjectReference {
             .retained_bytes()
             .saturating_add(self.object_type.retained_bytes())
             .saturating_add(self.object.retained_bytes())
+    }
+}
+
+impl Ord for ObjectReference {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+    }
+}
+impl PartialOrd for ObjectReference {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl PartialEq for ObjectReference {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl core::hash::Hash for ObjectReference {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        core::hash::Hash::hash(&self.universe, state);
+        core::hash::Hash::hash(&self.object_type, state);
+        core::hash::Hash::hash(&self.object, state);
     }
 }
 

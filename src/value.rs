@@ -259,10 +259,40 @@ fn check_union_arity(shape: &[ValueType], supplied: usize) -> Result<(), Constru
 /// carries its `VariantId` and its rank). Two shapes are the same shape
 /// exactly when they admit the same variants in the same canonical order and
 /// agree on [`Self::is_ordered`].
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq)]
 pub struct EnumShape {
     ordered: bool,
     variants: Vec<VariantId>,
+}
+
+impl EnumShape {
+    pub(crate) fn compare_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        let order = self.ordered.cmp(&other.ordered);
+        if order.is_ne() {
+            return Ok(order);
+        }
+        for (left, right) in self.variants.iter().zip(&other.variants) {
+            funding.work(1)?;
+            let order = left.compare_funded(right, funding)?;
+            if order.is_ne() {
+                return Ok(order);
+            }
+        }
+        Ok(self.variants.len().cmp(&other.variants.len()))
+    }
+    pub(crate) fn equal_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        self.compare_funded(other, funding)
+            .map(core::cmp::Ordering::is_eq)
+    }
 }
 
 impl EnumShape {
@@ -497,12 +527,7 @@ impl ValueType {
             match tasks.pop() {
                 Some(Task::Value(declared, value)) => {
                     if let (Self::Map(declared), Value::Map(map)) = (declared, value) {
-                        if !map.map_type().key().equal_funded(declared.key(), funding)?
-                            || !map
-                                .map_type()
-                                .values()
-                                .equal_funded(declared.values(), funding)?
-                            || map.map_type().bound() != declared.bound()
+                        if !map.map_type().equal_funded(declared, funding)?
                             || !u64::try_from(map.entries().len())
                                 .ok()
                                 .is_some_and(|count| {
@@ -589,7 +614,7 @@ impl ValueType {
             }
             (Self::Float(declared), Value::Float(float)) => float.width() == declared.width(),
             (Self::Quantity(unit), Value::Quantity(quantity)) => {
-                funding.unit_equal(quantity.unit(), unit)?
+                quantity.unit().equal_funded(unit, funding)?
             }
             (Self::BoundedQuantity(bounded), Value::Quantity(quantity)) => {
                 bounded.admits_funded(quantity, funding)?
@@ -603,7 +628,7 @@ impl ValueType {
                 let mut rank = None;
                 for (at, variant) in shape.variants().enumerate() {
                     funding.work(1)?;
-                    if funding.variant_equal(variant, member.variant())? {
+                    if variant.equal_funded(member.variant(), funding)? {
                         rank = Some(
                             u32::try_from(at)
                                 .expect("an admitted enum has fewer than u32::MAX variants"),
@@ -625,12 +650,9 @@ impl ValueType {
                 .compare_funded(declaration, funding)?
                 .is_eq(),
             (Self::Collection(declared), Value::Collection(collection)) => {
-                if collection.collection_type().kind() != declared.kind()
-                    || !collection
-                        .collection_type()
-                        .element()
-                        .equal_funded(declared.element(), funding)?
-                    || collection.collection_type().bound() != declared.bound()
+                if !collection
+                    .collection_type()
+                    .equal_funded(declared, funding)?
                 {
                     false
                 } else if declared.kind() == crate::collection::CollectionKind::Sequence {
@@ -647,8 +669,9 @@ impl ValueType {
                     valid
                 }
             }
-            (Self::Reference(object_type), Value::Reference(reference)) => funding
-                .effective_compare(reference.object_type(), object_type)?
+            (Self::Reference(object_type), Value::Reference(reference)) => reference
+                .object_type()
+                .compare_funded(object_type, funding)?
                 .is_eq(),
             // `ValueType::Population` does not pair with `Value::Population`
             // here (see this module's doc comment): the
@@ -2061,6 +2084,29 @@ impl Drop for CompositeValue {
     /// `drop_nested`), so the stack depth stays fixed at any value depth.
     fn drop(&mut self) {
         drop_nested(take_present(&mut self.slots));
+    }
+}
+
+impl Ord for EnumShape {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+    }
+}
+impl PartialOrd for EnumShape {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl PartialEq for EnumShape {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl core::hash::Hash for EnumShape {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        core::hash::Hash::hash(&self.ordered, state);
+        core::hash::Hash::hash(&self.variants, state);
     }
 }
 
