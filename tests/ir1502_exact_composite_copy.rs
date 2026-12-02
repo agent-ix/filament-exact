@@ -161,7 +161,7 @@ fn composite_copies_preserve_parts_and_stop_at_every_budget_denial() {
     ]);
     let compound_terms = compound_unit.compound_terms().expect("compound unit");
     let compound_storage = [
-        compound_terms.len() * core::mem::size_of::<(NodeKey, Integer)>(),
+        core::mem::size_of_val(compound_terms),
         compound_terms[0].1.copy_footprint().bytes,
         compound_terms[1].1.copy_footprint().bytes,
     ]
