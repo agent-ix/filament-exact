@@ -745,7 +745,9 @@ mod tests {
         assert!(reservation.requests.is_empty());
         drop(empty);
 
-        let _ = allocation_counter::measure(|| {});
+        let _ = allocation_counter::measure(|| {
+            let _ = String::from("warm");
+        });
         let mut payload_result = None;
         let input_info = allocation_counter::measure(|| {
             payload_result = Some(
