@@ -317,55 +317,60 @@ impl Stage {
             5 => Self::Bits(wide),
             6 => Self::Digits(wide),
             7 => Self::IntegerAdmit(IntegerInterval::new(lower, upper).unwrap(), wide),
+            8 => Self::Placement(
+                DecimalType::new(lower, upper, 0, 3, RoundingMode::Exact).unwrap(),
+                value,
+            ),
+            9 => Self::Admit(
+                DecimalType::new(n(0), n(1), 0, 3, RoundingMode::Exact)
+                    .unwrap()
+                    .placement(&Rational::from_integer(wide))
+                    .unwrap()
+                    .materialize()
+                    .unwrap(),
+            ),
             _ => unreachable!(),
         }
     }
     fn run<E>(
         self,
         before: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<(), ValueFundingError<E>> {
-        match self {
-            Self::New(lower, upper) => {
-                DecimalType::new_with_funding(
-                    lower,
-                    upper,
-                    0,
-                    3,
-                    RoundingMode::NearestEven,
-                    before,
-                )?
-                .unwrap();
-            }
-            Self::Placement(ty, value) => {
-                ty.placement_with_funding(&value, before)?.unwrap();
-            }
-            Self::Materialize(value) => {
-                value.materialize_with_funding(before)?.unwrap();
-            }
-            Self::Admit(value) => {
-                value.admit_with_funding(before)?.unwrap();
-            }
+    ) -> Result<bool, ValueFundingError<E>> {
+        let refused = match self {
+            Self::New(lower, upper) => DecimalType::new_with_funding(
+                lower,
+                upper,
+                0,
+                3,
+                RoundingMode::NearestEven,
+                before,
+            )?
+            .is_err(),
+            Self::Placement(ty, value) => ty.placement_with_funding(&value, before)?.is_err(),
+            Self::Materialize(value) => value.materialize_with_funding(before)?.is_err(),
+            Self::Admit(value) => value.admit_with_funding(before)?.is_err(),
             Self::Retain(value) => {
                 value.retain_with_funding(before)?;
+                false
             }
             Self::Bits(value) => {
                 sbits_with_funding(&value, 3, before)?;
+                false
             }
             Self::Digits(value) => {
                 sdigits_with_funding(&value, 3, before)?;
+                false
             }
-            Self::IntegerAdmit(domain, value) => {
-                domain.admit_with_funding(value, before)?.unwrap();
-            }
-        }
-        Ok(())
+            Self::IntegerAdmit(domain, value) => domain.admit_with_funding(value, before)?.is_err(),
+        };
+        Ok(refused)
     }
 }
 
 #[trace("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
 #[test]
 fn every_raw_stage_admits_each_actual_block_and_stops_at_each_event_before_action() {
-    for which in 0..8 {
+    for which in 0..10 {
         let stage = Stage::prepare(which);
         let mut events = Vec::with_capacity(50_000);
         let mut result = None;
@@ -376,7 +381,7 @@ fn every_raw_stage_admits_each_actual_block_and_stops_at_each_event_before_actio
                 Ok::<_, usize>(())
             }));
         });
-        assert_eq!(result, Some(Ok(())));
+        assert_eq!(result, Some(Ok(which >= 8)));
         assert!(!events.is_empty());
         let blocks: Vec<_> = events
             .iter()
@@ -424,15 +429,22 @@ fn every_raw_stage_admits_each_actual_block_and_stops_at_each_event_before_actio
                     _ => None,
                 })
                 .collect();
-            assert_eq!(
-                actual.count_total,
-                u64::try_from(permitted.len()).unwrap(),
-                "stage {which} denied {denied}: no denied allocation"
+            let admitted_count = u64::try_from(permitted.len()).unwrap();
+            let admitted_bytes = u64::try_from(permitted.iter().sum::<usize>()).unwrap();
+            // A native block permission is necessary, but a subsequent work
+            // admission may still stop before its allocator is invoked.
+            assert!(
+                actual.count_total <= admitted_count,
+                "stage {which} denied {denied}"
             );
-            assert_eq!(
-                actual.bytes_total,
-                u64::try_from(permitted.iter().sum::<usize>()).unwrap()
-            );
+            assert!(actual.bytes_total <= admitted_bytes, "no unadmitted block");
+            if matches!(events[denied], ValueFundingRequest::Reserve { .. }) {
+                assert_eq!(
+                    actual.count_total, admitted_count,
+                    "the denied block was not allocated"
+                );
+                assert_eq!(actual.bytes_total, admitted_bytes);
+            }
         }
     }
 }
@@ -455,7 +467,7 @@ fn limits(work_units: u64) -> ScalarLimits {
 #[trace("FR-418-AC-2", "FR-418-AC-3", "FR-418-AC-9")]
 #[test]
 fn raw_stages_keep_original_consumed_scope_narrowing_and_cancellation() {
-    for which in 0..8 {
+    for which in 0..10 {
         let scope = WorkScope::new(limits(100));
         scope
             .meter()
@@ -463,20 +475,24 @@ fn raw_stages_keep_original_consumed_scope_narrowing_and_cancellation() {
             .unwrap();
         let narrowed = scope.narrow(limits(8));
         let mut meter = narrowed.meter();
+        let mut admitted_work = 0;
         let result = Stage::prepare(which).run(&mut |request| {
             if let ValueFundingRequest::Work { units } = request {
                 meter.charge(
                     Charge::new(ChargePoint::UnitRationalArithmetic).work(Integer::from(units)),
                 )?;
+                admitted_work += units;
             }
             Ok::<_, filament_exact::Incomplete>(())
         });
         let Err(ValueFundingError::Policy(error)) = result else {
             panic!("original prefix must exhaust")
         };
-        assert_eq!(error.consumed, 8);
+        assert_eq!(error.consumed, 7 + admitted_work);
         assert_eq!(error.limit, 8);
-        assert_eq!(scope.consumed_work(), 8);
+        assert_eq!(scope.consumed_work(), 7 + admitted_work);
+        assert!(scope.consumed_work() <= 8);
+        assert!(Integer::from(error.consumed).add(&error.next_charge) > n(8));
         for at in [0, 1] {
             let cancel = Cancel::new();
             if at == 0 {
@@ -551,4 +567,28 @@ fn staged_quantity_join_keeps_only_original_unit_target_and_retain_charges() {
         before,
         "strict placement refusal precedes any caller domain charge"
     );
+}
+
+#[trace("FR-418-AC-9", "FR-418-AC-11")]
+#[test]
+fn exact_materialization_moves_its_initialized_coefficient_without_a_second_adoption() {
+    let placement = target(2, RoundingMode::Exact)
+        .placement(&ratio(1, 2))
+        .unwrap();
+    let mut events = Vec::with_capacity(8);
+    let placed = placement
+        .materialize_with_funding(&mut |event| {
+            events.push(event);
+            Ok::<_, usize>(())
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(events, [ValueFundingRequest::Work { units: 1 }]);
+    let result = placed
+        .admit_with_funding(&mut permit)
+        .unwrap()
+        .unwrap()
+        .retain_with_funding(&mut permit)
+        .unwrap();
+    assert_eq!(result.value().representation().coefficient(), &n(50));
 }
