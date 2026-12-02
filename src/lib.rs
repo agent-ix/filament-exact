@@ -269,9 +269,9 @@ pub use rational::{
 pub use reference::ObjectReference;
 pub use reservation::{Reservation, ReservationDenied};
 pub use text::{
-    admit_text, compare_text, EmptyTextBounds, InvalidUtf8, NormalizationForm, Text,
-    TextNotAdmittedCause, TextPayload, TextProfile, TextProvenance, TextType,
-    UNICODE_TEXT_DEFINITION, UNICODE_VERSION,
+    admit_text, admit_text_reserved, compare_text, EmptyTextBounds, InvalidUtf8, NormalizationForm,
+    Text, TextNotAdmittedCause, TextPayload, TextPayloadError, TextProfile, TextProvenance,
+    TextReservationError, TextType, UNICODE_TEXT_DEFINITION, UNICODE_VERSION,
 };
 pub use value::{
     evaluate_record, evaluate_tuple, evaluate_union, fill_slots, from_admitted_slots, record,

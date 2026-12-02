@@ -12,6 +12,8 @@ use filament_exact::{
 };
 use ix_trace_rs::trace;
 use num_bigint::BigInt;
+use num_integer::Integer as BigInteger;
+use num_traits::Signed;
 
 /// Admits requests until the provision is spent; records what it admitted.
 struct Provision {
@@ -248,6 +250,77 @@ fn gcd_charges_what_it_allocates_and_refuses_every_smaller_provision() {
             left.gcd_reserved(&right, reservation)
         });
         assert_eq!(left.gcd(&right), expected, "unmetered gcd({left}, {right})");
+    }
+}
+
+#[test]
+#[trace("TC-943", "FR-396-AC-9")]
+fn subtraction_and_absolute_value_charge_their_result_blocks() {
+    let operands = operands();
+    for (left_text, left) in &operands {
+        let expected_abs = big(left_text).abs();
+        check(
+            &format!("abs({left_text})"),
+            &Integer::from_big(expected_abs),
+            |r| left.abs_reserved(r),
+        );
+        for (right_text, right) in &operands {
+            let expected = big(left_text) - big(right_text);
+            check(
+                &format!("{left_text} - {right_text}"),
+                &Integer::from_big(expected),
+                |r| left.sub_reserved(right, r),
+            );
+        }
+        assert_eq!(left.abs().as_big(), &big(left_text).abs());
+    }
+}
+
+#[test]
+#[trace("TC-943", "FR-396-AC-10")]
+fn powers_charge_each_square_and_multiply_result() {
+    for base_text in [
+        "0",
+        "1",
+        "-1",
+        "2",
+        "-3",
+        "170141183460469231731687303715884105728",
+    ] {
+        let base = int(base_text);
+        for exponent_text in ["0", "1", "2", "3", "5", "-3"] {
+            let exponent = int(exponent_text);
+            let power = exponent_text
+                .trim_start_matches('-')
+                .parse::<u32>()
+                .expect("small exponent");
+            let expected = big(base_text).pow(power);
+            check(
+                &format!("{base_text}^{exponent_text}"),
+                &Integer::from_big(expected.clone()),
+                |r| base.pow_reserved(&exponent, r),
+            );
+            assert_eq!(base.pow(&exponent).as_big(), &expected);
+        }
+    }
+}
+
+#[test]
+#[trace("TC-943", "FR-396-AC-11")]
+fn floor_division_charges_work_blocks_and_returns_divisor_signed_remainders() {
+    let operands = operands();
+    for (dividend_text, dividend) in &operands {
+        for (divisor_text, divisor) in operands.iter().filter(|(_, value)| !value.is_zero()) {
+            let divisor_ref = NonZeroInteger::try_from(divisor).expect("nonzero");
+            let (quotient, remainder) = big(dividend_text).div_mod_floor(&big(divisor_text));
+            let expected = (Integer::from_big(quotient), Integer::from_big(remainder));
+            check(
+                &format!("{dividend_text} div_mod_floor {divisor_text}"),
+                &expected,
+                |r| dividend.div_mod_floor_reserved(divisor_ref, r),
+            );
+            assert_eq!(dividend.div_mod_floor(divisor_ref), expected);
+        }
     }
 }
 

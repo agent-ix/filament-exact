@@ -847,22 +847,15 @@ impl Integer {
     }
 
     /// The magnitude `|self|`.
+    #[implements("FR-396-AC-9")]
     pub fn abs(&self) -> Self {
-        match self.native() {
-            Some(value) => value
-                .checked_abs()
-                .map(Self::small128)
-                .unwrap_or_else(|| Self::from_big_normalized(self.as_big().abs())),
-            None => Self::from_big_normalized(self.as_big().abs()),
-        }
+        self.abs_unlimited()
     }
 
     /// `self^|exponent|`. Callers bound the result size before calling.
+    #[implements("FR-396-AC-10")]
     pub fn pow(&self, exponent: &Self) -> Self {
-        Self::from_big_normalized(num_traits::Pow::pow(
-            self.as_big(),
-            exponent.as_big().magnitude(),
-        ))
+        self.pow_unlimited(exponent)
     }
 
     /// `(self / 2^k, k)` for the greatest `k <= limit` with `2^k | self`.
@@ -897,25 +890,9 @@ impl Integer {
 
     /// `self - other`. Exact; unbounded `Integer` subtraction never
     /// overflows.
+    #[implements("FR-396-AC-9")]
     pub fn sub(&self, other: &Self) -> Self {
-        if let (
-            IntegerRepr::Small64 { value: left, .. },
-            IntegerRepr::Small64 { value: right, .. },
-        ) = (&self.0, &other.0)
-        {
-            return Self::small128(i128::from(*left) - i128::from(*right));
-        }
-        match (self.native(), other.native()) {
-            (Some(left), Some(right)) => {
-                if let (Ok(left), Ok(right)) = (i64::try_from(left), i64::try_from(right)) {
-                    return Self::small128(i128::from(left) - i128::from(right));
-                }
-                left.checked_sub(right)
-                    .map(Self::small128)
-                    .unwrap_or_else(|| Self::from_big_normalized(self.as_big() - other.as_big()))
-            }
-            _ => Self::from_big_normalized(self.as_big() - other.as_big()),
-        }
+        self.sub_unlimited(other)
     }
 
     /// `self × other`. Exact; unbounded `Integer` multiplication never
@@ -964,12 +941,9 @@ impl Integer {
     }
 
     /// Floor quotient/remainder; `divisor` is nonzero.
+    #[implements("FR-396-AC-11")]
     pub fn div_mod_floor(&self, divisor: NonZeroInteger<'_>) -> (Self, Self) {
-        let (quotient, remainder) = self.as_big().div_mod_floor(divisor.get().as_big());
-        (
-            Self::from_big_normalized(quotient),
-            Self::from_big_normalized(remainder),
-        )
+        self.div_mod_floor_unlimited(divisor)
     }
 
     /// Exact `10^exponent`.
