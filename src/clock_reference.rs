@@ -14,6 +14,40 @@ use core::hash::{Hash, Hasher};
 use ix_trace_rs::implements;
 
 use crate::identity::UniverseId;
+#[cfg(feature = "json-object")]
+use crate::reservation::Reservation;
+use crate::reservation::ReservationDenied;
+
+/// The retained clock-place text allocation was refused or failed.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, thiserror::Error)]
+pub enum ClockPlaceReferenceReserveError {
+    /// The caller refused the exact retained String capacity.
+    #[error("clock-place reference reservation denied")]
+    Denied,
+    /// The allocator refused the admitted String capacity.
+    #[error("clock-place reference allocation of {requested} bytes failed")]
+    Allocation {
+        /// Requested String capacity.
+        requested: usize,
+    },
+}
+
+impl From<ReservationDenied> for ClockPlaceReferenceReserveError {
+    fn from(_: ReservationDenied) -> Self {
+        Self::Denied
+    }
+}
+
+/// A clock-place constructor refused noncanonical text or storage.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum ClockPlaceReferenceError {
+    /// The text fails the FR-415 canonical encoding rules.
+    #[error(transparent)]
+    Construction(#[from] crate::ConstructionRefusal),
+    /// The retained text could not be allocated after canonical admission.
+    #[error(transparent)]
+    Reservation(#[from] ClockPlaceReferenceReserveError),
+}
 
 /// A clock-place reference: the outer universe and the canonical `place/v2`
 /// place id text of the clock place it names.
@@ -76,115 +110,521 @@ impl ClockPlaceReference {
 
 #[cfg(feature = "json-object")]
 impl ClockPlaceReference {
-    /// Build the reference `(universe, text)` when `text` meets the five
-    /// encoding rules of FR-415 Behavior 3 (a subset of the model-free rules
-    /// of FSL FR-230 "Canonical text grammar"). The text is retained
-    /// unchanged.
+    /// Build the reference `(universe, text)` after a borrowed canonical scan,
+    /// reserving the exact retained String capacity before copying the text.
     ///
     /// # Errors
     ///
     /// `ConstructionRefusal { component: Component::Value, cause:
-    /// ConstructionCause::PlaceIdNoncanonical }` for any other text.
-    pub fn new(universe: UniverseId, text: &str) -> Result<Self, crate::ConstructionRefusal> {
-        if is_canonical_place_id(text) {
-            Ok(Self {
-                universe,
-                text: String::from(text),
-            })
-        } else {
-            Err(crate::ConstructionRefusal {
+    /// ConstructionCause::PlaceIdNoncanonical }` for noncanonical text, or
+    /// [`ClockPlaceReferenceReserveError`] if retained text storage is refused.
+    #[implements("FR-415-AC-7")]
+    pub fn new(
+        universe: UniverseId,
+        text: &str,
+        reservation: &mut (impl Reservation + ?Sized),
+    ) -> Result<Self, ClockPlaceReferenceError> {
+        if !is_canonical_place_id(text) {
+            return Err(crate::ConstructionRefusal {
                 component: crate::Component::Value,
                 cause: crate::ConstructionCause::PlaceIdNoncanonical,
-            })
+            }
+            .into());
         }
+        let requested = text.len();
+        reservation
+            .reserve(requested)
+            .map_err(ClockPlaceReferenceReserveError::from)?;
+        let mut owned = String::new();
+        owned
+            .try_reserve_exact(requested)
+            .map_err(|_| ClockPlaceReferenceReserveError::Allocation { requested })?;
+        owned.push_str(text);
+        Ok(Self {
+            universe,
+            text: owned,
+        })
     }
 }
 
 /// The five rules of FR-415 Behavior 3, in order.
 #[cfg(feature = "json-object")]
+#[implements("FR-415-AC-7")]
 fn is_canonical_place_id(text: &str) -> bool {
-    use alloc::string::ToString;
-    use alloc::vec::Vec;
-    use serde_json::Value as Json;
-
-    // Rule 1: `place/v2/` then exactly five nonempty `/`-separated components.
     let Some(rest) = text.strip_prefix("place/v2/") else {
         return false;
     };
-    let components: Vec<&str> = rest.split('/').collect();
-    let Ok([p, k, s, t, j]) = <[&str; 5]>::try_from(components) else {
-        return false;
-    };
-    // Rules 2 and 3 per component, yielding the JSON that rules 4 and 5 read.
+    let mut components = rest.split('/');
     let (Some(p), Some(k), Some(s), Some(t), Some(j)) = (
-        decode_component(p),
-        decode_component(k),
-        decode_component(s),
-        decode_component(t),
-        decode_component(j),
+        components.next(),
+        components.next(),
+        components.next(),
+        components.next(),
+        components.next(),
     ) else {
         return false;
     };
-
-    // Rule 4: `K` is a nonempty string; `P`, `S`, `T`, `J` are arrays; `T` is
-    // not empty.
-    let (Json::String(key), Json::Array(_), Json::Array(_), Json::Array(t), Json::Array(j)) =
-        (k, p, s, t, j)
-    else {
+    if components.next().is_some() {
         return false;
     };
-    if key.is_empty() || t.is_empty() {
+    let (Some(p), Some(k), Some(s), Some(mut t), Some(mut j)) = (
+        HexJson::new(p),
+        HexJson::new(k),
+        HexJson::new(s),
+        HexJson::new(t),
+        HexJson::new(j),
+    ) else {
         return false;
+    };
+    let Some(mut slots) = SlotArray::new(&mut j) else {
+        return false;
+    };
+    let t_nonempty = t
+        .root_array(|position, entry| !entry.first_is_collection || slots.take(position))
+        .is_some_and(|nonempty| nonempty && t.finish());
+    root_array(p.hex)
+        && root_nonempty_string(k.hex)
+        && root_array(s.hex)
+        && t_nonempty
+        && slots.finish()
+}
+
+#[cfg(feature = "json-object")]
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum JsonKind {
+    String,
+    Array,
+    Other,
+}
+
+#[cfg(feature = "json-object")]
+#[derive(Clone, Copy)]
+struct JsonSummary {
+    kind: JsonKind,
+    first_is_collection: bool,
+    is_collection: bool,
+}
+
+#[cfg(feature = "json-object")]
+#[derive(Clone, Copy)]
+struct JsonStringRange {
+    start: usize,
+}
+
+#[cfg(feature = "json-object")]
+struct JsonStringInfo {
+    range: JsonStringRange,
+    nonempty: bool,
+    matches_expected: bool,
+    decimal: bool,
+    is_collection: bool,
+}
+
+/// A zero-copy JSON reader over one lowercase-hex component.
+#[cfg(feature = "json-object")]
+struct HexJson<'a> {
+    hex: &'a [u8],
+    position: usize,
+}
+
+#[cfg(feature = "json-object")]
+impl<'a> HexJson<'a> {
+    fn new(component: &'a str) -> Option<Self> {
+        (!component.is_empty() && component.len().is_multiple_of(2)).then_some(Self {
+            hex: component.as_bytes(),
+            position: 0,
+        })
     }
 
-    // Rule 5: `J` holds one `["slot", pathPosition, index]` per `collection`
-    // entry of `T`, in order, with `pathPosition` the entry's position in `T`.
-    let collections = t.iter().enumerate().filter(|(_, entry)| {
-        entry
-            .as_array()
-            .and_then(|entry| entry.first())
-            .and_then(Json::as_str)
-            == Some("collection")
-    });
-    let mut slots = j.iter();
-    for (position, _) in collections {
-        let Some(slot) = slots.next() else {
-            return false;
+    fn byte_at(&self, position: usize) -> Option<u8> {
+        let high = hex_value(*self.hex.get(position)?)?;
+        let low = hex_value(*self.hex.get(position.checked_add(1)?)?)?;
+        Some((high << 4) | low)
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.byte_at(self.position)
+    }
+
+    fn take(&mut self) -> Option<u8> {
+        let byte = self.peek()?;
+        self.position += 2;
+        Some(byte)
+    }
+
+    fn expect(&mut self, expected: u8) -> Option<()> {
+        (self.take()? == expected).then_some(())
+    }
+
+    fn literal(&mut self, value: &[u8]) -> Option<()> {
+        for byte in value {
+            self.expect(*byte)?;
+        }
+        Some(())
+    }
+
+    fn finish(&self) -> bool {
+        self.position == self.hex.len()
+    }
+
+    fn root_array(&mut self, mut visit: impl FnMut(usize, JsonSummary) -> bool) -> Option<bool> {
+        self.expect(b'[')?;
+        if self.peek()? == b']' {
+            self.take();
+            return Some(false);
+        }
+        let mut index = 0_usize;
+        loop {
+            let value = self.value(0)?;
+            if !visit(index, value) {
+                return None;
+            }
+            index = index.checked_add(1)?;
+            match self.take()? {
+                b']' => return Some(true),
+                b',' => {}
+                _ => return None,
+            }
+        }
+    }
+
+    fn value(&mut self, depth: usize) -> Option<JsonSummary> {
+        if depth > 128 {
+            return None;
+        }
+        match self.peek()? {
+            b'"' => {
+                let value = self.string(None)?;
+                Some(JsonSummary {
+                    kind: JsonKind::String,
+                    first_is_collection: false,
+                    is_collection: value.is_collection,
+                })
+            }
+            b'[' => {
+                self.take();
+                if self.peek()? == b']' {
+                    self.take();
+                    return Some(JsonSummary {
+                        kind: JsonKind::Array,
+                        first_is_collection: false,
+                        is_collection: false,
+                    });
+                }
+                let first = self.value(depth + 1)?;
+                let first_is_collection = first.kind == JsonKind::String && first.is_collection;
+                loop {
+                    match self.take()? {
+                        b']' => break,
+                        b',' => {
+                            self.value(depth + 1)?;
+                        }
+                        _ => return None,
+                    }
+                }
+                Some(JsonSummary {
+                    kind: JsonKind::Array,
+                    first_is_collection,
+                    is_collection: false,
+                })
+            }
+            b'{' => {
+                self.object(depth + 1)?;
+                Some(JsonSummary {
+                    kind: JsonKind::Other,
+                    first_is_collection: false,
+                    is_collection: false,
+                })
+            }
+            b't' => {
+                self.literal(b"true")?;
+                Some(JsonSummary::other())
+            }
+            b'f' => {
+                self.literal(b"false")?;
+                Some(JsonSummary::other())
+            }
+            b'n' => {
+                self.literal(b"null")?;
+                Some(JsonSummary::other())
+            }
+            b'-' | b'0'..=b'9' => {
+                self.number()?;
+                Some(JsonSummary::other())
+            }
+            _ => None,
+        }
+    }
+
+    fn object(&mut self, depth: usize) -> Option<()> {
+        self.expect(b'{')?;
+        if self.peek()? == b'}' {
+            self.take();
+            return Some(());
+        }
+        let mut previous: Option<JsonStringRange> = None;
+        loop {
+            let range = self.string(None)?.range;
+            if previous.is_some_and(|old| {
+                compare_json_strings(self.hex, old, range) != Some(core::cmp::Ordering::Less)
+            }) {
+                return None;
+            }
+            previous = Some(range);
+            self.expect(b':')?;
+            self.value(depth)?;
+            match self.take()? {
+                b'}' => return Some(()),
+                b',' => {}
+                _ => return None,
+            }
+        }
+    }
+
+    fn number(&mut self) -> Option<()> {
+        let mut bytes = [0_u8; 32];
+        let mut length = 0;
+        while let Some(byte @ (b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')) = self.peek() {
+            if length == bytes.len() {
+                return None;
+            }
+            bytes[length] = byte;
+            length += 1;
+            self.take();
+        }
+        let spelling = core::str::from_utf8(&bytes[..length]).ok()?;
+        let value = spelling.parse::<f64>().ok()?;
+        if !value.is_finite() {
+            return None;
+        }
+        let mut buffer = ryu_js::Buffer::new();
+        (buffer.format_finite(value) == spelling).then_some(())
+    }
+
+    fn string(&mut self, expected: Option<&[u8]>) -> Option<JsonStringInfo> {
+        let range = JsonStringRange {
+            start: self.position,
         };
-        let Some([Json::String(tag), Json::String(path), Json::String(index)]) =
-            slot.as_array().map(Vec::as_slice)
-        else {
-            return false;
+        self.expect(b'"')?;
+        let mut nonempty = false;
+        let mut decimal = true;
+        let mut first = None;
+        let mut expected_matches = true;
+        let mut index = 0_usize;
+        let mut is_collection = true;
+        while let Some(ch) = self.string_char()? {
+            nonempty = true;
+            first.get_or_insert(ch);
+            if let Some(expected) = expected {
+                expected_matches &= expected.get(index).copied() == u8::try_from(ch as u32).ok();
+            }
+            index = index.saturating_add(1);
+            is_collection &= b"collection".get(index - 1).copied() == u8::try_from(ch as u32).ok();
+            decimal &= ch.is_ascii_digit();
+        }
+        let expected_matches =
+            expected.is_none_or(|expected| expected_matches && expected.len() == index);
+        let decimal = decimal
+            && first.is_some_and(|ch| ch.is_ascii_digit())
+            && (index == 1 || first != Some('0'));
+        Some(JsonStringInfo {
+            range,
+            nonempty,
+            matches_expected: expected_matches,
+            decimal,
+            is_collection: is_collection && index == 10,
+        })
+    }
+
+    fn string_char(&mut self) -> Option<Option<char>> {
+        match self.take()? {
+            b'"' => Some(None),
+            b'\\' => {
+                let escaped = match self.take()? {
+                    b'"' => '"',
+                    b'\\' => '\\',
+                    b'b' => '\u{08}',
+                    b't' => '\u{09}',
+                    b'n' => '\u{0a}',
+                    b'f' => '\u{0c}',
+                    b'r' => '\u{0d}',
+                    b'u' => {
+                        let mut code = 0_u16;
+                        for _ in 0..4 {
+                            code = (code << 4) | u16::from(hex_value(self.take()?)?);
+                        }
+                        if code > 0x1f || matches!(code, 8 | 9 | 10 | 12 | 13) {
+                            return None;
+                        }
+                        char::from_u32(u32::from(code))?
+                    }
+                    _ => return None,
+                };
+                Some(Some(escaped))
+            }
+            0x00..=0x1f => None,
+            byte @ 0x20..=0x7f => Some(Some(char::from(byte))),
+            first => Some(Some(self.read_utf8(first)?)),
+        }
+    }
+
+    fn read_utf8(&mut self, first: u8) -> Option<char> {
+        let (mut code, remaining, minimum) = match first {
+            0xc2..=0xdf => (u32::from(first & 0x1f), 1, 0x80),
+            0xe0..=0xef => (u32::from(first & 0x0f), 2, 0x800),
+            0xf0..=0xf4 => (u32::from(first & 0x07), 3, 0x1_0000),
+            _ => return None,
         };
-        if tag != "slot"
-            || !is_decimal_spelling(path)
-            || !is_decimal_spelling(index)
-            || *path != position.to_string()
+        for _ in 0..remaining {
+            let byte = self.take()?;
+            if byte & 0xc0 != 0x80 {
+                return None;
+            }
+            code = (code << 6) | u32::from(byte & 0x3f);
+        }
+        if code < minimum || (0xd800..=0xdfff).contains(&code) {
+            return None;
+        }
+        char::from_u32(code)
+    }
+}
+
+#[cfg(feature = "json-object")]
+impl JsonSummary {
+    fn other() -> Self {
+        Self {
+            kind: JsonKind::Other,
+            first_is_collection: false,
+            is_collection: false,
+        }
+    }
+}
+
+#[cfg(feature = "json-object")]
+struct SlotArray<'a, 'b> {
+    cursor: &'a mut HexJson<'b>,
+    first: bool,
+}
+
+#[cfg(feature = "json-object")]
+impl<'a, 'b> SlotArray<'a, 'b> {
+    fn new(cursor: &'a mut HexJson<'b>) -> Option<Self> {
+        cursor.expect(b'[')?;
+        Some(Self {
+            cursor,
+            first: true,
+        })
+    }
+
+    fn take(&mut self, position: usize) -> bool {
+        if self.first {
+            if self.cursor.peek() == Some(b']') {
+                return false;
+            }
+        } else if self.cursor.take() != Some(b',') {
+            return false;
+        }
+        self.first = false;
+        if self.cursor.expect(b'[').is_none() {
+            return false;
+        }
+        if self
+            .cursor
+            .string(Some(b"slot"))
+            .is_none_or(|value| !value.matches_expected)
+            || self.cursor.expect(b',').is_none()
         {
             return false;
         }
+        let Some((digits, start, length)) = decimal_digits(position) else {
+            return false;
+        };
+        !(self
+            .cursor
+            .string(Some(&digits[start..start + length]))
+            .is_none_or(|value| !value.matches_expected || !value.decimal)
+            || self.cursor.expect(b',').is_none()
+            || self.cursor.string(None).is_none_or(|value| !value.decimal)
+            || self.cursor.expect(b']').is_none())
     }
-    slots.next().is_none()
+
+    fn finish(self) -> bool {
+        self.cursor.expect(b']').is_some() && self.cursor.finish()
+    }
 }
 
-/// Rules 2 and 3 for one component: lowercase even-length hexadecimal whose
-/// octets are UTF-8 and one JSON value that is its own JCS serialization.
 #[cfg(feature = "json-object")]
-fn decode_component(component: &str) -> Option<serde_json::Value> {
-    let digits = component.as_bytes();
-    if digits.is_empty() || !digits.len().is_multiple_of(2) {
-        return None;
+fn root_array(component: &[u8]) -> bool {
+    let mut cursor = HexJson {
+        hex: component,
+        position: 0,
+    };
+    cursor.root_array(|_, _| true).is_some() && cursor.finish()
+}
+
+#[cfg(feature = "json-object")]
+fn root_nonempty_string(component: &[u8]) -> bool {
+    let mut cursor = HexJson {
+        hex: component,
+        position: 0,
+    };
+    cursor
+        .string(None)
+        .is_some_and(|value| value.nonempty && cursor.finish())
+}
+
+#[cfg(feature = "json-object")]
+fn decimal_digits(
+    mut value: usize,
+) -> Option<([u8; core::mem::size_of::<usize>() * 3], usize, usize)> {
+    let mut bytes = [0; core::mem::size_of::<usize>() * 3];
+    let mut start = bytes.len();
+    loop {
+        start = start.checked_sub(1)?;
+        bytes[start] = b'0' + u8::try_from(value % 10).ok()?;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
     }
-    let mut octets = alloc::vec::Vec::with_capacity(digits.len() / 2);
-    for [high, low] in digits.as_chunks::<2>().0 {
-        octets.push((hex_value(*high)? << 4) | hex_value(*low)?);
+    Some((bytes, start, bytes.len() - start))
+}
+
+#[cfg(feature = "json-object")]
+fn compare_json_strings(
+    hex: &[u8],
+    left: JsonStringRange,
+    right: JsonStringRange,
+) -> Option<core::cmp::Ordering> {
+    let mut left_cursor = HexJson {
+        hex,
+        position: left.start,
+    };
+    let mut right_cursor = HexJson {
+        hex,
+        position: right.start,
+    };
+    left_cursor.expect(b'"')?;
+    right_cursor.expect(b'"')?;
+    loop {
+        match (left_cursor.string_char()?, right_cursor.string_char()?) {
+            (None, None) => return Some(core::cmp::Ordering::Equal),
+            (None, Some(_)) => return Some(core::cmp::Ordering::Less),
+            (Some(_), None) => return Some(core::cmp::Ordering::Greater),
+            (Some(left), Some(right)) => {
+                let mut left_units = [0_u16; 2];
+                let mut right_units = [0_u16; 2];
+                match left
+                    .encode_utf16(&mut left_units)
+                    .iter()
+                    .cmp(right.encode_utf16(&mut right_units).iter())
+                {
+                    core::cmp::Ordering::Equal => {}
+                    order => return Some(order),
+                }
+            }
+        }
     }
-    let json_text = String::from_utf8(octets).ok()?;
-    let canonical = crate::JsonObject::from_json_text(&json_text).ok()?;
-    if canonical.canonical_text() != json_text {
-        return None;
-    }
-    serde_json::from_str(&json_text).ok()
 }
 
 /// A lowercase hexadecimal digit's value.
@@ -197,25 +637,18 @@ fn hex_value(digit: u8) -> Option<u8> {
     }
 }
 
-/// Whether `text` matches `0 | [1-9][0-9]*`.
-#[cfg(feature = "json-object")]
-fn is_decimal_spelling(text: &str) -> bool {
-    text == "0"
-        || text
-            .strip_prefix(|first: char| first.is_ascii_digit() && first != '0')
-            .is_some_and(|tail| tail.bytes().all(|byte| byte.is_ascii_digit()))
-}
-
 #[cfg(all(test, feature = "json-object"))]
 mod tests {
     use alloc::format;
     use alloc::string::String;
     use alloc::vec;
+    use alloc::vec::Vec;
     use core::cmp::Ordering;
 
     use ix_trace_rs::trace;
 
-    use super::ClockPlaceReference;
+    use super::{ClockPlaceReference, ClockPlaceReferenceError, ClockPlaceReferenceReserveError};
+    use crate::reservation::{Reservation, ReservationDenied, Unlimited};
     use crate::{
         compare_keys, form, from_admitted, from_admitted_map, plan_equality, planned_equality,
         CardinalityBound, CheckedInvariantCause, CollectionKind, CollectionType, Component,
@@ -259,7 +692,7 @@ mod tests {
     }
 
     fn make(universe: UniverseId, text: &str) -> ClockPlaceReference {
-        ClockPlaceReference::new(universe, text).expect("a canonical place id")
+        ClockPlaceReference::new(universe, text, &mut Unlimited).expect("a canonical place id")
     }
 
     fn val(universe: UniverseId, text: &str) -> Value {
@@ -267,7 +700,88 @@ mod tests {
     }
 
     fn refusal(text: &str) -> Result<ClockPlaceReference, ConstructionRefusal> {
-        ClockPlaceReference::new(u1(), text)
+        let mut reservation = Recorder::new(false);
+        match ClockPlaceReference::new(u1(), text, &mut reservation) {
+            Ok(value) => {
+                assert_eq!(reservation.requests, [text.len()]);
+                Ok(value)
+            }
+            Err(ClockPlaceReferenceError::Construction(error)) => {
+                assert!(reservation.requests.is_empty());
+                Err(error)
+            }
+            Err(ClockPlaceReferenceError::Reservation(ClockPlaceReferenceReserveError::Denied)) => {
+                unreachable!("unlimited reservation denied")
+            }
+            Err(ClockPlaceReferenceError::Reservation(
+                ClockPlaceReferenceReserveError::Allocation { .. },
+            )) => unreachable!("test allocator failure"),
+        }
+    }
+
+    struct Recorder {
+        requests: Vec<usize>,
+        deny: bool,
+    }
+
+    impl Recorder {
+        fn new(deny: bool) -> Self {
+            Self {
+                requests: Vec::with_capacity(2),
+                deny,
+            }
+        }
+    }
+
+    impl Reservation for Recorder {
+        fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
+            self.requests.push(bytes);
+            if self.deny {
+                Err(ReservationDenied)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    #[trace("FR-415-AC-7")]
+    fn reserved_constructor_charges_only_retained_text() {
+        let universe = u1();
+        let mut reservation = Recorder::new(false);
+        let value = ClockPlaceReference::new(universe, A, &mut reservation)
+            .expect("canonical text admitted");
+        assert_eq!(value.text(), A);
+        assert_eq!(value.universe(), &u1());
+        assert_eq!(reservation.requests, [A.len()]);
+
+        let slot = place(P, r#""c/d""#, S, TQ, r#"[["slot","1","7"]]"#);
+        let mut slot_reservation = Recorder::new(false);
+        let slot_result = ClockPlaceReference::new(u1(), &slot, &mut slot_reservation)
+            .expect("canonical slot text admitted");
+        assert_eq!(slot_reservation.requests, [slot.len()]);
+        assert_eq!(slot_result.text(), slot);
+
+        let mut denied = Recorder::new(true);
+        assert!(matches!(
+            ClockPlaceReference::new(u1(), A, &mut denied),
+            Err(ClockPlaceReferenceError::Reservation(
+                ClockPlaceReferenceReserveError::Denied
+            ))
+        ));
+        assert_eq!(denied.requests, [A.len()]);
+
+        let mut malformed = Recorder::new(false);
+        assert!(matches!(
+            ClockPlaceReference::new(u1(), "place/v2/", &mut malformed),
+            Err(ClockPlaceReferenceError::Construction(
+                ConstructionRefusal {
+                    cause: ConstructionCause::PlaceIdNoncanonical,
+                    ..
+                }
+            ))
+        ));
+        assert!(malformed.requests.is_empty());
     }
 
     fn limits() -> ScalarLimits {
@@ -410,6 +924,7 @@ mod tests {
         assert!(refusal(A).is_ok());
         let slot = place(P, r#""c/d""#, S, TQ, r#"[["slot","1","7"]]"#);
         assert!(refusal(&slot).is_ok());
+        assert!(refusal(&a_with(r#""\u0000""#)).is_ok());
     }
 
     /// Trace: FR-415-AC-2, TC-963
@@ -459,7 +974,13 @@ mod tests {
         let spaced_j = hex("[ ]");
         spaced[6] = &spaced_j;
         let unsorted = place(P, r#""c/d""#, S, r#"[{"b":1,"a":1}]"#, "[]");
-        for text in [non_utf8.join("/"), spaced.join("/"), unsorted] {
+        let noncanonical_short_control = a_with(r#""\u0008""#);
+        for text in [
+            non_utf8.join("/"),
+            spaced.join("/"),
+            unsorted,
+            noncanonical_short_control,
+        ] {
             assert_eq!(refusal(&text), Err(noncanonical()), "{text}");
         }
     }

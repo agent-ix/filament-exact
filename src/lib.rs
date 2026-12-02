@@ -177,7 +177,9 @@ pub use accounting::{
     METER_CELL_LAYOUT_VERSION,
 };
 pub use cancel::{Cancel, CancelCause, ChargeCount};
-pub use clock_reference::ClockPlaceReference;
+pub use clock_reference::{
+    ClockPlaceReference, ClockPlaceReferenceError, ClockPlaceReferenceReserveError,
+};
 pub use collection::{
     build_typed_prestate, construct_collection, form, form_collection, form_grouped, from_admitted,
     from_admitted_map, inspect_typed_poststate, member_equal, CardinalityBound, CollectionKind,
@@ -269,9 +271,9 @@ pub use rational::{
 pub use reference::ObjectReference;
 pub use reservation::{Reservation, ReservationDenied};
 pub use text::{
-    admit_text, compare_text, EmptyTextBounds, InvalidUtf8, NormalizationForm, Text,
-    TextNotAdmittedCause, TextPayload, TextProfile, TextProvenance, TextType,
-    UNICODE_TEXT_DEFINITION, UNICODE_VERSION,
+    admit_text, admit_text_reserved, compare_text, EmptyTextBounds, InvalidUtf8, NormalizationForm,
+    Text, TextNotAdmittedCause, TextPayload, TextPayloadError, TextProfile, TextProvenance,
+    TextReservationError, TextType, UNICODE_TEXT_DEFINITION, UNICODE_VERSION,
 };
 pub use value::{
     evaluate_record, evaluate_tuple, evaluate_union, fill_slots, from_admitted_slots, record,

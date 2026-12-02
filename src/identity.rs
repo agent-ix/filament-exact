@@ -11,7 +11,7 @@ use core::{cmp::Ordering, fmt};
 use ix_trace_rs::implements;
 
 use crate::identity_copy::{array_bytes, copy_text, retype, IdentityCopyError};
-use crate::integer::Integer;
+use crate::integer::{Integer, IntegerDecimalBudget, IntegerReserveError};
 use crate::node::NodeKey;
 
 /// The original declaration key retained by model intake.
@@ -240,6 +240,44 @@ impl UnitId {
     /// normalizing or validating unit algebra. An empty list is dimensionless.
     pub fn compound(terms: Vec<(NodeKey, Integer)>) -> Self {
         Self::Compound(terms.into_boxed_slice())
+    }
+
+    /// Copy this unit identity through a caller budget without changing its
+    /// declared node or the order and contents of its compound terms.
+    #[implements("FR-390-AC-10")]
+    pub fn try_clone_with_budget(
+        &self,
+        budget: &mut (impl IntegerDecimalBudget + ?Sized),
+    ) -> Result<Self, IntegerReserveError> {
+        match self {
+            Self::Declared(node) => {
+                budget.work(1).map_err(|_| IntegerReserveError::Denied)?;
+                Ok(Self::Declared(node.clone()))
+            }
+            Self::Compound(terms) => {
+                budget.work(1).map_err(|_| IntegerReserveError::Denied)?;
+                let requested = terms
+                    .len()
+                    .saturating_mul(core::mem::size_of::<(NodeKey, Integer)>());
+                if requested == usize::MAX {
+                    return Err(IntegerReserveError::Allocation { requested });
+                }
+                if requested > 0 {
+                    budget
+                        .reserve(requested)
+                        .map_err(|_| IntegerReserveError::Denied)?;
+                }
+                let mut copied = Vec::new();
+                copied
+                    .try_reserve_exact(terms.len())
+                    .map_err(|_| IntegerReserveError::Allocation { requested })?;
+                for (node, exponent) in terms.iter() {
+                    budget.work(1).map_err(|_| IntegerReserveError::Denied)?;
+                    copied.push((node.clone(), exponent.try_clone_with_budget(budget)?));
+                }
+                Ok(Self::Compound(copied.into_boxed_slice()))
+            }
+        }
     }
 
     /// The identity domain.

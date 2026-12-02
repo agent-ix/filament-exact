@@ -26,7 +26,7 @@
 //! so `unicode_normalization`'s own `Recompositions`/`Decompositions` types
 //! never appear in this crate's public API.
 
-use alloc::{borrow::ToOwned, boxed::Box, string::String};
+use alloc::{alloc::Layout, borrow::ToOwned, boxed::Box, string::String};
 use core::cmp::Ordering;
 use core::str::Chars;
 use ix_trace_rs::implements;
@@ -36,6 +36,39 @@ use unicode_normalization::{Decompositions, Recompositions, UnicodeNormalization
 use crate::accounting::{length_amount, Charge, ChargePoint, LimitKind, Meter};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::outcome::{Outcome, Refusal, Stop};
+use crate::reservation::{Reservation, ReservationDenied, Unlimited};
+
+/// A caller reservation denied text storage or the allocator refused an
+/// admitted String buffer.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, thiserror::Error)]
+pub enum TextReservationError {
+    /// The caller's reservation refused a buffer request.
+    #[error("text storage reservation denied")]
+    Denied,
+    /// The allocator refused a buffer after the reservation admitted it.
+    #[error("text allocation of {requested} bytes failed")]
+    Allocation {
+        /// Full String capacity requested, or `usize::MAX` if it overflows.
+        requested: usize,
+    },
+}
+
+impl From<ReservationDenied> for TextReservationError {
+    fn from(_: ReservationDenied) -> Self {
+        Self::Denied
+    }
+}
+
+/// A UTF-8 payload failed validation or its owned storage was refused.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, thiserror::Error)]
+pub enum TextPayloadError {
+    /// Input bytes are not valid UTF-8.
+    #[error(transparent)]
+    InvalidUtf8(#[from] InvalidUtf8),
+    /// Valid input could not obtain owned storage.
+    #[error(transparent)]
+    Reservation(#[from] TextReservationError),
+}
 
 /// Definition identity of the normalization tables.
 pub const UNICODE_TEXT_DEFINITION: &str = "filament.value.text.unicode-17.0.0/v1";
@@ -285,18 +318,42 @@ pub enum TextProvenance {
 /// sequence plus its provenance.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct TextPayload {
-    text: Box<str>,
+    text: String,
     provenance: TextProvenance,
 }
 
 impl TextPayload {
     /// Read runtime payload bytes; invalid UTF-8 refuses before any profile.
     pub fn from_utf8(bytes: &[u8]) -> Result<Self, InvalidUtf8> {
-        let text = core::str::from_utf8(bytes).map_err(|error| InvalidUtf8 {
-            valid_up_to: error.valid_up_to(),
+        match Self::from_utf8_reserved(bytes, &mut Unlimited) {
+            Ok(payload) => Ok(payload),
+            Err(TextPayloadError::InvalidUtf8(error)) => Err(error),
+            Err(TextPayloadError::Reservation(TextReservationError::Denied)) => {
+                unreachable!("the unlimited text reservation never denies")
+            }
+            Err(TextPayloadError::Reservation(TextReservationError::Allocation { requested })) => {
+                alloc::alloc::handle_alloc_error(
+                    Layout::from_size_align(requested, 1).unwrap_or(Layout::new::<u8>()),
+                )
+            }
+        }
+    }
+
+    /// Read runtime payload bytes, reserving the full owned String capacity
+    /// before copying valid UTF-8.
+    #[implements("FR-417-AC-1")]
+    pub fn from_utf8_reserved(
+        bytes: &[u8],
+        reservation: &mut (impl Reservation + ?Sized),
+    ) -> Result<Self, TextPayloadError> {
+        let text = core::str::from_utf8(bytes).map_err(|error| {
+            TextPayloadError::InvalidUtf8(InvalidUtf8 {
+                valid_up_to: error.valid_up_to(),
+            })
         })?;
+        let text = copy_text_reserved(text, reservation)?;
         Ok(Self {
-            text: text.into(),
+            text,
             provenance: TextProvenance::Runtime,
         })
     }
@@ -310,8 +367,9 @@ impl TextPayload {
     /// decode step or fallible path exists here. A caller calls this after it validates and decodes a literal's escapes
     /// itself.
     pub fn from_source_literal(text: impl Into<Box<str>>, spelling: impl Into<Box<str>>) -> Self {
+        let text: Box<str> = text.into();
         Self {
-            text: text.into(),
+            text: String::from(text),
             provenance: TextProvenance::SourceLiteral(spelling.into()),
         }
     }
@@ -333,7 +391,7 @@ impl TextPayload {
 
     #[implements("FR-379-AC-8")]
     pub(crate) fn retained_bytes(&self) -> usize {
-        self.text.len().saturating_add(match &self.provenance {
+        self.text.capacity().saturating_add(match &self.provenance {
             TextProvenance::SourceLiteral(spelling) => spelling.len(),
             TextProvenance::Runtime => 0,
         })
@@ -345,7 +403,7 @@ impl TextPayload {
 pub struct Text {
     text_type: TextType,
     payload: TextPayload,
-    retained: Box<str>,
+    retained: Option<String>,
 }
 
 impl Text {
@@ -362,25 +420,160 @@ impl Text {
     /// The retained sequence: normalized under a normalizing profile, the
     /// payload otherwise.
     pub fn retained(&self) -> &str {
-        &self.retained
+        self.retained
+            .as_deref()
+            .unwrap_or_else(|| self.payload.as_str())
     }
 
     /// Profile length of the retained sequence.
     pub fn length(&self) -> u64 {
-        self.text_type.profile.length(&self.retained)
+        self.text_type.profile.length(self.retained())
     }
 
     #[implements("FR-379-AC-8")]
     pub(crate) fn retained_bytes(&self) -> usize {
         self.payload
             .retained_bytes()
-            .saturating_add(self.retained.len())
+            .saturating_add(self.retained.as_ref().map_or(0, String::capacity))
     }
 }
 
 /// Admit `payload` into `text_type` under `filament.value.accounting/v1`.
 pub fn admit_text(payload: &TextPayload, text_type: &TextType, meter: &mut Meter) -> Outcome<Text> {
     Outcome::from_stop(admit(payload, text_type, meter))
+}
+
+/// Admit an owned payload while reserving every normalized output buffer
+/// before it grows. The payload and its provenance move into the returned
+/// `Text`; scalar meter outcomes remain `Outcome` values, while caller storage
+/// denial is returned separately.
+#[implements("FR-417-AC-2")]
+pub fn admit_text_reserved(
+    payload: TextPayload,
+    text_type: &TextType,
+    meter: &mut Meter,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<Outcome<Text>, TextReservationError> {
+    let retained = match prepare_admission_reserved(
+        text_type.profile,
+        &payload,
+        Some(text_type),
+        meter,
+        reservation,
+    ) {
+        Ok(retained) => retained,
+        Err(ReservedTextFailure::Meter(stop)) => {
+            return Ok(Outcome::from_stop(Err(stop)));
+        }
+        Err(ReservedTextFailure::Storage(error)) => return Err(error),
+    };
+    if let Err(incomplete) = meter.charge(Charge::new(ChargePoint::TextResultRetain).results(1)) {
+        return Ok(Outcome::from_stop(Err(incomplete.into())));
+    }
+    Ok(Outcome::Completed(Text {
+        text_type: *text_type,
+        payload,
+        retained,
+    }))
+}
+
+enum ReservedTextFailure {
+    Meter(Stop),
+    Storage(TextReservationError),
+}
+
+#[implements("FR-417-AC-1")]
+fn copy_text_reserved(
+    text: &str,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<String, TextReservationError> {
+    let mut copy = String::new();
+    if !text.is_empty() {
+        reservation.reserve(text.len())?;
+        copy.try_reserve_exact(text.len())
+            .map_err(|_| TextReservationError::Allocation {
+                requested: text.len(),
+            })?;
+        copy.push_str(text);
+    }
+    Ok(copy)
+}
+
+#[implements("FR-417-AC-4")]
+fn push_text_reserved(
+    buffer: &mut String,
+    scalar: char,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<(), TextReservationError> {
+    let additional = scalar.len_utf8();
+    let required =
+        buffer
+            .len()
+            .checked_add(additional)
+            .ok_or(TextReservationError::Allocation {
+                requested: usize::MAX,
+            })?;
+    if required > buffer.capacity() {
+        reservation.reserve(required)?;
+        buffer
+            .try_reserve_exact(additional)
+            .map_err(|_| TextReservationError::Allocation {
+                requested: required,
+            })?;
+    }
+    buffer.push(scalar);
+    Ok(())
+}
+
+#[implements("FR-417-AC-2", "FR-417-AC-3")]
+fn prepare_admission_reserved(
+    profile: TextProfile,
+    payload: &TextPayload,
+    bound: Option<&TextType>,
+    meter: &mut Meter,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<Option<String>, ReservedTextFailure> {
+    let input = payload.as_str();
+    meter
+        .charge(
+            Charge::new(ChargePoint::TextInputBytes)
+                .size(LimitKind::TextInputBytes, length_amount(input.len()))
+                .size(LimitKind::ValueOccurrences, 1),
+        )
+        .map_err(|incomplete| ReservedTextFailure::Meter(incomplete.into()))?;
+    if profile == TextProfile::BinaryUtf8 {
+        check_length(bound, &[input]).map_err(ReservedTextFailure::Meter)?;
+    }
+    meter
+        .charge(
+            Charge::new(ChargePoint::TextDecodeScalars)
+                .size(LimitKind::TextScalars, length_amount(scalar_count(input))),
+        )
+        .map_err(|incomplete| ReservedTextFailure::Meter(incomplete.into()))?;
+    let Some(form) = profile.normalization() else {
+        if profile == TextProfile::UnicodeScalars {
+            check_length(bound, &[input]).map_err(ReservedTextFailure::Meter)?;
+        }
+        return Ok(None);
+    };
+    meter
+        .charge(Charge::new(ChargePoint::TextNormalizeInput))
+        .map_err(|incomplete| ReservedTextFailure::Meter(incomplete.into()))?;
+    let mut retained = String::new();
+    let mut emitted = 0_u64;
+    for scalar in form.apply(input) {
+        emitted = emitted.saturating_add(1);
+        meter
+            .charge(
+                Charge::new(ChargePoint::TextNormalizeOutput)
+                    .size(LimitKind::NormalizedScalars, emitted),
+            )
+            .map_err(|incomplete| ReservedTextFailure::Meter(incomplete.into()))?;
+        push_text_reserved(&mut retained, scalar, reservation)
+            .map_err(ReservedTextFailure::Storage)?;
+    }
+    check_length(bound, &[retained.as_str()]).map_err(ReservedTextFailure::Meter)?;
+    Ok(Some(retained))
 }
 
 /// Compare two text values. Operands of different profiles are ill-typed and
@@ -411,7 +604,7 @@ fn admit(payload: &TextPayload, text_type: &TextType, meter: &mut Meter) -> Resu
     Ok(Text {
         text_type: *text_type,
         payload: payload.clone(),
-        retained: retained.into(),
+        retained: Some(retained),
     })
 }
 
@@ -504,6 +697,49 @@ mod tests {
 
     use super::*;
     use crate::accounting::ScalarLimits;
+    use crate::reservation::ReservationDenied;
+    use alloc::vec::Vec;
+    use ix_trace_rs::trace;
+
+    #[derive(Default)]
+    struct Recorder {
+        requests: Vec<usize>,
+        deny_at: Option<usize>,
+        remaining: Option<usize>,
+    }
+
+    impl Recorder {
+        fn new() -> Self {
+            Self {
+                requests: Vec::with_capacity(16),
+                deny_at: None,
+                remaining: None,
+            }
+        }
+
+        fn limited(bytes: usize) -> Self {
+            Self {
+                requests: Vec::with_capacity(16),
+                deny_at: None,
+                remaining: Some(bytes),
+            }
+        }
+    }
+
+    impl Reservation for Recorder {
+        fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
+            if self.deny_at == Some(self.requests.len())
+                || self.remaining.is_some_and(|remaining| bytes > remaining)
+            {
+                return Err(ReservationDenied);
+            }
+            if let Some(remaining) = &mut self.remaining {
+                *remaining -= bytes;
+            }
+            self.requests.push(bytes);
+            Ok(())
+        }
+    }
 
     fn generous_meter() -> Meter {
         Meter::new(ScalarLimits {
@@ -518,6 +754,184 @@ mod tests {
             work_units: u64::MAX,
             result_units: u64::MAX,
         })
+    }
+
+    #[test]
+    #[trace("FR-417-AC-1", "FR-417-AC-2", "FR-417-AC-3", "FR-417-AC-4")]
+    fn reserved_payload_and_admission_preserve_text_and_charge_storage() {
+        let mut reservation = Recorder::new();
+        assert!(matches!(
+            TextPayload::from_utf8_reserved(&[0x80], &mut reservation),
+            Err(TextPayloadError::InvalidUtf8(_))
+        ));
+        assert!(reservation.requests.is_empty());
+        let empty = TextPayload::from_utf8_reserved(b"", &mut reservation).expect("empty UTF-8");
+        assert!(reservation.requests.is_empty());
+        drop(empty);
+
+        let _ = allocation_counter::measure(|| {
+            let _ = String::from("warm");
+        });
+        let mut payload_result = None;
+        let input_info = allocation_counter::measure(|| {
+            payload_result = Some(
+                TextPayload::from_utf8_reserved("é".as_bytes(), &mut reservation)
+                    .expect("valid UTF-8"),
+            );
+        });
+        let payload = payload_result.expect("payload result");
+        assert_eq!(payload.as_str(), "é");
+        assert_eq!(reservation.requests, [2]);
+        assert_eq!(
+            input_info.bytes_total,
+            reservation.requests.iter().sum::<usize>() as u64
+        );
+        let original = TextPayload::from_source_literal("é", "\"é\"");
+        let text_type = TextType::new(2, 2, TextProfile::Nfd).expect("valid bounds");
+        let mut meter = generous_meter();
+        let mut admission = Recorder::new();
+        let mut admitted_result = None;
+        let output_info = allocation_counter::measure(|| {
+            admitted_result = Some(
+                admit_text_reserved(original, &text_type, &mut meter, &mut admission)
+                    .expect("storage admitted")
+                    .completed()
+                    .expect("scalar meter admitted"),
+            );
+        });
+        let admitted = admitted_result.expect("admission result");
+        assert_eq!(admitted.retained(), "e\u{301}");
+        assert_eq!(admitted.payload().as_str(), "é");
+        assert_eq!(
+            admitted.payload().provenance(),
+            &TextProvenance::SourceLiteral(Box::from("\"é\""))
+        );
+        assert_eq!(admission.requests, [1, 3]);
+        assert_eq!(
+            output_info.bytes_total,
+            admission.requests.iter().sum::<usize>() as u64,
+            "{output_info:?}"
+        );
+        assert_eq!(meter.consumed(LimitKind::TextScalars), 1);
+
+        let total: usize = admission.requests.iter().sum();
+        let payload = TextPayload::from_source_literal("é", "\"é\"");
+        let mut exact_meter = generous_meter();
+        let mut exact = Recorder::limited(total);
+        assert!(
+            admit_text_reserved(payload, &text_type, &mut exact_meter, &mut exact)
+                .expect("exact storage admitted")
+                .completed()
+                .is_some()
+        );
+        assert_eq!(exact.requests, admission.requests);
+        assert_eq!(exact.remaining, Some(0));
+
+        let payload = TextPayload::from_source_literal("é", "\"é\"");
+        let mut short_meter = generous_meter();
+        let mut one_byte_short = Recorder::limited(total - 1);
+        let mut short_result = None;
+        let short_info = allocation_counter::measure(|| {
+            short_result = Some(admit_text_reserved(
+                payload,
+                &text_type,
+                &mut short_meter,
+                &mut one_byte_short,
+            ));
+        });
+        assert!(matches!(
+            short_result,
+            Some(Err(TextReservationError::Denied))
+        ));
+        assert_eq!(
+            one_byte_short.requests,
+            admission.requests[..admission.requests.len() - 1]
+        );
+        assert_eq!(
+            one_byte_short.remaining,
+            Some(
+                total
+                    - 1
+                    - admission.requests[..admission.requests.len() - 1]
+                        .iter()
+                        .sum::<usize>()
+            )
+        );
+        assert_eq!(short_info.count_total, admission.requests.len() as u64 - 1);
+        assert_eq!(
+            short_info.bytes_total,
+            admission.requests[..admission.requests.len() - 1]
+                .iter()
+                .sum::<usize>() as u64
+        );
+
+        for denied_request in 0..admission.requests.len() {
+            let mut denied = Recorder {
+                requests: Vec::with_capacity(16),
+                deny_at: Some(denied_request),
+                remaining: None,
+            };
+            let payload = TextPayload::from_source_literal("é", "\"é\"");
+            let mut meter = generous_meter();
+            assert!(matches!(
+                admit_text_reserved(payload, &text_type, &mut meter, &mut denied),
+                Err(TextReservationError::Denied)
+            ));
+            assert_eq!(denied.requests, admission.requests[..denied_request]);
+            assert_eq!(meter.consumed(LimitKind::TextScalars), 1);
+        }
+
+        let payload = TextPayload::from_source_literal("é", "\"é\"");
+        let mut limits = *generous_meter().limits();
+        limits.text_scalars = 0;
+        let mut meter = Meter::new(limits);
+        let mut no_storage = Recorder::new();
+        assert!(matches!(
+            admit_text_reserved(payload, &text_type, &mut meter, &mut no_storage),
+            Ok(Outcome::Incomplete(_))
+        ));
+        assert!(no_storage.requests.is_empty());
+    }
+
+    #[test]
+    #[trace("FR-417-AC-2", "FR-417-AC-3", "FR-417-AC-4")]
+    fn reserved_admission_matches_existing_profiles_for_both_provenances() {
+        for profile in TextProfile::ALL {
+            let text_type = TextType::new(0, u64::MAX, profile).expect("valid bounds");
+            for source_literal in [false, true] {
+                let payload = if source_literal {
+                    TextPayload::from_source_literal("e\u{301}", "\"e\\u0301\"")
+                } else {
+                    TextPayload::from_utf8("e\u{301}".as_bytes()).expect("valid UTF-8")
+                };
+                let baseline_payload = payload.clone();
+                let mut baseline_meter = generous_meter();
+                let baseline = admit_text(&baseline_payload, &text_type, &mut baseline_meter);
+                let mut meter = generous_meter();
+                let mut reservation = Recorder::new();
+                let outcome =
+                    admit_text_reserved(payload, &text_type, &mut meter, &mut reservation)
+                        .expect("all storage admitted");
+                let baseline = baseline.completed().expect("within maximum");
+                let outcome = outcome.completed().expect("within maximum");
+                assert_eq!(outcome.retained(), baseline.retained(), "{profile:?}");
+                assert_eq!(outcome.payload().as_str(), baseline.payload().as_str());
+                assert_eq!(
+                    outcome.payload().provenance(),
+                    baseline.payload().provenance()
+                );
+                assert_eq!(outcome.length(), baseline.length(), "{profile:?}");
+                assert_eq!(
+                    meter.consumed(LimitKind::TextScalars),
+                    baseline_meter.consumed(LimitKind::TextScalars)
+                );
+                if profile.normalization().is_none() {
+                    assert!(reservation.requests.is_empty(), "{profile:?}");
+                } else {
+                    assert!(!reservation.requests.is_empty(), "{profile:?}");
+                }
+            }
+        }
     }
 
     /// a runtime UTF-8 payload within its declared length bounds is

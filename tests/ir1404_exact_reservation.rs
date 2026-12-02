@@ -12,12 +12,15 @@ use filament_exact::{
 };
 use ix_trace_rs::trace;
 use num_bigint::BigInt;
+use num_integer::Integer as BigInteger;
+use num_traits::Signed;
 
 /// Admits requests until the provision is spent; records what it admitted.
 struct Provision {
     remaining: usize,
     admitted: usize,
     requests: usize,
+    request_sizes: Vec<usize>,
 }
 
 impl Provision {
@@ -26,6 +29,7 @@ impl Provision {
             remaining: bytes,
             admitted: 0,
             requests: 0,
+            request_sizes: Vec::with_capacity(4096),
         }
     }
 }
@@ -38,6 +42,7 @@ impl Reservation for Provision {
         self.remaining -= bytes;
         self.admitted += bytes;
         self.requests += 1;
+        self.request_sizes.push(bytes);
         Ok(())
     }
 }
@@ -109,6 +114,7 @@ fn check<T: PartialEq + core::fmt::Debug>(
     let again = call(&mut exact).unwrap_or_else(|error| panic!("{label}: exact provision {error}"));
     assert_eq!(&again, expected, "{label}: exact provision");
     assert_eq!(exact.remaining, 0, "{label}");
+    assert_eq!(exact.request_sizes, recording.request_sizes, "{label}");
 
     for budget in 0..recording.admitted {
         let mut short = Provision::new(budget);
@@ -121,6 +127,11 @@ fn check<T: PartialEq + core::fmt::Debug>(
         assert_eq!(
             info.bytes_total, short.admitted as u64,
             "{label}: budget {budget} allocates only what it admitted"
+        );
+        assert_eq!(
+            short.request_sizes,
+            recording.request_sizes[..short.requests],
+            "{label}: budget {budget} preserves the admitted request prefix"
         );
     }
 }
@@ -252,6 +263,117 @@ fn gcd_charges_what_it_allocates_and_refuses_every_smaller_provision() {
 }
 
 #[test]
+#[trace("TC-943", "FR-396-AC-9")]
+fn subtraction_and_absolute_value_charge_their_result_blocks() {
+    let operands = operands();
+    for (left_text, left) in &operands {
+        let expected_abs = big(left_text).abs();
+        check(
+            &format!("abs({left_text})"),
+            &Integer::from_big(expected_abs),
+            |r| left.abs_reserved(r),
+        );
+        for (right_text, right) in &operands {
+            let expected = big(left_text) - big(right_text);
+            check(
+                &format!("{left_text} - {right_text}"),
+                &Integer::from_big(expected),
+                |r| left.sub_reserved(right, r),
+            );
+        }
+        assert_eq!(left.abs().as_big(), &big(left_text).abs());
+    }
+}
+
+#[test]
+#[trace("TC-943", "FR-396-AC-10")]
+fn powers_charge_each_square_and_multiply_result() {
+    for base_text in [
+        "0",
+        "1",
+        "-1",
+        "2",
+        "-3",
+        "170141183460469231731687303715884105728",
+    ] {
+        let base = int(base_text);
+        for exponent_text in ["0", "1", "2", "3", "5", "-3"] {
+            let exponent = int(exponent_text);
+            let power = exponent_text
+                .trim_start_matches('-')
+                .parse::<u32>()
+                .expect("small exponent");
+            let expected = big(base_text).pow(power);
+            check(
+                &format!("{base_text}^{exponent_text}"),
+                &Integer::from_big(expected.clone()),
+                |r| base.pow_reserved(&exponent, r),
+            );
+            assert_eq!(base.pow(&exponent).as_big(), &expected);
+        }
+    }
+    for base_text in ["0", "1", "-1"] {
+        let base = int(base_text);
+        let exponent = int("4294967296");
+        let expected = Integer::from_big(if base_text == "0" {
+            BigInt::from(0_u8)
+        } else {
+            BigInt::from(1_u8)
+        });
+        check(&format!("{base_text}^4294967296"), &expected, |r| {
+            base.pow_reserved(&exponent, r)
+        });
+        assert_eq!(base.pow(&exponent), expected);
+    }
+
+    let base = int("170141183460469231731687303715884105728");
+    let exponent = int("5");
+    let mut actual = Provision::new(usize::MAX);
+    let actual_result = base
+        .pow_reserved(&exponent, &mut actual)
+        .expect("record square-and-multiply requests");
+
+    let mut expected_sizes = vec![base.copy_footprint().bytes];
+    let mut expected_reservation = Provision::new(usize::MAX);
+    let mut factor = base.clone();
+    let mut result = Integer::one();
+    for bit in 0..3 {
+        if 5_u32 & (1 << bit) != 0 {
+            result = result
+                .mul_reserved(&factor, &mut expected_reservation)
+                .expect("record result multiply requests");
+        }
+        if bit + 1 < 3 {
+            factor = factor
+                .mul_reserved(&factor, &mut expected_reservation)
+                .expect("record square requests");
+        }
+    }
+    expected_sizes.extend(expected_reservation.request_sizes);
+    assert_eq!(actual_result, result);
+    assert_eq!(actual.request_sizes, expected_sizes);
+}
+
+#[test]
+#[trace("TC-943", "FR-396-AC-11")]
+fn floor_division_charges_work_blocks_and_returns_divisor_signed_remainders() {
+    let operands = operands();
+    for (dividend_text, dividend) in &operands {
+        for (divisor_text, divisor) in operands.iter().filter(|(_, value)| !value.is_zero()) {
+            let divisor_ref = NonZeroInteger::try_from(divisor).expect("nonzero");
+            let (quotient, remainder) = big(dividend_text).div_mod_floor(&big(divisor_text));
+            let expected = (Integer::from_big(quotient), Integer::from_big(remainder));
+            check(
+                &format!("{dividend_text} div_mod_floor {divisor_text}"),
+                &expected,
+                |r| dividend.div_mod_floor_reserved(divisor_ref, r),
+            );
+            assert_eq!(dividend.div_mod_floor(divisor_ref), expected);
+        }
+    }
+}
+
+#[test]
 #[trace("TC-943", "FR-396-AC-6")]
 fn comparison_and_sign_tests_allocate_nothing() {
     let values: Vec<Integer> = SPELLINGS.iter().map(|s| int(s)).collect();
@@ -283,6 +405,7 @@ fn unmetered_entries_agree_with_the_reserved_ones() {
         for right_text in SPELLINGS {
             let (right, right_big) = (int(right_text), big(right_text));
             assert_eq!(left.add(&right).as_big(), &(&left_big + &right_big));
+            assert_eq!(left.sub(&right).as_big(), &(&left_big - &right_big));
             assert_eq!(left.mul(&right).as_big(), &(&left_big * &right_big));
             if let Ok(divisor) = NonZeroInteger::try_from(&right) {
                 let product = left.mul(&right);

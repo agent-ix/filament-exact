@@ -11,13 +11,14 @@ relationships:
 
 ## Description
 
-When a consumer copies an admitted `Integer`, learns what that copy will reserve, or renders its decimal spelling for a bounded identity preimage, the exact kernel SHALL expose fallible operations that preserve the mathematical value and distinguish a failed storage reservation from a byte-limit refusal. The consumer remains responsible for its enclosing identity's admission, ordering, encoding and total byte limit.
+When a consumer copies an admitted `Integer` or an exact composite value that owns it, learns what that copy will reserve, or renders its decimal spelling for a bounded identity preimage, the exact kernel SHALL expose fallible operations that preserve the stored value and distinguish a failed storage reservation from a byte-limit refusal. The consumer remains responsible for its enclosing identity's admission, ordering, encoding and total byte limit.
 
 ## Inputs
 
 - A borrowed, already constructed `Integer` of arbitrary magnitude and either sign.
 - For decimal output, a caller-supplied maximum UTF-8 output byte count. The bound applies to the decimal text including a minus sign, before any enclosing JSON escaping or punctuation.
 - For budgeted decimal output, an `IntegerDecimalBudget` that admits cumulative full-capacity storage reservations and conversion work. The consumer remains responsible for admitting the source scalar's bit size and retaining the cause of its work, storage or cancellation denial.
+- For budgeted composite copies, an `IntegerDecimalBudget` that admits copy/traversal work and each native storage request before it is performed.
 
 `IntegerDecimalBudget` SHALL be a public trait extending the existing public
 `Reservation` trait and declaring
@@ -37,6 +38,7 @@ relabeling the cause as a decimal byte limit or allocator failure.
 - An owned, numerically equal `Integer` from a fallible copy, or a typed `Allocation { requested: usize }` refusal.
 - The exact canonical decimal text in an owned `String`, or a typed decimal-output refusal distinguishing `Allocation { requested: usize }`, `ByteLimit { required: usize, limit: usize }`, and `OutputSizeOverflow`. An output count that cannot fit `usize` reports `OutputSizeOverflow` before attempting allocation; it is not a byte-limit refusal with a fabricated or saturated required count.
 - An `IntegerCopyFootprint { limbs, bytes }` from `Integer::copy_footprint`, and the `u64` magnitude bit length from `Integer::magnitude_bits`.
+- A fallible copy of `Rational`, `Decimal`, `Quantity` or `UnitId`, or a typed `IntegerReserveError`.
 
 ## Behavior
 
@@ -47,6 +49,13 @@ relabeling the cause as a decimal byte limit or allocator failure.
 5. **Copy footprint.** `Integer::copy_footprint` SHALL return, without allocating, the storage `Integer::try_clone` and `Integer::clone` reserve for the same value. `limbs` is the count of 32-bit magnitude limbs of the single exact-capacity reservation the copy performs, and is zero for a value that fits `i128`, which reserves nothing. `bytes` is that reservation's minimum additional payload bytes, computed with the checked arithmetic of behavior 3, so it equals the `requested` amount a refused copy reports and is `usize::MAX` if the product does not fit `usize`. The result is the same for an inline value, a value whose `BigInt` is retained, a value produced by `try_clone`, and a value whose lazy `BigInt` image has not been built; it SHALL not build that image, and it covers values just outside `i128` such as `2^127` and `-(2^127 + 1)`. Both paths copy directly from the retained representation, without materializing a lazy source image. A consumer charges `bytes` before calling either copying operation and needs no layout assumption of its own.
 6. **Allocation-free bit length.** `Integer::magnitude_bits` SHALL return the magnitude bit length, with zero reported as one, for every representation without allocating or building the lazy `BigInt` image.
 7. **Composable decimal admission.** `Integer::try_to_decimal_string_with_budget(max_bytes, budget)` SHALL use the same conversion algorithm and produce the same text and decimal-output refusals as `try_to_decimal_string`. Before each scratch or output storage growth it SHALL call the budget's existing `Reservation::reserve` with the full requested capacity in bytes, then use a fallible exact-capacity reservation. These admissions are cumulative; releasing or replacing storage does not refund a charge. It SHALL admit one setup work unit, one unit before visiting each binary limb, one unit before each radix-chunk multiply-add or append, and one unit per output digit (including a minus sign), charged in batches no larger than one nine-digit radix chunk. A work callback can poll cancellation. Denial SHALL return `IntegerDecimalBudgetError::Denied`, without performing the denied work or requesting the denied allocation. The caller retains the cause, which SHALL remain distinguishable from `Decimal(IntegerDecimalError)` for byte limits, output-size overflow and actual allocation failure. Conversion scratch needed to determine final output length SHALL be independently admitted before the output-byte check; a final byte limit SHALL not be relabeled as storage denial. The source and its lazy image cache SHALL remain unchanged on all outcomes.
+
+8. **Fallible native composite-copy API.** When a caller requests a budgeted copy, `Rational`, `Decimal`, `Quantity` and `UnitId` SHALL expose `try_clone_with_budget` using `IntegerDecimalBudget` and returning `IntegerReserveError`.
+9. **Composite-copy admission.** When a copy is about to perform a unit of traversal work or request native storage, the method SHALL ask the budget to admit that work or exact storage request first.
+10. **Composite-copy denial.** When the budget refuses work or storage, the method SHALL return `IntegerReserveError::Denied` without a partial value or a later request; earlier admitted work and storage remain charged.
+11. **Composite-copy allocator failure.** When the allocator refuses admitted storage, the method SHALL return `IntegerReserveError::Allocation { requested }` with the original request amount, or `usize::MAX` when checked size arithmetic overflows.
+12. **Composite value preservation.** When a copy succeeds, the method SHALL preserve Rational parts, both authored and normalized Decimal representations and scales, the Quantity magnitude and unit, and the UnitId domain, ordered terms and node identity without normalization, validation, reordering or reconstruction.
+13. **Shared node identity and accounting.** When a UnitId copy contains NodeKeys, the method SHALL retain their shared identity handles without charging node backing; caller-owned identity retention remains separate, and physical reservation bytes remain distinct from FR-379 retained-length accounting.
 
 ## Acceptance Criteria
 
@@ -61,6 +70,7 @@ relabeling the cause as a decimal byte limit or allocator failure.
 | FR-390-AC-7 | Observing only the call, `copy_footprint` and `magnitude_bits` on a freshly copied value perform zero allocations for every AC-6 value, and `magnitude_bits` returns 1, 127, 128, 128, 128, 129 and 4097 for zero, `i128::MAX`, `i128::MIN`, `2^127`, `-(2^127 + 1)`, `2^128` and `2^4096`, for the original and for a fresh copy. | Test |
 | FR-390-AC-8 | Budgeted decimal conversion returns independently supplied zero, positive, negative, inline and multi-limb literals byte for byte. Exact output-byte, cumulative storage and work bounds succeed; one-short output bytes report the existing byte refusal independently of the budget. Refusing each actual scratch or output reservation reports `Denied` with the caller's storage cause and no later reservation, preserving the source. | Test |
 | FR-390-AC-9 | A zero work budget refuses before scratch or output allocation. A denied scratch reservation leaves the actual conversion vector empty with zero capacity. Cancellation triggered after admitted conversion scratch refuses at the next conversion work admission with the caller's cancellation cause; an uncancelled control follows the same budgeted algorithm and returns the literal bytes. One-short work refuses distinctly from output bytes and storage. No test depends on a fixed poll number, elapsed time or an allocation threshold. | Test |
+| FR-390-AC-10 | Budgeted copies of `Rational`, `Decimal`, `Quantity` and both `UnitId` variants preserve all original stored parts and identity. Every copy/traversal work unit and native storage request is admitted first; denying each in turn returns the typed denial without a partial copy, and allocator refusal reports the exact failed request. Physical reservation bytes remain distinct from retained-length accounting. | Test (TC-966) |
 
 ## Status
 
@@ -68,5 +78,5 @@ Specified. Copy footprint and allocation-free bit length are implemented; QSV co
 
 ## Dependencies
 
-- [FR-389](./FR-389-carry-admitted-structural-identities.md) owns structural node copying; this requirement owns only `Integer` copying and decimal text.
-- QSV uses these operations for compound-unit term exponents and remains responsible for fallible term collection, structural key copying and canonical encoding. FSL FR-259 owns the compound-unit identity interpretation.
+- [FR-389](./FR-389-carry-admitted-structural-identities.md) owns structural node copying; `UnitId` copies retain those shared node handles rather than copying node backing.
+- QSV uses these operations for compound-unit terms and remains responsible for caller-owned identity retention, graph admission and canonical encoding. FSL FR-259 owns the compound-unit identity interpretation.

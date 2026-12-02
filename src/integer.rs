@@ -27,7 +27,7 @@ use core::str::FromStr;
 use ix_trace_rs::implements;
 use num_bigint::{BigInt, BigUint, Sign};
 use num_integer::Integer as _;
-use num_traits::{One, Signed, Zero};
+use num_traits::{One, Zero};
 
 use crate::accounting::length_amount;
 
@@ -309,6 +309,39 @@ impl Integer {
     /// Copy this integer into separately owned storage, refusing a failed reservation.
     pub fn try_clone(&self) -> Result<Self, IntegerCopyError> {
         self.try_clone_with(&mut |_| Ok(()))
+    }
+
+    /// Copy this integer after admitting its copy work and exact limb storage.
+    #[implements("FR-390-AC-10")]
+    pub(crate) fn try_clone_with_budget(
+        &self,
+        budget: &mut (impl IntegerDecimalBudget + ?Sized),
+    ) -> Result<Self, crate::IntegerReserveError> {
+        self.try_clone_with_budget_using(budget, Integer::try_clone)
+    }
+
+    fn try_clone_with_budget_using(
+        &self,
+        budget: &mut (impl IntegerDecimalBudget + ?Sized),
+        copy: impl FnOnce(&Self) -> Result<Self, IntegerCopyError>,
+    ) -> Result<Self, crate::IntegerReserveError> {
+        budget
+            .work(1)
+            .map_err(|_| crate::IntegerReserveError::Denied)?;
+        let requested = self.copy_footprint().bytes;
+        if requested == usize::MAX {
+            return Err(crate::IntegerReserveError::Allocation { requested });
+        }
+        if requested > 0 {
+            budget
+                .reserve(requested)
+                .map_err(|_| crate::IntegerReserveError::Denied)?;
+        }
+        copy(self).map_err(|error| match error {
+            IntegerCopyError::Allocation { requested } => {
+                crate::IntegerReserveError::Allocation { requested }
+            }
+        })
     }
 
     /// The storage [`try_clone`](Self::try_clone) or [`Clone::clone`] reserves,
@@ -847,22 +880,15 @@ impl Integer {
     }
 
     /// The magnitude `|self|`.
+    #[implements("FR-396-AC-9")]
     pub fn abs(&self) -> Self {
-        match self.native() {
-            Some(value) => value
-                .checked_abs()
-                .map(Self::small128)
-                .unwrap_or_else(|| Self::from_big_normalized(self.as_big().abs())),
-            None => Self::from_big_normalized(self.as_big().abs()),
-        }
+        self.abs_unlimited()
     }
 
     /// `self^|exponent|`. Callers bound the result size before calling.
+    #[implements("FR-396-AC-10")]
     pub fn pow(&self, exponent: &Self) -> Self {
-        Self::from_big_normalized(num_traits::Pow::pow(
-            self.as_big(),
-            exponent.as_big().magnitude(),
-        ))
+        self.pow_unlimited(exponent)
     }
 
     /// `(self / 2^k, k)` for the greatest `k <= limit` with `2^k | self`.
@@ -897,25 +923,9 @@ impl Integer {
 
     /// `self - other`. Exact; unbounded `Integer` subtraction never
     /// overflows.
+    #[implements("FR-396-AC-9")]
     pub fn sub(&self, other: &Self) -> Self {
-        if let (
-            IntegerRepr::Small64 { value: left, .. },
-            IntegerRepr::Small64 { value: right, .. },
-        ) = (&self.0, &other.0)
-        {
-            return Self::small128(i128::from(*left) - i128::from(*right));
-        }
-        match (self.native(), other.native()) {
-            (Some(left), Some(right)) => {
-                if let (Ok(left), Ok(right)) = (i64::try_from(left), i64::try_from(right)) {
-                    return Self::small128(i128::from(left) - i128::from(right));
-                }
-                left.checked_sub(right)
-                    .map(Self::small128)
-                    .unwrap_or_else(|| Self::from_big_normalized(self.as_big() - other.as_big()))
-            }
-            _ => Self::from_big_normalized(self.as_big() - other.as_big()),
-        }
+        self.sub_unlimited(other)
     }
 
     /// `self × other`. Exact; unbounded `Integer` multiplication never
@@ -964,12 +974,9 @@ impl Integer {
     }
 
     /// Floor quotient/remainder; `divisor` is nonzero.
+    #[implements("FR-396-AC-11")]
     pub fn div_mod_floor(&self, divisor: NonZeroInteger<'_>) -> (Self, Self) {
-        let (quotient, remainder) = self.as_big().div_mod_floor(divisor.get().as_big());
-        (
-            Self::from_big_normalized(quotient),
-            Self::from_big_normalized(remainder),
-        )
+        self.div_mod_floor_unlimited(divisor)
     }
 
     /// Exact `10^exponent`.
@@ -2064,6 +2071,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[trace("FR-390-AC-10")]
+    fn budgeted_native_copy_failure_keeps_the_exact_allocator_request() {
+        let source = Integer::from_str("340282366920938463463374607431768211456")
+            .expect("valid multi-limb integer");
+        let source_value = source.to_string();
+        let requested = source.copy_footprint().bytes;
+        let mut budget = DecimalAdmission::new(requested, u64::MAX);
+
+        let result = source.try_clone_with_budget_using(&mut budget, |_| {
+            Err(IntegerCopyError::Allocation { requested })
+        });
+
+        assert_eq!(
+            result,
+            Err(crate::IntegerReserveError::Allocation { requested })
+        );
+        assert_eq!(budget.requests, [requested]);
+        assert_eq!(budget.work, 1);
+        assert_eq!(source.to_string(), source_value);
     }
 
     #[test]

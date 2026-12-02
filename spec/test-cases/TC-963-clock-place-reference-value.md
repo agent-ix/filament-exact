@@ -11,7 +11,7 @@ relationships:
 
 ## Description
 
-Verify FR-415-AC-1 through FR-415-AC-6: `ValueType::ClockReference` admits
+Verify FR-415-AC-1 through FR-415-AC-7: `ValueType::ClockReference` admits
 only clock-place references, the constructor admits exactly the canonical
 `place/v2` encoding, a value round trips through its outputs, equality is by
 place id text across universes including when nested in options, sequences and
@@ -78,6 +78,13 @@ components. `U1` and `U2` are two distinct `UniverseId` fixtures.
 6. For AC-6, read `occ` and `text()` of `c`, taking the text's byte length as the caller's charge, then rerun
    the existing object-reference, scalar, composite, Bytes, JsonObject, UUID
    and Timestamp admission, equality, key and accounting vectors.
+7. For AC-7, exercise every accepted and refused text from AC-2 with a
+   preallocated recording reservation. The isolated allocation-counter test
+   measures both accepted texts and asserts exactly one allocation of exactly
+   `text.len()` after the matching reservation; it measures every refused
+   text and asserts no allocation and no storage request. Deny the retained-
+   text request and assert typed storage denial, one exact request and no
+   allocation or value.
 
 ## Expected Results
 
@@ -110,3 +117,7 @@ components. `U1` and `U2` are two distinct `UniverseId` fixtures.
    the same hash.
 6. `occ` is one and `text()` is `A`, whose byte length 279 is the caller's `Charge::size`; every existing vector
    keeps its result.
+7. Every accepted text produces the same value with one exact reservation
+   preceding its sole allocation. Refused texts remain `PlaceIdNoncanonical`
+   and request no storage. A denied reservation returns typed storage denial
+   and no value.
