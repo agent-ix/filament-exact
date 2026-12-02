@@ -566,6 +566,18 @@ impl Clone for RationalDomain {
 }
 
 impl RationalDomain {
+    /// Copy this validated domain into its native owned refusal target.
+    /// The caller moves the box into its original semantic refusal variant;
+    /// no endpoint validation or semantic Meter charge is repeated.
+    pub fn refusal_target_with_funding<E>(
+        &self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<alloc::boxed::Box<Self>, crate::ValueFundingError<E>> {
+        let mut funding = crate::value_funding::Funding::new(before);
+        let target = self.copy_funded(&mut funding)?;
+        funding.boxed(target)
+    }
+
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn copy_funded<E>(
         &self,

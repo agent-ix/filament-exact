@@ -5,8 +5,9 @@ use filament_exact::{
     rational_arithmetic_bits_with_funding, sbits, sbits_with_funding, sdigits,
     sdigits_with_funding, Admitted, Cancel, CancelCause, Charge, ChargePoint,
     DecimalRepresentation, DecimalResult, DecimalType, IllTypedCause, InexactTarget, Integer,
-    IntegerInterval, LimitKind, Meter, Placed, Placement, Rational, RationalArithmetic, Refusal,
-    RoundingMode, ScalarLimits, ValueFundingError, ValueFundingRequest, WorkScope,
+    IntegerInterval, LimitKind, Meter, Placed, Placement, Rational, RationalArithmetic,
+    RationalDomain, Refusal, RoundingMode, ScalarLimits, ValueFundingError, ValueFundingRequest,
+    WorkScope,
 };
 use ix_trace_rs::trace;
 
@@ -291,6 +292,8 @@ enum Stage {
     RationalBits(Rational, Rational),
     PowerBits,
     Representation(DecimalRepresentation),
+    IntegerTarget(IntegerInterval),
+    RationalTarget(RationalDomain),
 }
 impl Stage {
     fn prepare(which: usize) -> Self {
@@ -337,6 +340,14 @@ impl Stage {
             10 => Self::RationalBits(value, Rational::from_integer(n(7))),
             11 => Self::PowerBits,
             12 => Self::Representation(DecimalRepresentation::new(wide, 5)),
+            13 => Self::IntegerTarget(IntegerInterval::new(lower, upper).unwrap()),
+            14 => Self::RationalTarget(
+                RationalDomain::new(
+                    IntegerInterval::new(lower, upper).unwrap(),
+                    IntegerInterval::new(n(1), wide).unwrap(),
+                )
+                .unwrap(),
+            ),
             _ => unreachable!(),
         }
     }
@@ -385,6 +396,14 @@ impl Stage {
                 value.to_rational_with_funding(before)?;
                 false
             }
+            Self::IntegerTarget(value) => {
+                value.refusal_target_with_funding(before)?;
+                false
+            }
+            Self::RationalTarget(value) => {
+                value.refusal_target_with_funding(before)?;
+                false
+            }
         };
         Ok(refused)
     }
@@ -393,7 +412,7 @@ impl Stage {
 #[trace("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
 #[test]
 fn every_raw_stage_admits_each_actual_block_and_stops_at_each_event_before_action() {
-    for which in 0..13 {
+    for which in 0..15 {
         let stage = Stage::prepare(which);
         let mut events = Vec::with_capacity(50_000);
         let mut result = None;
@@ -490,7 +509,7 @@ fn limits(work_units: u64) -> ScalarLimits {
 #[trace("FR-418-AC-2", "FR-418-AC-3", "FR-418-AC-9")]
 #[test]
 fn raw_stages_keep_original_consumed_scope_narrowing_and_cancellation() {
-    for which in 0..13 {
+    for which in 0..15 {
         let scope = WorkScope::new(limits(100));
         scope
             .meter()
@@ -796,4 +815,87 @@ fn power_of_ten_sizing_preserves_exact_counts_and_admits_its_exponent_zero_resul
         vec![(0, 1); 5],
         "shift amount, three absolute copies, fresh bit count; no repeated adoption"
     );
+}
+
+#[trace("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
+#[test]
+fn refusal_targets_copy_validated_domains_into_one_actual_native_box() {
+    let integer = IntegerInterval::new(n(-5), n(20)).unwrap();
+    let rational = RationalDomain::new(
+        IntegerInterval::new(n(-5), n(20)).unwrap(),
+        IntegerInterval::new(n(1), n(1000)).unwrap(),
+    )
+    .unwrap();
+    for rational_target in [false, true] {
+        let mut initialized = 0;
+        let mut blocks = 0;
+        let mut bytes = 0;
+        let actual = allocation_counter::measure(|| {
+            let mut before = |event| {
+                match event {
+                    ValueFundingRequest::InitializeInteger {
+                        previous_limbs32,
+                        initialized_limbs32,
+                    } => {
+                        assert_eq!((previous_limbs32, initialized_limbs32), (0, 1));
+                        initialized += 1;
+                    }
+                    ValueFundingRequest::Reserve { bytes: requested } => {
+                        blocks += 1;
+                        bytes += requested;
+                    }
+                    _ => {}
+                }
+                Ok::<_, usize>(())
+            };
+            if rational_target {
+                rational.refusal_target_with_funding(&mut before).unwrap();
+            } else {
+                integer.refusal_target_with_funding(&mut before).unwrap();
+            }
+        });
+        assert_eq!(actual.count_total, 1);
+        assert_eq!(actual.count_current, 0);
+        assert_eq!(blocks, 1);
+        let expected = if rational_target {
+            std::mem::size_of::<RationalDomain>()
+        } else {
+            std::mem::size_of::<IntegerInterval>()
+        };
+        assert_eq!(bytes, expected);
+        assert_eq!(actual.bytes_total, u64::try_from(expected).unwrap());
+        assert_eq!(initialized, if rational_target { 4 } else { 2 });
+    }
+    let out = Refusal::RationalOutOfDomain {
+        target: rational.refusal_target_with_funding(&mut permit).unwrap(),
+    };
+    let Refusal::RationalOutOfDomain { target: copied } = out else {
+        unreachable!()
+    };
+    assert_eq!(copied.numerator().lower(), &n(-5));
+    assert_eq!(copied.numerator().upper(), &n(20));
+    assert_eq!(copied.denominator().lower(), &n(1));
+    assert_eq!(copied.denominator().upper(), &n(1000));
+    for carried in [false, true] {
+        let target =
+            InexactTarget::Integer(integer.refusal_target_with_funding(&mut permit).unwrap());
+        let refusal = if carried {
+            Refusal::InexactConversion { target }
+        } else {
+            Refusal::InexactDecimal { target }
+        };
+        let copied = match refusal {
+            Refusal::InexactDecimal {
+                target: InexactTarget::Integer(target),
+            }
+            | Refusal::InexactConversion {
+                target: InexactTarget::Integer(target),
+            } => target,
+            _ => unreachable!(),
+        };
+        assert_eq!(copied.lower(), &n(-5));
+        assert_eq!(copied.upper(), &n(20));
+    }
+    assert_eq!(integer.lower(), &n(-5));
+    assert_eq!(rational.denominator().upper(), &n(1000));
 }
