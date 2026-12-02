@@ -899,3 +899,70 @@ fn refusal_targets_copy_validated_domains_into_one_actual_native_box() {
     assert_eq!(integer.lower(), &n(-5));
     assert_eq!(rational.denominator().upper(), &n(1000));
 }
+
+#[trace("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
+#[test]
+fn shared_ieee_integer_and_decimal_conversion_owners_fund_every_actual_event() {
+    use filament_exact::{exact_to_ieee_with_funding, Decimal, ExactScalar, IeeeWidth};
+    let integer = n(3);
+    let half = Decimal::new(n(50), 2);
+    let zero = Decimal::new(n(0), 0);
+    for (source, expected) in [
+        (ExactScalar::from(&integer), 0x4008_0000_0000_0000),
+        (ExactScalar::from(&half), 0x3fe0_0000_0000_0000),
+        (ExactScalar::from(&zero), 0),
+    ] {
+        let mut events = Vec::with_capacity(50_000);
+        let mut meter = Meter::new(limits(u64::MAX));
+        let mut answer = None;
+        let actual = allocation_counter::measure(|| {
+            answer = Some(exact_to_ieee_with_funding(
+                source,
+                IeeeWidth::Binary64,
+                RoundingMode::NearestEven,
+                &mut meter,
+                &mut |event| {
+                    assert!(events.len() < events.capacity());
+                    events.push(event);
+                    Ok::<_, usize>(())
+                },
+            ));
+        });
+        let result = answer.unwrap().unwrap().completed().unwrap();
+        assert_eq!(result.value().bits(), expected);
+        assert!(result.flags().is_empty());
+        let blocks: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                ValueFundingRequest::Reserve { bytes } if *bytes != 0 => Some(*bytes),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(actual.count_total, u64::try_from(blocks.len()).unwrap());
+        assert_eq!(
+            actual.bytes_total,
+            u64::try_from(blocks.iter().sum::<usize>()).unwrap()
+        );
+        for denied in 0..events.len() {
+            let mut seen = 0;
+            let stopped = exact_to_ieee_with_funding(
+                source,
+                IeeeWidth::Binary64,
+                RoundingMode::NearestEven,
+                &mut Meter::new(limits(u64::MAX)),
+                &mut |event| {
+                    assert_eq!(event, events[seen]);
+                    let at = seen;
+                    seen += 1;
+                    if at == denied {
+                        Err(at)
+                    } else {
+                        Ok(())
+                    }
+                },
+            );
+            assert!(matches!(stopped,Err(ValueFundingError::Policy(at)) if at==denied));
+            assert_eq!(seen, denied + 1);
+        }
+    }
+}

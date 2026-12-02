@@ -561,6 +561,62 @@ mod tests {
     use super::*;
     use ix_trace_rs::trace;
 
+    #[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[test]
+    fn fixed_zero_shift_and_runtime_exponent_payloads_are_admitted_before_creation() {
+        for left in [false, true] {
+            let mut events = Vec::new();
+            let mut callback = |event| {
+                events.push(event);
+                Ok::<_, &'static str>(())
+            };
+            let mut funding = Funding::new(&mut callback);
+            funding.native = |_| panic!("inline zero has no allocation");
+            let result = if left {
+                funding.shift_left(&crate::Integer::zero(), 123)
+            } else {
+                funding.shift_right(&crate::Integer::zero(), 123)
+            };
+            assert_eq!(result, Ok(crate::Integer::zero()));
+            assert_eq!(
+                events,
+                [
+                    ValueFundingRequest::Work { units: 1 },
+                    ValueFundingRequest::Work { units: 1 },
+                    ValueFundingRequest::InitializeInteger {
+                        previous_limbs32: 0,
+                        initialized_limbs32: 1
+                    }
+                ]
+            );
+        }
+        let mut events = Vec::new();
+        let mut callback = |event| {
+            events.push(event);
+            if matches!(event, ValueFundingRequest::InitializeInteger { .. }) {
+                Err("exponent init")
+            } else {
+                Ok(())
+            }
+        };
+        let mut funding = Funding::new(&mut callback);
+        funding.native = |_| panic!("denied exponent never reaches arithmetic allocation");
+        assert_eq!(
+            funding.power(&crate::Integer::from(2_i64), 13),
+            Err(IdentityCopyError::Policy("exponent init"))
+        );
+        assert_eq!(
+            events,
+            [
+                ValueFundingRequest::Work { units: 1 },
+                ValueFundingRequest::InitializeInteger {
+                    previous_limbs32: 0,
+                    initialized_limbs32: 1
+                }
+            ]
+        );
+    }
+
     #[trace("FR-418-AC-4")]
     #[test]
     fn capacity_is_refused_before_policy_and_allocator() {
