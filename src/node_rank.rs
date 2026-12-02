@@ -110,7 +110,7 @@ pub trait RankedNode {
 /// assert_eq!(table.rank_probe_index(&leaf("b"), &mut accept), Ok(None));
 /// ```
 ///
-/// A table, and each probe, holds at most 2³² − 2 pointer-distinct nodes; a
+/// A table, and each probe, holds at most 2³² − 1 pointer-distinct nodes; a
 /// larger one is refused with `Capacity { requested: usize::MAX }`.
 pub struct NodeRankTable<'k, N: ?Sized> {
     entries: Vec<Entry<'k, N>>,
@@ -301,9 +301,10 @@ fn brand<'t>(index: usize) -> Rank<'t> {
 
 const NONE: Index = Index::MAX;
 /// The most pointer-distinct nodes a table or probe holds: record links are
-/// 32-bit indices. A larger build or probe returns
-/// `Capacity { requested: usize::MAX }`.
-const MAX_NODES: usize = (Index::MAX - 1) as usize;
+/// 32-bit indices below the `NONE` marker, so 2³² − 1 records. A larger build
+/// or probe returns `Capacity { requested: usize::MAX }`.
+#[cfg(test)]
+const MAX_NODES: usize = Index::MAX as usize;
 /// Labels lie in `1..LABEL_END`; zero and `LABEL_END` bound the order list.
 const LABEL_END: u64 = 1 << 63;
 const MINIMUM_CAPACITY: usize = 4;
@@ -385,18 +386,16 @@ fn push<T, E>(
 /// A record index; `NONE` marks an absent link.
 type Index = u32;
 
-/// The capacity error for a table or probe past [`MAX_NODES`] records.
+/// The capacity error for a table or probe past `MAX_NODES` records.
 fn too_many<E>() -> RankError<E> {
     IdentityCopyError::Capacity {
         requested: usize::MAX,
     }
 }
 
-/// The index the next record of `list` takes, or `None` past [`MAX_NODES`].
-fn next_index<T>(list: &[T]) -> Option<Index> {
-    Index::try_from(list.len())
-        .ok()
-        .filter(|index| *index != NONE)
+/// The index the next record of `list` takes, or `None` past `MAX_NODES`.
+fn next_index(len: usize) -> Option<Index> {
+    Index::try_from(len).ok().filter(|index| *index != NONE)
 }
 
 fn at(index: Index) -> usize {
@@ -418,7 +417,7 @@ const LEAF: Links = Links {
     height: 1,
 };
 
-/// The deepest tree of [`MAX_NODES`] records under the height-balance rule
+/// The deepest tree of `MAX_NODES` records under the height-balance rule
 /// is below 1.45 log₂(2³²) < 48 levels.
 const MAX_PATH: usize = 64;
 
@@ -563,7 +562,7 @@ fn insert_address<E>(
             records[at(index)].links.right
         };
     }
-    let new = next_index(records).ok_or_else(too_many)?;
+    let new = next_index(records.len()).ok_or_else(too_many)?;
     push(
         records,
         RankReservation::Addresses,
@@ -620,7 +619,8 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
             address_root: NONE,
             head: NONE,
         };
-        if capacity > MAX_NODES {
+        // At most 2³² − 1 records: a capacity that does not fit an index.
+        if Index::try_from(capacity).is_err() {
             return Err(too_many());
         }
         if capacity > 0 {
@@ -812,7 +812,7 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
             Ok(entry) => return Ok(entry),
             Err(slot) => slot,
         };
-        let entry = next_index(&self.entries).ok_or_else(too_many)?;
+        let entry = next_index(self.entries.len()).ok_or_else(too_many)?;
         push(
             &mut self.entries,
             RankReservation::Entries,
@@ -1395,6 +1395,56 @@ mod tests {
         }
     }
 
+    /// The worklist entries a build may push: one per input, and per
+    /// pointer-distinct node one for its finish plus one per nested segment.
+    fn worklist_pushes(roots: &[&NodeKey]) -> usize {
+        let mut seen = HashSet::new();
+        let mut pending: Vec<&NodeKey> = roots.to_vec();
+        let mut pushes = roots.len();
+        while let Some(node) = pending.pop() {
+            if !seen.insert(address(node)) {
+                continue;
+            }
+            pushes += 1;
+            for segment in node.segments() {
+                if let RankedSegment::Child(child) = segment {
+                    pushes += 1;
+                    pending.push(child);
+                }
+            }
+        }
+        pushes
+    }
+
+    /// Build `inputs` with an up-front count of their pointer-distinct nodes
+    /// and check FR-389-AC-16's request bound; returns the total bytes.
+    fn assert_request_bound(inputs: &[&NodeKey]) -> (usize, usize) {
+        let (nodes, _) = weight(inputs, &HashSet::new());
+        let mut requests = Vec::new();
+        let table = NodeRankTable::build(inputs.iter().copied(), nodes.len(), &mut |request| {
+            requests.push(request);
+            Ok::<(), ()>(())
+        })
+        .unwrap();
+        assert!(table.len() <= nodes.len());
+        assert_eq!(requests[0].kind, RankReservation::Addresses);
+        assert_eq!(requests[1].kind, RankReservation::Entries);
+        assert!(requests[2..]
+            .iter()
+            .all(|request| request.kind == RankReservation::Worklist));
+        let records: usize = requests[..2].iter().map(|request| request.bytes).sum();
+        let worklist: usize = requests[2..].iter().map(|request| request.bytes).sum();
+        let record_bytes =
+            core::mem::size_of::<AddressRecord>() + core::mem::size_of::<Entry<'_, NodeKey>>();
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(record_bytes, 64);
+        assert_eq!(records, record_bytes * nodes.len());
+        let entry = core::mem::size_of::<(&NodeKey, bool)>();
+        let bound = entry * (2 * worklist_pushes(inputs)).max(MINIMUM_CAPACITY);
+        assert!(worklist <= bound, "worklist {worklist} above {bound}");
+        (records + worklist, nodes.len())
+    }
+
     /// contract-ir's `StructuralOrder` (`checked_package/v2/node_index.rs`)
     /// requests, per listed key, a 16-byte pointer-table slot
     /// `(*const CheckedNodeId, usize)`, a 72-byte `OrderEntry` (key; parent,
@@ -1404,7 +1454,7 @@ mod tests {
 
     #[trace("FR-389-AC-16", "TC-967")]
     #[test]
-    fn a_counted_build_requests_no_more_bytes_per_node_than_structural_order() {
+    fn a_counted_build_requests_within_the_record_and_worklist_bound() {
         let mut keys: Vec<NodeKey> = (0..3_072)
             .map(|at| key("p", vec![text(&format!("{at:05}"))], 0))
             .collect();
@@ -1413,28 +1463,63 @@ mod tests {
             chain = key("outer", vec![text("w"), PathSegment::Node(chain)], 0);
         }
         keys.push(chain);
-        let (nodes, _) = weight(&keys.iter().collect::<Vec<_>>(), &HashSet::new());
-        assert_eq!(nodes.len(), 4_096);
+        let inputs: Vec<&NodeKey> = keys.iter().collect();
+        let (total, nodes) = assert_request_bound(&inputs);
+        assert_eq!(nodes, 4_096);
+        // One nested segment per node: within StructuralOrder's per-node bytes.
+        assert!(
+            total <= STRUCTURAL_ORDER_BYTES_PER_NODE * nodes,
+            "{total} bytes"
+        );
+
+        // One child repeated 100 times: the worklist grows per segment.
+        let child = key("c", vec![text("x")], 0);
+        let repeated = key("r", vec![PathSegment::Node(child.clone()); 100], 0);
+        assert_request_bound(&[&repeated]);
+
+        // A diamond: two parents share one operand under a common top.
+        let shared = key("a", vec![text("x")], 0);
+        let left = key("b", vec![PathSegment::Node(shared.clone())], 0);
+        let right = key("b", vec![PathSegment::Node(shared)], 1);
+        let top = key(
+            "d",
+            vec![PathSegment::Node(left), PathSegment::Node(right)],
+            0,
+        );
+        assert_request_bound(&[&top]);
+    }
+
+    #[trace("FR-389-AC-16", "TC-967")]
+    #[test]
+    fn the_node_limit_is_two_to_the_thirty_two_minus_one() {
+        assert_eq!(MAX_NODES, (1_usize << 32) - 1);
+        assert_eq!(next_index(MAX_NODES - 1), Some(Index::MAX - 1));
+        assert_eq!(next_index(MAX_NODES), None);
+        let key = key("p", vec![text("a")], 0);
         let mut requests = Vec::new();
-        let table = NodeRankTable::build(&keys, nodes.len(), &mut |request| {
+        let result = NodeRankTable::build([&key], MAX_NODES + 1, &mut |request| {
             requests.push(request);
             Ok::<(), ()>(())
-        })
-        .unwrap();
-        assert_eq!(table.len(), 4_096);
-        let total: usize = requests.iter().map(|request| request.bytes).sum();
-        assert!(
-            total <= STRUCTURAL_ORDER_BYTES_PER_NODE * nodes.len(),
-            "{total} bytes for {} nodes",
-            nodes.len()
+        });
+        assert_eq!(
+            result.err(),
+            Some(IdentityCopyError::Capacity {
+                requested: usize::MAX
+            })
         );
-        // The kinds map in order onto the pointer table, entries and worklist
-        // of StructuralOrder; its positions and stack are its caller's own.
-        assert_eq!(requests[0].kind, RankReservation::Addresses);
-        assert_eq!(requests[1].kind, RankReservation::Entries);
-        assert!(requests[2..]
-            .iter()
-            .all(|request| request.kind == RankReservation::Worklist));
+        assert!(requests.is_empty());
+        let result = NodeRankTable::build([&key], MAX_NODES, &mut |request| {
+            requests.push(request);
+            Err(())
+        });
+        assert_eq!(result.err(), Some(IdentityCopyError::Policy(())));
+        assert_eq!(
+            requests,
+            [RankRequest {
+                kind: RankReservation::Addresses,
+                bytes: MAX_NODES * core::mem::size_of::<AddressRecord>(),
+            }]
+        );
     }
 
     struct Holder<'k> {
