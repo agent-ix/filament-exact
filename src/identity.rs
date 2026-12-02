@@ -317,6 +317,7 @@ impl UnitId {
     }
 
     /// Borrowed native unit ordering through the original caller capability.
+    #[implements("FR-418-AC-2", "FR-418-AC-6")]
     pub fn compare_with_funding<E>(
         &self,
         other: &Self,
@@ -480,12 +481,14 @@ impl fmt::Debug for VariantId {
 }
 
 impl Clone for VariantId {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 
 impl VariantId {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -585,6 +588,7 @@ pub struct MemberId {
 }
 
 impl core::hash::Hash for MemberOwner {
+    #[implements("FR-389-AC-5")]
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         core::mem::discriminant(self).hash(state);
         match self {
@@ -594,6 +598,7 @@ impl core::hash::Hash for MemberOwner {
     }
 }
 impl core::hash::Hash for MemberId {
+    #[implements("FR-389-AC-5")]
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         self.owner.hash(state);
         self.member.hash(state);
@@ -601,16 +606,19 @@ impl core::hash::Hash for MemberId {
 }
 
 impl PartialEq for MemberOwner {
+    #[implements("FR-389-AC-5", "FR-418-AC-2", "FR-418-AC-9")]
     fn eq(&self, other: &Self) -> bool {
         crate::value_funding::permitting(|funding| self.same_funded(other, funding))
     }
 }
 impl PartialEq for MemberId {
+    #[implements("FR-389-AC-5", "FR-418-AC-2", "FR-418-AC-9")]
     fn eq(&self, other: &Self) -> bool {
         crate::value_funding::permitting(|funding| self.same_funded(other, funding))
     }
 }
 impl MemberOwner {
+    #[implements("FR-389-AC-5", "FR-418-AC-2", "FR-418-AC-9")]
     fn same_funded<E>(
         &self,
         other: &Self,
@@ -629,6 +637,7 @@ impl MemberOwner {
     }
 }
 impl MemberId {
+    #[implements("FR-389-AC-5", "FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn same_funded<E>(
         &self,
         other: &Self,
@@ -644,11 +653,13 @@ impl MemberId {
 }
 
 impl Clone for MemberOwner {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 impl MemberOwner {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
     fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -661,11 +672,13 @@ impl MemberOwner {
     }
 }
 impl Clone for MemberId {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 impl MemberId {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -973,6 +986,7 @@ impl Clone for ObjectId {
 }
 
 impl Clone for UnitId {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| funding.copy_unit(self))
     }

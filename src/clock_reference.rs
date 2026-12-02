@@ -64,11 +64,13 @@ pub struct ClockPlaceReference {
 }
 
 impl Clone for ClockPlaceReference {
+    #[implements("FR-418-AC-2", "FR-418-AC-10", "FR-418-AC-11")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 impl ClockPlaceReference {
+    #[implements("FR-418-AC-2", "FR-418-AC-10", "FR-418-AC-11")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -197,6 +199,7 @@ struct ClockCopy<'a, R: ?Sized>(&'a mut R);
 impl<R: Reservation + ?Sized> crate::identity_copy::CopyControl<ReservationDenied>
     for ClockCopy<'_, R>
 {
+    #[implements("FR-418-AC-2", "FR-418-AC-10", "FR-418-AC-11")]
     fn initialize_payload(
         &mut self,
         bytes: usize,
@@ -589,6 +592,7 @@ impl<'a> HexJson<'a> {
         })
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
     fn string_char(&mut self) -> Option<Option<char>> {
         match self.take()? {
             b'"' => Some(None),

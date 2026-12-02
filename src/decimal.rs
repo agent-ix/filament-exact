@@ -244,9 +244,11 @@ impl Decimal {
     }
 
     /// Mathematical equality over normalized values.
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub fn numerically_equal(&self, other: &Self) -> bool {
         crate::value_funding::permitting(|funding| self.numerically_equal_funded(other, funding))
     }
+    #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn numerically_equal_funded<E>(
         &self,
         other: &Self,
@@ -337,12 +339,14 @@ struct ExactLossValue {
 
 impl ExactLossValue {
     /// The canonical form of `value / 10^ten_exponent` for a reduced `value`.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn scaled(value: &Rational, ten_exponent: u64) -> Self {
         crate::value_funding::permitting(|funding| {
             Self::scaled_funded(value, ten_exponent, funding)
         })
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn scaled_funded<E>(
         value: &Rational,
         ten_exponent: u64,
@@ -472,12 +476,14 @@ pub struct DecimalType {
 }
 
 impl Clone for DecimalType {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 
 impl DecimalType {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -652,6 +658,7 @@ impl DecimalResult {
 }
 
 /// Evaluate `operation` into `target` under `filament.value.accounting/v1`.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn evaluate_decimal(
     operation: DecimalOperation<'_>,
     target: &DecimalType,
@@ -667,6 +674,7 @@ type Shifted<'a> = (&'a Integer, u64);
 
 /// Evaluate Decimal arithmetic with original Meter and caller funding for
 /// size measurement, intermediate arithmetic, loss/refusal and result blocks.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn evaluate_decimal_with_funding<E>(
     operation: DecimalOperation<'_>,
     target: &DecimalType,
@@ -745,6 +753,7 @@ impl<'a> Plan<'a> {
 impl Plan<'_> {
     /// The `decimal.arithmetic` `(integer_bits, decimal_digits)` from the
     /// aligned operands `A_i = sbits(c_i,k_i)` and `G_i = sdigits(c_i,k_i)`.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn arithmetic_sizes_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -796,6 +805,7 @@ impl Plan<'_> {
     }
 
     /// The exact intermediate, formed after `decimal.arithmetic` is granted.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn intermediate_funded<E>(
         self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -891,6 +901,7 @@ fn plan(operation: DecimalOperation<'_>, target_scale: u64) -> Plan<'_> {
     }
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn evaluate<E>(
     operation: DecimalOperation<'_>,
     target: &DecimalType,
@@ -1008,10 +1019,12 @@ struct Coefficient {
 
 impl DecimalType {
     /// The strict-`exact` refusal for this declared target.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn inexact(&self) -> Refusal {
         crate::value_funding::permitting(|funding| self.inexact_funded(funding))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn inexact_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -1023,10 +1036,12 @@ impl DecimalType {
     }
 
     /// The refusal for a value outside this target's membership.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn out_of_domain(&self) -> Refusal {
         crate::value_funding::permitting(|funding| self.out_of_domain_funded(funding))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn out_of_domain_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -1233,6 +1248,7 @@ impl Coefficient {
     /// `s`, upscaled by `k = T - s`: `scale_expansion=k`,
     /// `integer_bits=sbits(c,k)`, `decimal_digits=sdigits(c,k)`, sized before
     /// `c × 10^k` exists.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn retain_charge_funded<E>(
         &self,
         target: &DecimalType,
@@ -1257,10 +1273,12 @@ impl Coefficient {
     }
 
     /// Refuse a value outside the target's declared membership.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn check_membership(&self, target: &DecimalType) -> Result<(), Refusal> {
         crate::value_funding::permitting(|funding| self.check_membership_funded(target, funding))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn check_membership_funded<E>(
         &self,
         target: &DecimalType,
@@ -1279,10 +1297,12 @@ impl Coefficient {
     }
 
     /// The completed result retaining the actual expanded target pair.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn retain(self, target: &DecimalType) -> DecimalResult {
         crate::value_funding::permitting(|funding| self.retain_funded(target, funding))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn retain_funded<E>(
         self,
         target: &DecimalType,
@@ -1321,6 +1341,7 @@ enum Intermediate {
 impl Intermediate {
     /// The loss record's exact value, keeping the working-scale power of ten
     /// factored.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn exact_loss_value_funded<E>(
         &self,
         target_scale: u32,
@@ -1355,6 +1376,7 @@ enum TargetUnits {
 /// `0 < |v| < 10^(k-1)`, so `v / 10^k` is a non-integer strictly inside
 /// `(-1/10, 1/10)`; `sign(v) / 10` lies in the same interval on the same side
 /// of zero, and every rounding mode rounds both to the same integer.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn in_target_units_funded<E>(
     intermediate: &Intermediate,
     target_scale: u32,
@@ -1413,6 +1435,7 @@ fn in_target_units_funded<E>(
     }
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn expand_one_funded<E>(
     (coefficient, shift): Shifted<'_>,
     funding: &mut crate::value_funding::Funding<'_, E>,
@@ -1427,10 +1450,12 @@ fn expand_one_funded<E>(
 }
 
 /// `bits(10^k)`, derived without allocating the power of ten.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn power_of_ten_bits(shift: u64) -> Integer {
     crate::value_funding::permitting(|funding| power_of_ten_bits_funded(shift, funding))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn power_of_ten_bits_funded<E>(
     shift: u64,
     funding: &mut crate::value_funding::Funding<'_, E>,
@@ -1446,10 +1471,12 @@ fn power_of_ten_bits_funded<E>(
 /// `sbits(c,k)` from `filament.value.accounting/v1`: `bits(c)` when `k = 0` and
 /// `bits(c) + bits(10^k)` otherwise, from the unshifted coefficient. Every
 /// shifted-coefficient `integer_bits` amount routes through this function.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn sbits(coefficient: &Integer, shift: u64) -> Integer {
     crate::value_funding::permitting(|funding| sbits_funded(coefficient, shift, funding))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn sbits_funded<E>(
     coefficient: &Integer,
     shift: u64,
@@ -1492,10 +1519,12 @@ fn shifted_digits(value: &Integer, shift: u64) -> u64 {
 }
 
 /// Round a non-integer reduced rational to an integer, or `None` for `exact`.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn round(value: &Rational, mode: RoundingMode) -> Option<Integer> {
     crate::value_funding::permitting(|funding| round_funded(value, mode, funding))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn round_funded<E>(
     value: &Rational,
     mode: RoundingMode,
@@ -1531,6 +1560,7 @@ fn round_funded<E>(
     }
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn operands(operation: DecimalOperation<'_>) -> arrayvec::ArrayVec<&DecimalRepresentation, 2> {
     let mut result = arrayvec::ArrayVec::new();
     match operation {
@@ -1564,6 +1594,7 @@ impl core::hash::Hash for DecimalType {
 }
 
 impl Clone for Decimal {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| funding.copy_decimal(self))
     }

@@ -66,6 +66,7 @@ impl<'a, E> Funding<'a, E> {
         }
     }
 
+    #[implements("FR-418-AC-11")]
     pub(crate) fn initialize_payload(
         &mut self,
         initialized_bytes: usize,
@@ -73,6 +74,7 @@ impl<'a, E> Funding<'a, E> {
         (self.policy)(ValueFundingRequest::InitializePayload { initialized_bytes })
             .map_err(IdentityCopyError::Policy)
     }
+    #[implements("FR-418-AC-11")]
     pub(crate) fn initialize_integer(
         &mut self,
         previous_limbs32: usize,
@@ -198,6 +200,7 @@ impl<'a, E> Funding<'a, E> {
         adapter.finish(result)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn copy_decimal(
         &mut self,
         value: &crate::Decimal,
@@ -209,6 +212,7 @@ impl<'a, E> Funding<'a, E> {
         let result = value.try_clone_with_budget(&mut adapter);
         adapter.finish(result)
     }
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn copy_quantity(
         &mut self,
         value: &crate::Quantity,
@@ -256,6 +260,7 @@ impl<'a, E> Funding<'a, E> {
     ) -> Result<crate::Integer, ValueFundingError<E>> {
         self.power_integer(base, &crate::Integer::from(exponent))
     }
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn power_integer(
         &mut self,
         base: &crate::Integer,
@@ -319,6 +324,7 @@ impl<'a, E> Funding<'a, E> {
             .map_err(|_| IdentityCopyError::Allocation { requested: bytes })
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn vector<T>(
         &mut self,
         initialized_len: usize,
@@ -332,6 +338,7 @@ impl<'a, E> Funding<'a, E> {
         Ok(values)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn sorted_indices<F>(
         &mut self,
         count: usize,
@@ -387,6 +394,7 @@ impl<'a, E> Funding<'a, E> {
         Ok(())
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn prepare_push<T>(
         &mut self,
         values: &mut Vec<T>,
@@ -408,6 +416,7 @@ impl<'a, E> Funding<'a, E> {
         Ok(())
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn integer_units(
         &mut self,
         value: u64,
@@ -501,6 +510,7 @@ impl<E> crate::IntegerDecimalBudget for NumericReservation<'_, '_, E> {
 }
 
 impl<E> crate::Reservation for NumericReservation<'_, '_, E> {
+    #[implements("FR-418-AC-11")]
     fn initialize_payload(
         &mut self,
         initialized_bytes: usize,
@@ -508,6 +518,7 @@ impl<E> crate::Reservation for NumericReservation<'_, '_, E> {
         let result = self.funding.initialize_payload(initialized_bytes);
         self.retain(result)
     }
+    #[implements("FR-418-AC-11")]
     fn initialize_integer(
         &mut self,
         previous_limbs32: usize,

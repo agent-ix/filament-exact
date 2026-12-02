@@ -310,6 +310,7 @@ impl Rational {
     }
 
     /// Exact raw addition, admitting native work/storage without semantic Meter charges.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn add_with_funding<E>(
         &self,
         other: &Self,
@@ -322,6 +323,7 @@ impl Rational {
     }
 
     /// Exact raw subtraction, admitting native work/storage without semantic Meter charges.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn sub_with_funding<E>(
         &self,
         other: &Self,
@@ -334,6 +336,7 @@ impl Rational {
     }
 
     /// Exact raw multiplication, admitting native work/storage without semantic Meter charges.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn mul_with_funding<E>(
         &self,
         other: &Self,
@@ -346,6 +349,7 @@ impl Rational {
     }
 
     /// Exact raw division, retaining None for a zero divisor.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn div_with_funding<E>(
         &self,
         other: &Self,
@@ -353,6 +357,7 @@ impl Rational {
     ) -> Result<Option<Self>, crate::ValueFundingError<E>> {
         self.div_funded(other, &mut crate::value_funding::Funding::new(before))
     }
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn div_funded<E>(
         &self,
         other: &Self,
@@ -365,12 +370,14 @@ impl Rational {
         Self::arithmetic_funded(crate::RationalArithmetic::Divide(self, other), funding).map(Some)
     }
     /// Exact raw negation without semantic Meter charges.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn neg_with_funding<E>(
         &self,
         before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
         self.neg_funded(&mut crate::value_funding::Funding::new(before))
     }
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn neg_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -382,6 +389,7 @@ impl Rational {
             denominator,
         })
     }
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn arithmetic_funded<E>(
         operation: crate::RationalArithmetic<'_>,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -392,10 +400,12 @@ impl Rational {
     }
     /// Exact self^exponent, or None for zero raised to a negative power.
     /// Callers bound the result size before calling.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn pow(&self, exponent: &Integer) -> Option<Self> {
         crate::value_funding::permitting(|funding| self.pow_funded(exponent, funding))
     }
     /// Raw Integer-exponent power with native admission and no scalar charges.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn pow_with_funding<E>(
         &self,
         exponent: &Integer,
@@ -403,6 +413,7 @@ impl Rational {
     ) -> Result<Option<Self>, crate::ValueFundingError<E>> {
         self.pow_funded(exponent, &mut crate::value_funding::Funding::new(before))
     }
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn pow_funded<E>(
         &self,
         exponent: &Integer,
@@ -423,6 +434,7 @@ impl Rational {
     }
     /// Reduced-part native equality without cross-product allocation or
     /// additional semantic Meter charges.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn same_with_funding<E>(
         &self,
         other: &Self,
@@ -432,6 +444,7 @@ impl Rational {
     }
 
     /// Borrowed native rational ordering without scalar Meter charges.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn compare_with_funding<E>(
         &self,
         other: &Self,
@@ -723,6 +736,7 @@ impl core::hash::Hash for RationalDomain {
 }
 
 impl Clone for Rational {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| funding.copy_rational(self))
     }

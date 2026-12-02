@@ -145,12 +145,14 @@ pub struct CollectionType {
 }
 
 impl Clone for CollectionType {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 
 impl CollectionType {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -276,6 +278,7 @@ impl MapValue {
         &self.entries
     }
 
+    #[implements("FR-379-AC-8")]
     pub(crate) fn entries_capacity(&self) -> usize {
         self.entries.capacity()
     }
@@ -286,6 +289,7 @@ impl MapValue {
     }
 
     /// Every field, for `Value`'s iterative `Debug` implementation.
+    #[implements("FR-262-AC-2")]
     pub(crate) fn debug_fields(&self) -> (&MapType, &[(Value, Value)], &Integer) {
         let Self {
             map_type,
@@ -298,17 +302,20 @@ impl MapValue {
 
     /// Move all keys and values out so a uniquely owned map can be taken
     /// apart without recursive drop glue.
+    #[implements("FR-418-AC-4", "FR-418-AC-5")]
     pub(crate) fn take_entries(&mut self) -> Vec<(Value, Value)> {
         core::mem::take(&mut self.entries)
     }
 }
 
 impl FramedValue for MapValue {
+    #[implements("FR-418-AC-4", "FR-418-AC-5")]
     fn frame(&mut self) -> &mut Option<Box<crate::drop_queue::DropFrame<ValueChildren>>> {
         &mut self.drop_frame
     }
 }
 impl Drop for MapValue {
+    #[implements("FR-418-AC-4", "FR-418-AC-5")]
     fn drop(&mut self) {
         let children = ValueChildren::Entries(self.take_entries(), None);
         enqueue_children(&mut self.drop_frame, children);
@@ -387,6 +394,7 @@ impl MapType {
 /// Materialize a map from entries whose count and key/value types the caller
 /// has already checked. Refuses duplicate keys under the canonical key
 /// relation and retains the supplied entry order.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn from_admitted_map(
     map_type: MapType,
     entries: Vec<(Value, Value)>,
@@ -396,6 +404,7 @@ pub fn from_admitted_map(
 
 /// Admit every native key check, ordering step and map storage block through
 /// the original caller, preserving source entry order and duplicate positions.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn from_admitted_map_with_funding<E>(
     map_type: MapType,
     entries: Vec<(Value, Value)>,
@@ -404,6 +413,7 @@ pub fn from_admitted_map_with_funding<E>(
     from_admitted_map_funded(map_type, entries, &mut Funding::new(before))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn from_admitted_map_funded<E>(
     map_type: MapType,
     entries: Vec<(Value, Value)>,
@@ -516,6 +526,7 @@ impl CollectionValue {
         &self.elements
     }
 
+    #[implements("FR-379-AC-8")]
     pub(crate) fn elements_capacity(&self) -> usize {
         self.elements.capacity()
     }
@@ -528,6 +539,7 @@ impl CollectionValue {
     /// Every field, in declaration order, for `Value`'s hand-written
     /// `Debug`. Destructured whole, so a new field is a compile error here
     /// until `Debug` prints it too.
+    #[implements("FR-262-AC-2")]
     pub(crate) fn debug_fields(&self) -> (&CollectionType, &[Value], &Integer) {
         let Self {
             collection_type,
@@ -540,17 +552,20 @@ impl CollectionValue {
 
     /// Move the elements out, leaving none, so a uniquely owned collection
     /// can be taken apart without recursion (`value::drop_nested`).
+    #[implements("FR-418-AC-4", "FR-418-AC-5")]
     pub(crate) fn take_elements(&mut self) -> Vec<Value> {
         core::mem::take(&mut self.elements)
     }
 }
 
 impl FramedValue for CollectionValue {
+    #[implements("FR-418-AC-4", "FR-418-AC-5")]
     fn frame(&mut self) -> &mut Option<Box<crate::drop_queue::DropFrame<ValueChildren>>> {
         &mut self.drop_frame
     }
 }
 impl Drop for CollectionValue {
+    #[implements("FR-418-AC-4", "FR-418-AC-5")]
     fn drop(&mut self) {
         let children = ValueChildren::Values(self.take_elements());
         enqueue_children(&mut self.drop_frame, children);
@@ -563,6 +578,7 @@ impl Drop for CollectionValue {
 /// `collection.result-retain` against this same meter and already checked
 /// its own declared maximum, and `elements` must already be the
 /// collection's exact canonical-key order with no duplicate.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn from_admitted(collection_type: CollectionType, elements: Vec<Value>) -> Value {
     crate::value_funding::permitting(|funding| {
         from_admitted_funded(collection_type, elements, funding)
@@ -570,6 +586,7 @@ pub fn from_admitted(collection_type: CollectionType, elements: Vec<Value>) -> V
 }
 
 /// Move already-admitted collection inputs through the original capability.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn from_admitted_with_funding<E>(
     collection_type: CollectionType,
     elements: Vec<Value>,
@@ -582,6 +599,7 @@ pub fn from_admitted_with_funding<E>(
     )
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn elements_occ_funded<E>(
     elements: &[Value],
     funding: &mut crate::value_funding::Funding<'_, E>,
@@ -595,6 +613,7 @@ fn elements_occ_funded<E>(
     Ok(occ)
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn from_admitted_funded<E>(
     collection_type: CollectionType,
     elements: Vec<Value>,
@@ -820,6 +839,7 @@ pub fn inspect_typed_poststate<'a>(
 /// canonical key (declaration key bytes first) and an ordered set keeps
 /// first-occurrence order. `pub` so an evaluator can form
 /// occurrences of a checked, already-evaluated expression.
+#[implements("FR-418-AC-9")]
 pub fn form(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
@@ -828,6 +848,7 @@ pub fn form(
     Outcome::from_stop(form_stop(collection_type, occurrences, meter))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn form_stop(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
@@ -840,6 +861,7 @@ fn form_stop(
 
 /// Form caller-admitted occurrences with the native schedule and original
 /// mechanical funding capability. No new semantic arithmetic charges are added.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn form_with_funding<E>(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
@@ -854,6 +876,7 @@ pub fn form_with_funding<E>(
     ))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn form_funded<E>(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
@@ -885,6 +908,7 @@ fn form_funded<E>(
 /// iteration order) is a separate crate from this one. Like [`form`], it is a
 /// path for caller-admitted values, including conforming descendant
 /// composites, and checks no occurrence against the element type.
+#[implements("FR-418-AC-9")]
 pub fn form_grouped(
     collection_type: &CollectionType,
     elements: Vec<Value>,
@@ -893,6 +917,7 @@ pub fn form_grouped(
     Outcome::from_stop(form_grouped_stop(collection_type, elements, meter))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn form_grouped_stop(
     collection_type: &CollectionType,
     elements: Vec<Value>,
@@ -909,6 +934,7 @@ fn form_grouped_stop(
 }
 
 /// Form already grouped occurrences through the native funded owner.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn form_grouped_with_funding<E>(
     collection_type: &CollectionType,
     elements: Vec<Value>,
@@ -923,6 +949,7 @@ pub fn form_grouped_with_funding<E>(
     ))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn form_grouped_funded<E>(
     collection_type: &CollectionType,
     elements: Vec<Value>,
@@ -934,6 +961,7 @@ fn form_grouped_funded<E>(
     bound_and_retain_funded(collection_type, elements, count, meter, funding)
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn bound_and_retain_funded<E>(
     collection_type: &CollectionType,
     mut elements: Vec<Value>,
@@ -989,6 +1017,7 @@ fn bound_and_retain_funded<E>(
 }
 
 /// Retention-order membership and multiplicity use one shared engine.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn coalesce_funded<E>(
     kind: CollectionKind,
     occurrences: Vec<Value>,
@@ -1029,6 +1058,7 @@ fn coalesce_funded<E>(
 }
 
 /// One charged membership comparison; float leaves retain bit identity.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn member_equal(candidate: &Value, member: &Value, meter: &mut Meter) -> Outcome<bool> {
     permitting(|funding| {
         crate::scalar_funding::finish(member_equal_funded(candidate, member, meter, funding))
@@ -1036,6 +1066,7 @@ pub fn member_equal(candidate: &Value, member: &Value, meter: &mut Meter) -> Out
 }
 
 /// Compare collection members through the original semantic meter and funding.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn member_equal_with_funding<E>(
     candidate: &Value,
     member: &Value,
@@ -1050,12 +1081,14 @@ pub fn member_equal_with_funding<E>(
     ))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn member_equal_stop(candidate: &Value, member: &Value, meter: &mut Meter) -> Result<bool, Stop> {
     permitting(|funding| {
         crate::scalar_funding::split(member_equal_funded(candidate, member, meter, funding))
     })
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn member_equal_funded<E>(
     candidate: &Value,
     member: &Value,
@@ -1092,6 +1125,7 @@ fn member_equal_funded<E>(
 }
 
 /// Stable ascending canonical order; all index storage is admitted natively.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn sort_by_key_funded<E>(
     elements: &mut [Value],
     funding: &mut Funding<'_, E>,

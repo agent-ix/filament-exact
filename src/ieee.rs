@@ -19,6 +19,7 @@
 
 use arrayvec::ArrayVec;
 use core::cmp::Ordering;
+use ix_trace_rs::implements;
 
 use crate::accounting::{Charge, ChargePoint, LimitKind, Meter, UnitsCharge};
 use crate::comparison::{IllTyped, IllTypedCause};
@@ -369,6 +370,7 @@ impl<'a> From<&'a Decimal> for ExactScalar<'a> {
 impl ExactScalar<'_> {
     /// `ieee.operands` size of the source: `bits(n)`, `maxparts`, or
     /// `max(bits(coefficient), bits(10^scale))` of the retained decimal.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn operand_bits_funded<E>(
         self,
         funding: &mut Funding<'_, E>,
@@ -392,6 +394,7 @@ impl ExactScalar<'_> {
         })
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn exact_value_funded<E>(
         self,
         funding: &mut Funding<'_, E>,
@@ -500,6 +503,7 @@ impl IeeeOperation {
     }
 
     /// The first operand and the rest, for the width check.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn operands(self) -> (IeeeValue, ArrayVec<IeeeValue, 2>) {
         let mut rest = ArrayVec::new();
         let first = match self {
@@ -712,6 +716,7 @@ impl IeeeExact {
 
 /// Evaluate one IEEE operation under its original scalar charge schedule.
 /// Ill-typed width/kind mismatch consumes no semantic Meter charge.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn evaluate_ieee<'a, O: Into<IeeeOperand<'a>>>(
     operation: IeeeOperation<O>,
     rounding: RoundingMode,
@@ -724,6 +729,7 @@ pub fn evaluate_ieee<'a, O: Into<IeeeOperand<'a>>>(
 
 /// Evaluate IEEE arithmetic with original scalar Meter and caller funding.
 /// The inner result retains the existing ill-typed channel.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn evaluate_ieee_with_funding<'a, E, O: Into<IeeeOperand<'a>>>(
     operation: IeeeOperation<O>,
     rounding: RoundingMode,
@@ -733,6 +739,7 @@ pub fn evaluate_ieee_with_funding<'a, E, O: Into<IeeeOperand<'a>>>(
     evaluate_ieee_funded(operation, rounding, meter, &mut Funding::new(before))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn evaluate_ieee_funded<'a, E, O: Into<IeeeOperand<'a>>>(
     operation: IeeeOperation<O>,
     rounding: RoundingMode,
@@ -755,6 +762,7 @@ fn evaluate_ieee_funded<'a, E, O: Into<IeeeOperand<'a>>>(
 }
 
 /// Compare two same-width IEEE values with the selected intrinsic.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn compare_ieee<'a>(
     comparison: IeeeComparison,
     left: impl Into<IeeeOperand<'a>>,
@@ -768,6 +776,7 @@ pub fn compare_ieee<'a>(
 
 /// Compare IEEE values using original Meter and caller funding, preserving
 /// the existing ill-typed result independently from caller refusal.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn compare_ieee_with_funding<'a, E>(
     comparison: IeeeComparison,
     left: impl Into<IeeeOperand<'a>>,
@@ -778,6 +787,7 @@ pub fn compare_ieee_with_funding<'a, E>(
     compare_ieee_funded(comparison, left, right, meter, &mut Funding::new(before))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn compare_ieee_funded<'a, E>(
     comparison: IeeeComparison,
     left: impl Into<IeeeOperand<'a>>,
@@ -797,6 +807,7 @@ fn compare_ieee_funded<'a, E>(
     crate::scalar_funding::finish(compare(comparison, left, right, width, meter, funding)).map(Ok)
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn compare<E>(
     comparison: IeeeComparison,
     left: IeeeValue,
@@ -823,6 +834,7 @@ fn compare<E>(
 }
 
 /// Explicitly convert an IEEE value to a width under the original schedule.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn convert_ieee_width(
     value: IeeeValue,
     target: IeeeWidth,
@@ -835,6 +847,7 @@ pub fn convert_ieee_width(
 }
 
 /// Convert IEEE width through the original Meter and caller funding.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn convert_ieee_width_with_funding<E>(
     value: IeeeValue,
     target: IeeeWidth,
@@ -852,6 +865,7 @@ pub fn convert_ieee_width_with_funding<E>(
 }
 
 /// Convert finite IEEE data to a rational domain, preserving signed-zero loss.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn ieee_to_exact(
     value: IeeeValue,
     domain: &RationalDomain,
@@ -863,6 +877,7 @@ pub fn ieee_to_exact(
 }
 
 /// Convert IEEE data to an exact rational with original Meter and funding.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn ieee_to_exact_with_funding<E>(
     value: IeeeValue,
     domain: &RationalDomain,
@@ -872,6 +887,7 @@ pub fn ieee_to_exact_with_funding<E>(
     crate::scalar_funding::finish(to_exact(value, domain, meter, &mut Funding::new(before)))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn to_exact<E>(
     value: IeeeValue,
     domain: &RationalDomain,
@@ -909,6 +925,7 @@ fn to_exact<E>(
 }
 
 /// Convert an exact scalar to IEEE bits and flags under the original schedule.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn exact_to_ieee<'a>(
     source: impl Into<ExactScalar<'a>>,
     width: IeeeWidth,
@@ -922,6 +939,7 @@ pub fn exact_to_ieee<'a>(
 
 /// Convert borrowed exact data through original Meter and funding; no BigInt
 /// convenience image or private arithmetic allocation is used.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn exact_to_ieee_with_funding<'a, E>(
     source: impl Into<ExactScalar<'a>>,
     width: IeeeWidth,
@@ -938,6 +956,7 @@ pub fn exact_to_ieee_with_funding<'a, E>(
     ))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn from_exact<E>(
     source: ExactScalar<'_>,
     width: IeeeWidth,
@@ -1074,6 +1093,7 @@ impl Finite {
         }
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn to_rational_funded<E>(
         self,
         funding: &mut Funding<'_, E>,
@@ -1153,6 +1173,7 @@ fn width_bits(width: IeeeWidth) -> u64 {
     u64::from(width.bits())
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn charge_operands<E>(
     meter: &mut Meter,
     width: IeeeWidth,
@@ -1162,6 +1183,7 @@ fn charge_operands<E>(
     charge_operand_bits(meter, width_bits(width), arity, funding)
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn charge_operand_bits<E>(
     meter: &mut Meter,
     integer_bits: u64,
@@ -1180,6 +1202,7 @@ fn charge_operand_bits<E>(
     Ok(())
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn charge_width<E>(
     meter: &mut Meter,
     point: ChargePoint,
@@ -1194,6 +1217,7 @@ fn charge_width<E>(
     Ok(())
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn charge_exact_result<E>(
     meter: &mut Meter,
     max_part_bits: u64,
@@ -1207,6 +1231,7 @@ fn charge_exact_result<E>(
     Ok(())
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn charge_result<E>(
     meter: &mut Meter,
     funding: &mut Funding<'_, E>,
@@ -1276,6 +1301,7 @@ impl Operand {
     }
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn arithmetic<E>(
     operation: IeeeOperation,
     width: IeeeWidth,
@@ -1363,6 +1389,7 @@ fn classify<const N: usize>(
     }
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn retain_classified<E>(
     meter: &mut Meter,
     classified: Classified,
@@ -1382,6 +1409,7 @@ fn retain_classified<E>(
 }
 
 /// Charge `ieee.round`, round once, apply strict `exact`, then retain.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn finish_rounding<E>(
     meter: &mut Meter,
     exact: Exact,
@@ -1568,6 +1596,7 @@ impl Approximation {
     ///
     /// `scaled(target)` must return `floor(x / 2^target)` and whether that
     /// quotient is exact.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn on_grid<E>(
         format: Format,
         log2: i64,
@@ -1597,6 +1626,7 @@ impl Approximation {
     }
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn signed_dyadic(operand: Operand) -> (Integer, i64) {
     match operand {
         Operand::Finite(finite) => {
@@ -1619,6 +1649,7 @@ fn bit_length(value: u64) -> i64 {
 }
 
 impl FiniteOperation {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn exact<E>(
         self,
         format: Format,
@@ -1686,6 +1717,7 @@ fn dyadic_term(operand: Operand) -> Term {
     }
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn sum<E>(
     format: Format,
     rounding: RoundingMode,
@@ -1716,6 +1748,7 @@ fn sum<E>(
     real_from(format, negative, total, exponent, funding)
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn real_from<E>(
     format: Format,
     negative: bool,
@@ -1736,6 +1769,7 @@ fn real_from<E>(
 
 /// The same bounded-grid approximation uses shared fallible Integer operations;
 /// no BigInt cache or private allocation is materialized for a borrowed input.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn approximate<E>(
     numerator: &Integer,
     denominator: &Integer,
@@ -1785,6 +1819,7 @@ fn approximate<E>(
     }
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn tiny<E>(
     format: Format,
     funding: &mut Funding<'_, E>,
@@ -1793,6 +1828,7 @@ fn tiny<E>(
         Ok((Integer::zero(), false))
     })
 }
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn huge<E>(
     format: Format,
     funding: &mut Funding<'_, E>,
@@ -1802,6 +1838,7 @@ fn huge<E>(
     })
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn integer_square_root<E>(
     value: &Integer,
     funding: &mut Funding<'_, E>,
@@ -1825,6 +1862,7 @@ fn integer_square_root<E>(
     }
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn square_root<E>(
     format: Format,
     operand: Finite,
@@ -1940,6 +1978,7 @@ fn round(format: Format, exact: Exact, rounding: RoundingMode) -> (u64, IeeeFlag
     (bits, flags)
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn convert_width<E>(
     value: IeeeValue,
     target: IeeeWidth,

@@ -38,11 +38,13 @@ impl fmt::Debug for JsonObject {
 }
 
 impl Clone for JsonObject {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 impl JsonObject {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,

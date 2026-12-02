@@ -86,6 +86,7 @@ pub enum IntegerParseError {
 }
 
 impl From<ReservationDenied> for IntegerParseError {
+    #[implements("FR-418-AC-2", "FR-418-AC-4")]
     fn from(_: ReservationDenied) -> Self {
         Self::Reserve(IntegerReserveError::Denied)
     }
@@ -657,6 +658,7 @@ fn binary_gcd_u128(
 }
 
 impl Integer {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn inline_reserved(
         value: i128,
         reservation: &mut (impl Reservation + ?Sized),

@@ -3,6 +3,7 @@
 
 use alloc::boxed::Box;
 use core::fmt;
+use ix_trace_rs::implements;
 use spin::Mutex;
 
 pub(crate) trait PendingDrop {
@@ -11,6 +12,7 @@ pub(crate) trait PendingDrop {
 }
 impl<T> PendingDrop for alloc::vec::Vec<T> {
     type Item = T;
+    #[implements("FR-418-AC-4", "FR-418-AC-5")]
     fn pop_drop(&mut self) -> Option<T> {
         self.pop()
     }
@@ -21,6 +23,7 @@ pub(crate) struct DropFrame<T> {
     pub(crate) next: Option<Box<Self>>,
 }
 impl<T: Default> Clone for DropFrame<T> {
+    #[implements("FR-418-AC-4", "FR-418-AC-5")]
     fn clone(&self) -> Self {
         Self {
             pending: T::default(),
@@ -40,12 +43,14 @@ struct State<T> {
 }
 pub(crate) struct DropQueue<T>(Mutex<State<T>>);
 impl<T: PendingDrop> DropQueue<T> {
+    #[implements("FR-418-AC-4", "FR-418-AC-5")]
     pub(crate) const fn new() -> Self {
         Self(Mutex::new(State {
             head: None,
             draining: false,
         }))
     }
+    #[implements("FR-418-AC-4", "FR-418-AC-5")]
     pub(crate) fn enqueue(&self, mut frame: Box<DropFrame<T>>) {
         let mut queue = self.0.lock();
         frame.next = queue.head.take();

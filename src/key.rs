@@ -206,6 +206,7 @@ pub fn compare_keys_with_funding<E>(
     )
 }
 
+#[implements("FR-418-AC-1", "FR-418-AC-2")]
 pub(crate) fn compare_membership_keys_funded<E>(
     left: &Value,
     right: &Value,

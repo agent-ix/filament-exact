@@ -210,12 +210,14 @@ impl ValueType {
 impl Clone for ValueType {
     /// Copies this link: a nested type is shared, not copied, so the clone
     /// costs one `Arc` increment however deep the chain below it runs.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn clone(&self) -> Self {
         permitting(|funding| self.copy_funded(funding))
     }
 }
 
 impl ValueType {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut Funding<'_, E>,

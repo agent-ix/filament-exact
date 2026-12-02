@@ -331,6 +331,7 @@ static DROP_QUEUE: crate::drop_queue::DropQueue<Vec<FlatSegment>> =
     crate::drop_queue::DropQueue::new();
 
 impl Drop for NodeData {
+    #[implements("FR-418-AC-4", "FR-418-AC-5")]
     fn drop(&mut self) {
         let Some(mut frame) = self.drop_frame.take() else {
             return;
@@ -1078,6 +1079,7 @@ impl NodeKey {
     /// reservation's minimum additional payload bytes to `before_reserve` first.
     /// A caller refusal remains distinct from invalid shape and native allocation
     /// failure; package and path input allocations belong to the caller.
+    #[implements("FR-418-AC-4", "FR-418-AC-5", "FR-389-AC-1", "FR-389-AC-7")]
     pub fn try_new_with<PolicyRefusal>(
         package: String,
         path: Vec<PathSegment>,
@@ -1213,6 +1215,7 @@ impl NodeKey {
         self.try_clone_with_native_hook(before_reserve, &mut |_| true)
     }
 
+    #[implements("FR-418-AC-4", "FR-418-AC-5", "FR-389-AC-1", "FR-389-AC-7")]
     fn try_clone_with_native_hook<E>(
         &self,
         before_reserve: &mut impl FnMut(usize) -> Result<(), E>,

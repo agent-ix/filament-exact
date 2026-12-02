@@ -570,6 +570,7 @@ impl core::hash::Hash for QuantityCarrier {
 }
 
 impl Clone for Quantity {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| funding.copy_quantity(self))
     }

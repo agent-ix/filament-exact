@@ -111,9 +111,11 @@ trait DecimalControl {
 
     fn work(&mut self, units: u64) -> Result<(), Self::Error>;
     fn reserve(&mut self, additional: usize, capacity: usize) -> Result<(), Self::Error>;
+    #[implements("FR-418-AC-11")]
     fn initialize_integer(&mut self, _previous: usize, _limbs: usize) -> Result<(), Self::Error> {
         Ok(())
     }
+    #[implements("FR-418-AC-11")]
     fn initialize_payload(&mut self, _bytes: usize) -> Result<(), Self::Error> {
         Ok(())
     }
@@ -150,11 +152,13 @@ impl<E> From<IntegerDecimalError> for DecimalFundingFailure<E> {
 }
 impl<E> DecimalControl for FundedDecimal<'_, '_, E> {
     type Error = DecimalFundingFailure<E>;
+    #[implements("FR-418-AC-11")]
     fn initialize_integer(&mut self, previous: usize, limbs: usize) -> Result<(), Self::Error> {
         self.0
             .initialize_integer(previous, limbs)
             .map_err(DecimalFundingFailure)
     }
+    #[implements("FR-418-AC-11")]
     fn initialize_payload(&mut self, bytes: usize) -> Result<(), Self::Error> {
         self.0
             .initialize_payload(bytes)
@@ -200,11 +204,13 @@ struct BudgetedDecimal<'a, B: ?Sized>(&'a mut B);
 impl<B: IntegerDecimalBudget + ?Sized> DecimalControl for BudgetedDecimal<'_, B> {
     type Error = IntegerDecimalBudgetError;
 
+    #[implements("FR-418-AC-11")]
     fn initialize_integer(&mut self, previous: usize, limbs: usize) -> Result<(), Self::Error> {
         self.0
             .initialize_integer(previous, limbs)
             .map_err(|_| IntegerDecimalBudgetError::Denied)
     }
+    #[implements("FR-418-AC-11")]
     fn initialize_payload(&mut self, bytes: usize) -> Result<(), Self::Error> {
         self.0
             .initialize_payload(bytes)
@@ -266,6 +272,7 @@ fn decimal_length(
 const DECIMAL_CHUNK_BASE: u64 = 1_000_000_000;
 const BINARY_LIMB_BASE: u64 = 1_u64 << 32;
 
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn append_binary_limb<C: DecimalControl>(
     chunks: &mut Vec<u32>,
     limb: u32,
@@ -317,6 +324,7 @@ fn write_decimal_chunk(output: &mut String, mut chunk: u32, width: usize) {
     }
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn reserve_decimal_output<C: DecimalControl>(
     output: &mut String,
     required: usize,
@@ -401,6 +409,7 @@ impl Integer {
         self.try_clone_with_budget_using(budget, Integer::try_clone)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn try_clone_with_budget_using(
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
@@ -547,6 +556,7 @@ impl Integer {
         self.decimal_string(max_bytes, &mut LegacyDecimal(before_reserve))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn decimal_string<C: DecimalControl>(
         &self,
         max_bytes: usize,
@@ -686,6 +696,7 @@ impl Ord for Integer {
 impl Integer {
     /// Borrowed native integer order through the caller's original mechanical
     /// capability, without semantic Meter charges or a synthetic Value.
+    #[implements("FR-418-AC-2", "FR-418-AC-6")]
     pub fn compare_with_funding<E>(
         &self,
         other: &Self,
@@ -958,6 +969,7 @@ impl Integer {
     }
 
     /// The value as a `u64`, if it is one.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn to_u64(&self) -> Option<u64> {
         // LargeDigits is canonical and outside the signed i128 range, so
         // none of those values can fit u64. Do not materialize a BigInt image
@@ -1014,6 +1026,7 @@ impl Integer {
 
     /// `(self / 2^k, k)` for the greatest `k <= limit` with `2^k | self`.
     /// Zero has no greatest such `k` and is returned with `k = 0`.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn split_factor_two(&self, limit: u64) -> (Self, u64) {
         crate::value_funding::permitting(|funding| {
             self.split_factor_prime_funded(2, limit, funding)
@@ -1024,6 +1037,7 @@ impl Integer {
     // the descending pass strips the remaining binary multiplicity. Thus the
     // existing factorization takes logarithmically many whole divisions, and
     // each division/ladder block is admitted by its actual shared owner.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn split_factor_prime_funded<E>(
         &self,
         prime: u32,

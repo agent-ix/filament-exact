@@ -510,6 +510,7 @@ pub enum BooleanConnective {
 }
 
 /// Decide a connective, then charge `boolean.result-retain`.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn evaluate_boolean(connective: BooleanConnective, meter: &mut Meter) -> Outcome<bool> {
     crate::value_funding::permitting(|funding| {
         crate::scalar_funding::finish(evaluate_boolean_funded(connective, meter, funding))
@@ -518,6 +519,7 @@ pub fn evaluate_boolean(connective: BooleanConnective, meter: &mut Meter) -> Out
 
 /// Decide the connective and admit actual result-retention metadata through
 /// the original caller, keeping the existing Boolean semantic charge.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn evaluate_boolean_with_funding<E>(
     connective: BooleanConnective,
     meter: &mut Meter,
@@ -529,6 +531,7 @@ pub fn evaluate_boolean_with_funding<E>(
         &mut crate::value_funding::Funding::new(before),
     ))
 }
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn evaluate_boolean_funded<E>(
     connective: BooleanConnective,
     meter: &mut Meter,
@@ -554,6 +557,7 @@ fn evaluate_boolean_funded<E>(
 /// `TextProfile::length` reasoning already applied: a pure
 /// metering charge over an already-decided value, so widening it exposes no
 /// unmetered computation.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn retain_boolean(
     result: bool,
     meter: &mut Meter,
@@ -564,6 +568,7 @@ pub fn retain_boolean(
 }
 
 /// Retain an already-decided Boolean, admitting native Meter capture storage.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn retain_boolean_with_funding<E>(
     result: bool,
     meter: &mut Meter,
@@ -575,6 +580,7 @@ pub fn retain_boolean_with_funding<E>(
         &mut crate::value_funding::Funding::new(before),
     ))
 }
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn retain_boolean_funded<E>(
     result: bool,
     meter: &mut Meter,

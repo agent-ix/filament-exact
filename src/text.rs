@@ -84,10 +84,12 @@ const _: () = assert!(
 /// A valid UTF-8 scalar has exactly one byte that is not a continuation byte.
 /// Callers pass `&str`, so every byte sequence counted here is validated UTF-8.
 #[cfg(test)]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn scalar_count(text: &str) -> usize {
     crate::value_funding::permitting(|funding| scalar_count_funded(text, funding))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn scalar_count_funded<E>(
     text: &str,
     funding: &mut crate::value_funding::Funding<'_, E>,
@@ -174,10 +176,12 @@ impl TextProfile {
     /// directly. It is a pure counted
     /// length over an already-retained sequence, so widening it charges or
     /// bounds nothing that was not already the caller's job.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn length(self, retained: &str) -> u64 {
         crate::value_funding::permitting(|funding| self.length_funded(retained, funding))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn length_funded<E>(
         self,
         retained: &str,
@@ -196,10 +200,12 @@ impl TextProfile {
     /// `pub`, not `fn`-private: a caller's own text comparison calls it
     /// directly, the same reasoning as
     /// [`Self::length`] above.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn order(self, left: &str, right: &str) -> Ordering {
         crate::value_funding::permitting(|funding| self.order_funded(left, right, funding))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn order_funded<E>(
         self,
         left: &str,
@@ -334,10 +340,12 @@ impl TextType {
     /// `pub`, not `fn`-private: a caller's own length check calls it
     /// directly, the same reasoning as
     /// [`TextProfile::length`].
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn admits(&self, retained: &str) -> bool {
         crate::value_funding::permitting(|funding| self.admits_funded(retained, funding))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn admits_funded<E>(
         &self,
         retained: &str,
@@ -411,6 +419,7 @@ impl TextPayload {
     /// The general byte constructor still owns its InvalidUtf8 decision;
     /// this typed route performs no redundant byte validation. It retains
     /// the same TextPayloadError family and Runtime provenance.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-417-AC-1")]
     pub fn from_str_reserved(
         text: &str,
         reservation: &mut (impl Reservation + ?Sized),
@@ -562,6 +571,7 @@ struct FundedTextReservation<'a, 'p, E> {
 }
 
 impl<E> Reservation for FundedTextReservation<'_, '_, E> {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
         let result = (|| {
             core::alloc::Layout::array::<u8>(bytes)
@@ -576,6 +586,7 @@ impl<E> Reservation for FundedTextReservation<'_, '_, E> {
             }
         }
     }
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn initialize_payload(&mut self, initialized_bytes: usize) -> Result<(), ReservationDenied> {
         match self.funding.initialize_payload(initialized_bytes) {
             Ok(()) => Ok(()),
@@ -585,6 +596,7 @@ impl<E> Reservation for FundedTextReservation<'_, '_, E> {
             }
         }
     }
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn mechanical_work(&mut self, units: u64) -> Result<(), ReservationDenied> {
         match self.funding.work(units) {
             Ok(()) => Ok(()),
@@ -597,6 +609,7 @@ impl<E> Reservation for FundedTextReservation<'_, '_, E> {
 }
 
 impl<E> FundedTextReservation<'_, '_, E> {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn finish<T>(
         &mut self,
         result: Result<T, TextReservationError>,
@@ -662,6 +675,7 @@ enum TextGrowth {
     Geometric,
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn push_text_with_growth(
     buffer: &mut String,
     scalar: char,
@@ -739,6 +753,7 @@ fn with_text_reservation<T>(
     })
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn prepare_admission_reserved(
     profile: TextProfile,
     payload: &TextPayload,
@@ -761,6 +776,7 @@ fn prepare_admission_reserved(
 
 /// Compare two text values. Operands of different profiles are ill-typed and
 /// consume nothing.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn compare_text(
     operator: ComparisonOperator,
     left: &Text,
@@ -775,6 +791,7 @@ pub fn compare_text(
 /// Compare through Exact-owned work/storage boundaries and original Meter.
 /// Unicode iterator buffering/reordering remains the explicit FR418AC12
 /// dependency boundary; this API does not claim to fund those private internals.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn compare_text_with_funding<E>(
     operator: ComparisonOperator,
     left: &Text,
@@ -791,6 +808,7 @@ pub fn compare_text_with_funding<E>(
     )
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn compare_text_funded<E>(
     operator: ComparisonOperator,
     left: &Text,
@@ -986,6 +1004,7 @@ fn prepare_selected_funded<const N: usize, E>(
 }
 
 /// Refuse a retained sequence outside an admission's declared length bounds.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn check_length_funded<E>(
     bound: Option<&TextType>,
     sequences: &[&str],
@@ -1005,11 +1024,13 @@ fn check_length_funded<E>(
 }
 
 impl Clone for TextProvenance {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 impl TextProvenance {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -1027,11 +1048,13 @@ impl TextProvenance {
     }
 }
 impl Clone for TextPayload {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 impl TextPayload {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -1042,11 +1065,13 @@ impl TextPayload {
     }
 }
 impl Clone for Text {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 impl Text {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,

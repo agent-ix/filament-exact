@@ -48,6 +48,7 @@ pub(crate) fn finish<T, E>(
 }
 
 /// Keep the semantic-only incomplete channel of native charge helpers.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn incomplete<T, E>(
     result: Result<T, Failure<E>>,
 ) -> Result<Result<T, Incomplete>, ValueFundingError<E>> {

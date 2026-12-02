@@ -32,6 +32,7 @@ pub trait Reservation {
 
     /// Admit the actual newly initialized base-2^32 numeric length, including
     /// high-zero temporary limbs. This is distinct from physical capacity.
+    #[implements("FR-418-AC-11")]
     fn initialize_integer(
         &mut self,
         _previous_limbs32: usize,
@@ -64,6 +65,7 @@ impl<R: Reservation + ?Sized> Reservation for &mut R {
     fn mechanical_work(&mut self, units: u64) -> Result<(), ReservationDenied> {
         (**self).mechanical_work(units)
     }
+    #[implements("FR-418-AC-11")]
     fn initialize_integer(
         &mut self,
         previous_limbs32: usize,

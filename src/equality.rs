@@ -36,6 +36,7 @@ use crate::value::{FieldValue, Value};
 use crate::value_funding::{permitting, Funding};
 use alloc::vec::Vec;
 use core::cmp::Ordering;
+use ix_trace_rs::implements;
 
 /// The complete occurrence-pair plan of one planned equality.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -122,6 +123,7 @@ pub fn planned_equality(left: &Value, right: &Value, meter: &mut Meter) -> Outco
 
 /// Evaluate equality and return the relation and pair count from the same plan.
 /// The returned record exists only after every scheduled meter charge succeeds.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn planned_equality_with_plan(
     left: &Value,
     right: &Value,
@@ -135,6 +137,7 @@ pub fn planned_equality_with_plan(
 /// Form the native equality plan and retain its relation and pair count using
 /// the original Meter schedule and caller mechanical admission.
 /// Funding failure preserves the original callback error separately from Outcome.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn planned_equality_with_plan_with_funding<E>(
     left: &Value,
     right: &Value,
@@ -149,6 +152,7 @@ pub fn planned_equality_with_plan_with_funding<E>(
     ))
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn planned_equality_funded<E>(
     left: &Value,
     right: &Value,
@@ -168,6 +172,7 @@ fn planned_equality_funded<E>(
     })
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn charge_plan_form_funded<E>(
     left_occ: &Integer,
     right_occ: &Integer,
@@ -192,6 +197,7 @@ fn charge_plan_form_funded<E>(
     Ok(())
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn charge_pairs_funded<E>(
     pairs: &Integer,
     meter: &mut Meter,
@@ -240,6 +246,7 @@ type MapEntryMatch<'a> = (&'a Value, &'a Value, &'a Value, &'a Value);
 /// Operands of unlike variants, two composites of one declaration with
 /// different slot counts, two populations and two collections of different
 /// kinds are malformed, and refuse with the checked invariant.
+#[implements("FR-418-AC-9")]
 pub(crate) fn plan_pairs(left: &Value, right: &Value) -> Result<PlannedPairs, Refusal> {
     plan_pairs_with_relation(left, right, LeafRelation::Ordinary)
 }
@@ -250,6 +257,7 @@ pub(crate) enum LeafRelation {
     Membership,
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn plan_pairs_with_relation(
     left: &Value,
     right: &Value,
@@ -264,6 +272,7 @@ fn plan_pairs_with_relation(
     })
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn plan_pairs_funded<E>(
     left: &Value,
     right: &Value,
@@ -486,6 +495,7 @@ pub(crate) fn plan_pairs_funded<E>(
     Ok(PlannedPairs { pairs, equal })
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn map_entry_matches_funded<'a, E>(
     left: &'a [(Value, Value)],
     right: &'a [(Value, Value)],

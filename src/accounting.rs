@@ -745,6 +745,7 @@ impl ChargeAmount {
         }
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn into_integer(self) -> Integer {
         match self {
             Self::Units(units) => Integer::from(units),
@@ -752,6 +753,7 @@ impl ChargeAmount {
         }
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn integer_funded<E>(
         &self,
         funding: &mut Funding<'_, E>,
@@ -762,6 +764,7 @@ impl ChargeAmount {
         }
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn integer(&self) -> Integer {
         match self {
             Self::Units(units) => Integer::from(*units),
@@ -786,6 +789,7 @@ struct InlineSizes {
 }
 
 impl InlineSizes {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn push_funded<E>(
         &mut self,
         kind: LimitKind,
@@ -803,6 +807,7 @@ impl InlineSizes {
         Ok(())
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn into_iter(self) -> impl Iterator<Item = (LimitKind, ChargeAmount)> {
         self.first
             .into_iter()
@@ -841,10 +846,12 @@ impl Charge {
         }
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn push_units(self, kind: LimitKind, amount: u64) -> Self {
         permitting(|funding| self.push_units_funded(kind, amount, funding))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn push_units_funded<E>(
         mut self,
         kind: LimitKind,
@@ -908,6 +915,7 @@ impl Charge {
         self
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn set_exact(self, amount: Integer, result: bool) -> Self {
         let point = self.point;
         let mut general = self.into_general();
@@ -929,6 +937,7 @@ impl Charge {
     }
 
     /// A semantic-size amount, admitting any native request-list growth first.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn size_with_funding<E>(
         self,
         kind: LimitKind,
@@ -939,12 +948,14 @@ impl Charge {
     }
 
     /// A semantic-size amount that may exceed u64::MAX.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn exact_size(self, kind: LimitKind, amount: Integer) -> Self {
         permitting(|funding| self.exact_size_funded(kind, amount, funding))
     }
 
     /// Admit native request-list growth for an owned exact amount. The amount
     /// itself moves into the charge; it is not boxed or copied for a refusal.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn exact_size_with_funding<E>(
         self,
         kind: LimitKind,
@@ -954,6 +965,7 @@ impl Charge {
         self.exact_size_funded(kind, amount, &mut Funding::new(before))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn exact_size_funded<E>(
         self,
         kind: LimitKind,
@@ -1546,6 +1558,7 @@ const _: () = assert!(!core::mem::needs_drop::<Counters>());
 
 impl Meter {
     /// A fresh meter with nothing consumed.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn new(limits: ScalarLimits) -> Self {
         Self {
             work_scope: None,
@@ -1618,6 +1631,7 @@ impl Meter {
         self.charge_capture.take().map(ChargeCapture::finish)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn capture_request_funded<E>(
         &mut self,
         charge: &Charge,
@@ -1876,10 +1890,12 @@ impl Meter {
         }
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn charge_general(&mut self, charge: Charge) -> Result<(), Incomplete> {
         permitting(|funding| Self::incomplete_only(self.charge_funded(charge, funding)))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn incomplete_only<E>(
         result: Result<(), Failure<E>>,
     ) -> Result<Result<(), Incomplete>, crate::ValueFundingError<E>> {
@@ -1888,6 +1904,7 @@ impl Meter {
 
     /// Admit native charge metadata and storage through the original callback,
     /// retaining the original semantic Incomplete separately from funding.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn charge_with_funding<E>(
         &mut self,
         charge: Charge,
@@ -1896,6 +1913,7 @@ impl Meter {
         Self::incomplete_only(self.charge_funded(charge, &mut Funding::new(before)))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn charge_funded<E>(
         &mut self,
         charge: Charge,
@@ -1926,6 +1944,7 @@ impl Meter {
         result.map_err(Into::into)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn charge_general_funded<E>(
         &mut self,
         point: ChargePoint,
@@ -2072,6 +2091,7 @@ impl Meter {
         }
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn admit(
         &mut self,
         point: ChargePoint,
@@ -2096,10 +2116,12 @@ impl Meter {
 
     /// The QSpec-FR-149 equality.plan charge, retaining its original availability
     /// reservation and ordered semantic result. Native metadata uses the same owner.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn charge_plan(&mut self, pairs: &Integer) -> Result<(), Incomplete> {
         permitting(|funding| Self::incomplete_only(self.charge_plan_funded(pairs, funding)))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn capture_plan_funded<E>(
         &mut self,
         pairs: &Integer,
@@ -2136,6 +2158,7 @@ impl Meter {
         })))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn flush_log_funded<E>(
         &mut self,
         funding: &mut Funding<'_, E>,
@@ -2152,6 +2175,7 @@ impl Meter {
         Ok(())
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn charge_plan_funded<E>(
         &mut self,
         pairs: &Integer,
@@ -2165,6 +2189,7 @@ impl Meter {
         result.map_err(Into::into)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn charge_plan_inner_funded<E>(
         &mut self,
         pairs: &Integer,
@@ -2200,6 +2225,7 @@ impl Meter {
         Ok(self.with_work_scope(|meter| meter.charge_plan_checked(size, reservation)))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn charge_plan_checked(&mut self, size: u64, reservation: Integer) -> Result<(), Incomplete> {
         let point = ChargePoint::EqualityPlan;
         let kind = LimitKind::ValueOccurrences;

@@ -181,6 +181,7 @@ pub(crate) enum DivisionSchedule {
 }
 
 /// `*.operands`: `max(bits(a), bits(b))` integer bits and two occurrences.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn charge_operands(
     schedule: DivisionSchedule,
     bits: u64,
@@ -191,6 +192,7 @@ pub(crate) fn charge_operands(
     })
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn charge_operands_funded<E>(
     schedule: DivisionSchedule,
     bits: u64,
@@ -210,6 +212,7 @@ pub(crate) fn charge_operands_funded<E>(
 }
 
 /// `*.arithmetic`: the integer bits that bound both quotient and remainder.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn charge_arithmetic(
     schedule: DivisionSchedule,
     bits: u64,
@@ -220,6 +223,7 @@ pub(crate) fn charge_arithmetic(
     })
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn charge_arithmetic_funded<E>(
     schedule: DivisionSchedule,
     bits: u64,
@@ -237,6 +241,7 @@ pub(crate) fn charge_arithmetic_funded<E>(
 }
 
 /// `*.domain`: one occurrence, charged before the membership decision.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn charge_domain(
     schedule: DivisionSchedule,
     meter: &mut Meter,
@@ -246,6 +251,7 @@ pub(crate) fn charge_domain(
     })
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn charge_domain_funded<E>(
     schedule: DivisionSchedule,
     meter: &mut Meter,
@@ -262,6 +268,7 @@ pub(crate) fn charge_domain_funded<E>(
 }
 
 /// `*.result-retain`: one result unit.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn charge_result_retain(
     schedule: DivisionSchedule,
     meter: &mut Meter,
@@ -271,6 +278,7 @@ pub(crate) fn charge_result_retain(
     })
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn charge_result_retain_funded<E>(
     schedule: DivisionSchedule,
     meter: &mut Meter,

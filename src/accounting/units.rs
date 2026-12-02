@@ -3,6 +3,7 @@
 //! and unrestricted request collections remain behind the public Charge adapter.
 
 use super::*;
+use ix_trace_rs::implements;
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::{verus, verus_spec, verus_verify};
@@ -146,10 +147,12 @@ impl UnitsCharge {
 }
 
 impl Meter {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn charge_units(&mut self, charge: UnitsCharge) -> Result<(), Incomplete> {
         permitting(|funding| Meter::incomplete_only(self.charge_units_funded(charge, funding)))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn charge_units_funded<E>(
         &mut self,
         charge: UnitsCharge,
@@ -169,6 +172,7 @@ impl Meter {
         self.charge_funded(native, funding)
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(super) fn charge_units_inner(&mut self, charge: UnitsCharge) -> Result<(), Incomplete> {
         let point = charge.point;
         if let Some(consumed) = self.injected_denial(point) {
@@ -230,10 +234,12 @@ impl Meter {
     /// arithmetic: the same denial, reservation, size and consumption as
     /// [`Meter::charge_plan`] with `pairs = 1`, which needs 3 remaining work
     /// units and 1 remaining result unit and consumes one work unit.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn charge_plan_one_pair(&mut self) -> Result<(), Incomplete> {
         permitting(|funding| Meter::incomplete_only(self.charge_plan_one_pair_funded(funding)))
     }
 
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn charge_plan_one_pair_funded<E>(
         &mut self,
         funding: &mut Funding<'_, E>,
