@@ -49,14 +49,22 @@ bytes.
    table is returned, and every input key keeps its value and hash. Assert a
    byte count that cannot be represented returns
    `Capacity { requested: usize::MAX }`. Repeat the refusal table for a probe.
-6. Build a table over 4,096 pointer-distinct nodes (3,072 flat keys and a
-   1,024-node chain) with an up-front count of 4,096. Assert the requests are
-   the address index, the entry list, then worklist growth only, and that
-   their bytes total at most 96 per node. This is the per-node storage of
-   contract-ir's `StructuralOrder` (a 16-byte pointer slot, a 72-byte entry
-   and an 8-byte position), whose pointer-table, entry and worklist requests
-   the three kinds map onto in order; its trailing position and stack
-   requests stay with its caller.
+6. Build tables, each with an up-front count of its pointer-distinct nodes,
+   over 4,096 pointer-distinct nodes (3,072 flat keys and a 1,024-node chain),
+   over a key that repeats one nested node in 100 segments, and over a
+   diamond (two parents sharing one operand under one top). Assert the
+   requests are the address index, the entry list, then worklist growth only;
+   that the first two total 64 bytes per pointer-distinct node on a 64-bit
+   target; and that worklist growth totals at most
+   max(4, 2 × (inputs + Σ (1 + nested segments))) entries. For the first
+   corpus, where each node has at most one nested segment, also assert the
+   total is at most 96 bytes per node, the per-node storage of contract-ir's
+   `StructuralOrder` (a 16-byte pointer slot, a 72-byte entry and an 8-byte
+   position). Its pointer-table, entry and worklist requests are what the
+   three kinds map onto in order, and it also pushes every nested segment;
+   its trailing position and stack requests stay with its caller. Check the
+   2³² − 1 node limit at the index boundary, a refused oversize count before
+   any request, and the full-size count's first request without allocating.
 7. Build an owned table, end the policy borrow, and rank members and probes
    by index; compare those indices with two branded views of tables built
    from equal keys. The compile-fail example on `NodeRanks` shows that
@@ -75,7 +83,8 @@ bytes.
 5. Requests carry their reservation kind in a fixed order; each refusal or
    native failure returns its typed result with the recorded amount and no
    table, leaving the inputs unchanged.
-6. The counted build requests at most 96 bytes per node, in the kind order
-   stated.
+6. Each counted build stays within the record and worklist bound in the kind
+   order stated, the one-segment corpus within 96 bytes per node, and the
+   node limit is exactly 2³² − 1.
 7. The stored table gives the same indices as the branded views; branded
    ranks of different views do not compare.
