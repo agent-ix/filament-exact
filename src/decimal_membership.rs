@@ -193,19 +193,34 @@ fn contains_controlled<A: Allocator, C: Control>(
     allocator: A,
     mut control: C,
 ) -> Result<bool, C::Error> {
-    control.work()?;
     let normalized = value.normalized();
-    let scale = normalized.scale().max(target.min_scale());
+    contains_parts_controlled(
+        target,
+        normalized.coefficient(),
+        normalized.scale(),
+        allocator,
+        control,
+    )
+}
+
+fn contains_parts_controlled<A: Allocator, C: Control>(
+    target: &DecimalType,
+    coefficient: &Integer,
+    normalized_scale: u32,
+    allocator: A,
+    mut control: C,
+) -> Result<bool, C::Error> {
+    control.work()?;
+    let scale = normalized_scale.max(target.min_scale());
     if scale > target.max_scale() {
         control.work()?;
         return Ok(false);
     }
-    let coefficient = normalized.coefficient();
     let magnitude_bits = coefficient
         .magnitude_bits()
         .max(target.lower().magnitude_bits())
         .max(target.upper().magnitude_bits());
-    let shift = u64::from(scale - normalized.scale());
+    let shift = u64::from(scale - normalized_scale);
     let mut comparison = Comparison {
         scratch: Vec::new_in(allocator),
         magnitude_bits,
@@ -222,6 +237,15 @@ fn contains_controlled<A: Allocator, C: Control>(
 }
 
 impl DecimalType {
+    pub(crate) fn contains_parts_funded<E>(
+        &self,
+        coefficient: &Integer,
+        normalized_scale: u32,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<bool, ValueFundingError<E>> {
+        contains_parts_controlled(self, coefficient, normalized_scale, Global, Funded(funding))
+    }
+
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4")]
     pub(crate) fn contains_funded<E>(
         &self,

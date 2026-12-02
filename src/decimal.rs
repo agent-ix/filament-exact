@@ -69,23 +69,32 @@ impl DecimalRepresentation {
 
     /// Remove trailing decimal zeros while `scale > 0`; zero becomes `(0, 0)`.
     pub fn normalized(&self) -> Self {
+        crate::value_funding::permitting(|funding| self.normalized_funded(funding))
+    }
+
+    fn normalized_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        funding.work(1)?;
         if self.coefficient.is_zero() {
-            return Self::new(Integer::zero(), 0);
+            return Ok(Self::new(Integer::zero(), 0));
         }
         let ten = Integer::from(10_i64);
-        // The authored literal ten is positive.
         let divisor = NonZeroInteger::from_proven_nonzero(&ten);
-        let mut coefficient = self.coefficient.clone();
+        let mut coefficient = funding.copy_integer(&self.coefficient)?;
         let mut scale = self.scale;
         while scale > 0 {
-            let (quotient, remainder) = coefficient.div_rem_truncating(divisor);
+            funding.work(1)?;
+            let (quotient, remainder) = funding.divide_floor(&coefficient, divisor)?;
+            funding.work(1)?;
             if !remainder.is_zero() {
                 break;
             }
             coefficient = quotient;
             scale -= 1;
         }
-        Self::new(coefficient, scale)
+        Ok(Self::new(coefficient, scale))
     }
 
     /// The exact mathematical value. `scale` is caller-supplied and
@@ -124,11 +133,33 @@ impl Decimal {
 
     /// A decimal retaining `representation` as provenance.
     pub fn from_representation(representation: DecimalRepresentation) -> Self {
-        let normalized = representation.normalized();
-        Self {
+        crate::value_funding::permitting(|funding| {
+            Self::from_representation_funded(representation, funding)
+        })
+    }
+
+    /// Construct a decimal through the caller's original work/storage policy,
+    /// retaining the authored pair and computing the shared normalized pair.
+    pub fn new_with_funding<E>(
+        coefficient: Integer,
+        scale: u32,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        Self::from_representation_funded(
+            DecimalRepresentation::new(coefficient, scale),
+            &mut crate::value_funding::Funding::new(before),
+        )
+    }
+
+    fn from_representation_funded<E>(
+        representation: DecimalRepresentation,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        let normalized = representation.normalized_funded(funding)?;
+        Ok(Self {
             representation,
             normalized,
-        }
+        })
     }
 
     /// Copy both retained representations through a caller budget.
@@ -905,20 +936,11 @@ impl DecimalType {
     /// placement carries this type, so every later step reads the one
     /// target it was placed for.
     pub fn placement(&self, value: &Rational) -> Result<Placement, Refusal> {
-        let (numerator, denominator) = (value.numerator(), value.denominator());
-        let terminating = terminating_scale(denominator)
-            .and_then(|scale| u32::try_from(scale).ok())
-            .filter(|scale| *scale <= self.max_scale);
-        let placing = if let Some(scale) = terminating {
-            // `n/d = n × (10^k / d) × 10^-k` with `k <= bits(d)`.
-            // Canonical Rational construction establishes a positive denominator.
-            let divisor = NonZeroInteger::from_proven_nonzero(denominator);
-            let factor = Integer::power_of_ten(u64::from(scale)).exact_div(divisor);
-            Placing::Placed(Coefficient {
-                coefficient: numerator.mul(&factor),
-                scale,
-                loss: None,
-            })
+        let exact = crate::value_funding::permitting(|funding| {
+            exact_coefficient_funded(value, self.max_scale, funding)
+        });
+        let placing = if let Some(coefficient) = exact {
+            Placing::Placed(coefficient)
         } else if self.rounding == RoundingMode::Exact {
             // A reduced value that is not a multiple of `10^-T` always
             // discards a nonzero digit.
@@ -930,6 +952,21 @@ impl DecimalType {
             target: self.clone(),
             placing,
         })
+    }
+
+    /// Test strict retained rational membership in this decimal grid/domain.
+    /// Production rounding is deliberately not applied to retained admission.
+    pub fn contains_rational_exact_with_funding<E>(
+        &self,
+        value: &Rational,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        let mut funding = crate::value_funding::Funding::new(before);
+        let Some(coefficient) = exact_coefficient_funded(value, self.max_scale, &mut funding)?
+        else {
+            return Ok(false);
+        };
+        self.contains_parts_funded(&coefficient.coefficient, coefficient.scale, &mut funding)
     }
 
     /// Round `value × 10^T` to an integer coefficient at `T`, recording the
@@ -1022,25 +1059,57 @@ impl Admitted {
     }
 }
 
-/// The least `k` with `denominator | 10^k`, or `None` when the positive
-/// `denominator` has a prime factor other than two or five.
-fn terminating_scale(denominator: &Integer) -> Option<u64> {
-    let mut remaining = denominator.clone();
+/// The exact coefficient uses the same denominator factorization for strict
+/// membership and legacy placement. A reduced positive denominator containing
+/// any prime other than two/five cannot be represented on a decimal grid.
+fn exact_coefficient_funded<E>(
+    value: &Rational,
+    max_scale: u32,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Option<Coefficient>, crate::ValueFundingError<E>> {
+    let mut remaining = funding.copy_integer(value.denominator())?;
     let mut counts = [0_u64; 2];
     for (count, prime) in counts.iter_mut().zip([2_i64, 5]) {
+        funding.work(1)?;
         let prime = Integer::from(prime);
-        // The authored prime list contains only positive two and five.
         let divisor = NonZeroInteger::from_proven_nonzero(&prime);
         loop {
-            let (quotient, remainder) = remaining.div_mod_floor(divisor);
+            funding.work(1)?;
+            let (quotient, remainder) = funding.divide_floor(&remaining, divisor)?;
+            funding.work(1)?;
             if !remainder.is_zero() {
                 break;
             }
             remaining = quotient;
-            *count += 1;
+            *count = count
+                .checked_add(1)
+                .ok_or(crate::IdentityCopyError::Capacity {
+                    requested: usize::MAX,
+                })?;
         }
     }
-    (remaining == Integer::one()).then(|| counts[0].max(counts[1]))
+    if remaining.compare_funded(&Integer::one(), funding)?.is_ne() {
+        return Ok(None);
+    }
+    funding.work(1)?;
+    let scale = counts[0].max(counts[1]);
+    let Ok(scale) = u32::try_from(scale) else {
+        return Ok(None);
+    };
+    if scale > max_scale {
+        return Ok(None);
+    }
+    // n/d = n * 2^(k-a) * 5^(k-b) * 10^-k. This avoids an
+    // independently materialized 10^k and a general division by d.
+    let two = funding.power(&Integer::from(2_i64), u64::from(scale) - counts[0])?;
+    let five = funding.power(&Integer::from(5_i64), u64::from(scale) - counts[1])?;
+    let factor = funding.multiply(&two, &five)?;
+    let coefficient = funding.multiply(value.numerator(), &factor)?;
+    Ok(Some(Coefficient {
+        coefficient,
+        scale,
+        loss: None,
+    }))
 }
 
 impl Coefficient {

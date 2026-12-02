@@ -183,3 +183,128 @@ fn borrowed_scalar_domains_preserve_independent_boundary_answers() {
         assert_eq!(domain.contains(&value), expected);
     }
 }
+
+#[trace("FR-418-AC-8")]
+#[test]
+fn fresh_decimal_funding_preserves_both_original_pairs() {
+    use filament_exact::Decimal;
+    for (coefficient, scale, normalized, normalized_scale) in [
+        (0_i64, 9, 0_i64, 0),
+        (1200, 4, 12, 2),
+        (-1200, 4, -12, 2),
+        (123, 4, 123, 4),
+    ] {
+        let actual =
+            Decimal::new_with_funding(Integer::from(coefficient), scale, &mut permit).unwrap();
+        assert_eq!(
+            actual.representation().coefficient(),
+            &Integer::from(coefficient)
+        );
+        assert_eq!(actual.representation().scale(), scale);
+        assert_eq!(
+            actual.normalized().coefficient(),
+            &Integer::from(normalized)
+        );
+        assert_eq!(actual.normalized().scale(), normalized_scale);
+    }
+    let wide = Integer::one().shifted_left(160);
+    let authored = wide.mul(&Integer::from(100_i64));
+    let result = Decimal::new_with_funding(authored.clone(), 4, &mut permit).unwrap();
+    assert_eq!(result.representation().coefficient(), &authored);
+    assert_eq!(result.normalized().coefficient(), &wide);
+    assert_eq!(result.normalized().scale(), 2);
+    let legacy = Decimal::new(authored, 4);
+    assert_eq!(legacy.representation(), result.representation());
+    assert_eq!(legacy.normalized(), result.normalized());
+}
+
+#[trace("FR-418-AC-2", "FR-418-AC-8")]
+#[test]
+fn fresh_decimal_normalization_stops_at_every_original_sentinel() {
+    use filament_exact::Decimal;
+    let coefficient = Integer::one()
+        .shifted_left(160)
+        .mul(&Integer::from(100_i64));
+    let mut events = 0;
+    Decimal::new_with_funding(coefficient.clone(), 4, &mut |_| {
+        events += 1;
+        Ok::<_, usize>(())
+    })
+    .unwrap();
+    for denied in 0..events {
+        let mut seen = 0;
+        let result = Decimal::new_with_funding(coefficient.clone(), 4, &mut |_| {
+            let at = seen;
+            seen += 1;
+            if at == denied {
+                Err(at)
+            } else {
+                Ok(())
+            }
+        });
+        assert!(matches!(result, Err(ValueFundingError::Policy(at)) if at == denied));
+        assert_eq!(seen, denied + 1);
+    }
+}
+
+#[trace("FR-418-AC-7")]
+#[test]
+fn strict_rational_grid_membership_uses_domain_not_production_rounding() {
+    use filament_exact::{DecimalType, RoundingMode};
+    for mode in RoundingMode::ALL {
+        let target =
+            DecimalType::new(Integer::from(-100_i64), Integer::from(100_i64), 0, 2, mode).unwrap();
+        for (n, d, expected) in [
+            (0_i64, 1_i64, true),
+            (-1, 4, true),
+            (1, 2, true),
+            (1, 3, false),
+            (1, 1000, false),
+            (101, 1, false),
+            (-101, 1, false),
+        ] {
+            let value = Rational::new(Integer::from(n), Integer::from(d)).unwrap();
+            assert_eq!(
+                target.contains_rational_exact_with_funding(&value, &mut permit),
+                Ok(expected),
+                "{n}/{d} under {mode:?}"
+            );
+        }
+    }
+}
+
+#[trace("FR-418-AC-2", "FR-418-AC-7")]
+#[test]
+fn strict_grid_membership_stops_at_each_actual_event() {
+    use filament_exact::{DecimalType, RoundingMode};
+    let target = DecimalType::new(
+        Integer::from(-100_i64),
+        Integer::from(100_i64),
+        0,
+        2,
+        RoundingMode::NearestEven,
+    )
+    .unwrap();
+    let value = Rational::new(Integer::one(), Integer::from(4_i64)).unwrap();
+    let mut events = 0;
+    assert!(target
+        .contains_rational_exact_with_funding(&value, &mut |_| {
+            events += 1;
+            Ok::<_, usize>(())
+        })
+        .unwrap());
+    for denied in 0..events {
+        let mut seen = 0;
+        let result = target.contains_rational_exact_with_funding(&value, &mut |_| {
+            let at = seen;
+            seen += 1;
+            if at == denied {
+                Err(at)
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(result, Err(ValueFundingError::Policy(denied)));
+        assert_eq!(seen, denied + 1);
+    }
+}

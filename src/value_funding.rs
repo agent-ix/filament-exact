@@ -51,6 +51,57 @@ impl<'a, E> Funding<'a, E> {
         }
     }
 
+    pub(crate) fn copy_integer(
+        &mut self,
+        value: &crate::Integer,
+    ) -> Result<crate::Integer, ValueFundingError<E>> {
+        let mut adapter = NumericReservation {
+            funding: self,
+            failure: None,
+        };
+        let result = value.try_clone_with_budget(&mut adapter);
+        adapter.finish(result)
+    }
+
+    pub(crate) fn divide_floor(
+        &mut self,
+        value: &crate::Integer,
+        by: crate::NonZeroInteger<'_>,
+    ) -> Result<(crate::Integer, crate::Integer), ValueFundingError<E>> {
+        let mut adapter = NumericReservation {
+            funding: self,
+            failure: None,
+        };
+        let result = value.div_mod_floor_reserved(by, &mut adapter);
+        adapter.finish(result)
+    }
+
+    pub(crate) fn power(
+        &mut self,
+        base: &crate::Integer,
+        exponent: u64,
+    ) -> Result<crate::Integer, ValueFundingError<E>> {
+        let mut adapter = NumericReservation {
+            funding: self,
+            failure: None,
+        };
+        let result = base.pow_reserved(&crate::Integer::from(exponent), &mut adapter);
+        adapter.finish(result)
+    }
+
+    pub(crate) fn multiply(
+        &mut self,
+        left: &crate::Integer,
+        right: &crate::Integer,
+    ) -> Result<crate::Integer, ValueFundingError<E>> {
+        let mut adapter = NumericReservation {
+            funding: self,
+            failure: None,
+        };
+        let result = left.mul_reserved(right, &mut adapter);
+        adapter.finish(result)
+    }
+
     #[implements("FR-418-AC-2", "FR-418-AC-3")]
     pub(crate) fn work(&mut self, units: u64) -> Result<(), ValueFundingError<E>> {
         (self.policy)(ValueFundingRequest::Work { units }).map_err(IdentityCopyError::Policy)
@@ -181,6 +232,13 @@ impl<E> NumericReservation<'_, '_, E> {
                 }
             }
         }
+    }
+}
+
+impl<E> crate::IntegerDecimalBudget for NumericReservation<'_, '_, E> {
+    fn work(&mut self, units: u64) -> Result<(), crate::ReservationDenied> {
+        let result = self.funding.work(units);
+        self.retain(result)
     }
 }
 
