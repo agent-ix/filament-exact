@@ -111,6 +111,9 @@ trait Control {
     type Error;
     fn work(&mut self) -> Result<(), Self::Error>;
     fn before_reserve(&mut self, bytes: usize) -> Result<(), Self::Error>;
+    fn initialize_integer(&mut self, _limbs: usize) -> Result<(), Self::Error> {
+        Ok(())
+    }
     fn error(&self, failure: DecimalMembershipFailure) -> Self::Error;
     fn reserved(&self) {}
     fn step(&self, _kind: LimbStep) {}
@@ -147,6 +150,9 @@ impl<E> Control for Funded<'_, '_, E> {
     }
     fn before_reserve(&mut self, bytes: usize) -> Result<(), Self::Error> {
         self.0.block(bytes)
+    }
+    fn initialize_integer(&mut self, limbs: usize) -> Result<(), Self::Error> {
+        self.0.initialize_integer(0, limbs)
     }
     fn error(&self, failure: DecimalMembershipFailure) -> Self::Error {
         match failure {
@@ -297,6 +303,7 @@ impl<A: Allocator, C: Control> Comparison<A, C> {
         if self.scratch.is_empty() {
             let (limbs, layout) =
                 scratch_layout(self.magnitude_bits).map_err(|error| self.control.error(error))?;
+            self.control.initialize_integer(limbs)?;
             self.control.before_reserve(layout.size())?;
             self.control.work()?;
             self.scratch

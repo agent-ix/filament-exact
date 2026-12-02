@@ -1973,7 +1973,10 @@ impl Meter {
             }
         }
         if let Some((kind, amount)) = first_fail {
-            return Ok(Err(self.incomplete(kind, amount.into_integer(), point)));
+            let next = amount.into_integer();
+            // Only the fixed refusal snapshot takes the shared lock. The
+            // variable scan and every caller callback have already finished.
+            return Ok(self.with_work_scope(|meter| Err(meter.incomplete(kind, next, point))));
         }
         // Only this fixed native counter transition takes the shared lock.
         // All variable size scans, copies, growth and callbacks run above it.

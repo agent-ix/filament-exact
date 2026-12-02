@@ -726,38 +726,20 @@ mod tests {
         let right: Vec<_> = (0..ENTRY_COUNT)
             .map(|key| (Value::Integer(Integer::from(key)), Value::Boolean(true)))
             .collect();
-        let comparisons = core::cell::Cell::new(0_usize);
-        let mut policy = |_| Ok::<_, core::convert::Infallible>(());
-        let mut funding = Funding::new(&mut policy);
-        let order =
-            funding
-                .sorted_indices::<crate::ValueFundingError<core::convert::Infallible>>(
-                    left.len(),
-                    |l, r, funding| {
-                        comparisons.set(comparisons.get() + 1);
-                        Ok(crate::key::compare_membership_keys_funded(
-                            &left[l].0, &left[r].0, funding,
-                        )?
-                        .expect("integer keys"))
-                    },
-                )
-                .unwrap();
-        assert_eq!(order.len(), ENTRY_COUNT);
-        for (index, rank) in order.iter().enumerate() {
-            assert_eq!(
-                compare_keys(&left[*rank].0, &right[index].0),
-                Some(Ordering::Equal)
-            );
-        }
-        assert!(
-            comparisons.get() < ENTRY_COUNT * 32,
-            "{} key comparisons exceeded the deterministic sort budget",
-            comparisons.get()
-        );
         let map_type = MapType::new(ValueType::Integer, ValueType::Boolean, None).unwrap();
         let left_map = from_admitted_map(map_type.clone(), left).unwrap();
         let right_map = from_admitted_map(map_type, right).unwrap();
-        assert!(plan_pairs(&left_map, &right_map).unwrap().equal);
+        let (plan, comparisons) =
+            crate::key::observe_key_comparisons(|| plan_pairs(&left_map, &right_map));
+        assert!(plan.unwrap().equal);
+        assert!(
+            comparisons >= ENTRY_COUNT,
+            "matching both maps reaches their actual key owner"
+        );
+        assert!(
+            comparisons < ENTRY_COUNT * 32,
+            "{comparisons} key comparisons exceeded the two-map equality budget",
+        );
     }
 
     /// Map construction rejects a key outside K at its source entry.
