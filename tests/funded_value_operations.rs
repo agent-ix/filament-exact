@@ -431,17 +431,30 @@ fn funded_structural_leaves_keep_the_shared_linear_tail_descent() {
     use filament_exact::{from_admitted_slots, NodeKey, PathSegment};
     let chain = || {
         let mut key = NodeKey::new("p", vec![PathSegment::Text("leaf".into())], 0).unwrap();
-        for _ in 0..2048 { key = NodeKey::new("p", vec![PathSegment::Node(key)], 0).unwrap(); }
+        for _ in 0..2048 {
+            key = NodeKey::new("p", vec![PathSegment::Node(key)], 0).unwrap();
+        }
         from_admitted_slots(key, Vec::new().into_boxed_slice())
     };
     let (left, right) = (chain(), chain());
-    std::thread::Builder::new().stack_size(512 * 1024).spawn(move || {
-        let mut work = 0;
-        let result = compare_keys_with_funding(&left, &right, &mut |event| {
-            if let ValueFundingRequest::Work { units } = event { work += units; }
-            if work > 100_000 { Err("linear structural work bound") } else { Ok(()) }
-        });
-        assert_eq!(result, Ok(Some(Ordering::Equal)));
-        assert!(work >= 2048);
-    }).unwrap().join().unwrap();
+    std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(move || {
+            let mut work = 0;
+            let result = compare_keys_with_funding(&left, &right, &mut |event| {
+                if let ValueFundingRequest::Work { units } = event {
+                    work += units;
+                }
+                if work > 100_000 {
+                    Err("linear structural work bound")
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(result, Ok(Some(Ordering::Equal)));
+            assert!(work >= 2048);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

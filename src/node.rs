@@ -488,7 +488,10 @@ impl<'a> CompareCursor<'a> {
 
     // None means the inline frames filled; the caller restarts the comparison
     // with the index-based traversal.
-    fn next_part<E>(&mut self, funding: &mut crate::value_funding::Funding<'_, E>) -> Result<Option<(ComparePart<'a>, Option<&'a NodeKey>)>, crate::ValueFundingError<E>> {
+    fn next_part<E>(
+        &mut self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Option<(ComparePart<'a>, Option<&'a NodeKey>)>, crate::ValueFundingError<E>> {
         funding.work(1)?;
         if let Some(child) = self.pending_child.take() {
             if self.frames.is_full() {
@@ -509,7 +512,10 @@ impl<'a> CompareCursor<'a> {
             match frame.phase {
                 0 => {
                     frame.phase = 1;
-                    return Ok(Some((ComparePart::Package(&frame.node.inner.package), None)));
+                    return Ok(Some((
+                        ComparePart::Package(&frame.node.inner.package),
+                        None,
+                    )));
                 }
                 1 => match frame.node.inner.path.get(frame.index) {
                     Some(FlatSegment::Text(text)) => {
@@ -545,12 +551,20 @@ fn compare_streaming(left: &NodeKey, right: &NodeKey) -> Option<Ordering> {
 }
 
 #[implements("FR-418-AC-2")]
-fn compare_streaming_funded<E>(left: &NodeKey, right: &NodeKey, funding: &mut crate::value_funding::Funding<'_, E>) -> Result<Option<Ordering>, crate::ValueFundingError<E>> {
+fn compare_streaming_funded<E>(
+    left: &NodeKey,
+    right: &NodeKey,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Option<Ordering>, crate::ValueFundingError<E>> {
     let mut a = CompareCursor::new(left);
     let mut b = CompareCursor::new(right);
     loop {
-        let Some((left_part, left_child)) = a.next_part(funding)? else { return Ok(None); };
-        let Some((right_part, right_child)) = b.next_part(funding)? else { return Ok(None); };
+        let Some((left_part, left_child)) = a.next_part(funding)? else {
+            return Ok(None);
+        };
+        let Some((right_part, right_child)) = b.next_part(funding)? else {
+            return Ok(None);
+        };
         let order = compare_parts(&left_part, &right_part, funding)?;
         if !order.is_eq() || left_part == ComparePart::Done {
             return Ok(Some(order));
@@ -611,7 +625,10 @@ fn compare_part_at<'a, E>(
     }
 }
 
-fn largest_matching_child<'a>(left: &'a NodeKey, right: &'a NodeKey) -> Option<(usize, &'a NodeKey, &'a NodeKey)> {
+fn largest_matching_child<'a>(
+    left: &'a NodeKey,
+    right: &'a NodeKey,
+) -> Option<(usize, &'a NodeKey, &'a NodeKey)> {
     crate::value_funding::permitting(|funding| largest_matching_child_funded(left, right, funding))
 }
 
@@ -643,55 +660,69 @@ fn largest_matching_child_funded<'a, E>(
     Ok(largest.map(|(index, left_child, right_child, _)| (index, left_child, right_child)))
 }
 
-
-    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
+#[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
 fn compare_indexed_funded<E>(
-        left: &NodeKey,
-        right: &NodeKey,
-        funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Ordering, crate::ValueFundingError<E>> {
-        funding.work(1)?;
-        if Arc::ptr_eq(&left.inner, &right.inner) {
-            return Ok(Ordering::Equal);
-        }
-        let mut index = 0usize;
-        loop {
-            let a = compare_part_at(left, index, funding)?;
-            let b = compare_part_at(right, index, funding)?;
-            let order = compare_parts(&a, &b, funding)?;
-            if order.is_ne() || a == ComparePart::Done {
-                return Ok(order);
-            }
-            index = index
-                .checked_add(1)
-                .ok_or(crate::IdentityCopyError::Capacity {
-                    requested: usize::MAX,
-                })?;
-        }
+    left: &NodeKey,
+    right: &NodeKey,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Ordering, crate::ValueFundingError<E>> {
+    funding.work(1)?;
+    if Arc::ptr_eq(&left.inner, &right.inner) {
+        return Ok(Ordering::Equal);
     }
+    let mut index = 0usize;
+    loop {
+        let a = compare_part_at(left, index, funding)?;
+        let b = compare_part_at(right, index, funding)?;
+        let order = compare_parts(&a, &b, funding)?;
+        if order.is_ne() || a == ComparePart::Done {
+            return Ok(order);
+        }
+        index = index
+            .checked_add(1)
+            .ok_or(crate::IdentityCopyError::Capacity {
+                requested: usize::MAX,
+            })?;
+    }
+}
 #[implements("FR-418-AC-2")]
-fn compare_parts<E>(a: &ComparePart<'_>, b: &ComparePart<'_>, funding: &mut crate::value_funding::Funding<'_, E>) -> Result<Ordering, crate::ValueFundingError<E>> {
+fn compare_parts<E>(
+    a: &ComparePart<'_>,
+    b: &ComparePart<'_>,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Ordering, crate::ValueFundingError<E>> {
     funding.work(1)?;
     match (a, b) {
-        (ComparePart::Package(a), ComparePart::Package(b)) | (ComparePart::Text(a), ComparePart::Text(b)) => funding.bytes(a.as_bytes(), b.as_bytes()),
+        (ComparePart::Package(a), ComparePart::Package(b))
+        | (ComparePart::Text(a), ComparePart::Text(b)) => funding.bytes(a.as_bytes(), b.as_bytes()),
         _ => Ok(a.cmp(b)),
     }
 }
 
 impl NodeKey {
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
-    pub(crate) fn compare_funded<E>(&self, other: &Self, funding: &mut crate::value_funding::Funding<'_, E>) -> Result<Ordering, crate::ValueFundingError<E>> {
+    pub(crate) fn compare_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Ordering, crate::ValueFundingError<E>> {
         compare_structural_descent_funded(self, other, true, funding)
     }
 }
 
 #[implements("FR-418-AC-2")]
-fn path_segments_order<E>(left: &[FlatSegment], right: &[FlatSegment], funding: &mut crate::value_funding::Funding<'_, E>) -> Result<Ordering, crate::ValueFundingError<E>> {
+fn path_segments_order<E>(
+    left: &[FlatSegment],
+    right: &[FlatSegment],
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Ordering, crate::ValueFundingError<E>> {
     funding.work(1)?;
     for (left_segment, right_segment) in left.iter().zip(right) {
         funding.work(1)?;
         let order = match (left_segment, right_segment) {
-            (FlatSegment::Text(a), FlatSegment::Text(b)) => funding.bytes(a.as_bytes(), b.as_bytes())?,
+            (FlatSegment::Text(a), FlatSegment::Text(b)) => {
+                funding.bytes(a.as_bytes(), b.as_bytes())?
+            }
             (FlatSegment::Text(_), FlatSegment::Node(_)) => Ordering::Less,
             (FlatSegment::Node(_), FlatSegment::Text(_)) => Ordering::Greater,
             (FlatSegment::Node(a), FlatSegment::Node(b)) => compare_indexed_funded(a, b, funding)?,
@@ -830,11 +861,18 @@ fn compare_structural_descent(
     other: &NodeKey,
     use_equal_cache: bool,
 ) -> Ordering {
-    crate::value_funding::permitting(|funding| compare_structural_descent_funded(self_key, other, use_equal_cache, funding))
+    crate::value_funding::permitting(|funding| {
+        compare_structural_descent_funded(self_key, other, use_equal_cache, funding)
+    })
 }
 
 #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
-fn compare_structural_descent_funded<E>(self_key: &NodeKey, other: &NodeKey, use_equal_cache: bool, funding: &mut crate::value_funding::Funding<'_, E>) -> Result<Ordering, crate::ValueFundingError<E>> {
+fn compare_structural_descent_funded<E>(
+    self_key: &NodeKey,
+    other: &NodeKey,
+    use_equal_cache: bool,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Ordering, crate::ValueFundingError<E>> {
     funding.work(1)?;
     if Arc::ptr_eq(&self_key.inner, &other.inner) {
         return Ok(Ordering::Equal);
@@ -850,15 +888,23 @@ fn compare_structural_descent_funded<E>(self_key: &NodeKey, other: &NodeKey, use
         if use_equal_cache && left.inner.is_cached_equal(&right.inner) {
             return Ok(deferred_order);
         }
-        let Some((index, left_child, right_child)) = largest_matching_child_funded(left, right, funding)? else {
+        let Some((index, left_child, right_child)) =
+            largest_matching_child_funded(left, right, funding)?
+        else {
             break;
         };
-        let package_order = funding.bytes(left.inner.package.as_bytes(), right.inner.package.as_bytes())?;
+        let package_order = funding.bytes(
+            left.inner.package.as_bytes(),
+            right.inner.package.as_bytes(),
+        )?;
         if !package_order.is_eq() {
             return Ok(package_order);
         }
-        let prefix_order =
-            path_segments_order(&left.inner.path[..index], &right.inner.path[..index], funding)?;
+        let prefix_order = path_segments_order(
+            &left.inner.path[..index],
+            &right.inner.path[..index],
+            funding,
+        )?;
         if !prefix_order.is_eq() {
             return Ok(prefix_order);
         }
