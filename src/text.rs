@@ -816,7 +816,7 @@ mod tests {
 
         let payload = TextPayload::from_source_literal("é", "\"é\"");
         let mut limits = *generous_meter().limits();
-        limits.text_scalars = 1;
+        limits.text_scalars = 0;
         let mut meter = Meter::new(limits);
         let mut no_storage = Recorder::new();
         assert!(matches!(
