@@ -110,7 +110,7 @@ AC-10 expected CG verdicts (a passing CG test means its own assertions hold):
 The unqualified entries are in CG's `tests/it/kani_obligations.rs`. The healthy
 entry is in `tests/it/kani_generation.rs` and calls
 `kani_obligations::verify_routed_scalar_harness_real_kani`, which retained the
-original test body in [CG PR #601](https://github.com/agent-ix/quire-contract-codegen/pull/601).
+original test body in [CG PR #601](https://github.com/agent-ix/filament-contract-codegen/pull/601).
 This entry-point move changes no domain, oracle or expected verdict.
 
 ## Status
