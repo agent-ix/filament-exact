@@ -58,7 +58,7 @@ pub fn compare_bytes_with_funding<E>(
 
 pub(crate) struct Funding<'a, E> {
     policy: &'a mut dyn FnMut(ValueFundingRequest) -> Result<(), E>,
-    native: fn(usize) -> bool,
+    pub(crate) native: fn(usize) -> bool,
 }
 
 impl<'a, E> Funding<'a, E> {

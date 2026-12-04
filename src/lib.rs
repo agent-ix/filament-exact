@@ -115,6 +115,7 @@ mod equality;
 pub mod funding_replay;
 mod identity;
 mod identity_copy;
+mod identity_render;
 mod ieee;
 mod integer;
 mod json_object;

@@ -13,6 +13,7 @@ use ix_trace_rs::implements;
 use crate::identity_copy::{
     array_bytes, copy_text_controlled, retype, CopyControl, IdentityCopyError, LegacyCopy,
 };
+use crate::identity_render::{render_funded, Plain, Render, RenderSink};
 use crate::integer::{Integer, IntegerDecimalBudget, IntegerReserveError};
 use crate::node::NodeKey;
 
@@ -72,9 +73,41 @@ pub struct EffectiveId {
     chain: Vec<OriginalDeclarationKey>,
 }
 
+impl EffectiveId {
+    // The one original Debug core; the funded route runs it over a sink.
+    fn render_debug<S: RenderSink>(&self, sink: &mut S) -> fmt::Result {
+        write!(sink, "EffectiveId({:?})", self.chain)
+    }
+
+    /// Render the original `Debug` form under the caller's funding.
+    ///
+    /// The bytes equal `format!("{:?}")`. Each output write requests work,
+    /// actual initialized length and block growth, in that order, before the
+    /// native action; the caller's first refusal returns as `Policy`.
+    #[implements("FR-420-AC-1", "FR-420-AC-2", "FR-420-AC-3", "FR-420-AC-4")]
+    pub fn debug_with_funding<E>(
+        &self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<String, crate::ValueFundingError<E>> {
+        render_funded(
+            &mut crate::value_funding::Funding::new(before),
+            &DebugId(self),
+        )
+    }
+}
+
+struct DebugId<'a>(&'a EffectiveId);
+
+impl Render for DebugId<'_> {
+    fn render<S: RenderSink>(&self, sink: &mut S) -> fmt::Result {
+        self.0.render_debug(sink)
+    }
+}
+
 impl fmt::Debug for EffectiveId {
+    #[implements("FR-420-AC-5")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "EffectiveId({:?})", self.chain)
+        self.render_debug(&mut Plain(f))
     }
 }
 
