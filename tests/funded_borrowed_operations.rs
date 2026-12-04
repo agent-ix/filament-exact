@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Borrowed owner boundaries, including an independent native-block oracle.
 
-#[cfg(feature = "funding-replay")]
-use filament_exact::funding_replay::assert_deny_each;
 use filament_exact::{
     compare_bytes_with_funding, EffectiveId, Integer, IntegerInterval, NodeKey, ObjectId,
     ObjectReference, OriginalDeclarationKey, PathSegment, Rational, RationalDomain, UnionMember,
@@ -114,29 +112,42 @@ fn reference_copy_has_one_prior_permission_for_every_real_native_block() {
     assert_eq!(copied.universe().root_type(), source.universe().root_type());
 }
 
-#[cfg(feature = "funding-replay")]
 #[trace("FR-418-AC-2", "FR-418-AC-6")]
 #[test]
 fn borrowed_operations_stop_at_each_original_sentinel_without_later_events() {
     let source = reference("object");
     let other = reference("object");
-    let expected = |at| ValueFundingError::Policy(at);
-    assert_deny_each(
-        |gate| {
-            source
-                .try_clone_with_funding(&mut |request| gate(request))
-                .map(|_| ())
-        },
-        expected,
-    );
-    assert_deny_each(
-        |gate| {
-            source
-                .compare_with_funding(&other, &mut |request| gate(request))
-                .map(|_| ())
-        },
-        expected,
-    );
+    for copying in [false, true] {
+        let mut events = 0;
+        let mut all = |_| {
+            events += 1;
+            Ok::<_, usize>(())
+        };
+        if copying {
+            source.try_clone_with_funding(&mut all).unwrap();
+        } else {
+            source.compare_with_funding(&other, &mut all).unwrap();
+        }
+        for denied in 0..events {
+            let mut seen = 0;
+            let mut before = |_| {
+                let at = seen;
+                seen += 1;
+                if at == denied {
+                    Err(at)
+                } else {
+                    Ok(())
+                }
+            };
+            let result = if copying {
+                source.try_clone_with_funding(&mut before).map(|_| ())
+            } else {
+                source.compare_with_funding(&other, &mut before).map(|_| ())
+            };
+            assert_eq!(result, Err(ValueFundingError::Policy(denied)));
+            assert_eq!(seen, denied + 1);
+        }
+    }
 }
 
 #[trace("FR-418-AC-7")]
