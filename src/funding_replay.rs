@@ -141,28 +141,35 @@ pub struct OrderViolation {
 ///
 /// `classify` maps an event to its class, or `None` for an event the rule
 /// does not constrain. The rule: an allocation follows a Capacity event; a
-/// Capacity event follows its step's Retain, never precedes it; a write
+/// Capacity event follows its step's Retain, never precedes it (a Retain after a
+/// Capacity with work in between starts the next step); a write
 /// follows its Work and its Retain. A step with Capacity and no Retain is
 /// valid when it never writes (a moved value).
 pub fn check_step_order<Ev>(
     trace: &[Ev],
     classify: impl Fn(&Ev) -> Option<StepClass>,
 ) -> Result<(), OrderViolation> {
-    let (mut work, mut retain, mut capacity) = (false, false, false);
+    let (mut work, mut retain, mut capacity, mut worked_since) = (false, false, false, false);
     for (index, event) in trace.iter().enumerate() {
         let Some(class) = classify(event) else {
             continue;
         };
         let fail = |rule| Err(OrderViolation { index, rule });
         match class {
-            StepClass::Work => work = true,
+            StepClass::Work => {
+                work = true;
+                worked_since = true;
+            }
             StepClass::Retain => {
-                if capacity {
+                if capacity && !worked_since {
                     return fail("Retain must precede the Capacity it serves");
                 }
                 retain = true;
             }
-            StepClass::Capacity => capacity = true,
+            StepClass::Capacity => {
+                capacity = true;
+                worked_since = false;
+            }
             StepClass::Allocate => {
                 if !capacity {
                     return fail("allocation before its Capacity event");
