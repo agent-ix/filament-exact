@@ -173,7 +173,7 @@ mod tests {
     }
 
     #[cfg(feature = "funding-replay")]
-    #[trace("FR-419-AC-3")]
+    #[trace("FR-419-AC-8")]
     #[test]
     fn copy_text_and_boxed_owners_keep_step_order_with_native_actions_marked() {
         use crate::value_funding::{native_trace as trace, Funding};

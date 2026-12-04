@@ -110,6 +110,10 @@ impl<E> fmt::Write for Funded<'_, '_, E> {
 impl<E> RenderSink for Funded<'_, '_, E> {
     fn step(&mut self) -> fmt::Result {
         let result = self.funding.work(1);
+        if result.is_ok() {
+            // The pop's Work belongs to the pop, not to a later write.
+            self.funding.step_ended();
+        }
         self.keep(result)
     }
 
@@ -248,7 +252,7 @@ mod tests {
     }
 
     #[cfg(feature = "funding-replay")]
-    #[trace("FR-419-AC-3", "FR-420-AC-2")]
+    #[trace("FR-419-AC-8", "FR-420-AC-2")]
     #[test]
     fn funded_rendering_keeps_step_order_with_native_actions_marked() {
         use crate::value_funding::native_trace as trace;
