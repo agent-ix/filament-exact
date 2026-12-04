@@ -115,6 +115,7 @@ pub fn assert_limit_sweep<T, Er>(
 
 /// What one event or native action is, for the step-order check.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum StepClass {
     /// Caller admission of a real traversal, iteration or copy step.
     Work,
@@ -156,6 +157,11 @@ pub struct OrderViolation {
 /// - a [`StepClass::StepEnd`] marker ends the step, dropping any Work, Retain
 ///   or Capacity not yet used by a write.
 ///
+/// - a write after an allocation that had no Retain fails, unless a
+///   [`StepClass::StepEnd`] or an allocation with a Retain comes between them
+///   (the count-pass order, Capacity and allocation before the Retain they
+///   serve).
+///
 /// A copy's Work may come before or after its allocation; only the write needs
 /// it. A step with Capacity and no Retain is valid when it never writes (a moved
 /// value).
@@ -164,6 +170,8 @@ pub fn check_step_order<Ev>(
     classify: impl Fn(&Ev) -> Option<StepClass>,
 ) -> Result<(), OrderViolation> {
     let (mut work, mut retain, mut capacity) = (false, false, false);
+    // The last allocation had no Retain, so it served a moved value.
+    let mut unretained = false;
     for (index, event) in trace.iter().enumerate() {
         let Some(class) = classify(event) else {
             continue;
@@ -183,6 +191,7 @@ pub fn check_step_order<Ev>(
                     return fail("allocation before its Capacity event");
                 }
                 capacity = false;
+                unretained = !retain;
                 if !retain {
                     // A step with no new length never writes: it ends here and
                     // its Work does not carry into the next step.
@@ -190,6 +199,9 @@ pub fn check_step_order<Ev>(
                 }
             }
             StepClass::Write => {
+                if unretained {
+                    return fail("write after an allocation that had no Retain");
+                }
                 if !retain {
                     return fail("write before its Retain event");
                 }
@@ -199,7 +211,10 @@ pub fn check_step_order<Ev>(
                 work = false;
                 retain = false;
             }
-            StepClass::StepEnd => (work, retain, capacity) = (false, false, false),
+            StepClass::StepEnd => {
+                (work, retain, capacity) = (false, false, false);
+                unretained = false;
+            }
         }
     }
     Ok(())
@@ -256,7 +271,7 @@ mod tests {
         }
     }
 
-    #[trace("FR-419-AC-3")]
+    #[trace("FR-419-AC-8")]
     #[test]
     fn named_owner_trace_shapes_pass_the_step_order_check() {
         let (init, reserve) = (Fake::Initialize(4), Fake::Reserve(4));
@@ -316,7 +331,48 @@ mod tests {
         assert_eq!(check_step_order(&boxed_then_copy, class), Ok(()));
     }
 
-    #[trace("FR-419-AC-3")]
+    #[trace("FR-419-AC-6")]
+    #[test]
+    fn a_write_after_an_allocation_without_retain_fails_unless_the_step_ends() {
+        // The count-pass order as an owner would run it: the block is
+        // requested and allocated before the first write's Retain.
+        let count_pass = [
+            Fake::Reserve(64),
+            Fake::Allocate,
+            Fake::Work,
+            Fake::Initialize(4),
+            Fake::Write,
+        ];
+        assert!(matches!(
+            check_step_order(&count_pass, class),
+            Err(OrderViolation { index: 4, .. })
+        ));
+        // A moved value's allocation, then a step that ends it first, passes.
+        let moved_then_write = [
+            Fake::Work,
+            Fake::Reserve(8),
+            Fake::Allocate,
+            Fake::End,
+            Fake::Work,
+            Fake::Initialize(4),
+            Fake::Write,
+        ];
+        assert_eq!(check_step_order(&moved_then_write, class), Ok(()));
+        // So does a later allocation that has its own Retain.
+        let regrown = [
+            Fake::Work,
+            Fake::Reserve(8),
+            Fake::Allocate,
+            Fake::Initialize(4),
+            Fake::Reserve(8),
+            Fake::Allocate,
+            Fake::Work,
+            Fake::Write,
+        ];
+        assert_eq!(check_step_order(&regrown, class), Ok(()));
+    }
+
+    #[trace("FR-419-AC-7")]
     #[test]
     fn a_retain_from_a_step_that_never_writes_does_not_carry_into_the_next() {
         // vector(): Retain, Capacity, allocate, no write. The next step has
@@ -335,7 +391,7 @@ mod tests {
         ));
     }
 
-    #[trace("FR-419-AC-3")]
+    #[trace("FR-419-AC-7")]
     #[test]
     fn work_before_a_pop_does_not_count_as_a_later_writes_work() {
         let steps = |end: Option<Fake>| {
@@ -446,7 +502,7 @@ mod tests {
         assert_step_order(&moved, class);
     }
 
-    #[trace("FR-419-AC-3")]
+    #[trace("FR-419-AC-6")]
     #[test]
     fn a_mis_ordered_owner_fails_the_step_order_check() {
         let allocate_first = [Fake::Allocate, Fake::Reserve(4), Fake::Work, Fake::Write];

@@ -252,7 +252,7 @@ mod tests {
     }
 
     #[cfg(feature = "funding-replay")]
-    #[trace("FR-419-AC-3", "FR-420-AC-2")]
+    #[trace("FR-419-AC-8", "FR-420-AC-2")]
     #[test]
     fn funded_rendering_keeps_step_order_with_native_actions_marked() {
         use crate::value_funding::native_trace as trace;

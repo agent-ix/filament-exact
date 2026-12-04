@@ -704,7 +704,7 @@ mod tests {
     }
 
     #[cfg(feature = "funding-replay")]
-    #[trace("FR-419-AC-3")]
+    #[trace("FR-419-AC-8")]
     #[test]
     fn push_owner_keeps_step_order_with_native_actions_marked() {
         use native_trace as trace;
