@@ -110,6 +110,10 @@ impl<E> fmt::Write for Funded<'_, '_, E> {
 impl<E> RenderSink for Funded<'_, '_, E> {
     fn step(&mut self) -> fmt::Result {
         let result = self.funding.work(1);
+        if result.is_ok() {
+            // The pop's Work belongs to the pop, not to a later write.
+            self.funding.step_ended();
+        }
         self.keep(result)
     }
 

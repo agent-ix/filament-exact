@@ -126,6 +126,10 @@ pub enum StepClass {
     Allocate,
     /// The native initialization or copy itself.
     Write,
+    /// An owner's step boundary. Work, Retain and Capacity admitted before it
+    /// do not count for a later step. Owners whose steps always end at a write
+    /// or an allocation need not emit it.
+    StepEnd,
 }
 
 /// A step-order violation at one trace index.
@@ -146,11 +150,14 @@ pub struct OrderViolation {
 /// - an allocation follows a Capacity event and consumes it;
 /// - a Retain never arrives while a Capacity is pending, whatever Work lies
 ///   between them, so Capacity before Retain (the count-pass order) fails;
-/// - a write follows its Work and its Retain and ends the step.
+/// - a write follows its Work and its Retain and ends the step;
 /// - a step with Capacity and no Retain ends at its allocation, taking its
 ///   Work with it;
+/// - a [`StepClass::StepEnd`] marker ends the step, dropping any Work, Retain
+///   or Capacity not yet used by a write.
 ///
-/// A step with Capacity and no Retain is valid when it never writes (a moved
+/// A copy's Work may come before or after its allocation; only the write needs
+/// it. A step with Capacity and no Retain is valid when it never writes (a moved
 /// value).
 pub fn check_step_order<Ev>(
     trace: &[Ev],
@@ -192,6 +199,7 @@ pub fn check_step_order<Ev>(
                 work = false;
                 retain = false;
             }
+            StepClass::StepEnd => (work, retain, capacity) = (false, false, false),
         }
     }
     Ok(())
@@ -217,6 +225,7 @@ mod tests {
         Work,
         Allocate,
         Write,
+        End,
     }
 
     fn class(event: &Fake) -> Option<StepClass> {
@@ -226,7 +235,125 @@ mod tests {
             Fake::Work => StepClass::Work,
             Fake::Allocate => StepClass::Allocate,
             Fake::Write => StepClass::Write,
+            Fake::End => StepClass::StepEnd,
         })
+    }
+
+    #[trace("FR-419-AC-3")]
+    #[test]
+    fn a_copys_work_may_precede_or_follow_its_allocation() {
+        let (init, reserve) = (Fake::Initialize(4), Fake::Reserve(4));
+        // Work after the allocation (copy_text_controlled), before the Retain
+        // (prepare_push), between Retain and Capacity (render append), and
+        // before the allocation.
+        for trace in [
+            [init, reserve, Fake::Allocate, Fake::Work, Fake::Write],
+            [Fake::Work, init, reserve, Fake::Allocate, Fake::Write],
+            [init, Fake::Work, reserve, Fake::Allocate, Fake::Write],
+            [init, reserve, Fake::Work, Fake::Allocate, Fake::Write],
+        ] {
+            assert_eq!(check_step_order(&trace, class), Ok(()), "{trace:?}");
+        }
+    }
+
+    #[trace("FR-419-AC-3")]
+    #[test]
+    fn named_owner_trace_shapes_pass_the_step_order_check() {
+        let (init, reserve) = (Fake::Initialize(4), Fake::Reserve(4));
+        // Exact render append that reallocates: Initialize, realloc Work,
+        // Reserve, allocate, Work, write; then a pop; then an append in
+        // spare capacity.
+        let render = [
+            init,
+            Fake::Work,
+            reserve,
+            Fake::Allocate,
+            Fake::Work,
+            Fake::Write,
+            Fake::Work,
+            Fake::End,
+            init,
+            Fake::Work,
+            Fake::Write,
+        ];
+        assert_eq!(check_step_order(&render, class), Ok(()));
+        // Exact prepare_push on a full vector, then a push with room.
+        let push = [
+            Fake::Work,
+            init,
+            Fake::Work,
+            reserve,
+            Fake::Allocate,
+            Fake::Write,
+            Fake::Work,
+            init,
+            Fake::Write,
+        ];
+        assert_eq!(check_step_order(&push, class), Ok(()));
+        // Semantic-value append, as the events a caller sees: Work,
+        // InitializePayload, Work{0}, Reserve. It carries no native markers.
+        let append = [Fake::Work, init, Fake::Work, reserve];
+        assert_eq!(check_step_order(&append, class), Ok(()));
+        // An IR-shaped traversal: Work, Retain, Capacity, allocate.
+        let ir = [Fake::Work, init, reserve, Fake::Allocate];
+        assert_eq!(check_step_order(&ir, class), Ok(()));
+        // Boxed and a vector() step that allocates and never writes, each
+        // followed by a full conforming step once the owner marks its end.
+        let boxed_then_copy = [
+            Fake::Work,
+            reserve,
+            Fake::Allocate,
+            init,
+            reserve,
+            Fake::Allocate,
+            Fake::End,
+            init,
+            reserve,
+            Fake::Allocate,
+            Fake::Work,
+            Fake::Write,
+        ];
+        assert_eq!(check_step_order(&boxed_then_copy, class), Ok(()));
+    }
+
+    #[trace("FR-419-AC-3")]
+    #[test]
+    fn a_retain_from_a_step_that_never_writes_does_not_carry_into_the_next() {
+        // vector(): Retain, Capacity, allocate, no write. The next step has
+        // its own Work and Capacity but no Retain, and writes.
+        let steps = |end: Option<Fake>| {
+            let mut trace = vec![Fake::Initialize(8), Fake::Reserve(8), Fake::Allocate];
+            trace.extend(end);
+            trace.extend([Fake::Work, Fake::Reserve(8), Fake::Allocate, Fake::Write]);
+            trace
+        };
+        // Without a marker the old rule cannot tell the steps apart.
+        assert_eq!(check_step_order(&steps(None), class), Ok(()));
+        assert!(matches!(
+            check_step_order(&steps(Some(Fake::End)), class),
+            Err(OrderViolation { index: 7, .. })
+        ));
+    }
+
+    #[trace("FR-419-AC-3")]
+    #[test]
+    fn work_before_a_pop_does_not_count_as_a_later_writes_work() {
+        let steps = |end: Option<Fake>| {
+            let mut trace = vec![Fake::Work];
+            trace.extend(end);
+            trace.extend([
+                Fake::Initialize(1),
+                Fake::Reserve(1),
+                Fake::Allocate,
+                Fake::Write,
+            ]);
+            trace
+        };
+        assert_eq!(check_step_order(&steps(None), class), Ok(()));
+        assert!(matches!(
+            check_step_order(&steps(Some(Fake::End)), class),
+            Err(OrderViolation { index: 5, .. })
+        ));
     }
 
     // Initialize, Reserve, allocate, Work, write.

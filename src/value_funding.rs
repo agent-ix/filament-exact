@@ -409,6 +409,13 @@ impl<'a, E> Funding<'a, E> {
         native_trace::write();
     }
 
+    /// Marks the end of a step that performs no write (a worklist pop), in a
+    /// test trace; nothing in production.
+    pub(crate) fn step_ended(&self) {
+        #[cfg(test)]
+        native_trace::step_end();
+    }
+
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-419-AC-4")]
     pub(crate) fn prepare_push<T>(
         &mut self,
@@ -696,6 +703,27 @@ mod tests {
         assert!(left > right);
     }
 
+    #[cfg(feature = "funding-replay")]
+    #[trace("FR-419-AC-3")]
+    #[test]
+    fn push_owner_keeps_step_order_with_native_actions_marked() {
+        use native_trace as trace;
+        trace::start();
+        let mut policy = |request| {
+            trace::event(request);
+            Ok::<(), ()>(())
+        };
+        let mut funding = Funding::new(&mut policy);
+        let mut values: Vec<u64> = Vec::new();
+        // The first push grows (Work, Initialize, Work, Reserve, allocate,
+        // write); the second has room (Work, Initialize, write).
+        funding.push(&mut values, 1).unwrap();
+        funding.push(&mut values, 2).unwrap();
+        let steps = trace::finish();
+        assert_eq!(steps.len(), 9);
+        crate::funding_replay::assert_step_order(&steps, trace::class);
+    }
+
     #[trace("FR-419-AC-4")]
     #[test]
     fn push_checks_count_and_layout_before_its_first_event() {
@@ -741,6 +769,7 @@ pub(crate) mod native_trace {
         Event(ValueFundingRequest),
         Allocate,
         Write,
+        End,
     }
 
     std::thread_local! {
@@ -761,6 +790,10 @@ pub(crate) mod native_trace {
 
     pub(crate) fn write() {
         push(Step::Write);
+    }
+
+    pub(crate) fn step_end() {
+        push(Step::End);
     }
 
     pub(crate) fn event(request: ValueFundingRequest) {
@@ -789,6 +822,7 @@ pub(crate) mod native_trace {
             Step::Event(ValueFundingRequest::Reserve { .. }) => StepClass::Capacity,
             Step::Allocate => StepClass::Allocate,
             Step::Write => StepClass::Write,
+            Step::End => StepClass::StepEnd,
         })
     }
 }
