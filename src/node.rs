@@ -21,6 +21,7 @@ use ix_trace_rs::implements;
 use triomphe::Arc;
 
 use crate::identity_copy::{array_bytes, copy_text, retype, IdentityCopyError};
+use crate::identity_render::{render_funded, Plain, Render, RenderSink};
 use crate::node_rank::{RankedNode, RankedSegment};
 
 #[cfg(test)]
@@ -1400,42 +1401,110 @@ impl RankedNode for NodeKey {
     }
 }
 
-impl fmt::Display for NodeKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        enum Part<'a> {
-            Node(&'a NodeKey),
-            Segment(&'a FlatSegment),
-            End(u64),
-            CloseSegment,
-        }
+#[derive(Clone, Copy)]
+enum RenderPart<'a> {
+    Node(&'a NodeKey),
+    Segment(&'a FlatSegment),
+    End(u64),
+    CloseSegment,
+}
+
+impl NodeKey {
+    // The one original Display core. Ordinary rendering runs it over the
+    // formatter; the funded route runs it over a sink that admits each step.
+    fn render_display<S: RenderSink>(&self, sink: &mut S) -> fmt::Result {
         let mut pending = Vec::new();
-        pending.push(Part::Node(self));
-        while let Some(part) = pending.pop() {
+        sink.push(&mut pending, RenderPart::Node(self))?;
+        while let Some(&part) = pending.last() {
+            sink.step()?;
+            pending.pop();
             match part {
-                Part::Node(node) => {
-                    write!(f, "{}:[", node.inner.package)?;
-                    pending.push(Part::End(node.inner.ordinal));
+                RenderPart::Node(node) => {
+                    write!(sink, "{}:[", node.inner.package)?;
+                    sink.push(&mut pending, RenderPart::End(node.inner.ordinal))?;
                     for segment in node.inner.path.iter().rev() {
-                        pending.push(Part::Segment(segment));
+                        sink.push(&mut pending, RenderPart::Segment(segment))?;
                     }
                 }
-                Part::Segment(FlatSegment::Text(text)) => write!(f, "{text:?},")?,
-                Part::Segment(FlatSegment::Node(node)) => {
-                    f.write_str("node(")?;
-                    pending.push(Part::CloseSegment);
-                    pending.push(Part::Node(node));
+                RenderPart::Segment(FlatSegment::Text(text)) => write!(sink, "{text:?},")?,
+                RenderPart::Segment(FlatSegment::Node(node)) => {
+                    sink.write_str("node(")?;
+                    sink.push(&mut pending, RenderPart::CloseSegment)?;
+                    sink.push(&mut pending, RenderPart::Node(node))?;
                 }
-                Part::End(ordinal) => write!(f, "]:{ordinal}")?,
-                Part::CloseSegment => f.write_str("),")?,
+                RenderPart::End(ordinal) => write!(sink, "]:{ordinal}")?,
+                RenderPart::CloseSegment => sink.write_str("),")?,
             }
         }
         Ok(())
     }
+
+    fn render_debug<S: RenderSink>(&self, sink: &mut S) -> fmt::Result {
+        sink.write_str("NodeKey(")?;
+        self.render_display(sink)?;
+        sink.write_str(")")
+    }
+
+    /// Render the original `Display` form under the caller's funding.
+    ///
+    /// The bytes equal `to_string()`. Each worklist pop requests `Work`. Each
+    /// worklist push requests `Work`, the initialized length, then any block
+    /// growth. Each output write requests the initialized length, then any
+    /// block growth, then the copy's `Work` after the allocation and before
+    /// the write. The caller's first refusal returns as `Policy` and no later
+    /// request follows.
+    #[implements("FR-420-AC-1", "FR-420-AC-2", "FR-420-AC-3", "FR-420-AC-4")]
+    pub fn display_with_funding<E>(
+        &self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<String, crate::ValueFundingError<E>> {
+        render_funded(
+            &mut crate::value_funding::Funding::new(before),
+            &DisplayKey(self),
+        )
+    }
+
+    /// Render the original `Debug` form under the caller's funding; the bytes
+    /// equal `format!("{:?}")` and the requests follow
+    /// [`display_with_funding`](Self::display_with_funding).
+    #[implements("FR-420-AC-1", "FR-420-AC-2", "FR-420-AC-3", "FR-420-AC-4")]
+    pub fn debug_with_funding<E>(
+        &self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<String, crate::ValueFundingError<E>> {
+        render_funded(
+            &mut crate::value_funding::Funding::new(before),
+            &DebugKey(self),
+        )
+    }
+}
+
+struct DisplayKey<'a>(&'a NodeKey);
+pub(crate) struct DebugKey<'a>(pub(crate) &'a NodeKey);
+
+impl Render for DisplayKey<'_> {
+    fn render<S: RenderSink>(&self, sink: &mut S) -> fmt::Result {
+        self.0.render_display(sink)
+    }
+}
+
+impl Render for DebugKey<'_> {
+    fn render<S: RenderSink>(&self, sink: &mut S) -> fmt::Result {
+        self.0.render_debug(sink)
+    }
+}
+
+impl fmt::Display for NodeKey {
+    #[implements("FR-420-AC-5")]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.render_display(&mut Plain(f))
+    }
 }
 
 impl fmt::Debug for NodeKey {
+    #[implements("FR-420-AC-5")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "NodeKey({self})")
+        self.render_debug(&mut Plain(f))
     }
 }
 

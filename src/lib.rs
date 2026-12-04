@@ -110,8 +110,12 @@ mod decimal_membership;
 mod division;
 mod drop_queue;
 mod equality;
+// Enabled by the `funding-replay` feature in a dev-dependency.
+#[cfg(feature = "funding-replay")]
+pub mod funding_replay;
 mod identity;
 mod identity_copy;
+mod identity_render;
 mod ieee;
 mod integer;
 mod json_object;
