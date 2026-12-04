@@ -107,7 +107,7 @@ fn all_permit_bytes_equal_ordinary_rendering() {
 #[test]
 fn each_denied_event_returns_the_original_error_with_no_later_request() {
     for (name, _, owner) in routes() {
-        let all = assert_deny_each(|gate| owner(gate), |index| ValueFundingError::Policy(index));
+        let all = assert_deny_each(|gate| owner(gate), ValueFundingError::Policy);
         // Retain precedes the Capacity it serves in every step.
         assert_step_order(&all.events, class);
         assert!(
