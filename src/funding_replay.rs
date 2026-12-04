@@ -128,8 +128,12 @@ pub enum StepClass {
     /// The native initialization or copy itself.
     Write,
     /// An owner's step boundary. Work, Retain and Capacity admitted before it
-    /// do not count for a later step. Owners whose steps always end at a write
-    /// or an allocation need not emit it.
+    /// do not count for a later step. An owner emits it at every step boundary
+    /// that follows an allocation with no Retain (a moved value) or that
+    /// leaves Work, Retain or Capacity pending because the step does not
+    /// write (a worklist pop). Without it the next step inherits them: a write
+    /// after a moved-value allocation is rejected. A step that ends at a write,
+    /// or at an allocation that had a Retain, needs none.
     StepEnd,
 }
 
@@ -347,6 +351,17 @@ mod tests {
             check_step_order(&count_pass, class),
             Err(OrderViolation { index: 4, .. })
         ));
+        // Without the step end, a write into existing capacity after a moved
+        // value's allocation is rejected.
+        let boxed_then_write = [
+            Fake::Work,
+            Fake::Reserve(8),
+            Fake::Allocate,
+            Fake::Work,
+            Fake::Initialize(4),
+            Fake::Write,
+        ];
+        assert!(check_step_order(&boxed_then_write, class).is_err());
         // A moved value's allocation, then a step that ends it first, passes.
         let moved_then_write = [
             Fake::Work,
