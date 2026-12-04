@@ -147,6 +147,8 @@ pub struct OrderViolation {
 /// - a Retain never arrives while a Capacity is pending, whatever Work lies
 ///   between them, so Capacity before Retain (the count-pass order) fails;
 /// - a write follows its Work and its Retain and ends the step.
+/// - a step with Capacity and no Retain ends at its allocation, taking its
+///   Work with it;
 ///
 /// A step with Capacity and no Retain is valid when it never writes (a moved
 /// value).
@@ -174,6 +176,11 @@ pub fn check_step_order<Ev>(
                     return fail("allocation before its Capacity event");
                 }
                 capacity = false;
+                if !retain {
+                    // A step with no new length never writes: it ends here and
+                    // its Work does not carry into the next step.
+                    work = false;
+                }
             }
             StepClass::Write => {
                 if !retain {
@@ -338,6 +345,20 @@ mod tests {
         ];
         assert!(check_step_order(&no_work, class).is_err());
         // The removed count-pass order: capacity first, then work and retain.
+        // A moved-value step ends at its allocation; the next step needs its own Work.
+        let moved_then_write = [
+            Fake::Work,
+            Fake::Reserve(8),
+            Fake::Allocate,
+            Fake::Initialize(4),
+            Fake::Reserve(4),
+            Fake::Allocate,
+            Fake::Write,
+        ];
+        assert!(matches!(
+            check_step_order(&moved_then_write, class),
+            Err(OrderViolation { index: 6, .. })
+        ));
         let count_pass = [
             Fake::Reserve(64),
             Fake::Work,
