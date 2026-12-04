@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Exact retained-storage admission for clock-place references (FR-415).
+#![cfg(feature = "json-object")]
 
 use filament_exact::{
     ClockPlaceReference, ClockPlaceReferenceError, NodeKey, PathSegment, Reservation,
