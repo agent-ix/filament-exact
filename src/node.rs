@@ -1447,10 +1447,12 @@ impl NodeKey {
 
     /// Render the original `Display` form under the caller's funding.
     ///
-    /// The bytes equal `to_string()`. The private worklist and the output
-    /// request work, actual initialized length and block growth, in that
-    /// order, before each native action; the caller's first refusal returns
-    /// as `Policy` and no later request follows.
+    /// The bytes equal `to_string()`. Each worklist pop requests `Work`. Each
+    /// worklist push requests `Work`, the initialized length, then any block
+    /// growth. Each output write requests the initialized length, then any
+    /// block growth, then the copy's `Work` after the allocation and before
+    /// the write. The caller's first refusal returns as `Policy` and no later
+    /// request follows.
     #[implements("FR-420-AC-1", "FR-420-AC-2", "FR-420-AC-3", "FR-420-AC-4")]
     pub fn display_with_funding<E>(
         &self,

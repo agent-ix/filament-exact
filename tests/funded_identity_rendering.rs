@@ -3,7 +3,7 @@
 #![cfg(feature = "funding-replay")]
 
 use filament_exact::funding_replay::{
-    assert_deny_each, assert_limit_sweep, assert_step_order, record_all_permit, Gate, StepClass,
+    assert_deny_each, assert_limit_sweep, record_all_permit, Gate,
 };
 use filament_exact::{
     EffectiveId, NodeKey, OriginalDeclarationKey, PathSegment, ValueFundingError,
@@ -78,15 +78,6 @@ fn routes() -> Vec<(&'static str, String, Owner)> {
     routes
 }
 
-fn class(request: &ValueFundingRequest) -> Option<StepClass> {
-    Some(match request {
-        ValueFundingRequest::Work { .. } => StepClass::Work,
-        ValueFundingRequest::InitializeInteger { .. }
-        | ValueFundingRequest::InitializePayload { .. } => StepClass::Retain,
-        ValueFundingRequest::Reserve { .. } => StepClass::Capacity,
-    })
-}
-
 #[trace("FR-420-AC-1")]
 #[test]
 fn all_permit_bytes_equal_ordinary_rendering() {
@@ -108,8 +99,6 @@ fn all_permit_bytes_equal_ordinary_rendering() {
 fn each_denied_event_returns_the_original_error_with_no_later_request() {
     for (name, _, owner) in routes() {
         let all = assert_deny_each(|gate| owner(gate), ValueFundingError::Policy);
-        // Retain precedes the Capacity it serves in every step.
-        assert_step_order(&all.events, class);
         assert!(
             all.events
                 .iter()

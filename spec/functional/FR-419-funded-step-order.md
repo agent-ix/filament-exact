@@ -38,8 +38,9 @@ The operation's result, or the caller's first denial returned as the original er
 | --- | --- | --- |
 | FR-419-AC-1 | For a test owner, with every event permitted the replay helper records the event trace; denying each event index in turn returns the original error, records no later event, and leaves a trace equal to the all-permit prefix. | Test |
 | FR-419-AC-2 | With limits derived from the measured all-permit total, zero and N-1 grants are denied with the original error, and N and N+1 grants succeed with the all-permit outcome. | Test |
-| FR-419-AC-3 | A classifier-based check accepts an owner whose events run Retain then Capacity then write (including Work after allocation and before the copy) and an owner whose moved value has Capacity with no Retain, and rejects an owner that allocates before Capacity, writes before Retain or Work, or requests Capacity before Retain in one step. | Test |
-| FR-419-AC-4 | The replay helper is generic over the caller's event type, is available only behind a feature that does not imply `test-support`, and adds no charging trait, tariff or receipt. | Test |
+| FR-419-AC-3 | A classifier-based check over a trace that carries native allocation and write markers accepts an owner whose events run Retain then Capacity then allocation then Work then write, and an owner whose moved value has Capacity and allocation with no Retain. It rejects an owner that allocates before Capacity, writes before Retain or Work, requests Capacity before Retain with any Work between them (the count-pass order), and the real copy-text, moved-value and funded rendering owners all pass it. | Test |
+| FR-419-AC-4 | An owner step with an impossible count or layout returns Capacity before its first Work, Retain or Capacity event. | Test |
+| FR-419-AC-5 | The replay helper is generic over the caller's event type, is available only behind a feature that does not imply `test-support`, and adds no charging trait, tariff or receipt. | Inspection |
 
 ## Dependencies
 

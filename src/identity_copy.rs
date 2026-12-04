@@ -63,6 +63,8 @@ pub(crate) trait CopyControl<E> {
     fn initialize_payload(&mut self, _bytes: usize) -> Result<(), IdentityCopyError<E>> {
         Ok(())
     }
+    /// Marks a completed native write in a test trace.
+    fn wrote(&mut self) {}
 }
 
 pub(crate) struct LegacyCopy<'a, E> {
@@ -87,6 +89,10 @@ impl<E> CopyControl<E> for LegacyCopy<'_, E> {
 }
 
 impl<E> CopyControl<E> for crate::value_funding::Funding<'_, E> {
+    fn wrote(&mut self) {
+        crate::value_funding::Funding::wrote(self);
+    }
+
     #[implements("FR-418-AC-11")]
     fn initialize_payload(&mut self, bytes: usize) -> Result<(), IdentityCopyError<E>> {
         self.initialize_payload(bytes)
@@ -131,6 +137,7 @@ pub(crate) fn copy_text_controlled<E>(
             .map_err(|_| IdentityCopyError::Allocation { requested })?;
         control.work(crate::length_amount(text.len()))?;
         copy.push_str(text);
+        control.wrote();
     }
     Ok(copy)
 }
@@ -163,5 +170,38 @@ mod tests {
                 requested: max_count * element_size
             })
         );
+    }
+
+    #[cfg(feature = "funding-replay")]
+    #[trace("FR-419-AC-3")]
+    #[test]
+    fn copy_text_and_boxed_owners_keep_step_order_with_native_actions_marked() {
+        use crate::value_funding::{native_trace as trace, Funding};
+        use crate::ValueFundingRequest;
+
+        trace::start();
+        let mut gate = |request: ValueFundingRequest| {
+            trace::event(request);
+            Ok::<(), usize>(())
+        };
+        let mut funding = Funding::new(&mut gate);
+        let copy = copy_text_controlled("copied text", &mut funding).unwrap();
+        assert_eq!(copy, "copied text");
+        let steps = trace::finish();
+        // Initialize, Reserve, allocate, Work, write.
+        assert_eq!(steps.len(), 5);
+        crate::funding_replay::assert_step_order(&steps, trace::class);
+
+        trace::start();
+        let mut gate = |request: ValueFundingRequest| {
+            trace::event(request);
+            Ok::<(), usize>(())
+        };
+        let mut funding = Funding::new(&mut gate);
+        funding.boxed(7_u64).unwrap();
+        let steps = trace::finish();
+        // A moved value: Work, Reserve, allocate; no Retain and no write.
+        assert_eq!(steps.len(), 3);
+        crate::funding_replay::assert_step_order(&steps, trace::class);
     }
 }

@@ -81,9 +81,10 @@ impl EffectiveId {
 
     /// Render the original `Debug` form under the caller's funding.
     ///
-    /// The bytes equal `format!("{:?}")`. Each output write requests work,
-    /// actual initialized length and block growth, in that order, before the
-    /// native action; the caller's first refusal returns as `Policy`.
+    /// The bytes equal `format!("{:?}")`. Each output write requests the
+    /// initialized length, then any block growth, then the copy's `Work` after
+    /// the allocation and before the write. The caller's first refusal returns
+    /// as `Policy` and no later request follows.
     #[implements("FR-420-AC-1", "FR-420-AC-2", "FR-420-AC-3", "FR-420-AC-4")]
     pub fn debug_with_funding<E>(
         &self,

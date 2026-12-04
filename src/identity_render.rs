@@ -95,6 +95,7 @@ impl<E> Funded<'_, '_, E> {
         self.funding
             .work(crate::accounting::length_amount(text.len()))?;
         self.out.push_str(text);
+        self.funding.wrote();
         Ok(())
     }
 }
@@ -148,6 +149,7 @@ pub(crate) fn render_funded<E>(
 mod tests {
     use core::cell::Cell;
 
+    use alloc::boxed::Box;
     use alloc::format;
     use alloc::vec::Vec;
     use ix_trace_rs::trace;
@@ -213,6 +215,93 @@ mod tests {
             );
             // The refused block is the last request; nothing follows it.
             assert_eq!(seen, events[..=first]);
+        }
+    }
+
+    fn identity() -> crate::EffectiveId {
+        let root = crate::EffectiveId::new(None, crate::OriginalDeclarationKey::new("p", "Root"));
+        crate::EffectiveId::new(Some(root), crate::OriginalDeclarationKey::new("p", "a\"b"))
+    }
+
+    type Route = Box<
+        dyn Fn(
+            &mut dyn FnMut(ValueFundingRequest) -> Result<(), usize>,
+        ) -> Result<String, ValueFundingError<usize>>,
+    >;
+
+    // Each funded route, run with a gate that logs its events.
+    fn routes() -> Vec<(&'static str, Route)> {
+        vec![
+            (
+                "display",
+                Box::new(|gate| key().display_with_funding(&mut |r| gate(r))),
+            ),
+            (
+                "debug",
+                Box::new(|gate| key().debug_with_funding(&mut |r| gate(r))),
+            ),
+            (
+                "effective",
+                Box::new(|gate| identity().debug_with_funding(&mut |r| gate(r))),
+            ),
+        ]
+    }
+
+    #[cfg(feature = "funding-replay")]
+    #[trace("FR-419-AC-3", "FR-420-AC-2")]
+    #[test]
+    fn funded_rendering_keeps_step_order_with_native_actions_marked() {
+        use crate::value_funding::native_trace as trace;
+        for (name, route) in routes() {
+            trace::start();
+            route(&mut |request| {
+                trace::event(request);
+                Ok(())
+            })
+            .unwrap();
+            let steps = trace::finish();
+            assert!(steps.contains(&trace::Step::Allocate), "{name}");
+            assert!(steps.contains(&trace::Step::Write), "{name}");
+            crate::funding_replay::assert_step_order(&steps, trace::class);
+        }
+    }
+
+    // A caller refusal of a block request is the owner's own form and stops
+    // before the allocation; the native failure above is a different error.
+    #[trace("FR-420-AC-4", "FR-419-AC-1")]
+    #[test]
+    fn a_denied_capacity_request_returns_the_callers_error_and_never_allocates() {
+        use crate::value_funding::native_trace as trace;
+        for (name, route) in routes() {
+            let mut events = Vec::new();
+            route(&mut |request| {
+                events.push(request);
+                Ok(())
+            })
+            .unwrap();
+            for (denied, event) in events.iter().enumerate() {
+                if !matches!(event, ValueFundingRequest::Reserve { .. }) {
+                    continue;
+                }
+                trace::start();
+                let mut seen = 0;
+                let result = route(&mut |request| {
+                    trace::event(request);
+                    seen += 1;
+                    if seen == denied + 1 {
+                        Err(7)
+                    } else {
+                        Ok(())
+                    }
+                });
+                let steps = trace::finish();
+                assert_eq!(result, Err(IdentityCopyError::Policy(7)), "{name} {denied}");
+                assert_eq!(
+                    steps.last(),
+                    Some(&trace::Step::Event(*event)),
+                    "{name}: nothing follows the refused block, so it is never allocated"
+                );
+            }
         }
     }
 }

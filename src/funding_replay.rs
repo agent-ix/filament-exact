@@ -139,37 +139,36 @@ pub struct OrderViolation {
 
 /// Check the step-order rule over a trace without fixing one sequence.
 ///
-/// `classify` maps an event to its class, or `None` for an event the rule
-/// does not constrain. The rule: an allocation follows a Capacity event; a
-/// Capacity event follows its step's Retain, never precedes it (a Retain after a
-/// Capacity with work in between starts the next step); a write
-/// follows its Work and its Retain. A step with Capacity and no Retain is
-/// valid when it never writes (a moved value).
+/// `classify` maps an event or native action to its class, or `None` for one
+/// the rule does not constrain. A trace must carry the owner's native
+/// [`StepClass::Allocate`] and [`StepClass::Write`] markers, which also end a
+/// step. The rule:
+/// - an allocation follows a Capacity event and consumes it;
+/// - a Retain never arrives while a Capacity is pending, whatever Work lies
+///   between them, so Capacity before Retain (the count-pass order) fails;
+/// - a write follows its Work and its Retain and ends the step.
+///
+/// A step with Capacity and no Retain is valid when it never writes (a moved
+/// value).
 pub fn check_step_order<Ev>(
     trace: &[Ev],
     classify: impl Fn(&Ev) -> Option<StepClass>,
 ) -> Result<(), OrderViolation> {
-    let (mut work, mut retain, mut capacity, mut worked_since) = (false, false, false, false);
+    let (mut work, mut retain, mut capacity) = (false, false, false);
     for (index, event) in trace.iter().enumerate() {
         let Some(class) = classify(event) else {
             continue;
         };
         let fail = |rule| Err(OrderViolation { index, rule });
         match class {
-            StepClass::Work => {
-                work = true;
-                worked_since = true;
-            }
+            StepClass::Work => work = true,
             StepClass::Retain => {
-                if capacity && !worked_since {
+                if capacity {
                     return fail("Retain must precede the Capacity it serves");
                 }
                 retain = true;
             }
-            StepClass::Capacity => {
-                capacity = true;
-                worked_since = false;
-            }
+            StepClass::Capacity => capacity = true,
             StepClass::Allocate => {
                 if !capacity {
                     return fail("allocation before its Capacity event");
@@ -338,5 +337,17 @@ mod tests {
             Fake::Write,
         ];
         assert!(check_step_order(&no_work, class).is_err());
+        // The removed count-pass order: capacity first, then work and retain.
+        let count_pass = [
+            Fake::Reserve(64),
+            Fake::Work,
+            Fake::Initialize(4),
+            Fake::Allocate,
+            Fake::Write,
+        ];
+        assert!(matches!(
+            check_step_order(&count_pass, class),
+            Err(OrderViolation { index: 2, .. })
+        ));
     }
 }

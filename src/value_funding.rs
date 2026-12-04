@@ -300,6 +300,8 @@ impl<'a, E> Funding<'a, E> {
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn block(&mut self, bytes: usize) -> Result<(), ValueFundingError<E>> {
         (self.policy)(ValueFundingRequest::Reserve { bytes }).map_err(IdentityCopyError::Policy)?;
+        #[cfg(test)]
+        native_trace::allocate();
         if !(self.native)(bytes) {
             return Err(IdentityCopyError::Allocation { requested: bytes });
         }
@@ -320,6 +322,8 @@ impl<'a, E> Funding<'a, E> {
         // Admit that finite copy bound before asking for the new block.
         self.work(crate::accounting::length_amount(values.len()))?;
         (self.policy)(ValueFundingRequest::Reserve { bytes }).map_err(IdentityCopyError::Policy)?;
+        #[cfg(test)]
+        native_trace::allocate();
         if !(self.native)(bytes) {
             return Err(IdentityCopyError::Allocation { requested: bytes });
         }
@@ -395,26 +399,26 @@ impl<'a, E> Funding<'a, E> {
     ) -> Result<(), ValueFundingError<E>> {
         self.prepare_push(values)?;
         values.push(value);
+        self.wrote();
         Ok(())
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    /// Marks a completed native write in a test trace; nothing in production.
+    pub(crate) fn wrote(&self) {
+        #[cfg(test)]
+        native_trace::write();
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-419-AC-4")]
     pub(crate) fn prepare_push<T>(
         &mut self,
         values: &mut Vec<T>,
     ) -> Result<(), ValueFundingError<E>> {
+        // Count and layout come before any event of the step (FR-419-4).
+        let (bytes, grown) = push_plan::<T>(values.len(), values.capacity()).map_err(retype)?;
         self.work(1)?;
-        let bytes = array_bytes::<T>(1).map_err(retype)?;
         self.initialize_payload(bytes)?;
-        if values.len() == values.capacity() {
-            let capacity =
-                values
-                    .len()
-                    .max(2)
-                    .checked_mul(2)
-                    .ok_or(IdentityCopyError::Capacity {
-                        requested: usize::MAX,
-                    })?;
+        if let Some(capacity) = grown {
             self.reserve(values, capacity)?;
         }
         Ok(())
@@ -691,4 +695,121 @@ mod tests {
         );
         assert!(left > right);
     }
+
+    #[trace("FR-419-AC-4")]
+    #[test]
+    fn push_checks_count_and_layout_before_its_first_event() {
+        // A full vector whose doubled count overflows, and one whose doubled
+        // block is an impossible layout, are refused by the plan that
+        // `prepare_push` computes before its first event.
+        assert!(matches!(
+            push_plan::<u64>(usize::MAX, usize::MAX),
+            Err(IdentityCopyError::Capacity { .. })
+        ));
+        let half = isize::MAX as usize / 8;
+        assert!(matches!(
+            push_plan::<u64>(half, half),
+            Err(IdentityCopyError::Capacity { .. })
+        ));
+        assert_eq!(push_plan::<u64>(3, 8), Ok((8, None)));
+        assert_eq!(push_plan::<u64>(0, 0), Ok((8, Some(4))));
+        let mut values: Vec<u64> = Vec::new();
+        let mut events = Vec::new();
+        let mut policy = |event| {
+            events.push(event);
+            Ok::<(), ()>(())
+        };
+        Funding::new(&mut policy).prepare_push(&mut values).unwrap();
+        assert!(matches!(
+            events.first(),
+            Some(ValueFundingRequest::Work { .. })
+        ));
+    }
+}
+
+/// A thread-local log of caller events and native actions, so tests can check
+/// step order on real owners (FR-419).
+#[cfg(test)]
+pub(crate) mod native_trace {
+    use alloc::vec::Vec;
+    use core::cell::RefCell;
+
+    use super::ValueFundingRequest;
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub(crate) enum Step {
+        Event(ValueFundingRequest),
+        Allocate,
+        Write,
+    }
+
+    std::thread_local! {
+        static LOG: RefCell<Option<Vec<Step>>> = const { RefCell::new(None) };
+    }
+
+    fn push(step: Step) {
+        LOG.with(|log| {
+            if let Some(log) = log.borrow_mut().as_mut() {
+                log.push(step);
+            }
+        });
+    }
+
+    pub(crate) fn allocate() {
+        push(Step::Allocate);
+    }
+
+    pub(crate) fn write() {
+        push(Step::Write);
+    }
+
+    pub(crate) fn event(request: ValueFundingRequest) {
+        push(Step::Event(request));
+    }
+
+    /// Start recording on this thread, discarding any earlier log.
+    pub(crate) fn start() {
+        LOG.with(|log| *log.borrow_mut() = Some(Vec::new()));
+    }
+
+    /// Stop recording and return the log.
+    pub(crate) fn finish() -> Vec<Step> {
+        LOG.with(|log| log.borrow_mut().take().unwrap_or_default())
+    }
+
+    #[cfg(feature = "funding-replay")]
+    pub(crate) fn class(step: &Step) -> Option<crate::funding_replay::StepClass> {
+        use crate::funding_replay::StepClass;
+        Some(match step {
+            Step::Event(ValueFundingRequest::Work { .. }) => StepClass::Work,
+            Step::Event(
+                ValueFundingRequest::InitializeInteger { .. }
+                | ValueFundingRequest::InitializePayload { .. },
+            ) => StepClass::Retain,
+            Step::Event(ValueFundingRequest::Reserve { .. }) => StepClass::Capacity,
+            Step::Allocate => StepClass::Allocate,
+            Step::Write => StepClass::Write,
+        })
+    }
+}
+
+/// The bytes of one new element and the doubled capacity when the vector is
+/// full, with count and layout checked before any funding event.
+#[implements("FR-419-AC-4")]
+fn push_plan<T>(
+    len: usize,
+    capacity: usize,
+) -> Result<(usize, Option<usize>), IdentityCopyError<Infallible>> {
+    let bytes = array_bytes::<T>(1)?;
+    if len != capacity {
+        return Ok((bytes, None));
+    }
+    let grown = len
+        .max(2)
+        .checked_mul(2)
+        .ok_or(IdentityCopyError::Capacity {
+            requested: usize::MAX,
+        })?;
+    array_bytes::<T>(grown)?;
+    Ok((bytes, Some(grown)))
 }
