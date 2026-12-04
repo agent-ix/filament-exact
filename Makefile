@@ -44,6 +44,7 @@ lint:
 	$(CARGO) clippy --all-targets -- -D warnings
 	$(CARGO) clippy --all-targets --features test-support -- -D warnings
 	$(CARGO) clippy --all-targets --features funding-replay -- -D warnings
+	$(CARGO) clippy --all-targets --features json-object -- -D warnings
 	$(CARGO) clippy --lib --target $(NO_STD_TARGET) -- -D warnings
 
 .PHONY: test
@@ -51,6 +52,7 @@ test:
 	$(CARGO) test
 	$(CARGO) test --features test-support
 	$(CARGO) test --features funding-replay
+	$(CARGO) test --features json-object
 
 # The exhaustive pair sweep of FR-401-AC-8; not part of `make ci`.
 .PHONY: test-exhaustive
