@@ -23,6 +23,6 @@ Verify FR-412-AC-1 through FR-412-AC-4: the name, order and cumulativity of `Lim
 ## Expected Results
 
 1. `live_occurrences`; unequal to `ValueOccurrences`; ordered after `ResultUnits`; not cumulative.
-2. `ALL` is the ten `ScalarLimitsV1` counters in field order without `LiveOccurrences`; `from_code("live_occurrences")` is `None` and every `ALL` spelling reads back to its kind.
+2. `ALL` is the eleven `ScalarLimitsV1` counters in field order without `LiveOccurrences`; `from_code("live_occurrences")` is `None` and every `ALL` spelling reads back to its kind.
 3. Both vectors equal the vector built without the entry, `amount` is 0, the charge is granted and `consumed` is 0.
 4. The record is constructed, carried, and reads back `LiveOccurrences`, 1,048,576, 1,048,576, 2 and `FunctionCall`.
