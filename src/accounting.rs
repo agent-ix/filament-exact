@@ -445,11 +445,13 @@ pub enum ChargePoint {
     /// `model.candidate`: caller-owned candidate generation and canonical plan policy key work
     /// and capacity retention.
     ModelCandidate,
+    /// `projection.retain`.
+    ProjectionRetain,
 }
 
 impl ChargePoint {
     /// Every named point, grouped by family in normative order.
-    pub const ALL: [Self; 66] = [
+    pub const ALL: [Self; 67] = [
         Self::DecimalOperands,
         Self::DecimalScaleExpansion,
         Self::DecimalArithmetic,
@@ -516,9 +518,11 @@ impl ChargePoint {
         Self::FrameWrite,
         Self::FrameRedefinesLink,
         Self::ModelCandidate,
+        Self::ProjectionRetain,
     ];
 
     /// Normative identifier.
+    #[implements("FR-368-AC-1")]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::DecimalOperands => "decimal.operands",
@@ -587,6 +591,7 @@ impl ChargePoint {
             Self::FrameWrite => "frame.write",
             Self::FrameRedefinesLink => "frame.redefines-link",
             Self::ModelCandidate => "model.candidate",
+            Self::ProjectionRetain => "projection.retain",
         }
     }
 

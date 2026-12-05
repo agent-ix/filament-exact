@@ -62,6 +62,26 @@ fn a_projection_addition_reaching_the_limit_exactly_is_admitted() {
     assert_eq!(fresh.consumed(LimitKind::ProjectionBytes), 0);
 }
 
+#[trace("FR-359-AC-24", "FR-359-AC-25", "FR-368-AC-1", "FR-368-AC-3")]
+#[test]
+fn projection_retention_uses_its_normative_charge_point() {
+    let mut meter = Meter::new(limits(4));
+    meter
+        .charge(Charge::new(ChargePoint::ProjectionRetain).projection_bytes(3))
+        .unwrap();
+    assert_eq!(meter.consumed(LimitKind::ProjectionBytes), 3);
+
+    let denial = refusal(
+        &mut meter,
+        Charge::new(ChargePoint::ProjectionRetain).projection_bytes(2),
+    );
+    assert_eq!(denial.charge_point, ChargePoint::ProjectionRetain);
+    assert_eq!(denial.charge_point.as_str(), "projection.retain");
+    assert_eq!(denial.limit_kind, LimitKind::ProjectionBytes);
+    assert_eq!(denial.consumed, 3);
+    assert_eq!(denial.next_charge, Integer::from(2_u64));
+}
+
 #[trace("FR-359-AC-25")]
 #[test]
 fn one_over_the_limit_is_refused_with_the_denied_addition() {
