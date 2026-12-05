@@ -569,6 +569,10 @@ fn charge_point_vocabulary_is_unique_and_round_trips() {
             ChargePoint::FrameRedefinesLink
         ));
         assert!(matches!(ChargePoint::ALL[65], ChargePoint::ModelCandidate));
+        assert!(matches!(
+            ChargePoint::ALL[66],
+            ChargePoint::ProjectionRetain
+        ));
     };
     let mut seen = HashSet::new();
     for point in ChargePoint::ALL {
@@ -639,13 +643,14 @@ fn charge_point_vocabulary_is_unique_and_round_trips() {
             ChargePoint::FrameWrite => "frame.write",
             ChargePoint::FrameRedefinesLink => "frame.redefines-link",
             ChargePoint::ModelCandidate => "model.candidate",
+            ChargePoint::ProjectionRetain => "projection.retain",
         };
         assert!(seen.insert(point), "duplicate {point:?}");
         assert_eq!(point.as_str(), name);
         assert_eq!(ChargePoint::from_code(name), Some(point));
     }
-    assert_eq!(seen.len(), 66);
-    assert_eq!(ChargePoint::ALL.len(), 66);
+    assert_eq!(seen.len(), 67);
+    assert_eq!(ChargePoint::ALL.len(), 67);
     assert_eq!(ChargePoint::FrameWrite.as_str(), "frame.write");
     assert_eq!(
         ChargePoint::FrameRedefinesLink.as_str(),
