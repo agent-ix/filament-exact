@@ -68,10 +68,14 @@ fn check() {
     );
     let mut cell = MeterCell {
         limits: limits(limit_values),
-        consumed,
+        consumed: widen(consumed),
         admissions,
     };
-    let cell_admitted = cell.try_charge(work, results, first, second);
+    let cell_admitted = cell.try_charge(work, results, 0, first, second);
+    named!(
+        cell.consumed[10] == 0,
+        "cell projection_bytes stays untouched"
+    );
     named!(
         cell_admitted == expected.is_ok(),
         "meter cell admission matches independent transition"
@@ -375,7 +379,7 @@ fn units_injection_cancellation_preserves_occurrence_and_saturation() {
         .with_injected_denial(denial);
     meter.counters.denied_point_admissions = count;
     meter.counters.admissions = admissions;
-    meter.counters.consumed = consumed;
+    meter.counters.consumed = widen(consumed);
     let before = consumed;
     let charge = UnitsCharge {
         point,

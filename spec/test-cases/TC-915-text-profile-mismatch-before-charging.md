@@ -14,7 +14,7 @@ Verify [FR-367](../functional/FR-367-text-profile-mismatch-before-charging.md) t
 
 ## Test Procedure
 
-Admit "a" independently as Nfc and BinaryUtf8. Snapshot a fresh comparison meter with all limits zero, then call public compare_text with Equal. Inspect the exact IllTyped cause, all ten consumed counters, admissions and test-support log state.
+Admit "a" independently as Nfc and BinaryUtf8. Snapshot a fresh comparison meter with all limits zero, then call public compare_text with Equal. Inspect the exact IllTyped cause, all eleven consumed counters, admissions and test-support log state.
 
 ## Expected Results
 

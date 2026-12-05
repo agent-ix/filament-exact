@@ -55,10 +55,11 @@ fn a_projection_addition_reaching_the_limit_exactly_is_admitted() {
     assert!(LimitKind::ProjectionBytes.is_cumulative());
 
     // A size request naming the cumulative counter is validated, never a high-water mark.
-    meter
+    let mut fresh = Meter::new(limits(10));
+    fresh
         .charge(Charge::new(POINT).size(LimitKind::ProjectionBytes, 3))
         .unwrap();
-    assert_eq!(meter.consumed(LimitKind::ProjectionBytes), 10);
+    assert_eq!(fresh.consumed(LimitKind::ProjectionBytes), 0);
 }
 
 #[trace("FR-359-AC-25")]
@@ -119,6 +120,21 @@ fn a_refused_projection_charge_changes_nothing() {
     assert_eq!(meter, before);
     assert_eq!(counters(&meter), counters_before);
     assert_eq!(meter.admission_count(), 1);
+
+    // A pending later named denial does not advance on this ordinary refusal.
+    let injected = filament_exact::InjectedDenial {
+        point: POINT,
+        occurrence: core::num::NonZeroU64::new(3).unwrap(),
+    };
+    let mut pending = Meter::new(limits(10)).with_injected_denial(injected);
+    pending.charge(Charge::new(POINT)).unwrap();
+    let before = pending.clone();
+    let denial = refusal(&mut pending, Charge::new(POINT).projection_bytes(11));
+    assert_eq!(denial.limit_kind, LimitKind::ProjectionBytes);
+    assert_eq!(pending, before);
+    pending.charge(Charge::new(POINT)).unwrap();
+    let injected_denial = refusal(&mut pending, Charge::new(POINT));
+    assert_eq!(injected_denial.limit_kind, LimitKind::WorkUnits);
 }
 
 #[trace("FR-359-AC-27")]
