@@ -15,6 +15,7 @@ fn limits(values: [u64; 10]) -> ScalarLimits {
         value_occurrences: values[7],
         work_units: values[8],
         result_units: values[9],
+        projection_bytes: u64::MAX,
     }
 }
 
@@ -27,7 +28,9 @@ fn check(
 ) {
     let point = ChargePoint::FunctionCall;
     let mut direct = Meter::new(limits(limits_array));
-    direct.counters.consumed = consumed;
+    let mut full = [0; LimitKind::COUNT];
+    full[..10].copy_from_slice(&consumed);
+    direct.counters.consumed = full;
     direct.counters.admissions = u64::MAX - 1;
     let mut adapter = direct.clone();
     let mut general = direct.clone();
@@ -75,7 +78,7 @@ fn check(
     }
     match (actual, expected) {
         (Ok(()), Ok(output)) => {
-            assert_eq!(direct.counters.consumed, output);
+            assert_eq!(direct.counters.consumed[..10], output);
             assert_eq!(direct.admission_count(), u64::MAX);
         }
         (Err(actual), Err(expected)) => {
@@ -84,7 +87,7 @@ fn check(
             assert_eq!(actual.consumed, expected.consumed);
             assert_eq!(actual.next_charge.to_u64(), Some(expected.next));
             assert_eq!(actual.charge_point, expected.point);
-            assert_eq!(direct.counters.consumed, consumed);
+            assert_eq!(direct.counters.consumed[..10], consumed);
             assert_eq!(direct.admission_count(), u64::MAX - 1);
         }
         _ => panic!("common charge disagrees with independent transition"),

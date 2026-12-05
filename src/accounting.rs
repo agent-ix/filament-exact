@@ -2,8 +2,8 @@
 //! `filament.value.accounting/v1`: `u64` limits, named ordered charge points and
 //! the exact incomplete record.
 //!
-//! Semantic-size counters record a high-water maximum; `work_units` and
-//! `result_units` are cumulative. Every charge is atomic: the first
+//! Semantic-size counters record a high-water maximum; `work_units`,
+//! `result_units` and `projection_bytes` are cumulative. Every charge is atomic: the first
 //! unavailable counter, in the order written in its definition row, returns
 //! [`Incomplete`] and nothing is consumed.
 //!
@@ -84,18 +84,20 @@ pub struct ScalarLimits {
     pub work_units: u64,
     /// Maximum cumulative retained result units.
     pub result_units: u64,
+    /// Maximum cumulative retained projection bytes.
+    pub projection_bytes: u64,
 }
 
 /// Version of the stable generated-code meter cell layout.
-pub const METER_CELL_LAYOUT_VERSION: u32 = 1;
+pub const METER_CELL_LAYOUT_VERSION: u32 = 2;
 
 /// Number of scalar counters in [`ScalarLimitsV1`](ScalarLimits).
-pub const METER_CELL_COUNTER_COUNT: usize = 10;
+pub const METER_CELL_COUNTER_COUNT: usize = 11;
 
 /// Stable fixed-size counter state used by common charges and generated code.
 ///
 /// The `repr(C)` layout is versioned by [`METER_CELL_LAYOUT_VERSION`]. The
-/// fields are ordered as the ten `ScalarLimitsV1` limits, the ten consumed
+/// fields are ordered as the eleven `ScalarLimitsV1` limits, the eleven consumed
 /// counters in the same order, then the admission count. Generated code may
 /// read and update this cell directly only while it holds the mutable borrow
 /// returned by [`Meter::cell_mut`]. It must preserve `try_charge`'s atomic
@@ -106,9 +108,9 @@ pub const METER_CELL_COUNTER_COUNT: usize = 10;
 #[repr(C)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MeterCell {
-    /// The ten configured scalar limits in `ScalarLimitsV1` field order.
+    /// The eleven configured scalar limits in `ScalarLimitsV1` field order.
     pub limits: ScalarLimits,
-    /// The ten consumed counters in `ScalarLimitsV1` field order.
+    /// The eleven consumed counters in `ScalarLimitsV1` field order.
     pub consumed: [u64; METER_CELL_COUNTER_COUNT],
     /// Successfully admitted charge count, saturating at `u64::MAX`.
     pub admissions: u64,
@@ -121,12 +123,13 @@ impl MeterCell {
     /// Try one common fixed-size charge without allocating or changing state
     /// on refusal. The two optional size requests are inspected in request-
     /// proportional work; `false` leaves the entire cell unchanged.
-    #[implements("FR-359-AC-22")]
+    #[implements("FR-359-AC-22", "FR-359-AC-28")]
     #[inline]
     pub fn try_charge(
         &mut self,
         work_units: u64,
         result_units: u64,
+        projection_bytes: u64,
         first: Option<(LimitKind, u64)>,
         second: Option<(LimitKind, u64)>,
     ) -> bool {
@@ -150,6 +153,12 @@ impl MeterCell {
         else {
             return false;
         };
+        let Some(projection) = self.consumed[LimitKind::ProjectionBytes.index()]
+            .checked_add(projection_bytes)
+            .filter(|total| *total <= self.limits.projection_bytes)
+        else {
+            return false;
+        };
 
         for request in requests.into_iter().flatten() {
             let (kind, amount) = request;
@@ -159,6 +168,7 @@ impl MeterCell {
             }
         }
         self.consumed[LimitKind::WorkUnits.index()] = work;
+        self.consumed[LimitKind::ProjectionBytes.index()] = projection;
         self.consumed[LimitKind::ResultUnits.index()] = results;
         self.admissions = self.admissions.saturating_add(1);
         true
@@ -192,13 +202,15 @@ pub enum LimitKind {
     WorkUnits,
     /// `result_units`.
     ResultUnits,
+    /// `projection_bytes`.
+    ProjectionBytes,
     /// `live_occurrences`, a high-water limit enforced by an evaluation session.
     LiveOccurrences,
 }
 
 impl LimitKind {
     /// Every counter in `ScalarLimitsV1` member order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::IntegerBits,
         Self::DecimalDigits,
         Self::ScaleExpansion,
@@ -209,6 +221,7 @@ impl LimitKind {
         Self::ValueOccurrences,
         Self::WorkUnits,
         Self::ResultUnits,
+        Self::ProjectionBytes,
     ];
 
     /// Normative member name.
@@ -224,18 +237,24 @@ impl LimitKind {
             Self::ValueOccurrences => "value_occurrences",
             Self::WorkUnits => "work_units",
             Self::ResultUnits => "result_units",
+            Self::ProjectionBytes => "projection_bytes",
             Self::LiveOccurrences => "live_occurrences",
         }
     }
 
     /// Resolve an exact `ScalarLimitsV1` member spelling.
+    #[implements("FR-359-AC-29")]
     pub fn from_code(code: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.as_str() == code)
     }
 
     /// Whether this counter is cumulative rather than a high-water size.
+    #[implements("FR-359-AC-24", "FR-359-AC-29")]
     pub fn is_cumulative(self) -> bool {
-        matches!(self, Self::WorkUnits | Self::ResultUnits)
+        matches!(
+            self,
+            Self::WorkUnits | Self::ResultUnits | Self::ProjectionBytes
+        )
     }
 
     /// The number of counters; every per-counter array is sized from it.
@@ -253,6 +272,7 @@ impl LimitKind {
             Self::ValueOccurrences => 7,
             Self::WorkUnits => 8,
             Self::ResultUnits => 9,
+            Self::ProjectionBytes => 10,
             // This session limit stays outside `ALL`; public readers and
             // request constructors special-case it before indexing arrays.
             Self::LiveOccurrences => usize::MAX,
@@ -271,6 +291,7 @@ impl LimitKind {
             Self::ValueOccurrences => limits.value_occurrences,
             Self::WorkUnits => limits.work_units,
             Self::ResultUnits => limits.result_units,
+            Self::ProjectionBytes => limits.projection_bytes,
             Self::LiveOccurrences => 0,
         }
     }
@@ -682,6 +703,7 @@ impl CommonCharge {
             },
             work_units: ChargeAmount::Units(self.work_units),
             result_units: ChargeAmount::Units(self.result_units),
+            projection_bytes: ChargeAmount::Units(0),
         }
     }
 }
@@ -691,6 +713,7 @@ struct GeneralCharge {
     sizes: InlineSizes,
     work_units: ChargeAmount,
     result_units: ChargeAmount,
+    projection_bytes: ChargeAmount,
 }
 
 impl PartialEq for Charge {
@@ -719,6 +742,7 @@ impl fmt::Debug for Charge {
                 .field("sizes", &value.sizes)
                 .field("work_units", &value.work_units)
                 .field("result_units", &value.result_units)
+                .field("projection_bytes", &value.projection_bytes)
                 .finish()
         };
         match &self.storage {
@@ -1012,6 +1036,32 @@ impl Charge {
             None => self.set_exact(amount, true),
         }
     }
+
+    /// A `projection_bytes` addition. The charge takes the general storage, so
+    /// it never reaches the units-only fast path.
+    #[implements("FR-359-AC-24")]
+    pub fn projection_bytes(self, amount: u64) -> Self {
+        self.set_projection(ChargeAmount::Units(amount))
+    }
+
+    /// A `projection_bytes` addition that may exceed `u64::MAX`.
+    #[implements("FR-359-AC-27")]
+    pub fn exact_projection_bytes(self, amount: Integer) -> Self {
+        match amount.to_u64() {
+            Some(units) => self.set_projection(ChargeAmount::Units(units)),
+            None => self.set_projection(ChargeAmount::Exact(amount)),
+        }
+    }
+
+    fn set_projection(self, amount: ChargeAmount) -> Self {
+        let point = self.point;
+        let mut general = self.into_general();
+        general.projection_bytes = amount;
+        Self {
+            point,
+            storage: ChargeStorage::General(general),
+        }
+    }
 }
 
 /// One admitted charge's point and actual per-admission semantic-size maxima.
@@ -1068,7 +1118,7 @@ impl AdmittedCharge {
             LimitKind::NormalizedScalars => &mut self.normalized_scalars,
             LimitKind::UnitEdges => &mut self.unit_edges,
             LimitKind::ValueOccurrences => &mut self.value_occurrences,
-            LimitKind::WorkUnits | LimitKind::ResultUnits => return,
+            LimitKind::WorkUnits | LimitKind::ResultUnits | LimitKind::ProjectionBytes => return,
             LimitKind::LiveOccurrences => return,
         };
         *slot = Some(slot.map_or(amount, |previous| previous.max(amount)));
@@ -1096,7 +1146,7 @@ impl ChargeAccounting {
         }
     }
 
-    /// The accumulated amount for one of the ten scalar limit kinds.
+    /// The accumulated amount for one of the eleven scalar limit kinds.
     pub fn amount(&self, kind: LimitKind) -> u64 {
         if kind == LimitKind::LiveOccurrences {
             return 0;
@@ -1125,6 +1175,8 @@ pub struct ChargeEvent {
     pub work_units: Integer,
     /// Requested result increment, including on denial.
     pub result_units: Integer,
+    /// Requested projection-byte increment, including on denial.
+    pub projection_bytes: Integer,
     /// Work availability request when it differs from the committed increment.
     pub work_reservation: Option<Integer>,
     /// Result availability request when it differs from the committed increment.
@@ -1463,6 +1515,7 @@ impl WorkScope {
                 value_occurrences: self.limits.value_occurrences.min(limits.value_occurrences),
                 work_units: self.limits.work_units.min(limits.work_units),
                 result_units: self.limits.result_units.min(limits.result_units),
+                projection_bytes: self.limits.projection_bytes.min(limits.projection_bytes),
             },
             work: Arc::clone(&self.work),
         }
@@ -1504,7 +1557,7 @@ impl WorkScope {
 
 /// A per-request scalar meter.
 ///
-/// By default, a production meter keeps a count, not an event log. Its ten
+/// By default, a production meter keeps a count, not an event log. Its eleven
 /// consumed counters, limits and admission counts are fixed-size. The meter
 /// optionally holds a fixed-size interval aggregate and a separately enabled,
 /// caller-bounded event capture. It also shares the caller's [`Cancel`] handle.
@@ -1591,7 +1644,7 @@ impl Meter {
     }
 
     /// Return and clear the current interval, leaving capture enabled.
-    /// Returns `None` when disabled; an enabled empty interval has ten zeros.
+    /// Returns `None` when disabled; an enabled empty interval has eleven zeros.
     pub fn take_charge_accounting(&mut self) -> Option<ChargeAccounting> {
         self.charge_accounting
             .as_mut()
@@ -1654,7 +1707,7 @@ impl Meter {
             return Ok(Some(None));
         }
         let mut sizes = Vec::new();
-        let (work_units, result_units) = match &charge.storage {
+        let (work_units, result_units, projection_bytes) = match &charge.storage {
             ChargeStorage::Common(common) => {
                 for (kind, amount) in common.sizes {
                     funding.work(1)?;
@@ -1664,6 +1717,7 @@ impl Meter {
                 (
                     funding.integer_units(common.work_units)?,
                     funding.integer_units(common.result_units)?,
+                    funding.integer_units(0)?,
                 )
             }
             ChargeStorage::General(general) => {
@@ -1675,6 +1729,7 @@ impl Meter {
                 (
                     general.work_units.integer_funded(funding)?,
                     general.result_units.integer_funded(funding)?,
+                    general.projection_bytes.integer_funded(funding)?,
                 )
             }
         };
@@ -1691,6 +1746,7 @@ impl Meter {
             point: charge.point,
             work_units,
             result_units,
+            projection_bytes,
             work_reservation: None,
             result_reservation: None,
             sizes,
@@ -1876,6 +1932,7 @@ impl Meter {
                 if self.counters.cell.try_charge(
                     units.work,
                     units.results,
+                    0,
                     units.first,
                     units.second,
                 ) {
@@ -1947,6 +2004,9 @@ impl Meter {
     #[implements(
         "FR-359-AC-8",
         "FR-359-AC-23",
+        "FR-359-AC-25",
+        "FR-359-AC-26",
+        "FR-359-AC-27",
         "FR-418-AC-2",
         "FR-418-AC-3",
         "FR-418-AC-9"
@@ -1999,11 +2059,13 @@ impl Meter {
             };
             let work = cumulative(LimitKind::WorkUnits, general.work_units)?;
             let results = cumulative(LimitKind::ResultUnits, general.result_units)?;
+            let projection = cumulative(LimitKind::ProjectionBytes, general.projection_bytes)?;
             meter.commit_charge(
                 point,
                 sizes,
                 work,
                 results,
+                projection,
                 #[cfg(feature = "test-support")]
                 record,
             );
@@ -2017,15 +2079,16 @@ impl Meter {
         sizes: [Option<u64>; LimitKind::COUNT],
         work: u64,
         results: u64,
+        projection: u64,
         #[cfg(feature = "test-support")] record: AdmittedCharge,
     ) {
-        self.capture_charge(&sizes, work, results);
+        self.capture_charge(&sizes, work, results, projection);
         // Straight-line writes have no trip count independent of requests. A
         // size request naming a cumulative counter is validated above and
         // then superseded by that counter's own total below.
         // Eight high-water kinds, named rather than numbered. The assertion
         // below fails to compile if a counter is added without a write here.
-        const _: () = assert!(LimitKind::COUNT == 8 + 2);
+        const _: () = assert!(LimitKind::COUNT == 8 + 3);
         self.observe_size(
             LimitKind::IntegerBits,
             sizes[LimitKind::IntegerBits.index()],
@@ -2057,6 +2120,7 @@ impl Meter {
         );
         self.counters.consumed[LimitKind::WorkUnits.index()] = work;
         self.counters.consumed[LimitKind::ResultUnits.index()] = results;
+        self.counters.consumed[LimitKind::ProjectionBytes.index()] = projection;
         self.admit(
             point,
             #[cfg(feature = "test-support")]
@@ -2064,7 +2128,13 @@ impl Meter {
         );
     }
 
-    fn capture_charge(&mut self, sizes: &[Option<u64>; LimitKind::COUNT], work: u64, results: u64) {
+    fn capture_charge(
+        &mut self,
+        sizes: &[Option<u64>; LimitKind::COUNT],
+        work: u64,
+        results: u64,
+        projection: u64,
+    ) {
         if let Some(accounting) = &mut self.charge_accounting {
             for kind in LimitKind::ALL {
                 let slot = &mut accounting.amounts[kind.index()];
@@ -2076,6 +2146,9 @@ impl Meter {
                     }
                     LimitKind::ResultUnits => {
                         *slot += results - self.counters.consumed[kind.index()];
+                    }
+                    LimitKind::ProjectionBytes => {
+                        *slot += projection - self.counters.consumed[kind.index()];
                     }
                     LimitKind::IntegerBits
                     | LimitKind::DecimalDigits
@@ -2148,6 +2221,7 @@ impl Meter {
         let work_reservation = funding.add(pairs, &Integer::from(2_u64))?;
         let work_units = funding.integer_units(1)?;
         let result_units = funding.integer_units(0)?;
+        let projection_bytes = funding.integer_units(0)?;
         let result_reservation = funding.integer_units(1)?;
         funding.prepare_push(
             &mut self
@@ -2160,6 +2234,7 @@ impl Meter {
             point: ChargePoint::EqualityPlan,
             work_units,
             result_units,
+            projection_bytes,
             work_reservation: Some(work_reservation),
             result_reservation: Some(result_reservation),
             sizes,
@@ -2254,6 +2329,7 @@ impl Meter {
             &sizes,
             self.counters.consumed[LimitKind::WorkUnits.index()] + 1,
             self.counters.consumed[LimitKind::ResultUnits.index()],
+            self.counters.consumed[LimitKind::ProjectionBytes.index()],
         );
         let slot = &mut self.counters.consumed[kind.index()];
         *slot = (*slot).max(size);
@@ -2458,6 +2534,7 @@ mod tests {
             value_occurrences: u64::MAX,
             work_units: u64::MAX,
             result_units: u64::MAX,
+            projection_bytes: u64::MAX,
         }
     }
 

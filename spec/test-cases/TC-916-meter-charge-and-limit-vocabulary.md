@@ -15,13 +15,13 @@ Verify [FR-368](../functional/FR-368-meter-charge-and-limit-vocabulary.md) throu
 ## Test Procedure
 
 1. For AC-1, exhaustively match every public charge-point variant against an independently authored name expectation; compare the set with `ChargePoint::ALL`, check uniqueness and each `from_code(as_str())`, and reject an unknown spelling. Check that `TemporalVisit` spells `temporal.visit` and is at index 62 after `ModelNavigate` at index 61, without changing entries 0 through 61.
-2. For AC-2, exhaustively match every public limit-kind variant against the named ten-field sequence in `ScalarLimits`; compare with `LimitKind::ALL` and check name uniqueness. Include work before results at the end.
+2. For AC-2, exhaustively match every public limit-kind variant against the named eleven-field sequence in `ScalarLimits`; compare with `LimitKind::ALL` and check name uniqueness. Include work, then results, then projection bytes at the end.
 3. For AC-3, independently enumerate the pre-extension 63 charge-point identities and spellings, then require the appended `FrameWrite` and `FrameRedefinesLink` variants at indices 63 and 64 of an exactly 65-entry `ChargePoint::ALL`. Assert the exact two spellings, their `from_code()` round-trips, refusal of near-miss names, and unchanged first 63 entries. The exhaustive match from step 1 must fail to compile if a new variant lacks a name expectation.
 4. For AC-4, inspect the kernel's public charge-point/meter API and the caller's operation-frame decision path. Identify which component detects writes, follows links, and charges its own frame meter. Confirm its `ModelNormalizationLimits.work_units` counter is independent of the kernel's `ScalarLimits.work_units`, with no new kernel frame traversal or shared counter.
 
 ## Expected Results
 
-Every enum variant occurs once, each spelling is unique and documented, charge points round-trip, unknown points refuse, and limit kinds follow the ten-field order. The temporal-visit point remains after `model.navigate` and before the two ordered frame points. Adding an unaccounted enum variant fails the exhaustive match. The frame caller retains its own traversal, admission and work counter.
+Every enum variant occurs once, each spelling is unique and documented, charge points round-trip, unknown points refuse, and limit kinds follow the eleven-field order. The temporal-visit point remains after `model.navigate` and before the two ordered frame points. Adding an unaccounted enum variant fails the exhaustive match. The frame caller retains its own traversal, admission and work counter.
 
 ## Status
 

@@ -21,6 +21,7 @@ fn limits() -> ScalarLimits {
         value_occurrences: u64::MAX,
         work_units: u64::MAX,
         result_units: u64::MAX,
+        projection_bytes: u64::MAX,
     }
 }
 
@@ -282,6 +283,7 @@ fn text_profile_mismatch_refuses_before_any_comparison_charge() {
         value_occurrences: 0,
         work_units: 0,
         result_units: 0,
+        projection_bytes: 0,
     });
     assert_eq!(
         compare_text(ComparisonOperator::Equal, &left, &right, &mut comparison),

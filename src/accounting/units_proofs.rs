@@ -23,7 +23,15 @@ fn limits(values: [u64; 10]) -> ScalarLimits {
         value_occurrences: values[7],
         work_units: values[8],
         result_units: values[9],
+        projection_bytes: u64::MAX,
     }
+}
+
+/// The ten units counters followed by an untouched `projection_bytes` counter.
+fn widen(consumed: [u64; 10]) -> [u64; 11] {
+    let mut full = [0; 11];
+    full[..10].copy_from_slice(&consumed);
+    full
 }
 
 fn request() -> Option<(LimitKind, u64)> {
@@ -48,7 +56,7 @@ fn check() {
     let results: u64 = kani::any();
     let point = ChargePoint::FunctionCall;
     let mut meter = Meter::new(limits(limit_values));
-    meter.counters.consumed = consumed;
+    meter.counters.consumed = widen(consumed);
     meter.counters.admissions = admissions;
     let expected = reference::transition(
         limit_values,
@@ -60,17 +68,21 @@ fn check() {
     );
     let mut cell = MeterCell {
         limits: limits(limit_values),
-        consumed,
+        consumed: widen(consumed),
         admissions,
     };
-    let cell_admitted = cell.try_charge(work, results, first, second);
+    let cell_admitted = cell.try_charge(work, results, 0, first, second);
+    named!(
+        cell.consumed[10] == 0,
+        "cell projection_bytes stays untouched"
+    );
     named!(
         cell_admitted == expected.is_ok(),
         "meter cell admission matches independent transition"
     );
 
     let mut fast_meter = Meter::new(limits(limit_values));
-    fast_meter.counters.consumed = consumed;
+    fast_meter.counters.consumed = widen(consumed);
     fast_meter.counters.admissions = admissions;
     let mut public_charge = Charge::new(point)
         .set_units(work, false)
@@ -367,7 +379,7 @@ fn units_injection_cancellation_preserves_occurrence_and_saturation() {
         .with_injected_denial(denial);
     meter.counters.denied_point_admissions = count;
     meter.counters.admissions = admissions;
-    meter.counters.consumed = consumed;
+    meter.counters.consumed = widen(consumed);
     let before = consumed;
     let charge = UnitsCharge {
         point,

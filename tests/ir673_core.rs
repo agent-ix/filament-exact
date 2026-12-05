@@ -22,6 +22,7 @@ fn limits() -> ScalarLimits {
         value_occurrences: u64::MAX,
         work_units: u64::MAX,
         result_units: u64::MAX,
+        projection_bytes: u64::MAX,
     }
 }
 
@@ -108,6 +109,7 @@ fn truncated_meter_log_preserves_accounting_and_denial_atomicity() {
     let mut meter = Meter::new(ScalarLimits {
         work_units: 4097,
         result_units: 4097,
+        projection_bytes: 4097,
         ..limits()
     });
     for _ in 0..4097 {
@@ -141,6 +143,7 @@ fn truncated_meter_log_preserves_accounting_and_denial_atomicity() {
 
     let mut result_meter = Meter::new(ScalarLimits {
         result_units: 4097,
+        projection_bytes: 4097,
         ..limits()
     });
     for _ in 0..4097 {
@@ -209,10 +212,13 @@ fn truncated_meter_log_preserves_accounting_and_denial_atomicity() {
 fn meter_uses_field_order_and_all_counters_are_queryable() {
     let point = ChargePoint::FunctionCall;
     let kinds = LimitKind::ALL;
-    let prior = [11, 22, 33, 44, 55, 66, 77, 88, 99, 111];
+    let prior = [11, 22, 33, 44, 55, 66, 77, 88, 99, 111, 122];
     for (position, unavailable) in kinds.into_iter().enumerate() {
         let mut configured = limits();
-        let mut charge = Charge::new(point).work(Integer::from(2_u64)).results(3);
+        let mut charge = Charge::new(point)
+            .work(Integer::from(2_u64))
+            .results(3)
+            .projection_bytes(4);
         let sizes: Vec<_> = if position % 2 == 0 {
             kinds.into_iter().enumerate().take(8).collect()
         } else {
@@ -232,7 +238,10 @@ fn meter_uses_field_order_and_all_counters_are_queryable() {
                     }
                     LimitKind::UnitEdges => configured.unit_edges = prior[index] + 1,
                     LimitKind::ValueOccurrences => configured.value_occurrences = prior[index] + 1,
-                    LimitKind::WorkUnits | LimitKind::ResultUnits | LimitKind::LiveOccurrences => {
+                    LimitKind::WorkUnits
+                    | LimitKind::ResultUnits
+                    | LimitKind::ProjectionBytes
+                    | LimitKind::LiveOccurrences => {
                         unreachable!()
                     }
                 }
@@ -244,11 +253,15 @@ fn meter_uses_field_order_and_all_counters_are_queryable() {
         if position <= 9 {
             configured.result_units = prior[9] + 2;
         }
+        if position <= 10 {
+            configured.projection_bytes = prior[10] + 3;
+        }
         let mut meter = Meter::new(configured);
         let initial = kinds.into_iter().take(8).enumerate().fold(
             Charge::new(point)
                 .work(Integer::from(prior[8]))
-                .results(prior[9]),
+                .results(prior[9])
+                .projection_bytes(prior[10]),
             |charge, (index, kind)| charge.size(kind, prior[index]),
         );
         meter.charge(initial).unwrap();
@@ -265,8 +278,10 @@ fn meter_uses_field_order_and_all_counters_are_queryable() {
                 prior[position] + 1
             } else if position == 8 {
                 100
-            } else {
+            } else if position == 9 {
                 113
+            } else {
+                prior[10] + 3
             }
         );
         assert_eq!(denial.consumed, prior[position]);
@@ -276,6 +291,8 @@ fn meter_uses_field_order_and_all_counters_are_queryable() {
                 2_u64
             } else if position == 9 {
                 3
+            } else if position == 10 {
+                4
             } else {
                 prior[position] + 2
             })
@@ -661,6 +678,7 @@ fn limit_kind_vocabulary_matches_scalar_limit_fields() {
         (LimitKind::ValueOccurrences, "value_occurrences"),
         (LimitKind::WorkUnits, "work_units"),
         (LimitKind::ResultUnits, "result_units"),
+        (LimitKind::ProjectionBytes, "projection_bytes"),
     ];
     assert_eq!(LimitKind::ALL.len(), expected.len());
     for (position, (actual, (kind, name))) in LimitKind::ALL.into_iter().zip(expected).enumerate() {
@@ -675,6 +693,7 @@ fn limit_kind_vocabulary_matches_scalar_limit_fields() {
             LimitKind::ValueOccurrences => 7,
             LimitKind::WorkUnits => 8,
             LimitKind::ResultUnits => 9,
+            LimitKind::ProjectionBytes => 10,
             LimitKind::LiveOccurrences => unreachable!("not a scalar counter"),
         };
         assert_eq!(index, position);

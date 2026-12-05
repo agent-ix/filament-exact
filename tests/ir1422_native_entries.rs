@@ -49,6 +49,7 @@ fn limits() -> ScalarLimits {
         value_occurrences: u64::MAX,
         work_units: u64::MAX,
         result_units: u64::MAX,
+        projection_bytes: u64::MAX,
     }
 }
 fn limited(kind: LimitKind, value: u64) -> ScalarLimits {
@@ -57,6 +58,7 @@ fn limited(kind: LimitKind, value: u64) -> ScalarLimits {
         LimitKind::IntegerBits => l.integer_bits = value,
         LimitKind::WorkUnits => l.work_units = value,
         LimitKind::ResultUnits => l.result_units = value,
+        LimitKind::ProjectionBytes => l.projection_bytes = value,
         _ => {}
     }
     l
@@ -407,6 +409,7 @@ fn boolean_equality_matches_planned_equality_over_boolean_values() {
                         LimitKind::ValueOccurrences => lim.value_occurrences = bound,
                         LimitKind::WorkUnits => lim.work_units = bound,
                         LimitKind::ResultUnits => lim.result_units = bound,
+                        LimitKind::ProjectionBytes => lim.projection_bytes = bound,
                         _ => continue,
                     }
                     assert_eq!(

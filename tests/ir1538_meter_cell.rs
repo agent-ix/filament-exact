@@ -20,6 +20,7 @@ fn limits() -> ScalarLimits {
         value_occurrences: 10,
         work_units: 10,
         result_units: 10,
+        projection_bytes: 10,
     }
 }
 
@@ -70,18 +71,19 @@ fn common_meter_charge_allocates_nothing_and_preserves_atomic_denial() {
 #[cfg(not(feature = "test-support"))]
 #[test]
 fn stable_cell_layout_and_generated_charge_match_meter_state() {
-    assert_eq!(MeterCell::LAYOUT_VERSION, 1);
+    assert_eq!(MeterCell::LAYOUT_VERSION, 2);
     assert_eq!(align_of::<MeterCell>(), align_of::<u64>());
-    assert_eq!(size_of::<MeterCell>(), 21 * size_of::<u64>());
+    assert_eq!(size_of::<MeterCell>(), 23 * size_of::<u64>());
     assert_eq!(offset_of!(MeterCell, limits), 0);
-    assert_eq!(offset_of!(MeterCell, consumed), 10 * size_of::<u64>());
-    assert_eq!(offset_of!(MeterCell, admissions), 20 * size_of::<u64>());
+    assert_eq!(offset_of!(MeterCell, consumed), 11 * size_of::<u64>());
+    assert_eq!(offset_of!(MeterCell, admissions), 22 * size_of::<u64>());
 
     let point = ChargePoint::FunctionCall;
     let mut direct = Meter::new(limits());
     let mut reference = Meter::new(limits());
     let accepted = direct.cell_mut().unwrap().try_charge(
         1,
+        0,
         0,
         Some((LimitKind::IntegerBits, 2)),
         Some((LimitKind::ValueOccurrences, 1)),
@@ -101,10 +103,13 @@ fn stable_cell_layout_and_generated_charge_match_meter_state() {
     assert_eq!(direct, reference);
 
     let before = direct.clone();
-    assert!(!direct
-        .cell_mut()
-        .unwrap()
-        .try_charge(1, 0, Some((LimitKind::IntegerBits, 3)), None,));
+    assert!(!direct.cell_mut().unwrap().try_charge(
+        1,
+        0,
+        0,
+        Some((LimitKind::IntegerBits, 3)),
+        None
+    ));
     assert_eq!(direct, before);
     let refusal = direct
         .charge(Charge::new(point).size(LimitKind::IntegerBits, 3))

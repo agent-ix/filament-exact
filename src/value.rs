@@ -3040,6 +3040,7 @@ mod tests {
             value_occurrences: u64::MAX,
             work_units: u64::MAX,
             result_units: u64::MAX,
+            projection_bytes: u64::MAX,
         })
     }
 
@@ -3188,6 +3189,7 @@ mod tests {
             value_occurrences: u64::MAX,
             work_units: u64::MAX,
             result_units: u64::MAX,
+            projection_bytes: u64::MAX,
         });
         let collection_type =
             CollectionType::new(CollectionKind::Set, ValueType::Enum(shape.clone()), None);

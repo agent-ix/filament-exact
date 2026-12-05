@@ -109,7 +109,9 @@ impl Model {
                 LimitKind::NormalizedScalars => &mut self.consumed[5],
                 LimitKind::UnitEdges => &mut self.consumed[6],
                 LimitKind::ValueOccurrences => &mut self.consumed[7],
-                LimitKind::WorkUnits | LimitKind::ResultUnits => continue,
+                LimitKind::WorkUnits | LimitKind::ResultUnits | LimitKind::ProjectionBytes => {
+                    continue
+                }
             };
             *current = (*current).max(*amount);
         }
@@ -192,6 +194,7 @@ fn meter_integer_arithmetic_schedule_matches_reference() {
         value_occurrences: kani::any(),
         work_units: kani::any(),
         result_units: kani::any(),
+        projection_bytes: u64::MAX,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
         text_input_bytes: u64::MAX,

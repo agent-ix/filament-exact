@@ -21,6 +21,7 @@ fn limits(value_occurrences: u64, result_units: u64) -> ScalarLimits {
         value_occurrences,
         work_units: u64::MAX,
         result_units,
+        projection_bytes: u64::MAX,
     }
 }
 

@@ -18,7 +18,7 @@ The profile check precedes comparison and budget enforcement even when the text 
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-367-AC-1 | Admit the same UTF-8 text "a" once with Nfc and once with BinaryUtf8 using separate sufficient meters. On a fresh comparison meter whose ten limits are zero, public `compare_text(Equal, left, right)` returns precisely `Err(IllTyped { cause: DistinctTextProfiles })`. Every consumed counter and admission count remains zero; under `test-support` the charge log is empty and truncation is false. | Test |
+| FR-367-AC-1 | Admit the same UTF-8 text "a" once with Nfc and once with BinaryUtf8 using separate sufficient meters. On a fresh comparison meter whose eleven limits are zero, public `compare_text(Equal, left, right)` returns precisely `Err(IllTyped { cause: DistinctTextProfiles })`. Every consumed counter and admission count remains zero; under `test-support` the charge log is empty and truncation is false. | Test |
 
 ## Status
 

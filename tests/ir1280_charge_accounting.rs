@@ -31,6 +31,7 @@ fn limits() -> ScalarLimits {
         value_occurrences: 100,
         work_units: 10000,
         result_units: 10000,
+        projection_bytes: 10000,
     }
 }
 fn charge(work: u64, results: u64) -> Charge {

@@ -224,6 +224,7 @@ impl Meter {
             sizes,
             work,
             results,
+            self.counters.consumed[LimitKind::ProjectionBytes.index()],
             #[cfg(feature = "test-support")]
             record,
         );
@@ -292,6 +293,7 @@ impl Meter {
             &sizes,
             self.counters.consumed[LimitKind::WorkUnits.index()] + 1,
             self.counters.consumed[LimitKind::ResultUnits.index()],
+            self.counters.consumed[LimitKind::ProjectionBytes.index()],
         );
         let slot = &mut self.counters.consumed[kind.index()];
         *slot = (*slot).max(PLAN_PAIRS);
@@ -329,6 +331,7 @@ mod tests {
             value_occurrences: occurrences,
             work_units: work,
             result_units: results,
+            projection_bytes: u64::MAX,
         }
     }
 

@@ -19,6 +19,7 @@ fn limits() -> ScalarLimits {
         value_occurrences: u64::MAX,
         work_units: u64::MAX,
         result_units: u64::MAX,
+        projection_bytes: u64::MAX,
     }
 }
 
@@ -232,6 +233,7 @@ fn expected_event(
         point,
         work_units: Integer::from(work),
         result_units: Integer::from(results),
+        projection_bytes: Integer::from(0_u64),
         work_reservation: None,
         result_reservation: None,
         sizes: sizes

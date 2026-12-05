@@ -381,6 +381,7 @@ fn grouped_members_without_a_canonical_key_refuse_canonical_key_unavailable() {
         value_occurrences: u64::MAX,
         work_units: u64::MAX,
         result_units: u64::MAX,
+        projection_bytes: u64::MAX,
     });
     assert!(matches!(
         form_grouped(&collection_type, vec![composite, integer], &mut meter),

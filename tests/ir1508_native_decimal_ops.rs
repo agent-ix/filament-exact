@@ -105,6 +105,7 @@ fn limits_of(value: u64) -> ScalarLimits {
         value_occurrences: value,
         work_units: value,
         result_units: value,
+        projection_bytes: value,
     }
 }
 
@@ -130,6 +131,7 @@ fn get(limits: &ScalarLimits, kind: LimitKind) -> u64 {
         LimitKind::ValueOccurrences => limits.value_occurrences,
         LimitKind::WorkUnits => limits.work_units,
         LimitKind::ResultUnits => limits.result_units,
+        LimitKind::ProjectionBytes => limits.projection_bytes,
         LimitKind::LiveOccurrences => unreachable!("session limits are not scalar limits"),
     }
 }
@@ -146,6 +148,7 @@ fn set(limits: &mut ScalarLimits, kind: LimitKind, value: u64) {
         LimitKind::ValueOccurrences => limits.value_occurrences = value,
         LimitKind::WorkUnits => limits.work_units = value,
         LimitKind::ResultUnits => limits.result_units = value,
+        LimitKind::ProjectionBytes => limits.projection_bytes = value,
         LimitKind::LiveOccurrences => unreachable!("session limits are not scalar limits"),
     }
 }
@@ -1105,10 +1108,12 @@ fn limit_variants(t: Ty, op: Op) -> Vec<ScalarLimits> {
         if event.result_units.to_u64().unwrap() > 0 {
             variants.push(ScalarLimits {
                 result_units: 0,
+                projection_bytes: 0,
                 ..generous
             });
             variants.push(ScalarLimits {
                 result_units: 1,
+                projection_bytes: 1,
                 ..generous
             });
         }

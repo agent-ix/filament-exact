@@ -2058,6 +2058,7 @@ mod tests {
             value_occurrences: u64::MAX,
             work_units: u64::MAX,
             result_units: u64::MAX,
+            projection_bytes: u64::MAX,
         })
     }
 
@@ -2205,6 +2206,7 @@ mod rational_target_ieee {
             value_occurrences: u64::MAX,
             work_units: u64::MAX,
             result_units: u64::MAX,
+            projection_bytes: u64::MAX,
         }
     }
 
@@ -2450,6 +2452,7 @@ mod rational_target_ieee {
             }
             let configured = ScalarLimits {
                 result_units: 0,
+                projection_bytes: 0,
                 ..limits()
             };
             let mut meter = Meter::new(configured);
@@ -2580,6 +2583,7 @@ mod rational_target_ieee {
                 (
                     ScalarLimits {
                         result_units: 1,
+                        projection_bytes: 1,
                         ..limits()
                     },
                     LimitKind::ResultUnits,

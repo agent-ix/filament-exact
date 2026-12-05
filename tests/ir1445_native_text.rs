@@ -21,6 +21,7 @@ fn limits(value: u64) -> ScalarLimits {
         value_occurrences: value,
         work_units: value,
         result_units: value,
+        projection_bytes: value,
     }
 }
 
@@ -36,6 +37,7 @@ fn set(mut base: ScalarLimits, kind: LimitKind, value: u64) -> ScalarLimits {
         LimitKind::ValueOccurrences => base.value_occurrences = value,
         LimitKind::WorkUnits => base.work_units = value,
         LimitKind::ResultUnits => base.result_units = value,
+        LimitKind::ProjectionBytes => base.projection_bytes = value,
         LimitKind::LiveOccurrences => unreachable!("session limits are not scalar limits"),
     }
     base
@@ -396,9 +398,9 @@ fn reference_holds(operator: ComparisonOperator, left: &[u8], right: &[u8]) -> b
     }
 }
 
-const KINDS: [LimitKind; 10] = LimitKind::ALL;
+const KINDS: [LimitKind; 11] = LimitKind::ALL;
 
-fn budgets(consumed: &[u64; 10]) -> Vec<ScalarLimits> {
+fn budgets(consumed: &[u64; 11]) -> Vec<ScalarLimits> {
     let mut all = vec![limits(0)];
     let mut exact = limits(u64::MAX);
     for (kind, value) in KINDS.iter().zip(consumed) {
@@ -413,7 +415,7 @@ fn budgets(consumed: &[u64; 10]) -> Vec<ScalarLimits> {
     all
 }
 
-fn consumed_of(meter: &Meter) -> [u64; 10] {
+fn consumed_of(meter: &Meter) -> [u64; 11] {
     KINDS.map(|kind| meter.consumed(kind))
 }
 
@@ -650,7 +652,7 @@ fn distinct_profiles_are_ill_typed_and_consume_nothing() {
                 cause: IllTypedCause::DistinctTextProfiles
             })
         );
-        assert_eq!(consumed_of(&meter), [0; 10]);
+        assert_eq!(consumed_of(&meter), [0; 11]);
         let mut shipped_meter = Meter::new(limits(u64::MAX));
         assert_eq!(actual, compare_text(operator, &oa, &ob, &mut shipped_meter));
     }
