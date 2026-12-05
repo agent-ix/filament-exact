@@ -237,6 +237,7 @@ fn a_map_type_admits_no_value() {
         value_occurrences: limit,
         work_units: limit,
         result_units: limit,
+        projection_bytes: limit,
     });
     let text = Value::Text(
         admit_text(&payload, &text_type, &mut meter)

@@ -85,6 +85,7 @@ fn text_value() -> Value {
         value_occurrences: limit,
         work_units: limit,
         result_units: limit,
+        projection_bytes: limit,
     });
     Value::Text(
         admit_text(&payload, &text_type, &mut meter)

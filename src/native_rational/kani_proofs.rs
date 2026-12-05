@@ -43,6 +43,7 @@ fn limits(
         value_occurrences,
         work_units,
         result_units,
+        projection_bytes: u64::MAX,
     }
 }
 

@@ -20,6 +20,7 @@ fn limits() -> ScalarLimits {
         value_occurrences: u64::MAX,
         work_units: 10,
         result_units: u64::MAX,
+        projection_bytes: u64::MAX,
     }
 }
 fn decimal_type(upper: Integer) -> ValueType {

@@ -51,6 +51,7 @@ fn tc_960_live_occurrences_size_requests_are_ignored_by_scalar_meter() {
         value_occurrences: u64::MAX,
         work_units: u64::MAX,
         result_units: u64::MAX,
+        projection_bytes: u64::MAX,
     });
     meter.enable_charge_accounting();
     meter

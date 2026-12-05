@@ -963,6 +963,7 @@ mod tests {
             value_occurrences: u64::MAX,
             work_units: u64::MAX,
             result_units: u64::MAX,
+            projection_bytes: u64::MAX,
         }
     }
 
@@ -1339,6 +1340,7 @@ mod tests {
             (
                 ScalarLimits {
                     result_units: 0,
+                    projection_bytes: 0,
                     ..generous_limits()
                 },
                 LimitKind::ResultUnits,

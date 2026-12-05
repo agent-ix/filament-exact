@@ -16,6 +16,7 @@ fn limits() -> ScalarLimits {
         value_occurrences: 4,
         work_units: 4,
         result_units: 4,
+        projection_bytes: 4,
     }
 }
 

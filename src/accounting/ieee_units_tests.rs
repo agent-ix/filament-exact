@@ -18,6 +18,7 @@ fn generous_limits() -> ScalarLimits {
         value_occurrences: u64::MAX,
         work_units: u64::MAX,
         result_units: u64::MAX,
+        projection_bytes: u64::MAX,
     }
 }
 
@@ -68,6 +69,7 @@ fn ieee_comparison_preserves_general_admission_boundaries() {
                             LimitKind::ValueOccurrences => limits.value_occurrences = limit,
                             LimitKind::WorkUnits => limits.work_units = limit,
                             LimitKind::ResultUnits => limits.result_units = limit,
+                            LimitKind::ProjectionBytes => limits.projection_bytes = limit,
                             _ => unreachable!(),
                         }
                         let mut actual = Meter::new(limits);

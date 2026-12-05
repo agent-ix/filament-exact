@@ -20,6 +20,7 @@ fn limits(width: u64, work: u64) -> ScalarLimits {
         value_occurrences: 1,
         work_units: work,
         result_units: 1,
+        projection_bytes: 1,
     }
 }
 

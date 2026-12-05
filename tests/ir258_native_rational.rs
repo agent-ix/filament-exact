@@ -30,6 +30,7 @@ fn limits(value: u64) -> ScalarLimits {
         value_occurrences: value,
         work_units: value,
         result_units: value,
+        projection_bytes: value,
     }
 }
 
@@ -761,7 +762,7 @@ enum Answer {
 struct Observed {
     outcome: Outcome<Answer>,
     events: Vec<ChargeEvent>,
-    consumed: [u64; 10],
+    consumed: [u64; 11],
     admissions: u64,
 }
 

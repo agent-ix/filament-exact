@@ -62,6 +62,7 @@ fn limits() -> ScalarLimits {
         value_occurrences: u64::MAX,
         work_units: u64::MAX,
         result_units: u64::MAX,
+        projection_bytes: u64::MAX,
     }
 }
 
@@ -72,6 +73,7 @@ fn limited(kind: LimitKind, value: u64) -> ScalarLimits {
         LimitKind::ValueOccurrences => l.value_occurrences = value,
         LimitKind::WorkUnits => l.work_units = value,
         LimitKind::ResultUnits => l.result_units = value,
+        LimitKind::ProjectionBytes => l.projection_bytes = value,
         _ => {}
     }
     l

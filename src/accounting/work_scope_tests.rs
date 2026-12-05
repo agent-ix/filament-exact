@@ -16,6 +16,7 @@ fn limits(work_units: u64) -> ScalarLimits {
         value_occurrences: 8,
         work_units,
         result_units: 1,
+        projection_bytes: 1,
     }
 }
 
@@ -537,6 +538,7 @@ fn narrowing_intersects_every_scalar_ceiling_and_cannot_widen() {
         value_occurrences: 15,
         work_units: 17,
         result_units: 19,
+        projection_bytes: 21,
     };
     let requested = ScalarLimits {
         integer_bits: 2,
@@ -549,6 +551,7 @@ fn narrowing_intersects_every_scalar_ceiling_and_cannot_widen() {
         value_occurrences: 14,
         work_units: 18,
         result_units: 18,
+        projection_bytes: 20,
     };
     let expected = ScalarLimits {
         integer_bits: 1,
@@ -561,6 +564,7 @@ fn narrowing_intersects_every_scalar_ceiling_and_cannot_widen() {
         value_occurrences: 14,
         work_units: 17,
         result_units: 18,
+        projection_bytes: 20,
     };
     let parent = WorkScope::new(parent_limits);
     let child = parent.narrow(requested);
@@ -578,6 +582,7 @@ fn narrowing_intersects_every_scalar_ceiling_and_cannot_widen() {
         value_occurrences: 0,
         work_units: 0,
         result_units: 0,
+        projection_bytes: 0,
     };
     assert_eq!(
         *child.narrow(zero).narrow(parent_limits).meter().limits(),

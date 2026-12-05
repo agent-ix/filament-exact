@@ -125,6 +125,7 @@ fn native_ordering_refines_mathematical_integer() {
         value_occurrences: u64::MAX,
         work_units: u64::MAX,
         result_units: u64::MAX,
+        projection_bytes: u64::MAX,
     });
     let result = evaluate_native_integer_ordering(
         operator,
