@@ -522,6 +522,7 @@ impl ChargePoint {
     ];
 
     /// Normative identifier.
+    #[implements("FR-368-AC-1")]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::DecimalOperands => "decimal.operands",
