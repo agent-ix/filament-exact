@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The proof-path text normalization (FR-401): the retained scalars of a
-//! payload under `nfc`, `nfd`, `nfkc` or `nfkd`, over fixed-capacity buffers
-//! and constant tables of this crate. It allocates nothing, charges no
-//! meter, reads no `unicode-normalization` item and uses only indexed loops
-//! `for <index> in 0..<NAME>` with `NAME` a constant of this module or one of
-//! the const generics `N`, `D` and `R`.
+//! Unicode 17 normalization over this crate's constant tables and one shared
+//! decomposition, ordering and composition core. The fixed proof entrypoint
+//! uses const-capacity arrays; ordinary Text uses caller-funded dynamic
+//! workspace storage. Neither path reads normalization decisions from the
+//! `unicode-normalization` dependency.
 
+use alloc::vec::Vec;
+use ix_trace_rs::implements;
+
+use crate::identity_copy::IdentityCopyError;
 use crate::text::NormalizationForm;
+use crate::value_funding::{Funding, ValueFundingError};
 
 mod tables;
 #[cfg(test)]
@@ -71,6 +75,145 @@ pub struct NormalizedSize {
     pub bytes: usize,
 }
 
+/// One retained scalar and its canonical combining class in the shared core.
+#[derive(Clone, Copy)]
+pub(crate) struct NormalizedScalar {
+    pub(crate) scalar: u32,
+    class: u8,
+}
+
+/// The internal refusal or first caller funding error from the shared core.
+#[derive(Debug)]
+pub(crate) enum NormalizeFailure<E> {
+    Refusal(NormalizeRefusal),
+    Funding(ValueFundingError<E>),
+}
+
+trait Workspace<E> {
+    fn len(&self) -> usize;
+    fn truncate(&mut self, len: usize);
+    fn loop_bound(&self, live: usize) -> usize;
+    fn scalar(&self, index: usize) -> u32;
+    fn class(&self, index: usize) -> u8;
+    fn set_scalar(&mut self, index: usize, scalar: u32);
+    fn set_class(&mut self, index: usize, class: u8);
+    fn push(&mut self, scalar: u32, class: u8) -> Result<(), NormalizeFailure<E>>;
+    fn work(&mut self, units: u64) -> Result<(), NormalizeFailure<E>>;
+}
+
+struct FixedWorkspace<'a, const D: usize> {
+    scalars: &'a mut [u32; D],
+    classes: &'a mut [u8; D],
+    len: usize,
+}
+
+impl<E, const D: usize> Workspace<E> for FixedWorkspace<'_, D> {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.len = len;
+    }
+
+    fn loop_bound(&self, _: usize) -> usize {
+        D
+    }
+
+    fn scalar(&self, index: usize) -> u32 {
+        self.scalars[index]
+    }
+
+    fn class(&self, index: usize) -> u8 {
+        self.classes[index]
+    }
+
+    fn set_scalar(&mut self, index: usize, scalar: u32) {
+        self.scalars[index] = scalar;
+    }
+
+    fn set_class(&mut self, index: usize, class: u8) {
+        self.classes[index] = class;
+    }
+
+    fn push(&mut self, scalar: u32, class: u8) -> Result<(), NormalizeFailure<E>> {
+        if self.len >= D {
+            return Err(NormalizeFailure::Refusal(NormalizeRefusal::ExceedsCapacity));
+        }
+        self.scalars[self.len] = scalar;
+        self.classes[self.len] = class;
+        self.len += 1;
+        Ok(())
+    }
+
+    fn work(&mut self, _: u64) -> Result<(), NormalizeFailure<E>> {
+        Ok(())
+    }
+}
+
+struct FundedWorkspace<'a, 'p, E> {
+    values: Vec<NormalizedScalar>,
+    funding: &'a mut Funding<'p, E>,
+}
+
+impl<E> Workspace<E> for FundedWorkspace<'_, '_, E> {
+    fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.values.truncate(len);
+    }
+
+    fn loop_bound(&self, live: usize) -> usize {
+        live
+    }
+
+    fn scalar(&self, index: usize) -> u32 {
+        self.values[index].scalar
+    }
+
+    fn class(&self, index: usize) -> u8 {
+        self.values[index].class
+    }
+
+    fn set_scalar(&mut self, index: usize, scalar: u32) {
+        self.values[index].scalar = scalar;
+    }
+
+    fn set_class(&mut self, index: usize, class: u8) {
+        self.values[index].class = class;
+    }
+
+    fn push(&mut self, scalar: u32, class: u8) -> Result<(), NormalizeFailure<E>> {
+        let required = self.values.len().checked_add(1).ok_or_else(|| {
+            NormalizeFailure::Funding(IdentityCopyError::Capacity {
+                requested: usize::MAX,
+            })
+        })?;
+        self.funding
+            .initialize_payload(core::mem::size_of::<NormalizedScalar>())
+            .map_err(NormalizeFailure::Funding)?;
+        if required > self.values.capacity() {
+            let capacity = self
+                .values
+                .capacity()
+                .checked_mul(2)
+                .unwrap_or(required)
+                .max(required);
+            self.funding
+                .reserve(&mut self.values, capacity)
+                .map_err(NormalizeFailure::Funding)?;
+        }
+        self.values.push(NormalizedScalar { scalar, class });
+        Ok(())
+    }
+
+    fn work(&mut self, units: u64) -> Result<(), NormalizeFailure<E>> {
+        self.funding.work(units).map_err(NormalizeFailure::Funding)
+    }
+}
+
 /// The unwind bound a Kani harness needs at the instantiation `N`, `D`, `R`:
 /// the largest declared loop bound plus one.
 pub const fn unwind_bound<const N: usize, const D: usize, const R: usize>() -> usize {
@@ -114,14 +257,25 @@ pub fn normalize_text<const N: usize, const D: usize, const R: usize>(
     };
     let mut scalars: [u32; D] = [0; D];
     let mut classes: [u8; D] = [0; D];
-    let mut count = decompose(compatibility, payload, len, &mut scalars, &mut classes)?;
-    reorder(count, &mut scalars, &mut classes);
-    match form {
-        NormalizationForm::Nfc | NormalizationForm::Nfkc => {
-            count = recompose(count, &mut scalars, &mut classes);
-        }
-        NormalizationForm::Nfd | NormalizationForm::Nfkd => {}
-    }
+    let mut workspace = FixedWorkspace {
+        scalars: &mut scalars,
+        classes: &mut classes,
+        len: 0,
+    };
+    let count = normalize_core::<core::convert::Infallible, _, _>(
+        compatibility,
+        matches!(form, NormalizationForm::Nfc | NormalizationForm::Nfkc),
+        FixedScalarIter::new(payload, len),
+        &mut workspace,
+    )
+    .map_err(|failure| match failure {
+        NormalizeFailure::Refusal(refusal) => refusal,
+        NormalizeFailure::Funding(IdentityCopyError::Policy(never)) => match never {},
+        NormalizeFailure::Funding(
+            IdentityCopyError::Capacity { .. } | IdentityCopyError::Allocation { .. },
+        ) => NormalizeRefusal::ExceedsCapacity,
+    })?;
+    drop(workspace);
     let bytes = encode(count, &scalars, output)?;
     Ok(NormalizedSize {
         scalars: count,
@@ -129,34 +283,170 @@ pub fn normalize_text<const N: usize, const D: usize, const R: usize>(
     })
 }
 
-/// Decode `payload` and write the full decomposition of every scalar to
-/// `scalars`, with the combining classes in `classes`. Returns the count.
-fn decompose<const N: usize, const D: usize>(
-    compatibility: bool,
-    payload: &[u8; N],
+/// Normalize ordinary Text through the same Exact-owned Unicode decision core
+/// as the fixed proof path, admitting each workspace action to the caller.
+#[implements("FR-418-AC-12")]
+pub(crate) fn normalize_funded<E>(
+    form: NormalizationForm,
+    input: &str,
+    funding: &mut Funding<'_, E>,
+) -> Result<Vec<NormalizedScalar>, NormalizeFailure<E>> {
+    let compatibility = matches!(form, NormalizationForm::Nfkc | NormalizationForm::Nfkd);
+    let compose = matches!(form, NormalizationForm::Nfc | NormalizationForm::Nfkc);
+    let mut workspace = FundedWorkspace {
+        values: Vec::new(),
+        funding,
+    };
+    normalize_core(
+        compatibility,
+        compose,
+        SliceScalarInput {
+            payload: input.as_bytes(),
+            position: 0,
+        },
+        &mut workspace,
+    )?;
+    Ok(workspace.values)
+}
+
+struct FixedScalarIter<'a, const N: usize> {
+    payload: &'a [u8; N],
     len: usize,
-    scalars: &mut [u32; D],
-    classes: &mut [u8; D],
-) -> Result<usize, NormalizeRefusal> {
-    let mut count = 0;
-    let mut position = 0;
-    entry!(DECODE);
-    for _slot in 0..N {
-        trip!(DECODE);
-        if position < len {
-            let Some((scalar, width)) = decode(payload, position, len) else {
-                return Err(NormalizeRefusal::InvalidUtf8);
-            };
-            position += width;
-            count = push_decomposed(compatibility, scalar, count, scalars, classes)?;
+    position: usize,
+    failed: bool,
+}
+
+impl<'a, const N: usize> FixedScalarIter<'a, N> {
+    fn new(payload: &'a [u8; N], len: usize) -> Self {
+        Self {
+            payload,
+            len,
+            position: 0,
+            failed: false,
         }
     }
-    Ok(count)
+}
+
+impl<const N: usize> FixedScalarIter<'_, N> {
+    fn loop_bound(&self) -> usize {
+        N
+    }
+
+    fn next_scalar(&mut self) -> Result<Option<u32>, NormalizeRefusal> {
+        if self.failed || self.position >= self.len {
+            return Ok(None);
+        }
+        match decode(self.payload, self.position, self.len) {
+            Some((scalar, width)) => {
+                self.position += width;
+                Ok(Some(scalar))
+            }
+            None => {
+                self.failed = true;
+                Err(NormalizeRefusal::InvalidUtf8)
+            }
+        }
+    }
+}
+
+struct SliceScalarInput<'a> {
+    payload: &'a [u8],
+    position: usize,
+}
+
+impl SliceScalarInput<'_> {
+    fn loop_bound(&self) -> usize {
+        self.payload.len().saturating_add(1)
+    }
+
+    fn stop_after_none(&self) -> bool {
+        true
+    }
+
+    fn next_scalar(&mut self) -> Result<Option<u32>, NormalizeRefusal> {
+        if self.position >= self.payload.len() {
+            return Ok(None);
+        }
+        let Some((scalar, width)) = decode(self.payload, self.position, self.payload.len()) else {
+            return Err(NormalizeRefusal::InvalidUtf8);
+        };
+        self.position += width;
+        Ok(Some(scalar))
+    }
+}
+
+trait ScalarInput {
+    fn loop_bound(&self) -> usize;
+    fn next_scalar(&mut self) -> Result<Option<u32>, NormalizeRefusal>;
+    fn stop_after_none(&self) -> bool;
+}
+
+impl<const N: usize> ScalarInput for FixedScalarIter<'_, N> {
+    fn loop_bound(&self) -> usize {
+        FixedScalarIter::loop_bound(self)
+    }
+
+    fn next_scalar(&mut self) -> Result<Option<u32>, NormalizeRefusal> {
+        FixedScalarIter::next_scalar(self)
+    }
+
+    fn stop_after_none(&self) -> bool {
+        false
+    }
+}
+
+impl ScalarInput for SliceScalarInput<'_> {
+    fn loop_bound(&self) -> usize {
+        SliceScalarInput::loop_bound(self)
+    }
+
+    fn next_scalar(&mut self) -> Result<Option<u32>, NormalizeRefusal> {
+        SliceScalarInput::next_scalar(self)
+    }
+
+    fn stop_after_none(&self) -> bool {
+        SliceScalarInput::stop_after_none(self)
+    }
+}
+
+/// The single Unicode decision core used by the fixed proof and funded Text
+/// workspaces. Input decoding and storage ownership are adapters; decomposition,
+/// ordering and composition decisions live here.
+#[implements("FR-418-AC-12")]
+fn normalize_core<E, W, I>(
+    compatibility: bool,
+    compose: bool,
+    mut input: I,
+    workspace: &mut W,
+) -> Result<usize, NormalizeFailure<E>>
+where
+    W: Workspace<E>,
+    I: ScalarInput,
+{
+    entry!(DECODE);
+    for _slot in 0..input.loop_bound() {
+        trip!(DECODE);
+        workspace.work(1)?;
+        let Some(scalar) = input.next_scalar().map_err(NormalizeFailure::Refusal)? else {
+            if input.stop_after_none() {
+                break;
+            }
+            continue;
+        };
+        push_decomposed(compatibility, scalar, workspace)?;
+    }
+    let count = workspace.len();
+    reorder(count, workspace)?;
+    if compose {
+        recompose(count, workspace)
+    } else {
+        Ok(count)
+    }
 }
 
 /// The byte of `payload` at `index`, zero at or after `len`.
-fn byte_at<const N: usize>(payload: &[u8; N], index: usize, len: usize) -> u8 {
-    if index < len && index < N {
+fn byte_at(payload: &[u8], index: usize, len: usize) -> u8 {
+    if index < len && index < payload.len() {
         payload[index]
     } else {
         0
@@ -164,7 +454,7 @@ fn byte_at<const N: usize>(payload: &[u8; N], index: usize, len: usize) -> u8 {
 }
 
 /// The six payload bits of the continuation byte at `index`.
-fn continuation<const N: usize>(payload: &[u8; N], index: usize, len: usize) -> Option<u32> {
+fn continuation(payload: &[u8], index: usize, len: usize) -> Option<u32> {
     let byte = u32::from(byte_at(payload, index, len));
     if byte >= 0x80 && byte < 0xC0 {
         Some(byte & 0x3F)
@@ -175,7 +465,7 @@ fn continuation<const N: usize>(payload: &[u8; N], index: usize, len: usize) -> 
 
 /// Decode the scalar at `position`: its value and its width in bytes, or
 /// `None` for bytes that are not UTF-8.
-fn decode<const N: usize>(payload: &[u8; N], position: usize, len: usize) -> Option<(u32, usize)> {
+fn decode(payload: &[u8], position: usize, len: usize) -> Option<(u32, usize)> {
     let lead = u32::from(byte_at(payload, position, len));
     if lead < 0x80 {
         return Some((lead, 1));
@@ -206,54 +496,38 @@ fn decode<const N: usize>(payload: &[u8; N], position: usize, len: usize) -> Opt
     Some((value, width))
 }
 
-/// Append `scalar` and its combining class at `count`.
-fn push_one<const D: usize>(
-    scalar: u32,
-    class: u8,
-    count: usize,
-    scalars: &mut [u32; D],
-    classes: &mut [u8; D],
-) -> Result<usize, NormalizeRefusal> {
-    if count >= D {
-        return Err(NormalizeRefusal::ExceedsCapacity);
-    }
-    scalars[count] = scalar;
-    classes[count] = class;
-    Ok(count + 1)
-}
-
-/// Append the full decomposition of `scalar`.
-fn push_decomposed<const D: usize>(
+/// Append the full decomposition of `scalar` to the selected workspace.
+fn push_decomposed<E, W: Workspace<E>>(
     compatibility: bool,
     scalar: u32,
-    count: usize,
-    scalars: &mut [u32; D],
-    classes: &mut [u8; D],
-) -> Result<usize, NormalizeRefusal> {
+    workspace: &mut W,
+) -> Result<(), NormalizeFailure<E>> {
+    workspace.work(1)?;
     let offset = scalar.wrapping_sub(HANGUL_SYLLABLE_BASE);
     if offset < HANGUL_SYLLABLE_COUNT {
         let lead = HANGUL_LEAD_BASE + offset / HANGUL_VOWEL_TRAIL;
         let vowel = HANGUL_VOWEL_BASE + (offset % HANGUL_VOWEL_TRAIL) / HANGUL_TRAIL_COUNT;
         let trail = HANGUL_TRAIL_BASE + offset % HANGUL_TRAIL_COUNT;
-        let mut next = push_one(lead, 0, count, scalars, classes)?;
-        next = push_one(vowel, 0, next, scalars, classes)?;
+        workspace.work(1)?;
+        workspace.push(lead, 0)?;
+        workspace.work(1)?;
+        workspace.push(vowel, 0)?;
         if trail != HANGUL_TRAIL_BASE {
-            next = push_one(trail, 0, next, scalars, classes)?;
+            workspace.work(1)?;
+            workspace.push(trail, 0)?;
         }
-        return Ok(next);
+        return Ok(());
     }
-    let (from_compatibility, start, width, found) = lookup(compatibility, scalar);
+    let (from_compatibility, start, width, found) = lookup(compatibility, scalar, workspace)?;
     if !found {
-        return push_one(scalar, class_of(scalar), count, scalars, classes);
+        let class = class_of(scalar, workspace)?;
+        return workspace.push(scalar, class);
     }
-    if width > D {
-        return Err(NormalizeRefusal::ExceedsCapacity);
-    }
-    let mut next = count;
     entry!(COPY);
-    for k in 0..D {
+    for k in 0..workspace.loop_bound(width) {
         trip!(COPY);
         if k < width {
+            workspace.work(1)?;
             let (member, class) = if from_compatibility {
                 (
                     tables::COMPAT_POOL[start + k],
@@ -265,32 +539,40 @@ fn push_decomposed<const D: usize>(
                     tables::CANON_POOL_CLASS[start + k],
                 )
             };
-            next = push_one(member, class, next, scalars, classes)?;
+            workspace.push(member, class)?;
         }
     }
-    Ok(next)
+    Ok(())
 }
 
 /// The table entry of `scalar`: whether it is in the compatibility table,
 /// its start in that pool, its width, and whether it was found.
-fn lookup(compatibility: bool, scalar: u32) -> (bool, usize, usize, bool) {
+fn lookup<E, W: Workspace<E>>(
+    compatibility: bool,
+    scalar: u32,
+    workspace: &mut W,
+) -> Result<(bool, usize, usize, bool), NormalizeFailure<E>> {
     if compatibility {
-        let (start, width, found) = search_compat(scalar);
+        let (start, width, found) = search_compat(scalar, workspace)?;
         if found {
-            return (true, start, width, true);
+            return Ok((true, start, width, true));
         }
     }
-    let (start, width, found) = search_canon(scalar);
-    (false, start, width, found)
+    let (start, width, found) = search_canon(scalar, workspace)?;
+    Ok((false, start, width, found))
 }
 
-fn search_canon(scalar: u32) -> (usize, usize, bool) {
+fn search_canon<E, W: Workspace<E>>(
+    scalar: u32,
+    workspace: &mut W,
+) -> Result<(usize, usize, bool), NormalizeFailure<E>> {
     let mut low = 0;
     let mut high = tables::CANON_COUNT;
     entry!(CANON_SEARCH);
     for _step in 0..CANON_STEPS {
         trip!(CANON_SEARCH);
         if low < high {
+            workspace.work(1)?;
             let middle = (low + high) / 2;
             if tables::CANON_KEYS[middle] < scalar {
                 low = middle + 1;
@@ -299,24 +581,29 @@ fn search_canon(scalar: u32) -> (usize, usize, bool) {
             }
         }
     }
+    workspace.work(1)?;
     if low < tables::CANON_COUNT && tables::CANON_KEYS[low] == scalar {
-        (
+        Ok((
             usize::from(tables::CANON_START[low]),
             usize::from(tables::CANON_LEN[low]),
             true,
-        )
+        ))
     } else {
-        (0, 0, false)
+        Ok((0, 0, false))
     }
 }
 
-fn search_compat(scalar: u32) -> (usize, usize, bool) {
+fn search_compat<E, W: Workspace<E>>(
+    scalar: u32,
+    workspace: &mut W,
+) -> Result<(usize, usize, bool), NormalizeFailure<E>> {
     let mut low = 0;
     let mut high = tables::COMPAT_COUNT;
     entry!(COMPAT_SEARCH);
     for _step in 0..COMPAT_STEPS {
         trip!(COMPAT_SEARCH);
         if low < high {
+            workspace.work(1)?;
             let middle = (low + high) / 2;
             if tables::COMPAT_KEYS[middle] < scalar {
                 low = middle + 1;
@@ -325,25 +612,27 @@ fn search_compat(scalar: u32) -> (usize, usize, bool) {
             }
         }
     }
+    workspace.work(1)?;
     if low < tables::COMPAT_COUNT && tables::COMPAT_KEYS[low] == scalar {
-        (
+        Ok((
             usize::from(tables::COMPAT_START[low]),
             usize::from(tables::COMPAT_LEN[low]),
             true,
-        )
+        ))
     } else {
-        (0, 0, false)
+        Ok((0, 0, false))
     }
 }
 
 /// The canonical combining class of `scalar`.
-fn class_of(scalar: u32) -> u8 {
+fn class_of<E, W: Workspace<E>>(scalar: u32, workspace: &mut W) -> Result<u8, NormalizeFailure<E>> {
     let mut low = 0;
     let mut high = tables::CCC_COUNT;
     entry!(CCC_SEARCH);
     for _step in 0..CCC_STEPS {
         trip!(CCC_SEARCH);
         if low < high {
+            workspace.work(1)?;
             let middle = (low + high) / 2;
             if tables::CCC_START[middle] <= scalar {
                 low = middle + 1;
@@ -352,58 +641,70 @@ fn class_of(scalar: u32) -> u8 {
             }
         }
     }
+    workspace.work(1)?;
     if low > 0 && scalar <= tables::CCC_END[low - 1] {
-        tables::CCC_CLASS[low - 1]
+        Ok(tables::CCC_CLASS[low - 1])
     } else {
-        0
+        Ok(0)
     }
 }
 
 /// Canonical ordering: a stable sort of every run of non-starters by class.
-fn reorder<const D: usize>(count: usize, scalars: &mut [u32; D], classes: &mut [u8; D]) {
+fn reorder<E, W: Workspace<E>>(count: usize, workspace: &mut W) -> Result<(), NormalizeFailure<E>> {
     entry!(SORT_OUTER);
-    for _pass in 0..D {
+    for _pass in 0..workspace.loop_bound(count) {
         trip!(SORT_OUTER);
         entry!(SORT_INNER);
-        for index in 0..D {
+        for index in 0..workspace.loop_bound(count) {
             trip!(SORT_INNER);
             if index >= 1 && index < count {
-                let before = classes[index - 1];
-                let after = classes[index];
+                workspace.work(1)?;
+                let before = workspace.class(index - 1);
+                let after = workspace.class(index);
                 if after != 0 && before > after {
-                    classes[index - 1] = after;
-                    classes[index] = before;
-                    let scalar = scalars[index];
-                    scalars[index] = scalars[index - 1];
-                    scalars[index - 1] = scalar;
+                    workspace.work(1)?;
+                    let before_scalar = workspace.scalar(index - 1);
+                    let after_scalar = workspace.scalar(index);
+                    workspace.set_class(index - 1, after);
+                    workspace.set_class(index, before);
+                    workspace.set_scalar(index - 1, after_scalar);
+                    workspace.set_scalar(index, before_scalar);
                 }
             }
         }
     }
+    Ok(())
 }
 
 /// Canonical composition in place. Returns the new count.
-fn recompose<const D: usize>(count: usize, scalars: &mut [u32; D], classes: &mut [u8; D]) -> usize {
+fn recompose<E, W: Workspace<E>>(
+    count: usize,
+    workspace: &mut W,
+) -> Result<usize, NormalizeFailure<E>> {
     let mut written = 0;
     let mut starter = 0;
     let mut has_starter = false;
     let mut last_class = 0;
     entry!(COMPOSE);
-    for index in 0..D {
+    for index in 0..workspace.loop_bound(count) {
         trip!(COMPOSE);
         if index < count {
-            let scalar = scalars[index];
-            let class = classes[index];
+            let scalar = workspace.scalar(index);
+            let class = workspace.class(index);
             let mut merged = false;
+            workspace.work(1)?;
             if has_starter && (written == starter + 1 || last_class < class) {
-                if let Some(composite) = compose_pair(scalars[starter], scalar) {
-                    scalars[starter] = composite;
+                if let Some(composite) = compose_pair(workspace.scalar(starter), scalar, workspace)?
+                {
+                    workspace.work(1)?;
+                    workspace.set_scalar(starter, composite);
                     merged = true;
                 }
             }
             if !merged {
-                scalars[written] = scalar;
-                classes[written] = class;
+                workspace.work(1)?;
+                workspace.set_scalar(written, scalar);
+                workspace.set_class(written, class);
                 if class == 0 {
                     starter = written;
                     has_starter = true;
@@ -415,17 +716,24 @@ fn recompose<const D: usize>(count: usize, scalars: &mut [u32; D], classes: &mut
             }
         }
     }
-    written
+    workspace.truncate(written);
+    Ok(written)
 }
 
 /// The primary composite of `first` and `second`, if any.
-fn compose_pair(first: u32, second: u32) -> Option<u32> {
+fn compose_pair<E, W: Workspace<E>>(
+    first: u32,
+    second: u32,
+    workspace: &mut W,
+) -> Result<Option<u32>, NormalizeFailure<E>> {
+    workspace.work(1)?;
     let lead = first.wrapping_sub(HANGUL_LEAD_BASE);
     let vowel = second.wrapping_sub(HANGUL_VOWEL_BASE);
     if lead < HANGUL_LEAD_COUNT && vowel < HANGUL_VOWEL_COUNT {
         let index = lead * HANGUL_VOWEL_COUNT + vowel;
-        return Some(HANGUL_SYLLABLE_BASE + index * HANGUL_TRAIL_COUNT);
+        return Ok(Some(HANGUL_SYLLABLE_BASE + index * HANGUL_TRAIL_COUNT));
     }
+    workspace.work(1)?;
     let syllable = first.wrapping_sub(HANGUL_SYLLABLE_BASE);
     let trail = second.wrapping_sub(HANGUL_TRAIL_BASE);
     if syllable < HANGUL_SYLLABLE_COUNT
@@ -433,7 +741,7 @@ fn compose_pair(first: u32, second: u32) -> Option<u32> {
         && trail >= 1
         && trail < HANGUL_TRAIL_COUNT
     {
-        return Some(first + trail);
+        return Ok(Some(first + trail));
     }
     let mut low = 0;
     let mut high = tables::COMPOSE_COUNT;
@@ -441,6 +749,7 @@ fn compose_pair(first: u32, second: u32) -> Option<u32> {
     for _step in 0..COMPOSE_STEPS {
         trip!(COMPOSE_SEARCH);
         if low < high {
+            workspace.work(1)?;
             let middle = (low + high) / 2;
             let left = tables::COMPOSE_LEFT[middle];
             if left < first || (left == first && tables::COMPOSE_RIGHT[middle] < second) {
@@ -450,13 +759,14 @@ fn compose_pair(first: u32, second: u32) -> Option<u32> {
             }
         }
     }
+    workspace.work(1)?;
     if low < tables::COMPOSE_COUNT
         && tables::COMPOSE_LEFT[low] == first
         && tables::COMPOSE_RIGHT[low] == second
     {
-        Some(tables::COMPOSE_RESULT[low])
+        Ok(Some(tables::COMPOSE_RESULT[low]))
     } else {
-        None
+        Ok(None)
     }
 }
 
