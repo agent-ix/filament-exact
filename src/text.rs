@@ -524,15 +524,11 @@ pub fn admit_text(payload: &TextPayload, text_type: &TextType, meter: &mut Meter
     Outcome::from_stop(admit(payload, text_type, meter))
 }
 
-/// Admit an owned payload while reserving every normalized output buffer
-/// before it grows. The payload and its provenance move into the returned
-/// `Text`; scalar meter outcomes remain `Outcome` values, while caller storage
-/// denial is returned separately.
-///
-/// Normalizing profiles retain the dependency's internal unreserved combining
-/// buffers and canonical-sort work. This capability covers native text/output
-/// and Meter metadata; transitive normalization admission remains FR-418-AC-12.
-#[implements("FR-417-AC-2", "FR-418-AC-11")]
+/// Admit an owned payload while reserving every normalization workspace and
+/// output buffer before it grows. The payload and its provenance move into the
+/// returned `Text`; scalar meter outcomes remain `Outcome` values, while caller
+/// storage denial is returned separately.
+#[implements("FR-417-AC-2", "FR-418-AC-11", "FR-418-AC-12")]
 pub fn admit_text_reserved(
     payload: TextPayload,
     text_type: &TextType,
@@ -757,7 +753,7 @@ fn with_text_reservation<T>(
     })
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-12")]
 fn prepare_admission_reserved(
     profile: TextProfile,
     payload: &TextPayload,
@@ -780,7 +776,7 @@ fn prepare_admission_reserved(
 
 /// Compare two text values. Operands of different profiles are ill-typed and
 /// consume nothing.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-12")]
 pub fn compare_text(
     operator: ComparisonOperator,
     left: &Text,
@@ -792,10 +788,10 @@ pub fn compare_text(
     })
 }
 
-/// Compare through Exact-owned work/storage boundaries and original Meter.
-/// Unicode iterator buffering/reordering remains the explicit FR418AC12
-/// dependency boundary; this API does not claim to fund those private internals.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+/// Compare through Exact-owned work/storage boundaries and the original Meter.
+/// Normalizing profiles admit their decomposition workspace, canonical
+/// reordering, composition work, and output storage through the same callback.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-12")]
 pub fn compare_text_with_funding<E>(
     operator: ComparisonOperator,
     left: &Text,
@@ -812,7 +808,7 @@ pub fn compare_text_with_funding<E>(
     )
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-12")]
 fn compare_text_funded<E>(
     operator: ComparisonOperator,
     left: &Text,
@@ -908,6 +904,7 @@ enum TextPreparation {
     BorrowNonnormal,
 }
 
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-12")]
 fn prepare_selected_funded<const N: usize, E>(
     profile: TextProfile,
     payloads: [&TextPayload; N],
@@ -967,14 +964,29 @@ fn prepare_selected_funded<const N: usize, E>(
     for (input, prepared) in inputs.iter().zip(sequences.iter_mut()) {
         *prepared = Some(String::new());
         let sequence = prepared.as_mut().expect("normalization owns its output");
-        let mut scalars = form.apply(input);
+        let scalars =
+            crate::native_text::normalize_funded(form, input, funding).map_err(|failure| {
+                match failure {
+                    crate::native_text::NormalizeFailure::Funding(error) => error,
+                    crate::native_text::NormalizeFailure::Refusal(
+                        crate::native_text::NormalizeRefusal::ExceedsCapacity,
+                    ) => unreachable!("the funded normalization workspace grows dynamically"),
+                    crate::native_text::NormalizeFailure::Refusal(
+                        crate::native_text::NormalizeRefusal::InvalidUtf8,
+                    ) => unreachable!("the funded normalization input is already valid UTF-8"),
+                    crate::native_text::NormalizeFailure::Refusal(
+                        crate::native_text::NormalizeRefusal::LengthAboveCapacity,
+                    ) => unreachable!("the funded normalization input has no fixed capacity"),
+                }
+            })?;
+        let mut scalars = scalars.into_iter();
         loop {
-            // This poll precedes the outer pull only. The ordinary Unicode
-            // owner's internal work/buffers/sort remain the open AC12 seam.
             funding.work(1)?;
-            let Some(scalar) = scalars.next() else {
+            let Some(normalized) = scalars.next() else {
                 break;
             };
+            let scalar = char::from_u32(normalized.scalar)
+                .expect("the Exact normalization tables contain only Unicode scalars");
             emitted = emitted.saturating_add(1);
             Meter::charge_funded(
                 meter,
@@ -1162,8 +1174,14 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-417-AC-1", "FR-417-AC-2", "FR-417-AC-3", "FR-417-AC-4")]
-    fn reserved_payload_and_admission_preserve_text_and_charge_storage() {
+    #[trace(
+        "FR-417-AC-1",
+        "FR-417-AC-2",
+        "FR-417-AC-3",
+        "FR-417-AC-4",
+        "FR-418-AC-12"
+    )]
+    fn reserved_payload_and_admission_preserve_text_and_normalization_storage() {
         let mut reservation = Recorder::new();
         assert!(matches!(
             TextPayload::from_utf8_reserved(&[0x80], &mut reservation),
@@ -1212,17 +1230,9 @@ mod tests {
             &TextProvenance::SourceLiteral(Box::from("\"é\""))
         );
         #[cfg(not(feature = "test-support"))]
-        assert_eq!(admission.requests, [1, 3]);
+        assert_eq!(admission.requests.last(), Some(&3));
         #[cfg(feature = "test-support")]
-        assert_eq!(
-            admission.requests,
-            [
-                4 * core::mem::size_of::<crate::AdmittedCharge>(),
-                1,
-                8 * core::mem::size_of::<crate::AdmittedCharge>(),
-                3
-            ]
-        );
+        assert_eq!(admission.requests.last(), Some(&3));
         assert_eq!(
             output_info.bytes_total,
             admission.requests.iter().sum::<usize>() as u64,
@@ -1322,8 +1332,8 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-417-AC-2", "FR-417-AC-3", "FR-417-AC-4")]
-    fn reserved_admission_matches_existing_profiles_for_both_provenances() {
+    #[trace("FR-417-AC-2", "FR-417-AC-3", "FR-417-AC-4", "FR-418-AC-12")]
+    fn reserved_admission_normalization_matches_existing_profiles_for_both_provenances() {
         for profile in TextProfile::ALL {
             let text_type = TextType::new(0, u64::MAX, profile).expect("valid bounds");
             for source_literal in [false, true] {
@@ -1424,6 +1434,97 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    #[trace("FR-418-AC-12")]
+    fn funded_normalization_matches_unicode_17_and_stops_at_first_denial() {
+        use crate::native_text::normalize_funded;
+        use crate::native_text::NormalizeFailure;
+        use crate::value_funding::Funding;
+
+        let inputs = ["a\u{0315}\u{0300}", "\u{1F82}", "\u{FB03}", "\u{AC01}"];
+        for input in inputs {
+            for form in [
+                NormalizationForm::Nfc,
+                NormalizationForm::Nfd,
+                NormalizationForm::Nfkc,
+                NormalizationForm::Nfkd,
+            ] {
+                let expected: Vec<u32> = form.apply(input).map(u32::from).collect();
+                let mut events = Vec::new();
+                let normalized = {
+                    let mut callback = |event| {
+                        events.push(event);
+                        Ok::<(), usize>(())
+                    };
+                    let mut funding = Funding::new(&mut callback);
+                    normalize_funded(form, input, &mut funding).expect("funding admitted")
+                };
+                assert_eq!(
+                    normalized
+                        .iter()
+                        .map(|value| value.scalar)
+                        .collect::<Vec<_>>(),
+                    expected,
+                    "{form:?} of {input:?}"
+                );
+                assert!(events
+                    .iter()
+                    .any(|event| matches!(event, crate::ValueFundingRequest::Work { .. })));
+                assert!(events
+                    .iter()
+                    .any(|event| matches!(event, crate::ValueFundingRequest::Reserve { .. })));
+                assert!(events.iter().any(|event| matches!(
+                    event,
+                    crate::ValueFundingRequest::InitializePayload { .. }
+                )));
+            }
+        }
+
+        let input = "a\u{0315}\u{0300}";
+        let form = NormalizationForm::Nfc;
+        let mut admitted = Vec::new();
+        {
+            let mut callback = |event| {
+                admitted.push(event);
+                Ok::<(), usize>(())
+            };
+            let mut funding = Funding::new(&mut callback);
+            normalize_funded(form, input, &mut funding).expect("funding admitted");
+        }
+        for denied_at in 0..admitted.len() {
+            let mut attempted = Vec::new();
+            let result = {
+                let mut callback = |event| {
+                    let index = attempted.len();
+                    attempted.push(event);
+                    if index == denied_at {
+                        Err(index)
+                    } else {
+                        Ok(())
+                    }
+                };
+                let mut funding = Funding::new(&mut callback);
+                normalize_funded(form, input, &mut funding)
+            };
+            assert!(matches!(
+                result,
+                Err(NormalizeFailure::Funding(crate::IdentityCopyError::Policy(index)))
+                    if index == denied_at
+            ));
+            assert_eq!(attempted, admitted[..=denied_at]);
+        }
+
+        let mut callback = |_| Ok::<(), ()>(());
+        let mut funding = Funding::new(&mut callback);
+        funding.native = |_| false;
+        assert!(matches!(
+            normalize_funded(NormalizationForm::Nfd, "é", &mut funding),
+            Err(NormalizeFailure::Funding(
+                crate::IdentityCopyError::Allocation { requested }
+            )) if requested > 0
+        ));
     }
 
     #[test]
@@ -1536,7 +1637,7 @@ mod tests {
         assert_eq!(owner.reserves, 0);
     }
 
-    #[trace("FR-418-AC-11", "FR-417-AC-1", "FR-417-AC-2")]
+    #[trace("FR-418-AC-11", "FR-418-AC-12", "FR-417-AC-1", "FR-417-AC-2")]
     #[test]
     fn reserved_text_initializes_input_once_and_only_distinct_normalized_output() {
         struct Logical(Vec<usize>);
@@ -1577,7 +1678,10 @@ mod tests {
                 owner.0.retain(|bytes| *bytes != record_bytes);
             }
             if profile == TextProfile::Nfd {
-                assert_eq!(owner.0, [2, 1, 2]);
+                assert_eq!(owner.0.first(), Some(&2));
+                assert_eq!(owner.0.len(), 5);
+                assert!(owner.0[1..3].iter().all(|bytes| *bytes > 0));
+                assert_eq!(owner.0[3..], [1, 2]);
                 assert_eq!(result.retained(), "e\u{301}");
             } else {
                 assert_eq!(
