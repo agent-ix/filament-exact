@@ -788,10 +788,10 @@ pub fn compare_text(
     })
 }
 
-/// Compare through Exact-owned work/storage boundaries and original Meter.
-/// Unicode iterator buffering/reordering remains the explicit FR418AC12
-/// dependency boundary; this API does not claim to fund those private internals.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+/// Compare through Exact-owned work/storage boundaries and the original Meter.
+/// Normalizing profiles admit their decomposition workspace, canonical
+/// reordering, composition work, and output storage through the same callback.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-12")]
 pub fn compare_text_with_funding<E>(
     operator: ComparisonOperator,
     left: &Text,
