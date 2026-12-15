@@ -23,6 +23,8 @@ The kernel SHALL expose caller-funded canonical value-key comparison, exact valu
 
 ## Inputs
 
+Retained `ValueType` copying SHALL also expose its existing native copy owner through a public caller-funded entry, preserving separately owned numeric, enum and identity copies and existing shared descriptor backing. It SHALL use the supplied callback throughout, without a permitting `Clone` fallback or a new allowance.
+
 Borrowed values, identities, declared types and scalar operands; owned components moved into a constructor; the original scalar Meter where the operation already requires it; and one mutable caller capability admitting mechanical work and storage requests. The caller owns its work entitlement, consumed prefix, effective ceilings and cancellation handle. Physical block admission is distinct from logical initialized-length admission.
 
 ## Outputs
