@@ -242,6 +242,7 @@ pub const fn unwind_bound<const N: usize, const D: usize, const R: usize>() -> u
 /// Normalize `payload[..len]` under `form` into `output` as UTF-8, with `D`
 /// scalars of intermediate form. Bytes of `output` past the returned size
 /// are left as they were.
+#[implements("FR-401-AC-1", "FR-401-AC-2", "FR-401-AC-3", "FR-401-AC-7")]
 pub fn normalize_text<const N: usize, const D: usize, const R: usize>(
     form: NormalizationForm,
     payload: &[u8; N],
@@ -257,25 +258,26 @@ pub fn normalize_text<const N: usize, const D: usize, const R: usize>(
     };
     let mut scalars: [u32; D] = [0; D];
     let mut classes: [u8; D] = [0; D];
-    let mut workspace = FixedWorkspace {
-        scalars: &mut scalars,
-        classes: &mut classes,
-        len: 0,
+    let count = {
+        let mut workspace = FixedWorkspace {
+            scalars: &mut scalars,
+            classes: &mut classes,
+            len: 0,
+        };
+        normalize_core::<core::convert::Infallible, _, _>(
+            compatibility,
+            matches!(form, NormalizationForm::Nfc | NormalizationForm::Nfkc),
+            FixedScalarIter::new(payload, len),
+            &mut workspace,
+        )
+        .map_err(|failure| match failure {
+            NormalizeFailure::Refusal(refusal) => refusal,
+            NormalizeFailure::Funding(IdentityCopyError::Policy(never)) => match never {},
+            NormalizeFailure::Funding(
+                IdentityCopyError::Capacity { .. } | IdentityCopyError::Allocation { .. },
+            ) => NormalizeRefusal::ExceedsCapacity,
+        })?
     };
-    let count = normalize_core::<core::convert::Infallible, _, _>(
-        compatibility,
-        matches!(form, NormalizationForm::Nfc | NormalizationForm::Nfkc),
-        FixedScalarIter::new(payload, len),
-        &mut workspace,
-    )
-    .map_err(|failure| match failure {
-        NormalizeFailure::Refusal(refusal) => refusal,
-        NormalizeFailure::Funding(IdentityCopyError::Policy(never)) => match never {},
-        NormalizeFailure::Funding(
-            IdentityCopyError::Capacity { .. } | IdentityCopyError::Allocation { .. },
-        ) => NormalizeRefusal::ExceedsCapacity,
-    })?;
-    drop(workspace);
     let bytes = encode(count, &scalars, output)?;
     Ok(NormalizedSize {
         scalars: count,
