@@ -227,6 +227,7 @@ impl ValueType {
     /// Returns the original caller error as `ValueFundingError::Policy` on the
     /// first refusal, without later requests; impossible count/layout and native
     /// allocator failures remain `Capacity` and `Allocation`, respectively.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn try_clone_with_funding<E>(
         &self,
         before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
