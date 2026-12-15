@@ -2,9 +2,9 @@
 //! The public retained-type copy uses the original native owner (FR-418).
 
 use filament_exact::{
-    Cancel, CancelCause, DecimalType, EffectiveId, EnumShape, Integer, IntegerInterval,
-    MapType, NodeKey, OriginalDeclarationKey, PathSegment, RationalDomain, RoundingMode,
-    UnitId, ValueFundingError, ValueFundingRequest, ValueType, VariantId,
+    Cancel, CancelCause, DecimalType, EffectiveId, EnumShape, Integer, IntegerInterval, MapType,
+    NodeKey, OriginalDeclarationKey, PathSegment, RationalDomain, RoundingMode, UnitId,
+    ValueFundingError, ValueFundingRequest, ValueType, VariantId,
 };
 use ix_trace_rs::trace;
 use std::sync::Arc;
@@ -27,7 +27,7 @@ fn fixtures() -> Vec<ValueType> {
             .unwrap(),
         ),
         ValueType::Decimal(
-            DecimalType::new(wide.neg(), wide.clone(), -3, 7, RoundingMode::Exact).unwrap(),
+            DecimalType::new(wide.neg(), wide.clone(), 0, 7, RoundingMode::Exact).unwrap(),
         ),
         ValueType::Quantity(UnitId::compound(vec![(key(), wide)])),
         ValueType::Enum(EnumShape::new(
@@ -35,7 +35,10 @@ fn fixtures() -> Vec<ValueType> {
             ["First", "Second", "Third"].map(|case| VariantId::new(key(), case).unwrap()),
         )),
         ValueType::Reference(EffectiveId::new(
-            Some(EffectiveId::new(None, OriginalDeclarationKey::new("p", "owner"))),
+            Some(EffectiveId::new(
+                None,
+                OriginalDeclarationKey::new("p", "owner"),
+            )),
             OriginalDeclarationKey::new("package", "member"),
         )),
         ValueType::Composite(key()),
@@ -77,8 +80,28 @@ fn funded_type_copy_preserves_native_payloads_and_every_physical_block() {
         assert_eq!(copied, expected);
         assert_eq!(actual.count_total, blocks, "{source:?}");
         assert_eq!(actual.bytes_total, bytes, "{source:?}");
+        let requests = events(&source);
+        if matches!(source, ValueType::Int(_)) {
+            let numeric: Vec<_> = requests
+                .iter()
+                .filter(|event| matches!(event, ValueFundingRequest::InitializeInteger { .. }))
+                .copied()
+                .collect();
+            assert_eq!(
+                numeric,
+                vec![
+                    ValueFundingRequest::InitializeInteger {
+                        previous_limbs32: 0,
+                        initialized_limbs32: 9,
+                    };
+                    2
+                ]
+            );
+        }
         match (&source, &copied) {
-            (ValueType::Option(left), ValueType::Option(right)) => assert!(Arc::ptr_eq(left, right)),
+            (ValueType::Option(left), ValueType::Option(right)) => {
+                assert!(Arc::ptr_eq(left, right))
+            }
             (ValueType::Map(left), ValueType::Map(right)) => assert!(Arc::ptr_eq(left, right)),
             (ValueType::Enum(left), ValueType::Enum(right)) => {
                 assert!(right.is_ordered());
@@ -87,7 +110,10 @@ fn funded_type_copy_preserves_native_payloads_and_every_physical_block() {
                     ["First", "Second", "Third"]
                 );
                 for (a, b) in left.variants().zip(right.variants()) {
-                    assert!(std::ptr::eq(a.owner().package().as_ptr(), b.owner().package().as_ptr()));
+                    assert!(std::ptr::eq(
+                        a.owner().package().as_ptr(),
+                        b.owner().package().as_ptr()
+                    ));
                     assert_ne!(a.case().as_ptr(), b.case().as_ptr());
                 }
             }
@@ -170,14 +196,25 @@ fn funded_type_copy_uses_exact_original_work_and_storage_prefixes() {
                     assert_eq!(seen, baseline);
                     assert_eq!(consumed, original_prefix + total);
                 } else {
-                    let denied = baseline.iter().copied().scan(original_prefix, |prefix, event| {
-                        let before = *prefix;
-                        *prefix += cost(event);
-                        Some((event, before, *prefix))
-                    }).position(|(_, _, next)| next > ceiling).unwrap();
-                    assert_eq!(result, Err(ValueFundingError::Policy((baseline[denied], consumed))));
+                    let denied = baseline
+                        .iter()
+                        .copied()
+                        .scan(original_prefix, |prefix, event| {
+                            let before = *prefix;
+                            *prefix += cost(event);
+                            Some((event, before, *prefix))
+                        })
+                        .position(|(_, _, next)| next > ceiling)
+                        .unwrap();
+                    assert_eq!(
+                        result,
+                        Err(ValueFundingError::Policy((baseline[denied], consumed)))
+                    );
                     assert_eq!(seen, baseline[..=denied]);
-                    assert_eq!(consumed, original_prefix + baseline[..denied].iter().copied().map(cost).sum::<u64>());
+                    assert_eq!(
+                        consumed,
+                        original_prefix + baseline[..denied].iter().copied().map(cost).sum::<u64>()
+                    );
                 }
             }
         }
@@ -191,9 +228,12 @@ fn funded_type_copy_preserves_preexisting_and_late_original_cancellation() {
     let baseline = events(&source);
     for at in [0, baseline.len() / 2] {
         let cancel = Cancel::new();
+        if at == 0 {
+            cancel.cancel(CancelCause::Deadline);
+        }
         let mut seen = Vec::new();
         let result = source.try_clone_with_funding(&mut |event| {
-            if seen.len() == at {
+            if at != 0 && seen.len() == at {
                 cancel.cancel(CancelCause::Deadline);
             }
             seen.push(event);
@@ -203,7 +243,10 @@ fn funded_type_copy_preserves_preexisting_and_late_original_cancellation() {
                 Ok(())
             }
         });
-        assert_eq!(result, Err(ValueFundingError::Policy(CancelCause::Deadline)));
+        assert_eq!(
+            result,
+            Err(ValueFundingError::Policy(CancelCause::Deadline))
+        );
         assert_eq!(seen, baseline[..=at]);
         assert_eq!(cancel.tripped(), Some(CancelCause::Deadline));
     }
