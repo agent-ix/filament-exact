@@ -524,6 +524,51 @@ pub fn admit_text(payload: &TextPayload, text_type: &TextType, meter: &mut Meter
     Outcome::from_stop(admit(payload, text_type, meter))
 }
 
+/// Construct a runtime Text literal using the original caller's mechanical
+/// funding policy. This constructs a value without scalar evaluation charges;
+/// Meter-taking admission and comparison retain their original accounting.
+///
+/// # Errors
+///
+/// Returns the original policy error, native capacity failure or allocation
+/// failure. Length-domain refusal remains an inner semantic [`Outcome`].
+#[implements("FR-417-AC-5", "FR-417-AC-6", "FR-418-AC-13")]
+pub fn text_from_str_with_funding<E>(
+    text: &str,
+    text_type: &TextType,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<Text>, crate::ValueFundingError<E>> {
+    let mut funding = crate::value_funding::Funding::new(before);
+    crate::scalar_funding::finish(construct_text_funded(text, text_type, &mut funding))
+}
+
+#[implements("FR-417-AC-5", "FR-417-AC-6", "FR-418-AC-13")]
+fn construct_text_funded<E>(
+    text: &str,
+    text_type: &TextType,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Text, crate::scalar_funding::Failure<E>> {
+    funding.work(0)?;
+    let payload = TextPayload {
+        text: crate::identity_copy::copy_text_controlled(text, funding)?,
+        provenance: TextProvenance::Runtime,
+    };
+    let [retained] = prepare_selected_funded(
+        text_type.profile,
+        [&payload],
+        Some(text_type),
+        None,
+        funding,
+        TextPreparation::BorrowNonnormal,
+    )?;
+    funding.work(0)?;
+    Ok(Text {
+        text_type: *text_type,
+        payload,
+        retained,
+    })
+}
+
 /// Admit an owned payload while reserving every normalization workspace and
 /// output buffer before it grows. The payload and its provenance move into the
 /// returned `Text`; scalar meter outcomes remain `Outcome` values, while caller
@@ -766,7 +811,7 @@ fn prepare_admission_reserved(
             profile,
             [payload],
             bound,
-            meter,
+            Some(meter),
             funding,
             TextPreparation::BorrowNonnormal,
         )?;
@@ -880,6 +925,7 @@ fn prepare<const N: usize>(
     })
 }
 
+#[implements("FR-418-AC-9")]
 fn prepare_funded<const N: usize, E>(
     profile: TextProfile,
     payloads: [&TextPayload; N],
@@ -891,7 +937,7 @@ fn prepare_funded<const N: usize, E>(
         profile,
         payloads,
         bound,
-        meter,
+        Some(meter),
         funding,
         TextPreparation::Copy,
     )?;
@@ -904,12 +950,20 @@ enum TextPreparation {
     BorrowNonnormal,
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-12")]
+#[implements(
+    "FR-418-AC-2",
+    "FR-418-AC-9",
+    "FR-418-AC-11",
+    "FR-418-AC-12",
+    "FR-417-AC-5",
+    "FR-417-AC-6",
+    "FR-418-AC-13"
+)]
 fn prepare_selected_funded<const N: usize, E>(
     profile: TextProfile,
     payloads: [&TextPayload; N],
     bound: Option<&TextType>,
-    meter: &mut Meter,
+    mut meter: Option<&mut Meter>,
     funding: &mut crate::value_funding::Funding<'_, E>,
     preparation: TextPreparation,
 ) -> Result<[Option<String>; N], crate::scalar_funding::Failure<E>> {
@@ -922,13 +976,15 @@ fn prepare_selected_funded<const N: usize, E>(
             .checked_add(length_amount(input.len()))
             .expect("one text operation has at most two native payloads");
     }
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::TextInputBytes)
-            .push_units_funded(LimitKind::TextInputBytes, input_bytes, funding)?
-            .push_units_funded(LimitKind::ValueOccurrences, length_amount(N), funding)?,
-        funding,
-    )?;
+    if let Some(meter) = meter.as_deref_mut() {
+        Meter::charge_funded(
+            meter,
+            Charge::new(ChargePoint::TextInputBytes)
+                .push_units_funded(LimitKind::TextInputBytes, input_bytes, funding)?
+                .push_units_funded(LimitKind::ValueOccurrences, length_amount(N), funding)?,
+            funding,
+        )?;
+    }
     if profile == TextProfile::BinaryUtf8 {
         check_length_funded(bound, &inputs, funding)?;
     }
@@ -938,15 +994,17 @@ fn prepare_selected_funded<const N: usize, E>(
             .checked_add(length_amount(scalar_count_funded(input, funding)?))
             .expect("one text operation has at most two native payloads");
     }
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::TextDecodeScalars).push_units_funded(
-            LimitKind::TextScalars,
-            scalar_count,
+    if let Some(meter) = meter.as_deref_mut() {
+        Meter::charge_funded(
+            meter,
+            Charge::new(ChargePoint::TextDecodeScalars).push_units_funded(
+                LimitKind::TextScalars,
+                scalar_count,
+                funding,
+            )?,
             funding,
-        )?,
-        funding,
-    )?;
+        )?;
+    }
     let mut sequences = payloads.map(|_| None);
     let Some(form) = profile.normalization() else {
         if profile == TextProfile::UnicodeScalars {
@@ -959,7 +1017,9 @@ fn prepare_selected_funded<const N: usize, E>(
         }
         return Ok(sequences);
     };
-    Meter::charge_funded(meter, Charge::new(ChargePoint::TextNormalizeInput), funding)?;
+    if let Some(meter) = meter.as_deref_mut() {
+        Meter::charge_funded(meter, Charge::new(ChargePoint::TextNormalizeInput), funding)?;
+    }
     let mut emitted = 0_u64;
     for (input, prepared) in inputs.iter().zip(sequences.iter_mut()) {
         *prepared = Some(String::new());
@@ -988,15 +1048,17 @@ fn prepare_selected_funded<const N: usize, E>(
             let scalar = char::from_u32(normalized.scalar)
                 .expect("the Exact normalization tables contain only Unicode scalars");
             emitted = emitted.saturating_add(1);
-            Meter::charge_funded(
-                meter,
-                Charge::new(ChargePoint::TextNormalizeOutput).push_units_funded(
-                    LimitKind::NormalizedScalars,
-                    emitted,
+            if let Some(meter) = meter.as_deref_mut() {
+                Meter::charge_funded(
+                    meter,
+                    Charge::new(ChargePoint::TextNormalizeOutput).push_units_funded(
+                        LimitKind::NormalizedScalars,
+                        emitted,
+                        funding,
+                    )?,
                     funding,
-                )?,
-                funding,
-            )?;
+                )?;
+            }
             let mut adapter = FundedTextReservation {
                 funding,
                 failure: None,
@@ -1718,5 +1780,36 @@ mod tests {
             assert_eq!(legacy.clone().retained_storage(), Some("same"));
             assert_eq!(reserved.clone().retained_storage(), None);
         }
+    }
+
+    #[test]
+    #[trace("FR-417-AC-6", "FR-418-AC-13")]
+    fn native_literal_text_preserves_admitted_allocator_failure() {
+        let declared = TextType::new(0, 8, TextProfile::Nfc).unwrap();
+        let mut events = Vec::new();
+        let mut policy = |event| {
+            events.push(event);
+            Ok::<_, &'static str>(())
+        };
+        let mut funding = crate::value_funding::Funding::new(&mut policy);
+        funding.native = |_| false;
+        let result = construct_text_funded("é", &declared, &mut funding);
+        assert!(matches!(
+            result,
+            Err(crate::scalar_funding::Failure::Funding(
+                crate::ValueFundingError::Allocation { requested: 2 }
+            ))
+        ));
+        assert_eq!(
+            events.last(),
+            Some(&crate::ValueFundingRequest::Reserve { bytes: 2 })
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, crate::ValueFundingRequest::Reserve { .. }))
+                .count(),
+            1
+        );
     }
 }

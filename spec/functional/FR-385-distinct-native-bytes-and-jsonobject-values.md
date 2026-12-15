@@ -78,6 +78,26 @@ canonical text is a different value of a different type.
    every other `ValueType` and `Value` variant retain their behavior. A
    `Duration` is a `Quantity` over a unit of the caller's declaration and
    needs no kernel variant.
+8. **Funded JSON helper.** A caller-funded counterpart to the existing
+   `JsonObject::from_json_text` helper SHALL preserve that helper's parsing,
+   invalid-input decisions and canonical output except for the numeric feature
+   correction below, including its acceptance of noncanonical valid input for
+   canonicalization. This helper contract SHALL
+   NOT relax the canonical caller-payload admission in behavior 2. Legacy and
+   funded helpers SHALL share one production parser/canonicalizer owner.
+   Replacement of the opaque legacy parse path SHALL preserve duplicate-name
+   rejection after escape decoding, Unicode, UTF-16 member ordering,
+   number/string serialization and existing depth behavior, except for the
+   explicitly corrected numeric feature interaction below. The finite
+   binary64/JCS numeric result SHALL NOT depend on consumer feature selection,
+   including serde_json `arbitrary_precision`: an actual number remains a
+   number and an authored object with `$serde_json::private::Number` remains
+   an object. This corrects the old arbitrary-precision visitor's private-map
+   interpretation and consequent strict-caller rejection of valid canonical
+   fractions; it is an authorized observable admission change. Every parse
+   visit, decoded-string scratch operation, collection
+   and ordering action, output copy and temporary/output allocation SHALL be
+   admitted before action under FR-418, without an unmetered parser fallback.
 
 ## Acceptance Criteria
 
@@ -90,6 +110,9 @@ canonical text is a different value of a different type.
 | FR-385-AC-5 | A direct equality plan pairing Bytes or JsonObject with another kind returns `Refusal::CheckedInvariant { cause: ValueKindMismatch }`, and a direct mixed-kind `compare_keys` returns `None`. | Test |
 | FR-385-AC-6 | `compare_keys` over Bytes `02` and `0a` orders `02` first, over `0a` and `0a00` orders `0a` first (proper prefix), and over `0200` and `10` orders `0200` first, equal payloads have equal keys, and neither kind exposes an ordering operator. | Test |
 | FR-385-AC-7 | Bytes `deadbeef` accounts four variable octets and the JsonObject `{"a":1}` accounts seven; existing scalar, composite, UUID and Timestamp admission, equality, key and accounting vectors retain their results. | Test |
+| FR-385-AC-8 | Legacy and all-permit funded JSON helpers agree on canonical output and invalid-input decisions for every JSON kind, whitespace/reordered members, escaped and literal Unicode, supplementary pairs and lone surrogates, escaped-equivalent duplicate names at nested depths, UTF-16 ordering, finite binary64 rounding/negative zero/number spelling, trailing or malformed input and existing parser depth boundaries, except for the numeric feature correction asserted by AC-10. Canonical wire admission continues to reject noncanonical payloads without repair. | Test |
+| FR-385-AC-9 | JSON helper policy denial during scanning, escape decoding, nested child retention, duplicate detection, ordering or serialization returns the original generic error before the denied action, with no later request or JsonObject. Actual initialized lengths and native allocation requests are separately admitted, including parser scratch and ordering/task buffers; invalid input, capacity and allocator failure retain distinct outcomes. | Test |
+| FR-385-AC-10 | With serde_json arbitrary_precision both enabled and disabled, one Exact numeric owner produces the same helper bytes and strict canonical-caller outcomes: fraction `1.5` and exponent `1e+30` remain numbers and admit; out-of-range `1e999` refuses; non-shortest `1.0` canonicalizes to `1` in the helper and strictly refuses; authored object `{"$serde_json::private::Number":"1.5"}` remains that object and admits. Differential controls record pre-change helper bytes and strict outcomes in both configurations, including the corrected private-map helper output and strict rejection of valid numbers in the old arbitrary-precision build. The existing 128-container limit remains unchanged. | Test |
 
 ## Dependencies
 
