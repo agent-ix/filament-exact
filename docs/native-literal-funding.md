@@ -136,7 +136,7 @@ The confined feature differential has five controls in BOTH configurations:
 | --- | --- | --- | --- |
 | `1.5` | `1.5` / admit | `{"$serde_json::private::Number":"1.5"}` / refuse | `1.5` / admit |
 | `1e+30` | `1e+30` / admit | `{"$serde_json::private::Number":"1e+30"}` / refuse | `1e+30` / admit |
-| `1e999` | InvalidJson / refuse | `{"$serde_json::private::Number":"1e999"}` / refuse | InvalidJson / refuse |
+| `1e999` | InvalidJson / refuse | `{"$serde_json::private::Number":"1e+999"}` / refuse | InvalidJson / refuse |
 | `1.0` | `1` / refuse | `{"$serde_json::private::Number":"1.0"}` / refuse | `1` / refuse |
 | `{"$serde_json::private::Number":"1.5"}` | same authored object / admit | same authored object / admit | same authored object / admit |
 
