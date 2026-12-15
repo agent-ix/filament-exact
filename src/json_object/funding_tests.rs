@@ -165,6 +165,30 @@ fn json_grammar_escape_duplicates_order_and_depth_preserve_the_replaced_owner() 
                 "numeric rounding {text}"
             );
         }
+        for sign in ["", "-"] {
+            for significand in [
+                "0",
+                "1",
+                "9",
+                "9007199254740993",
+                "18446744073709551615",
+                "18446744073709551616",
+                "123456789012345678901234567890",
+            ] {
+                for fraction in ["", ".0", ".123456789012345678901234567890"] {
+                    for exponent in [
+                        -999, -325, -324, -309, -308, -30, -1, 0, 1, 20, 30, 308, 309, 999,
+                    ] {
+                        let text = alloc::format!("{sign}{significand}{fraction}e{exponent}");
+                        assert_eq!(
+                            permitted(&text).map(|value| value.canonical_text().to_string()),
+                            legacy_oracle::canonicalize(&text),
+                            "numeric branch differential {text}"
+                        );
+                    }
+                }
+            }
+        }
     }
     for depth in [0, 1, 126, 127, 128, 129] {
         let text = alloc::format!("{}null{}", "[".repeat(depth), "]".repeat(depth));
@@ -391,7 +415,8 @@ fn json_native_allocations_are_funded_and_allocator_failure_is_not_invalid_json(
     });
     assert!(value.is_some());
     assert_eq!(
-        measured.bytes_total, reserved,
+        measured.bytes_total,
+        u64::try_from(reserved).unwrap(),
         "every actual native block is admitted, including scratch"
     );
     let mut original = |_| Ok::<(), ()>(());
