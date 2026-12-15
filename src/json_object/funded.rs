@@ -1,0 +1,441 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The single construction parser, with flat owned frames and caller admission.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cmp::Ordering;
+
+use super::JsonObjectError;
+use crate::value_funding::Funding;
+use crate::ValueFundingError;
+
+mod number;
+
+pub(super) enum Failure<E> {
+    Invalid,
+    Funding(ValueFundingError<E>),
+}
+impl<E> From<ValueFundingError<E>> for Failure<E> {
+    fn from(original: ValueFundingError<E>) -> Self {
+        Self::Funding(original)
+    }
+}
+type Result<T, E> = core::result::Result<T, Failure<E>>;
+
+pub(super) fn append<E>(
+    out: &mut String,
+    value: &str,
+    funding: &mut Funding<'_, E>,
+) -> Result<(), E> {
+    let required = append_length(out.len(), value.len())?;
+    let growth = if required > out.capacity() {
+        // Doubling is an amortized copy policy, not an input ceiling. Near the
+        // native layout limit use the representable required block instead.
+        let doubled = out
+            .capacity()
+            .max(4)
+            .checked_mul(2)
+            .filter(|count| core::alloc::Layout::array::<u8>(*count).is_ok());
+        Some(doubled.unwrap_or(required).max(required))
+    } else {
+        None
+    };
+    funding.work(crate::accounting::length_amount(value.len()))?;
+    funding.initialize_payload(value.len())?;
+    if let Some(capacity) = growth {
+        // Copy the initialized prefix, and prepay release of this new block.
+        funding.work(crate::accounting::length_amount(out.len()))?;
+        funding.work(1)?;
+        funding.block(capacity)?;
+        out.try_reserve_exact(capacity - out.len())
+            .map_err(|_| ValueFundingError::Allocation {
+                requested: capacity,
+            })?;
+    }
+    out.push_str(value);
+    funding.wrote();
+    Ok(())
+}
+
+pub(super) fn append_length<E>(
+    current: usize,
+    additional: usize,
+) -> core::result::Result<usize, ValueFundingError<E>> {
+    let required = current
+        .checked_add(additional)
+        .ok_or(ValueFundingError::Capacity {
+            requested: usize::MAX,
+        })?;
+    core::alloc::Layout::array::<u8>(required).map_err(|_| ValueFundingError::Capacity {
+        requested: required,
+    })?;
+    Ok(required)
+}
+
+pub(super) struct Parser<'a, 'f, 'p, E> {
+    text: &'a str,
+    at: usize,
+    pub(super) funding: &'f mut Funding<'p, E>,
+}
+
+#[derive(Clone, Copy)]
+enum State {
+    ArrayFirst,
+    ArrayValue,
+    ArrayComma,
+    ObjectFirst,
+    ObjectKey,
+    ObjectColon,
+    ObjectValue,
+    ObjectComma,
+}
+struct Child {
+    key: Option<String>,
+    value: String,
+}
+struct Frame {
+    state: State,
+    children: Vec<Child>,
+    key: Option<String>,
+}
+
+impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
+    pub(super) fn peek(&mut self) -> Result<Option<u8>, E> {
+        self.funding.work(1)?;
+        Ok(self.text.as_bytes().get(self.at).copied())
+    }
+    pub(super) fn take(&mut self) -> Result<u8, E> {
+        let value = self.peek()?.ok_or(Failure::Invalid)?;
+        self.at += 1;
+        Ok(value)
+    }
+    fn whitespace(&mut self) -> Result<(), E> {
+        while matches!(self.peek()?, Some(b' ' | b'\r' | b'\n' | b'\t')) {
+            self.at += 1;
+        }
+        Ok(())
+    }
+    fn hex(&mut self) -> Result<u16, E> {
+        let mut value = 0_u16;
+        for _ in 0..4 {
+            let digit = match self.take()? {
+                digit @ b'0'..=b'9' => digit - b'0',
+                digit @ b'a'..=b'f' => digit - b'a' + 10,
+                digit @ b'A'..=b'F' => digit - b'A' + 10,
+                _ => return Err(Failure::Invalid),
+            };
+            self.funding.work(1)?;
+            value = value * 16 + u16::from(digit);
+        }
+        Ok(value)
+    }
+    fn string(&mut self) -> Result<String, E> {
+        if self.take()? != b'"' {
+            return Err(Failure::Invalid);
+        }
+        let mut output = String::new();
+        loop {
+            let byte = self.peek()?.ok_or(Failure::Invalid)?;
+            if byte == b'"' {
+                self.at += 1;
+                return Ok(output);
+            }
+            let scalar = if byte == b'\\' {
+                self.at += 1;
+                match self.take()? {
+                    b'"' => '"',
+                    b'\\' => '\\',
+                    b'/' => '/',
+                    b'b' => '\u{8}',
+                    b'f' => '\u{c}',
+                    b'n' => '\n',
+                    b'r' => '\r',
+                    b't' => '\t',
+                    b'u' => {
+                        let first = self.hex()?;
+                        let scalar = if (0xd800..=0xdbff).contains(&first) {
+                            if self.take()? != b'\\' || self.take()? != b'u' {
+                                return Err(Failure::Invalid);
+                            }
+                            let second = self.hex()?;
+                            if !(0xdc00..=0xdfff).contains(&second) {
+                                return Err(Failure::Invalid);
+                            }
+                            self.funding.work(1)?;
+                            0x10000 + (u32::from(first) - 0xd800) * 1024 + u32::from(second)
+                                - 0xdc00
+                        } else {
+                            u32::from(first)
+                        };
+                        self.funding.work(1)?;
+                        char::from_u32(scalar).ok_or(Failure::Invalid)?
+                    }
+                    _ => return Err(Failure::Invalid),
+                }
+            } else {
+                if byte < 0x20 {
+                    return Err(Failure::Invalid);
+                }
+                // One UTF-8 decode consumes at most four typed-str bytes.
+                self.funding.work(4)?;
+                let scalar = self.text[self.at..]
+                    .chars()
+                    .next()
+                    .ok_or(Failure::Invalid)?;
+                self.at += scalar.len_utf8();
+                scalar
+            };
+            self.funding.work(1)?;
+            let mut bytes = [0_u8; 4];
+            append(&mut output, scalar.encode_utf8(&mut bytes), self.funding)?;
+        }
+    }
+    fn keyword(&mut self, expected: &str) -> Result<String, E> {
+        for byte in expected.bytes() {
+            if self.take()? != byte {
+                return Err(Failure::Invalid);
+            }
+        }
+        let mut output = String::new();
+        append(&mut output, expected, self.funding)?;
+        Ok(output)
+    }
+    fn value(&mut self, frames: &mut Vec<Frame>) -> Result<Option<String>, E> {
+        self.whitespace()?;
+        match self.peek()? {
+            Some(b'[' | b'{') => {
+                // The former serde owner starts at128 and rejects entry at0.
+                if frames.len() >= 127 {
+                    return Err(Failure::Invalid);
+                }
+                let state = if self.take()? == b'[' {
+                    State::ArrayFirst
+                } else {
+                    State::ObjectFirst
+                };
+                self.funding.work(1)?; // eventual frame/child-buffer release
+                self.funding.push(
+                    frames,
+                    Frame {
+                        state,
+                        children: Vec::new(),
+                        key: None,
+                    },
+                )?;
+                Ok(None)
+            }
+            Some(b'"') => {
+                let decoded = self.string()?;
+                let mut output = String::new();
+                quote(&mut output, &decoded, self.funding)?;
+                Ok(Some(output))
+            }
+            Some(b'n') => self.keyword("null").map(Some),
+            Some(b't') => self.keyword("true").map(Some),
+            Some(b'f') => self.keyword("false").map(Some),
+            Some(b'-' | b'0'..=b'9') => self.number().map(Some),
+            _ => Err(Failure::Invalid),
+        }
+    }
+    fn finish_frame(&mut self, frames: &mut Vec<Frame>) -> Result<String, E> {
+        self.funding.work(1)?;
+        let frame = frames.pop().ok_or(Failure::Invalid)?;
+        self.funding.step_ended();
+        let object = matches!(frame.state, State::ObjectFirst | State::ObjectComma);
+        let ordered = if object {
+            let ordered =
+                self.funding
+                    .sorted_indices(frame.children.len(), |left, right, funding| {
+                        funding.work(2)?;
+                        utf16_compare(
+                            frame.children[left]
+                                .key
+                                .as_deref()
+                                .ok_or(Failure::Invalid)?,
+                            frame.children[right]
+                                .key
+                                .as_deref()
+                                .ok_or(Failure::Invalid)?,
+                            funding,
+                        )
+                    })?;
+            let mut previous: Option<&str> = None;
+            for index in &ordered {
+                self.funding.work(1)?;
+                let child = &frame.children[*index];
+                let key = child.key.as_deref().ok_or(Failure::Invalid)?;
+                if let Some(previous) = previous {
+                    if utf16_compare(previous, key, self.funding)? == Ordering::Equal {
+                        return Err(Failure::Invalid);
+                    }
+                }
+                previous = Some(key);
+            }
+            Some(ordered)
+        } else {
+            None
+        };
+        let mut output = String::new();
+        append(&mut output, if object { "{" } else { "[" }, self.funding)?;
+        if let Some(ordered) = ordered {
+            for (position, index) in ordered.into_iter().enumerate() {
+                self.funding.work(1)?;
+                let child = &frame.children[index];
+                let key = child.key.as_deref().ok_or(Failure::Invalid)?;
+                if position != 0 {
+                    append(&mut output, ",", self.funding)?;
+                }
+                quote(&mut output, key, self.funding)?;
+                append(&mut output, ":", self.funding)?;
+                append(&mut output, &child.value, self.funding)?;
+            }
+        } else {
+            for (position, child) in frame.children.iter().enumerate() {
+                self.funding.work(1)?;
+                if position != 0 {
+                    append(&mut output, ",", self.funding)?;
+                }
+                append(&mut output, &child.value, self.funding)?;
+            }
+        }
+        append(&mut output, if object { "}" } else { "]" }, self.funding)?;
+        Ok(output)
+    }
+    fn parse(&mut self) -> Result<String, E> {
+        let mut frames = Vec::new();
+        let mut completed = self.value(&mut frames)?;
+        loop {
+            if let Some(value) = completed.take() {
+                self.funding.work(1)?;
+                let Some(frame) = frames.last_mut() else {
+                    self.whitespace()?;
+                    if self.peek()?.is_some() {
+                        return Err(Failure::Invalid);
+                    }
+                    return Ok(value);
+                };
+                let key = frame.key.take();
+                self.funding.work(1)?; // cleanup of the owned child slot
+                self.funding
+                    .push(&mut frame.children, Child { key, value })?;
+                frame.state = match frame.state {
+                    State::ArrayFirst | State::ArrayValue => State::ArrayComma,
+                    State::ObjectValue => State::ObjectComma,
+                    _ => return Err(Failure::Invalid),
+                };
+            }
+            self.whitespace()?;
+            self.funding.work(1)?;
+            let state = frames.last().ok_or(Failure::Invalid)?.state;
+            match state {
+                State::ArrayFirst | State::ArrayComma if self.peek()? == Some(b']') => {
+                    self.at += 1;
+                    completed = Some(self.finish_frame(&mut frames)?);
+                }
+                State::ObjectFirst | State::ObjectComma if self.peek()? == Some(b'}') => {
+                    self.at += 1;
+                    completed = Some(self.finish_frame(&mut frames)?);
+                }
+                State::ArrayComma | State::ObjectComma => {
+                    if self.take()? != b',' {
+                        return Err(Failure::Invalid);
+                    }
+                    frames.last_mut().ok_or(Failure::Invalid)?.state =
+                        if matches!(state, State::ArrayComma) {
+                            State::ArrayValue
+                        } else {
+                            State::ObjectKey
+                        };
+                }
+                State::ObjectFirst | State::ObjectKey => {
+                    let key = self.string()?;
+                    let frame = frames.last_mut().ok_or(Failure::Invalid)?;
+                    self.funding.work(1)?;
+                    frame.key = Some(key);
+                    frame.state = State::ObjectColon;
+                }
+                State::ObjectColon => {
+                    if self.take()? != b':' {
+                        return Err(Failure::Invalid);
+                    }
+                    frames.last_mut().ok_or(Failure::Invalid)?.state = State::ObjectValue;
+                }
+                State::ArrayFirst | State::ArrayValue | State::ObjectValue => {
+                    completed = self.value(&mut frames)?;
+                }
+            }
+        }
+    }
+}
+
+fn utf16_compare<E>(left: &str, right: &str, funding: &mut Funding<'_, E>) -> Result<Ordering, E> {
+    let (mut left, mut right) = (left.encode_utf16(), right.encode_utf16());
+    loop {
+        funding.work(2)?;
+        match (left.next(), right.next()) {
+            (Some(left), Some(right)) if left == right => {}
+            (Some(left), Some(right)) => return Ok(left.cmp(&right)),
+            (None, None) => return Ok(Ordering::Equal),
+            (None, _) => return Ok(Ordering::Less),
+            (_, None) => return Ok(Ordering::Greater),
+        }
+    }
+}
+
+fn quote<E>(output: &mut String, value: &str, funding: &mut Funding<'_, E>) -> Result<(), E> {
+    append(output, "\"", funding)?;
+    let mut chars = value.chars();
+    loop {
+        funding.work(4)?;
+        let Some(scalar) = chars.next() else { break };
+        match scalar {
+            '"' => append(output, "\\\"", funding)?,
+            '\\' => append(output, "\\\\", funding)?,
+            '\u{8}' => append(output, "\\b", funding)?,
+            '\u{c}' => append(output, "\\f", funding)?,
+            '\n' => append(output, "\\n", funding)?,
+            '\r' => append(output, "\\r", funding)?,
+            '\t' => append(output, "\\t", funding)?,
+            scalar if scalar < '\u{20}' => {
+                let digits = b"0123456789abcdef";
+                let value = scalar as u32;
+                let escaped = [
+                    b'\\',
+                    b'u',
+                    b'0',
+                    b'0',
+                    digits[(value / 16) as usize],
+                    digits[(value % 16) as usize],
+                ];
+                let text = core::str::from_utf8(&escaped).expect("six ASCII JSON escape bytes");
+                append(output, text, funding)?;
+            }
+            scalar => {
+                let mut bytes = [0; 4];
+                append(output, scalar.encode_utf8(&mut bytes), funding)?;
+            }
+        }
+    }
+    append(output, "\"", funding)
+}
+
+pub(super) fn construct<E>(
+    text: &str,
+    funding: &mut Funding<'_, E>,
+) -> core::result::Result<core::result::Result<String, JsonObjectError>, ValueFundingError<E>> {
+    funding.work(0)?;
+    let result = Parser {
+        text,
+        at: 0,
+        funding,
+    }
+    .parse();
+    match result {
+        Ok(output) => {
+            funding.work(0)?;
+            Ok(Ok(output))
+        }
+        Err(Failure::Invalid) => Ok(Err(JsonObjectError::InvalidJson)),
+        Err(Failure::Funding(original)) => Err(original),
+    }
+}
