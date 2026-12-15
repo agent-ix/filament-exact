@@ -45,9 +45,20 @@ fn native_literal_text_matches_all_profiles_and_length_refusals() {
     let combining = format!("a{}", "\u{301}\u{323}".repeat(40));
     for input in ["", "ascii", "é", "e\u{301}", "ﬃ", "🦀", &combining] {
         for profile in TextProfile::ALL {
-            for (min, max) in [(0, 4096), (0, 0), (1, 1), (2, 2)] {
+            let payload = TextPayload::from_utf8(input.as_bytes()).unwrap();
+            let broad = TextType::new(0, 4096, profile).unwrap();
+            let exact_length = admit_text(&payload, &broad, &mut meter())
+                .completed()
+                .unwrap()
+                .length();
+            for (min, max) in [
+                (0, 4096),
+                (0, 0),
+                (1, 1),
+                (2, 2),
+                (exact_length, exact_length),
+            ] {
                 let declared = TextType::new(min, max, profile).unwrap();
-                let payload = TextPayload::from_utf8(input.as_bytes()).unwrap();
                 let expected = snapshot(admit_text(&payload, &declared, &mut meter()));
                 let actual = text_from_str_with_funding(input, &declared, &mut |_| Ok::<_, ()>(()));
                 assert_eq!(snapshot(actual.unwrap()), expected, "{profile:?} {input:?}");
