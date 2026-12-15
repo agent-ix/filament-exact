@@ -100,20 +100,41 @@ fn native_literal_text_denies_every_actual_action_and_final_cancellation() {
                 event: denied,
                 locus: "body/literal",
             };
-            let mut seen = Vec::new();
-            let result = text_from_str_with_funding("ﬃe\u{301}🦀", &declared, &mut |event| {
-                seen.push(event);
-                if seen.len() == denied + 1 {
-                    Err(sentinel)
-                } else {
-                    Ok(())
-                }
+            let mut seen = Vec::with_capacity(expected_events.len());
+            let mut result = None;
+            let allocated = allocation_counter::measure(|| {
+                result = Some(text_from_str_with_funding(
+                    "ﬃe\u{301}🦀",
+                    &declared,
+                    &mut |event| {
+                        seen.push(event);
+                        if seen.len() == denied + 1 {
+                            Err(sentinel)
+                        } else {
+                            Ok(())
+                        }
+                    },
+                ));
             });
-            assert!(matches!(result, Err(ValueFundingError::Policy(actual)) if actual == sentinel));
+            assert!(
+                matches!(result.unwrap(), Err(ValueFundingError::Policy(actual)) if actual == sentinel)
+            );
             assert_eq!(
                 seen,
                 expected_events[..=denied],
                 "stopped original event prefix"
+            );
+            let allowed_blocks = expected_events[..denied]
+                .iter()
+                .filter(|event| matches!(event, ValueFundingRequest::Reserve { .. }))
+                .count();
+            assert_eq!(
+                allocated.count_total,
+                u64::try_from(allowed_blocks).unwrap()
+            );
+            assert_eq!(
+                allocated.count_current, 0,
+                "denied temporary value was released"
             );
         }
     }
@@ -310,6 +331,9 @@ fn native_literal_text_polls_the_original_cancel_at_entry_during_work_and_before
     .unwrap();
     for cancelled_at in [0, events.len() / 2, events.len() - 1] {
         let original = Cancel::new();
+        if cancelled_at == 0 {
+            original.cancel(CancelCause::Deadline);
+        }
         let mut visited = 0;
         let result = text_from_str_with_funding("ﬃe\u{301}", &declared, &mut |event| {
             assert_eq!(event, events[visited]);
