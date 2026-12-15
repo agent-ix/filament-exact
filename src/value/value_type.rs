@@ -217,6 +217,23 @@ impl Clone for ValueType {
 }
 
 impl ValueType {
+    /// Copy this retained type through the caller's mechanical admission policy.
+    ///
+    /// This shares the native owner used by `Clone`: separately owned numeric,
+    /// enum and identity payloads are copied, while existing shared descriptors
+    /// remain shared. Work, initialized lengths and native storage blocks are
+    /// requested before their associated actions, using only `before`.
+    ///
+    /// Returns the original caller error as `ValueFundingError::Policy` on the
+    /// first refusal, without later requests; impossible count/layout and native
+    /// allocator failures remain `Capacity` and `Allocation`, respectively.
+    pub fn try_clone_with_funding<E>(
+        &self,
+        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+    ) -> Result<Self, ValueFundingError<E>> {
+        self.copy_funded(&mut Funding::new(before))
+    }
+
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn copy_funded<E>(
         &self,
