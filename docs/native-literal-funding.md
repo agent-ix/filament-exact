@@ -3,7 +3,7 @@
 Design-only proposal for QSL-4472 at Exact
 `74d376ba26f727fa426ff806137d65d032f6d416`. Production implementation waits
 for independent design disposition. FR-417 AC-5/6, FR-418 AC-13 and FR-385
-AC-8/9 define the added contract; existing criteria remain in force.
+AC-8/9/10 define the added contract; existing criteria remain in force.
 
 ## Public interface
 
@@ -109,14 +109,47 @@ an infallible allocating standard sort. Canonical member order remains UTF-16
 code-unit order; strings retain existing escape spelling and numbers retain
 existing binary64 conversion and ECMAScript rendering decisions.
 
-Numeric conversion is a particular compatibility risk: the pinned constructor
-uses serde_json 1.0.154 without `float_roundtrip`. Do not silently substitute
-Rust str parsing or a mathematically different rounding policy. Implement the
-same observed conversion decisions in the single new owner and compare edge,
-overflow, long significand/exponent, negative-zero and halfway cases against
-the old constructor. Fixed-width rendering kernels may remain shared only
+Numeric conversion has an explicitly authorized correction (coordinator
+QSL-4472/43987311, resolving SR-001 FND-001). Exact alone locks serde_json
+1.0.154 without `float_roundtrip`; the actual FSL build at `2a9642b4bd` locks
+1.0.151 and enables `arbitrary_precision` through fsl-semantics-check. Feature
+unification makes the old deserialize_any visitor read a valid number such as
+`1.5` as an object with the private key `$serde_json::private::Number`. The
+strict FSL caller then rejects the helper's different canonical bytes. That
+configured behavior is defective, and is NOT the numeric parity oracle.
+
+The specified finite binary64/JCS rule governs both configurations. New
+legacy and funded entrypoints share one Exact numeric owner, independent of
+consumer feature selection. Correcting FSL admission of canonical fractions
+and other affected finite numbers is an observable authorized change. Retain
+the non-arbitrary-precision numeric decisions where they implement that rule;
+do not silently substitute Rust str parsing or another rounding policy.
+Compare edge, overflow, long significand/exponent, negative-zero and halfway
+cases against the original configured outcomes, distinguishing this correction
+from unchanged behavior. Fixed-width rendering kernels may remain shared only
 where their bounded work/storage is accounted before action; input-dependent
 opaque parsing/rendering loops do not become funded by an estimated bulk fee.
+
+The confined feature differential has five controls in BOTH configurations:
+
+| Input | Old arbitrary_precision-off helper / strict caller | Old arbitrary_precision-on helper / strict caller | New helper / strict caller in both |
+| --- | --- | --- | --- |
+| `1.5` | `1.5` / admit | `{"$serde_json::private::Number":"1.5"}` / refuse | `1.5` / admit |
+| `1e+30` | `1e+30` / admit | `{"$serde_json::private::Number":"1e+30"}` / refuse | `1e+30` / admit |
+| `1e999` | InvalidJson / refuse | `{"$serde_json::private::Number":"1e999"}` / refuse | InvalidJson / refuse |
+| `1.0` | `1` / refuse | `{"$serde_json::private::Number":"1.0"}` / refuse | `1` / refuse |
+| `{"$serde_json::private::Number":"1.5"}` | same authored object / admit | same authored object / admit | same authored object / admit |
+
+These old outcomes are source-derived until the differential tests execute;
+this design head claims no runtime reproduction. Check helper bytes and the
+strict caller's own canonical equality separately, so helper agreement alone
+cannot hide an admission change. FSL's actual comparison sites are
+`fsl-semantics-check/src/check/check/native_literal.rs:208–211` and
+`fsl-replay-spine/src/spine/run_value/canonical.rs:519,866–878`. They consume
+Exact's result; neither receives a second parser. Preserve the distinction
+between an actual numeric token and an actual object with the private-looking
+key; do not reinterpret arbitrary authored objects as numbers. Root records
+the authorized correction in both PR bodies and QSL-4487 release notes.
 
 The helper canonicalizes valid noncanonical JSON. Strict canonical wire
 admission still compares against the canonical result and refuses noncanonical
@@ -137,7 +170,10 @@ all six profiles, exact/outside bounds and legal long combining runs. JSON
 covers every kind, canonical/noncanonical valid input, malformed/trailing
 input, escape-equivalent duplicate keys at nested depths, invalid surrogates,
 UTF-16 versus code-point ordering, finite/range/rounding/negative-zero numbers
-and existing depth boundaries. Wire noncanonical rejection remains covered.
+and existing depth boundaries. Numeric parity explicitly excludes the
+authorized arbitrary-precision correction and instead asserts the five
+configured before/after controls above under AC-10. The inherited 128-container
+limit stays unchanged. Wire noncanonical rejection remains covered.
 
 Record the actual event stream. Deny each reached event in turn, including
 scratch growth, first nested child, copy/initialization and final cancellation;
