@@ -1770,4 +1770,35 @@ mod tests {
             assert_eq!(reserved.clone().retained_storage(), None);
         }
     }
+
+    #[test]
+    #[trace("FR-417-AC-6", "FR-418-AC-13")]
+    fn native_literal_text_preserves_admitted_allocator_failure() {
+        let declared = TextType::new(0, 8, TextProfile::Nfc).unwrap();
+        let mut events = Vec::new();
+        let mut policy = |event| {
+            events.push(event);
+            Ok::<_, &'static str>(())
+        };
+        let mut funding = crate::value_funding::Funding::new(&mut policy);
+        funding.native = |_| false;
+        let result = construct_text_funded("é", &declared, &mut funding);
+        assert!(matches!(
+            result,
+            Err(crate::scalar_funding::Failure::Funding(
+                crate::ValueFundingError::Allocation { requested: 2 }
+            ))
+        ));
+        assert_eq!(
+            events.last(),
+            Some(&crate::ValueFundingRequest::Reserve { bytes: 2 })
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, crate::ValueFundingRequest::Reserve { .. }))
+                .count(),
+            1
+        );
+    }
 }

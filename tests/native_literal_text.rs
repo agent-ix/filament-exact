@@ -156,24 +156,70 @@ fn native_literal_text_uses_exact_original_work_and_storage_prefixes() {
             _ => 0,
         })
         .sum();
-    for (work_limit, storage_limit, succeeds) in [
-        (work, storage, true),
-        (work - 1, storage, false),
-        (work, storage - 1, false),
+    let physical: usize = events
+        .iter()
+        .map(|event| match event {
+            ValueFundingRequest::Reserve { bytes } => *bytes,
+            _ => 0,
+        })
+        .sum();
+    for (work_limit, storage_limit, physical_limit, succeeds) in [
+        (work, storage, physical, true),
+        (work - 1, storage, physical, false),
+        (work, storage - 1, physical, false),
+        (work, storage, physical - 1, false),
     ] {
-        let (mut used_work, mut used_storage) = (19_u64, 23_usize);
+        let (mut used_work, mut used_storage, mut used_physical) = (19_u64, 23_usize, 29_usize);
+        let mut expected_prefix = (19_u64, 23_usize, 29_usize);
+        let expected_denial = events.iter().position(|event| {
+            let next = match event {
+                ValueFundingRequest::Work { units } => (
+                    expected_prefix.0 + units,
+                    expected_prefix.1,
+                    expected_prefix.2,
+                ),
+                ValueFundingRequest::InitializePayload { initialized_bytes } => (
+                    expected_prefix.0,
+                    expected_prefix.1 + initialized_bytes,
+                    expected_prefix.2,
+                ),
+                ValueFundingRequest::Reserve { bytes } => (
+                    expected_prefix.0,
+                    expected_prefix.1,
+                    expected_prefix.2 + bytes,
+                ),
+                _ => expected_prefix,
+            };
+            if next.0 > 19 + work_limit
+                || next.1 > 23 + storage_limit
+                || next.2 > 29 + physical_limit
+            {
+                true
+            } else {
+                expected_prefix = next;
+                false
+            }
+        });
         let mut reached = 0;
         let result = text_from_str_with_funding("ﬃe\u{301}", &declared, &mut |event| {
             assert_eq!(event, events[reached]);
             reached += 1;
-            let (next_work, next_storage) = match event {
-                ValueFundingRequest::Work { units } => (used_work + units, used_storage),
-                ValueFundingRequest::InitializePayload { initialized_bytes } => {
-                    (used_work, used_storage + initialized_bytes)
+            let (next_work, next_storage, next_physical) = match event {
+                ValueFundingRequest::Work { units } => {
+                    (used_work + units, used_storage, used_physical)
                 }
-                _ => (used_work, used_storage),
+                ValueFundingRequest::InitializePayload { initialized_bytes } => {
+                    (used_work, used_storage + initialized_bytes, used_physical)
+                }
+                ValueFundingRequest::Reserve { bytes } => {
+                    (used_work, used_storage, used_physical + bytes)
+                }
+                _ => (used_work, used_storage, used_physical),
             };
-            if next_work > 19 + work_limit || next_storage > 23 + storage_limit {
+            if next_work > 19 + work_limit
+                || next_storage > 23 + storage_limit
+                || next_physical > 29 + physical_limit
+            {
                 Err(Stopped {
                     event: reached - 1,
                     locus: "original/narrowed",
@@ -181,18 +227,20 @@ fn native_literal_text_uses_exact_original_work_and_storage_prefixes() {
             } else {
                 used_work = next_work;
                 used_storage = next_storage;
+                used_physical = next_physical;
                 Ok(())
             }
         });
         if succeeds {
             assert_eq!(snapshot(result.unwrap()), expected);
-            assert_eq!((used_work, used_storage), (19 + work, 23 + storage));
+            assert_eq!(expected_denial, None);
         } else {
             assert!(
                 matches!(result, Err(ValueFundingError::Policy(Stopped { event, locus: "original/narrowed" })) if event == reached - 1)
             );
-            assert!(used_work >= 19 && used_storage >= 23);
+            assert_eq!(expected_denial, Some(reached - 1));
         }
+        assert_eq!((used_work, used_storage, used_physical), expected_prefix);
     }
 }
 
