@@ -158,8 +158,9 @@ impl<E> Parser<'_, '_, '_, E> {
     #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-418-AC-13")]
     fn coefficient(&mut self, decimal: &Decimal) -> Result<Integer, E> {
         let mut digits = String::new();
-        for byte in self.text[decimal.start..decimal.end].bytes() {
+        for at in decimal.start..decimal.end {
             self.funding.work(1)?;
+            let byte = self.text.as_bytes()[at];
             if byte == b'.' || (digits.is_empty() && byte == b'0') {
                 continue;
             }
