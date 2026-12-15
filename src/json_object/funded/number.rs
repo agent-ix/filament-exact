@@ -72,6 +72,7 @@ impl<E> Parser<'_, '_, '_, E> {
         self.render(value)
     }
 
+    #[implements("FR-385-AC-8", "FR-385-AC-9")]
     fn decimal(&mut self) -> Result<Decimal, E> {
         let negative = self.peek()? == Some(b'-');
         if negative {
@@ -140,6 +141,7 @@ impl<E> Parser<'_, '_, '_, E> {
         })
     }
 
+    #[implements("FR-385-AC-8", "FR-385-AC-9")]
     fn decimal_digits(&mut self, significant: &mut usize) -> Result<usize, E> {
         let mut count = 0;
         while let Some(digit @ b'0'..=b'9') = self.peek()? {
@@ -153,6 +155,7 @@ impl<E> Parser<'_, '_, '_, E> {
         Ok(count)
     }
 
+    #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-418-AC-13")]
     fn coefficient(&mut self, decimal: &Decimal) -> Result<Integer, E> {
         let mut digits = String::new();
         for byte in self.text[decimal.start..decimal.end].bytes() {
@@ -178,6 +181,7 @@ impl<E> Parser<'_, '_, '_, E> {
         }
     }
 
+    #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10")]
     fn render(&mut self, value: f64) -> Result<String, E> {
         // ryu-js1.0.3 format64 is a fixed-width leaf, not an input-text parser.
         // Bound inventory for the Cargo.lock owner (casts, fixed-width arithmetic,

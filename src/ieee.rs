@@ -992,6 +992,7 @@ fn from_exact<E>(
 /// The denominator is positive. This shares the exact scalar rounding owner
 /// without performing a scalar operation or creating a Meter.
 #[cfg(feature = "json-object")]
+#[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10", "FR-418-AC-13")]
 pub(crate) fn binary64_ratio_bits_funded<E>(
     numerator: &Integer,
     denominator: &Integer,
