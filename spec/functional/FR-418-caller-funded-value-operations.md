@@ -21,9 +21,9 @@ relationships:
 
 The kernel SHALL expose caller-funded canonical value-key comparison, exact value-type membership and retained-type equality, borrowed identity comparison and reference copying, scalar domain and strict decimal-grid membership, fresh Decimal construction, clock-place construction, and the native scalar operation boundaries below through their existing operation owners. When every request is admitted, these routes SHALL retain the legacy result, relation, provenance and ordered semantic charges.
 
-## Inputs
-
 Retained `ValueType` copying SHALL also expose its existing native copy owner through a public caller-funded entry, preserving separately owned numeric, enum and identity copies and existing shared descriptor backing. It SHALL use the supplied callback throughout, without a permitting `Clone` fallback or a new allowance.
+
+## Inputs
 
 Borrowed values, identities, declared types and scalar operands; owned components moved into a constructor; the original scalar Meter where the operation already requires it; and one mutable caller capability admitting mechanical work and storage requests. The caller owns its work entitlement, consumed prefix, effective ceilings and cancellation handle. Physical block admission is distinct from logical initialized-length admission.
 
