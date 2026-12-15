@@ -4,6 +4,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
+use ix_trace_rs::implements;
 
 use super::JsonObjectError;
 use crate::value_funding::Funding;
@@ -16,12 +17,14 @@ pub(super) enum Failure<E> {
     Funding(ValueFundingError<E>),
 }
 impl<E> From<ValueFundingError<E>> for Failure<E> {
+    #[implements("FR-385-AC-9", "FR-418-AC-13")]
     fn from(original: ValueFundingError<E>) -> Self {
         Self::Funding(original)
     }
 }
 type Result<T, E> = core::result::Result<T, Failure<E>>;
 
+#[implements("FR-385-AC-9", "FR-418-AC-13")]
 pub(super) fn append<E>(
     out: &mut String,
     value: &str,
@@ -57,6 +60,7 @@ pub(super) fn append<E>(
     Ok(())
 }
 
+#[implements("FR-385-AC-9", "FR-418-AC-13")]
 pub(super) fn append_length<E>(
     current: usize,
     additional: usize,
@@ -100,21 +104,25 @@ struct Frame {
 }
 
 impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
+    #[implements("FR-385-AC-9", "FR-418-AC-13")]
     pub(super) fn peek(&mut self) -> Result<Option<u8>, E> {
         self.funding.work(1)?;
         Ok(self.text.as_bytes().get(self.at).copied())
     }
+    #[implements("FR-385-AC-9", "FR-418-AC-13")]
     pub(super) fn take(&mut self) -> Result<u8, E> {
         let value = self.peek()?.ok_or(Failure::Invalid)?;
         self.at += 1;
         Ok(value)
     }
+    #[implements("FR-385-AC-8", "FR-385-AC-9")]
     fn whitespace(&mut self) -> Result<(), E> {
         while matches!(self.peek()?, Some(b' ' | b'\r' | b'\n' | b'\t')) {
             self.at += 1;
         }
         Ok(())
     }
+    #[implements("FR-385-AC-8", "FR-385-AC-9")]
     fn hex(&mut self) -> Result<u16, E> {
         let mut value = 0_u16;
         for _ in 0..4 {
@@ -129,6 +137,7 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
         }
         Ok(value)
     }
+    #[implements("FR-385-AC-8", "FR-385-AC-9")]
     fn string(&mut self) -> Result<String, E> {
         if self.take()? != b'"' {
             return Err(Failure::Invalid);
@@ -190,6 +199,7 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
             append(&mut output, scalar.encode_utf8(&mut bytes), self.funding)?;
         }
     }
+    #[implements("FR-385-AC-8", "FR-385-AC-9")]
     fn keyword(&mut self, expected: &str) -> Result<String, E> {
         for byte in expected.bytes() {
             if self.take()? != byte {
@@ -200,6 +210,7 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
         append(&mut output, expected, self.funding)?;
         Ok(output)
     }
+    #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10")]
     fn value(&mut self, frames: &mut Vec<Frame>) -> Result<Option<String>, E> {
         self.whitespace()?;
         match self.peek()? {
@@ -237,6 +248,7 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
             _ => Err(Failure::Invalid),
         }
     }
+    #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10")]
     fn finish_frame(&mut self, frames: &mut Vec<Frame>) -> Result<String, E> {
         self.funding.work(1)?;
         let frame = frames.pop().ok_or(Failure::Invalid)?;
@@ -301,6 +313,7 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
         append(&mut output, if object { "}" } else { "]" }, self.funding)?;
         Ok(output)
     }
+    #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-418-AC-13")]
     fn parse(&mut self) -> Result<String, E> {
         let mut frames = Vec::new();
         let mut completed = self.value(&mut frames)?;
@@ -368,6 +381,7 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
     }
 }
 
+#[implements("FR-385-AC-8", "FR-385-AC-9")]
 fn utf16_compare<E>(left: &str, right: &str, funding: &mut Funding<'_, E>) -> Result<Ordering, E> {
     let (mut left, mut right) = (left.encode_utf16(), right.encode_utf16());
     loop {
@@ -382,6 +396,7 @@ fn utf16_compare<E>(left: &str, right: &str, funding: &mut Funding<'_, E>) -> Re
     }
 }
 
+#[implements("FR-385-AC-8", "FR-385-AC-9")]
 fn quote<E>(output: &mut String, value: &str, funding: &mut Funding<'_, E>) -> Result<(), E> {
     append(output, "\"", funding)?;
     let mut chars = value.chars();
@@ -419,6 +434,7 @@ fn quote<E>(output: &mut String, value: &str, funding: &mut Funding<'_, E>) -> R
     append(output, "\"", funding)
 }
 
+#[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10", "FR-418-AC-13")]
 pub(super) fn construct<E>(
     text: &str,
     funding: &mut Funding<'_, E>,

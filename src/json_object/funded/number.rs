@@ -3,8 +3,10 @@
 
 use super::{append, Failure, Parser, Result};
 use alloc::string::String;
+use ix_trace_rs::implements;
 
 impl<E> Parser<'_, '_, '_, E> {
+    #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10")]
     pub(super) fn number(&mut self) -> Result<String, E> {
         let negative = self.peek()? == Some(b'-');
         if negative {

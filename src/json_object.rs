@@ -53,6 +53,7 @@ impl JsonObject {
     /// [`JsonObjectError::InvalidJson`] for malformed JSON, or
     /// [`JsonObjectError::Allocation`] if output storage cannot be reserved.
     #[cfg(feature = "json-object")]
+    #[implements("FR-385-AC-8", "FR-385-AC-10")]
     pub fn from_json_text(text: &str) -> Result<Self, JsonObjectError> {
         let mut policy = |_| Ok::<(), core::convert::Infallible>(());
         match Self::from_json_text_with_funding(text, &mut policy) {
@@ -72,6 +73,7 @@ impl JsonObject {
     /// The outer error retains the original policy refusal, impossible capacity,
     /// or admitted native allocation failure. The inner error is invalid JSON.
     #[cfg(feature = "json-object")]
+    #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10", "FR-418-AC-13")]
     pub fn from_json_text_with_funding<E>(
         text: &str,
         before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,

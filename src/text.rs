@@ -532,6 +532,7 @@ pub fn admit_text(payload: &TextPayload, text_type: &TextType, meter: &mut Meter
 ///
 /// Returns the original policy error, native capacity failure or allocation
 /// failure. Length-domain refusal remains an inner semantic [`Outcome`].
+#[implements("FR-417-AC-5", "FR-417-AC-6", "FR-418-AC-13")]
 pub fn text_from_str_with_funding<E>(
     text: &str,
     text_type: &TextType,
@@ -541,6 +542,7 @@ pub fn text_from_str_with_funding<E>(
     crate::scalar_funding::finish(construct_text_funded(text, text_type, &mut funding))
 }
 
+#[implements("FR-417-AC-5", "FR-417-AC-6", "FR-418-AC-13")]
 fn construct_text_funded<E>(
     text: &str,
     text_type: &TextType,
@@ -923,6 +925,7 @@ fn prepare<const N: usize>(
     })
 }
 
+#[implements("FR-418-AC-9")]
 fn prepare_funded<const N: usize, E>(
     profile: TextProfile,
     payloads: [&TextPayload; N],
@@ -947,7 +950,15 @@ enum TextPreparation {
     BorrowNonnormal,
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-12")]
+#[implements(
+    "FR-418-AC-2",
+    "FR-418-AC-9",
+    "FR-418-AC-11",
+    "FR-418-AC-12",
+    "FR-417-AC-5",
+    "FR-417-AC-6",
+    "FR-418-AC-13"
+)]
 fn prepare_selected_funded<const N: usize, E>(
     profile: TextProfile,
     payloads: [&TextPayload; N],
