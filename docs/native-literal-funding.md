@@ -118,15 +118,26 @@ unification makes the old deserialize_any visitor read a valid number such as
 strict FSL caller then rejects the helper's different canonical bytes. That
 configured behavior is defective, and is NOT the numeric parity oracle.
 
-The specified finite binary64/JCS rule governs both configurations. New
+The specified finite binary64/JCS rule governs both configurations. Conversion
+rounds the complete exact decimal once to nearest binary64, with ties to even;
+it does not truncate a decimal prefix or scale by an already rounded power.
+Historical arbitrary-precision-OFF results also change where they violate that
+rule: canonical `1e-24` remains `1e-24`, and the exact halfway decimal
+`1.00000000000000011102230246251565404236316680908203125` becomes `1`.
+Historical observations are recorded separately from specified expectations.
+New
 legacy and funded entrypoints share one Exact numeric owner, independent of
 consumer feature selection. Correcting FSL admission of canonical fractions
 and other affected finite numbers is an observable authorized change. Retain
-the non-arbitrary-precision numeric decisions where they implement that rule;
-do not silently substitute Rust str parsing or another rounding policy.
-Compare edge, overflow, long significand/exponent, negative-zero and halfway
-cases against the original configured outcomes, distinguishing this correction
-from unchanged behavior. Fixed-width rendering kernels may remain shared only
+the non-arbitrary-precision numeric decisions only where they implement that
+rule. Production uses funded canonical coefficient scratch, the existing
+reserved Integer parser/arithmetic owners and the existing exact IEEE
+ratio-approximation/nearest-even rounding owner, with no scalar Meter.
+Certain decimal-order overflow/zero decisions follow a complete lexical scan;
+all boundary cases retain the complete exact ratio. Independent test-only
+binary64 parsing checks edge, overflow, long-tail, negative-zero, halfway and
+canonical fixed-point cases in both configurations. Fixed-width rendering
+kernels may remain shared only
 where their bounded work/storage is accounted before action; input-dependent
 opaque parsing/rendering loops do not become funded by an estimated bulk fee.
 

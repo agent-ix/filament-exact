@@ -988,6 +988,31 @@ fn from_exact<E>(
 
 // ---- format -----------------------------------------------------------------
 
+/// Round a validated nonnegative ratio once for native JSON construction.
+/// The denominator is positive. This shares the exact scalar rounding owner
+/// without performing a scalar operation or creating a Meter.
+#[cfg(feature = "json-object")]
+pub(crate) fn binary64_ratio_bits_funded<E>(
+    numerator: &Integer,
+    denominator: &Integer,
+    negative: bool,
+    funding: &mut Funding<'_, E>,
+) -> Result<u64, crate::ValueFundingError<E>> {
+    funding.work(1)?;
+    let format = IeeeWidth::Binary64.format();
+    let exact = if numerator.is_zero() {
+        Exact::Zero { negative }
+    } else {
+        Exact::Real {
+            negative,
+            approximation: approximate(numerator, denominator, 0, format, funding)?,
+        }
+    };
+    // The existing rounding leaf uses only bounded binary64 fields and flags.
+    funding.work(1)?;
+    Ok(round(format, exact, RoundingMode::NearestEven).0)
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Format {
     exponent_bits: u32,
