@@ -2,8 +2,9 @@
 //! Native literal construction preserves semantics and original policy stops.
 
 use filament_exact::{
-    admit_text, text_from_str_with_funding, Meter, Outcome, ScalarLimits, Text, TextPayload,
-    TextProfile, TextProvenance, TextType, ValueFundingError, ValueFundingRequest,
+    admit_text, text_from_str_with_funding, Cancel, CancelCause, Meter, Outcome, ScalarLimits,
+    Text, TextPayload, TextProfile, TextProvenance, TextType, ValueFundingError,
+    ValueFundingRequest,
 };
 use ix_trace_rs::trace;
 
@@ -292,5 +293,42 @@ fn native_literal_text_actual_allocations_and_payload_alias_are_funded() {
             assert_eq!(initialized, "e\u{301}".len());
             assert_eq!(blocks, 1);
         }
+    }
+}
+
+#[test]
+#[trace("FR-417-AC-6", "FR-418-AC-13")]
+fn native_literal_text_polls_the_original_cancel_at_entry_during_work_and_before_publication() {
+    let declared = TextType::new(0, 64, TextProfile::Nfkc).unwrap();
+    let mut events = Vec::new();
+    text_from_str_with_funding("ﬃe\u{301}", &declared, &mut |event| {
+        events.push(event);
+        Ok::<_, ()>(())
+    })
+    .unwrap()
+    .completed()
+    .unwrap();
+    for cancelled_at in [0, events.len() / 2, events.len() - 1] {
+        let original = Cancel::new();
+        let mut visited = 0;
+        let result = text_from_str_with_funding("ﬃe\u{301}", &declared, &mut |event| {
+            assert_eq!(event, events[visited]);
+            let at = visited;
+            visited += 1;
+            if at == cancelled_at {
+                original.cancel(CancelCause::Deadline);
+                original.cancel(CancelCause::Requested);
+            }
+            if original.poll() {
+                Err((original.tripped().unwrap(), at))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(
+            matches!(result, Err(ValueFundingError::Policy((CancelCause::Deadline, at))) if at == cancelled_at)
+        );
+        assert_eq!(visited, cancelled_at + 1);
+        assert_eq!(original.tripped(), Some(CancelCause::Deadline));
     }
 }
