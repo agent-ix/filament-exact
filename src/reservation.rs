@@ -71,7 +71,7 @@ impl<R: Reservation + ?Sized> Reservation for &mut R {
     fn mechanical_work(&mut self, units: u64) -> Result<(), ReservationDenied> {
         (**self).mechanical_work(units)
     }
-    #[implements("FR-418-AC-11", "FR-418-AC-13")]
+    #[implements("FR-418-AC-11")]
     fn initialize_integer(
         &mut self,
         previous_limbs32: usize,
@@ -79,7 +79,7 @@ impl<R: Reservation + ?Sized> Reservation for &mut R {
     ) -> Result<(), ReservationDenied> {
         (**self).initialize_integer(previous_limbs32, initialized_limbs32)
     }
-    #[implements("FR-418-AC-11")]
+    #[implements("FR-418-AC-11", "FR-418-AC-13")]
     fn initialize_payload(
         &mut self,
         retention: ValueRetention,
