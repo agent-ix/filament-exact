@@ -347,15 +347,16 @@ impl<'a, E> Funding<'a, E> {
             .map_err(|_| IdentityCopyError::Allocation { requested: bytes })
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
     pub(crate) fn vector<T>(
         &mut self,
+        retention: ValueRetention,
         initialized_len: usize,
     ) -> Result<Vec<T>, ValueFundingError<E>> {
         let bytes = array_bytes::<T>(initialized_len).map_err(retype)?;
         let mut values = Vec::new();
         if initialized_len != 0 {
-            self.initialize_payload(ValueRetention::Temporary, bytes)?;
+            self.initialize_payload(retention, bytes)?;
             self.reserve(&mut values, initialized_len)?;
         }
         Ok(values)

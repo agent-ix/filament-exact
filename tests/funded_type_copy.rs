@@ -4,7 +4,7 @@
 use filament_exact::{
     Cancel, CancelCause, DecimalType, EffectiveId, EnumShape, Integer, IntegerInterval, MapType,
     NodeKey, OriginalDeclarationKey, PathSegment, RationalDomain, RoundingMode, UnitId,
-    ValueFundingError, ValueFundingRequest, ValueType, VariantId,
+    ValueFundingError, ValueFundingRequest, ValueRetention, ValueType, VariantId,
 };
 use ix_trace_rs::trace;
 use std::sync::Arc;
@@ -57,7 +57,7 @@ fn events(source: &ValueType) -> Vec<ValueFundingRequest> {
     events
 }
 
-#[trace("FR-418-AC-9", "FR-418-AC-11")]
+#[trace("FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
 #[test]
 fn funded_type_copy_preserves_native_payloads_and_every_physical_block() {
     for source in fixtures() {
@@ -104,6 +104,21 @@ fn funded_type_copy_preserves_native_payloads_and_every_physical_block() {
             }
             (ValueType::Map(left), ValueType::Map(right)) => assert!(Arc::ptr_eq(left, right)),
             (ValueType::Enum(left), ValueType::Enum(right)) => {
+                let variant_bytes = 3 * core::mem::size_of::<VariantId>();
+                let init = requests
+                    .iter()
+                    .position(|event| {
+                        *event
+                            == ValueFundingRequest::InitializePayload {
+                                retention: ValueRetention::Kept,
+                                initialized_bytes: variant_bytes,
+                            }
+                    })
+                    .expect("retained enum variant vector is marked kept");
+                assert!(matches!(
+                    requests.get(init + 1),
+                    Some(ValueFundingRequest::Reserve { bytes }) if *bytes == variant_bytes
+                ));
                 assert!(right.is_ordered());
                 assert_eq!(
                     right.variants().map(VariantId::case).collect::<Vec<_>>(),
@@ -122,7 +137,7 @@ fn funded_type_copy_preserves_native_payloads_and_every_physical_block() {
     }
 }
 
-#[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
 #[test]
 fn funded_type_copy_denies_every_event_before_action_and_keeps_original_error() {
     for source in fixtures() {

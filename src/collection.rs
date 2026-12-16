@@ -1125,7 +1125,7 @@ fn member_equal_funded<E>(
 }
 
 /// Stable ascending canonical order; all index storage is admitted natively.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
 fn sort_by_key_funded<E>(
     elements: &mut [Value],
     funding: &mut Funding<'_, E>,
@@ -1140,7 +1140,7 @@ fn sort_by_key_funded<E>(
             },
         )
     })?;
-    let mut inverse = funding.vector::<usize>(order.len())?;
+    let mut inverse = funding.vector::<usize>(crate::ValueRetention::Temporary, order.len())?;
     for _ in &order {
         funding.work(1)?;
         inverse.push(0);

@@ -178,7 +178,7 @@ impl UnionValue {
     /// for a caller-admitted payload, including a conforming descendant: it
     /// checks nothing. The caller owns membership, arity, reference
     /// validation and any construction charge (FR-378).
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
     pub fn from_admitted(member: UnionMember, payload: Vec<Value>) -> Value {
         crate::value_funding::permitting(|funding| {
             Self::from_admitted_funded(member, payload, funding)
@@ -384,13 +384,13 @@ impl Clone for EnumShape {
 }
 
 impl EnumShape {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
         funding.work(1)?;
-        let mut variants = funding.vector(self.variants.len())?;
+        let mut variants = funding.vector(crate::ValueRetention::Kept, self.variants.len())?;
         for variant in &self.variants {
             funding.work(1)?;
             variants.push(variant.copy_funded(funding)?);
@@ -491,7 +491,7 @@ pub struct EnumMember {
 }
 
 impl Clone for EnumMember {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
@@ -943,7 +943,7 @@ impl Clone for Value {
 }
 
 impl Value {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -964,7 +964,7 @@ impl Value {
                 crate::ValueRetention::Kept,
             )?),
             Self::Bytes(value) => {
-                let mut copied = funding.vector(value.len())?;
+                let mut copied = funding.vector(crate::ValueRetention::Kept, value.len())?;
                 funding.work(crate::length_amount(value.len()))?;
                 copied.extend_from_slice(value);
                 Self::Bytes(copied)
@@ -2051,7 +2051,7 @@ pub fn tuple_with_funding<E>(
         &mut crate::value_funding::Funding::new(before),
     )
 }
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
 fn tuple_funded<E>(
     shape: &[ValueType],
     declaration: NodeKey,
@@ -2077,7 +2077,7 @@ fn tuple_funded<E>(
             ));
         }
     }
-    let mut slots = funding.vector::<FieldValue>(positions.len())?;
+    let mut slots = funding.vector::<FieldValue>(crate::ValueRetention::Kept, positions.len())?;
     for value in positions {
         funding.work(1)?;
         slots.push(FieldValue::Present(value));
@@ -2321,13 +2321,13 @@ fn match_members<T>(
     crate::value_funding::permitting(|funding| match_members_funded(declared, supplied, funding))
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
 fn match_members_funded<T, E>(
     declared: &[FieldDeclaration],
     supplied: Vec<(MemberId, T)>,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Result<Vec<Option<T>>, ConstructionRefusal>, crate::ValueFundingError<E>> {
-    let mut by_member = funding.vector::<Option<T>>(declared.len())?;
+    let mut by_member = funding.vector::<Option<T>>(crate::ValueRetention::Temporary, declared.len())?;
     for _ in declared {
         funding.work(1)?;
         by_member.push(None);
@@ -2369,7 +2369,7 @@ pub fn fill_slots(
     crate::value_funding::permitting(|funding| fill_slots_funded(declared, supplied, funding))
         .map(Vec::into_boxed_slice)
 }
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
 fn fill_slots_funded<E>(
     declared: &[FieldDeclaration],
     supplied: Vec<(MemberId, FieldValue)>,
@@ -2379,7 +2379,7 @@ fn fill_slots_funded<E>(
         Ok(entries) => entries,
         Err(error) => return Ok(Err(error)),
     };
-    let mut slots = funding.vector::<FieldValue>(declared.len())?;
+    let mut slots = funding.vector::<FieldValue>(crate::ValueRetention::Kept, declared.len())?;
     for (index, field) in declared.iter().enumerate() {
         funding.work(1)?;
         let slot = by_member
@@ -2668,6 +2668,47 @@ mod tests {
         );
 
         assert_eq!(retained_capacity_bytes::<Value>(usize::MAX), usize::MAX);
+    }
+
+    #[trace("FR-418-AC-13")]
+    #[test]
+    fn copied_byte_value_keeps_its_initialization_and_stops_before_physical_reserve() {
+        let source = Value::Bytes(vec![1, 2, 3]);
+        let kept = crate::ValueFundingRequest::InitializePayload {
+            retention: crate::ValueRetention::Kept,
+            initialized_bytes: 3,
+        };
+        let mut requests = Vec::new();
+        let copied = source
+            .copy_funded(&mut crate::value_funding::Funding::new(&mut |request| {
+                requests.push(request);
+                Ok::<_, &'static str>(())
+            }))
+            .unwrap();
+        assert_eq!(copied, source);
+        let init = requests
+            .iter()
+            .position(|request| *request == kept)
+            .expect("returned byte buffer is kept");
+        assert!(matches!(
+            requests.get(init + 1),
+            Some(crate::ValueFundingRequest::Reserve { bytes: 3 })
+        ));
+
+        let mut denied_prefix = Vec::new();
+        let denied = source.copy_funded(&mut crate::value_funding::Funding::new(&mut |request| {
+            denied_prefix.push(request);
+            if request == kept {
+                Err("kept-byte denial")
+            } else {
+                Ok(())
+            }
+        }));
+        assert_eq!(
+            denied,
+            Err(crate::ValueFundingError::Policy("kept-byte denial"))
+        );
+        assert_eq!(denied_prefix, requests[..=init]);
     }
 
     /// Native types admit their own payload and reject existing and crossed kinds.

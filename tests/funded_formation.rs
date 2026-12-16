@@ -5,7 +5,8 @@ use filament_exact::{
     record_with_funding, tuple_with_funding, CardinalityBound, CollectionKind, CollectionType,
     Component, ConstructionCause, FieldDeclaration, FieldValue, Integer, MapType, MemberId,
     MemberOwner, Meter, NodeKey, OptionValue, Outcome, PathSegment, Presence, ScalarLimits,
-    UnionMember, UnionValue, Value, ValueArc, ValueFundingError, ValueFundingRequest, ValueType,
+    UnionMember, UnionValue, Value, ValueArc, ValueFundingError, ValueFundingRequest, ValueRetention,
+    ValueType,
 };
 use ix_trace_rs::trace;
 
@@ -54,7 +55,7 @@ fn integers(value: &Value) -> Vec<i64> {
         .collect()
 }
 
-#[trace("FR-418-AC-9", "FR-418-AC-11")]
+#[trace("FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
 #[test]
 fn formation_preserves_each_kind_independent_order_multiplicity_and_meter_schedule() {
     let _queue_oracle = NATIVE_QUEUE_ORACLE.lock().unwrap();
@@ -69,16 +70,34 @@ fn formation_preserves_each_kind_independent_order_multiplicity_and_meter_schedu
         let mut legacy_meter = meter();
         native_meter.enable_charge_capture(100, 100);
         legacy_meter.enable_charge_capture(100, 100);
-        let native = form_with_funding(&ty, values(&[3, 1, 3, 2]), &mut native_meter, &mut permit)
-            .unwrap()
-            .completed()
-            .unwrap();
+        let mut requests = Vec::new();
+        let native = form_with_funding(
+            &ty,
+            values(&[3, 1, 3, 2]),
+            &mut native_meter,
+            &mut |request| {
+                requests.push(request);
+                Ok::<_, ()>(())
+            },
+        )
+        .unwrap()
+        .completed()
+        .unwrap();
         let legacy = form(&ty, values(&[3, 1, 3, 2]), &mut legacy_meter)
             .completed()
             .unwrap();
         assert_eq!(integers(&native), expected);
         assert_eq!(integers(&legacy), expected);
         assert_eq!(native_meter.admission_count(), 2 + comparisons * 2);
+        if comparisons != 0 {
+            assert!(requests.iter().any(|request| matches!(
+                request,
+                ValueFundingRequest::InitializePayload {
+                    retention: ValueRetention::Temporary,
+                    ..
+                }
+            )));
+        }
         assert_eq!(
             native_meter.disable_charge_capture(),
             legacy_meter.disable_charge_capture()
@@ -156,7 +175,7 @@ fn bag_copy_and_ordering_admit_every_real_block_and_stop_at_each_original_event(
     assert_eq!(actual.bytes_total, bytes);
 }
 
-#[trace("FR-418-AC-9")]
+#[trace("FR-418-AC-9", "FR-418-AC-13")]
 #[test]
 fn map_duplicate_and_record_tuple_refusals_keep_original_positions() {
     let _queue_oracle = NATIVE_QUEUE_ORACLE.lock().unwrap();
@@ -182,14 +201,47 @@ fn map_duplicate_and_record_tuple_refusals_keep_original_positions() {
         FieldDeclaration::new(a.clone(), "a", ValueType::Integer, Presence::Required),
         FieldDeclaration::new(b.clone(), "b", ValueType::Integer, Presence::Optional),
     ];
-    let record = record_with_funding(
-        &shape,
-        owner.clone(),
-        vec![(a.clone(), FieldValue::Present(integer(7)))],
-        &mut permit,
-    )
+    let supplied = || vec![(a.clone(), FieldValue::Present(integer(7)))];
+    let mut record_requests = Vec::new();
+    let record = record_with_funding(&shape, owner.clone(), supplied(), &mut |request| {
+        record_requests.push(request);
+        Ok::<_, ()>(())
+    })
     .unwrap()
     .unwrap();
+    let scratch_bytes = 2 * core::mem::size_of::<Option<FieldValue>>();
+    let retained_bytes = 2 * core::mem::size_of::<FieldValue>();
+    let scratch_at = record_requests
+        .iter()
+        .position(|request| {
+            *request
+                == ValueFundingRequest::InitializePayload {
+                    retention: ValueRetention::Temporary,
+                    initialized_bytes: scratch_bytes,
+                }
+        })
+        .expect("member lookup index is temporary workspace");
+    let slots_at = record_requests
+        .iter()
+        .position(|request| {
+            *request
+                == ValueFundingRequest::InitializePayload {
+                    retention: ValueRetention::Kept,
+                    initialized_bytes: retained_bytes,
+                }
+        })
+        .expect("returned record slots are kept");
+    assert!(scratch_at < slots_at);
+    for denied_at in [scratch_at, slots_at] {
+        let mut seen = Vec::new();
+        let stopped = record_with_funding(&shape, owner.clone(), supplied(), &mut |request| {
+            let at = seen.len();
+            seen.push(request);
+            if at == denied_at { Err(at) } else { Ok(()) }
+        });
+        assert!(matches!(stopped, Err(ValueFundingError::Policy(at)) if at == denied_at));
+        assert_eq!(seen, record_requests[..=denied_at]);
+    }
     let Value::Composite(record) = record else {
         panic!("record")
     };
