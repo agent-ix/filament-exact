@@ -550,7 +550,11 @@ fn construct_text_funded<E>(
 ) -> Result<Text, crate::scalar_funding::Failure<E>> {
     funding.work(0)?;
     let payload = TextPayload {
-        text: crate::identity_copy::copy_text_controlled(text, funding)?,
+        text: crate::identity_copy::copy_text_controlled(
+            text,
+            funding,
+            crate::ValueRetention::Kept,
+        )?,
         provenance: TextProvenance::Runtime,
     };
     let [retained] = prepare_selected_funded(
@@ -631,9 +635,16 @@ impl<E> Reservation for FundedTextReservation<'_, '_, E> {
             }
         }
     }
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    fn initialize_payload(&mut self, initialized_bytes: usize) -> Result<(), ReservationDenied> {
-        match self.funding.initialize_payload(initialized_bytes) {
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
+    fn initialize_payload(
+        &mut self,
+        retention: crate::ValueRetention,
+        initialized_bytes: usize,
+    ) -> Result<(), ReservationDenied> {
+        match self
+            .funding
+            .initialize_payload(retention, initialized_bytes)
+        {
             Ok(()) => Ok(()),
             Err(error) => {
                 self.failure = Some(error);
@@ -693,7 +704,7 @@ fn copy_text_reserved(
                 requested: text.len(),
             }
         })?;
-        reservation.initialize_payload(text.len())?;
+        reservation.initialize_payload(crate::ValueRetention::Kept, text.len())?;
         reservation.reserve(text.len())?;
         copy.try_reserve_exact(text.len())
             .map_err(|_| TextReservationError::Allocation {
@@ -712,7 +723,13 @@ fn push_text_reserved(
     scalar: char,
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<(), TextReservationError> {
-    push_text_with_growth(buffer, scalar, reservation, TextGrowth::Exact)
+    push_text_with_growth(
+        buffer,
+        scalar,
+        reservation,
+        TextGrowth::Exact,
+        crate::ValueRetention::Kept,
+    )
 }
 
 enum TextGrowth {
@@ -720,12 +737,13 @@ enum TextGrowth {
     Geometric,
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
 fn push_text_with_growth(
     buffer: &mut String,
     scalar: char,
     reservation: &mut (impl Reservation + ?Sized),
     growth: TextGrowth,
+    retention: crate::ValueRetention,
 ) -> Result<(), TextReservationError> {
     let additional = scalar.len_utf8();
     let required =
@@ -740,7 +758,7 @@ fn push_text_with_growth(
             requested: required,
         }
     })?;
-    reservation.initialize_payload(additional)?;
+    reservation.initialize_payload(retention, additional)?;
     if required > buffer.capacity() {
         let desired = match growth {
             TextGrowth::Exact => required,
@@ -768,7 +786,7 @@ fn push_text_with_growth(
     Ok(())
 }
 
-#[implements("FR-417-AC-2", "FR-417-AC-3", "FR-418-AC-11")]
+#[implements("FR-417-AC-2", "FR-417-AC-3", "FR-418-AC-11", "FR-418-AC-13")]
 fn with_text_reservation<T>(
     reservation: &mut (impl Reservation + ?Sized),
     operation: impl FnOnce(
@@ -778,9 +796,10 @@ fn with_text_reservation<T>(
     let mut before = |request| match request {
         crate::ValueFundingRequest::Work { units } => reservation.mechanical_work(units),
         crate::ValueFundingRequest::Reserve { bytes } => reservation.reserve(bytes),
-        crate::ValueFundingRequest::InitializePayload { initialized_bytes } => {
-            reservation.initialize_payload(initialized_bytes)
-        }
+        crate::ValueFundingRequest::InitializePayload {
+            retention,
+            initialized_bytes,
+        } => reservation.initialize_payload(retention, initialized_bytes),
         crate::ValueFundingRequest::InitializeInteger {
             previous_limbs32,
             initialized_limbs32,
@@ -1012,7 +1031,11 @@ fn prepare_selected_funded<const N: usize, E>(
         }
         if let TextPreparation::Copy = preparation {
             for (input, sequence) in inputs.iter().zip(sequences.iter_mut()) {
-                *sequence = Some(crate::identity_copy::copy_text_controlled(input, funding)?);
+                *sequence = Some(crate::identity_copy::copy_text_controlled(
+                    input,
+                    funding,
+                    crate::ValueRetention::Temporary,
+                )?);
             }
         }
         return Ok(sequences);
@@ -1059,6 +1082,10 @@ fn prepare_selected_funded<const N: usize, E>(
                     funding,
                 )?;
             }
+            let retention = match preparation {
+                TextPreparation::Copy => crate::ValueRetention::Temporary,
+                TextPreparation::BorrowNonnormal => crate::ValueRetention::Kept,
+            };
             let mut adapter = FundedTextReservation {
                 funding,
                 failure: None,
@@ -1067,7 +1094,7 @@ fn prepare_selected_funded<const N: usize, E>(
                 TextPreparation::Copy => TextGrowth::Geometric,
                 TextPreparation::BorrowNonnormal => TextGrowth::Exact,
             };
-            let result = push_text_with_growth(sequence, scalar, &mut adapter, growth);
+            let result = push_text_with_growth(sequence, scalar, &mut adapter, growth, retention);
             adapter.finish(result)?;
         }
     }
@@ -1117,7 +1144,11 @@ impl TextProvenance {
         Ok(match self {
             Self::Runtime => Self::Runtime,
             Self::SourceLiteral(spelling) => {
-                let copied = crate::identity_copy::copy_text_controlled(spelling, funding)?;
+                let copied = crate::identity_copy::copy_text_controlled(
+                    spelling,
+                    funding,
+                    crate::ValueRetention::Kept,
+                )?;
                 // The shared copy owner creates an exact-capacity standard
                 // String. Its Box conversion moves that same byte allocation.
                 Self::SourceLiteral(copied.into_boxed_str())
@@ -1137,7 +1168,11 @@ impl TextPayload {
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
-        let text = crate::identity_copy::copy_text_controlled(&self.text, funding)?;
+        let text = crate::identity_copy::copy_text_controlled(
+            &self.text,
+            funding,
+            crate::ValueRetention::Kept,
+        )?;
         let provenance = self.provenance.copy_funded(funding)?;
         Ok(Self { text, provenance })
     }
@@ -1158,7 +1193,11 @@ impl Text {
         let text_type = self.text_type;
         let payload = self.payload.copy_funded(funding)?;
         let retained = match &self.retained {
-            Some(text) => Some(crate::identity_copy::copy_text_controlled(text, funding)?),
+            Some(text) => Some(crate::identity_copy::copy_text_controlled(
+                text,
+                funding,
+                crate::ValueRetention::Kept,
+            )?),
             None => None,
         };
         Ok(Self {
@@ -1670,7 +1709,11 @@ mod tests {
                 self.reserves += 1;
                 Ok(())
             }
-            fn initialize_payload(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
+            fn initialize_payload(
+                &mut self,
+                _retention: crate::ValueRetention,
+                bytes: usize,
+            ) -> Result<(), ReservationDenied> {
                 self.lengths.push(bytes);
                 if self.deny {
                     Err(ReservationDenied)
@@ -1699,16 +1742,26 @@ mod tests {
         assert_eq!(owner.reserves, 0);
     }
 
-    #[trace("FR-418-AC-11", "FR-418-AC-12", "FR-417-AC-1", "FR-417-AC-2")]
+    #[trace(
+        "FR-418-AC-11",
+        "FR-418-AC-12",
+        "FR-418-AC-13",
+        "FR-417-AC-1",
+        "FR-417-AC-2"
+    )]
     #[test]
     fn reserved_text_initializes_input_once_and_only_distinct_normalized_output() {
-        struct Logical(Vec<usize>);
+        struct Logical(Vec<(crate::ValueRetention, usize)>);
         impl Reservation for Logical {
             fn reserve(&mut self, _: usize) -> Result<(), ReservationDenied> {
                 Ok(())
             }
-            fn initialize_payload(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
-                self.0.push(bytes);
+            fn initialize_payload(
+                &mut self,
+                retention: crate::ValueRetention,
+                bytes: usize,
+            ) -> Result<(), ReservationDenied> {
+                self.0.push((retention, bytes));
                 Ok(())
             }
         }
@@ -1733,22 +1786,30 @@ mod tests {
                     owner
                         .0
                         .iter()
-                        .filter(|bytes| **bytes == record_bytes)
+                        .filter(|(_, bytes)| *bytes == record_bytes)
                         .count() as u64,
                     meter.admission_count()
                 );
-                owner.0.retain(|bytes| *bytes != record_bytes);
+                owner.0.retain(|(_, bytes)| *bytes != record_bytes);
             }
             if profile == TextProfile::Nfd {
-                assert_eq!(owner.0.first(), Some(&2));
+                assert_eq!(owner.0.first(), Some(&(crate::ValueRetention::Kept, 2)));
                 assert_eq!(owner.0.len(), 5);
-                assert!(owner.0[1..3].iter().all(|bytes| *bytes > 0));
-                assert_eq!(owner.0[3..], [1, 2]);
+                assert!(owner.0[1..3].iter().all(|(retention, bytes)| {
+                    *retention == crate::ValueRetention::Temporary && *bytes > 0
+                }));
+                assert_eq!(
+                    &owner.0[3..],
+                    &[
+                        (crate::ValueRetention::Kept, 1),
+                        (crate::ValueRetention::Kept, 2)
+                    ]
+                );
                 assert_eq!(result.retained(), "e\u{301}");
             } else {
                 assert_eq!(
                     owner.0,
-                    [2],
+                    [(crate::ValueRetention::Kept, 2)],
                     "moving an aliasing payload does not initialize a second buffer"
                 );
                 assert_eq!(result.retained(), "é");

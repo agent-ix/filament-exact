@@ -166,7 +166,7 @@ fn map_merge_initializes_each_real_pointer_slot_once_and_keeps_original_denials(
         let mut slots = 0;
         assert_eq!(
             compare_keys_with_funding(&left, &right, &mut |request| {
-                if matches!(request, ValueFundingRequest::InitializePayload { initialized_bytes } if initialized_bytes == std::mem::size_of::<&Value>())
+                if matches!(request, ValueFundingRequest::InitializePayload { initialized_bytes, .. } if initialized_bytes == std::mem::size_of::<&Value>())
                 {
                     slots += 1;
                     if slots > expected_slots {

@@ -221,7 +221,10 @@ impl EffectiveId {
         // The first initialized element precedes this allocation; later
         // elements use the admitted capacity without rebilling its prefix.
         if !self.chain.is_empty() {
-            control.initialize_payload(core::mem::size_of::<OriginalDeclarationKey>())?;
+            control.initialize_payload(
+                crate::ValueRetention::Kept,
+                core::mem::size_of::<OriginalDeclarationKey>(),
+            )?;
         }
         control.block(requested)?;
         let mut chain = Vec::new();
@@ -231,11 +234,18 @@ impl EffectiveId {
         for (index, original) in self.chain.iter().enumerate() {
             control.work(1)?;
             if index != 0 {
-                control.initialize_payload(core::mem::size_of::<OriginalDeclarationKey>())?;
+                control.initialize_payload(
+                    crate::ValueRetention::Kept,
+                    core::mem::size_of::<OriginalDeclarationKey>(),
+                )?;
             }
             chain.push(OriginalDeclarationKey {
-                package: copy_text_controlled(&original.package, control)?,
-                node: copy_text_controlled(&original.node, control)?,
+                package: copy_text_controlled(
+                    &original.package,
+                    control,
+                    crate::ValueRetention::Kept,
+                )?,
+                node: copy_text_controlled(&original.node, control, crate::ValueRetention::Kept)?,
             });
         }
         Ok(Self { chain })
@@ -443,7 +453,7 @@ impl UnitId {
                     return Err(IntegerReserveError::Allocation { requested });
                 }
                 budget
-                    .initialize_payload(requested)
+                    .initialize_payload(crate::ValueRetention::Kept, requested)
                     .map_err(|_| IntegerReserveError::Denied)?;
                 if requested > 0 {
                     budget
@@ -540,7 +550,7 @@ impl VariantId {
     ) -> Result<Self, crate::ValueFundingError<E>> {
         funding.work(1)?;
         let owner = self.owner.clone();
-        let case = copy_text_controlled(&self.case, funding)?;
+        let case = copy_text_controlled(&self.case, funding, crate::ValueRetention::Kept)?;
         Ok(Self { owner, case })
     }
 
@@ -729,7 +739,7 @@ impl MemberId {
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
         let owner = self.owner.copy_funded(funding)?;
-        let member = copy_text_controlled(&self.member, funding)?;
+        let member = copy_text_controlled(&self.member, funding, crate::ValueRetention::Kept)?;
         Ok(Self { owner, member })
     }
 
@@ -805,7 +815,7 @@ impl ObjectId {
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
-        copy_text_controlled(self.as_str(), funding).map(Self)
+        copy_text_controlled(self.as_str(), funding, crate::ValueRetention::Kept).map(Self)
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]

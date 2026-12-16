@@ -2,6 +2,8 @@
 //! A caller's say over the heap an exact-integer operation requests (FR-396).
 
 use ix_trace_rs::implements;
+
+use crate::ValueRetention;
 /// A caller's decision on heap growth, asked before each request.
 ///
 /// A reserved integer operation calls [`Reservation::reserve`] once for every
@@ -41,15 +43,19 @@ pub trait Reservation {
         Ok(())
     }
 
-    /// Admit newly initialized nonnumeric buffer bytes, including text copies,
-    /// appends and new native container cells. This is a logical length notification, distinct from physical
-    /// capacity permission. Reallocation does not initialize the old prefix
-    /// again, and moving an owned payload does not copy it.
+    /// Admit newly initialized nonnumeric buffer bytes as temporary workspace
+    /// or kept result storage. This logical length notification is distinct
+    /// from physical capacity permission. Reallocation does not initialize the
+    /// old prefix again, and moving an owned payload does not copy it.
     ///
     /// Storage-only policies retain their behavior: the default permits
     /// without a counter, debit or cancellation poll.
-    #[implements("FR-418-AC-11")]
-    fn initialize_payload(&mut self, _initialized_bytes: usize) -> Result<(), ReservationDenied> {
+    #[implements("FR-418-AC-11", "FR-418-AC-13")]
+    fn initialize_payload(
+        &mut self,
+        _retention: ValueRetention,
+        _initialized_bytes: usize,
+    ) -> Result<(), ReservationDenied> {
         Ok(())
     }
 }
@@ -73,9 +79,13 @@ impl<R: Reservation + ?Sized> Reservation for &mut R {
     ) -> Result<(), ReservationDenied> {
         (**self).initialize_integer(previous_limbs32, initialized_limbs32)
     }
-    #[implements("FR-418-AC-11")]
-    fn initialize_payload(&mut self, initialized_bytes: usize) -> Result<(), ReservationDenied> {
-        (**self).initialize_payload(initialized_bytes)
+    #[implements("FR-418-AC-11", "FR-418-AC-13")]
+    fn initialize_payload(
+        &mut self,
+        retention: ValueRetention,
+        initialized_bytes: usize,
+    ) -> Result<(), ReservationDenied> {
+        (**self).initialize_payload(retention, initialized_bytes)
     }
 }
 
