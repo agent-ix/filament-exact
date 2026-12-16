@@ -104,10 +104,9 @@ fn native_literal_text_separates_temporary_workspace_from_kept_bytes() {
 
     assert!(temporary > 0, "normalization workspace must be temporary");
     assert!(kept >= "ﬃe\u{301}".len(), "payload bytes remain kept");
-    assert!(requests.iter().any(|request| matches!(
-        request,
-        ValueFundingRequest::Reserve { .. }
-    )));
+    assert!(requests
+        .iter()
+        .any(|request| matches!(request, ValueFundingRequest::Reserve { .. })));
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -227,7 +226,9 @@ fn native_literal_text_uses_exact_original_work_and_storage_prefixes() {
     let storage: usize = events
         .iter()
         .map(|event| match event {
-            ValueFundingRequest::InitializePayload { initialized_bytes, .. } => *initialized_bytes,
+            ValueFundingRequest::InitializePayload {
+                initialized_bytes, ..
+            } => *initialized_bytes,
             _ => 0,
         })
         .sum();
@@ -253,7 +254,9 @@ fn native_literal_text_uses_exact_original_work_and_storage_prefixes() {
                     expected_prefix.1,
                     expected_prefix.2,
                 ),
-                ValueFundingRequest::InitializePayload { initialized_bytes, .. } => (
+                ValueFundingRequest::InitializePayload {
+                    initialized_bytes, ..
+                } => (
                     expected_prefix.0,
                     expected_prefix.1 + initialized_bytes,
                     expected_prefix.2,
@@ -283,9 +286,9 @@ fn native_literal_text_uses_exact_original_work_and_storage_prefixes() {
                 ValueFundingRequest::Work { units } => {
                     (used_work + units, used_storage, used_physical)
                 }
-                ValueFundingRequest::InitializePayload { initialized_bytes, .. } => {
-                    (used_work, used_storage + initialized_bytes, used_physical)
-                }
+                ValueFundingRequest::InitializePayload {
+                    initialized_bytes, ..
+                } => (used_work, used_storage + initialized_bytes, used_physical),
                 ValueFundingRequest::Reserve { bytes } => {
                     (used_work, used_storage, used_physical + bytes)
                 }
@@ -333,9 +336,9 @@ fn native_literal_text_actual_allocations_and_payload_alias_are_funded() {
                 &declared,
                 &mut |event| {
                     match event {
-                        ValueFundingRequest::InitializePayload { initialized_bytes, .. } => {
-                            initialized += initialized_bytes
-                        }
+                        ValueFundingRequest::InitializePayload {
+                            initialized_bytes, ..
+                        } => initialized += initialized_bytes,
                         ValueFundingRequest::Reserve { bytes: block } => {
                             blocks += 1;
                             bytes += block as u64;

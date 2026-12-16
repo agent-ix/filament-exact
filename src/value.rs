@@ -958,13 +958,11 @@ impl Value {
             Self::Float(value) => Self::Float(*value),
             Self::Quantity(value) => Self::Quantity(funding.copy_quantity(value)?),
             Self::Text(value) => Self::Text(value.copy_funded(funding)?),
-            Self::String(value) => {
-                Self::String(crate::identity_copy::copy_text_controlled(
-                    value,
-                    funding,
-                    crate::ValueRetention::Kept,
-                )?)
-            }
+            Self::String(value) => Self::String(crate::identity_copy::copy_text_controlled(
+                value,
+                funding,
+                crate::ValueRetention::Kept,
+            )?),
             Self::Bytes(value) => {
                 let mut copied = funding.vector(value.len())?;
                 funding.work(crate::length_amount(value.len()))?;
@@ -1351,9 +1349,10 @@ pub(crate) fn value_arc_funded<T: FramedValue, E>(
     funding.work(1)?;
     // This newly created metadata frame owns no input payload. Moving the node
     // and its existing fields into the shared block does not initialize them again.
-    funding.initialize_payload(crate::ValueRetention::Kept, core::mem::size_of::<
-        crate::drop_queue::DropFrame<ValueChildren>,
-    >())?;
+    funding.initialize_payload(
+        crate::ValueRetention::Kept,
+        core::mem::size_of::<crate::drop_queue::DropFrame<ValueChildren>>(),
+    )?;
     let frame = funding.boxed(crate::drop_queue::DropFrame {
         pending: ValueChildren::Empty,
         next: None,

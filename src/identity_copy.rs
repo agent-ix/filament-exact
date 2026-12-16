@@ -195,7 +195,8 @@ mod tests {
             Ok::<(), usize>(())
         };
         let mut funding = Funding::new(&mut gate);
-        let copy = copy_text_controlled("copied text", &mut funding, crate::ValueRetention::Kept).unwrap();
+        let copy =
+            copy_text_controlled("copied text", &mut funding, crate::ValueRetention::Kept).unwrap();
         assert_eq!(copy, "copied text");
         let steps = trace::finish();
         // Initialize, Reserve, allocate, Work, write.

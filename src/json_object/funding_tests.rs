@@ -275,9 +275,9 @@ fn json_string_growth_funds_geometric_blocks_and_only_actual_initialized_bytes()
                 blocks += 1;
                 reserved += bytes;
             }
-            ValueFundingRequest::InitializePayload { initialized_bytes, .. } => {
-                initialized += initialized_bytes
-            }
+            ValueFundingRequest::InitializePayload {
+                initialized_bytes, ..
+            } => initialized += initialized_bytes,
             _ => {}
         }
         Ok::<(), ()>(())
@@ -470,9 +470,12 @@ fn every_reached_json_action_retains_the_original_stop_before_publication() {
 fn amount(event: ValueFundingRequest, axis: usize) -> u64 {
     match (event, axis) {
         (ValueFundingRequest::Work { units }, 0) => units,
-        (ValueFundingRequest::InitializePayload { initialized_bytes, .. }, 1) => {
-            u64::try_from(initialized_bytes).unwrap()
-        }
+        (
+            ValueFundingRequest::InitializePayload {
+                initialized_bytes, ..
+            },
+            1,
+        ) => u64::try_from(initialized_bytes).unwrap(),
         (ValueFundingRequest::Reserve { bytes }, 2) => u64::try_from(bytes).unwrap(),
         (
             ValueFundingRequest::InitializeInteger {

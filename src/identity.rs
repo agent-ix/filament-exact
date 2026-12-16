@@ -245,11 +245,7 @@ impl EffectiveId {
                     control,
                     crate::ValueRetention::Kept,
                 )?,
-                node: copy_text_controlled(
-                    &original.node,
-                    control,
-                    crate::ValueRetention::Kept,
-                )?,
+                node: copy_text_controlled(&original.node, control, crate::ValueRetention::Kept)?,
             });
         }
         Ok(Self { chain })

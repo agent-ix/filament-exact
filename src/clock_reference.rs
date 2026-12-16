@@ -149,21 +149,18 @@ impl ClockPlaceReference {
             return Err(noncanonical_place().into());
         }
         let mut control = ClockCopy(reservation);
-        let text =
-            crate::identity_copy::copy_text_controlled(
-                text,
-                &mut control,
-                crate::ValueRetention::Kept,
-            )
-            .map_err(|error| {
-                match error {
-                    crate::IdentityCopyError::Policy(_) => ClockPlaceReferenceReserveError::Denied,
-                    crate::IdentityCopyError::Allocation { requested }
-                    | crate::IdentityCopyError::Capacity { requested } => {
-                        ClockPlaceReferenceReserveError::Allocation { requested }
-                    }
-                }
-            })?;
+        let text = crate::identity_copy::copy_text_controlled(
+            text,
+            &mut control,
+            crate::ValueRetention::Kept,
+        )
+        .map_err(|error| match error {
+            crate::IdentityCopyError::Policy(_) => ClockPlaceReferenceReserveError::Denied,
+            crate::IdentityCopyError::Allocation { requested }
+            | crate::IdentityCopyError::Capacity { requested } => {
+                ClockPlaceReferenceReserveError::Allocation { requested }
+            }
+        })?;
         Ok(Self { universe, text })
     }
 

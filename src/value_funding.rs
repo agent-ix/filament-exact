@@ -90,7 +90,7 @@ impl<'a, E> Funding<'a, E> {
             retention,
             initialized_bytes,
         })
-            .map_err(IdentityCopyError::Policy)
+        .map_err(IdentityCopyError::Policy)
     }
     #[implements("FR-418-AC-11")]
     pub(crate) fn initialize_integer(
@@ -546,7 +546,9 @@ impl<E> crate::Reservation for NumericReservation<'_, '_, E> {
         retention: ValueRetention,
         initialized_bytes: usize,
     ) -> Result<(), crate::ReservationDenied> {
-        let result = self.funding.initialize_payload(retention, initialized_bytes);
+        let result = self
+            .funding
+            .initialize_payload(retention, initialized_bytes);
         self.retain(result)
     }
     #[implements("FR-418-AC-11")]

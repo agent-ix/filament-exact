@@ -641,7 +641,10 @@ impl<E> Reservation for FundedTextReservation<'_, '_, E> {
         retention: crate::ValueRetention,
         initialized_bytes: usize,
     ) -> Result<(), ReservationDenied> {
-        match self.funding.initialize_payload(retention, initialized_bytes) {
+        match self
+            .funding
+            .initialize_payload(retention, initialized_bytes)
+        {
             Ok(()) => Ok(()),
             Err(error) => {
                 self.failure = Some(error);
@@ -796,9 +799,7 @@ fn with_text_reservation<T>(
         crate::ValueFundingRequest::InitializePayload {
             retention,
             initialized_bytes,
-        } => {
-            reservation.initialize_payload(retention, initialized_bytes)
-        }
+        } => reservation.initialize_payload(retention, initialized_bytes),
         crate::ValueFundingRequest::InitializeInteger {
             previous_limbs32,
             initialized_limbs32,
