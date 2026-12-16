@@ -2686,7 +2686,7 @@ mod tests {
                 Ok::<_, &'static str>(())
             }))
             .unwrap();
-        assert_eq!(copied, source);
+        assert!(matches!(copied, Value::Bytes(ref bytes) if bytes == &[1, 2, 3]));
         let init = requests
             .iter()
             .position(|request| *request == kept)
@@ -2705,10 +2705,10 @@ mod tests {
                 Ok(())
             }
         }));
-        assert_eq!(
+        assert!(matches!(
             denied,
             Err(crate::ValueFundingError::Policy("kept-byte denial"))
-        );
+        ));
         assert_eq!(denied_prefix, requests[..=init]);
     }
 
