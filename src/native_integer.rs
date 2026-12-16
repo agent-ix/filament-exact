@@ -9,6 +9,7 @@ use crate::division::{self, DivisionMember, DivisionProfile, DivisionSchedule};
 use crate::integer::{Integer, IntegerInterval};
 use crate::numeric::OrderingOperator;
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop, Undefined};
+use ix_trace_rs::implements;
 
 /// A cache-free native integer. A value alone grants no arithmetic capability.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -399,6 +400,7 @@ impl AdmittedNativeIntegerOperation {
     /// Select the checked arithmetic route for addition, subtraction,
     /// multiplication or negation. Division and modulo have a separate
     /// charge schedule and do not produce this capability.
+    #[implements("FR-384-AC-1")]
     pub const fn into_non_division(self) -> Option<AdmittedNativeIntegerNonDivision> {
         match self.plan.operation {
             NativeIntegerOperation::Add { .. }
@@ -439,6 +441,7 @@ pub struct AdmittedNativeIntegerNonDivision(AdmittedNativeIntegerOperation);
 
 /// Evaluate checked addition, subtraction, multiplication or negation using
 /// the ordinary native arithmetic schedule.
+#[implements("FR-384-AC-3")]
 pub fn evaluate_native_integer_non_division(
     operation: AdmittedNativeIntegerNonDivision,
     meter: &mut Meter,
