@@ -43,14 +43,14 @@ pub trait Reservation {
         Ok(())
     }
 
-    /// Admit newly initialized nonnumeric buffer bytes, including text copies,
-    /// appends and new native container cells. This is a logical length notification, distinct from physical
-    /// capacity permission. Reallocation does not initialize the old prefix
-    /// again, and moving an owned payload does not copy it.
+    /// Admit newly initialized nonnumeric buffer bytes as temporary workspace
+    /// or kept result storage. This logical length notification is distinct
+    /// from physical capacity permission. Reallocation does not initialize the
+    /// old prefix again, and moving an owned payload does not copy it.
     ///
     /// Storage-only policies retain their behavior: the default permits
     /// without a counter, debit or cancellation poll.
-    #[implements("FR-418-AC-11")]
+    #[implements("FR-418-AC-11", "FR-418-AC-13")]
     fn initialize_payload(
         &mut self,
         _retention: ValueRetention,
@@ -71,7 +71,7 @@ impl<R: Reservation + ?Sized> Reservation for &mut R {
     fn mechanical_work(&mut self, units: u64) -> Result<(), ReservationDenied> {
         (**self).mechanical_work(units)
     }
-    #[implements("FR-418-AC-11")]
+    #[implements("FR-418-AC-11", "FR-418-AC-13")]
     fn initialize_integer(
         &mut self,
         previous_limbs32: usize,

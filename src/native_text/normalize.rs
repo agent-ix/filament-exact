@@ -290,7 +290,7 @@ pub fn normalize_text<const N: usize, const D: usize, const R: usize>(
 
 /// Normalize ordinary Text through the same Exact-owned Unicode decision core
 /// as the fixed proof path, admitting each workspace action to the caller.
-#[implements("FR-418-AC-12")]
+#[implements("FR-418-AC-12", "FR-418-AC-13")]
 pub(crate) fn normalize_funded<E>(
     form: NormalizationForm,
     input: &str,

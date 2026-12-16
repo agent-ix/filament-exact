@@ -59,7 +59,7 @@ pub(crate) fn retype<E>(
 pub(crate) trait CopyControl<E> {
     fn work(&mut self, units: u64) -> Result<(), IdentityCopyError<E>>;
     fn block(&mut self, bytes: usize) -> Result<(), IdentityCopyError<E>>;
-    #[implements("FR-418-AC-11")]
+    #[implements("FR-418-AC-11", "FR-418-AC-13")]
     fn initialize_payload(
         &mut self,
         _retention: crate::ValueRetention,
@@ -116,7 +116,7 @@ impl<E> CopyControl<E> for crate::value_funding::Funding<'_, E> {
     }
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6", "FR-418-AC-13")]
 pub(crate) fn copy_text<E>(
     text: &str,
     before_reserve: &mut impl FnMut(usize) -> Result<(), E>,

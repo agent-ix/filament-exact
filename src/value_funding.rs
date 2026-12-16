@@ -80,7 +80,7 @@ impl<'a, E> Funding<'a, E> {
         }
     }
 
-    #[implements("FR-418-AC-11")]
+    #[implements("FR-418-AC-11", "FR-418-AC-13")]
     pub(crate) fn initialize_payload(
         &mut self,
         retention: ValueRetention,

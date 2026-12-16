@@ -84,7 +84,7 @@ const _: () = assert!(
 /// A valid UTF-8 scalar has exactly one byte that is not a continuation byte.
 /// Callers pass `&str`, so every byte sequence counted here is validated UTF-8.
 #[cfg(test)]
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
 fn scalar_count(text: &str) -> usize {
     crate::value_funding::permitting(|funding| scalar_count_funded(text, funding))
 }
@@ -786,7 +786,7 @@ fn push_text_with_growth(
     Ok(())
 }
 
-#[implements("FR-417-AC-2", "FR-417-AC-3", "FR-418-AC-11")]
+#[implements("FR-417-AC-2", "FR-417-AC-3", "FR-418-AC-11", "FR-418-AC-13")]
 fn with_text_reservation<T>(
     reservation: &mut (impl Reservation + ?Sized),
     operation: impl FnOnce(
