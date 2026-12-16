@@ -178,7 +178,7 @@ impl UnionValue {
     /// for a caller-admitted payload, including a conforming descendant: it
     /// checks nothing. The caller owns membership, arity, reference
     /// validation and any construction charge (FR-378).
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn from_admitted(member: UnionMember, payload: Vec<Value>) -> Value {
         crate::value_funding::permitting(|funding| {
             Self::from_admitted_funded(member, payload, funding)
@@ -491,7 +491,7 @@ pub struct EnumMember {
 }
 
 impl Clone for EnumMember {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
