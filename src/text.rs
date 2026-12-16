@@ -1742,20 +1742,26 @@ mod tests {
         assert_eq!(owner.reserves, 0);
     }
 
-    #[trace("FR-418-AC-11", "FR-418-AC-12", "FR-417-AC-1", "FR-417-AC-2")]
+    #[trace(
+        "FR-418-AC-11",
+        "FR-418-AC-12",
+        "FR-418-AC-13",
+        "FR-417-AC-1",
+        "FR-417-AC-2"
+    )]
     #[test]
     fn reserved_text_initializes_input_once_and_only_distinct_normalized_output() {
-        struct Logical(Vec<usize>);
+        struct Logical(Vec<(crate::ValueRetention, usize)>);
         impl Reservation for Logical {
             fn reserve(&mut self, _: usize) -> Result<(), ReservationDenied> {
                 Ok(())
             }
             fn initialize_payload(
                 &mut self,
-                _retention: crate::ValueRetention,
+                retention: crate::ValueRetention,
                 bytes: usize,
             ) -> Result<(), ReservationDenied> {
-                self.0.push(bytes);
+                self.0.push((retention, bytes));
                 Ok(())
             }
         }
@@ -1780,22 +1786,30 @@ mod tests {
                     owner
                         .0
                         .iter()
-                        .filter(|bytes| **bytes == record_bytes)
+                        .filter(|(_, bytes)| *bytes == record_bytes)
                         .count() as u64,
                     meter.admission_count()
                 );
-                owner.0.retain(|bytes| *bytes != record_bytes);
+                owner.0.retain(|(_, bytes)| *bytes != record_bytes);
             }
             if profile == TextProfile::Nfd {
-                assert_eq!(owner.0.first(), Some(&2));
+                assert_eq!(owner.0.first(), Some(&(crate::ValueRetention::Kept, 2)));
                 assert_eq!(owner.0.len(), 5);
-                assert!(owner.0[1..3].iter().all(|bytes| *bytes > 0));
-                assert_eq!(owner.0[3..], [1, 2]);
+                assert!(owner.0[1..3].iter().all(|(retention, bytes)| {
+                    *retention == crate::ValueRetention::Temporary && *bytes > 0
+                }));
+                assert_eq!(
+                    &owner.0[3..],
+                    &[
+                        (crate::ValueRetention::Kept, 1),
+                        (crate::ValueRetention::Kept, 2)
+                    ]
+                );
                 assert_eq!(result.retained(), "e\u{301}");
             } else {
                 assert_eq!(
                     owner.0,
-                    [2],
+                    [(crate::ValueRetention::Kept, 2)],
                     "moving an aliasing payload does not initialize a second buffer"
                 );
                 assert_eq!(result.retained(), "é");
