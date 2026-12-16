@@ -116,12 +116,10 @@ fn funded_type_copy_preserves_native_payloads_and_every_physical_block() {
                     })
                     .expect("retained enum variant vector is marked kept");
                 assert_eq!(
-                    requests[init + 1..]
-                        .iter()
-                        .find_map(|event| match event {
-                            ValueFundingRequest::Reserve { bytes } => Some(*bytes),
-                            _ => None,
-                        }),
+                    requests[init + 1..].iter().find_map(|event| match event {
+                        ValueFundingRequest::Reserve { bytes } => Some(*bytes),
+                        _ => None,
+                    }),
                     Some(variant_bytes),
                     "physical capacity permission follows as a separate request"
                 );
