@@ -149,6 +149,10 @@ impl UnitsCharge {
 impl Meter {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn charge_units(&mut self, charge: UnitsCharge) -> Result<(), Incomplete> {
+        #[cfg(not(feature = "test-support"))]
+        if self.charge_capture.is_none() {
+            return self.charge_units_inner(charge);
+        }
         permitting(|funding| Meter::incomplete_only(self.charge_units_funded(charge, funding)))
     }
 

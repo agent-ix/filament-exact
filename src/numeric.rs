@@ -19,7 +19,7 @@ use ix_trace_rs::implements;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::verus_spec;
 
-use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
+use crate::accounting::{Charge, ChargePoint, LimitKind, Meter, UnitsCharge};
 use crate::decimal::Decimal;
 use crate::integer::{Integer, IntegerInterval};
 use crate::outcome::{Outcome, Refusal, Stop, Undefined};
@@ -623,9 +623,8 @@ pub fn retain_boolean(
     result: bool,
     meter: &mut Meter,
 ) -> Result<bool, crate::accounting::Incomplete> {
-    crate::value_funding::permitting(|funding| {
-        crate::scalar_funding::incomplete(retain_boolean_funded(result, meter, funding))
-    })
+    meter.charge_units(UnitsCharge::new(ChargePoint::BooleanResultRetain).results(1))?;
+    Ok(result)
 }
 
 /// Retain an already-decided Boolean, admitting native Meter capture storage.

@@ -2,9 +2,10 @@
 //! Public admitted native operations against independent BigInt and real meters.
 use filament_exact::{
     evaluate_integer_arithmetic, evaluate_native_integer_arithmetic as native,
-    evaluate_native_integer_ordering, order_numbers, retain_boolean,
-    AdmittedNativeIntegerOperation, Cancel, CancelCause, Charge, ChargePoint, InjectedDenial,
-    Integer, IntegerArithmetic, IntegerInterval, LimitKind, Meter, NativeInteger as N,
+    evaluate_native_integer_non_division, evaluate_native_integer_ordering, order_numbers,
+    retain_boolean, retain_boolean_with_funding, AdmittedNativeIntegerOperation, Cancel,
+    CancelCause, Charge, ChargePoint, DivisionMember, DivisionProfile, InjectedDenial, Integer,
+    IntegerArithmetic, IntegerInterval, LimitKind, Meter, NativeInteger as N,
     NativeIntegerAdmissionError as Error, NativeIntegerEndpoint, NativeIntegerInterval as Range,
     NativeIntegerOperandPosition, NativeIntegerOperands as Args, NativeIntegerOperation as Op,
     NativeIntegerOperationKind as Kind, NativeIntegerPlan as Plan, OrderedOperands,
@@ -14,7 +15,7 @@ use ix_trace_rs::trace;
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 
-const KINDS: [LimitKind; 10] = [
+const KINDS: [LimitKind; 11] = [
     LimitKind::IntegerBits,
     LimitKind::DecimalDigits,
     LimitKind::ScaleExpansion,
@@ -25,6 +26,7 @@ const KINDS: [LimitKind; 10] = [
     LimitKind::ValueOccurrences,
     LimitKind::WorkUnits,
     LimitKind::ResultUnits,
+    LimitKind::ProjectionBytes,
 ];
 fn limits() -> ScalarLimits {
     ScalarLimits {
@@ -39,6 +41,110 @@ fn limits() -> ScalarLimits {
         work_units: u64::MAX,
         result_units: u64::MAX,
         projection_bytes: u64::MAX,
+    }
+}
+
+#[test]
+#[trace("FR-384-AC-3")]
+fn non_division_route_preserves_the_original_meter_and_outcome() {
+    let work_stops = [
+        ChargePoint::IntegerArithmeticOperands,
+        ChargePoint::IntegerArithmeticArithmetic,
+        ChargePoint::IntegerArithmeticResultRetain,
+    ];
+    for kind in [Kind::Add, Kind::Subtract, Kind::Multiply, Kind::Negate] {
+        for a in [-9, 0, 6] {
+            for b in [-3, 0, 5] {
+                for domain in [None, Some(singleton(120))] {
+                    let original = admitted(kind, a, b, domain);
+                    let selected = original.into_non_division().unwrap();
+                    let budgets = (0..=4).map(|work_units| ScalarLimits {
+                        work_units,
+                        ..limits()
+                    });
+                    let budgets = budgets.chain([
+                        ScalarLimits {
+                            integer_bits: 0,
+                            ..limits()
+                        },
+                        ScalarLimits {
+                            value_occurrences: 0,
+                            ..limits()
+                        },
+                        ScalarLimits {
+                            result_units: 0,
+                            ..limits()
+                        },
+                    ]);
+                    for budget in budgets {
+                        let mut fast = Meter::new(budget);
+                        let mut old = Meter::new(budget);
+                        // Capture forces the original funded units route.
+                        old.enable_charge_capture(8, 16);
+                        let got = evaluate_native_integer_non_division(selected, &mut fast);
+                        assert_eq!(got, native(original, &mut old));
+                        same_meter(&fast, &old);
+                        assert_eq!(
+                            abstract_outcome(got.clone()),
+                            formula_meter(kind, a, b, domain, &mut Meter::new(budget))
+                        );
+                        if let Some(&point) = work_stops.get(budget.work_units as usize) {
+                            if domain.is_none() || budget.work_units < 2 {
+                                assert!(matches!(got, Outcome::Incomplete(record)
+                                    if record.charge_point == point
+                                        && record.limit_kind == LimitKind::WorkUnits));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[trace("FR-384-AC-3")]
+fn boolean_retain_matches_the_original_funded_route_at_each_limit() {
+    for result in [false, true] {
+        for work_units in 0..=2 {
+            for result_units in 0..=2 {
+                let budget = ScalarLimits {
+                    work_units,
+                    result_units,
+                    ..limits()
+                };
+                let mut fast = Meter::new(budget);
+                let mut old = Meter::new(budget);
+                assert_eq!(
+                    retain_boolean(result, &mut fast),
+                    retain_boolean_with_funding(result, &mut old, &mut |_| Ok::<_, ()>(()))
+                        .unwrap()
+                );
+                same_meter(&fast, &old);
+            }
+        }
+    }
+}
+
+#[test]
+#[trace("FR-384-AC-1")]
+fn division_and_modulo_cannot_select_the_non_division_route() {
+    let dividend = singleton(6);
+    let divisor = singleton(2);
+    for op in [
+        Op::Divide {
+            profile: DivisionProfile::Euclidean,
+            member: DivisionMember::Quotient,
+            dividend,
+            divisor,
+        },
+        Op::Modulo { dividend, divisor },
+    ] {
+        let operation = Plan::new(op, None)
+            .unwrap()
+            .admit(args(Kind::Divide, 6, 2))
+            .unwrap();
+        assert_eq!(operation.into_non_division(), None);
     }
 }
 fn range(a: i128, b: i128) -> Range {
