@@ -253,6 +253,48 @@ fn map_duplicate_and_record_tuple_refusals_keep_original_positions() {
         matches!(&record.slots()[0], FieldValue::Present(Value::Integer(value)) if value == &Integer::from(7_i64))
     );
     assert!(matches!(&record.slots()[1], FieldValue::Absent));
+    let tuple_shape = [ValueType::Integer, ValueType::Integer];
+    let tuple_values = || vec![integer(1), integer(2)];
+    let mut tuple_requests = Vec::new();
+    tuple_with_funding(
+        &tuple_shape,
+        owner.clone(),
+        tuple_values(),
+        &mut |request| {
+            tuple_requests.push(request);
+            Ok::<_, ()>(())
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let tuple_slots_bytes = 2 * core::mem::size_of::<FieldValue>();
+    let tuple_slots_at = tuple_requests
+        .iter()
+        .position(|request| {
+            *request
+                == (ValueFundingRequest::InitializePayload {
+                    retention: ValueRetention::Kept,
+                    initialized_bytes: tuple_slots_bytes,
+                })
+        })
+        .expect("returned tuple slots are kept");
+    let mut tuple_prefix = Vec::new();
+    let stopped = tuple_with_funding(
+        &tuple_shape,
+        owner.clone(),
+        tuple_values(),
+        &mut |request| {
+            let at = tuple_prefix.len();
+            tuple_prefix.push(request);
+            if at == tuple_slots_at {
+                Err(at)
+            } else {
+                Ok(())
+            }
+        },
+    );
+    assert!(matches!(stopped, Err(ValueFundingError::Policy(at)) if at == tuple_slots_at));
+    assert_eq!(tuple_prefix, tuple_requests[..=tuple_slots_at]);
     let missing = record_with_funding(&shape, owner.clone(), vec![], &mut permit)
         .unwrap()
         .unwrap_err();
