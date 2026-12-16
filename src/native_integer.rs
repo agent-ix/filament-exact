@@ -396,6 +396,19 @@ pub struct AdmittedNativeIntegerOperation {
 }
 
 impl AdmittedNativeIntegerOperation {
+    /// Select the checked arithmetic route for addition, subtraction,
+    /// multiplication or negation. Division and modulo have a separate
+    /// charge schedule and do not produce this capability.
+    pub const fn into_non_division(self) -> Option<AdmittedNativeIntegerNonDivision> {
+        match self.plan.operation {
+            NativeIntegerOperation::Add { .. }
+            | NativeIntegerOperation::Subtract { .. }
+            | NativeIntegerOperation::Multiply { .. }
+            | NativeIntegerOperation::Negate { .. } => Some(AdmittedNativeIntegerNonDivision(self)),
+            NativeIntegerOperation::Divide { .. } | NativeIntegerOperation::Modulo { .. } => None,
+        }
+    }
+
     // This exact production computation is also the subject of the full-capacity
     // refinement obligation; it never constructs a general Integer.
     fn calculate(self) -> Option<NativeInteger> {
@@ -420,6 +433,19 @@ impl AdmittedNativeIntegerOperation {
     }
 }
 
+/// An admitted native operation with the ordinary arithmetic charge schedule.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AdmittedNativeIntegerNonDivision(AdmittedNativeIntegerOperation);
+
+/// Evaluate checked addition, subtraction, multiplication or negation using
+/// the ordinary native arithmetic schedule.
+pub fn evaluate_native_integer_non_division(
+    operation: AdmittedNativeIntegerNonDivision,
+    meter: &mut Meter,
+) -> Outcome<NativeInteger> {
+    Outcome::from_stop(native_non_division(operation.0, meter))
+}
+
 /// Evaluate one admitted operation with the actual production Meter schedule.
 pub fn evaluate_native_integer_arithmetic(
     operation: AdmittedNativeIntegerOperation,
@@ -435,6 +461,13 @@ fn native_arithmetic(
     if let Some(division) = plan_division(operation, meter) {
         return division;
     }
+    native_non_division(operation, meter)
+}
+
+fn native_non_division(
+    operation: AdmittedNativeIntegerOperation,
+    meter: &mut Meter,
+) -> Result<NativeInteger, Stop> {
     charge_arithmetic_prefix(operation.plan.operation.kind(), operation.operands, meter)?;
     finish_arithmetic(
         operation.calculate(),
