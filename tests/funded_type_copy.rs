@@ -109,10 +109,10 @@ fn funded_type_copy_preserves_native_payloads_and_every_physical_block() {
                     .iter()
                     .position(|event| {
                         *event
-                            == ValueFundingRequest::InitializePayload {
+                            == (ValueFundingRequest::InitializePayload {
                                 retention: ValueRetention::Kept,
                                 initialized_bytes: variant_bytes,
-                            }
+                            })
                     })
                     .expect("retained enum variant vector is marked kept");
                 assert!(matches!(

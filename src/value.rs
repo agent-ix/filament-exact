@@ -2327,7 +2327,8 @@ fn match_members_funded<T, E>(
     supplied: Vec<(MemberId, T)>,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Result<Vec<Option<T>>, ConstructionRefusal>, crate::ValueFundingError<E>> {
-    let mut by_member = funding.vector::<Option<T>>(crate::ValueRetention::Temporary, declared.len())?;
+    let mut by_member =
+        funding.vector::<Option<T>>(crate::ValueRetention::Temporary, declared.len())?;
     for _ in declared {
         funding.work(1)?;
         by_member.push(None);

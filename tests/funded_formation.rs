@@ -5,8 +5,8 @@ use filament_exact::{
     record_with_funding, tuple_with_funding, CardinalityBound, CollectionKind, CollectionType,
     Component, ConstructionCause, FieldDeclaration, FieldValue, Integer, MapType, MemberId,
     MemberOwner, Meter, NodeKey, OptionValue, Outcome, PathSegment, Presence, ScalarLimits,
-    UnionMember, UnionValue, Value, ValueArc, ValueFundingError, ValueFundingRequest, ValueRetention,
-    ValueType,
+    UnionMember, UnionValue, Value, ValueArc, ValueFundingError, ValueFundingRequest,
+    ValueRetention, ValueType,
 };
 use ix_trace_rs::trace;
 
@@ -215,20 +215,20 @@ fn map_duplicate_and_record_tuple_refusals_keep_original_positions() {
         .iter()
         .position(|request| {
             *request
-                == ValueFundingRequest::InitializePayload {
+                == (ValueFundingRequest::InitializePayload {
                     retention: ValueRetention::Temporary,
                     initialized_bytes: scratch_bytes,
-                }
+                })
         })
         .expect("member lookup index is temporary workspace");
     let slots_at = record_requests
         .iter()
         .position(|request| {
             *request
-                == ValueFundingRequest::InitializePayload {
+                == (ValueFundingRequest::InitializePayload {
                     retention: ValueRetention::Kept,
                     initialized_bytes: retained_bytes,
-                }
+                })
         })
         .expect("returned record slots are kept");
     assert!(scratch_at < slots_at);
@@ -237,7 +237,11 @@ fn map_duplicate_and_record_tuple_refusals_keep_original_positions() {
         let stopped = record_with_funding(&shape, owner.clone(), supplied(), &mut |request| {
             let at = seen.len();
             seen.push(request);
-            if at == denied_at { Err(at) } else { Ok(()) }
+            if at == denied_at {
+                Err(at)
+            } else {
+                Ok(())
+            }
         });
         assert!(matches!(stopped, Err(ValueFundingError::Policy(at)) if at == denied_at));
         assert_eq!(seen, record_requests[..=denied_at]);
