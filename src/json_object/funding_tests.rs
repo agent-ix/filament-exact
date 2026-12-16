@@ -275,7 +275,7 @@ fn json_string_growth_funds_geometric_blocks_and_only_actual_initialized_bytes()
                 blocks += 1;
                 reserved += bytes;
             }
-            ValueFundingRequest::InitializePayload { initialized_bytes } => {
+            ValueFundingRequest::InitializePayload { initialized_bytes, .. } => {
                 initialized += initialized_bytes
             }
             _ => {}
@@ -470,7 +470,7 @@ fn every_reached_json_action_retains_the_original_stop_before_publication() {
 fn amount(event: ValueFundingRequest, axis: usize) -> u64 {
     match (event, axis) {
         (ValueFundingRequest::Work { units }, 0) => units,
-        (ValueFundingRequest::InitializePayload { initialized_bytes }, 1) => {
+        (ValueFundingRequest::InitializePayload { initialized_bytes, .. }, 1) => {
             u64::try_from(initialized_bytes).unwrap()
         }
         (ValueFundingRequest::Reserve { bytes }, 2) => u64::try_from(bytes).unwrap(),
@@ -504,7 +504,7 @@ fn json_complete_decimal_scratch_keeps_original_stops_storage_and_cancellation()
         ValueFundingRequest::InitializeInteger { initialized_limbs32, .. } if *initialized_limbs32 > 0
     )).expect("complete decimal conversion reaches actual integer scratch");
     assert!(requests.iter().any(|event| matches!(event,
-        ValueFundingRequest::InitializePayload { initialized_bytes } if *initialized_bytes > 0
+        ValueFundingRequest::InitializePayload { initialized_bytes, .. } if *initialized_bytes > 0
     )));
     for denied in 0..requests.len() {
         let mut observed = Vec::new();

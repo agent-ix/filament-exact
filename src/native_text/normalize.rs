@@ -192,7 +192,10 @@ impl<E> Workspace<E> for FundedWorkspace<'_, '_, E> {
             })
         })?;
         self.funding
-            .initialize_payload(core::mem::size_of::<NormalizedScalar>())
+            .initialize_payload(
+                crate::ValueRetention::Temporary,
+                core::mem::size_of::<NormalizedScalar>(),
+            )
             .map_err(NormalizeFailure::Funding)?;
         if required > self.values.capacity() {
             let capacity = self

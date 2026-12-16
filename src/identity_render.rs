@@ -78,7 +78,8 @@ impl<E> Funded<'_, '_, E> {
         } else {
             None
         };
-        self.funding.initialize_payload(text.len())?;
+        self.funding
+            .initialize_payload(crate::ValueRetention::Kept, text.len())?;
         if let Some(capacity) = capacity {
             // The reallocation copies the initialized prefix once.
             if !self.out.is_empty() {

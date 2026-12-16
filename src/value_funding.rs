@@ -31,6 +31,8 @@ pub enum ValueFundingRequest {
     /// buffers have their own events. Moving an owned value or replacing an
     /// initialized slot does not initialize its retained length again.
     InitializePayload {
+        /// Whether the initialized bytes are temporary workspace or kept in the result.
+        retention: ValueRetention,
         /// Bytes initialized, excluding an existing prefix moved during growth.
         initialized_bytes: usize,
     },
@@ -39,6 +41,15 @@ pub enum ValueFundingRequest {
         /// Bytes requested from the allocator, without refunds on release.
         bytes: usize,
     },
+}
+
+/// Lifetime role of a newly initialized nonnumeric buffer.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ValueRetention {
+    /// Workspace released before the operation returns.
+    Temporary,
+    /// Bytes retained by the operation's returned value.
+    Kept,
 }
 
 /// Original caller refusal, impossible capacity, or admitted allocator failure.
@@ -72,9 +83,13 @@ impl<'a, E> Funding<'a, E> {
     #[implements("FR-418-AC-11")]
     pub(crate) fn initialize_payload(
         &mut self,
+        retention: ValueRetention,
         initialized_bytes: usize,
     ) -> Result<(), ValueFundingError<E>> {
-        (self.policy)(ValueFundingRequest::InitializePayload { initialized_bytes })
+        (self.policy)(ValueFundingRequest::InitializePayload {
+            retention,
+            initialized_bytes,
+        })
             .map_err(IdentityCopyError::Policy)
     }
     #[implements("FR-418-AC-11")]
@@ -340,7 +355,7 @@ impl<'a, E> Funding<'a, E> {
         let bytes = array_bytes::<T>(initialized_len).map_err(retype)?;
         let mut values = Vec::new();
         if initialized_len != 0 {
-            self.initialize_payload(bytes)?;
+            self.initialize_payload(ValueRetention::Temporary, bytes)?;
             self.reserve(&mut values, initialized_len)?;
         }
         Ok(values)
@@ -424,7 +439,7 @@ impl<'a, E> Funding<'a, E> {
         // Count and layout come before any event of the step (FR-419-4).
         let (bytes, grown) = push_plan::<T>(values.len(), values.capacity()).map_err(retype)?;
         self.work(1)?;
-        self.initialize_payload(bytes)?;
+        self.initialize_payload(ValueRetention::Temporary, bytes)?;
         if let Some(capacity) = grown {
             self.reserve(values, capacity)?;
         }
@@ -528,9 +543,10 @@ impl<E> crate::Reservation for NumericReservation<'_, '_, E> {
     #[implements("FR-418-AC-11")]
     fn initialize_payload(
         &mut self,
+        retention: ValueRetention,
         initialized_bytes: usize,
     ) -> Result<(), crate::ReservationDenied> {
-        let result = self.funding.initialize_payload(initialized_bytes);
+        let result = self.funding.initialize_payload(retention, initialized_bytes);
         self.retain(result)
     }
     #[implements("FR-418-AC-11")]

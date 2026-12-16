@@ -60,7 +60,11 @@ pub(crate) trait CopyControl<E> {
     fn work(&mut self, units: u64) -> Result<(), IdentityCopyError<E>>;
     fn block(&mut self, bytes: usize) -> Result<(), IdentityCopyError<E>>;
     #[implements("FR-418-AC-11")]
-    fn initialize_payload(&mut self, _bytes: usize) -> Result<(), IdentityCopyError<E>> {
+    fn initialize_payload(
+        &mut self,
+        _retention: crate::ValueRetention,
+        _bytes: usize,
+    ) -> Result<(), IdentityCopyError<E>> {
         Ok(())
     }
     /// Marks a completed native write in a test trace.
@@ -94,8 +98,12 @@ impl<E> CopyControl<E> for crate::value_funding::Funding<'_, E> {
     }
 
     #[implements("FR-418-AC-11")]
-    fn initialize_payload(&mut self, bytes: usize) -> Result<(), IdentityCopyError<E>> {
-        self.initialize_payload(bytes)
+    fn initialize_payload(
+        &mut self,
+        retention: crate::ValueRetention,
+        bytes: usize,
+    ) -> Result<(), IdentityCopyError<E>> {
+        self.initialize_payload(retention, bytes)
     }
     #[implements("FR-418-AC-2", "FR-418-AC-6")]
     fn work(&mut self, units: u64) -> Result<(), IdentityCopyError<E>> {
@@ -120,6 +128,7 @@ pub(crate) fn copy_text<E>(
             before_reserve,
             native_reserve,
         },
+        crate::ValueRetention::Kept,
     )
 }
 
@@ -127,11 +136,12 @@ pub(crate) fn copy_text<E>(
 pub(crate) fn copy_text_controlled<E>(
     text: &str,
     control: &mut impl CopyControl<E>,
+    retention: crate::ValueRetention,
 ) -> Result<String, IdentityCopyError<E>> {
     let mut copy = String::new();
     if !text.is_empty() {
         let requested = text_bytes(text.len()).map_err(retype)?;
-        control.initialize_payload(text.len())?;
+        control.initialize_payload(retention, text.len())?;
         control.block(requested)?;
         copy.try_reserve_exact(text.len())
             .map_err(|_| IdentityCopyError::Allocation { requested })?;
@@ -185,7 +195,7 @@ mod tests {
             Ok::<(), usize>(())
         };
         let mut funding = Funding::new(&mut gate);
-        let copy = copy_text_controlled("copied text", &mut funding).unwrap();
+        let copy = copy_text_controlled("copied text", &mut funding, crate::ValueRetention::Kept).unwrap();
         assert_eq!(copy, "copied text");
         let steps = trace::finish();
         // Initialize, Reserve, allocate, Work, write.

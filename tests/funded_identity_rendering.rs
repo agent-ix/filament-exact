@@ -121,7 +121,7 @@ fn work_units(request: &ValueFundingRequest) -> u64 {
 
 fn initialized(request: &ValueFundingRequest) -> u64 {
     match request {
-        ValueFundingRequest::InitializePayload { initialized_bytes } => *initialized_bytes as u64,
+        ValueFundingRequest::InitializePayload { initialized_bytes, .. } => *initialized_bytes as u64,
         _ => 0,
     }
 }

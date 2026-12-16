@@ -43,7 +43,12 @@ impl JsonObject {
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
-        crate::identity_copy::copy_text_controlled(&self.0, funding).map(Self)
+        crate::identity_copy::copy_text_controlled(
+            &self.0,
+            funding,
+            crate::ValueRetention::Kept,
+        )
+        .map(Self)
     }
 
     /// Parse and canonicalize one JSON value.

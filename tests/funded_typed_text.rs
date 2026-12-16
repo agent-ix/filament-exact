@@ -26,7 +26,11 @@ impl Admission {
     }
 }
 impl Reservation for Admission {
-    fn initialize_payload(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
+    fn initialize_payload(
+        &mut self,
+        _retention: filament_exact::ValueRetention,
+        bytes: usize,
+    ) -> Result<(), ReservationDenied> {
         self.event()?;
         assert_eq!(
             self.blocks, 0,

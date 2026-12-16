@@ -1132,7 +1132,11 @@ fn numeric_copy_reports_actual_limb_length_before_physical_capacity() {
                 Ok(())
             }
         }
-        fn initialize_payload(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
+        fn initialize_payload(
+            &mut self,
+            _retention: filament_exact::ValueRetention,
+            bytes: usize,
+        ) -> Result<(), ReservationDenied> {
             self.events.push(("payload", bytes));
             Ok(())
         }
@@ -1446,7 +1450,7 @@ fn effective_identity_copy_exposes_each_real_chain_slot_string_and_block_before_
         expected
     );
     let slot_bytes = std::mem::size_of::<OriginalDeclarationKey>();
-    assert_eq!(events.iter().filter(|event| matches!(event, ValueFundingRequest::InitializePayload { initialized_bytes } if *initialized_bytes == slot_bytes)).count(), 2);
+    assert_eq!(events.iter().filter(|event| matches!(event, ValueFundingRequest::InitializePayload { initialized_bytes, .. } if *initialized_bytes == slot_bytes)).count(), 2);
     for denied in 0..events.len() {
         let mut seen = 0;
         let stopped = source.try_clone_with_funding(&mut |request| {

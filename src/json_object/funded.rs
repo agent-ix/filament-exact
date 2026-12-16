@@ -44,7 +44,7 @@ pub(super) fn append<E>(
         None
     };
     funding.work(crate::accounting::length_amount(value.len()))?;
-    funding.initialize_payload(value.len())?;
+    funding.initialize_payload(crate::ValueRetention::Kept, value.len())?;
     if let Some(capacity) = growth {
         // Copy the initialized prefix, and prepay release of this new block.
         funding.work(crate::accounting::length_amount(out.len()))?;

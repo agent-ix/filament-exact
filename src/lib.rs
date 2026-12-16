@@ -312,4 +312,6 @@ pub use value::{
     FieldDeclaration, FieldExpression, FieldValue, OptionValue, Presence, Timestamp, UnionMember,
     UnionValue, Uuid, Value, ValueType,
 };
-pub use value_funding::{compare_bytes_with_funding, ValueFundingError, ValueFundingRequest};
+pub use value_funding::{
+    compare_bytes_with_funding, ValueFundingError, ValueFundingRequest, ValueRetention,
+};

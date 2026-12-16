@@ -4,7 +4,7 @@
 use filament_exact::{
     admit_text, text_from_str_with_funding, Cancel, CancelCause, Meter, Outcome, ScalarLimits,
     Text, TextPayload, TextProfile, TextProvenance, TextType, ValueFundingError,
-    ValueFundingRequest,
+    ValueFundingRequest, ValueRetention,
 };
 use ix_trace_rs::trace;
 
@@ -66,6 +66,48 @@ fn native_literal_text_matches_all_profiles_and_length_refusals() {
             }
         }
     }
+}
+
+#[test]
+#[trace("FR-417-AC-6", "FR-418-AC-13")]
+fn native_literal_text_separates_temporary_workspace_from_kept_bytes() {
+    let declared = TextType::new(0, 64, TextProfile::Nfkc).unwrap();
+    let mut requests = Vec::new();
+    text_from_str_with_funding("ﬃe\u{301}", &declared, &mut |request| {
+        requests.push(request);
+        Ok::<_, ()>(())
+    })
+    .unwrap()
+    .completed()
+    .unwrap();
+
+    let temporary: usize = requests
+        .iter()
+        .filter_map(|request| match request {
+            ValueFundingRequest::InitializePayload {
+                retention: ValueRetention::Temporary,
+                initialized_bytes,
+            } => Some(*initialized_bytes),
+            _ => None,
+        })
+        .sum();
+    let kept: usize = requests
+        .iter()
+        .filter_map(|request| match request {
+            ValueFundingRequest::InitializePayload {
+                retention: ValueRetention::Kept,
+                initialized_bytes,
+            } => Some(*initialized_bytes),
+            _ => None,
+        })
+        .sum();
+
+    assert!(temporary > 0, "normalization workspace must be temporary");
+    assert!(kept >= "ﬃe\u{301}".len(), "payload bytes remain kept");
+    assert!(requests.iter().any(|request| matches!(
+        request,
+        ValueFundingRequest::Reserve { .. }
+    )));
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -185,7 +227,7 @@ fn native_literal_text_uses_exact_original_work_and_storage_prefixes() {
     let storage: usize = events
         .iter()
         .map(|event| match event {
-            ValueFundingRequest::InitializePayload { initialized_bytes } => *initialized_bytes,
+            ValueFundingRequest::InitializePayload { initialized_bytes, .. } => *initialized_bytes,
             _ => 0,
         })
         .sum();
@@ -211,7 +253,7 @@ fn native_literal_text_uses_exact_original_work_and_storage_prefixes() {
                     expected_prefix.1,
                     expected_prefix.2,
                 ),
-                ValueFundingRequest::InitializePayload { initialized_bytes } => (
+                ValueFundingRequest::InitializePayload { initialized_bytes, .. } => (
                     expected_prefix.0,
                     expected_prefix.1 + initialized_bytes,
                     expected_prefix.2,
@@ -241,7 +283,7 @@ fn native_literal_text_uses_exact_original_work_and_storage_prefixes() {
                 ValueFundingRequest::Work { units } => {
                     (used_work + units, used_storage, used_physical)
                 }
-                ValueFundingRequest::InitializePayload { initialized_bytes } => {
+                ValueFundingRequest::InitializePayload { initialized_bytes, .. } => {
                     (used_work, used_storage + initialized_bytes, used_physical)
                 }
                 ValueFundingRequest::Reserve { bytes } => {
@@ -291,7 +333,7 @@ fn native_literal_text_actual_allocations_and_payload_alias_are_funded() {
                 &declared,
                 &mut |event| {
                     match event {
-                        ValueFundingRequest::InitializePayload { initialized_bytes } => {
+                        ValueFundingRequest::InitializePayload { initialized_bytes, .. } => {
                             initialized += initialized_bytes
                         }
                         ValueFundingRequest::Reserve { bytes: block } => {

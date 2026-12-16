@@ -76,7 +76,11 @@ impl ClockPlaceReference {
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
         let universe = self.universe.copy_funded(funding)?;
-        let text = crate::identity_copy::copy_text_controlled(&self.text, funding)?;
+        let text = crate::identity_copy::copy_text_controlled(
+            &self.text,
+            funding,
+            crate::ValueRetention::Kept,
+        )?;
         Ok(Self { universe, text })
     }
 }
@@ -146,7 +150,12 @@ impl ClockPlaceReference {
         }
         let mut control = ClockCopy(reservation);
         let text =
-            crate::identity_copy::copy_text_controlled(text, &mut control).map_err(|error| {
+            crate::identity_copy::copy_text_controlled(
+                text,
+                &mut control,
+                crate::ValueRetention::Kept,
+            )
+            .map_err(|error| {
                 match error {
                     crate::IdentityCopyError::Policy(_) => ClockPlaceReferenceReserveError::Denied,
                     crate::IdentityCopyError::Allocation { requested }
@@ -179,7 +188,11 @@ impl ClockPlaceReference {
         if !canonical {
             return Ok(Err(noncanonical_place()));
         }
-        let text = crate::identity_copy::copy_text_controlled(text, &mut funding)?;
+        let text = crate::identity_copy::copy_text_controlled(
+            text,
+            &mut funding,
+            crate::ValueRetention::Kept,
+        )?;
         Ok(Ok(Self { universe, text }))
     }
 }
@@ -202,10 +215,11 @@ impl<R: Reservation + ?Sized> crate::identity_copy::CopyControl<ReservationDenie
     #[implements("FR-418-AC-2", "FR-418-AC-10", "FR-418-AC-11")]
     fn initialize_payload(
         &mut self,
+        retention: crate::ValueRetention,
         bytes: usize,
     ) -> Result<(), crate::IdentityCopyError<ReservationDenied>> {
         self.0
-            .initialize_payload(bytes)
+            .initialize_payload(retention, bytes)
             .map_err(crate::IdentityCopyError::Policy)
     }
     #[implements("FR-418-AC-2", "FR-418-AC-10")]

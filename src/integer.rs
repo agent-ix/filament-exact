@@ -116,7 +116,11 @@ trait DecimalControl {
         Ok(())
     }
     #[implements("FR-418-AC-11")]
-    fn initialize_payload(&mut self, _bytes: usize) -> Result<(), Self::Error> {
+    fn initialize_payload(
+        &mut self,
+        _retention: crate::ValueRetention,
+        _bytes: usize,
+    ) -> Result<(), Self::Error> {
         Ok(())
     }
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
@@ -159,9 +163,13 @@ impl<E> DecimalControl for FundedDecimal<'_, '_, E> {
             .map_err(DecimalFundingFailure)
     }
     #[implements("FR-418-AC-11")]
-    fn initialize_payload(&mut self, bytes: usize) -> Result<(), Self::Error> {
+    fn initialize_payload(
+        &mut self,
+        retention: crate::ValueRetention,
+        bytes: usize,
+    ) -> Result<(), Self::Error> {
         self.0
-            .initialize_payload(bytes)
+            .initialize_payload(retention, bytes)
             .map_err(DecimalFundingFailure)
     }
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
@@ -211,9 +219,13 @@ impl<B: IntegerDecimalBudget + ?Sized> DecimalControl for BudgetedDecimal<'_, B>
             .map_err(|_| IntegerDecimalBudgetError::Denied)
     }
     #[implements("FR-418-AC-11")]
-    fn initialize_payload(&mut self, bytes: usize) -> Result<(), Self::Error> {
+    fn initialize_payload(
+        &mut self,
+        retention: crate::ValueRetention,
+        bytes: usize,
+    ) -> Result<(), Self::Error> {
         self.0
-            .initialize_payload(bytes)
+            .initialize_payload(retention, bytes)
             .map_err(|_| IntegerDecimalBudgetError::Denied)
     }
     fn work(&mut self, units: u64) -> Result<(), Self::Error> {
@@ -335,7 +347,7 @@ fn reserve_decimal_output<C: DecimalControl>(
             requested: required,
         }
     })?;
-    control.initialize_payload(required)?;
+    control.initialize_payload(crate::ValueRetention::Kept, required)?;
     control.reserve(required, required)?;
     output
         .try_reserve_exact(required)
