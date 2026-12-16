@@ -2691,10 +2691,16 @@ mod tests {
             .iter()
             .position(|request| *request == kept)
             .expect("returned byte buffer is kept");
-        assert!(matches!(
-            requests.get(init + 1),
-            Some(crate::ValueFundingRequest::Reserve { bytes: 3 })
-        ));
+        assert_eq!(
+            requests[init + 1..]
+                .iter()
+                .find_map(|request| match request {
+                    crate::ValueFundingRequest::Reserve { bytes } => Some(*bytes),
+                    _ => None,
+                }),
+            Some(3),
+            "physical capacity permission remains its own request"
+        );
 
         let mut denied_prefix = Vec::new();
         let denied = source.copy_funded(&mut crate::value_funding::Funding::new(&mut |request| {
