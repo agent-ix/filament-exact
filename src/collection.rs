@@ -48,6 +48,8 @@ use crate::value_funding::{permitting, Funding};
 
 #[cfg(kani)]
 mod sequence_proofs;
+#[cfg(kani)]
+mod unordered_proofs;
 
 /// A collection kind.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -621,6 +623,17 @@ pub fn from_admitted_small_ints(
     }
 
     let kind = collection_type.kind;
+    // A pair needs exactly one walk and test. Coalesce before charging the
+    // bound, without allocating a membership list or a sorting buffer.
+    if let (CollectionKind::Set | CollectionKind::Bag, &[a, b]) = (kind, raw) {
+        if let Err(incomplete) = charge_small_int_member(meter) {
+            return Ok(Outcome::Incomplete(incomplete));
+        }
+        if kind == CollectionKind::Set && a == b {
+            return finish_small_ints(collection_type, &mut [a], meter);
+        }
+        return finish_small_ints(collection_type, &mut [a, b], meter);
+    }
     let mut members = Vec::<i64>::new();
     let mut canonical = Vec::<i64>::new();
     if kind == CollectionKind::Sequence {
@@ -629,16 +642,7 @@ pub fn from_admitted_small_ints(
         for &candidate in raw {
             let mut found = false;
             for &member in &members {
-                let walk = Charge::new(ChargePoint::CollectionMemberWalk)
-                    .size(LimitKind::ValueOccurrences, 1)
-                    .work(Integer::from(2_u64));
-                if let Err(incomplete) = meter.charge(walk) {
-                    return Ok(Outcome::Incomplete(incomplete));
-                }
-                let test = Charge::new(ChargePoint::CollectionMemberTest)
-                    .size(LimitKind::ValueOccurrences, 1)
-                    .work(Integer::one());
-                if let Err(incomplete) = meter.charge(test) {
+                if let Err(incomplete) = charge_small_int_member(meter) {
                     return Ok(Outcome::Incomplete(incomplete));
                 }
                 if candidate == member {
@@ -658,12 +662,34 @@ pub fn from_admitted_small_ints(
             CollectionKind::Sequence => canonical.extend_from_slice(raw),
         }
     }
+    finish_small_ints(collection_type, &mut canonical, meter)
+}
 
-    let count = if kind.is_unique() {
-        length_amount(canonical.len())
-    } else {
-        length_amount(raw.len())
-    };
+#[implements("FR-418-AC-14")]
+fn charge_small_int_member(meter: &mut Meter) -> Result<(), crate::Incomplete> {
+    meter.charge_units(
+        UnitsCharge::one(
+            ChargePoint::CollectionMemberWalk,
+            LimitKind::ValueOccurrences,
+            1,
+        )
+        .work(2),
+    )?;
+    meter.charge_units(UnitsCharge::one(
+        ChargePoint::CollectionMemberTest,
+        LimitKind::ValueOccurrences,
+        1,
+    ))
+}
+
+#[implements("FR-418-AC-14")]
+fn finish_small_ints(
+    collection_type: CollectionType,
+    canonical: &mut [i64],
+    meter: &mut Meter,
+) -> Result<Outcome<Value>, ConstructionRefusal> {
+    let kind = collection_type.kind;
+    let count = length_amount(canonical.len());
     if let Err(incomplete) = meter.charge_units(UnitsCharge::one(
         ChargePoint::CollectionBound,
         LimitKind::ValueOccurrences,
@@ -682,7 +708,15 @@ pub fn from_admitted_small_ints(
         }
     }
     if !kind.is_ordered() {
-        canonical.sort_unstable();
+        match canonical {
+            [] | [_] => {}
+            [a, b] => {
+                if *a > *b {
+                    core::mem::swap(a, b);
+                }
+            }
+            _ => canonical.sort_unstable(),
+        }
     }
 
     // Each i64 occupies eight bytes. Its Vec length is bounded by isize::MAX / 8,
@@ -700,7 +734,7 @@ pub fn from_admitted_small_ints(
     }
 
     let mut elements = Vec::with_capacity(canonical.len());
-    for item in canonical {
+    for &item in canonical.iter() {
         elements.push(Value::Integer(Integer::from(item)));
     }
     let occ = Integer::from(retained_occurrences);
@@ -1550,7 +1584,17 @@ mod tests {
     #[trace("TC-968", "FR-418-AC-14")]
     #[test]
     fn checked_small_integer_constructor_matches_form_collection() {
-        let inputs: [&[i64]; 5] = [&[], &[7], &[3, 1, 2], &[3, 1, 2, 4], &[2, 1, 2]];
+        let inputs: [&[i64]; 9] = [
+            &[],
+            &[7],
+            &[3, 1, 2],
+            &[3, 1, 2, 4],
+            &[2, 1, 2],
+            &[7, 7],
+            &[i64::MAX, i64::MIN],
+            &[-1, 0],
+            &[2, 1, 1],
+        ];
         for kind in CollectionKind::ALL {
             for raw in inputs {
                 let expected_type = integer_collection_type(kind, 3);
@@ -1662,7 +1706,10 @@ mod tests {
         let mut saw_member_test_stop = false;
         let mut saw_bound_stop = false;
         let mut saw_result_retain_stop = false;
-        for kind in CollectionKind::ALL {
+        for (kind, raw) in CollectionKind::ALL
+            .into_iter()
+            .flat_map(|kind| [&[2_i64, 1, 2][..], &[2, 1], &[1, 1]].map(|raw| (kind, raw)))
+        {
             for work_units in 0..=8 {
                 for value_occurrences in 0..=4 {
                     for result_units in 0..=5 {
@@ -1676,7 +1723,6 @@ mod tests {
                         };
                         let mut expected_meter = Meter::new(limits);
                         let mut actual_meter = Meter::new(limits);
-                        let raw = [2, 1, 2];
                         let expected = form_collection(
                             &expected_type,
                             raw.iter()
@@ -1687,7 +1733,7 @@ mod tests {
                         )
                         .unwrap();
                         let actual =
-                            from_admitted_small_ints(actual_type, &raw, &mut actual_meter).unwrap();
+                            from_admitted_small_ints(actual_type, raw, &mut actual_meter).unwrap();
                         if let Outcome::Incomplete(incomplete) = &actual {
                             saw_member_walk_stop |=
                                 incomplete.charge_point == ChargePoint::CollectionMemberWalk;
@@ -1699,7 +1745,7 @@ mod tests {
                                 incomplete.charge_point == ChargePoint::CollectionResultRetain;
                         }
                         let context = format!(
-                            "kind={kind:?}, work={work_units}, occurrences={value_occurrences}, results={result_units}"
+                            "kind={kind:?}, raw={raw:?}, work={work_units}, occurrences={value_occurrences}, results={result_units}"
                         );
                         assert_same_integer_collection_outcome(actual, expected, &context);
                         assert_eq!(

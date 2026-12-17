@@ -28,7 +28,7 @@ impl CollectionValue {
     }
 }
 
-fn meter() -> crate::Meter {
+pub(super) fn meter() -> crate::Meter {
     crate::Meter::new(crate::ScalarLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
