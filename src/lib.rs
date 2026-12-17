@@ -191,9 +191,10 @@ pub use clock_reference::{
 pub use collection::{
     build_typed_prestate, construct_collection, form, form_collection, form_grouped,
     form_grouped_with_funding, form_with_funding, from_admitted, from_admitted_map,
-    from_admitted_map_with_funding, from_admitted_with_funding, inspect_typed_poststate,
-    member_equal, member_equal_with_funding, CardinalityBound, CollectionKind, CollectionType,
-    CollectionValue, ElementAdmission, EmptyCardinalityBound, MapType, MapValue, NestedMapKey,
+    from_admitted_map_with_funding, from_admitted_small_ints, from_admitted_with_funding,
+    inspect_typed_poststate, member_equal, member_equal_with_funding, CardinalityBound,
+    CollectionKind, CollectionType, CollectionValue, ElementAdmission, EmptyCardinalityBound,
+    MapType, MapValue, NestedMapKey,
 };
 pub use comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 pub use decimal::{
