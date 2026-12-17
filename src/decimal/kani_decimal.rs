@@ -222,6 +222,10 @@ fn negate_dispatch() {
 
 #[kani::proof]
 #[kani::stub(crate::numeric::charge_decimal_order, permit_order)]
+#[kani::stub(
+    crate::decimal_membership::compare_shifted_funded,
+    unexpected_alignment
+)]
 fn compare_dispatch() {
     let reverse = kani::any::<bool>();
     let a = Decimal::new(Integer::from(if reverse { 4i64 } else { 2i64 }), 0);
@@ -329,4 +333,15 @@ fn unexpected_large_copy(
     _: &mut impl FnMut(usize) -> Result<(), crate::integer::IntegerCopyError>,
 ) -> Result<Integer, crate::integer::IntegerCopyError> {
     panic!("unexpected large integer copy")
+}
+
+// Equal retained scales must select the coefficient decision even when
+// aligning the normalized values would produce the same ordering.
+fn unexpected_alignment<E>(
+    _: &Integer,
+    _: u64,
+    _: &Integer,
+    _: &mut Funding<'_, E>,
+) -> Result<Ordering, crate::ValueFundingError<E>> {
+    panic!("unexpected aligned Decimal comparison")
 }

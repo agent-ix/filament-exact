@@ -291,6 +291,7 @@ impl Decimal {
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Ordering, crate::ValueFundingError<E>> {
+        funding.work(1)?;
         if self.representation.scale == other.representation.scale {
             return coefficient_order(
                 self.representation.coefficient(),
@@ -1537,6 +1538,7 @@ impl Coefficient {
         // Normalizing trailing zeros and lifting back to this fixed scale
         // restores the original coefficient. A scale interval can instead
         // admit a shorter representation, so it still needs normalization.
+        funding.work(1)?;
         if self.scale == target.max_scale && target.min_scale == target.max_scale {
             return if fixed_range(&self.coefficient, target.lower(), target.upper(), funding)? {
                 Ok(Ok(()))
@@ -1940,8 +1942,86 @@ mod tests {
     fn integer(value: i64) -> Integer {
         Integer::from(value)
     }
+
     #[test]
-    #[trace("FR-372-AC-1", "FR-418-AC-9")]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn fixed_membership_denial_preserves_the_pre_retention_meter() {
+        use crate::{ValueFundingError, ValueFundingRequest};
+
+        let a = Decimal::new(integer(2), 1);
+        let b = Decimal::new(integer(3), 1);
+        let operation = DecimalOperation::Add(&a, &b);
+        let target = DecimalType::new(integer(0), integer(5), 1, 1, RoundingMode::Exact).unwrap();
+
+        // Locate the membership boundary without pinning a callback index.
+        let mut prefix = generous_meter();
+        let mut before_membership = 0;
+        let mut count = |_| {
+            before_membership += 1;
+            Ok::<_, ()>(())
+        };
+        let mut funding = Funding::new(&mut count);
+        assert!(charge_operands(operation, &mut prefix, &mut funding).is_ok());
+        let plan = plan(operation, 1);
+        assert!(charge_plan(&plan, &mut prefix, &mut funding).is_ok());
+        let Ok(intermediate) = plan.intermediate_funded(&mut funding) else {
+            panic!("funded addition failed");
+        };
+        let TargetUnits::Exact { coefficient, scale } =
+            in_target_units_funded(&intermediate, 1, &mut funding).unwrap()
+        else {
+            panic!("addition changed scale");
+        };
+        assert_eq!(prefix.admission_count(), 3);
+
+        // The scale decision adds exactly one request before the comparisons.
+        let placed = Coefficient::exact(coefficient, scale);
+        let mut requests = alloc::vec::Vec::new();
+        placed
+            .check_membership_funded(
+                &target,
+                &mut Funding::new(&mut |request| {
+                    requests.push(request);
+                    Ok::<_, ()>(())
+                }),
+            )
+            .unwrap()
+            .unwrap();
+        let mut expected = alloc::vec![ValueFundingRequest::Work { units: 1 }];
+        assert!(fixed_range(
+            &placed.coefficient,
+            target.lower(),
+            target.upper(),
+            &mut Funding::new(&mut |request| {
+                expected.push(request);
+                Ok::<_, ()>(())
+            })
+        )
+        .unwrap());
+        assert_eq!(requests, expected);
+
+        let mut meter = generous_meter();
+        let mut seen = 0;
+        let result =
+            evaluate_decimal_with_funding(operation, &target, &mut meter, &mut |request| {
+                seen += 1;
+                if seen == before_membership + 1 {
+                    assert_eq!(request, ValueFundingRequest::Work { units: 1 });
+                    Err("denied scale decision")
+                } else {
+                    Ok(())
+                }
+            });
+        assert!(matches!(
+            result,
+            Err(ValueFundingError::Policy("denied scale decision"))
+        ));
+        assert_eq!(seen, before_membership + 1);
+        assert_eq!(meter, prefix);
+    }
+
+    #[test]
+    #[trace("FR-418-AC-9")]
     fn fixed_range_and_normalizing_interval_disagree_at_a_trailing_zero() {
         let a = Decimal::new(integer(6), 1);
         let b = Decimal::new(integer(4), 1);
@@ -1969,7 +2049,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-363-AC-1", "FR-418-AC-9")]
+    #[trace("FR-418-AC-9")]
     fn fixed_scale_retains_widened_coefficient_and_orders_before_normalization() {
         let min = Decimal::new(integer(i64::MIN), 2);
         let bound = Integer::from(-i128::from(i64::MIN));

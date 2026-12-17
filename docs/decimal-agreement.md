@@ -13,7 +13,7 @@ as an i128. Large storage returns None.
 | negate | negate_decision | Any signed 64-bit coefficient widened to i128 | 2 |
 | compare | compare_decision | Two signed 64-bit coefficients at equal scales | 3 |
 | in_range | range_decision | Any i128 coefficient and ordered inclusive i64 bounds | 5 |
-| Exact placement and retention | retention_decision | Any i128 coefficient, unchanged u32 scale, no loss | 5 |
+| Unshifted retention of an already placed coefficient | retention_decision | Any i128 coefficient, unchanged u32 scale, no loss | 5 |
 
 Run one selector at a time, for example
 `cargo kani --harness decimal::kani_decimal::add_decision --exact --unwind 2 --solver cadical`.
@@ -42,12 +42,15 @@ the entire coefficient domain.
 
 At scale zero the normalized and authored pairs are identical. The arithmetic
 fixtures use those pairs and an exact target with lower bound −10. The upper
-bound is either the expected result or one less. Each run checks the retained
-pair and absence of loss on success, and all target fields on refusal.
+bound is either the expected result or one less. These scale-zero calls
+exercise placement. Each checks the retained pair and absence of loss
+on success, and all target fields on refusal.
 The arithmetic harnesses fail if they reach scale reduction, rounding,
 power, floor division, interval membership, limb allocation or a
 heap-backed integer copy. Each replacement panics on entry, so reaching
 one is a failed assertion.
+The ordering harness likewise fails on entry to the aligned comparator,
+so the same-scale witness must select the coefficient comparison.
 
 Accounting is outside the claim. Arithmetic assumes successful operand,
 plan and retention charging. The stand-in plan sizes are used only for
