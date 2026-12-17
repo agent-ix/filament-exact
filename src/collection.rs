@@ -689,11 +689,23 @@ pub fn from_admitted_small_ints(
         return Ok(Outcome::Incomplete(incomplete));
     }
 
-    let elements = canonical
+    let elements: Vec<Value> = canonical
         .into_iter()
         .map(|integer| Value::Integer(Integer::from(integer)))
         .collect();
-    Ok(Outcome::Completed(from_admitted(collection_type, elements)))
+    let occ = Integer::from(elements.len()).add(&Integer::one());
+    let collection = CollectionValue {
+        collection_type,
+        elements,
+        occ,
+        drop_frame: Some(Box::new(crate::drop_queue::DropFrame {
+            pending: ValueChildren::Empty,
+            next: None,
+        })),
+    };
+    Ok(Outcome::Completed(Value::Collection(crate::ValueArc::new(
+        collection,
+    ))))
 }
 
 /// Move already-admitted collection inputs through the original capability.
