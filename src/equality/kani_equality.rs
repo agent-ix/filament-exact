@@ -4,6 +4,7 @@
 //! select its leaf and fold decisions, without claiming resource admission,
 //! declaration identity, normalization or structural traversal.
 use super::*;
+use core::mem::ManuallyDrop;
 
 /// Ordinary and membership equality use this same integer leaf.
 pub fn integer(left: &Integer, right: &Integer) -> bool {
@@ -68,4 +69,66 @@ fn field_step() {
     kani::cover!(result);
     kani::cover!(!prefix && field);
     kani::cover!(prefix && !field);
+}
+
+// Keep the outer result as well as both input trees live. In particular
+// do not drop a general semantic refusal while checking the successful plan.
+fn decision(left: Value, right: Value, expected_pairs: i128) -> bool {
+    let left = ManuallyDrop::new(left);
+    let right = ManuallyDrop::new(right);
+    let plan = permitting(|funding| {
+        Ok(ManuallyDrop::new(plan_pairs_funded(
+            &left,
+            &right,
+            LeafRelation::Ordinary,
+            funding,
+        )))
+    });
+    let Ok(actual) = &*plan else {
+        panic!("matching operands must plan")
+    };
+    assert!(actual.pairs.native() == Some(expected_pairs));
+    actual.equal
+}
+
+#[kani::proof]
+fn integer_dispatch() {
+    let same = kani::any::<bool>();
+    let a = Integer::from(-1i64);
+    let b = Integer::from(if same { -1i64 } else { 1i64 });
+    let expected = integer(&a, &b);
+    let actual = decision(Value::Integer(a), Value::Integer(b), 1);
+    assert!(actual == expected && actual == same);
+    kani::cover!(actual);
+    kani::cover!(!actual);
+}
+
+#[kani::proof]
+fn uuid_dispatch() {
+    let same = kani::any::<bool>();
+    let a = [0u8; 16];
+    let mut b = a;
+    b[0] = u8::from(!same);
+    let actual = decision(
+        Value::Uuid(crate::Uuid::from_proof_octets(a)),
+        Value::Uuid(crate::Uuid::from_proof_octets(b)),
+        1,
+    );
+    assert!(actual == uuid(a, b) && actual == same);
+    kani::cover!(actual);
+    kani::cover!(!actual);
+}
+
+#[kani::proof]
+fn text_dispatch() {
+    let same = kani::any::<bool>();
+    let b = if same { "a" } else { "b" };
+    let actual = decision(
+        Value::Text(crate::text::Text::proof_scalar("a")),
+        Value::Text(crate::text::Text::proof_scalar(b)),
+        1,
+    );
+    assert!(actual == text("a", b) && actual == same);
+    kani::cover!(actual);
+    kani::cover!(!actual);
 }

@@ -313,27 +313,39 @@ pub(crate) fn plan_pairs_funded<E>(
     let mut equal = true;
     let mut pending = Vec::new();
     funding.push(&mut pending, Pair::Values(left, right, relation))?;
+    // Keep the root references available directly for the first dispatch.
+    // Its funded worklist entry still accounts for exactly the same storage
+    // and work as a descendant.
+    let mut root = Some((left, right, relation));
     while !pending.is_empty() {
         funding.work(1)?;
         let Some(pair) = pending.pop() else {
             break;
         };
-        let (left, right, relation) = match pair {
-            Pair::Slots(FieldValue::Present(left), FieldValue::Present(right), relation) => {
-                (left, right, relation)
-            }
-            Pair::Slots(FieldValue::Absent, FieldValue::Absent, _)
-            | Pair::Slots(FieldValue::Null, FieldValue::Null, _) => {
-                pairs = funding.add(&pairs, &Integer::one())?;
-                continue;
-            }
-            Pair::Slots(FieldValue::Present(_) | FieldValue::Absent | FieldValue::Null, _, _) => {
-                pairs = funding.add(&pairs, &Integer::one())?;
-                equal = false;
-                continue;
-            }
-            Pair::Values(left, right, relation) | Pair::MapKeys(left, right, relation) => {
-                (left, right, relation)
+        let (left, right, relation) = if let Some(root) = root.take() {
+            root
+        } else {
+            match pair {
+                Pair::Slots(FieldValue::Present(left), FieldValue::Present(right), relation) => {
+                    (left, right, relation)
+                }
+                Pair::Slots(FieldValue::Absent, FieldValue::Absent, _)
+                | Pair::Slots(FieldValue::Null, FieldValue::Null, _) => {
+                    pairs = funding.add(&pairs, &Integer::one())?;
+                    continue;
+                }
+                Pair::Slots(
+                    FieldValue::Present(_) | FieldValue::Absent | FieldValue::Null,
+                    _,
+                    _,
+                ) => {
+                    pairs = funding.add(&pairs, &Integer::one())?;
+                    equal = false;
+                    continue;
+                }
+                Pair::Values(left, right, relation) | Pair::MapKeys(left, right, relation) => {
+                    (left, right, relation)
+                }
             }
         };
         pairs = funding.add(&pairs, &Integer::one())?;

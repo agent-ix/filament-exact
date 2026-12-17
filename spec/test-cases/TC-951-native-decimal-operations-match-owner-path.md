@@ -103,6 +103,25 @@ The operand and type set is fixed before the implementation is written, from ind
 
 ## Verus record
 
+### Fixed-scale coefficient agreement
+
+In `native_decimal::operations::verus_proofs`, `lemma_fixed_arithmetic` applies
+the production admission and settlement postconditions to addition,
+subtraction and negation. Both operands must be at the target scale and the
+target's minimum and maximum scales must coincide. The coefficient calculation
+uses mathematical integers. Leaving signed 128 bits produces the operation's
+capacity refusal. Otherwise the coefficient is retained with no loss when it
+lies within the inclusive bounds, and settlement refuses it without rounding
+when it lies outside them. `lemma_fixed_range` proves why normalizing trailing
+zeroes does not change that decision at a fixed scale.
+
+`lemma_fixed_comparison` needs only equal operand scales. For all signed
+128-bit coefficients the three-way order equals the order of the coefficients.
+These claims exclude metering and conversion of the settled value to an owned
+readout.
+
+### Original operation proofs
+
 Run by `scripts/verus.sh` (`make verus`) on the source of this change. The proof is `src/native_decimal/operations/verus_proofs.rs` (FR-403 Behavior 41); the bit and digit counts are in `src/native_decimal/verus_proofs.rs`.
 
 | Run | Outcome | Time |
