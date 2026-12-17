@@ -6,6 +6,16 @@
 use super::*;
 use core::mem::ManuallyDrop;
 
+/// Construct the single-pair postcondition for a caller's planner stub.
+/// This supplies no evidence for the relation itself. The scalar planner
+/// proofs exercise the real funded entry independently of this constructor.
+pub fn scalar_result(equal: bool) -> EqualityEvaluation {
+    EqualityEvaluation {
+        equal,
+        plan: EqualityPlan::new(Integer::one()),
+    }
+}
+
 /// Ordinary and membership equality use this same integer leaf.
 pub fn integer(left: &Integer, right: &Integer) -> bool {
     permitting(|funding| integer_equal(left, right, funding))
