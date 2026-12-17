@@ -59,16 +59,17 @@ The operation's existing result, semantic refusal or scalar Outcome, or the orig
 21. Native literal factories SHALL invoke entry and final zero-work callbacks for original cancellation checks without adding an entitlement.
 22. Legacy and funded literal factories SHALL share one production algorithm per value kind with permitting funding on the legacy path; opaque parser/normalizer work, guessed prepayment, duplicate algorithms and private dependency patches do not satisfy this contract.
 23. The public checked `from_admitted_small_ints` constructor SHALL accept an integer slice, a declared collection type and the original scalar Meter.
-    The constructor SHALL validate each supplied integer against the declared element type before semantic charges.
-    The constructor SHALL preserve Sequence order and duplicates.
-    The constructor SHALL coalesce Set and OrderedSet duplicates using first-occurrence retention.
-    The constructor SHALL preserve Bag multiplicity.
-    The constructor SHALL canonicalize Set and Bag order.
-    The constructor SHALL check bounds against the constructed collection's semantic cardinality.
-    The constructor SHALL charge `collection.member-walk`, `collection.member-test`, `collection.bound` and `collection.result-retain` as `form` does for the same integer inputs, in the same order and with the same first failure.
-    Integer-specialized equality SHALL neither add nor omit a charge.
-    The constructor SHALL use the ordinary `CollectionValue`/`ValueArc` and deferred-drop path.
-    The constructor SHALL be available without test-support or Kani features and SHALL not expose an unchecked constructor.
+24. The constructor SHALL validate each supplied integer against the declared element type before semantic charges.
+25. The constructor SHALL preserve Sequence order and duplicates.
+26. The constructor SHALL coalesce Set and OrderedSet duplicates using first-occurrence retention.
+27. The constructor SHALL preserve Bag multiplicity.
+28. The constructor SHALL canonicalize Set and Bag order.
+29. The constructor SHALL check bounds against the constructed collection's semantic cardinality.
+30. The constructor SHALL charge `collection.member-walk`, `collection.member-test`, `collection.bound` and `collection.result-retain` as `form` does for the same integer inputs, in the same order and with the same first failure.
+31. Integer-specialized equality SHALL neither add nor omit a charge.
+32. The constructor SHALL use the ordinary `CollectionValue`/`ValueArc` and deferred-drop path.
+33. The constructor SHALL be available without test-support or Kani features.
+34. The constructor SHALL not expose an unchecked construction path.
 
 ## Acceptance Criteria
 
