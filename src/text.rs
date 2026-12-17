@@ -480,6 +480,16 @@ pub struct Text {
 }
 
 impl Text {
+    #[cfg(kani)]
+    pub(crate) fn proof_scalar(value: &str) -> Self {
+        assert!(value == "a" || value == "b");
+        Self {
+            text_type: TextType::new(1, 1, TextProfile::UnicodeScalars).unwrap(),
+            payload: TextPayload::from_source_literal(value, value),
+            retained: None,
+        }
+    }
+
     /// The declared type.
     pub fn text_type(&self) -> &TextType {
         &self.text_type

@@ -11,6 +11,11 @@ use super::{Component, ConstructionCause, ConstructionRefusal};
 pub struct Uuid([u8; 16]);
 
 impl Uuid {
+    #[cfg(kani)]
+    pub(crate) fn from_proof_octets(octets: [u8; 16]) -> Self {
+        Self(octets)
+    }
+
     /// Admit only the lowercase ASCII `8-4-4-4-12` UUID spelling.
     pub fn from_canonical_text(text: &str) -> Result<Self, ConstructionRefusal> {
         let bytes = text.as_bytes();

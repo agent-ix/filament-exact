@@ -38,6 +38,36 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 use ix_trace_rs::implements;
 
+#[cfg(kani)]
+#[doc(hidden)]
+pub mod kani_equality;
+
+// These are the leaf decisions inside pair planning. Funding and pair counts
+// stay in traversal order even after an earlier pair has compared unequal.
+fn integer_equal<E>(
+    left: &Integer,
+    right: &Integer,
+    funding: &mut Funding<'_, E>,
+) -> Result<bool, crate::ValueFundingError<E>> {
+    Ok(left.compare_funded(right, funding)?.is_eq())
+}
+
+fn retained_text_equal<E>(
+    left: &str,
+    right: &str,
+    funding: &mut Funding<'_, E>,
+) -> Result<bool, crate::ValueFundingError<E>> {
+    Ok(funding.bytes(left.as_bytes(), right.as_bytes())?.is_eq())
+}
+
+fn uuid_equal(left: &crate::Uuid, right: &crate::Uuid) -> bool {
+    left == right
+}
+
+fn fold_equal(prefix: bool, leaf: bool) -> bool {
+    prefix && leaf
+}
+
 /// The complete occurrence-pair plan of one planned equality.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct EqualityPlan {
@@ -283,27 +313,39 @@ pub(crate) fn plan_pairs_funded<E>(
     let mut equal = true;
     let mut pending = Vec::new();
     funding.push(&mut pending, Pair::Values(left, right, relation))?;
+    // Keep the root references available directly for the first dispatch.
+    // Its funded worklist entry still accounts for exactly the same storage
+    // and work as a descendant.
+    let mut root = Some((left, right, relation));
     while !pending.is_empty() {
         funding.work(1)?;
         let Some(pair) = pending.pop() else {
             break;
         };
-        let (left, right, relation) = match pair {
-            Pair::Slots(FieldValue::Present(left), FieldValue::Present(right), relation) => {
-                (left, right, relation)
-            }
-            Pair::Slots(FieldValue::Absent, FieldValue::Absent, _)
-            | Pair::Slots(FieldValue::Null, FieldValue::Null, _) => {
-                pairs = funding.add(&pairs, &Integer::one())?;
-                continue;
-            }
-            Pair::Slots(FieldValue::Present(_) | FieldValue::Absent | FieldValue::Null, _, _) => {
-                pairs = funding.add(&pairs, &Integer::one())?;
-                equal = false;
-                continue;
-            }
-            Pair::Values(left, right, relation) | Pair::MapKeys(left, right, relation) => {
-                (left, right, relation)
+        let (left, right, relation) = if let Some(root) = root.take() {
+            root
+        } else {
+            match pair {
+                Pair::Slots(FieldValue::Present(left), FieldValue::Present(right), relation) => {
+                    (left, right, relation)
+                }
+                Pair::Slots(FieldValue::Absent, FieldValue::Absent, _)
+                | Pair::Slots(FieldValue::Null, FieldValue::Null, _) => {
+                    pairs = funding.add(&pairs, &Integer::one())?;
+                    continue;
+                }
+                Pair::Slots(
+                    FieldValue::Present(_) | FieldValue::Absent | FieldValue::Null,
+                    _,
+                    _,
+                ) => {
+                    pairs = funding.add(&pairs, &Integer::one())?;
+                    equal = false;
+                    continue;
+                }
+                Pair::Values(left, right, relation) | Pair::MapKeys(left, right, relation) => {
+                    (left, right, relation)
+                }
             }
         };
         pairs = funding.add(&pairs, &Integer::one())?;
@@ -314,7 +356,7 @@ pub(crate) fn plan_pairs_funded<E>(
                 LeafRelation::Membership => l.bits() == r.bits(),
             },
             (Value::Boolean(l), Value::Boolean(r)) => l == r,
-            (Value::Integer(l), Value::Integer(r)) => l.compare_funded(r, funding)?.is_eq(),
+            (Value::Integer(l), Value::Integer(r)) => integer_equal(l, r, funding)?,
             (Value::Rational(l), Value::Rational(r)) => l.equal_funded(r, funding)?,
             (Value::Decimal(l), Value::Decimal(r)) => l.numerically_equal_funded(r, funding)?,
             (Value::Quantity(l), Value::Quantity(r))
@@ -325,9 +367,7 @@ pub(crate) fn plan_pairs_funded<E>(
             (Value::Text(l), Value::Text(r))
                 if l.text_type().profile() == r.text_type().profile() =>
             {
-                funding
-                    .bytes(l.retained().as_bytes(), r.retained().as_bytes())?
-                    .is_eq()
+                retained_text_equal(l.retained(), r.retained(), funding)?
             }
             (Value::String(l), Value::String(r)) => {
                 funding.bytes(l.as_bytes(), r.as_bytes())?.is_eq()
@@ -336,7 +376,7 @@ pub(crate) fn plan_pairs_funded<E>(
             (Value::JsonObject(l), Value::JsonObject(r)) => funding
                 .bytes(l.canonical_text().as_bytes(), r.canonical_text().as_bytes())?
                 .is_eq(),
-            (Value::Uuid(l), Value::Uuid(r)) => l == r,
+            (Value::Uuid(l), Value::Uuid(r)) => uuid_equal(l, r),
             (Value::Timestamp(l), Value::Timestamp(r)) => l == r,
             // Identity and equality use the `VariantId` only
             // -- the paired rank is ignored here, exactly as it is
@@ -490,7 +530,7 @@ pub(crate) fn plan_pairs_funded<E>(
                 )));
             }
         };
-        equal = equal && leaf;
+        equal = fold_equal(equal, leaf);
     }
     Ok(PlannedPairs { pairs, equal })
 }
