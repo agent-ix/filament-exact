@@ -9,7 +9,7 @@
 //! operation and is not here. [`divide`] takes the selected [`DivisionProfile`]
 //! directly.
 
-use crate::accounting::{Charge, ChargePoint, Incomplete, LimitKind, Meter};
+use crate::accounting::{ChargePoint, Incomplete, LimitKind, Meter, UnitsCharge};
 use crate::integer::{Integer, IntegerDomain, IntegerInterval, NonZeroInteger};
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop, Undefined};
 use alloc::boxed::Box;
@@ -170,7 +170,7 @@ pub fn modulo_with_funding<E>(
 }
 
 /// Which of the two named division charge families a step belongs to. The
-/// `Integer` and native entry points charge through the same four functions
+/// `Integer` and native entry points charge through the same four request constructors
 /// below, so the amounts and order cannot drift apart.
 #[derive(Clone, Copy)]
 pub(crate) enum DivisionSchedule {
@@ -187,9 +187,7 @@ pub(crate) fn charge_operands(
     bits: u64,
     meter: &mut Meter,
 ) -> Result<(), Incomplete> {
-    crate::value_funding::permitting(|funding| {
-        crate::scalar_funding::incomplete(charge_operands_funded(schedule, bits, meter, funding))
-    })
+    meter.charge_units(operands_request(schedule, bits))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -199,15 +197,19 @@ pub(crate) fn charge_operands_funded<E>(
     meter: &mut Meter,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
+    meter.charge_units_funded(operands_request(schedule, bits), funding)
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn operands_request(schedule: DivisionSchedule, bits: u64) -> UnitsCharge {
     let point = match schedule {
         DivisionSchedule::Division => ChargePoint::IntegerDivisionOperands,
         DivisionSchedule::Modulus => ChargePoint::IntegerModulusOperands,
     };
-    meter.charge_funded(
-        Charge::new(point)
-            .size(LimitKind::IntegerBits, bits)
-            .size(LimitKind::ValueOccurrences, 2),
-        funding,
+    UnitsCharge::two(
+        point,
+        (LimitKind::IntegerBits, bits),
+        (LimitKind::ValueOccurrences, 2),
     )
 }
 
@@ -218,9 +220,7 @@ pub(crate) fn charge_arithmetic(
     bits: u64,
     meter: &mut Meter,
 ) -> Result<(), Incomplete> {
-    crate::value_funding::permitting(|funding| {
-        crate::scalar_funding::incomplete(charge_arithmetic_funded(schedule, bits, meter, funding))
-    })
+    meter.charge_units(arithmetic_request(schedule, bits))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -230,14 +230,16 @@ pub(crate) fn charge_arithmetic_funded<E>(
     meter: &mut Meter,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
+    meter.charge_units_funded(arithmetic_request(schedule, bits), funding)
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn arithmetic_request(schedule: DivisionSchedule, bits: u64) -> UnitsCharge {
     let point = match schedule {
         DivisionSchedule::Division => ChargePoint::IntegerDivisionArithmetic,
         DivisionSchedule::Modulus => ChargePoint::IntegerModulusArithmetic,
     };
-    meter.charge_funded(
-        Charge::new(point).size(LimitKind::IntegerBits, bits),
-        funding,
-    )
+    UnitsCharge::one(point, LimitKind::IntegerBits, bits)
 }
 
 /// `*.domain`: one occurrence, charged before the membership decision.
@@ -246,9 +248,7 @@ pub(crate) fn charge_domain(
     schedule: DivisionSchedule,
     meter: &mut Meter,
 ) -> Result<(), Incomplete> {
-    crate::value_funding::permitting(|funding| {
-        crate::scalar_funding::incomplete(charge_domain_funded(schedule, meter, funding))
-    })
+    meter.charge_units(domain_request(schedule))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -257,14 +257,16 @@ pub(crate) fn charge_domain_funded<E>(
     meter: &mut Meter,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
+    meter.charge_units_funded(domain_request(schedule), funding)
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn domain_request(schedule: DivisionSchedule) -> UnitsCharge {
     let point = match schedule {
         DivisionSchedule::Division => ChargePoint::IntegerDivisionDomain,
         DivisionSchedule::Modulus => ChargePoint::IntegerModulusDomain,
     };
-    meter.charge_funded(
-        Charge::new(point).size(LimitKind::ValueOccurrences, 1),
-        funding,
-    )
+    UnitsCharge::one(point, LimitKind::ValueOccurrences, 1)
 }
 
 /// `*.result-retain`: one result unit.
@@ -273,9 +275,7 @@ pub(crate) fn charge_result_retain(
     schedule: DivisionSchedule,
     meter: &mut Meter,
 ) -> Result<(), Incomplete> {
-    crate::value_funding::permitting(|funding| {
-        crate::scalar_funding::incomplete(charge_result_retain_funded(schedule, meter, funding))
-    })
+    meter.charge_units(result_retain_request(schedule))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -284,11 +284,16 @@ pub(crate) fn charge_result_retain_funded<E>(
     meter: &mut Meter,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
+    meter.charge_units_funded(result_retain_request(schedule), funding)
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn result_retain_request(schedule: DivisionSchedule) -> UnitsCharge {
     let point = match schedule {
         DivisionSchedule::Division => ChargePoint::IntegerDivisionResultRetain,
         DivisionSchedule::Modulus => ChargePoint::IntegerModulusResultRetain,
     };
-    meter.charge_funded(Charge::new(point).results(1), funding)
+    UnitsCharge::new(point).results(1)
 }
 
 fn operand_bits(dividend: &Integer, divisor: &Integer) -> u64 {
