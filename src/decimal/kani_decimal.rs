@@ -1,0 +1,332 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Agreement with the decisions of the arbitrary-precision Decimal evaluator.
+//! Funding permits the decision. No budget or physical storage claim.
+use super::*;
+use crate::value_funding::permitting;
+use core::mem::ManuallyDrop;
+
+/// Read the inline result in the signed machine carrier.
+pub fn coefficient(value: &Integer) -> Option<i128> {
+    value.native()
+}
+
+pub fn add(a: &Integer, b: &Integer) -> Integer {
+    permitting(|f| add_coefficients(a, b, f))
+}
+
+pub fn subtract(a: &Integer, b: &Integer) -> Integer {
+    permitting(|f| subtract_coefficients(a, b, f))
+}
+
+pub fn negate(a: &Integer) -> Integer {
+    permitting(|f| negate_coefficient(a, f))
+}
+
+pub fn compare(a: &Integer, b: &Integer) -> Ordering {
+    permitting(|f| coefficient_order(a, b, f))
+}
+
+pub fn in_range(c: &Integer, lo: &Integer, hi: &Integer) -> bool {
+    permitting(|f| fixed_range(c, lo, hi, f))
+}
+
+#[kani::proof]
+fn add_decision() {
+    let a: i64 = kani::any();
+    let b: i64 = kani::any();
+    let sum = add(&a.into(), &b.into());
+    assert!(sum.native() == Some(i128::from(a) + i128::from(b)));
+    kani::cover!(a == i64::MAX && b == i64::MAX);
+    kani::cover!(a == i64::MIN && b == i64::MIN);
+}
+
+#[kani::proof]
+fn subtract_decision() {
+    let a: i64 = kani::any();
+    let b: i64 = kani::any();
+    let difference = subtract(&a.into(), &b.into());
+    assert!(difference.native() == Some(i128::from(a) - i128::from(b)));
+    kani::cover!(a == i64::MIN && b == i64::MAX);
+    kani::cover!(a == i64::MAX && b == i64::MIN);
+}
+
+#[kani::proof]
+fn negate_decision() {
+    let a: i64 = kani::any();
+    assert!(negate(&a.into()).native() == Some(-i128::from(a)));
+    kani::cover!(a == i64::MIN);
+    kani::cover!(a == 0);
+}
+
+#[kani::proof]
+fn compare_decision() {
+    let a: i64 = kani::any();
+    let b: i64 = kani::any();
+    assert!(compare(&a.into(), &b.into()) == a.cmp(&b));
+    kani::cover!(a < b);
+    kani::cover!(a == b);
+    kani::cover!(a > b);
+}
+
+#[kani::proof]
+fn range_decision() {
+    let c: i128 = kani::any();
+    let lo: i64 = kani::any();
+    let hi: i64 = kani::any();
+    kani::assume(lo <= hi);
+    let admitted = in_range(&c.into(), &lo.into(), &hi.into());
+    assert!(admitted == (i128::from(lo) <= c && c <= i128::from(hi)));
+    kani::cover!(admitted);
+    kani::cover!(c < i128::from(lo));
+    kani::cover!(c > i128::from(hi));
+}
+
+#[kani::proof]
+fn retention_decision() {
+    let c: i128 = kani::any();
+    let scale: u32 = kani::any();
+    let placed = Coefficient::exact(c.into(), scale);
+    let retained = permitting(|funding| placed.unshifted_representation(funding));
+    assert!(retained.coefficient().native() == Some(c));
+    assert!(retained.scale() == scale);
+    assert!(placed.loss.is_none());
+    kani::cover!(scale == 0);
+    kani::cover!(scale == u32::MAX);
+}
+
+fn meter() -> Meter {
+    Meter::new(crate::ScalarLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+        work_units: u64::MAX,
+        result_units: u64::MAX,
+        projection_bytes: u64::MAX,
+    })
+}
+
+// At scale zero the authored and normalized pairs coincide, including zero.
+fn whole(c: i64) -> Decimal {
+    Decimal {
+        representation: DecimalRepresentation::new(c.into(), 0),
+        normalized: DecimalRepresentation::new(c.into(), 0),
+    }
+}
+
+fn dispatch(operation: DecimalOperation<'_>, expected: i64) {
+    let admit: bool = kani::any();
+    let upper = if admit { expected } else { expected - 1 };
+    // Both targets are well-formed. Keep the scale independent of the
+    // symbolic upper endpoint throughout the public evaluator call.
+    let target = DecimalType {
+        lower: (-10i64).into(),
+        upper: upper.into(),
+        min_scale: 0,
+        max_scale: 0,
+        rounding: RoundingMode::Exact,
+    };
+    let actual = ManuallyDrop::new(evaluate_decimal(operation, &target, &mut meter()));
+    match &*actual {
+        Outcome::Completed(result) => {
+            assert!(admit);
+            assert!(result.loss().is_none());
+            let retained = result.value().representation();
+            assert!(retained.scale() == 0);
+            assert!(retained.coefficient().native() == Some(i128::from(expected)));
+        }
+        Outcome::Refused(Refusal::DecimalOutOfDomain { target }) => {
+            assert!(!admit);
+            assert!(target.lower().native() == Some(-10));
+            assert!(target.upper().native() == Some(i128::from(upper)));
+            assert!(target.min_scale() == 0 && target.max_scale() == 0);
+            assert!(target.rounding() == RoundingMode::Exact);
+        }
+        _ => panic!("unexpected Decimal outcome"),
+    }
+    kani::cover!(admit);
+    kani::cover!(!admit);
+}
+
+#[kani::proof]
+#[kani::stub(crate::decimal::charge_operands, permit_operands)]
+#[kani::stub(crate::decimal::charge_plan, permit_plan)]
+#[kani::stub(crate::decimal::charge_retention, permit_retention)]
+#[kani::stub(crate::decimal::place_rounded, unexpected_rounding)]
+#[kani::stub(crate::integer::reserved::limb_block, unexpected_limbs)]
+#[kani::stub(crate::integer::Integer::clone_large, unexpected_large_copy)]
+#[kani::stub(crate::decimal::DecimalType::contains_funded, unexpected_interval)]
+#[kani::stub(crate::decimal::reduce_scale_funded, unexpected_reduction)]
+#[kani::stub(
+    crate::value_funding::Funding::divide_floor,
+    crate::value_funding::Funding::unexpected_division
+)]
+#[kani::stub(
+    crate::value_funding::Funding::power,
+    crate::value_funding::Funding::unexpected_power
+)]
+fn add_dispatch() {
+    let a = whole(2);
+    let b = whole(3);
+    dispatch(DecimalOperation::Add(&a, &b), 5);
+}
+
+#[kani::proof]
+#[kani::stub(crate::decimal::charge_operands, permit_operands)]
+#[kani::stub(crate::decimal::charge_plan, permit_plan)]
+#[kani::stub(crate::decimal::charge_retention, permit_retention)]
+#[kani::stub(crate::decimal::place_rounded, unexpected_rounding)]
+#[kani::stub(crate::integer::reserved::limb_block, unexpected_limbs)]
+#[kani::stub(crate::integer::Integer::clone_large, unexpected_large_copy)]
+#[kani::stub(crate::decimal::DecimalType::contains_funded, unexpected_interval)]
+#[kani::stub(crate::decimal::reduce_scale_funded, unexpected_reduction)]
+#[kani::stub(
+    crate::value_funding::Funding::divide_floor,
+    crate::value_funding::Funding::unexpected_division
+)]
+#[kani::stub(
+    crate::value_funding::Funding::power,
+    crate::value_funding::Funding::unexpected_power
+)]
+fn subtract_dispatch() {
+    let a = whole(2);
+    let b = whole(3);
+    dispatch(DecimalOperation::Subtract(&a, &b), -1);
+}
+
+#[kani::proof]
+#[kani::stub(crate::decimal::charge_operands, permit_operands)]
+#[kani::stub(crate::decimal::charge_plan, permit_plan)]
+#[kani::stub(crate::decimal::charge_retention, permit_retention)]
+#[kani::stub(crate::decimal::place_rounded, unexpected_rounding)]
+#[kani::stub(crate::integer::reserved::limb_block, unexpected_limbs)]
+#[kani::stub(crate::integer::Integer::clone_large, unexpected_large_copy)]
+#[kani::stub(crate::decimal::DecimalType::contains_funded, unexpected_interval)]
+#[kani::stub(crate::decimal::reduce_scale_funded, unexpected_reduction)]
+#[kani::stub(
+    crate::value_funding::Funding::divide_floor,
+    crate::value_funding::Funding::unexpected_division
+)]
+#[kani::stub(
+    crate::value_funding::Funding::power,
+    crate::value_funding::Funding::unexpected_power
+)]
+fn negate_dispatch() {
+    let a = whole(2);
+    dispatch(DecimalOperation::Negate(&a), -2);
+}
+
+#[kani::proof]
+#[kani::stub(crate::numeric::charge_decimal_order, permit_order)]
+fn compare_dispatch() {
+    let reverse = kani::any::<bool>();
+    let a = Decimal::new(Integer::from(if reverse { 4i64 } else { 2i64 }), 0);
+    let b = Decimal::new(3i64.into(), 0);
+    let result = ManuallyDrop::new(crate::order_numbers(
+        crate::OrderingOperator::Less,
+        crate::OrderedOperands::Decimals(&a, &b),
+        &mut meter(),
+    ));
+    assert!(matches!(&*result, Outcome::Completed(value) if *value != reverse));
+    kani::cover!(reverse);
+    kani::cover!(!reverse);
+}
+
+// The dispatch obligations are conditional on successful accounting. The
+// sizes returned by charge_plan are consumed only by the rounding charge.
+fn permit_operands<E>(
+    _: DecimalOperation<'_>,
+    _: &mut Meter,
+    _: &mut Funding<'_, E>,
+) -> Result<(), crate::scalar_funding::Failure<E>> {
+    Ok(())
+}
+
+fn permit_plan<E>(
+    _: &Plan<'_>,
+    _: &mut Meter,
+    _: &mut Funding<'_, E>,
+) -> Result<(Integer, Integer), crate::scalar_funding::Failure<E>> {
+    Ok((Integer::zero(), Integer::zero()))
+}
+
+fn permit_retention<E>(
+    _: &Coefficient,
+    _: &DecimalType,
+    _: &mut Meter,
+    _: &mut Funding<'_, E>,
+) -> Result<(), crate::scalar_funding::Failure<E>> {
+    Ok(())
+}
+
+fn permit_order<E>(
+    _: &Decimal,
+    _: &Decimal,
+    _: &mut Meter,
+    _: &mut Funding<'_, E>,
+) -> Result<(), crate::scalar_funding::Failure<E>> {
+    Ok(())
+}
+
+// Reaching any of these branches is a proof failure.
+fn unexpected_rounding<E>(
+    _: Rational,
+    _: &Intermediate,
+    _: &DecimalType,
+    _: (Integer, Integer),
+    _: &mut Meter,
+    _: &mut Funding<'_, E>,
+) -> Result<Coefficient, crate::scalar_funding::Failure<E>> {
+    panic!("unexpected rounding")
+}
+fn unexpected_reduction<E>(
+    _: &Integer,
+    _: u64,
+    _: u32,
+    _: &mut Funding<'_, E>,
+) -> Result<TargetUnits, crate::ValueFundingError<E>> {
+    panic!("unexpected scale reduction")
+}
+impl<'a, E> Funding<'a, E> {
+    fn unexpected_division(
+        &mut self,
+        _: &Integer,
+        _: crate::NonZeroInteger<'_>,
+    ) -> Result<(Integer, Integer), crate::ValueFundingError<E>> {
+        panic!("unexpected division")
+    }
+    fn unexpected_power(
+        &mut self,
+        _: &Integer,
+        _: u64,
+    ) -> Result<Integer, crate::ValueFundingError<E>> {
+        panic!("unexpected Decimal scale expansion")
+    }
+}
+
+fn unexpected_limbs(
+    _: usize,
+    _: &mut (impl crate::reservation::Reservation + ?Sized),
+) -> Result<alloc::vec::Vec<u32>, crate::IntegerReserveError> {
+    panic!("unexpected limb allocation")
+}
+
+fn unexpected_interval<E>(
+    _: &DecimalType,
+    _: &Decimal,
+    _: &mut Funding<'_, E>,
+) -> Result<bool, crate::ValueFundingError<E>> {
+    panic!("unexpected scale interval membership")
+}
+
+fn unexpected_large_copy(
+    _: num_bigint::Sign,
+    _: &[u32],
+    _: &mut impl FnMut(usize) -> Result<(), crate::integer::IntegerCopyError>,
+) -> Result<Integer, crate::integer::IntegerCopyError> {
+    panic!("unexpected large integer copy")
+}

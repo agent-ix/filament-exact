@@ -158,61 +158,7 @@ fn order<E>(
             left.compare_funded(right, funding)?
         }
         OrderedOperands::Decimals(left, right) => {
-            let (left_repr, right_repr) = (left.representation(), right.representation());
-            let (left_coefficient, right_coefficient) =
-                (left_repr.coefficient(), right_repr.coefficient());
-            Meter::charge_funded(
-                meter,
-                Charge::new(ChargePoint::OrderingOperands)
-                    .push_units_funded(
-                        LimitKind::IntegerBits,
-                        left_coefficient
-                            .magnitude_bits()
-                            .max(right_coefficient.magnitude_bits()),
-                        funding,
-                    )?
-                    .push_units_funded(
-                        LimitKind::DecimalDigits,
-                        left_coefficient
-                            .decimal_digits_funded(funding)?
-                            .max(right_coefficient.decimal_digits_funded(funding)?),
-                        funding,
-                    )?
-                    .push_units_funded(occurrences, 2, funding)?,
-                funding,
-            )?;
-            let (left_scale, right_scale) =
-                (u64::from(left_repr.scale()), u64::from(right_repr.scale()));
-            let aligned = left_scale.max(right_scale);
-            let (left_shift, right_shift) = (aligned - left_scale, aligned - right_scale);
-            Meter::charge_funded(
-                meter,
-                Charge::new(ChargePoint::OrderingArithmetic)
-                    .push_units_funded(
-                        LimitKind::ScaleExpansion,
-                        left_shift.max(right_shift),
-                        funding,
-                    )?
-                    .exact_size_funded(
-                        LimitKind::IntegerBits,
-                        crate::decimal::sbits_funded(left_coefficient, left_shift, funding)?.max(
-                            crate::decimal::sbits_funded(right_coefficient, right_shift, funding)?,
-                        ),
-                        funding,
-                    )?
-                    .exact_size_funded(
-                        LimitKind::DecimalDigits,
-                        crate::decimal::sdigits_funded(left_coefficient, left_shift, funding)?.max(
-                            crate::decimal::sdigits_funded(
-                                right_coefficient,
-                                right_shift,
-                                funding,
-                            )?,
-                        ),
-                        funding,
-                    )?,
-                funding,
-            )?;
+            charge_decimal_order(left, right, meter, funding)?;
             left.compare_funded(right, funding)?
         }
     };
@@ -222,6 +168,66 @@ fn order<E>(
         funding,
     )?;
     Ok(operator.holds(ordering))
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
+pub(crate) fn charge_decimal_order<E>(
+    left: &Decimal,
+    right: &Decimal,
+    meter: &mut Meter,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<(), crate::scalar_funding::Failure<E>> {
+    let occurrences = LimitKind::ValueOccurrences;
+    let (left_repr, right_repr) = (left.representation(), right.representation());
+    let (left_coefficient, right_coefficient) = (left_repr.coefficient(), right_repr.coefficient());
+    Meter::charge_funded(
+        meter,
+        Charge::new(ChargePoint::OrderingOperands)
+            .push_units_funded(
+                LimitKind::IntegerBits,
+                left_coefficient
+                    .magnitude_bits()
+                    .max(right_coefficient.magnitude_bits()),
+                funding,
+            )?
+            .push_units_funded(
+                LimitKind::DecimalDigits,
+                left_coefficient
+                    .decimal_digits_funded(funding)?
+                    .max(right_coefficient.decimal_digits_funded(funding)?),
+                funding,
+            )?
+            .push_units_funded(occurrences, 2, funding)?,
+        funding,
+    )?;
+    let (left_scale, right_scale) = (u64::from(left_repr.scale()), u64::from(right_repr.scale()));
+    let aligned = left_scale.max(right_scale);
+    let (left_shift, right_shift) = (aligned - left_scale, aligned - right_scale);
+    Meter::charge_funded(
+        meter,
+        Charge::new(ChargePoint::OrderingArithmetic)
+            .push_units_funded(
+                LimitKind::ScaleExpansion,
+                left_shift.max(right_shift),
+                funding,
+            )?
+            .exact_size_funded(
+                LimitKind::IntegerBits,
+                crate::decimal::sbits_funded(left_coefficient, left_shift, funding)?.max(
+                    crate::decimal::sbits_funded(right_coefficient, right_shift, funding)?,
+                ),
+                funding,
+            )?
+            .exact_size_funded(
+                LimitKind::DecimalDigits,
+                crate::decimal::sdigits_funded(left_coefficient, left_shift, funding)?.max(
+                    crate::decimal::sdigits_funded(right_coefficient, right_shift, funding)?,
+                ),
+                funding,
+            )?,
+        funding,
+    )?;
+    Ok(())
 }
 
 // Arithmetic charge amounts: one function per charge point, so an amount rule
