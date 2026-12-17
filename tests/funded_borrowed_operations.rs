@@ -1588,3 +1588,74 @@ fn rational_finish_preserves_public_suffix_and_checks_the_reduced_pair() {
         Outcome::Undefined(Undefined::DivisionByZero)
     ));
 }
+
+#[trace("FR-418-AC-9")]
+#[test]
+fn rational_signed_parts_use_the_public_reduction_and_domain() {
+    use filament_exact::{
+        evaluate_rational_arithmetic, finish_rational_arithmetic_with_funding,
+        rational_divide_parts_i64 as divide, rational_negate_parts_i64 as negate, Meter,
+        NativeRationalRefusal, Outcome, RationalArithmetic, Refusal, Undefined,
+    };
+    let singleton = |v: i64| IntegerInterval::new(v.into(), v.into()).unwrap();
+    let left = Rational::new(2_i64.into(), 4_i64.into()).unwrap();
+    let right = Rational::new((-3_i64).into(), 6_i64.into()).unwrap();
+    let (n, d) = divide((2, 4), (-3, 6)).unwrap().completed().unwrap();
+    assert_eq!((n, d), (12, -12));
+    for bound in [-1, 1] {
+        let domain = RationalDomain::new(singleton(bound), singleton(1)).unwrap();
+        let actual = finish_rational_arithmetic_with_funding(
+            n,
+            d,
+            Some(&domain),
+            &mut Meter::new(scalar_limits()),
+            &mut permit,
+        )
+        .unwrap();
+        assert_eq!(
+            actual,
+            evaluate_rational_arithmetic(
+                RationalArithmetic::Divide(&left, &right),
+                Some(&domain),
+                &mut Meter::new(scalar_limits())
+            )
+        );
+        if bound == -1 {
+            assert_eq!(
+                actual.completed().unwrap(),
+                Rational::from_integer((-1_i64).into())
+            );
+        } else {
+            assert!(
+                matches!(actual, Outcome::Refused(Refusal::RationalOutOfDomain{target}) if *target == domain)
+            );
+        }
+    }
+    assert_eq!(
+        divide((1, 2), (0, 3)),
+        Ok(Outcome::Undefined(Undefined::DivisionByZero))
+    );
+    assert_eq!(
+        divide((1, 2), (0, 0)),
+        Err(NativeRationalRefusal::ZeroDenominator)
+    );
+    assert_eq!(negate((1, -2)), Err(NativeRationalRefusal::NonCanonical));
+    let raw = negate((i64::MIN, 1)).unwrap();
+    assert_eq!(raw, (1_i128 << 63, 1));
+    let min = Rational::from_integer(i64::MIN.into());
+    assert_eq!(
+        finish_rational_arithmetic_with_funding(
+            raw.0,
+            raw.1,
+            None,
+            &mut Meter::new(scalar_limits()),
+            &mut permit
+        )
+        .unwrap(),
+        evaluate_rational_arithmetic(
+            RationalArithmetic::Negate(&min),
+            None,
+            &mut Meter::new(scalar_limits())
+        )
+    );
+}

@@ -60,6 +60,20 @@ fn finish_products(n: usize) {
     assert!(calls.recorded == n && calls.replayed == n);
 }
 
+impl Rational {
+    /// Proof input for callers that only forward or destructure a pair.
+    /// Accepts unreduced values to overapproximate normalized results.
+    /// Never use this to establish canonicality or membership.
+    #[doc(hidden)]
+    pub fn kani_positive_pair(n: i128, d: i128) -> Self {
+        assert!(d > 0);
+        Self {
+            numerator: n.into(),
+            denominator: d.into(),
+        }
+    }
+}
+
 fn operand() -> ManuallyDrop<Rational> {
     let n: i64 = kani::any();
     let d: i64 = kani::any();
@@ -178,7 +192,7 @@ fn skip_arithmetic_size<E>(
 #[kani::stub(crate::Rational::normalize_funded, normalization)]
 fn finish() {
     let raw: (i128, i128) = kani::any();
-    kani::assume(raw.1 > 0);
+    kani::assume(raw.1 != 0);
     // Overapproximate every possible normalized output. In particular these
     // parts may differ from the unreduced ones used to enter normalization.
     let (n, d): (i128, i128) = kani::any();
@@ -229,6 +243,7 @@ fn finish() {
     kani::cover!(!bounded);
     kani::cover!(bounded & inside);
     kani::cover!(bounded & !inside);
+    kani::cover!((raw.1 < 0) & bounded & inside);
 }
 
 // Check the real public dispatch at its call to the shared finish. The
@@ -269,7 +284,13 @@ fn observe_finish<E>(
 }
 
 fn arithmetic(op: RationalArithmetic<'_>, raw: (i128, i128)) {
-    assert!(raw.1 > 0);
+    match op {
+        RationalArithmetic::Divide(_, divisor) => {
+            let c = divisor.numerator.native().unwrap();
+            assert!((c < 0 && raw.1 < 0) || (c > 0 && raw.1 > 0));
+        }
+        _ => assert!(raw.1 > 0),
+    }
     let (a, b, c, e): (i128, i128, i128, i128) = kani::any();
     kani::assume(a <= b && c > 0 && c <= e);
     let target = ManuallyDrop::new(
@@ -317,8 +338,18 @@ fn arithmetic(op: RationalArithmetic<'_>, raw: (i128, i128)) {
 
 macro_rules! arithmetic_bridge {
     ($name:ident, $kind:ident) => {
+        arithmetic_bridge!($name, checked_product, {
+            let left = operand();
+            let right = operand();
+            let op = RationalArithmetic::$kind(&left, &right);
+            let raw = crate::native_rational::agreement_parts(op);
+            arithmetic(op, raw);
+            finish_products(if matches!(op, RationalArithmetic::Multiply(..)) {2} else {3});
+        });
+    };
+    ($name:ident, $product:ident, $body:block) => {
         #[kani::proof]
-        #[kani::stub(i128::checked_mul, checked_product)]
+        #[kani::stub(i128::checked_mul, $product)]
         #[kani::stub(crate::native_integer::widened_i64_product, replay_product)]
         #[kani::stub(
             crate::integer::Integer::compare_funded,
@@ -336,21 +367,85 @@ macro_rules! arithmetic_bridge {
             crate::kani_integer_bridge::unexpected_large_copy
         )]
         #[kani::stub(crate::numeric::finish_rational_funded, observe_finish)]
-        fn $name() {
-            let left = operand();
-            let right = operand();
-            let op = RationalArithmetic::$kind(&left, &right);
-            let raw = crate::native_rational::agreement_parts(op);
-            arithmetic(op, raw);
-            finish_products(if matches!(op, RationalArithmetic::Multiply(..)) {
-                2
-            } else {
-                3
-            });
-        }
+        fn $name() $body
     };
 }
 
 arithmetic_bridge!(add, Add);
 arithmetic_bridge!(subtract, Subtract);
 arithmetic_bridge!(multiply, Multiply);
+
+fn machine_pair(r: &Rational) -> (i64, i64) {
+    (
+        r.numerator.native().unwrap().try_into().unwrap(),
+        r.denominator.native().unwrap().try_into().unwrap(),
+    )
+}
+
+// The second product in division may have a negative right factor.
+// The other signs and magnitude bounds come from checked_product.
+fn division_product(x: i128, y: i128) -> Option<i128> {
+    let z = checked_product(x, y)?;
+    kani::assume(x <= 0 || y >= 0 || z < 0);
+    Some(z)
+}
+
+arithmetic_bridge!(negate, checked_product, {
+    let left = operand();
+    let pair = machine_pair(&left);
+    let raw = crate::rational_negate_parts_i64(pair).unwrap();
+    arithmetic(RationalArithmetic::Negate(&left), raw);
+    finish_products(0);
+    kani::cover!(pair.0 == i64::MIN);
+});
+
+arithmetic_bridge!(divide, division_product, {
+    let left = operand();
+    let right = operand();
+    let pair = machine_pair(&right);
+    kani::assume(pair.0 != 0);
+    let answer =
+        ManuallyDrop::new(crate::rational_divide_parts_i64(machine_pair(&left), pair).unwrap());
+    let Outcome::Completed(raw) = &*answer else {
+        panic!("nonzero quotient must form both parts")
+    };
+    arithmetic(RationalArithmetic::Divide(&left, &right), *raw);
+    finish_products(2);
+    kani::cover!(pair.0 == i64::MIN);
+    kani::cover!(pair.0 > 0);
+});
+
+arithmetic_bridge!(divide_zero, division_product, {
+    let left = operand();
+    let right = operand();
+    let pair = machine_pair(&right);
+    kani::assume(pair.0 == 0);
+    let machine =
+        ManuallyDrop::new(crate::rational_divide_parts_i64(machine_pair(&left), pair).unwrap());
+    let (a, b, c, d): (i128, i128, i128, i128) = kani::any();
+    kani::assume(a <= b && c > 0 && c <= d);
+    let target = ManuallyDrop::new(
+        RationalDomain::new(
+            IntegerInterval::new(a.into(), b.into()).unwrap(),
+            IntegerInterval::new(c.into(), d.into()).unwrap(),
+        )
+        .unwrap(),
+    );
+    let bounded: bool = kani::any();
+    let public = ManuallyDrop::new(evaluate_rational_arithmetic(
+        RationalArithmetic::Divide(&left, &right),
+        bounded.then_some(&target),
+        &mut meter(),
+    ));
+    assert!(matches!(
+        &*public,
+        Outcome::Undefined(crate::Undefined::DivisionByZero)
+    ));
+    assert!(matches!(
+        &*machine,
+        Outcome::Undefined(crate::Undefined::DivisionByZero)
+    ));
+    finish_products(0);
+    kani::cover!(bounded & (pair.1 == 1));
+    kani::cover!(pair.1 > 1);
+});

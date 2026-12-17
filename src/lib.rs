@@ -266,7 +266,8 @@ pub use native_integer::{
 pub use native_quantity::{NativeQuantity, NativeQuantityRefusal, QuantityBindings};
 pub use native_rational::{
     native_rational_add, native_rational_equal, native_rational_multiply, native_rational_order,
-    native_rational_subtract, NativeRational, NativeRationalCapacity, NativeRationalRefusal,
+    native_rational_subtract, rational_divide_parts_i64, rational_negate_parts_i64, NativeRational,
+    NativeRationalCapacity, NativeRationalRefusal,
 };
 pub use native_text::{
     compare_native_text, normalize_text, unwind_bound, NativeText, NativeTextRefusal,
