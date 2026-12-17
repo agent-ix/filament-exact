@@ -2216,4 +2216,116 @@ pub(super) proof fn lemma_order_values(left: NativeDecimal, right: NativeDecimal
     assert((-cl) * pr == -(cl * pr) && (-cr) * pl == -(cr * pl)) by (nonlinear_arith);
 }
 
+// ---- fixed-scale machine agreement -----------------------------------------
+
+/// Normalization can remove trailing zeroes, but the fixed minimum scale
+/// lifts the pair right back to the original coefficient, including zero.
+proof fn lemma_fixed_range(ty: NativeDecimalType, c: i128)
+    requires
+        ty.min_scale == ty.max_scale,
+    ensures
+        super::super::verus_proofs::admits(ty.bounds(), (c, ty.max_scale))
+            == (ty.lower <= c <= ty.upper),
+{
+    let s = ty.max_scale;
+    let pair = super::super::verus_proofs::normalized(c, s);
+    super::super::verus_proofs::lemma_normalized(c, s);
+    super::super::verus_proofs::lemma_admits_normalized(ty.bounds(), pair);
+    let power = pow10((s - pair.1) as nat);
+    if c < 0 {
+        assert((-pair.0) * power == -(pair.0 * power)) by (nonlinear_arith);
+    }
+    assert(pair.0 * power == c);
+}
+
+/// Equal-scale addition, subtraction and negation on the full signed
+/// coefficient domain. Overflow is a capacity refusal before settlement.
+/// Otherwise placement is exact, so settlement is just the range check.
+proof fn lemma_fixed_arithmetic(
+    ty: NativeDecimalType,
+    a: NativeDecimal,
+    b: NativeDecimal,
+    subtract: bool,
+    negate: bool,
+    r: Result<AdmittedNativeDecimalOperation, NativeDecimalCapacityRefusal>,
+    settled: Settled,
+)
+    requires
+        a.scale == ty.max_scale,
+        b.scale == ty.max_scale,
+        ty.min_scale == ty.max_scale,
+        admitted_is(ty, if negate { NativeDecimalOperation::Negate(a) }
+            else if subtract { NativeDecimalOperation::Subtract(a, b) }
+            else { NativeDecimalOperation::Add(a, b) }, r),
+        r is Ok ==> settled_is(r->Ok_0, settled),
+    ensures
+        ({
+            let c = if negate { -a.coefficient } else if subtract {
+                a.coefficient - b.coefficient
+            } else { a.coefficient + b.coefficient };
+            if !fits(c) {
+                r is Err && r->Err_0.quantity == (if negate {
+                    NativeDecimalCapacityQuantity::Negation
+                } else if subtract {
+                    NativeDecimalCapacityQuantity::Difference
+                } else {
+                    NativeDecimalCapacityQuantity::Sum
+                })
+            } else {
+                r is Ok && (if ty.lower <= c <= ty.upper {
+                    match settled {
+                        Settled::Completed(result, _) => result.value.retained() == (c as i128, ty.max_scale)
+                            && result.loss is None,
+                        _ => false,
+                    }
+                } else {
+                    settled == Settled::OutOfDomain { rounding: false }
+                })
+            }
+        }),
+{
+    assert(pow10(0) == 1);
+    let c = if negate { -a.coefficient } else if subtract {
+        a.coefficient - b.coefficient
+    } else { a.coefficient + b.coefficient };
+    let op = if negate { NativeDecimalOperation::Negate(a) }
+        else if subtract { NativeDecimalOperation::Subtract(a, b) }
+        else { NativeDecimalOperation::Add(a, b) };
+    assert(a.coefficient * pow10(0) == a.coefficient) by (nonlinear_arith)
+        requires pow10(0) == 1, ;
+    assert(b.coefficient * pow10(0) == b.coefficient) by (nonlinear_arith)
+        requires pow10(0) == 1, ;
+    assert(combine_scale(a, b) == ty.max_scale);
+    assert(!negate ==> combine_value(a, b, subtract) == c);
+    assert(plan_intermediate(ty.max_scale, op) == Some(Intermediate::Scaled {
+        value: c as i128, scale: ty.max_scale as u64
+    }));
+    assert(plan_refusal(ty.max_scale, op) == (if fits(c) { None } else {
+        Some(if negate { NativeDecimalCapacityQuantity::Negation }
+            else if subtract { NativeDecimalCapacityQuantity::Difference }
+            else { NativeDecimalCapacityQuantity::Sum })
+    }));
+    if fits(c) {
+        assert(c as i128 * pow10(0) == c) by (nonlinear_arith)
+            requires pow10(0) == 1, c as i128 == c, ;
+        assert(tail_of(r) == exact_tail(ty.max_scale, c as i128, ty.max_scale));
+        assert(tail_of(r) == Ok::<Tail, NativeDecimalCapacityRefusal>(Tail::Placed(
+            Placement { coefficient: c as i128, scale: ty.max_scale, retained: c as i128, loss: None }
+        )));
+        lemma_fixed_range(ty, c as i128);
+    }
+}
+
+/// Multiplication by the same positive power of ten preserves all three
+/// comparison outcomes. No representability assumption on the product.
+proof fn lemma_fixed_comparison(a: NativeDecimal, b: NativeDecimal)
+    requires
+        a.scale == b.scale,
+    ensures
+        value_order(a, b) == cmp_int(a.coefficient as int, b.coefficient as int),
+{
+    lemma_pow10_pos(a.scale as nat);
+    lemma_order_scaled(a.coefficient as int, b.coefficient as int, pow10(a.scale as nat) as int);
+}
+
 } // verus!
