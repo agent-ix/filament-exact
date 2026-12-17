@@ -345,3 +345,5 @@ fn unexpected_alignment<E>(
 ) -> Result<Ordering, crate::ValueFundingError<E>> {
     panic!("unexpected aligned Decimal comparison")
 }
+
+mod money;
