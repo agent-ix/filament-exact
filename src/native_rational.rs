@@ -361,6 +361,52 @@ mod reference;
 #[cfg(verus_keep_ghost)]
 pub(crate) mod verus_proofs;
 
+/// Validate representation only. A Rational record view admits unreduced
+/// pairs, unlike the canonical NativeRational constructor.
+fn positive_denominator(d: i64) -> Result<(), NativeRationalRefusal> {
+    match d.cmp(&0) {
+        core::cmp::Ordering::Greater => Ok(()),
+        core::cmp::Ordering::Equal => Err(NativeRationalRefusal::ZeroDenominator),
+        core::cmp::Ordering::Less => Err(NativeRationalRefusal::NonCanonical),
+    }
+}
+
+/// Raw quotient of two admitted signed machine pairs. A zero divisor is
+/// undefined. Pass completed parts, including the sign of the denominator,
+/// to [`crate::finish_rational_arithmetic_with_funding`] after the operand
+/// and arithmetic charges. Input membership belongs to the caller.
+pub fn rational_divide_parts_i64(
+    (a, p): (i64, i64),
+    (c, q): (i64, i64),
+) -> Result<Outcome<(i128, i128)>, NativeRationalRefusal> {
+    positive_denominator(p)?;
+    positive_denominator(q)?;
+    if c == 0 {
+        return Ok(Outcome::Undefined(crate::Undefined::DivisionByZero));
+    }
+    let n = i128::from(a)
+        .checked_mul(i128::from(q))
+        .ok_or(NativeRationalRefusal::Capacity(
+            NativeRationalCapacity::LeftProduct,
+        ))?;
+    let d = i128::from(p)
+        .checked_mul(i128::from(c))
+        .ok_or(NativeRationalRefusal::Capacity(
+            NativeRationalCapacity::Denominator,
+        ))?;
+    Ok(Outcome::Completed((n, d)))
+}
+
+/// Raw negation of an admitted signed machine pair. Widen before negating
+/// so the minimum signed input is representable. The caller checks input
+/// membership and uses the same funded finish as for division.
+pub fn rational_negate_parts_i64(
+    (a, p): (i64, i64),
+) -> Result<(i128, i128), NativeRationalRefusal> {
+    positive_denominator(p)?;
+    Ok((-i128::from(a), i128::from(p)))
+}
+
 /// Expose the actual checked, unreduced parts only to the agreement harness.
 #[cfg(kani)]
 pub(crate) fn agreement_parts(op: crate::RationalArithmetic<'_>) -> (i128, i128) {

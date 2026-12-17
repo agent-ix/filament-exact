@@ -456,6 +456,21 @@ pub open spec fn charge_arithmetic_post(
     }
 }
 
+/// The raw denominator of division retains the sign of a negative divisor.
+pub proof fn lemma_negative_product(p: i128, c: i128)
+    requires
+        p > 0,
+        c < 0,
+    ensures
+        p * c < 0,
+{
+    assert(p * c < 0) by (nonlinear_arith)
+        requires
+            p > 0,
+            c < 0,
+    ;
+}
+
 /// A product of two positive values is positive.
 pub proof fn lemma_positive_product(p: i128, q: i128)
     requires
