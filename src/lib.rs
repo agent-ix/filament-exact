@@ -110,6 +110,9 @@ mod decimal_membership;
 mod division;
 mod drop_queue;
 mod equality;
+#[cfg(kani)]
+#[doc(hidden)]
+pub use equality::kani_equality;
 // Enabled by the `funding-replay` feature in a dev-dependency.
 #[cfg(feature = "funding-replay")]
 pub mod funding_replay;
