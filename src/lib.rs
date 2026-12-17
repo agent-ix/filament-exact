@@ -248,6 +248,8 @@ pub use native_float::{
     compare_native_float, evaluate_native_float, NativeFloat, NativeFloatOperation,
     NativeFloatRefusal, NativeFloatResult,
 };
+#[doc(hidden)]
+pub use native_integer::{__fsl_truncating_pair, TRUNCATING_PAIR_SOURCE};
 pub use native_integer::{
     charge_native_integer_schedule, evaluate_native_boolean_equality,
     evaluate_native_integer_arithmetic, evaluate_native_integer_division,

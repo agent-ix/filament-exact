@@ -3,6 +3,8 @@
 //! successful retained values and plans contain only native integers.
 
 use alloc::boxed::Box;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::{int, SpecNeg};
 
 use crate::accounting::{ChargePoint, LimitKind, Meter, UnitsCharge};
 use crate::division::{self, DivisionMember, DivisionProfile, DivisionSchedule};
@@ -643,6 +645,40 @@ fn wide_product(left: NativeInteger, right: NativeInteger) -> Option<NativeInteg
         .map(|product| NativeInteger(i128::from(product)))
 }
 
+// Emit precisely the same Rust item in a standalone clause and in Exact.
+// Keep proof attributes and the surrounding module out of the emitted source.
+macro_rules! shared_primitive {
+    ($spec:meta, fn $name:ident($a:ident, $b:ident) $body:block) => {
+        #[doc(hidden)]
+        #[cfg_attr(verus_keep_ghost, $spec)]
+        pub fn $name($a: i128, $b: i128) -> (Option<i128>, i128) {
+            #[cfg(verus_keep_ghost)]
+            vstd::prelude::proof! { verus_proofs::lemma_truncating($a, $b); }
+            $body
+        }
+
+        #[doc(hidden)]
+        pub const TRUNCATING_PAIR_SOURCE: &str = stringify!(
+            fn $name($a: i128, $b: i128) -> (Option<i128>, i128) $body
+        );
+    };
+}
+
+shared_primitive!(
+    vstd::prelude::verus_spec(r =>
+        requires divisor != 0,
+        ensures
+            (r.0 is None <==> dividend == i128::MIN && divisor == -1),
+            (r.0 matches Some(q) ==> q == vstd::arithmetic::div_mod::rust_div(dividend as int, divisor as int)),
+            r.1 == vstd::arithmetic::div_mod::rust_rem(dividend as int, divisor as int),
+            (r.0 matches Some(q) ==> (r.1 != 0 ==> i128::MIN < q < i128::MAX))
+    ),
+    fn __fsl_truncating_pair(dividend, divisor) {
+        let quotient = dividend.checked_div(divisor);
+        (quotient, dividend.wrapping_rem(divisor))
+    }
+);
+
 /// Exact `(quotient, remainder)` of native `dividend / divisor` under `profile`,
 /// `divisor` nonzero. Only the quotient can leave i128 (`i128::MIN / -1`), so
 /// it is `None` there; the remainder always fits.
@@ -650,10 +686,7 @@ fn wide_product(left: NativeInteger, right: NativeInteger) -> Option<NativeInteg
 fn native_div_rem(profile: DivisionProfile, dividend: i128, divisor: i128) -> (Option<i128>, i128) {
     #[cfg(verus_keep_ghost)]
     vstd::prelude::proof! { verus_proofs::lemma_truncating(dividend, divisor); }
-    let quotient = dividend.checked_div(divisor);
-    // `wrapping_rem` differs from `%` only for `i128::MIN % -1`, whose
-    // remainder is the exact value 0.
-    let remainder = dividend.wrapping_rem(divisor);
+    let (quotient, remainder) = __fsl_truncating_pair(dividend, divisor);
     if profile == DivisionProfile::Truncating || remainder == 0 {
         return (quotient, remainder);
     }
