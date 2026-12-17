@@ -360,3 +360,21 @@ mod kani_proofs;
 mod reference;
 #[cfg(verus_keep_ghost)]
 pub(crate) mod verus_proofs;
+
+/// Expose the actual checked, unreduced parts only to the agreement harness.
+#[cfg(kani)]
+pub(crate) fn agreement_parts(op: crate::RationalArithmetic<'_>) -> (i128, i128) {
+    use crate::RationalArithmetic;
+    let (kind, left, right) = match op {
+        RationalArithmetic::Add(a, b) => (Operation::Add, a, b),
+        RationalArithmetic::Subtract(a, b) => (Operation::Subtract, a, b),
+        RationalArithmetic::Multiply(a, b) => (Operation::Multiply, a, b),
+        _ => unreachable!(),
+    };
+    form(
+        kind,
+        &NativeRational::from_rational(left).unwrap(),
+        &NativeRational::from_rational(right).unwrap(),
+    )
+    .unwrap()
+}

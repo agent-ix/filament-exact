@@ -12,6 +12,9 @@
 //! and [`Integer::shifted_left`](crate::integer::Integer::shifted_left)
 //! already require of their own callers.
 
+#[cfg(kani)]
+mod agreement;
+
 use core::cmp::Ordering;
 use core::fmt;
 use ix_trace_rs::implements;

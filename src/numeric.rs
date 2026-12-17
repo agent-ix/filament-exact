@@ -537,6 +537,38 @@ fn rational_arithmetic<E>(
         funding,
     )?;
     let (numerator, denominator) = Rational::arithmetic_parts_funded(operation, funding)?;
+    finish_rational_funded(&numerator, &denominator, domain, meter, funding)
+}
+
+/// Finish already checked machine parts after operand and arithmetic charges.
+/// The caller supplies the unreduced pair. This charges normalization, tests
+/// the reduced value against the domain, then charges retention on success.
+/// A zero denominator is undefined. Caller denials stay on the funding channel.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+pub fn finish_rational_arithmetic_with_funding<E>(
+    numerator: i128,
+    denominator: i128,
+    domain: Option<&RationalDomain>,
+    meter: &mut Meter,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<Rational>, crate::ValueFundingError<E>> {
+    crate::scalar_funding::finish(finish_rational_funded(
+        &Integer::from(numerator),
+        &Integer::from(denominator),
+        domain,
+        meter,
+        &mut crate::value_funding::Funding::new(before),
+    ))
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
+fn finish_rational_funded<E>(
+    numerator: &Integer,
+    denominator: &Integer,
+    domain: Option<&RationalDomain>,
+    meter: &mut Meter,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Rational, crate::scalar_funding::Failure<E>> {
     Meter::charge_funded(
         meter,
         Charge::new(ChargePoint::RationalArithmeticNormalize).push_units_funded(
@@ -546,7 +578,7 @@ fn rational_arithmetic<E>(
         )?,
         funding,
     )?;
-    let result = Rational::normalize_funded(&numerator, &denominator, funding)?
+    let result = Rational::normalize_funded(numerator, denominator, funding)?
         .map_err(|_| Stop::Undefined(Undefined::DivisionByZero))?;
     if let Some(domain) = domain {
         if !domain.contains_funded(&result, funding)? {
