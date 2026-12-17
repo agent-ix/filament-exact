@@ -1489,3 +1489,102 @@ fn effective_identity_copy_exposes_each_real_chain_slot_string_and_block_before_
     assert_eq!(actual.count_total, blocks);
     assert_eq!(actual.bytes_total, bytes);
 }
+
+#[cfg(feature = "test-support")]
+#[trace("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[test]
+fn rational_finish_preserves_public_suffix_and_checks_the_reduced_pair() {
+    use filament_exact::{
+        evaluate_rational_arithmetic_with_funding, finish_rational_arithmetic_with_funding, Meter,
+        Outcome, RationalArithmetic, Refusal, Undefined,
+    };
+    // Start both paths at the same log capacity and meter position. The
+    // test-support log itself uses caller-funded allocation.
+    let before_finish = || {
+        use filament_exact::{Charge, ChargePoint, LimitKind};
+        let mut m = Meter::new(scalar_limits());
+        m.charge(
+            Charge::new(ChargePoint::RationalArithmeticOperands)
+                .size(LimitKind::IntegerBits, 2)
+                .size(LimitKind::ValueOccurrences, 2),
+        )
+        .unwrap();
+        m.charge(
+            Charge::new(ChargePoint::RationalArithmeticArithmetic).size(LimitKind::IntegerBits, 4),
+        )
+        .unwrap();
+        m
+    };
+    let half = Rational::new(Integer::one(), Integer::from(2_i64)).unwrap();
+    let singleton = |v: i64| IntegerInterval::new(v.into(), v.into()).unwrap();
+    for bound in [1, 4] {
+        let domain = RationalDomain::new(singleton(bound), singleton(bound)).unwrap();
+        let mut full = Meter::new(scalar_limits());
+        let mut all = Vec::new();
+        let public = evaluate_rational_arithmetic_with_funding(
+            RationalArithmetic::Add(&half, &half),
+            Some(&domain),
+            &mut full,
+            &mut |r| {
+                all.push(r);
+                Ok::<_, usize>(())
+            },
+        )
+        .unwrap();
+        let mut suffix = before_finish();
+        let mut events = Vec::new();
+        let finished =
+            finish_rational_arithmetic_with_funding(4, 4, Some(&domain), &mut suffix, &mut |r| {
+                events.push(r);
+                Ok::<_, usize>(())
+            })
+            .unwrap();
+        assert_eq!(public, finished);
+        assert_eq!(full.admitted_charges(), suffix.admitted_charges());
+        assert!(!events.is_empty() && all.ends_with(&events));
+        if bound == 1 {
+            assert_eq!(
+                finished.completed().unwrap(),
+                Rational::from_integer(Integer::one())
+            );
+            assert_eq!(suffix.admission_count(), 4);
+        } else {
+            assert!(
+                matches!(finished, Outcome::Refused(Refusal::RationalOutOfDomain {target}) if *target == domain)
+            );
+            assert_eq!(suffix.admission_count(), 3);
+        }
+        for denied in 0..events.len() {
+            let mut seen = 0;
+            let stopped = finish_rational_arithmetic_with_funding(
+                4,
+                4,
+                Some(&domain),
+                &mut before_finish(),
+                &mut |r| {
+                    assert_eq!(r, events[seen]);
+                    seen += 1;
+                    if seen == denied + 1 {
+                        Err(denied)
+                    } else {
+                        Ok(())
+                    }
+                },
+            );
+            assert_eq!(stopped, Err(ValueFundingError::Policy(denied)));
+            assert_eq!(seen, denied + 1);
+        }
+    }
+    let zero = finish_rational_arithmetic_with_funding(
+        1,
+        0,
+        None,
+        &mut Meter::new(scalar_limits()),
+        &mut permit,
+    )
+    .unwrap();
+    assert!(matches!(
+        zero,
+        Outcome::Undefined(Undefined::DivisionByZero)
+    ));
+}

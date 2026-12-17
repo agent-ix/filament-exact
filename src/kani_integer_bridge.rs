@@ -40,7 +40,7 @@ impl Meter {
     }
 }
 
-fn meter() -> Meter {
+pub(crate) fn meter() -> Meter {
     Meter::new(crate::ScalarLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
