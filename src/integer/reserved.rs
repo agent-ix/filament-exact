@@ -872,8 +872,8 @@ impl Integer {
         reservation.mechanical_work(1)?;
         let divisor = divisor.get();
         if let (Some(dividend), Some(by)) = (self.native(), divisor.native()) {
-            if let (Some(mut quotient), Some(mut remainder)) =
-                (dividend.checked_div(by), dividend.checked_rem(by))
+            if let (Some(mut quotient), mut remainder) =
+                crate::native_integer::__fsl_truncating_pair(dividend, by)
             {
                 if (dividend < 0) != (by < 0) && remainder != 0 {
                     quotient -= 1;
@@ -1003,7 +1003,11 @@ impl Integer {
     ) -> Result<Self, IntegerReserveError> {
         reservation.mechanical_work(1)?;
         if let (Some(left), Some(right)) = (self.native(), other.native()) {
-            if let Some(product) = left.checked_mul(right) {
+            let product = match (i64::try_from(left), i64::try_from(right)) {
+                (Ok(a), Ok(b)) => Some(crate::native_integer::widened_i64_product(a, b)),
+                _ => left.checked_mul(right),
+            };
+            if let Some(product) = product {
                 return Self::inline_reserved(product, reservation);
             }
         }

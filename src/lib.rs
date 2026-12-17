@@ -125,6 +125,8 @@ mod identity_render;
 mod ieee;
 mod integer;
 mod json_object;
+#[cfg(kani)]
+mod kani_integer_bridge;
 mod key;
 mod location;
 mod native_decimal;

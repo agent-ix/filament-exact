@@ -641,8 +641,14 @@ pub fn evaluate_native_integer_multiply_i64(
 fn wide_product(left: NativeInteger, right: NativeInteger) -> Option<NativeInteger> {
     let left = i64::try_from(left.0).ok()?;
     let right = i64::try_from(right.0).ok()?;
-    left.checked_mul(right)
-        .map(|product| NativeInteger(i128::from(product)))
+    let product = widened_i64_product(left, right);
+    i64::try_from(product).ok().map(|_| NativeInteger(product))
+}
+
+// Every signed i64 product fits in i128, including MIN squared. Only
+// the native entry requires the product itself to fit in signed i64.
+pub(crate) fn widened_i64_product(left: i64, right: i64) -> i128 {
+    i128::from(left) * i128::from(right)
 }
 
 // Emit precisely the same Rust item in a standalone clause and in Exact.
