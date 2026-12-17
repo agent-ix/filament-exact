@@ -396,3 +396,79 @@ macro_rules! division_bridge {
 division_bridge!(quotient, { division(Some(DivisionMember::Quotient)) });
 division_bridge!(remainder, { division(Some(DivisionMember::Remainder)) });
 division_bridge!(modulus, { division(None) });
+
+// FSL's Plan schedule consumes the funded public result. Exclude only the
+// two accounting stages. Still require the real plan to visit one root pair.
+fn permit_plan_form<E>(
+    _: &Integer,
+    _: &Integer,
+    _: &mut Meter,
+    _: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<(), crate::scalar_funding::Failure<E>> {
+    Ok(())
+}
+
+fn permit_pair_charges<E>(
+    _: &Integer,
+    _: &mut Meter,
+    _: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<(), crate::scalar_funding::Failure<E>> {
+    Ok(())
+}
+
+fn scalar_equality(left: Value, right: Value, native: Outcome<bool>) -> bool {
+    let left = ManuallyDrop::new(left);
+    let right = ManuallyDrop::new(right);
+    let native = ManuallyDrop::new(native);
+    let planned = ManuallyDrop::new(planned_equality_with_plan_with_funding(
+        &left,
+        &right,
+        &mut meter(),
+        &mut |_| Ok::<(), core::convert::Infallible>(()),
+    ));
+    let (Ok(Outcome::Completed(result)), Outcome::Completed(equal)) = (&*planned, &*native) else {
+        panic!("admitted scalar equality must complete")
+    };
+    assert!(result.plan().pair_events().native() == Some(1));
+    assert!(result.equal() == *equal);
+    *equal
+}
+
+#[kani::proof]
+#[kani::stub(crate::equality::charge_plan_form_funded, permit_plan_form)]
+#[kani::stub(crate::equality::charge_pairs_funded, permit_pair_charges)]
+#[kani::stub(
+    crate::integer::Integer::compare_funded,
+    crate::integer::Integer::inline_order
+)]
+fn integer_equality() {
+    let x = i128::from(kani::any::<i64>());
+    let y = i128::from(kani::any::<i64>());
+    let left = inline(x);
+    let right = inline(y);
+    // Witnessed and literal integers can also take FSL's direct Eq branch.
+    let direct = left == right;
+    let native = evaluate_native_integer_equality(
+        NativeInteger::new(x),
+        NativeInteger::new(y),
+        &mut meter(),
+    );
+    let equal = scalar_equality(Value::Integer(left), Value::Integer(right), native);
+    assert!(direct == equal && equal == (x == y));
+    kani::cover!(equal);
+    kani::cover!(!equal);
+    kani::cover!(x == i128::from(i64::MIN) && y == i128::from(i64::MAX));
+}
+
+#[kani::proof]
+#[kani::stub(crate::equality::charge_plan_form_funded, permit_plan_form)]
+#[kani::stub(crate::equality::charge_pairs_funded, permit_pair_charges)]
+fn boolean_equality() {
+    let x = kani::any::<bool>();
+    let y = kani::any::<bool>();
+    let native = evaluate_native_boolean_equality(x, y, &mut meter());
+    let equal = scalar_equality(Value::Boolean(x), Value::Boolean(y), native);
+    assert!(equal == (x == y));
+    kani::cover!(equal);
+    kani::cover!(!equal);
+}

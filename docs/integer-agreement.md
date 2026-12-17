@@ -61,3 +61,19 @@ the proof. Zero division must have no calls.
 
 The covers describe reachability in the abstract primitive model. They
 do not establish a concrete arithmetic witness for each abstract output.
+
+## Scalar equality
+
+`integer_equality` and `boolean_equality` compare the public
+`planned_equality_with_plan_with_funding` entry with
+`evaluate_native_integer_equality` and `evaluate_native_boolean_equality`
+respectively. Both operands are already admitted scalars. Each result must
+complete, plan exactly one pair and agree with the native relation. The
+integer selector also checks direct `Integer::eq` for literal and witnessed
+operands, with each signed i64 independently stored in either inline carrier.
+It composes the `inline_compare` result above.
+
+The public planner executes occurrence counting and real pair traversal.
+Only plan formation charges and pair/retention charges are permitted without
+accounting. These selectors do not establish source or target admission,
+the caller's choice of equality versus inequality, or composite traversal.
