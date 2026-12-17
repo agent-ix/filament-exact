@@ -34,7 +34,7 @@ use alloc::{boxed::Box, vec::Vec};
 use core::cmp::Ordering;
 use ix_trace_rs::implements;
 
-use crate::accounting::{length_amount, Charge, ChargePoint, LimitKind, Meter};
+use crate::accounting::{length_amount, Charge, ChargePoint, LimitKind, Meter, UnitsCharge};
 use crate::equality::{plan_pairs_funded, LeafRelation};
 use crate::integer::Integer;
 use crate::key::compare_membership_keys_funded;
@@ -45,6 +45,9 @@ use crate::value::{
     Deferred, FramedValue, Value, ValueChildren, ValueType,
 };
 use crate::value_funding::{permitting, Funding};
+
+#[cfg(kani)]
+mod sequence_proofs;
 
 /// A collection kind.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -661,9 +664,11 @@ pub fn from_admitted_small_ints(
     } else {
         length_amount(raw.len())
     };
-    if let Err(incomplete) = meter
-        .charge(Charge::new(ChargePoint::CollectionBound).size(LimitKind::ValueOccurrences, count))
-    {
+    if let Err(incomplete) = meter.charge_units(UnitsCharge::one(
+        ChargePoint::CollectionBound,
+        LimitKind::ValueOccurrences,
+        count,
+    )) {
         return Ok(Outcome::Incomplete(incomplete));
     }
     if let Some(bound) = collection_type.bound {
@@ -680,20 +685,25 @@ pub fn from_admitted_small_ints(
         canonical.sort_unstable();
     }
 
-    let retained_occurrences = Integer::from(canonical.len()).add(&Integer::one());
-    if let Err(incomplete) = meter.charge(
-        Charge::new(ChargePoint::CollectionResultRetain)
-            .exact_size(LimitKind::ValueOccurrences, retained_occurrences.clone())
-            .exact_results(retained_occurrences),
+    // Each i64 occupies eight bytes. Its Vec length is bounded by isize::MAX / 8,
+    // so even with the collection's own occurrence this charge fits in u64.
+    let retained_occurrences = length_amount(canonical.len()) + 1;
+    if let Err(incomplete) = meter.charge_units(
+        UnitsCharge::one(
+            ChargePoint::CollectionResultRetain,
+            LimitKind::ValueOccurrences,
+            retained_occurrences,
+        )
+        .results(retained_occurrences),
     ) {
         return Ok(Outcome::Incomplete(incomplete));
     }
 
-    let elements: Vec<Value> = canonical
-        .into_iter()
-        .map(|integer| Value::Integer(Integer::from(integer)))
-        .collect();
-    let occ = Integer::from(elements.len()).add(&Integer::one());
+    let mut elements = Vec::with_capacity(canonical.len());
+    for item in canonical {
+        elements.push(Value::Integer(Integer::from(item)));
+    }
+    let occ = Integer::from(retained_occurrences);
     let collection = CollectionValue {
         collection_type,
         elements,

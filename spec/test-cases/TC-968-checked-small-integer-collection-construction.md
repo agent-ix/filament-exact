@@ -45,6 +45,15 @@ owner.
    the cardinality check counts three distinct members. For Sequence and Bag,
    use the same input and assert it counts four occurrences and refuses above
    the maximum.
+6. Separately prove the input used for Kani operation agreement. Run
+   `cargo kani --harness collection::sequence_proofs::sequence_2 --exact --unwind 3 --solver cadical`.
+   Repeat for `sequence_4` with unwind 5 and `sequence_8` with unwind 9.
+   Each harness selects an arbitrary array of full-width `i64` values and
+   every active length from zero through the capacity. Construct the public
+   Sequence with an unrestricted Integer type, bound from zero through the
+   capacity and a fresh maximum Meter. Keep both owners alive and compare
+   each value against the same prefix. This claim excludes cleanup, refusal
+   paths and other collection kinds.
 
 ## Expected Results
 
@@ -58,3 +67,7 @@ owner.
    `Incomplete` and admitted prefix as ordinary construction.
 5. Unique collections bound distinct members; Sequence and Bag bound
    occurrences.
+6. Kani verifies completion and the same kind, element type, cardinality
+   bound, occurrence count, length and integer at each position for both
+   values. Empty, full and repeated-element covers all succeed. The helper
+   is available only under `cfg(kani)` for agreement proofs.
