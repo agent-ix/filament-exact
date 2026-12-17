@@ -585,6 +585,117 @@ pub fn from_admitted(collection_type: CollectionType, elements: Vec<Value>) -> V
     })
 }
 
+/// Construct a checked collection from an admitted-width slice of integers.
+///
+/// This is a specialized, checked counterpart to [`form_collection`] for a
+/// homogeneous integer slice. It validates the declared element type before
+/// charging the original scalar meter, then applies the same membership,
+/// bound and result-retention schedule as `form`. Set and ordered-set
+/// duplicates are coalesced; bags retain multiplicity. Unordered results are
+/// stored in ascending integer order. The returned collection uses the same
+/// `ValueArc` and deferred-drop owner as ordinary construction.
+#[implements("FR-418-AC-14")]
+pub fn from_admitted_small_ints(
+    collection_type: CollectionType,
+    raw: &[i64],
+    meter: &mut Meter,
+) -> Result<Outcome<Value>, ConstructionRefusal> {
+    let first_invalid = raw
+        .iter()
+        .enumerate()
+        .find_map(|(index, integer)| match &collection_type.element {
+            ValueType::Integer => None,
+            ValueType::Int(interval) => {
+                (!interval.contains(&Integer::from(*integer))).then_some(index)
+            }
+            _ => Some(index),
+        });
+    if let Some(index) = first_invalid {
+        return Err(ConstructionRefusal {
+            component: Component::Element(index),
+            cause: ConstructionCause::TypeMismatch,
+        });
+    }
+
+    let kind = collection_type.kind;
+    let mut members = Vec::<i64>::new();
+    let mut canonical = Vec::<i64>::new();
+    if kind == CollectionKind::Sequence {
+        canonical.extend_from_slice(raw);
+    } else {
+        for &candidate in raw {
+            let mut found = false;
+            for &member in &members {
+                let walk = Charge::new(ChargePoint::CollectionMemberWalk)
+                    .size(LimitKind::ValueOccurrences, 1)
+                    .work(Integer::from(2_u64));
+                if let Err(incomplete) = meter.charge(walk) {
+                    return Ok(Outcome::Incomplete(incomplete));
+                }
+                let test = Charge::new(ChargePoint::CollectionMemberTest)
+                    .size(LimitKind::ValueOccurrences, 1)
+                    .work(Integer::one());
+                if let Err(incomplete) = meter.charge(test) {
+                    return Ok(Outcome::Incomplete(incomplete));
+                }
+                if candidate == member {
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                members.push(candidate);
+            }
+        }
+        match kind {
+            CollectionKind::Set | CollectionKind::OrderedSet => {
+                canonical = members;
+            }
+            CollectionKind::Bag => canonical.extend_from_slice(raw),
+            CollectionKind::Sequence => canonical.extend_from_slice(raw),
+        }
+    }
+
+    let count = if kind.is_unique() {
+        length_amount(canonical.len())
+    } else {
+        length_amount(raw.len())
+    };
+    if let Err(incomplete) = meter
+        .charge(Charge::new(ChargePoint::CollectionBound).size(LimitKind::ValueOccurrences, count))
+    {
+        return Ok(Outcome::Incomplete(incomplete));
+    }
+    if let Some(bound) = collection_type.bound {
+        if let Some(violation) = bound.violation(count) {
+            return Ok(Outcome::Refused(Refusal::CardinalityOutOfBound {
+                violation,
+                kind,
+                bound,
+                count,
+            }));
+        }
+    }
+    if !kind.is_ordered() {
+        canonical.sort_unstable();
+    }
+
+    let retained_occurrences = Integer::from(canonical.len()).add(&Integer::one());
+    if let Err(incomplete) = meter.charge(
+        Charge::new(ChargePoint::CollectionResultRetain)
+            .exact_size(LimitKind::ValueOccurrences, retained_occurrences.clone())
+            .exact_results(retained_occurrences),
+    ) {
+        return Ok(Outcome::Incomplete(incomplete));
+    }
+
+    let elements = canonical
+        .into_iter()
+        .map(|integer| Value::Integer(Integer::from(integer)))
+        .collect();
+    Ok(Outcome::Completed(from_admitted(collection_type, elements)))
+}
+
 /// Move already-admitted collection inputs through the original capability.
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn from_admitted_with_funding<E>(
@@ -1180,6 +1291,7 @@ mod tests {
 
     use super::*;
     use crate::accounting::ScalarLimits;
+    use crate::integer::IntegerInterval;
 
     pub(super) fn generous_meter() -> Meter {
         Meter::new(ScalarLimits {
@@ -1360,6 +1472,351 @@ mod tests {
         (0..count)
             .map(|index| Value::Integer(Integer::from(index)))
             .collect()
+    }
+
+    fn integer_collection_type(kind: CollectionKind, maximum: u64) -> CollectionType {
+        CollectionType::new(
+            kind,
+            ValueType::Integer,
+            Some(CardinalityBound::at_most(maximum)),
+        )
+    }
+
+    fn assert_same_integer_collection_outcome(
+        actual: Outcome<Value>,
+        expected: Outcome<Value>,
+        context: &str,
+    ) {
+        match (actual, expected) {
+            (
+                Outcome::Completed(Value::Collection(actual)),
+                Outcome::Completed(Value::Collection(expected)),
+            ) => {
+                assert_eq!(
+                    actual.collection_type(),
+                    expected.collection_type(),
+                    "{context}"
+                );
+                assert_eq!(actual.occ(), expected.occ(), "{context}");
+                assert_eq!(
+                    actual.elements().len(),
+                    expected.elements().len(),
+                    "{context}"
+                );
+                for (actual, expected) in actual.elements().iter().zip(expected.elements()) {
+                    let (Value::Integer(actual), Value::Integer(expected)) = (actual, expected)
+                    else {
+                        panic!("integer constructor produced a non-integer element: {context}");
+                    };
+                    assert_eq!(actual, expected, "{context}");
+                }
+            }
+            (Outcome::Refused(actual), Outcome::Refused(expected)) => {
+                assert_eq!(actual, expected, "{context}");
+            }
+            (Outcome::Incomplete(actual), Outcome::Incomplete(expected)) => {
+                assert_eq!(actual, expected, "{context}");
+            }
+            (actual, expected) => {
+                panic!("different outcomes for {context}: {actual:?} vs {expected:?}")
+            }
+        }
+    }
+
+    /// `from_admitted_small_ints` retains the ordinary collection semantics
+    /// and the exact scalar charge schedule for every collection kind.
+    #[trace("TC-968", "FR-418-AC-14")]
+    #[test]
+    fn checked_small_integer_constructor_matches_form_collection() {
+        let inputs: [&[i64]; 5] = [&[], &[7], &[3, 1, 2], &[3, 1, 2, 4], &[2, 1, 2]];
+        for kind in CollectionKind::ALL {
+            for raw in inputs {
+                let expected_type = integer_collection_type(kind, 3);
+                let actual_type = integer_collection_type(kind, 3);
+                let mut expected_meter = generous_meter();
+                let mut actual_meter = generous_meter();
+                let expected = form_collection(
+                    &expected_type,
+                    raw.iter()
+                        .copied()
+                        .map(|value| Value::Integer(Integer::from(value)))
+                        .collect(),
+                    &mut expected_meter,
+                )
+                .expect("integer values match the declared element type");
+                let actual = from_admitted_small_ints(actual_type, raw, &mut actual_meter)
+                    .expect("integer values match the declared element type");
+                assert_same_integer_collection_outcome(
+                    actual,
+                    expected,
+                    &format!("kind={kind:?}, input={raw:?}"),
+                );
+                assert_eq!(
+                    actual_meter.admission_count(),
+                    expected_meter.admission_count(),
+                    "kind={kind:?}, input={raw:?}"
+                );
+                #[cfg(feature = "test-support")]
+                assert_eq!(
+                    actual_meter.admitted_charges(),
+                    expected_meter.admitted_charges(),
+                    "kind={kind:?}, input={raw:?}"
+                );
+            }
+        }
+    }
+
+    /// The checked constructor validates the integer interval before making
+    /// any semantic charge, then preserves `form_collection`'s exact
+    /// first-incomplete result for the scalar charge schedule.
+    #[trace("TC-968", "FR-418-AC-14")]
+    #[test]
+    fn checked_small_integer_constructor_preserves_refusal_and_first_stop() {
+        let interval = IntegerInterval::new(Integer::from(-2_i64), Integer::from(2_i64)).unwrap();
+        let bounded_type = CollectionType::new(
+            CollectionKind::Sequence,
+            ValueType::Int(interval),
+            Some(CardinalityBound::at_most(3)),
+        );
+        let mut meter = generous_meter();
+        assert_eq!(
+            from_admitted_small_ints(bounded_type, &[0, 3], &mut meter).unwrap_err(),
+            ConstructionRefusal {
+                component: Component::Element(1),
+                cause: ConstructionCause::TypeMismatch,
+            }
+        );
+        assert_eq!(meter.admission_count(), 0);
+
+        let interval = IntegerInterval::new(Integer::from(-2_i64), Integer::from(2_i64)).unwrap();
+        for kind in CollectionKind::ALL {
+            let expected_type = CollectionType::new(
+                kind,
+                ValueType::Int(interval.clone()),
+                Some(CardinalityBound::at_most(3)),
+            );
+            let actual_type = CollectionType::new(
+                kind,
+                ValueType::Int(interval.clone()),
+                Some(CardinalityBound::at_most(3)),
+            );
+            let mut expected_meter = generous_meter();
+            let mut actual_meter = generous_meter();
+            let expected = form_collection(
+                &expected_type,
+                [1_i64, 0, 1]
+                    .into_iter()
+                    .map(|value| Value::Integer(Integer::from(value)))
+                    .collect(),
+                &mut expected_meter,
+            )
+            .unwrap();
+            let actual =
+                from_admitted_small_ints(actual_type, &[1, 0, 1], &mut actual_meter).unwrap();
+            assert_same_integer_collection_outcome(actual, expected, "bounded integer type");
+            assert_eq!(
+                actual_meter.admission_count(),
+                expected_meter.admission_count()
+            );
+            #[cfg(feature = "test-support")]
+            assert_eq!(
+                actual_meter.admitted_charges(),
+                expected_meter.admitted_charges()
+            );
+        }
+
+        let non_integer_type =
+            CollectionType::new(CollectionKind::Sequence, ValueType::Boolean, None);
+        assert_eq!(
+            from_admitted_small_ints(non_integer_type, &[1], &mut meter).unwrap_err(),
+            ConstructionRefusal {
+                component: Component::Element(0),
+                cause: ConstructionCause::TypeMismatch,
+            }
+        );
+        assert_eq!(meter.admission_count(), 0);
+
+        let mut saw_member_walk_stop = false;
+        let mut saw_member_test_stop = false;
+        let mut saw_bound_stop = false;
+        let mut saw_result_retain_stop = false;
+        for kind in CollectionKind::ALL {
+            for work_units in 0..=8 {
+                for value_occurrences in 0..=4 {
+                    for result_units in 0..=5 {
+                        let expected_type = integer_collection_type(kind, 3);
+                        let actual_type = integer_collection_type(kind, 3);
+                        let limits = ScalarLimits {
+                            work_units,
+                            value_occurrences,
+                            result_units,
+                            ..*generous_meter().limits()
+                        };
+                        let mut expected_meter = Meter::new(limits);
+                        let mut actual_meter = Meter::new(limits);
+                        let raw = [2, 1, 2];
+                        let expected = form_collection(
+                            &expected_type,
+                            raw.iter()
+                                .copied()
+                                .map(|value| Value::Integer(Integer::from(value)))
+                                .collect(),
+                            &mut expected_meter,
+                        )
+                        .unwrap();
+                        let actual =
+                            from_admitted_small_ints(actual_type, &raw, &mut actual_meter).unwrap();
+                        if let Outcome::Incomplete(incomplete) = &actual {
+                            saw_member_walk_stop |=
+                                incomplete.charge_point == ChargePoint::CollectionMemberWalk;
+                            saw_member_test_stop |=
+                                incomplete.charge_point == ChargePoint::CollectionMemberTest;
+                            saw_bound_stop |=
+                                incomplete.charge_point == ChargePoint::CollectionBound;
+                            saw_result_retain_stop |=
+                                incomplete.charge_point == ChargePoint::CollectionResultRetain;
+                        }
+                        let context = format!(
+                            "kind={kind:?}, work={work_units}, occurrences={value_occurrences}, results={result_units}"
+                        );
+                        assert_same_integer_collection_outcome(actual, expected, &context);
+                        assert_eq!(
+                            actual_meter.admission_count(),
+                            expected_meter.admission_count(),
+                            "{context}"
+                        );
+                        #[cfg(feature = "test-support")]
+                        assert_eq!(
+                            actual_meter.admitted_charges(),
+                            expected_meter.admitted_charges(),
+                            "{context}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(saw_member_walk_stop);
+        assert!(saw_member_test_stop);
+        assert!(saw_bound_stop);
+        assert!(saw_result_retain_stop);
+    }
+
+    #[trace("TC-968", "FR-418-AC-14")]
+    #[test]
+    fn checked_small_integer_constructor_matches_later_member_stops() {
+        // The third value reaches two retained distinct members. Limits 7
+        // and 8 stop at the walk and test for its second comparison.
+        for (work_units, expected_point) in [
+            (7, ChargePoint::CollectionMemberWalk),
+            (8, ChargePoint::CollectionMemberTest),
+        ] {
+            let kind = CollectionKind::Set;
+            let expected_type = integer_collection_type(kind, 3);
+            let actual_type = integer_collection_type(kind, 3);
+            let limits = ScalarLimits {
+                work_units,
+                ..*generous_meter().limits()
+            };
+            let mut expected_meter = Meter::new(limits);
+            let mut actual_meter = Meter::new(limits);
+            let raw = [3_i64, 1, 2];
+            let expected = form_collection(
+                &expected_type,
+                raw.iter()
+                    .copied()
+                    .map(|value| Value::Integer(Integer::from(value)))
+                    .collect(),
+                &mut expected_meter,
+            )
+            .unwrap();
+            let actual = from_admitted_small_ints(actual_type, &raw, &mut actual_meter).unwrap();
+            let Outcome::Incomplete(incomplete) = &actual else {
+                panic!("the selected work limit stops at a member comparison: {actual:?}");
+            };
+            assert_eq!(incomplete.charge_point, expected_point);
+            assert_same_integer_collection_outcome(
+                actual,
+                expected,
+                &format!("later member comparison with work limit {work_units}"),
+            );
+            assert_eq!(
+                actual_meter.admission_count(),
+                expected_meter.admission_count()
+            );
+            #[cfg(feature = "test-support")]
+            assert_eq!(
+                actual_meter.admitted_charges(),
+                expected_meter.admitted_charges()
+            );
+        }
+    }
+
+    #[trace("TC-968", "FR-418-AC-14")]
+    #[test]
+    fn checked_small_integer_constructor_bounds_unique_members_and_occurrences() {
+        let raw = [1, 1, 2, 3];
+        for kind in CollectionKind::ALL {
+            let collection_type = integer_collection_type(kind, 3);
+            let outcome =
+                from_admitted_small_ints(collection_type, &raw, &mut generous_meter()).unwrap();
+            match kind {
+                CollectionKind::Set | CollectionKind::OrderedSet => {
+                    assert!(matches!(
+                        outcome,
+                        Outcome::Completed(Value::Collection(ref value))
+                            if value.elements().len() == 3
+                    ));
+                }
+                CollectionKind::Sequence | CollectionKind::Bag => {
+                    assert!(matches!(
+                        outcome,
+                        Outcome::Refused(Refusal::CardinalityOutOfBound {
+                            kind: actual_kind,
+                            count: 4,
+                            violation: BoundViolation::AboveMaximum,
+                            ..
+                        }) if actual_kind == kind
+                    ));
+                }
+            }
+        }
+    }
+
+    #[trace("TC-968", "FR-418-AC-14")]
+    #[test]
+    fn checked_small_integer_constructor_uses_each_kind_canonical_order() {
+        let expected: [(CollectionKind, &[u64]); 4] = [
+            (CollectionKind::Sequence, &[2, 1, 2]),
+            (CollectionKind::OrderedSet, &[2, 1]),
+            (CollectionKind::Set, &[1, 2]),
+            (CollectionKind::Bag, &[1, 2, 2]),
+        ];
+        for (kind, expected_elements) in expected {
+            let value = from_admitted_small_ints(
+                integer_collection_type(kind, 3),
+                &[2, 1, 2],
+                &mut generous_meter(),
+            )
+            .unwrap()
+            .completed()
+            .expect("three entries fit the bound for each kind");
+            let Value::Collection(value) = value else {
+                panic!("the constructor returns a collection");
+            };
+            let actual: Vec<u64> = value
+                .elements()
+                .iter()
+                .map(|element| {
+                    let Value::Integer(integer) = element else {
+                        panic!("the integer constructor retains only integers");
+                    };
+                    integer
+                        .to_u64()
+                        .expect("expected a nonnegative small integer")
+                })
+                .collect();
+            assert_eq!(actual, expected_elements, "kind={kind:?}");
+        }
     }
 
     /// TC-441: an unbounded
