@@ -106,6 +106,9 @@ mod clock_reference;
 mod collection;
 mod comparison;
 mod decimal;
+#[cfg(kani)]
+#[doc(hidden)]
+pub use decimal::kani_decimal;
 mod decimal_membership;
 mod division;
 mod drop_queue;

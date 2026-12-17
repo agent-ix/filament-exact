@@ -500,22 +500,31 @@ impl Integer {
             IntegerRepr::Small64 { value, .. } => Ok(Self::small64(*value)),
             IntegerRepr::Small128 { value, .. } => Ok(Self::small128(*value)),
             IntegerRepr::LargeDigits { sign, limbs, .. } => {
-                let requested = reservation_bytes::<u32>(0, limbs.len());
-                if requested == usize::MAX {
-                    return Err(IntegerCopyError::Allocation { requested });
-                }
-                let mut copy = Vec::new();
-                before_reserve(requested)?;
-                copy.try_reserve_exact(limbs.len())
-                    .map_err(|_| IntegerCopyError::Allocation { requested })?;
-                copy.extend_from_slice(limbs);
-                Ok(Self(IntegerRepr::LargeDigits {
-                    sign: *sign,
-                    limbs: copy,
-                    cache: once_cell::race::OnceBox::new(),
-                }))
+                Self::clone_large(*sign, limbs, before_reserve)
             }
         }
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    fn clone_large(
+        sign: Sign,
+        limbs: &[u32],
+        before_reserve: &mut impl FnMut(usize) -> Result<(), IntegerCopyError>,
+    ) -> Result<Self, IntegerCopyError> {
+        let requested = reservation_bytes::<u32>(0, limbs.len());
+        if requested == usize::MAX {
+            return Err(IntegerCopyError::Allocation { requested });
+        }
+        let mut copy = Vec::new();
+        before_reserve(requested)?;
+        copy.try_reserve_exact(limbs.len())
+            .map_err(|_| IntegerCopyError::Allocation { requested })?;
+        copy.extend_from_slice(limbs);
+        Ok(Self(IntegerRepr::LargeDigits {
+            sign,
+            limbs: copy,
+            cache: once_cell::race::OnceBox::new(),
+        }))
     }
 
     /// Render canonical decimal text within `max_bytes`, with typed size and
