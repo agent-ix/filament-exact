@@ -10,8 +10,10 @@ integer elements and cardinality 0 through 2 (FR-418-AC-14). It requires
 completion and compares kind, element type, bound, occurrence count and every
 active element with the insertion builder. It also checks canonical order
 and counts an arbitrary probe in the input and output. Set retains one copy
-of each distinct member. Bag retains all occurrences. The public result
-allocates exactly the canonical length. Only the proof builder reserves two
+of each distinct member. Bag retains all occurrences. The public constructor
+requests the canonical length from Vec. The harness checks that the reported
+capacity equals that length in the Kani allocation model. Other allocators
+may provide more space. Only the proof builder requests two
 slots regardless of occupancy, so it cannot be used to prove retained bytes.
 
 Run each selector separately with unwinding assertions enabled.
