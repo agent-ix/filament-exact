@@ -26,7 +26,7 @@ representation can fit when the retained coefficient exceeds a bound.
 Equal retained scales likewise give both ordering operands the same positive
 denominator. Other scales still use the aligned comparison.
 
-## Public dispatch
+## Scale-zero public dispatch
 
 Run the dispatch selectors with `-Z stubbing` and unwind 2, for example
 `cargo kani -Z stubbing --harness decimal::kani_decimal::add_dispatch --exact --unwind 2 --solver cadical`.
@@ -58,3 +58,40 @@ rounding charges, and entering rounding fails the proof. Ordering assumes
 successful operand and arithmetic charging. Both routes use permitting
 funding. No proof here establishes the budget, allocation behavior, funding
 callback sequence, or agreement of generated code with these decisions.
+
+## Scale-two public dispatch
+
+Run each selector separately with unwinding assertions and a 180-second
+limit. For example, use
+`cargo kani -Z stubbing --harness decimal::kani_decimal::money::add --exact --unwind 3 --solver cadical`.
+
+| Selector under `decimal::kani_decimal::money` | Domain or example | Unwind | Covers |
+| --- | --- | --- | --- |
+| normalize_two | All integer results from −2⁶⁴ through 2⁶⁴−1 at scale 2 | 4 | 6 |
+| add | 1.50 + 1.50 = 3.00 | 3 | 2 |
+| subtract | 1.50 − 3.50 = −2.00 | 3 | 2 |
+| negate | −(2.00) = −2.00 | 3 | 2 |
+| compare | 2.00 or 3.00 less than 2.50 | 2 | 2 |
+
+The input fixtures supply the retained and normalized pairs directly.
+Each arithmetic witness calls `evaluate_decimal` with both target scales
+fixed at 2. An upper bound at the expected coefficient admits the answer.
+One unit lower gives `DecimalOutOfDomain`. The checks cover both stored
+pairs, absence of loss on completion, and every target field on refusal.
+Ordering through `order_numbers` must compare the retained coefficients
+even though the normalized scales differ.
+
+The scale-zero prohibition on floor division would reject a correct
+nonzero money result. After retaining the authored pair, Exact builds a
+normalized copy by dividing by ten while the remainder is zero and the
+scale is positive. Thus 3.00 retains (300, 2) alongside (3, 0). The money
+witnesses run real division. Scale reduction during placement, rounding,
+power expansion, interval membership and large-integer fallbacks still
+fail on entry. The same charging assumptions apply as at scale zero.
+
+`normalize_two` checks the production constructor against Euclidean
+division on the full range of results of signed 64-bit addition,
+subtraction and negation. Its covers include both endpoints, zero,
+a negative multiple of 100, and normalized scales 1 and 2. This proves
+the two stored pairs on that domain. The public dispatch examples only
+establish the listed paths. No other target scale is covered here.
