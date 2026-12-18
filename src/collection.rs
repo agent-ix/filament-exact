@@ -32,13 +32,18 @@
 
 use alloc::{boxed::Box, vec::Vec};
 use core::cmp::Ordering;
+use core::convert::Infallible;
 use ix_trace_rs::implements;
 
-use crate::accounting::v2::Cursor;
 use crate::accounting::{length_amount, Charge, ChargePoint, LimitKind, Meter, UnitsCharge};
-use crate::equality::{plan_pairs_funded, LeafRelation};
+use crate::accounting_v2::{
+    AdmissionResult, Cursor, EventDescriptor, EventKind, EventLocus, GrantRequest,
+    PreflightOutcome, PreflightStop, SizeIncrement,
+};
+use crate::equality::{plan_pairs_funded, EqualityV2Error, LeafRelation};
 use crate::integer::Integer;
 use crate::key::compare_membership_keys_funded;
+use crate::location::Location;
 use crate::outcome::{BoundViolation, CheckedInvariantCause, Outcome, Refusal, Stop};
 use crate::scalar_funding::Failure;
 use crate::value::{
@@ -1309,6 +1314,269 @@ fn member_equal_funded<E>(
     Ok(plan.equal)
 }
 
+/// A cursor-based collection operation stopped before retaining its result.
+#[doc(hidden)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CollectionV2Error {
+    /// Pre-route cancellation or semantic-size checks stopped execution.
+    Preflight(PreflightStop),
+    /// A visit or result-retention grant was denied, cancelled or invalid.
+    Admission(AdmissionResult),
+    /// A candidate occurrence is outside the declared element type.
+    Construction(ConstructionRefusal),
+    /// The operands are not comparable; visits paid before stay paid.
+    Refused(Refusal),
+    /// A compared pair has undefined semantics.
+    Undefined(crate::Undefined),
+    /// A compared pair exceeded its exact size or value limit.
+    Incomplete(crate::Incomplete),
+    /// A physical workspace allocation or capacity calculation failed.
+    Physical(crate::ValueFundingError<Infallible>),
+    /// A checked size envelope does not fit host counters.
+    SizeOverflow,
+}
+
+impl From<EqualityV2Error> for CollectionV2Error {
+    fn from(error: EqualityV2Error) -> Self {
+        match error {
+            EqualityV2Error::Preflight(stopped) => Self::Preflight(stopped),
+            EqualityV2Error::Admission(stopped) => Self::Admission(stopped),
+            EqualityV2Error::Refused(refusal) => Self::Refused(refusal),
+            EqualityV2Error::Undefined(reason) => Self::Undefined(reason),
+            EqualityV2Error::Incomplete(record) => Self::Incomplete(record),
+            EqualityV2Error::Physical(error) => Self::Physical(error),
+        }
+    }
+}
+
+/// Run a Meter-free funded step whose only semantic stop is a refusal.
+fn unmetered<T>(
+    operation: impl FnOnce(&mut Funding<'_, Infallible>) -> Result<T, Failure<Infallible>>,
+) -> Result<T, Refusal> {
+    permitting(
+        |funding| match crate::scalar_funding::split(operation(funding))? {
+            Ok(value) => Ok(Ok(value)),
+            Err(Stop::Refused(refusal)) => Ok(Err(refusal)),
+            Err(_) => unreachable!("collection steps without a meter only refuse"),
+        },
+    )
+}
+
+#[allow(clippy::result_large_err)]
+fn occurrence_size(value: &Integer) -> Result<u64, CollectionV2Error> {
+    value.to_u64().ok_or(CollectionV2Error::SizeOverflow)
+}
+
+/// Form caller-admitted occurrences through the caller's cursor. Each tested
+/// member of a set, ordered set or bag follows exactly the schedule of
+/// [`member_equal_v2`] (the member's visit, then one visit per reached child
+/// pair), in retention order, and the first equal member ends the scan. The
+/// bound is then checked, and one retention event (S and R) follows.
+///
+/// The number of events depends on the data, so `pending_for(n)` gives the
+/// fixed pending descriptor for stream slot `n`, the slot after the grant
+/// being made; the last call names the slot at which the formation settles.
+#[doc(hidden)]
+#[allow(clippy::result_large_err)]
+#[implements("FR-418-AC-2", "FR-418-AC-11")]
+pub fn form_v2(
+    collection_type: &CollectionType,
+    occurrences: Vec<Value>,
+    cursor: &mut Cursor<'_>,
+    location: &Location,
+    mut pending_for: impl FnMut(u64) -> EventDescriptor,
+) -> Result<Outcome<Value>, CollectionV2Error> {
+    let kind = collection_type.kind;
+    let occurrence_count = length_amount(occurrences.len());
+    let elements = if kind == CollectionKind::Sequence {
+        occurrences
+    } else {
+        match coalesce_v2(kind, occurrences, cursor, &mut pending_for) {
+            Ok(elements) => elements,
+            Err(CollectionV2Error::Refused(refusal)) => return Ok(Outcome::Refused(refusal)),
+            Err(error) => return Err(error),
+        }
+    };
+    let count = if kind.is_unique() {
+        length_amount(elements.len())
+    } else {
+        occurrence_count
+    };
+    bound_and_retain_v2(
+        collection_type,
+        elements,
+        count,
+        cursor,
+        location,
+        pending_for,
+    )
+}
+
+/// Form already grouped occurrences through the caller's cursor: no
+/// membership visit, only the bound check and result retention.
+#[doc(hidden)]
+#[allow(clippy::result_large_err)]
+#[implements("FR-418-AC-2", "FR-418-AC-11")]
+pub fn form_grouped_v2(
+    collection_type: &CollectionType,
+    elements: Vec<Value>,
+    cursor: &mut Cursor<'_>,
+    location: &Location,
+    pending_for: impl FnMut(u64) -> EventDescriptor,
+) -> Result<Outcome<Value>, CollectionV2Error> {
+    let count = length_amount(elements.len());
+    bound_and_retain_v2(
+        collection_type,
+        elements,
+        count,
+        cursor,
+        location,
+        pending_for,
+    )
+}
+
+/// Check every occurrence against the exact element type, then [`form_v2`].
+#[doc(hidden)]
+#[allow(clippy::result_large_err)]
+#[implements("FR-418-AC-2", "FR-418-AC-11")]
+pub fn form_collection_v2(
+    collection_type: &CollectionType,
+    occurrences: Vec<Value>,
+    cursor: &mut Cursor<'_>,
+    location: &Location,
+    pending_for: impl FnMut(u64) -> EventDescriptor,
+) -> Result<Outcome<Value>, CollectionV2Error> {
+    if let Some(index) = occurrences
+        .iter()
+        .position(|value| !admits_element(collection_type, value))
+    {
+        return Err(CollectionV2Error::Construction(ConstructionRefusal {
+            component: Component::Element(index),
+            cause: ConstructionCause::TypeMismatch,
+        }));
+    }
+    form_v2(collection_type, occurrences, cursor, location, pending_for)
+}
+
+#[allow(clippy::result_large_err)]
+fn coalesce_v2(
+    kind: CollectionKind,
+    occurrences: Vec<Value>,
+    cursor: &mut Cursor<'_>,
+    pending_for: &mut impl FnMut(u64) -> EventDescriptor,
+) -> Result<Vec<Value>, CollectionV2Error> {
+    let mut members: Vec<(Value, usize)> = Vec::new();
+    for candidate in occurrences {
+        let mut equal_member = None;
+        for (index, (member, _)) in members.iter().enumerate() {
+            if member_equal_v2(&candidate, member, cursor, &mut *pending_for)? {
+                equal_member = Some(index);
+                break;
+            }
+        }
+        match equal_member.and_then(|index| members.get_mut(index)) {
+            Some((_, multiplicity)) => {
+                if kind == CollectionKind::Bag {
+                    *multiplicity = multiplicity.saturating_add(1);
+                }
+            }
+            None => members.push((candidate, 1)),
+        }
+    }
+    unmetered(|funding| {
+        let mut elements = Vec::new();
+        for (member, multiplicity) in members {
+            for _ in 1..multiplicity {
+                elements.push(member.copy_funded(funding)?);
+            }
+            elements.push(member);
+        }
+        Ok(elements)
+    })
+    .map_err(CollectionV2Error::Refused)
+}
+
+#[allow(clippy::result_large_err)]
+fn bound_and_retain_v2(
+    collection_type: &CollectionType,
+    mut elements: Vec<Value>,
+    count: u64,
+    cursor: &mut Cursor<'_>,
+    location: &Location,
+    mut pending_for: impl FnMut(u64) -> EventDescriptor,
+) -> Result<Outcome<Value>, CollectionV2Error> {
+    let kind = collection_type.kind;
+    // The shape check precedes any retention request, as in the Meter path.
+    if let Some(bound) = collection_type.bound {
+        if let Some(violation) = bound.violation(count) {
+            return Ok(Outcome::Refused(Refusal::CardinalityOutOfBound {
+                violation,
+                kind,
+                bound,
+                count,
+            }));
+        }
+    }
+    let prepared = unmetered(|funding| {
+        if !kind.is_ordered() {
+            sort_by_key_funded(&mut elements, funding)?;
+        }
+        Ok(elements_occ_funded(&elements, funding)?)
+    });
+    let occ = match prepared {
+        Ok(occ) => occ,
+        Err(refusal) => return Ok(Outcome::Refused(refusal)),
+    };
+    let retained = occurrence_size(&occ)?;
+    let ordinal = cursor.pending().stream_ordinal;
+    let next_ordinal = ordinal
+        .checked_add(1)
+        .ok_or(CollectionV2Error::SizeOverflow)?;
+    let request = GrantRequest {
+        event: EventDescriptor {
+            kind: EventKind::ResultRetention,
+            stream_ordinal: ordinal,
+            phase_block: None,
+            locus: EventLocus::Checked(location.clone()),
+        },
+        next_pending: EventDescriptor {
+            stream_ordinal: next_ordinal,
+            ..pending_for(next_ordinal)
+        },
+        work: 0,
+        results: retained,
+        projection: 0,
+        sizes: alloc::vec![SizeIncrement {
+            kind: LimitKind::ValueOccurrences,
+            amount: retained,
+        }],
+    };
+    let token = match cursor.preflight(request) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stopped) => return Err(CollectionV2Error::Preflight(stopped)),
+    };
+    let collection = unmetered(|funding| {
+        let collection_type = collection_type.copy_funded(funding)?;
+        Ok(Value::Collection(value_arc_funded(
+            CollectionValue {
+                collection_type,
+                elements,
+                occ,
+                drop_frame: None,
+            },
+            funding,
+        )?))
+    });
+    let value = match collection {
+        Ok(value) => value,
+        Err(refusal) => return Ok(Outcome::Refused(refusal)),
+    };
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(Outcome::Completed(value)),
+        stopped => Err(CollectionV2Error::Admission(stopped)),
+    }
+}
+
 /// Stable ascending canonical order; all index storage is admitted natively.
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
 fn sort_by_key_funded<E>(
@@ -2266,5 +2534,252 @@ impl core::fmt::Debug for CollectionValue {
             .field("elements", &self.elements)
             .field("occ", &self.occ)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod v2_tests {
+    use alloc::sync::Arc;
+    use ix_trace_rs::trace;
+
+    use super::*;
+    use crate::accounting::ScalarLimits;
+    use crate::accounting_v2::{Counter, DenialRecord};
+    use crate::accounting_v2::{EventLocus, SelectedAccount};
+
+    fn int(value: i64) -> Value {
+        Value::Integer(Integer::from(value))
+    }
+
+    fn collection_of(kind: CollectionKind, members: &[i64]) -> CollectionType {
+        let bound = CardinalityBound::new(0, members.len() as u64).expect("ordered bound");
+        CollectionType::new(kind, ValueType::Integer, Some(bound))
+    }
+
+    fn ints(values: &[i64]) -> Vec<Value> {
+        values.iter().map(|value| int(*value)).collect()
+    }
+
+    fn denial(error: CollectionV2Error) -> DenialRecord {
+        match error {
+            CollectionV2Error::Preflight(crate::accounting_v2::PreflightStop::Denied(record)) => {
+                record
+            }
+            CollectionV2Error::Admission(AdmissionResult::Denied(record)) => record,
+            other => panic!("expected a denial: {other:?}"),
+        }
+    }
+
+    fn checked_location() -> Location {
+        Location::new(
+            crate::NodeKey::new(
+                "test",
+                alloc::vec![crate::PathSegment::Text("member".into())],
+                0,
+            )
+            .unwrap(),
+            crate::Origin::new(crate::Role::from("membership"), 0),
+        )
+    }
+
+    fn visit_slot(ordinal: u64) -> EventDescriptor {
+        EventDescriptor {
+            kind: EventKind::CollectionVisit,
+            stream_ordinal: ordinal,
+            phase_block: None,
+            locus: EventLocus::Checked(checked_location()),
+        }
+    }
+
+    fn account_all(work: u64, occurrences: u64, results: u64) -> SelectedAccount {
+        SelectedAccount::new(
+            ScalarLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: occurrences,
+                work_units: work,
+                result_units: results,
+                projection_bytes: u64::MAX,
+            },
+            visit_slot(0),
+        )
+        .expect("valid first event")
+    }
+
+    fn form_set(
+        kind: CollectionKind,
+        members: &[i64],
+        cursor: &mut Cursor<'_>,
+    ) -> Result<Outcome<Value>, CollectionV2Error> {
+        form_v2(
+            &collection_of(kind, members),
+            ints(members),
+            cursor,
+            &checked_location(),
+            visit_slot,
+        )
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2")]
+    fn set_repeated_membership_pays_member_visits_in_order() {
+        let mut account = account_all(u64::MAX, u64::MAX, u64::MAX);
+        let mut cursor = account.cursor();
+        let value = form_set(CollectionKind::Set, &[1, 2, 1, 3], &mut cursor)
+            .unwrap()
+            .completed()
+            .expect("set formed");
+        assert_eq!(value.occ(), Integer::from(4_i64));
+        // Tests: 2 vs [1]; 1 vs [1]; 3 vs [1, 2]. Each is one visit; then
+        // one retention event.
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(4));
+        assert_eq!(cursor.pending().stream_ordinal, 5);
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(4));
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2")]
+    fn first_equal_member_short_circuits_the_scan() {
+        let mut account = account_all(u64::MAX, u64::MAX, u64::MAX);
+        let mut cursor = account.cursor();
+        let value = form_set(CollectionKind::Bag, &[1, 1, 1, 2], &mut cursor)
+            .unwrap()
+            .completed()
+            .expect("bag formed");
+        // 1 vs [1]; 1 vs [1]; 2 vs [1], then retention.
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(3));
+        assert_eq!(cursor.pending().stream_ordinal, 4);
+        assert_eq!(value.occ(), Integer::from(5_i64));
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2")]
+    fn distinct_set_pays_work_for_every_pair_tested() {
+        let members: Vec<i64> = (0..10).collect();
+        let mut account = account_all(u64::MAX, u64::MAX, u64::MAX);
+        let mut cursor = account.cursor();
+        form_set(CollectionKind::Set, &members, &mut cursor)
+            .unwrap()
+            .completed()
+            .expect("set formed");
+        // 0 + 1 + ... + 9 tested members.
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(45));
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2")]
+    fn one_short_work_stops_before_comparing_the_denied_member() {
+        let members: Vec<i64> = (0..10).collect();
+        let mut account = account_all(44, u64::MAX, u64::MAX);
+        let mut cursor = account.cursor();
+        let error = form_set(CollectionKind::Set, &members, &mut cursor).unwrap_err();
+        let record = denial(error);
+        assert_eq!(record.denied.counter, Counter::Work);
+        assert_eq!(record.denied.consumed, 44);
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(44));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+        assert_eq!(cursor.pending().stream_ordinal, 44);
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2")]
+    fn retained_size_one_short_denies_after_earlier_visits() {
+        let mut account = account_all(u64::MAX, 3, u64::MAX);
+        let mut cursor = account.cursor();
+        let error = form_set(CollectionKind::Set, &[1, 2, 3], &mut cursor).unwrap_err();
+        let record = denial(error);
+        assert_eq!(
+            record.denied.counter,
+            Counter::Size(LimitKind::ValueOccurrences)
+        );
+        assert_eq!(record.denied.next, 4);
+        // The membership visits already committed stay paid; no result paid.
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(3));
+        assert_eq!(cursor.pending().stream_ordinal, 3);
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2")]
+    fn result_space_is_reserved_exactly() {
+        let mut short = account_all(u64::MAX, u64::MAX, 3);
+        let mut cursor = short.cursor();
+        let error = form_set(CollectionKind::Sequence, &[1, 2, 3], &mut cursor).unwrap_err();
+        let record = denial(error);
+        assert_eq!(record.denied.counter, Counter::Results);
+        assert_eq!(record.denied.next, 4);
+        assert_eq!(cursor.pending().stream_ordinal, 0);
+
+        let mut exact = account_all(u64::MAX, u64::MAX, 4);
+        let mut cursor = exact.cursor();
+        form_set(CollectionKind::Sequence, &[1, 2, 3], &mut cursor)
+            .unwrap()
+            .completed()
+            .expect("exact reserve admits the sequence");
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(4));
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2")]
+    fn bound_refusal_precedes_result_retention() {
+        let bound = CardinalityBound::new(0, 1).unwrap();
+        let sequence =
+            CollectionType::new(CollectionKind::Sequence, ValueType::Integer, Some(bound));
+        let mut account = account_all(u64::MAX, 0, 0);
+        let mut cursor = account.cursor();
+        let outcome = form_v2(
+            &sequence,
+            ints(&[1, 2]),
+            &mut cursor,
+            &checked_location(),
+            visit_slot,
+        )
+        .unwrap();
+        assert!(matches!(
+            outcome,
+            Outcome::Refused(Refusal::CardinalityOutOfBound { count: 2, .. })
+        ));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+        assert_eq!(cursor.pending().stream_ordinal, 0);
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2")]
+    fn shared_members_pay_the_member_schedule_per_test() {
+        let shared = from_admitted(
+            CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None),
+            ints(&[7, 8]),
+        );
+        let element = ValueType::Collection(Arc::new(CollectionType::new(
+            CollectionKind::Sequence,
+            ValueType::Integer,
+            None,
+        )));
+        let set = CollectionType::new(CollectionKind::Set, element, None);
+        let mut account = account_all(u64::MAX, u64::MAX, u64::MAX);
+        let mut cursor = account.cursor();
+        let value = form_v2(
+            &set,
+            alloc::vec![shared.clone(), shared.clone(), shared],
+            &mut cursor,
+            &checked_location(),
+            visit_slot,
+        )
+        .unwrap()
+        .completed()
+        .expect("duplicates of one shared member coalesce");
+        let Value::Collection(collection) = &value else {
+            panic!("collection value");
+        };
+        assert_eq!(collection.elements().len(), 1);
+        // Two tests, each the member visit plus two element pairs, then
+        // retention.
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(6));
+        assert_eq!(cursor.pending().stream_ordinal, 7);
     }
 }

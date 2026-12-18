@@ -14,6 +14,7 @@
 //! Reference-identity limits in `crate::value`'s and `crate::key`'s module docs.
 
 use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
+use crate::accounting_v2::{Cursor, EventDescriptor, EventKind};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::decimal::{DecimalType, RoundingMode};
 use crate::identity::UnitId;
@@ -22,7 +23,8 @@ use crate::numeric::{
     evaluate_rational_arithmetic, rational_ordering_bits_funded, RationalArithmetic,
 };
 use crate::outcome::{Outcome, Refusal, Stop};
-use crate::rational::{Rational, RationalDomain};
+use crate::rational::{Rational, RationalArithmeticV2Error, RationalDomain, RationalV2Error};
+use crate::reservation::Reservation;
 use ix_trace_rs::implements;
 
 /// A quantity value: a magnitude in exactly one unit.
@@ -477,6 +479,199 @@ fn order_rationals_funded<E>(
         funding,
     )?;
     Ok(ordering)
+}
+
+/// A cursor-based quantity operation stopped before producing a value.
+#[doc(hidden)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::large_enum_variant)]
+pub enum QuantityV2Error {
+    /// The operands are in different units; nothing was granted.
+    IllTyped(IllTyped),
+    /// The rational ordering schedule, its grants or its kernel stopped.
+    Order(RationalV2Error),
+    /// The rational arithmetic schedule, its grants or its kernel stopped.
+    Arithmetic(RationalArithmeticV2Error),
+}
+
+impl From<RationalV2Error> for QuantityV2Error {
+    fn from(error: RationalV2Error) -> Self {
+        Self::Order(error)
+    }
+}
+
+impl From<RationalArithmeticV2Error> for QuantityV2Error {
+    fn from(error: RationalArithmeticV2Error) -> Self {
+        Self::Arithmetic(error)
+    }
+}
+
+/// The cursor schedule of comparing two quantity magnitudes.
+///
+/// The cursor is pending at its [`first_event`](crate::RationalOrderV2Schedule::first_event)
+/// before [`compare_quantity_v2`].
+#[doc(hidden)]
+#[allow(clippy::result_large_err)]
+pub fn compare_quantity_v2_schedule(
+    left: &Quantity,
+    right: &Quantity,
+) -> Result<crate::RationalOrderV2Schedule, QuantityV2Error> {
+    same_unit(left, right).map_err(QuantityV2Error::IllTyped)?;
+    Ok(left.magnitude.order_v2_schedule(&right.magnitude)?)
+}
+
+/// Compare two quantities in the same unit through the caller's cursor.
+///
+/// Operands in different units are ill-typed before any grant. The magnitude
+/// ordering is the rational cross-product schedule of
+/// [`Rational::compare_v2`], with no per-operation work debit; the result
+/// retention commits last. `pending_for(n)` names the slot `n` after it.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-4")]
+#[allow(clippy::result_large_err)]
+pub fn compare_quantity_v2(
+    operator: ComparisonOperator,
+    left: &Quantity,
+    right: &Quantity,
+    cursor: &mut Cursor<'_>,
+    pending_for: impl FnOnce(u64) -> EventDescriptor,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<bool, QuantityV2Error> {
+    same_unit(left, right).map_err(QuantityV2Error::IllTyped)?;
+    let ordering = left
+        .magnitude
+        .compare_v2(&right.magnitude, cursor, pending_for, reservation)?;
+    Ok(operator.holds(ordering))
+}
+
+/// Add or subtract two quantities in the same unit through the caller's cursor.
+///
+/// Operands in different units are ill-typed before any grant. The magnitude
+/// runs [`evaluate_rational_arithmetic_v2`](crate::evaluate_rational_arithmetic_v2)
+/// with its result retention, then the quantity's own result retention
+/// commits, so the two result units of the original charges are kept.
+/// `pending_for(n)` names the slot `n` after the second retention.
+#[doc(hidden)]
+#[implements("FR-418-AC-2")]
+#[allow(clippy::result_large_err)]
+pub fn evaluate_quantity_arithmetic_v2(
+    operation: QuantityArithmetic<'_>,
+    cursor: &mut Cursor<'_>,
+    pending_for: impl FnOnce(u64) -> EventDescriptor,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<Outcome<Quantity>, QuantityV2Error> {
+    let (left, right, add) = match operation {
+        QuantityArithmetic::Add(left, right) => (left, right, true),
+        QuantityArithmetic::Subtract(left, right) => (left, right, false),
+    };
+    same_unit(left, right).map_err(QuantityV2Error::IllTyped)?;
+    let arithmetic = if add {
+        RationalArithmetic::Add(&left.magnitude, &right.magnitude)
+    } else {
+        RationalArithmetic::Subtract(&left.magnitude, &right.magnitude)
+    };
+    let overflow = || QuantityV2Error::Order(RationalV2Error::SizeOverflow);
+    let bits = crate::numeric::rational_arithmetic_bits(arithmetic)
+        .to_u64()
+        .ok_or_else(overflow)?;
+    let grants = Rational::v2_gcd_capacity_bytes(bits)
+        .map(|bytes| bytes.div_ceil(512))
+        .zip(Rational::v2_gcd_work_units(bits))
+        .and_then(|(capacity, work)| capacity.checked_add(work))
+        .ok_or_else(overflow)?;
+    let rational_retention = cursor
+        .pending()
+        .stream_ordinal
+        .checked_add(grants)
+        .and_then(|ordinal| ordinal.checked_add(1))
+        .ok_or_else(overflow)?;
+    let unit_retention = EventDescriptor {
+        kind: EventKind::ResultRetention,
+        stream_ordinal: rational_retention,
+        phase_block: None,
+        locus: cursor.pending().locus.clone(),
+    };
+    let outcome = crate::rational::evaluate_rational_arithmetic_v2(
+        arithmetic,
+        None,
+        cursor,
+        unit_retention,
+        reservation,
+    )?;
+    Ok(match outcome {
+        Outcome::Completed(magnitude) => {
+            let next_pending = pending_for(rational_retention.checked_add(1).ok_or_else(overflow)?);
+            crate::rational::commit_rational_result_retention(cursor, next_pending)?;
+            Outcome::Completed(Quantity::new(magnitude, left.unit.clone()))
+        }
+        Outcome::Undefined(reason) => Outcome::Undefined(reason),
+        Outcome::Refused(reason) => Outcome::Refused(reason),
+        Outcome::Incomplete(record) => Outcome::Incomplete(record),
+    })
+}
+
+/// The cursor schedule of admitting `result` against `target`.
+///
+/// The cursor is pending at its first event before [`admit_quantity_result_v2`].
+/// A result in another unit is ill-typed.
+#[doc(hidden)]
+#[allow(clippy::result_large_err)]
+pub fn admit_quantity_result_v2_schedule(
+    result: &Quantity,
+    target: &QuantityResultInterval,
+) -> Result<crate::RationalOrderV2Schedule, QuantityV2Error> {
+    if result.unit != target.unit {
+        return Err(QuantityV2Error::IllTyped(IllTyped {
+            cause: IllTypedCause::DistinctUnits,
+        }));
+    }
+    Ok(crate::RationalOrderV2Schedule::for_pairs(&[
+        (&result.magnitude, &target.min),
+        (&result.magnitude, &target.max),
+    ])?)
+}
+
+/// Check an already converted quantity against its result target through the
+/// caller's cursor.
+///
+/// A quantity in another unit is ill-typed before any grant. Both magnitude
+/// orderings are admitted as one cross-product schedule before either is
+/// computed. A result outside the target is refused with the target before
+/// result retention; an admitted result retains last, as two result units (one
+/// per ordering, as the original charges did). `pending_for(n)` names
+/// the slot `n` after that retention.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-4")]
+#[allow(clippy::result_large_err)]
+pub fn admit_quantity_result_v2(
+    result: Quantity,
+    target: &QuantityResultInterval,
+    cursor: &mut Cursor<'_>,
+    pending_for: impl FnOnce(u64) -> EventDescriptor,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<Outcome<Quantity>, QuantityV2Error> {
+    if result.unit != target.unit {
+        return Err(QuantityV2Error::IllTyped(IllTyped {
+            cause: IllTypedCause::DistinctUnits,
+        }));
+    }
+    let run = crate::rational::order_pairs_v2(
+        &[
+            (&result.magnitude, &target.min),
+            (&result.magnitude, &target.max),
+        ],
+        cursor,
+        pending_for,
+        reservation,
+        2,
+    )?;
+    if run.orderings[0].is_lt() || run.orderings[1].is_gt() {
+        return Ok(Outcome::Refused(Refusal::BoundedQuantityOutOfDomain {
+            target: alloc::boxed::Box::new(target.clone()),
+        }));
+    }
+    run.retain(cursor)?;
+    Ok(Outcome::Completed(result))
 }
 
 impl QuantityCarrier {
