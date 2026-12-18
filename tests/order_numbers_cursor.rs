@@ -925,6 +925,48 @@ fn integer_ordering_matches_the_integer_evaluator_grant_for_grant() {
     }
 }
 
+#[test]
+#[trace("FR-418-AC-2")]
+fn both_integer_entries_check_only_the_pending_ordinal() {
+    // 10,000-bit operands are bulk: two comparison blocks, then the retention.
+    // From a cursor pending at a Span, both entries grant the schedule's own
+    // events at the pending ordinal and agree on the answer, the paid work and
+    // the pending descriptor.
+    let (small, large) = (big(&wide()), big(&(wide() + 1)));
+    let operands = OrderedOperands::Integers(&small, &large);
+    let grants = order_numbers_v2_grants(operands).expect("grants");
+    assert_eq!(grants, 3);
+    for operator in OPERATORS {
+        let mut ours_account =
+            SelectedAccount::new(open_limits(), event(EventKind::Span, 0, None)).expect("account");
+        let mut ours = ours_account.cursor();
+        let result = order_numbers_v2(operator, operands, &mut ours, after, &mut Permit);
+        assert_eq!(result, Ok(holds(operator, Ordering::Less)), "{operator:?}");
+
+        let mut theirs_account =
+            SelectedAccount::new(open_limits(), event(EventKind::Span, 0, None)).expect("account");
+        let mut theirs = theirs_account.cursor();
+        let result = filament_exact::evaluate_integer_ordering_v2(
+            operator,
+            &small,
+            &large,
+            &mut theirs,
+            after(grants),
+        );
+        assert_eq!(result, Ok(holds(operator, Ordering::Less)), "{operator:?}");
+        for counter in [LimitKind::WorkUnits, LimitKind::ResultUnits] {
+            assert_eq!(
+                ours.snapshot().consumed(counter),
+                theirs.snapshot().consumed(counter),
+                "{counter:?}"
+            );
+        }
+        assert_eq!(ours.snapshot().consumed(LimitKind::WorkUnits), Some(2));
+        assert_eq!(ours.pending(), theirs.pending());
+        assert_eq!(theirs.pending(), &after(3));
+    }
+}
+
 /// The grants of one ordering started from a cursor pending at `start`, which
 /// need not be the schedule's first event, with the paid counters and the
 /// pending descriptor after it.

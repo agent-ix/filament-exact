@@ -1500,8 +1500,12 @@ fn evaluate_integer_linear_v2(
 }
 
 /// Compare arbitrary exact integers through the caller's accounting cursor.
-/// The enclosing span pays ordinary work; operands above the reference
-/// threshold receive ordered comparison blocks before traversal.
+///
+/// This is the integer arm of [`crate::order_numbers_v2`]: one definition of
+/// the schedule, the size gate, the bulk blocks, the polled comparison and the
+/// result retention. The cursor's pending stream ordinal is the first grant's
+/// and only that ordinal is checked, never the pending kind or phase block.
+/// `next_pending` is the descriptor of the slot after the retention.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 #[doc(hidden)]
 pub fn evaluate_integer_ordering_v2(
@@ -1511,84 +1515,18 @@ pub fn evaluate_integer_ordering_v2(
     cursor: &mut Cursor<'_>,
     next_pending: EventDescriptor,
 ) -> Result<bool, IntegerV2Error> {
-    let bits = left.magnitude_bits().max(right.magnitude_bits());
-    let limbs = usize::try_from(bits)
-        .map_err(|_| IntegerV2Error::SizeOverflow)?
-        .div_ceil(32)
-        .max(1);
-    let updates = u64::try_from(limbs)
-        .ok()
-        .and_then(|limbs| limbs.checked_add(1))
-        .ok_or(IntegerV2Error::SizeOverflow)?;
-    let bulk = updates > 256;
-    let sizes = alloc::vec![SizeIncrement {
-        kind: LimitKind::IntegerBits,
-        amount: bits,
-    }];
-    if bulk {
-        let blocks = updates.div_ceil(256);
-        for block in 0..blocks {
-            let next = if block + 1 < blocks {
-                (
-                    EventKind::BulkCompute(BulkPhase::IntegerComparison),
-                    Some(block + 1),
-                )
-            } else {
-                (EventKind::ResultRetention, None)
-            };
-            grant_v2_bulk_block(
-                cursor,
-                EventKind::BulkCompute(BulkPhase::IntegerComparison),
-                block,
-                next.0,
-                next.1,
-                if block == 0 {
-                    sizes.clone()
-                } else {
-                    Vec::new()
-                },
-            )?;
-        }
-        if cursor.observe_cancellation().is_some() {
-            return Err(IntegerV2Error::CancellationObserved);
-        }
-        let mut observed = 0_u64;
-        let mut cancelled = false;
-        let mut before = |request| match request {
-            crate::ValueFundingRequest::Work { units } => {
-                let mut remaining = units;
-                while remaining > 0 {
-                    let take = remaining.min(256 - observed);
-                    observed += take;
-                    remaining -= take;
-                    if observed == 256 {
-                        if cursor.observe_cancellation().is_some() {
-                            cancelled = true;
-                            return Err(());
-                        }
-                        observed = 0;
-                    }
-                }
-                Ok(())
-            }
-            _ => Ok(()),
-        };
-        let ordering = left.compare_with_funding(right, &mut before);
-        drop(before);
-        if cancelled {
-            return Err(IntegerV2Error::CancellationObserved);
-        }
-        let ordering = ordering.map_err(|_| IntegerV2Error::CancellationObserved)?;
-        commit_v2_result_retention(cursor, next_pending, 1, Vec::new())?;
-        Ok(operator.holds(ordering))
-    } else {
-        let token = preflight_v2_result_retention(cursor, next_pending, 1, sizes)?;
-        let ordering = left.cmp(right);
-        match cursor.commit(token) {
-            AdmissionResult::Granted(_) => Ok(operator.holds(ordering)),
-            stopped => Err(IntegerV2Error::Admission(stopped)),
-        }
-    }
+    let mut before = |_| Ok::<(), core::convert::Infallible>(());
+    let mut sink = crate::numeric_order::Sink::new(&mut before);
+    crate::numeric_order::order_integers(
+        left,
+        right,
+        true,
+        cursor,
+        &mut |_| next_pending.clone(),
+        &mut Unlimited,
+        &mut sink,
+    )
+    .map(|ordering| operator.holds(ordering))
 }
 
 /// Evaluate an integer product through the caller's accounting cursor.

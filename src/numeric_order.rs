@@ -458,7 +458,7 @@ impl IntegerPlan {
     }
 }
 
-fn order_integers<F, E>(
+pub(crate) fn order_integers<F, E>(
     left: &Integer,
     right: &Integer,
     retain: bool,
