@@ -547,10 +547,9 @@ pub fn compare_quantity_v2(
 /// Add or subtract two quantities in the same unit through the caller's cursor.
 ///
 /// Operands in different units are ill-typed before any grant. The magnitude
-/// runs [`evaluate_rational_arithmetic_v2`](crate::evaluate_rational_arithmetic_v2),
-/// whose one result retention is the quantity's only one: the quantity wrapper
-/// adds none, so the operation retains one result unit.
-/// `pending_for(n)` names the slot `n` after that retention.
+/// runs the rational arithmetic aggregate schedule, whose one result
+/// retention is the quantity's only one, so the operation retains one result
+/// unit. `pending_for(n)` names the slot `n` after that retention.
 #[doc(hidden)]
 #[implements("FR-418-AC-2")]
 #[allow(clippy::result_large_err)]
@@ -570,27 +569,10 @@ pub fn evaluate_quantity_arithmetic_v2(
     } else {
         RationalArithmetic::Subtract(&left.magnitude, &right.magnitude)
     };
-    let overflow = || QuantityV2Error::Order(RationalV2Error::SizeOverflow);
-    let bits = crate::numeric::rational_arithmetic_bits(arithmetic)
-        .to_u64()
-        .ok_or_else(overflow)?;
-    let grants = Rational::v2_gcd_capacity_bytes(bits)
-        .map(|bytes| bytes.div_ceil(512))
-        .zip(Rational::v2_gcd_work_units(bits))
-        .and_then(|(capacity, work)| capacity.checked_add(work))
-        .ok_or_else(overflow)?;
-    let rational_retention = cursor
-        .pending()
-        .stream_ordinal
-        .checked_add(grants)
-        .and_then(|ordinal| ordinal.checked_add(1))
-        .ok_or_else(overflow)?;
-    let next_pending = pending_for(rational_retention);
-    let outcome = crate::rational::evaluate_rational_arithmetic_v2(
+    let outcome = crate::rational::evaluate_quantity_rational_arithmetic_v2(
         arithmetic,
-        None,
         cursor,
-        next_pending,
+        pending_for,
         reservation,
     )?;
     Ok(match outcome {
