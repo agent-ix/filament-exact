@@ -21,20 +21,22 @@ use crate::accounting::LimitKind;
 use crate::accounting_v2::{
     AdmissionResult, BulkPhase, Cursor, EventDescriptor, EventKind, PreflightStop, SizeIncrement,
 };
+use crate::bulk_blocks;
 use crate::decimal::Decimal;
 use crate::integer::{Integer, IntegerReserveError};
+use crate::integer_seams::{
+    cancellation_status, census_digits, census_envelope, IntegerSeamV2Error,
+};
 use crate::numeric_order::{
     close_grants, compare_integers, grant_block, open_grants, successor, CompareStop,
-    FundedReservation, Sink,
+    FundedReservation, GrantStop, Sink,
 };
 use crate::reservation::{Reservation, ReservationDenied};
 use crate::v2_funded::V2Funded;
 use crate::value_funding::Funding;
 use crate::{ValueFundingError, ValueFundingRequest};
 
-/// Updates in one compute block and bytes in one capacity block.
-const COMPUTE_BLOCK_UPDATES: u64 = 256;
-const CAPACITY_BLOCK_BYTES: u64 = 512;
+use crate::bulk_blocks::{CAPACITY_BLOCK_BYTES, COMPUTE_BLOCK_UPDATES};
 /// Limbs hold 32 bits.
 const LIMB_BITS: u64 = 32;
 const LIMB_BYTES: u64 = 4;
@@ -66,6 +68,18 @@ pub enum DecimalOrderV2Error {
     Physical(ValueFundingError<Infallible>),
 }
 
+impl From<IntegerSeamV2Error> for DecimalOrderV2Error {
+    fn from(error: IntegerSeamV2Error) -> Self {
+        match error {
+            IntegerSeamV2Error::Preflight(stop) => Self::Preflight(stop),
+            IntegerSeamV2Error::Admission(stop) => Self::Admission(stop),
+            IntegerSeamV2Error::CancellationObserved => Self::CancellationObserved,
+            IntegerSeamV2Error::Kernel(error) => Self::Kernel(error),
+            IntegerSeamV2Error::SizeOverflow => Self::SizeOverflow,
+        }
+    }
+}
+
 /// One multiply step of the reference algorithm, in blocks per phase.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct MultiplyStep {
@@ -75,12 +89,47 @@ struct MultiplyStep {
     finish: u64,
 }
 
-/// The size-derived work of aligning and comparing, in algorithm order.
+/// The reference envelope of the decimal digit census of one coefficient:
+/// its bit-derived update and byte bounds ([`census_envelope`]).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Census {
+    updates: u64,
+    bytes: u64,
+}
+
+impl Census {
+    fn of(coefficient: &Integer) -> Result<Self, IntegerSeamV2Error> {
+        let (updates, bytes) = census_envelope(coefficient.magnitude_bits())?;
+        Ok(Self { updates, bytes })
+    }
+
+    /// The census blocks of a bulk schedule: one W per started 512 bytes of
+    /// chunk storage, then one per started block of 256 updates.
+    fn events(self) -> impl Iterator<Item = (EventKind, u64)> {
+        let (capacity, compute) = bulk_blocks::bulk_stage_blocks(self.updates, self.bytes);
+        let phase = |kind: EventKind, blocks: u64| (0..blocks).map(move |block| (kind, block));
+        phase(
+            EventKind::BulkCapacity(BulkPhase::IntegerDecimalCapacity),
+            capacity,
+        )
+        .chain(phase(
+            EventKind::BulkCompute(BulkPhase::IntegerDecimal),
+            compute,
+        ))
+    }
+}
+
+/// The size-derived work of counting digits, aligning and comparing, in
+/// algorithm order.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct Envelope {
+    /// The digit census of the left and the right coefficient.
+    census: [Census; 2],
     steps: Vec<MultiplyStep>,
     comparison_blocks: u64,
+    /// Updates of the alignment and the comparison, without the census.
     updates: u64,
+    /// Capacity of the alignment, without the census.
     capacity_bytes: u64,
 }
 
@@ -127,11 +176,26 @@ impl Envelope {
         Some(())
     }
 
+    /// Whether the whole envelope, census included, is bulk.
     fn is_bulk(&self) -> bool {
-        self.updates > COMPUTE_BLOCK_UPDATES || self.capacity_bytes > CAPACITY_BLOCK_BYTES
+        let [left, right] = self.census;
+        bulk_blocks::is_bulk(
+            self.updates
+                .saturating_add(left.updates)
+                .saturating_add(right.updates),
+            self.capacity_bytes
+                .saturating_add(left.bytes)
+                .saturating_add(right.bytes),
+        )
     }
 
-    fn events(&self) -> impl Iterator<Item = (EventKind, u64)> + '_ {
+    /// The census blocks of both coefficients, left then right.
+    fn census_events(&self) -> impl Iterator<Item = (EventKind, u64)> + '_ {
+        self.census.iter().flat_map(|census| census.events())
+    }
+
+    /// The blocks of the alignment steps and the comparison, in order.
+    fn alignment_events(&self) -> impl Iterator<Item = (EventKind, u64)> + '_ {
         let phase = |kind: EventKind, blocks: u64| (0..blocks).map(move |block| (kind, block));
         self.steps
             .iter()
@@ -187,45 +251,61 @@ fn amount(value: &Integer) -> u64 {
 /// side's coefficient is multiplied by `10^k`, and the aligned coefficients
 /// are compared. The semantic sizes are those of `FR-363`: `integer_bits =
 /// max(SB(cᵢ, kᵢ))`, `decimal_digits = max(SD(cᵢ, kᵢ))`, `scale_expansion =
-/// max(kᵢ)` and `value_occurrences = 2`. They ride on the operation's first
-/// grant.
+/// max(kᵢ)` and `value_occurrences = 2`. `integer_bits`, `scale_expansion` and
+/// `value_occurrences` are bit-derived and ride on the operation's first
+/// grant. `decimal_digits` needs the digit count of each coefficient, which is
+/// work: the census is part of the reference envelope and is paid before it
+/// runs, and the `decimal_digits` gate is then checked on the first
+/// alignment grant, before any power of ten is formed (`FR-363-AC-4`). An
+/// ordinary operation has one grant and carries all four gates.
 ///
-/// The reference envelope, in order, is the steps of `10^k` by left-to-right
-/// binary exponentiation (those of the integer power with a four-bit base),
-/// the multiply of the shifted coefficient by `10^k` and one integer
-/// comparison pass of `limbs(integer_bits) + 1` updates. A multiply step of
-/// `n x m` limbs has `A = n + m + 1`, `X = n * m` and capacity `4A` bytes plus
-/// the Karatsuba scratch bound. The operation is ordinary, with no work grant,
-/// when the whole envelope is at most 256 updates and its capacity at most 512
-/// bytes. Otherwise one work grant is made per started block, per step and
-/// phase in this order: capacity (512 bytes per block), initialization
+/// The reference envelope, in order, is the digit census of the left and then
+/// the right coefficient (the envelope of
+/// [`crate::IntegerDecimalDigitsV2Schedule`], from the coefficient's bit width
+/// alone), the steps of `10^k` by left-to-right binary exponentiation (those
+/// of the integer power with a four-bit base), the multiply of the shifted
+/// coefficient by `10^k` and one integer comparison pass of
+/// `limbs(integer_bits) + 1` updates. A multiply step of `n x m` limbs has `A
+/// = n + m + 1`, `X = n * m` and capacity `4A` bytes plus the Karatsuba
+/// scratch bound. The operation is ordinary, with no work grant, when the
+/// whole envelope is at most 256 updates and its capacity at most 512 bytes.
+/// Otherwise it is bulk and one work grant is made per started block, per
+/// stage and phase in this order: for each coefficient the census capacity
+/// (`ceil(bytes/512)`) then compute (`ceil(updates/256)`), then for each
+/// alignment step capacity (512 bytes per block), initialization
 /// (`ceil(A/256)`), cross products (`ceil(X/256)`), finish (`ceil(A/256)`),
 /// then the comparison (`ceil(updates/256)`). Result retention follows in both
 /// cases and adds no work; an unretained ordering makes no retention grant.
+///
+/// Every count of the schedule, the first event and the grant totals included,
+/// derives from the bit widths and the scales and never from a digit count, so
+/// the helpers of the schedule run in constant time and form no digit census
+/// and no power of ten.
 #[doc(hidden)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DecimalOrderV2Schedule {
-    sizes: Vec<SizeIncrement>,
+    /// `integer_bits`: the largest `sbits` of the two coefficients.
+    bits: u64,
+    /// `scale_expansion`: the largest alignment shift.
+    expansion: u64,
     /// `None` when a counter of the envelope overflows `u64`, which is bulk by
     /// size.
     envelope: Option<Envelope>,
     shifts: (u64, u64),
-    /// The decimal digit counts of the two coefficients, read once when the
-    /// sizes were measured.
-    digits: (u64, u64),
 }
 
 impl DecimalOrderV2Schedule {
     /// The schedule of ordering `left` against `right`. It reads only the
-    /// retained sizes; no power of ten is formed.
+    /// retained bit widths and scales in constant time; no digit is counted
+    /// and no power of ten is formed.
     #[doc(hidden)]
     #[implements("FR-418-AC-2")]
     pub fn of(left: &Decimal, right: &Decimal) -> Self {
         crate::value_funding::permitting(|funding| Self::measure(left, right, funding))
     }
 
-    /// The schedule, measuring sizes under `funding`: `sbits` then `sdigits`
-    /// of the left and right coefficients.
+    /// The `FR-363` size amounts without `decimal_digits`: `sbits` of the left
+    /// and right coefficients, which is a fixed number of 64-bit steps.
     fn measure<E>(
         left: &Decimal,
         right: &Decimal,
@@ -249,35 +329,7 @@ impl DecimalOrderV2Schedule {
             shifts.1,
             funding,
         )?);
-        let left_digits = amount(&crate::decimal::sdigits_funded(
-            left_coefficient,
-            shifts.0,
-            funding,
-        )?);
-        let right_digits = amount(&crate::decimal::sdigits_funded(
-            right_coefficient,
-            shifts.1,
-            funding,
-        )?);
-        let (bits, digits) = (left_bits.max(right_bits), left_digits.max(right_digits));
-        let sizes = alloc::vec![
-            SizeIncrement {
-                kind: LimitKind::IntegerBits,
-                amount: bits,
-            },
-            SizeIncrement {
-                kind: LimitKind::DecimalDigits,
-                amount: digits,
-            },
-            SizeIncrement {
-                kind: LimitKind::ScaleExpansion,
-                amount: shifts.0.max(shifts.1),
-            },
-            SizeIncrement {
-                kind: LimitKind::ValueOccurrences,
-                amount: 2,
-            },
-        ];
+        let bits = left_bits.max(right_bits);
         // The shifted side's `sbits` is `bits(c) + bits(10^k)`.
         let shifted = match shifts {
             (0, 0) => None,
@@ -293,7 +345,13 @@ impl DecimalOrderV2Schedule {
             )),
         };
         let envelope = (|| {
-            let mut envelope = Envelope::default();
+            let mut envelope = Envelope {
+                census: [
+                    Census::of(left_coefficient).ok()?,
+                    Census::of(right_coefficient).ok()?,
+                ],
+                ..Envelope::default()
+            };
             if let Some((coefficient, shift, power_bits)) = shifted {
                 envelope.push_power_of_ten(shift)?;
                 envelope.push(limbs(coefficient.magnitude_bits()), limbs(power_bits))?;
@@ -304,25 +362,61 @@ impl DecimalOrderV2Schedule {
             Some(envelope)
         })();
         Ok(Self {
-            sizes,
+            bits,
+            expansion: shifts.0.max(shifts.1),
             envelope,
             shifts,
-            digits: (
-                left_digits.saturating_sub(shifts.0),
-                right_digits.saturating_sub(shifts.1),
-            ),
         })
+    }
+
+    /// The gates known without any work, in `ScalarLimits` field order:
+    /// `integer_bits`, `scale_expansion` and `value_occurrences = 2`; and, when
+    /// the digit counts are known, `decimal_digits` between the first two.
+    fn sizes(&self, digits: Option<u64>) -> Vec<SizeIncrement> {
+        let mut sizes = alloc::vec![SizeIncrement {
+            kind: LimitKind::IntegerBits,
+            amount: self.bits,
+        }];
+        sizes.extend(digits.map(|amount| SizeIncrement {
+            kind: LimitKind::DecimalDigits,
+            amount,
+        }));
+        sizes.push(SizeIncrement {
+            kind: LimitKind::ScaleExpansion,
+            amount: self.expansion,
+        });
+        sizes.push(SizeIncrement {
+            kind: LimitKind::ValueOccurrences,
+            amount: 2,
+        });
+        sizes
     }
 
     fn is_bulk(&self) -> bool {
         self.envelope.as_ref().is_none_or(Envelope::is_bulk)
     }
 
-    fn bulk_events(&self) -> Option<impl Iterator<Item = (EventKind, u64)> + '_> {
+    /// The census blocks of a bulk schedule, which come first.
+    fn census_events(&self) -> Option<impl Iterator<Item = (EventKind, u64)> + '_> {
         self.envelope
             .as_ref()
             .filter(|envelope| envelope.is_bulk())
-            .map(Envelope::events)
+            .map(Envelope::census_events)
+    }
+
+    /// The alignment and comparison blocks of a bulk schedule, which follow
+    /// the census.
+    fn alignment_events(&self) -> Option<impl Iterator<Item = (EventKind, u64)> + '_> {
+        self.envelope
+            .as_ref()
+            .filter(|envelope| envelope.is_bulk())
+            .map(Envelope::alignment_events)
+    }
+
+    /// Every block of a bulk schedule, in order.
+    fn bulk_events(&self) -> Option<impl Iterator<Item = (EventKind, u64)> + '_> {
+        let census = self.census_events()?;
+        Some(census.chain(self.alignment_events()?))
     }
 
     /// The event the cursor must be pending at before the first grant of a
@@ -373,16 +467,20 @@ impl DecimalOrderV2Schedule {
         if !envelope.is_bulk() {
             return Some(1);
         }
-        envelope
-            .steps
-            .iter()
-            .try_fold(envelope.comparison_blocks, |total, step| {
+        let census = envelope.census.iter().try_fold(0_u64, |total, census| {
+            let (capacity, compute) = bulk_blocks::bulk_stage_blocks(census.updates, census.bytes);
+            total.checked_add(capacity)?.checked_add(compute)
+        })?;
+        envelope.steps.iter().try_fold(
+            census.checked_add(envelope.comparison_blocks)?,
+            |total, step| {
                 total
                     .checked_add(step.capacity)?
                     .checked_add(step.initialization)?
                     .checked_add(step.cross_product)?
                     .checked_add(step.finish)
-            })
+            },
+        )
     }
 
     fn guard_bytes(&self) -> usize {
@@ -408,10 +506,20 @@ pub fn decimal_order_v2_schedule(left: &Decimal, right: &Decimal) -> DecimalOrde
 /// when ordinary, else the first bulk block) and takes the pending locus. The
 /// operation consumes, in order:
 ///
-/// 1. The first grant, which also carries the S gates `integer_bits`,
-///    `decimal_digits`, `scale_expansion` and `value_occurrences = 2`. A
-///    denial here means no work, no allocation and no power of ten.
-/// 2. Bulk only: one W per started block of the rest of the envelope.
+/// 0. Cancellation requested on entry is `Preflight(Cancelled)` before any
+///    size is measured, any digit counted or any grant made.
+/// 1. The first grant. An ordinary schedule makes one grant that carries all
+///    four S gates (`integer_bits`, `decimal_digits`, `scale_expansion` and
+///    `value_occurrences = 2`), after the bounded digit count of its two
+///    coefficients. A bulk schedule's first grant is the first census block
+///    and carries the bit-derived gates `integer_bits`, `scale_expansion`
+///    and `value_occurrences`; a denial there means no digit counted, no work
+///    and no power of ten.
+/// 2. Bulk only: one W per started block of the digit census of each
+///    coefficient (before the count, which polls cancellation every 256
+///    primitives), then the `decimal_digits` gate on the first alignment
+///    grant (a denial means no power of ten), then one W per started block of
+///    the rest of the envelope.
 /// 3. The kernel, which pays nothing and polls cancellation through the
 ///    reservation every 256 primitives.
 /// 4. `ResultRetention` (R): results 1, W 0. A denied R returns the stop with
@@ -439,10 +547,12 @@ pub fn compare_decimals_v2(
 /// [`compare_decimals_v2`] with the caller's native funding as the only native
 /// channel; it takes no `Reservation`.
 ///
-/// `before` is shown, once each, the `sbits` and `sdigits` size measurements
-/// of both operands before the first grant, then every `Work`,
-/// `InitializeInteger` and `Reserve` request of the power of ten, the product
-/// and the comparison, in execution order and before each executes. A refusal
+/// `before` is shown, once each, the `sbits` size measurements of both
+/// operands before the first grant, then every `Work`, `InitializeInteger`
+/// and `Reserve` request of the digit count of each coefficient, the power of
+/// ten, the product and the comparison, in execution order and before each
+/// executes. The digit count of a bulk schedule follows its paid census
+/// grants. A refusal
 /// returns [`V2Funded::Funding`] with the caller's error unchanged (never a
 /// storage or capacity error), leaving earlier grants paid and retaining
 /// nothing. Cursor stops are `Accounting` with their existing precedence; an
@@ -503,31 +613,124 @@ where
     F: FnMut(ValueFundingRequest) -> Result<(), E>,
 {
     let accounting = V2Funded::Accounting;
+    if let Some(status) = cancellation_status(cursor) {
+        // A cancelled cursor consumes nothing: no size is measured, no digit
+        // counted and no grant made.
+        return Err(accounting(DecimalOrderV2Error::Preflight(
+            PreflightStop::Cancelled(status),
+        )));
+    }
     let schedule = sink.measure(DecimalOrderV2Error::Physical, |funding| {
         DecimalOrderV2Schedule::measure(left, right, funding)
     })?;
     let bulk = schedule.is_bulk();
     if schedule.envelope.is_none() {
-        // An overflowed envelope is bulk by size: the first grant carries the
-        // semantic sizes, so their denial still comes first.
+        // An overflowed envelope is bulk by size: the one grant carries the
+        // bit-derived gates, so their denial still comes first, and it ends
+        // at the caller's next slot, the ordinal after it.
         let first = EventKind::BulkCapacity(BulkPhase::MultiplyCapacity);
-        let next = successor(cursor, first, Some(1)).map_err(|stop| accounting(stop.into()))?;
-        grant_block(cursor, first, 0, next, schedule.sizes.clone())
+        let ordinal = cursor
+            .pending()
+            .stream_ordinal
+            .checked_add(1)
+            .ok_or_else(|| accounting(DecimalOrderV2Error::SizeOverflow))?;
+        let next = pending_for(ordinal);
+        grant_block(cursor, first, 0, next, schedule.sizes(None))
             .map_err(|stop| accounting(stop.into()))?;
         return Err(accounting(DecimalOrderV2Error::SizeOverflow));
     }
+    if bulk {
+        // The digit census is paid work: its blocks are granted, the first
+        // carrying the bit-derived gates, before any digit is counted.
+        grant_census(cursor, &schedule).map_err(|stop| accounting(stop.into()))?;
+    }
+    // An ordinary schedule's whole envelope, census included, is at most 256
+    // updates over 512 bytes, so its count is bounded and unpaid by rule.
+    let digits = count_digits(left, right, cursor, reservation, sink).map_err(accounting)?;
+    let gate = digits
+        .0
+        .saturating_add(schedule.shifts.0)
+        .max(digits.1.saturating_add(schedule.shifts.1));
+    // `decimal_digits` rides on the first alignment grant of a bulk schedule,
+    // which no power of ten precedes, and with every other gate on the one
+    // grant of an ordinary schedule.
+    let sizes = if bulk {
+        alloc::vec![SizeIncrement {
+            kind: LimitKind::DecimalDigits,
+            amount: gate,
+        }]
+    } else {
+        schedule.sizes(Some(gate))
+    };
     let ending = open_grants(
         cursor,
-        schedule.bulk_events(),
-        schedule.sizes.clone(),
+        schedule.alignment_events(),
+        sizes,
         retain,
         pending_for,
     )
     .map_err(|stop| accounting(stop.into()))?;
-    let ordering =
-        run_kernel(left, right, &schedule, bulk, cursor, reservation, sink).map_err(accounting)?;
+    let ordering = run_kernel(
+        left,
+        right,
+        &schedule,
+        digits,
+        bulk,
+        cursor,
+        reservation,
+        sink,
+    )
+    .map_err(accounting)?;
     close_grants(cursor, ending).map_err(|stop| accounting(stop.into()))?;
     Ok(ordering)
+}
+
+/// Pay the census blocks of a bulk schedule: the first grant carries the
+/// bit-derived gates and the last ends at the first alignment block.
+fn grant_census(
+    cursor: &mut Cursor<'_>,
+    schedule: &DecimalOrderV2Schedule,
+) -> Result<(), GrantStop> {
+    let (Some(census), Some(mut alignment)) =
+        (schedule.census_events(), schedule.alignment_events())
+    else {
+        return Ok(());
+    };
+    let first_alignment = alignment.next().ok_or(GrantStop::SizeOverflow)?;
+    // A bulk census has at least one compute block per coefficient, so the
+    // gates always ride on a first grant.
+    let mut sizes = Some(schedule.sizes(None));
+    let mut events = census.peekable();
+    while let Some((kind, block)) = events.next() {
+        let (next_kind, next_block) = events.peek().copied().unwrap_or(first_alignment);
+        let next = successor(cursor, next_kind, Some(next_block))?;
+        grant_block(cursor, kind, block, next, sizes.take().unwrap_or_default())?;
+    }
+    Ok(())
+}
+
+/// The decimal digit counts of the two coefficients, each polled for
+/// cancellation at every request and every 256 work units and shown to the
+/// native channel (the caller's funding, then the reservation).
+fn count_digits<F, E>(
+    left: &Decimal,
+    right: &Decimal,
+    cursor: &mut Cursor<'_>,
+    reservation: &mut (impl Reservation + ?Sized),
+    sink: &mut Sink<'_, F, E>,
+) -> Result<(u64, u64), DecimalOrderV2Error>
+where
+    F: FnMut(ValueFundingRequest) -> Result<(), E>,
+{
+    let mut funded = FundedReservation {
+        sink,
+        inner: reservation,
+    };
+    let mut count = |decimal: &Decimal| {
+        census_digits(decimal.representation().coefficient(), cursor, &mut funded)
+            .map_err(DecimalOrderV2Error::from)
+    };
+    Ok((count(left)?, count(right)?))
 }
 
 /// What aligning the shifted coefficient decided.
@@ -575,10 +778,12 @@ fn align(
     Ok(Aligned::Product(x.mul_reserved(&power, reservation)?))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_kernel<F, E>(
     left: &Decimal,
     right: &Decimal,
     schedule: &DecimalOrderV2Schedule,
+    digits: (u64, u64),
     bulk: bool,
     cursor: &mut Cursor<'_>,
     reservation: &mut (impl Reservation + ?Sized),
@@ -596,14 +801,8 @@ where
     );
     let (x, shift, y, digits, flipped) = match schedule.shifts {
         (0, 0) => return compare(left, right, bulk, cursor, sink, reservation),
-        (shift, _) if shift > 0 => (left, shift, right, schedule.digits, false),
-        (_, shift) => (
-            right,
-            shift,
-            left,
-            (schedule.digits.1, schedule.digits.0),
-            true,
-        ),
+        (shift, _) if shift > 0 => (left, shift, right, digits, false),
+        (_, shift) => (right, shift, left, (digits.1, digits.0), true),
     };
     let mut funded = FundedReservation {
         sink: &mut *sink,

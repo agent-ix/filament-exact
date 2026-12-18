@@ -151,7 +151,7 @@ fn scalar_after(cursor: &Cursor<'_>) -> Result<EventDescriptor, IntegerSeamV2Err
     })
 }
 
-fn cancellation_status(cursor: &mut Cursor<'_>) -> Option<CancellationStatus> {
+pub(crate) fn cancellation_status(cursor: &mut Cursor<'_>) -> Option<CancellationStatus> {
     cursor
         .observe_cancellation()
         .map(|record| CancellationStatus {
@@ -213,6 +213,19 @@ fn run_kernel<T>(
     }
 }
 
+/// The decimal digit count of `value`, run on the caller's reservation with
+/// cancellation polled at every request and every 256 work units. The caller
+/// has paid the census grants before the call.
+pub(crate) fn census_digits(
+    value: &Integer,
+    cursor: &mut Cursor<'_>,
+    reservation: &mut dyn Reservation,
+) -> Result<u64, IntegerSeamV2Error> {
+    run_kernel(cursor, reservation, |funding| {
+        value.decimal_digits_funded(funding)
+    })
+}
+
 fn observe_before_plan(cursor: &mut Cursor<'_>) -> Result<(), IntegerSeamV2Error> {
     match cancellation_status(cursor) {
         Some(status) => Err(IntegerSeamV2Error::Preflight(PreflightStop::Cancelled(
@@ -224,7 +237,8 @@ fn observe_before_plan(cursor: &mut Cursor<'_>) -> Result<(), IntegerSeamV2Error
 
 /// The reference envelope of the decimal digit census of an integer of `bits`
 /// magnitude bits: `(updates, bytes)`, derived from the bit width alone in
-/// constant time.
+/// constant time. An owner that sizes a count of digits before any work uses
+/// it as the bound on the census it will pay for.
 ///
 /// The conversion adds the limbs of the magnitude, most significant first,
 /// into base-10^9 chunks. For `l` limbs whose top limb has `t` bits, after
@@ -409,9 +423,7 @@ fn decimal_digits_reserved(
     if cancellation_status(cursor).is_some() {
         return Err(IntegerSeamV2Error::CancellationObserved);
     }
-    let digits = run_kernel(cursor, reservation, |funding| {
-        value.decimal_digits_funded(funding)
-    })?;
+    let digits = census_digits(value, cursor, reservation)?;
     let next = pending_for(
         cursor
             .pending()

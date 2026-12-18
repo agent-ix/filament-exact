@@ -49,11 +49,18 @@ impl Reservation for Counting<'_> {
     }
 }
 
-struct CancelOnReserve(Cancel);
+/// Cancels at its `n`th block request, counting from one.
+struct CancelOnReserve {
+    cancel: Cancel,
+    left: usize,
+}
 
 impl Reservation for CancelOnReserve {
     fn reserve(&mut self, _bytes: usize) -> Result<(), ReservationDenied> {
-        self.0.cancel(CancelCause::Deadline);
+        self.left -= 1;
+        if self.left == 0 {
+            self.cancel.cancel(CancelCause::Deadline);
+        }
         Ok(())
     }
 }
@@ -367,12 +374,19 @@ fn integer_and_rational_one_short_sizes_deny() {
 #[trace("FR-418-AC-2")]
 fn decimal_power_of_ten_is_not_formed_before_the_size_gate() {
     // Retained (1, 0) < (1, u32::MAX) under decimal_digits 64: the digits are
-    // 1 + u32::MAX = 4,294,967,296, denied at the first grant.
+    // 1 + u32::MAX = 4,294,967,296. The envelope is bulk by the power of ten,
+    // so the digit census of the two one-bit coefficients is paid first: each
+    // is 5 updates over 4 bytes, one capacity and one compute block, 4 W. The
+    // digit gate rides on the first alignment grant and denies there, with the
+    // census done (one chunk reserve each) and no power of ten formed.
     let (left, right) = (decimal(1, 0), decimal(1, u32::MAX));
     let operands = OrderedOperands::Decimals(&left, &right);
     let (kind, block) = order_numbers_v2_first_event(operands).expect("schedule");
     assert_eq!(block, Some(0));
-    assert!(matches!(kind, EventKind::BulkCapacity(_)));
+    assert_eq!(
+        kind,
+        EventKind::BulkCapacity(filament_exact::accounting_v2::BulkPhase::IntegerDecimalCapacity)
+    );
     let mut limited = open_limits();
     limited.decimal_digits = 64;
     let requests = Cell::new(0);
@@ -397,14 +411,139 @@ fn decimal_power_of_ten_is_not_formed_before_the_size_gate() {
     );
     assert_eq!(record.denied.limit, 64);
     assert_eq!(record.denied.next, 4_294_967_296);
-    assert_eq!(requests.get(), 0);
+    assert_eq!(record.event.stream_ordinal, 4);
+    assert_eq!(requests.get(), 2, "one radix chunk per census, no power");
+    for (kind, paid) in [
+        (LimitKind::WorkUnits, 4),
+        (LimitKind::ResultUnits, 0),
+        (LimitKind::DecimalDigits, 0),
+    ] {
+        assert_eq!(cursor.snapshot().consumed(kind), Some(paid), "{kind:?}");
+    }
+}
+
+/// `2^(32 limbs - 1)`: a coefficient of exactly `limbs` limbs.
+fn limbs_wide(limbs: usize) -> BigInt {
+    power_of_two(limbs * 32 - 1)
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn a_wide_coefficient_denies_at_the_first_size_gate_with_no_unpaid_work() {
+    // 4,000-limb coefficients at one scale under IntegerBits 64: the census
+    // of each is quadratic, but it is paid work behind the first gate.
+    let (left, right) = (
+        big_decimal(&limbs_wide(4000), 3),
+        big_decimal(&(limbs_wide(4000) + 1), 3),
+    );
+    let operands = OrderedOperands::Decimals(&left, &right);
+    let mut limited = open_limits();
+    limited.integer_bits = 64;
+    let (kind, block) = order_numbers_v2_first_event(operands).expect("schedule");
+    assert_eq!(
+        (kind, block),
+        (
+            EventKind::BulkCapacity(
+                filament_exact::accounting_v2::BulkPhase::IntegerDecimalCapacity
+            ),
+            Some(0)
+        )
+    );
+
+    let requests = Cell::new(0);
+    let mut account = SelectedAccount::new(limited, event(kind, 0, block)).expect("account");
+    let mut cursor = account.cursor();
+    let result = order_numbers_v2(
+        OrderingOperator::Less,
+        operands,
+        &mut cursor,
+        after,
+        &mut Counting(&requests),
+    );
+    let Err(OrderNumbersV2Error::Decimal(DecimalOrderV2Error::Preflight(PreflightStop::Denied(
+        record,
+    )))) = result
+    else {
+        panic!("{result:?}");
+    };
+    assert_eq!(record.denied.counter, Counter::Size(LimitKind::IntegerBits));
+    assert_eq!(record.denied.limit, 64);
+    assert_eq!(record.event.stream_ordinal, 0);
+    assert_eq!(requests.get(), 0, "no digit is counted before the gate");
     for kind in [
         LimitKind::WorkUnits,
-        LimitKind::ResultUnits,
-        LimitKind::DecimalDigits,
         LimitKind::IntegerBits,
+        LimitKind::DecimalDigits,
     ] {
         assert_eq!(cursor.snapshot().consumed(kind), Some(0), "{kind:?}");
+    }
+    assert_eq!(cursor.pending(), &event(kind, 0, block));
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn the_decimal_schedule_helpers_count_no_digit() {
+    // The helpers count no digit and run no census: every count comes from
+    // the bit widths. Census per 4,000-limb coefficient: bits 128,000, l =
+    // 4,000, t = 32. prefix = 4,000 * 32 + 16 * 4,000 * 3,999 = 256,064,000;
+    // chunk_sum = ceil(30,103 * 256,064,000 / 900,000) = 8,564,772;
+    // work = 2 + 8,000 + 8,564,772 = 8,572,774 updates = 33,488 blocks;
+    // digits = floor(128,000 * 30,103 / 100,000) + 1 = 38,532, 4,282 chunks =
+    // 17,128 bytes = 34 capacity blocks. The comparison is 4,001 updates =
+    // 16 blocks. Total 2 * (34 + 33,488) + 16.
+    let (left, right) = (
+        big_decimal(&limbs_wide(4000), 3),
+        big_decimal(&(limbs_wide(4000) + 1), 3),
+    );
+    let operands = OrderedOperands::Decimals(&left, &right);
+    let schedule = decimal_order_v2_schedule(&left, &right);
+    let total = 2 * (34 + 33_488) + 16;
+    assert_eq!(schedule.grants_unretained(), Some(total));
+    assert_eq!(schedule.grants(), Some(total + 1));
+    assert_eq!(
+        order_numbers_unretained_v2_grants(operands).expect("grants"),
+        total
+    );
+    assert_eq!(
+        order_numbers_v2_grants(operands).expect("grants"),
+        total + 1
+    );
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn a_cancelled_cursor_consumes_nothing_before_a_decimal_ordering_measures() {
+    let (left, right) = (decimal(150, 2), decimal(15, 1));
+    let operands = OrderedOperands::Decimals(&left, &right);
+    let cancel = Cancel::new();
+    cancel.cancel(CancelCause::Deadline);
+    let mut account =
+        SelectedAccount::new(open_limits(), event(EventKind::ResultRetention, 0, None))
+            .expect("account")
+            .with_cancel(cancel);
+    let mut cursor = account.cursor();
+    let mut measured = 0;
+    let result = filament_exact::order_numbers_v2_with_funding::<()>(
+        OrderingOperator::Less,
+        operands,
+        &mut cursor,
+        after,
+        &mut |_| {
+            measured += 1;
+            Ok(())
+        },
+    );
+    assert!(matches!(
+        result,
+        Err(filament_exact::V2Funded::Accounting(
+            OrderNumbersV2Error::Decimal(DecimalOrderV2Error::Preflight(PreflightStop::Cancelled(
+                _
+            )))
+        ))
+    ));
+    assert_eq!(measured, 0, "no size is measured for a cancelled cursor");
+    for kind in [LimitKind::WorkUnits, LimitKind::IntegerBits] {
+        assert_eq!(cursor.snapshot().consumed(kind), Some(0));
     }
 }
 
@@ -425,7 +564,13 @@ fn bulk_decimal_alignment_pins_its_work_and_orders_exactly() {
     //    of 10^8. A = 315, X = 313, capacity 1,260 bytes: 3 capacity, 2
     //    initialization, 2 cross-product and 2 finish blocks: 9 W.
     //  - comparison of 10,027 bits: 314 limbs, 315 updates: 2 blocks.
-    // Total 23 W, then retention.
+    //  - the digit census, paid first: c has 10,000 bits (l = 313, top limb
+    //    16 bits, 3,011 digits bound): work 2 + 626 + ceil(30103 * (313 * 16 +
+    //    16 * 313 * 312) / 900000) = 53,058 updates = 208 blocks, 1,340 bytes =
+    //    3 capacity blocks: 211 W. d = c * 10^8 + 1 has 10,027 bits (l = 314,
+    //    top limb 11 bits): 53,343 updates = 209 blocks, 1,344 bytes = 3
+    //    capacity blocks: 212 W.
+    // Total 23 + 211 + 212 = 446 W, then retention.
     let c = wide();
     let shifted = &c * ten_to(8);
     let cases = [
@@ -438,26 +583,28 @@ fn bulk_decimal_alignment_pins_its_work_and_orders_exactly() {
         assert_eq!(oracle_decimals(&left, &right), expected);
         let operands = OrderedOperands::Decimals(&left, &right);
         let schedule = decimal_order_v2_schedule(&left, &right);
-        assert_eq!(schedule.grants(), Some(24));
+        assert_eq!(schedule.grants(), Some(447));
         assert_eq!(
             order_numbers_v2_first_event(operands).expect("schedule"),
             (
-                EventKind::BulkCapacity(filament_exact::accounting_v2::BulkPhase::MultiplyCapacity),
+                EventKind::BulkCapacity(
+                    filament_exact::accounting_v2::BulkPhase::IntegerDecimalCapacity
+                ),
                 Some(0)
             )
         );
         for operator in OPERATORS {
-            let (result, work, results, pending) = run_with(operator, operands, limits(23, 1));
+            let (result, work, results, pending) = run_with(operator, operands, limits(446, 1));
             assert_eq!(result, Ok(holds(operator, expected)), "{operator:?}");
-            assert_eq!((work, results), (23, 1), "{operator:?}");
-            assert_eq!(pending, after(24));
+            assert_eq!((work, results), (446, 1), "{operator:?}");
+            assert_eq!(pending, after(447));
         }
         // The shifted side on the right orders the same pair the other way.
         let operands = OrderedOperands::Decimals(&right, &left);
         let (result, work, results, _) =
-            run_with(OrderingOperator::Greater, operands, limits(23, 1));
+            run_with(OrderingOperator::Greater, operands, limits(446, 1));
         assert_eq!(result, Ok(expected == Ordering::Less));
-        assert_eq!((work, results), (23, 1));
+        assert_eq!((work, results), (446, 1));
     }
 }
 
@@ -469,18 +616,34 @@ fn bulk_decimal_one_short_work_and_result_retention() {
     let operands = OrderedOperands::Decimals(&left, &right);
 
     // W one short denies the last comparison block, with no result.
-    let (result, work, results, _) = run_with(OrderingOperator::Less, operands, limits(22, 1));
+    let (result, work, results, _) = run_with(OrderingOperator::Less, operands, limits(445, 1));
     assert!(matches!(
         result,
         Err(OrderNumbersV2Error::Decimal(
             DecimalOrderV2Error::Admission(AdmissionResult::Denied(_))
         ))
     ));
-    assert_eq!((work, results), (22, 0));
+    assert_eq!((work, results), (445, 0));
 
-    // R = 0 is denied after all 23 W are paid; R = 1 is exact.
+    // W one short of the census denies inside it: 422 W pay the left census
+    // (211) and all but the last block of the right one (211 of 212).
+    let (result, work, results, _) = run_with(OrderingOperator::Less, operands, limits(422, 1));
+    let Err(OrderNumbersV2Error::Decimal(DecimalOrderV2Error::Admission(AdmissionResult::Denied(
+        denial,
+    )))) = result
+    else {
+        panic!("{result:?}");
+    };
+    assert_eq!(
+        denial.event.kind,
+        EventKind::BulkCompute(filament_exact::accounting_v2::BulkPhase::IntegerDecimal)
+    );
+    assert_eq!(denial.event.stream_ordinal, 422);
+    assert_eq!((work, results), (422, 0));
+
+    // R = 0 is denied after all 446 W are paid; R = 1 is exact.
     let (result, work, results, pending) =
-        run_with(OrderingOperator::Less, operands, limits(23, 0));
+        run_with(OrderingOperator::Less, operands, limits(446, 0));
     assert!(
         matches!(
             result,
@@ -490,9 +653,9 @@ fn bulk_decimal_one_short_work_and_result_retention() {
         ),
         "{result:?}"
     );
-    assert_eq!((work, results), (23, 0));
+    assert_eq!((work, results), (446, 0));
     assert_eq!(pending.kind, EventKind::ResultRetention);
-    let (result, ..) = run_with(OrderingOperator::Less, operands, limits(23, 1));
+    let (result, ..) = run_with(OrderingOperator::Less, operands, limits(446, 1));
     assert_eq!(result, Ok(true));
 }
 
@@ -517,26 +680,30 @@ fn ordinary_decimal_result_retention_is_one_short_denied_without_work() {
 
 #[test]
 #[trace("FR-418-AC-2")]
-fn bulk_decimal_with_equal_scales_pays_only_the_comparison() {
+fn bulk_decimal_with_equal_scales_pays_the_census_and_the_comparison_only() {
     // Two 10,000-bit coefficients at one scale: no alignment, a comparison of
-    // 313 limbs + 1 = 314 updates is two blocks.
+    // 313 limbs + 1 = 314 updates is two blocks, after the digit census of
+    // each coefficient (211 W each, as derived in the alignment test).
     let c = wide();
     let (left, right) = (big_decimal(&c, 5), big_decimal(&(&c + 1), 5));
     let operands = OrderedOperands::Decimals(&left, &right);
     assert_eq!(
         order_numbers_v2_first_event(operands).expect("schedule"),
         (
-            EventKind::BulkCompute(filament_exact::accounting_v2::BulkPhase::IntegerComparison),
+            EventKind::BulkCapacity(
+                filament_exact::accounting_v2::BulkPhase::IntegerDecimalCapacity
+            ),
             Some(0)
         )
     );
-    let (result, work, results, pending) = run_with(OrderingOperator::Less, operands, limits(2, 1));
+    let (result, work, results, pending) =
+        run_with(OrderingOperator::Less, operands, limits(424, 1));
     assert_eq!(result, Ok(true));
-    assert_eq!((work, results), (2, 1));
-    assert_eq!(pending, after(3));
-    let (result, work, ..) = run_with(OrderingOperator::Less, operands, limits(1, 1));
+    assert_eq!((work, results), (424, 1));
+    assert_eq!(pending, after(425));
+    let (result, work, ..) = run_with(OrderingOperator::Less, operands, limits(423, 1));
     assert!(result.is_err());
-    assert_eq!(work, 1);
+    assert_eq!(work, 423);
 }
 
 #[test]
@@ -544,13 +711,15 @@ fn bulk_decimal_with_equal_scales_pays_only_the_comparison() {
 fn bulk_decimal_decided_by_length_still_pays_the_envelope() {
     // 2^9999 against 10 at scale 8: the shifted side has 3,010 + 8 digits
     // against 2, so the order is known without the power of ten. The whole
-    // envelope is paid and no block is requested.
+    // envelope is paid and no block is requested for the power or the
+    // product. W: the census of c (211) and of 10 (4 bits, 5 updates, 4
+    // bytes: 1 + 1) and the 23 of the alignment.
     let c = wide();
     let (left, right) = (big_decimal(&c, 0), decimal(10, 8));
     let requests = Cell::new(0);
     let operands = OrderedOperands::Decimals(&left, &right);
     let (kind, block) = order_numbers_v2_first_event(operands).expect("schedule");
-    let mut account = SelectedAccount::new(limits(23, 1), event(kind, 0, block)).expect("account");
+    let mut account = SelectedAccount::new(limits(236, 1), event(kind, 0, block)).expect("account");
     let mut cursor = account.cursor();
     let result = order_numbers_v2(
         OrderingOperator::Greater,
@@ -560,37 +729,54 @@ fn bulk_decimal_decided_by_length_still_pays_the_envelope() {
         &mut Counting(&requests),
     );
     assert_eq!(result, Ok(true));
-    assert_eq!(requests.get(), 0);
-    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(23));
+    // One radix chunk per started 9 digits: 3,010 digits of c are 335 chunks
+    // and the 2 digits of 10 one chunk; nothing for the power of ten.
+    assert_eq!(requests.get(), 336);
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(236));
 }
 
 #[test]
 #[trace("FR-418-AC-2")]
-fn bulk_decimal_observes_cancellation_during_the_alignment() {
+fn bulk_decimal_observes_cancellation_during_the_census_and_the_alignment() {
     let c = wide();
     let (left, right) = (big_decimal(&c, 0), big_decimal(&(&c * ten_to(8) + 1), 8));
     let operands = OrderedOperands::Decimals(&left, &right);
     let (kind, block) = order_numbers_v2_first_event(operands).expect("schedule");
-    let cancel = Cancel::new();
-    let mut account = SelectedAccount::new(open_limits(), event(kind, 0, block))
-        .expect("account")
-        .with_cancel(cancel.clone());
-    let mut cursor = account.cursor();
-    let result = order_numbers_v2(
-        OrderingOperator::Less,
-        operands,
-        &mut cursor,
-        after,
-        &mut CancelOnReserve(cancel),
-    );
-    assert_eq!(
-        result,
-        Err(OrderNumbersV2Error::Decimal(
-            DecimalOrderV2Error::CancellationObserved
-        ))
-    );
-    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(23));
-    assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+    // Cancelling at the first radix chunk of the census stops the count with
+    // all 423 census W paid and nothing of the alignment.
+    // Cancelling after every census chunk (335 for c, 336 for d: 3,010 and
+    // 3,018 digits) stops the alignment at its first block request: all 446 W
+    // are paid and no result.
+    for (block_requests, paid) in [(1, 423), (335 + 336 + 1, 446)] {
+        let cancel = Cancel::new();
+        let mut account = SelectedAccount::new(open_limits(), event(kind, 0, block))
+            .expect("account")
+            .with_cancel(cancel.clone());
+        let mut cursor = account.cursor();
+        let result = order_numbers_v2(
+            OrderingOperator::Less,
+            operands,
+            &mut cursor,
+            after,
+            &mut CancelOnReserve {
+                cancel,
+                left: block_requests,
+            },
+        );
+        assert_eq!(
+            result,
+            Err(OrderNumbersV2Error::Decimal(
+                DecimalOrderV2Error::CancellationObserved
+            )),
+            "{block_requests}"
+        );
+        assert_eq!(
+            cursor.snapshot().consumed(LimitKind::WorkUnits),
+            Some(paid),
+            "{block_requests}"
+        );
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+    }
 }
 
 #[test]
@@ -692,7 +878,8 @@ fn unretained_ordering_matches_the_oracle_and_consumes_no_result() {
             Ordering::Equal,
             0,
         ),
-        // Bulk: the integer comparison is 2 blocks, the decimal alignment 23.
+        // Bulk: the integer comparison is 2 blocks; the decimal ordering is
+        // the alignment 23 and the digit census 211 + 212.
         (
             OrderedOperands::Integers(&wide_integers.0, &wide_integers.1),
             Ordering::Less,
@@ -701,12 +888,12 @@ fn unretained_ordering_matches_the_oracle_and_consumes_no_result() {
         (
             OrderedOperands::Decimals(&wide_decimals.0, &wide_decimals.1),
             Ordering::Less,
-            23,
+            446,
         ),
         (
             OrderedOperands::Decimals(&wide_decimals.1, &wide_decimals.0),
             Ordering::Greater,
-            23,
+            446,
         ),
     ];
     for (operands, expected, work) in cases {
@@ -819,8 +1006,9 @@ fn retain_once(cursor: &mut filament_exact::accounting_v2::Cursor<'_>, next: Eve
 #[test]
 #[trace("FR-418-AC-2")]
 fn two_chained_unretained_predicates_retain_one_result_in_total() {
-    // A bulk comparison of two equal-scale decimals (2 W), an ordinary integer
-    // and rational (no W), then a bulk alignment (23 W), then the owner's single
+    // A bulk comparison of two equal-scale decimals (the census of 1 is 2 W
+    // and of c 211 W, then 2 W of comparison: 215 W), an ordinary integer and
+    // rational (no W), then a bulk alignment (446 W), then the owner's single
     // retention.
     let c = wide();
     let (low, value) = (decimal(1, 0), big_decimal(&c, 0));
@@ -833,7 +1021,7 @@ fn two_chained_unretained_predicates_retain_one_result_in_total() {
         OrderedOperands::Rationals(&third, &half),
         OrderedOperands::Decimals(&bulk_left, &bulk_right),
     ];
-    let mut account = SelectedAccount::new(limits(25, 1), {
+    let mut account = SelectedAccount::new(limits(661, 1), {
         let (kind, block) =
             order_numbers_unretained_v2_first_event(predicates[0]).expect("schedule");
         event(kind, 0, block)
@@ -862,12 +1050,12 @@ fn two_chained_unretained_predicates_retain_one_result_in_total() {
         assert_eq!(ordering, Ordering::Less, "{index}");
         assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
     }
-    // 2 + 1 + 1 + 23 grants of the predicates, then the owner's retention.
-    assert_eq!(ordinal, 27);
-    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(25));
-    retain_once(&mut cursor, after(28));
+    // 215 + 1 + 1 + 446 grants of the predicates, then the owner's retention.
+    assert_eq!(ordinal, 663);
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(661));
+    retain_once(&mut cursor, after(664));
     assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
-    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(25));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(661));
 }
 
 #[test]

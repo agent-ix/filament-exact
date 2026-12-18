@@ -680,7 +680,9 @@ pub fn order_numbers_unretained_v2_grants(
 ///   `value_occurrences`.
 /// - `Decimals`: the first event is that of
 ///   [`crate::DecimalOrderV2Schedule`]. Sizes: `integer_bits`,
-///   `decimal_digits`, `scale_expansion` and `value_occurrences`.
+///   `decimal_digits`, `scale_expansion` and `value_occurrences`; a bulk
+///   schedule pays the digit census first and gates `decimal_digits` on the
+///   first alignment grant.
 ///
 /// `reservation` is the single native channel of this entry: it admits the
 /// physical blocks and work of the rational and decimal kernels and the work
@@ -739,10 +741,10 @@ fn order_with_channel<E>(
 /// `before` is shown each native request exactly once, in order and before it
 /// executes:
 ///
-/// - `Decimals`: the `sbits` then `sdigits` size measurements of each operand
-///   (each includes its digit count), before the first grant; then the
-///   `Work`, `InitializeInteger` and `Reserve` requests of the power of ten,
-///   the product and the comparison.
+/// - `Decimals`: the `sbits` size measurements of each operand before the
+///   first grant; then the `Work`, `InitializeInteger` and `Reserve`
+///   requests of the digit count of each coefficient (after its paid census
+///   grants when bulk), the power of ten, the product and the comparison.
 /// - `Rationals`: the cross-product size measurement before the first grant;
 ///   then the `InitializeInteger`, `Reserve` and `Work` requests of the two
 ///   cross products. The comparison pass of the products issues no request.
@@ -751,7 +753,7 @@ fn order_with_channel<E>(
 /// Not issued: the Meter route's per-charge amount construction, charge log
 /// and separate operand and arithmetic charge points, which the cursor's
 /// grants replace, and the Meter's separate operand-level digit count, which
-/// each `sdigits` measurement already includes.
+/// the census of each coefficient already includes.
 ///
 /// # Errors
 ///

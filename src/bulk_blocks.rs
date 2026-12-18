@@ -18,15 +18,20 @@ pub(crate) const fn is_bulk(updates: u64, bytes: u64) -> bool {
     updates > COMPUTE_BLOCK_UPDATES || bytes > CAPACITY_BLOCK_BYTES
 }
 
+/// The W blocks of a stage of a schedule already decided bulk:
+/// `(capacity, compute)` = `(ceil(bytes / 512), ceil(updates / 256))`.
+pub(crate) const fn bulk_stage_blocks(updates: u64, bytes: u64) -> (u64, u64) {
+    (
+        bytes.div_ceil(CAPACITY_BLOCK_BYTES),
+        updates.div_ceil(COMPUTE_BLOCK_UPDATES),
+    )
+}
+
 /// The W blocks of an envelope: `(capacity, compute)`, both zero when the
-/// envelope is ordinary and `ceil(bytes / 512)` and `ceil(updates / 256)`
-/// when it is bulk.
+/// envelope is ordinary and [`bulk_stage_blocks`] when it is bulk.
 pub(crate) const fn blocks(updates: u64, bytes: u64) -> (u64, u64) {
     if is_bulk(updates, bytes) {
-        (
-            bytes.div_ceil(CAPACITY_BLOCK_BYTES),
-            updates.div_ceil(COMPUTE_BLOCK_UPDATES),
-        )
+        bulk_stage_blocks(updates, bytes)
     } else {
         (0, 0)
     }
