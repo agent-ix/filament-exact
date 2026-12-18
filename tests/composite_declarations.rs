@@ -3,6 +3,7 @@
 //! key (FR-377) and the caller-admitted paths (FR-378).
 
 use std::cmp::Ordering;
+use filament_exact::accounting_v2::EventDescriptor;
 
 use filament_exact::{
     compare_keys, construct_collection, evaluate_record, form, form_collection, form_grouped,
@@ -29,6 +30,139 @@ fn meter() -> Meter {
         result_units: u64::MAX,
         projection_bytes: u64::MAX,
     })
+}
+
+fn v2_account(work: u64) -> filament_exact::accounting_v2::SelectedAccount {
+    use filament_exact::accounting_v2::{
+        EventDescriptor, EventKind, EventLocus, SelectedAccount,
+    };
+    SelectedAccount::new(
+        ScalarLimits {
+            work_units: work,
+            ..*meter().limits()
+        },
+        EventDescriptor {
+            kind: EventKind::StructuralVisit,
+            stream_ordinal: 0,
+            phase_block: None,
+            locus: EventLocus::Checked(filament_exact::Location::new(
+                v2_node(90),
+                filament_exact::Origin::new(filament_exact::Role::from("equality"), 0),
+            )),
+        },
+    )
+    .expect("valid v2 cursor")
+}
+
+fn v2_location() -> filament_exact::Location {
+    filament_exact::Location::new(
+        v2_node(90),
+        filament_exact::Origin::new(filament_exact::Role::from("equality"), 0),
+    )
+}
+
+fn v2_pending(location: &filament_exact::Location, ordinal: u64, settlement: bool) -> EventDescriptor {
+    use filament_exact::accounting_v2::{EventDescriptor, EventKind, EventLocus};
+    EventDescriptor {
+        kind: EventKind::StructuralVisit,
+        stream_ordinal: ordinal,
+        phase_block: None,
+        locus: if settlement {
+            EventLocus::Settlement(location.clone())
+        } else {
+            EventLocus::Checked(location.clone())
+        },
+    }
+}
+
+fn v2_composite(declaration: u8, values: impl IntoIterator<Item = Value>) -> Value {
+    let slots = values
+        .into_iter()
+        .map(filament_exact::FieldValue::Present)
+        .collect::<Vec<_>>()
+        .into_boxed_slice();
+    from_admitted_slots(v2_node(declaration), slots)
+}
+
+fn v2_node(byte: u8) -> NodeKey {
+    NodeKey::new("test", vec![PathSegment::Text(byte.to_string())], 0).unwrap()
+}
+
+#[test]
+fn v2_composite_equality_admits_reached_child_pairs_and_short_circuits() {
+    let left = v2_composite(
+        91,
+        [
+            v2_composite(92, [Value::Integer(Integer::from(1_u64))]),
+            Value::Integer(Integer::from(2_u64)),
+        ],
+    );
+    let equal = v2_composite(
+        91,
+        [
+            v2_composite(92, [Value::Integer(Integer::from(1_u64))]),
+            Value::Integer(Integer::from(2_u64)),
+        ],
+    );
+    let mut account = v2_account(8);
+    let mut cursor = account.cursor();
+    let location = v2_location();
+    assert!(filament_exact::planned_equality_v2(
+        &left,
+        &equal,
+        &mut cursor,
+        &location,
+        |ordinal| v2_pending(&location, ordinal, ordinal == 3),
+    )
+    .expect("nested equality admitted"));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(3));
+
+    let mismatch = v2_composite(
+        91,
+        [
+            v2_composite(92, [Value::Integer(Integer::from(9_u64))]),
+            Value::Integer(Integer::from(2_u64)),
+        ],
+    );
+    let mut account = v2_account(8);
+    let mut cursor = account.cursor();
+    let location = v2_location();
+    assert!(!filament_exact::planned_equality_v2(
+        &left,
+        &mismatch,
+        &mut cursor,
+        &location,
+        |ordinal| v2_pending(&location, ordinal, ordinal == 1),
+    )
+    .expect("first child mismatch is a completed comparison"));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(2));
+}
+
+#[test]
+fn v2_repeated_member_comparisons_charge_only_reached_members_and_pairs() {
+    let candidate = v2_composite(93, [Value::Integer(Integer::from(7_u64))]);
+    let different = v2_composite(93, [Value::Integer(Integer::from(8_u64))]);
+    let same = v2_composite(93, [Value::Integer(Integer::from(7_u64))]);
+    let mut account = v2_account(8);
+    let mut cursor = account.cursor();
+    let location = v2_location();
+    assert!(!filament_exact::member_equal_v2(
+        &candidate,
+        &different,
+        &mut cursor,
+        &location,
+        |ordinal| v2_pending(&location, ordinal, false),
+    )
+    .expect("first membership comparison"));
+    assert!(filament_exact::member_equal_v2(
+        &candidate,
+        &same,
+        &mut cursor,
+        &location,
+        |ordinal| v2_pending(&location, ordinal, ordinal == 4),
+    )
+    .expect("second membership comparison"));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(4));
 }
 
 fn key(byte: u8) -> NodeKey {

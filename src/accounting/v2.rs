@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Hidden cross-crate interface for the successor Exact accounting policy.
+//! Hidden cross-crate interface for Exact logical accounting.
 //!
-//! `accounting_v2` has no stability or wire-encoding guarantee. Policy identity
-//! is explicit so v1 and v2 records cannot be compared by counter amounts.
+//! This interface has no stability or wire-encoding guarantee. The accounting
+//! identity names one schedule; it is not selected at runtime.
 //!
 //! Qualification-only injection is not exposed here: the accepted
 //! qualification observer tracks committed grants, not physical
@@ -350,41 +350,27 @@ fn descriptor_shape_valid(descriptor: &EventDescriptor) -> bool {
     ) == descriptor.phase_block.is_some()
 }
 
-/// The selected accounting policy. This consumer boundary currently selects
-/// v2; v1 continues through its existing `Meter` API.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum PolicySelection {
-    /// Select `filament.value.accounting/v2`.
-    V2,
-}
-
-/// One selected canonical accounting account. It owns the only v2 ledger for
-/// a session; nested evaluations borrow its cursor instead of creating a new
-/// account or restarting the stream.
+/// One canonical accounting account. It owns the session ledger; nested
+/// evaluations borrow its cursor instead of creating a new account or
+/// restarting the stream.
 pub struct SelectedAccount {
     admission: Admission,
 }
 
 impl SelectedAccount {
-    /// Select a policy and bind its limits and first pending descriptor.
-    ///
-    /// Limits are interpreted under the selected identity. The v2 work limit
-    /// has only v2's W meaning; do not compare or carry amounts from v1. The
-    /// initial pending descriptor must have a phase block exactly when it is a
+    /// Bind limits and the first pending descriptor to the accounting session.
+    /// The initial descriptor must have a phase block exactly when it is a
     /// bulk event.
-    pub fn select(
-        policy: PolicySelection,
+    pub fn new(
         limits: ScalarLimits,
         first_pending: EventDescriptor,
     ) -> Result<Self, InvalidRequest> {
         if !descriptor_shape_valid(&first_pending) {
             return Err(InvalidRequest::PhaseBlockMismatch);
         }
-        match policy {
-            PolicySelection::V2 => Ok(Self {
-                admission: Admission::new(limits, first_pending),
-            }),
-        }
+        Ok(Self {
+            admission: Admission::new(limits, first_pending),
+        })
     }
 
     /// Attach the caller-owned cancellation handle before borrowing a cursor.
@@ -393,7 +379,7 @@ impl SelectedAccount {
         self
     }
 
-    /// The selected policy identity.
+    /// The accounting identity used by this account.
     pub fn policy_identity(&self) -> &'static str {
         POLICY_ID
     }

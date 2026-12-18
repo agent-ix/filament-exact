@@ -2,7 +2,7 @@
 
 use filament_exact::accounting_v2::{
     AdmissionResult, BulkPhase, EventDescriptor, EventKind, EventLocus, GrantRequest,
-    InvalidRequest, PolicySelection, PreflightOutcome, PreflightStop, SelectedAccount, POLICY_ID,
+    InvalidRequest, PreflightOutcome, PreflightStop, SelectedAccount, POLICY_ID,
 };
 use filament_exact::{Cancel, CancelCause, LimitKind, ScalarLimits};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -54,7 +54,7 @@ fn commit(
 fn consumer_can_submit_a_grant_and_read_safe_paid_evidence() {
     assert_eq!(POLICY_ID, "filament.value.accounting/v2");
     let first = event(0);
-    let mut account = SelectedAccount::select(PolicySelection::V2, limits(1), first.clone())
+    let mut account = SelectedAccount::new(limits(1), first.clone())
         .expect("valid first pending descriptor");
     assert_eq!(account.policy_identity(), POLICY_ID);
     let mut cursor = account.cursor();
@@ -108,7 +108,7 @@ fn consumer_capacity_grant_names_its_bulk_phase_and_block() {
         },
     };
     let next = event(1);
-    let mut account = SelectedAccount::select(PolicySelection::V2, limits(1), capacity.clone())
+    let mut account = SelectedAccount::new(limits(1), capacity.clone())
         .expect("valid bulk descriptor");
     let mut cursor = account.cursor();
     assert!(matches!(
@@ -125,7 +125,7 @@ fn consumer_capacity_grant_names_its_bulk_phase_and_block() {
 
     let mut malformed = capacity.clone();
     malformed.phase_block = None;
-    let mut account = SelectedAccount::select(PolicySelection::V2, limits(1), event(0))
+    let mut account = SelectedAccount::new(limits(1), event(0))
         .expect("ordinary descriptor shape is valid");
     let mut cursor = account.cursor();
     assert!(matches!(
@@ -148,7 +148,7 @@ fn consumer_capacity_grant_names_its_bulk_phase_and_block() {
 fn consumer_can_reborrow_one_account_and_keeps_paid_prefix_across_suspension() {
     let first = event(0);
     let continuation = event(1);
-    let mut account = SelectedAccount::select(PolicySelection::V2, limits(1), first.clone())
+    let mut account = SelectedAccount::new(limits(1), first.clone())
         .expect("valid first pending descriptor");
     {
         let mut cursor = account.cursor();
@@ -189,7 +189,7 @@ fn consumer_can_reborrow_one_account_and_keeps_paid_prefix_across_suspension() {
         assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(1));
     }
 
-    let mut fresh = SelectedAccount::select(PolicySelection::V2, limits(1), event(1))
+    let mut fresh = SelectedAccount::new(limits(1), event(1))
         .expect("valid continuation descriptor");
     assert!(matches!(
         commit(
@@ -212,7 +212,7 @@ fn cancellation_observation_borrows_the_fixed_pending_descriptor() {
     let cancel = Cancel::new();
     let first = event(0);
     let pending = event(1);
-    let mut account = SelectedAccount::select(PolicySelection::V2, limits(2), first.clone())
+    let mut account = SelectedAccount::new(limits(2), first.clone())
         .expect("valid first pending descriptor")
         .with_cancel(cancel.clone());
     let mut cursor = account.cursor();
@@ -257,7 +257,7 @@ fn v2_cancellation_observation_does_not_charge_physical_polls() {
     let cancel = Cancel::observing(move || {
         observed.fetch_add(1, Ordering::SeqCst);
     });
-    let mut account = SelectedAccount::select(PolicySelection::V2, limits(1), event(0))
+    let mut account = SelectedAccount::new(limits(1), event(0))
         .expect("valid initial descriptor")
         .with_cancel(cancel);
     let mut cursor = account.cursor();
@@ -282,14 +282,14 @@ fn selection_and_grant_validate_initial_and_continuation_descriptor_shapes() {
     let mut malformed_initial = event(0);
     malformed_initial.kind = EventKind::BulkCompute(BulkPhase::MultiplyFinish);
     assert!(matches!(
-        SelectedAccount::select(PolicySelection::V2, limits(1), malformed_initial),
+        SelectedAccount::new(limits(1), malformed_initial),
         Err(InvalidRequest::PhaseBlockMismatch)
     ));
 
     let first = event(0);
     let mut malformed_next = event(1);
     malformed_next.kind = EventKind::BulkCapacity(BulkPhase::MultiplyCapacity);
-    let mut account = SelectedAccount::select(PolicySelection::V2, limits(1), first.clone())
+    let mut account = SelectedAccount::new(limits(1), first.clone())
         .expect("valid first pending descriptor");
     let mut cursor = account.cursor();
     assert!(matches!(
@@ -311,7 +311,7 @@ fn selection_and_grant_validate_initial_and_continuation_descriptor_shapes() {
 fn preflight_stops_before_route_stage_and_defers_w_r_p_to_commit() {
     let cancel = Cancel::new();
     cancel.cancel(CancelCause::Deadline);
-    let mut cancelled_account = SelectedAccount::select(PolicySelection::V2, limits(1), event(0))
+    let mut cancelled_account = SelectedAccount::new(limits(1), event(0))
         .expect("valid initial descriptor")
         .with_cancel(cancel);
     let mut cancelled_cursor = cancelled_account.cursor();
@@ -340,7 +340,7 @@ fn preflight_stops_before_route_stage_and_defers_w_r_p_to_commit() {
     let mut semantic_limits = limits(1);
     semantic_limits.integer_bits = 0;
     let mut semantic_account =
-        SelectedAccount::select(PolicySelection::V2, semantic_limits, event(0))
+        SelectedAccount::new(semantic_limits, event(0))
             .expect("valid initial descriptor");
     let mut semantic_cursor = semantic_account.cursor();
     let semantic = semantic_cursor.preflight(GrantRequest {
@@ -365,7 +365,7 @@ fn preflight_stops_before_route_stage_and_defers_w_r_p_to_commit() {
         Some(0)
     );
 
-    let mut account = SelectedAccount::select(PolicySelection::V2, limits(1), event(0))
+    let mut account = SelectedAccount::new(limits(1), event(0))
         .expect("valid initial descriptor");
     let mut cursor = account.cursor();
     let preflight = cursor.preflight(GrantRequest {
@@ -422,9 +422,9 @@ fn commit_rejects_foreign_or_stale_tokens_and_rechecks_cancellation() {
         projection: 0,
         sizes: Vec::new(),
     };
-    let mut source = SelectedAccount::select(PolicySelection::V2, limits(2), event(0))
+    let mut source = SelectedAccount::new(limits(2), event(0))
         .expect("valid initial descriptor");
-    let mut foreign = SelectedAccount::select(PolicySelection::V2, limits(2), event(0))
+    let mut foreign = SelectedAccount::new(limits(2), event(0))
         .expect("valid initial descriptor");
     let token = match source.cursor().preflight(request()) {
         PreflightOutcome::Ready(token) => token,
@@ -439,7 +439,7 @@ fn commit_rejects_foreign_or_stale_tokens_and_rechecks_cancellation() {
         Some(0)
     );
 
-    let mut stale = SelectedAccount::select(PolicySelection::V2, limits(2), event(0))
+    let mut stale = SelectedAccount::new(limits(2), event(0))
         .expect("valid initial descriptor");
     let mut cursor = stale.cursor();
     let token_a = match cursor.preflight(request()) {
@@ -460,7 +460,7 @@ fn commit_rejects_foreign_or_stale_tokens_and_rechecks_cancellation() {
     ));
 
     let cancel = Cancel::new();
-    let mut cancelled = SelectedAccount::select(PolicySelection::V2, limits(2), event(0))
+    let mut cancelled = SelectedAccount::new(limits(2), event(0))
         .expect("valid initial descriptor")
         .with_cancel(cancel.clone());
     let mut cursor = cancelled.cursor();
@@ -486,7 +486,7 @@ fn commit_rejects_foreign_or_stale_tokens_and_rechecks_cancellation() {
 
 #[test]
 fn commit_rejects_token_after_account_is_replaced_in_place() {
-    let mut account = SelectedAccount::select(PolicySelection::V2, limits(2), event(0))
+    let mut account = SelectedAccount::new(limits(2), event(0))
         .expect("valid initial descriptor");
     let token = match account.cursor().preflight(GrantRequest {
         event: event(0),
@@ -505,7 +505,7 @@ fn commit_rejects_token_after_account_is_replaced_in_place() {
 
     let mut tighter_limits = limits(2);
     tighter_limits.integer_bits = 0;
-    let replacement = SelectedAccount::select(PolicySelection::V2, tighter_limits, event(0))
+    let replacement = SelectedAccount::new(tighter_limits, event(0))
         .expect("valid replacement account");
     let _old = core::mem::replace(&mut account, replacement);
 

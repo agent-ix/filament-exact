@@ -1068,7 +1068,7 @@ mod tests {
 
     use super::*;
     use crate::accounting::ScalarLimits;
-    use crate::accounting_v2::{PolicySelection, SelectedAccount};
+    use crate::accounting_v2::SelectedAccount;
     use crate::location::{Origin, Role};
     use crate::node::NodeKey;
 
@@ -1113,8 +1113,7 @@ mod tests {
 
     fn v2_multiply_cursor(work: u64) -> (SelectedAccount, Location) {
         let location = v2_location();
-        let account = SelectedAccount::select(
-            PolicySelection::V2,
+        let account = SelectedAccount::new(
             v2_limits(work),
             EventDescriptor {
                 kind: EventKind::Span,
