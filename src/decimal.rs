@@ -1409,34 +1409,6 @@ fn decimal_pending_after(
 }
 
 #[allow(clippy::result_large_err)]
-fn decimal_work_tick<E>(
-    cursor: &mut Cursor<'_>,
-    pending_for: &mut impl FnMut(u64) -> EventDescriptor,
-) -> Result<(), crate::V2Funded<E, DecimalV2Error>> {
-    let next_pending =
-        decimal_pending_after(cursor, pending_for).map_err(crate::V2Funded::Accounting)?;
-    let token = match cursor.preflight(GrantRequest {
-        event: cursor.pending().clone(),
-        next_pending,
-        work: 1,
-        results: 0,
-        projection: 0,
-        sizes: alloc::vec![],
-    }) {
-        PreflightOutcome::Ready(token) => token,
-        PreflightOutcome::Stopped(stop) => {
-            return Err(crate::V2Funded::Accounting(DecimalV2Error::Preflight(stop)))
-        }
-    };
-    match cursor.commit(token) {
-        AdmissionResult::Granted(_) => Ok(()),
-        stopped => Err(crate::V2Funded::Accounting(DecimalV2Error::Admission(
-            stopped,
-        ))),
-    }
-}
-
-#[allow(clippy::result_large_err)]
 fn decimal_arithmetic_v2<E>(
     operation: crate::IntegerArithmetic<'_>,
     cursor: &mut Cursor<'_>,
@@ -1482,24 +1454,20 @@ fn decimal_order_v2<E>(
     )
 }
 
+/// Divide `limit`-bounded powers of `prime` out of `value`: the quotient and
+/// the count of factors removed, at most `limit`. Each division is one
+/// provider division, so the schedule is the provider's own; this adds no
+/// grant.
 #[allow(clippy::result_large_err)]
-fn split_decimal_loss_factor<E>(
-    value: &Integer,
+fn split_decimal_factor<E>(
+    value: Integer,
     prime: u32,
     limit: u64,
     cursor: &mut Cursor<'_>,
     pending_for: &mut impl FnMut(u64) -> EventDescriptor,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<(Integer, u64), crate::V2Funded<E, DecimalV2Error>> {
-    decimal_work_tick(cursor, pending_for)?;
-    let mut remaining =
-        crate::reserve_integer_copy_v2_with_funding(value, cursor, &mut *pending_for, before)
-            .map_err(|error| match error {
-                crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-                crate::V2Funded::Accounting(error) => {
-                    crate::V2Funded::Accounting(DecimalV2Error::IntegerSeam(error))
-                }
-            })?;
+    let mut remaining = value;
     if remaining.is_zero() {
         return Ok((remaining, 0));
     }
@@ -1509,28 +1477,18 @@ fn split_decimal_loss_factor<E>(
     powers[0] = Some((Integer::from(i64::from(prime)), 1));
     let mut count = 0_u64;
     loop {
-        decimal_work_tick(cursor, pending_for)?;
         let (power, width) = powers[len - 1].as_ref().expect("ladder is nonempty");
         if *width > limit - count {
             break;
         }
-        let (quotient, remainder) =
-            crate::evaluate_integer_division_pair_unretained_v2_with_funding(
-                crate::division::DivisionProfile::Truncating,
-                &remaining,
-                power,
-                &crate::IntegerDomain::Mathematical,
-                cursor,
-                &mut *pending_for,
-                before,
-            )
-            .map_err(|error| match error {
-                crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-                crate::V2Funded::Accounting(error) => {
-                    crate::V2Funded::Accounting(DecimalV2Error::IntegerDivision(error))
-                }
-            })?;
-        decimal_work_tick(cursor, pending_for)?;
+        let (quotient, remainder) = decimal_divide_pair(
+            crate::division::DivisionProfile::Truncating,
+            &remaining,
+            power,
+            cursor,
+            pending_for,
+            before,
+        )?;
         if !remainder.is_zero() {
             break;
         }
@@ -1541,6 +1499,9 @@ fn split_decimal_loss_factor<E>(
         let next_width = width
             .checked_mul(2)
             .ok_or_else(|| crate::V2Funded::Accounting(DecimalV2Error::SizeOverflow))?;
+        if next_width > limit - count {
+            break;
+        }
         let next_power = decimal_arithmetic_v2(
             crate::IntegerArithmetic::Multiply(power, power),
             cursor,
@@ -1555,28 +1516,18 @@ fn split_decimal_loss_factor<E>(
     }
 
     for index in (0..len).rev() {
-        decimal_work_tick(cursor, pending_for)?;
         let (power, width) = powers[index].as_ref().expect("ladder entries are dense");
         if *width > limit - count {
             continue;
         }
-        let (quotient, remainder) =
-            crate::evaluate_integer_division_pair_unretained_v2_with_funding(
-                crate::division::DivisionProfile::Truncating,
-                &remaining,
-                power,
-                &crate::IntegerDomain::Mathematical,
-                cursor,
-                &mut *pending_for,
-                before,
-            )
-            .map_err(|error| match error {
-                crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-                crate::V2Funded::Accounting(error) => {
-                    crate::V2Funded::Accounting(DecimalV2Error::IntegerDivision(error))
-                }
-            })?;
-        decimal_work_tick(cursor, pending_for)?;
+        let (quotient, remainder) = decimal_divide_pair(
+            crate::division::DivisionProfile::Truncating,
+            &remaining,
+            power,
+            cursor,
+            pending_for,
+            before,
+        )?;
         if remainder.is_zero() {
             remaining = quotient;
             count = count
@@ -1587,6 +1538,36 @@ fn split_decimal_loss_factor<E>(
     Ok((remaining, count))
 }
 
+/// The quotient and remainder of one integer division on the cursor, with the
+/// provider's own division schedule.
+#[allow(clippy::result_large_err)]
+fn decimal_divide_pair<E>(
+    profile: crate::division::DivisionProfile,
+    dividend: &Integer,
+    divisor: &Integer,
+    cursor: &mut Cursor<'_>,
+    pending_for: &mut impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<(Integer, Integer), crate::V2Funded<E, DecimalV2Error>> {
+    crate::evaluate_integer_division_pair_unretained_v2_with_funding(
+        profile,
+        dividend,
+        divisor,
+        &crate::IntegerDomain::Mathematical,
+        cursor,
+        pending_for,
+        before,
+    )
+    .map_err(|error| match error {
+        crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
+        crate::V2Funded::Accounting(error) => {
+            crate::V2Funded::Accounting(DecimalV2Error::IntegerDivision(error))
+        }
+    })
+}
+
+/// The reduced exact value `coefficient / 10^scale` with its power of ten kept
+/// as exponents, from the provider divisions of the factor ladders alone.
 #[allow(clippy::result_large_err)]
 fn decimal_loss_exact_v2<E>(
     coefficient: &Integer,
@@ -1595,7 +1576,6 @@ fn decimal_loss_exact_v2<E>(
     pending_for: &mut impl FnMut(u64) -> EventDescriptor,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<ExactLossValue, crate::V2Funded<E, DecimalV2Error>> {
-    decimal_work_tick(cursor, pending_for)?;
     if coefficient.is_zero() {
         return Ok(ExactLossValue {
             numerator: Integer::zero(),
@@ -1604,10 +1584,17 @@ fn decimal_loss_exact_v2<E>(
             fives: 0,
         });
     }
+    let copy = crate::reserve_integer_copy_v2_with_funding(coefficient, cursor, &mut *pending_for, before)
+        .map_err(|error| match error {
+            crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
+            crate::V2Funded::Accounting(error) => {
+                crate::V2Funded::Accounting(DecimalV2Error::IntegerSeam(error))
+            }
+        })?;
     let (numerator, cancelled_twos) =
-        split_decimal_loss_factor(coefficient, 2, scale, cursor, pending_for, before)?;
+        split_decimal_factor(copy, 2, scale, cursor, pending_for, before)?;
     let (numerator, cancelled_fives) =
-        split_decimal_loss_factor(&numerator, 5, scale, cursor, pending_for, before)?;
+        split_decimal_factor(numerator, 5, scale, cursor, pending_for, before)?;
     Ok(ExactLossValue {
         numerator,
         cofactor: Integer::one(),
