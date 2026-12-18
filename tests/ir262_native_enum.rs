@@ -60,7 +60,7 @@ fn cursor_enum_comparison_preflights_both_identities_and_commits_only_result() {
     );
     let snapshot = cursor.snapshot();
     assert_eq!(snapshot.consumed(LimitKind::ValueOccurrences), Some(2));
-    assert_eq!(snapshot.consumed(LimitKind::ResultUnits), Some(0));
+    assert_eq!(snapshot.consumed(LimitKind::ResultUnits), Some(1));
     assert_eq!(snapshot.consumed(LimitKind::WorkUnits), Some(0));
 
     let mut short = SelectedAccount::new(limits(1, 1), successor(0)).unwrap();

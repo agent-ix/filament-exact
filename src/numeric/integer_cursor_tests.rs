@@ -71,7 +71,7 @@ fn limb_sized(limbs: usize) -> Integer {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
 fn dispatcher_keeps_in_range_extremes_native_with_no_work() {
     // i128::MAX + 0 and i128::MIN + 0 fit: 127 and 128 magnitude bits, so the
     // add size is max(bits)+1 = 128 / 129 and the result is one stored R.
@@ -95,7 +95,7 @@ fn dispatcher_keeps_in_range_extremes_native_with_no_work() {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
 fn dispatcher_promotes_past_the_native_boundary_without_routine_work() {
     // MAX+1 = 2^127 (128 bits), MIN-1 = -(2^127)-1 (size max(128,1)+1 = 129),
     // -MIN = 2^127 (size 128). Four limbs: envelope 5*4+6 = 26 W-updates and 20
@@ -127,7 +127,7 @@ fn dispatcher_promotes_past_the_native_boundary_without_routine_work() {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
 fn dispatcher_multiplies_min_by_minus_one_through_the_span_schedule() {
     // -2^127 * -1 overflows i128: n=4, m=1 digits, A=6, cross=4,
     // envelope 2*6+4 = 16 (ordinary), 24 bytes. The span grant is one W; the
@@ -167,7 +167,7 @@ fn account_zero_work() -> SelectedAccount {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
 fn dispatcher_native_multiply_pays_no_work() {
     let left = Integer::from(i64::MAX);
     let right = Integer::from(2_i64);
@@ -185,7 +185,7 @@ fn dispatcher_native_multiply_pays_no_work() {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
 fn dispatcher_denies_result_outside_bound_before_any_grant() {
     let bound = IntegerInterval::new(Integer::from(0_i64), Integer::from(10_i64))
         .expect("non-empty interval");
@@ -225,7 +225,7 @@ fn account_for_result() -> SelectedAccount {
 }
 
 #[test]
-#[trace("FR-396-AC-2", "FR-396-AC-9", "FR-418-AC-9")]
+#[trace("FR-396-AC-2", "FR-396-AC-9")]
 fn large_negate_has_ordinary_and_bulk_boundaries_with_one_short_grants() {
     // 50 limbs: envelope 5*50+6 = 256 and 204 bytes are ordinary: W=0.
     let ordinary = limb_sized(50);
@@ -285,7 +285,7 @@ fn large_negate_has_ordinary_and_bulk_boundaries_with_one_short_grants() {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-9")]
+#[trace("FR-418-AC-2")]
 fn one_short_integer_bits_denies_native_and_promoted_before_commit() {
     // Negating i128::MIN is a 128-bit size; 127 is one short and 128 is exact.
     let min = Integer::from(i128::MIN);
@@ -314,8 +314,8 @@ fn one_short_integer_bits_denies_native_and_promoted_before_commit() {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-9")]
-fn comparisons_match_reference_values_and_issue_no_result() {
+#[trace("FR-418-AC-2")]
+fn comparisons_match_reference_values_and_retain_one_result() {
     use OrderingOperator::{Greater, GreaterOrEqual, Less, LessOrEqual};
 
     let min = Integer::from(i128::MIN);
@@ -342,7 +342,7 @@ fn comparisons_match_reference_values_and_issue_no_result() {
             .expect("ordinary comparison");
         assert_eq!(got, expected, "{left:?} {operator:?} {right:?}");
         assert_eq!(paid(&cursor, LimitKind::WorkUnits), Some(0));
-        assert_eq!(paid(&cursor, LimitKind::ResultUnits), Some(0));
+        assert_eq!(paid(&cursor, LimitKind::ResultUnits), Some(1));
 
         // The native entry covers only operands within i128; beyond-range ones
         // are handed to the size-derived path.
@@ -352,7 +352,7 @@ fn comparisons_match_reference_values_and_issue_no_result() {
             Ok(native) => {
                 assert_eq!(native, expected);
                 assert_eq!(paid(&cursor, LimitKind::WorkUnits), Some(0));
-                assert_eq!(paid(&cursor, LimitKind::ResultUnits), Some(0));
+                assert_eq!(paid(&cursor, LimitKind::ResultUnits), Some(1));
             }
             Err(error) => {
                 assert_eq!(error, IntegerV2Error::NativeFallbackRequired);
@@ -363,7 +363,7 @@ fn comparisons_match_reference_values_and_issue_no_result() {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-9")]
+#[trace("FR-418-AC-2")]
 fn ordering_one_short_integer_bits_denies_before_any_grant() {
     let min = Integer::from(i128::MIN);
     let max = Integer::from(i128::MAX);
@@ -399,7 +399,7 @@ fn division_next(ordinal: u64) -> EventDescriptor {
 }
 
 #[test]
-#[trace("FR-396-AC-11", "FR-418-AC-2", "FR-418-AC-9")]
+#[trace("FR-396-AC-11", "FR-418-AC-2")]
 fn division_by_zero_is_undefined_before_any_grant() {
     let domain = IntegerDomain::Mathematical;
     let seven = Integer::from(7_i64);
@@ -439,7 +439,7 @@ fn division_by_zero_is_undefined_before_any_grant() {
 }
 
 #[test]
-#[trace("FR-396-AC-11", "FR-418-AC-2", "FR-418-AC-9")]
+#[trace("FR-396-AC-11", "FR-418-AC-2")]
 fn division_of_the_minimum_by_minus_one_promotes_exactly() {
     let domain = IntegerDomain::Mathematical;
     let min = Integer::from(i128::MIN);
@@ -469,8 +469,8 @@ fn division_of_the_minimum_by_minus_one_promotes_exactly() {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-9")]
-fn boolean_connectives_issue_no_result_and_match_truth_tables() {
+#[trace("FR-418-AC-2")]
+fn boolean_connectives_retain_one_result_and_match_truth_tables() {
     use BooleanConnective::{And, Implies, Not, Or};
     let cases = [
         (And(true, false), false),
@@ -482,13 +482,13 @@ fn boolean_connectives_issue_no_result_and_match_truth_tables() {
         (Not(false), true),
     ];
     for (connective, expected) in cases {
-        let mut account = open_account(EventKind::ResultRetention, None, limits(0, 0, u64::MAX));
+        let mut account = open_account(EventKind::ResultRetention, None, limits(0, 1, u64::MAX));
         let mut cursor = account.cursor();
         assert_eq!(
             evaluate_boolean_v2(connective, &mut cursor, next()),
             Ok(expected)
         );
-        assert_eq!(paid(&cursor, LimitKind::ResultUnits), Some(0));
+        assert_eq!(paid(&cursor, LimitKind::ResultUnits), Some(1));
         assert_eq!(paid(&cursor, LimitKind::WorkUnits), Some(0));
         assert_eq!(cursor.pending().stream_ordinal, 1);
     }

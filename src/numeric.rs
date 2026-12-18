@@ -460,9 +460,8 @@ pub enum DivisionV2Error {
     SizeOverflow,
 }
 
-/// Results issued by an integer arithmetic grant: its value is a stored
-/// result. Operations that only return a Boolean issue none; the owner that
-/// stores the value pays.
+/// Results issued by an integer arithmetic grant: the `result-retention`
+/// event row of the accounting standard.
 const ARITHMETIC_RESULTS: u64 = 1;
 
 fn commit_v2_result_retention(
@@ -979,7 +978,7 @@ pub fn evaluate_boolean_v2(
         BooleanConnective::Implies(left, right) => !left || right,
         BooleanConnective::Not(operand) => !operand,
     };
-    commit_v2_result_retention(cursor, next_pending, 0, Vec::new())?;
+    commit_v2_result_retention(cursor, next_pending, 1, Vec::new())?;
     Ok(result)
 }
 
@@ -1058,7 +1057,7 @@ pub fn evaluate_integer_ordering_native_v2(
     let token = preflight_v2_result_retention(
         cursor,
         next_pending,
-        0,
+        1,
         alloc::vec![SizeIncrement {
             kind: LimitKind::IntegerBits,
             amount: left.magnitude_bits().max(right.magnitude_bits()),
@@ -1098,7 +1097,7 @@ pub fn evaluate_integer_add_subtract_v2(
 /// and bulk operands use the add/subtract capacity and compute schedule, since
 /// negation is subtraction from zero over the operand's limbs; the semantic
 /// size is the operand's own bit count.
-#[implements("FR-396-AC-2", "FR-396-AC-9", "FR-418-AC-2", "FR-418-AC-9")]
+#[implements("FR-396-AC-2", "FR-396-AC-9", "FR-418-AC-2")]
 #[doc(hidden)]
 pub fn evaluate_integer_negate_v2(
     operand: &Integer,
@@ -1122,7 +1121,7 @@ pub fn evaluate_integer_negate_v2(
 /// location of the cursor's pending (or continuation) descriptor, with its
 /// bound checked after the product. Native fallback is decided before any
 /// grant is committed.
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-4")]
 #[doc(hidden)]
 pub fn evaluate_integer_arithmetic_v2(
     operation: IntegerArithmetic<'_>,
@@ -1361,10 +1360,10 @@ pub fn evaluate_integer_ordering_v2(
             return Err(IntegerV2Error::CancellationObserved);
         }
         let ordering = ordering.map_err(|_| IntegerV2Error::CancellationObserved)?;
-        commit_v2_result_retention(cursor, next_pending, 0, Vec::new())?;
+        commit_v2_result_retention(cursor, next_pending, 1, Vec::new())?;
         Ok(operator.holds(ordering))
     } else {
-        let token = preflight_v2_result_retention(cursor, next_pending, 0, sizes)?;
+        let token = preflight_v2_result_retention(cursor, next_pending, 1, sizes)?;
         let ordering = left.cmp(right);
         match cursor.commit(token) {
             AdmissionResult::Granted(_) => Ok(operator.holds(ordering)),
@@ -2216,7 +2215,7 @@ mod tests {
 
     #[test]
     #[trace("FR-418-AC-2", "FR-418-AC-9")]
-    fn boolean_v2_issues_no_result_and_no_work_debit() {
+    fn boolean_v2_retains_result_without_work_debit() {
         let mut account = v2_result_cursor(0, 1);
         let mut cursor = account.cursor();
 
@@ -2229,7 +2228,7 @@ mod tests {
 
         assert!(!result);
         assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
-        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
     }
 
     #[test]
@@ -2251,7 +2250,7 @@ mod tests {
 
         assert!(result);
         assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
-        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
         assert_eq!(cursor.snapshot().consumed(LimitKind::IntegerBits), Some(2));
     }
 

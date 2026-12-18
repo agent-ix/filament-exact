@@ -154,7 +154,7 @@ pub fn compare_native_enum(
 ///
 /// Declaration and ordering checks retain their existing ill-typed behavior and
 /// happen before admission. The two enum operands require a ValueOccurrences
-/// high-water mark of two; the Boolean result is returned with R=0 and W=0: the owner that stores it pays R.
+/// high-water mark of two; the Boolean result is then committed with R=1 and W=0.
 /// The caller supplies the fixed continuation descriptor for the next stream slot.
 #[implements("FR-407-AC-7", "FR-418-AC-2", "FR-418-AC-9")]
 pub fn compare_native_enum_v2(
@@ -186,7 +186,7 @@ pub fn compare_native_enum_v2(
         event: cursor.pending().clone(),
         next_pending: next_pending(next_ordinal),
         work: 0,
-        results: 0,
+        results: 1,
         projection: 0,
         sizes: alloc::vec![SizeIncrement {
             kind: LimitKind::ValueOccurrences,
