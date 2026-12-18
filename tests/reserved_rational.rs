@@ -56,7 +56,9 @@ impl Reservation for Provision {
             self.cause = Some(Cause::Storage);
             return Err(ReservationDenied);
         }
-        self.blocks[index] = bytes;
+        if let Some(slot) = self.blocks.get_mut(index) {
+            *slot = bytes;
+        }
         self.remaining -= bytes;
         self.admitted += bytes;
         Ok(())
@@ -254,7 +256,7 @@ fn every_real_allocation_is_reserved_and_each_denial_releases_temporaries() {
 }
 
 #[test]
-#[trace("FR-416-AC-2", "FR-416-AC-4", "FR-418-AC-9")]
+#[trace("FR-416-AC-2", "FR-416-AC-4")]
 fn v2_euclidean_kernel_returns_reduced_canonical_values() {
     let factor = (BigInt::one() << 384_usize) + BigInt::from(29);
     let cases = [
@@ -339,7 +341,7 @@ fn rational_limits(work: u64, results: u64) -> ScalarLimits {
 }
 
 #[test]
-#[trace("FR-416-AC-2", "FR-416-AC-4", "FR-418-AC-2", "FR-418-AC-9")]
+#[trace("FR-416-AC-2", "FR-416-AC-4", "FR-418-AC-2")]
 fn v2_rational_cursor_admits_capacity_compute_and_result_in_order() {
     let one = Integer::one();
     let expected_next = EventDescriptor {
@@ -523,7 +525,7 @@ fn product_fixture() -> (Rational, Rational, BigInt, BigInt, u64) {
 }
 
 #[test]
-#[trace("FR-416-AC-2", "FR-418-AC-2", "FR-418-AC-9")]
+#[trace("FR-416-AC-2", "FR-418-AC-2")]
 fn v2_rational_arithmetic_bulk_gcd_grants_exact_and_one_short() {
     let (left, right, numerator, denominator, grants) = product_fixture();
     let operation = RationalArithmetic::Multiply(&left, &right);
@@ -577,7 +579,7 @@ fn v2_rational_arithmetic_bulk_gcd_grants_exact_and_one_short() {
 }
 
 #[test]
-#[trace("FR-418-AC-4", "FR-418-AC-9")]
+#[trace("FR-418-AC-4")]
 fn v2_rational_arithmetic_zero_divisor_is_undefined_before_any_grant() {
     let one = rational(&BigInt::from(1), &BigInt::from(2));
     let zero = Rational::from_integer(Integer::zero());
@@ -603,7 +605,7 @@ fn v2_rational_arithmetic_zero_divisor_is_undefined_before_any_grant() {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-9")]
+#[trace("FR-418-AC-2")]
 fn v2_rational_arithmetic_equivalent_fractions_give_equal_values() {
     let half = rational(&BigInt::from(1), &BigInt::from(2));
     let third = rational(&BigInt::from(1), &BigInt::from(3));
@@ -638,7 +640,7 @@ fn v2_rational_arithmetic_equivalent_fractions_give_equal_values() {
 }
 
 #[test]
-#[trace("FR-416-AC-4", "FR-418-AC-9")]
+#[trace("FR-416-AC-4")]
 fn v2_rational_arithmetic_observes_cancellation_during_normalization() {
     // 65-bit parts make the unreduced product exceed the native range, so the
     // kernel requests storage and polls cancellation.
@@ -675,7 +677,7 @@ fn v2_rational_arithmetic_observes_cancellation_during_normalization() {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
 fn v2_rational_arithmetic_domain_refusal_precedes_result_retention() {
     let half = rational(&BigInt::from(1), &BigInt::from(2));
     let domain = RationalDomain::new(
@@ -699,6 +701,147 @@ fn v2_rational_arithmetic_domain_refusal_precedes_result_retention() {
         outcome,
         Outcome::Refused(Refusal::RationalOutOfDomain { .. })
     ));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+    assert_eq!(cursor.pending().kind, EventKind::ResultRetention);
+}
+
+/// Cancels the shared handle on its `at`-th storage request.
+struct CancelAtRequest {
+    cancel: Cancel,
+    at: usize,
+    seen: usize,
+}
+
+impl Reservation for CancelAtRequest {
+    fn reserve(&mut self, _bytes: usize) -> Result<(), ReservationDenied> {
+        if self.seen == self.at {
+            self.cancel.cancel(CancelCause::Deadline);
+        }
+        self.seen += 1;
+        Ok(())
+    }
+}
+
+fn large_multiply_fixture() -> (Rational, Rational, BigInt, BigInt) {
+    let part = |bits: usize, offset: u32| (BigInt::one() << bits) + BigInt::from(offset);
+    let (a, b) = (part(200, 1), part(201, 3));
+    let (c, d) = (part(202, 5), part(199, 9));
+    (rational(&a, &b), rational(&c, &d), &a * &c, &b * &d)
+}
+
+fn gcd_grants(operation: RationalArithmetic<'_>) -> u64 {
+    arithmetic_next(operation).stream_ordinal - 1
+}
+
+#[test]
+#[trace("FR-416-AC-2", "FR-418-AC-2")]
+fn v2_rational_arithmetic_large_parts_grant_exact_and_one_short() {
+    let (left, right, numerator, denominator) = large_multiply_fixture();
+    let operation = RationalArithmetic::Multiply(&left, &right);
+    let grants = gcd_grants(operation);
+    let bits = rational_arithmetic_bits(operation)
+        .to_u64()
+        .expect("bounded");
+    assert!(bits > 128);
+
+    let mut account = SelectedAccount::new(rational_limits(grants, 1), rational_gcd_event(0))
+        .expect("valid GCD cursor");
+    let mut cursor = account.cursor();
+    let mut reservation = Provision::new(usize::MAX);
+    let outcome = evaluate_rational_arithmetic_v2(
+        operation,
+        None,
+        &mut cursor,
+        arithmetic_next(operation),
+        &mut reservation,
+    )
+    .expect("exact grants and shared scratch capacity");
+    let Outcome::Completed(value) = outcome else {
+        panic!("expected a completed rational");
+    };
+    let divisor = numerator.gcd(&denominator);
+    assert_eq!(
+        (
+            BigInt::from(value.numerator().as_big().clone()),
+            BigInt::from(value.denominator().as_big().clone())
+        ),
+        (&numerator / &divisor, &denominator / &divisor)
+    );
+    assert!(reservation.admitted > 16);
+    assert!(reservation.admitted as u64 <= Rational::v2_gcd_capacity_bytes(bits).expect("bounded"));
+
+    let mut account = SelectedAccount::new(rational_limits(grants - 1, 1), rational_gcd_event(0))
+        .expect("valid GCD cursor");
+    let mut cursor = account.cursor();
+    assert!(matches!(
+        evaluate_rational_arithmetic_v2(
+            operation,
+            None,
+            &mut cursor,
+            arithmetic_next(operation),
+            &mut Provision::new(usize::MAX),
+        ),
+        Err(RationalArithmeticV2Error::Normalization(
+            RationalV2Error::Admission(AdmissionResult::Denied(_))
+        ))
+    ));
+    assert_eq!(
+        cursor.snapshot().consumed(LimitKind::WorkUnits),
+        Some(grants - 1)
+    );
+    assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+}
+
+#[test]
+#[trace("FR-416-AC-4", "FR-418-AC-2")]
+fn v2_rational_arithmetic_cancellation_inside_the_gcd_loop_is_observed() {
+    let (left, right, _, _) = large_multiply_fixture();
+    let operation = RationalArithmetic::Multiply(&left, &right);
+    let grants = gcd_grants(operation);
+
+    // Count the storage requests of an uncancelled run, then cancel halfway:
+    // far past the cross products, inside the Euclidean loop.
+    let mut account =
+        SelectedAccount::new(rational_limits(grants, 1), rational_gcd_event(0)).expect("cursor");
+    let mut cursor = account.cursor();
+    let mut counting = Provision::new(usize::MAX);
+    evaluate_rational_arithmetic_v2(
+        operation,
+        None,
+        &mut cursor,
+        arithmetic_next(operation),
+        &mut counting,
+    )
+    .expect("uncancelled run");
+    assert!(counting.attempts > 20, "attempts {}", counting.attempts);
+
+    let cancel = Cancel::new();
+    let mut account = SelectedAccount::new(rational_limits(grants, 1), rational_gcd_event(0))
+        .expect("cursor")
+        .with_cancel(cancel.clone());
+    let mut cursor = account.cursor();
+    let mut reservation = CancelAtRequest {
+        cancel,
+        at: counting.attempts / 2,
+        seen: 0,
+    };
+    assert!(matches!(
+        evaluate_rational_arithmetic_v2(
+            operation,
+            None,
+            &mut cursor,
+            arithmetic_next(operation),
+            &mut reservation,
+        ),
+        Err(RationalArithmeticV2Error::Normalization(
+            RationalV2Error::CancellationObserved
+        ))
+    ));
+    assert!(reservation.seen > reservation.at);
+    assert_eq!(
+        cursor.snapshot().consumed(LimitKind::WorkUnits),
+        Some(grants)
+    );
     assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
     assert_eq!(cursor.pending().kind, EventKind::ResultRetention);
 }

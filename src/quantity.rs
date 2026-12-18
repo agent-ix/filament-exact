@@ -527,7 +527,7 @@ pub fn compare_quantity_v2_schedule(
 /// [`Rational::compare_v2`], with no per-operation work debit; the result
 /// retention commits last. `pending_for(n)` names the slot `n` after it.
 #[doc(hidden)]
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-4")]
 #[allow(clippy::result_large_err)]
 pub fn compare_quantity_v2(
     operator: ComparisonOperator,
@@ -552,7 +552,7 @@ pub fn compare_quantity_v2(
 /// commits, so the two result units of the original charges are kept.
 /// `pending_for(n)` names the slot `n` after the second retention.
 #[doc(hidden)]
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[implements("FR-418-AC-2")]
 #[allow(clippy::result_large_err)]
 pub fn evaluate_quantity_arithmetic_v2(
     operation: QuantityArithmetic<'_>,
@@ -640,7 +640,7 @@ pub fn admit_quantity_result_v2_schedule(
 /// result retention; an admitted result retains last. `pending_for(n)` names
 /// the slot `n` after that retention.
 #[doc(hidden)]
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-4")]
 #[allow(clippy::result_large_err)]
 pub fn admit_quantity_result_v2(
     result: Quantity,

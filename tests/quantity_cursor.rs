@@ -119,7 +119,7 @@ fn oracle(left: &Rational, right: &Rational) -> Ordering {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-9")]
+#[trace("FR-418-AC-2")]
 fn ordinary_rational_ordering_adds_no_work_and_retains_once() {
     let (left, right) = (small(1, 2), small(1, 3));
     let schedule = left.order_v2_schedule(&right).expect("schedule");
@@ -140,7 +140,7 @@ fn ordinary_rational_ordering_adds_no_work_and_retains_once() {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-9")]
+#[trace("FR-418-AC-2")]
 fn ordinary_rational_ordering_denials_leave_nothing_spent() {
     let (left, right) = (small(1, 2), small(1, 3));
     // Result retention one short.
@@ -176,7 +176,7 @@ fn ordinary_rational_ordering_denials_leave_nothing_spent() {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-9")]
+#[trace("FR-418-AC-2")]
 fn large_rational_ordering_grants_exact_and_one_short() {
     let (left, right) = large_pair();
     let schedule = left.order_v2_schedule(&right).expect("schedule");
@@ -212,7 +212,7 @@ fn large_rational_ordering_grants_exact_and_one_short() {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-9")]
+#[trace("FR-418-AC-2")]
 fn equivalent_fractions_negatives_and_zero_order_exactly() {
     let run = |left: &Rational, right: &Rational| {
         let schedule = left.order_v2_schedule(right).expect("schedule");
@@ -237,7 +237,7 @@ fn equivalent_fractions_negatives_and_zero_order_exactly() {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-9")]
+#[trace("FR-418-AC-2")]
 fn large_rational_ordering_observes_cancellation_before_retention() {
     let (left, right) = large_pair();
     let schedule = left.order_v2_schedule(&right).expect("schedule");
@@ -255,7 +255,7 @@ fn large_rational_ordering_observes_cancellation_before_retention() {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
 fn quantity_compare_applies_the_operator_and_consumes_nothing_across_units() {
     let (left, right) = (quantity(small(1, 2), 1), quantity(small(1, 3), 1));
     let schedule = compare_quantity_v2_schedule(&left, &right).expect("schedule");
@@ -297,7 +297,7 @@ fn quantity_compare_applies_the_operator_and_consumes_nothing_across_units() {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-9")]
+#[trace("FR-418-AC-2")]
 fn large_quantity_compare_grants_exact_and_one_short() {
     let (a, b) = large_pair();
     let (left, right) = (quantity(a, 1), quantity(b, 1));
@@ -331,7 +331,7 @@ fn large_quantity_compare_grants_exact_and_one_short() {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-9")]
+#[trace("FR-418-AC-2")]
 fn quantity_arithmetic_keeps_both_result_units_and_the_exact_value() {
     let (left, right) = (quantity(small(1, 2), 1), quantity(small(1, 3), 1));
     let bits = filament_exact::rational_arithmetic_bits(filament_exact::RationalArithmetic::Add(
@@ -393,7 +393,7 @@ fn target(min: i64, max: i64, of: u8) -> QuantityResultInterval {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
 fn admission_refuses_with_the_target_before_result_retention() {
     let inside = quantity(small(5, 1), 1);
     let outside = quantity(small(11, 1), 1);
@@ -423,7 +423,7 @@ fn admission_refuses_with_the_target_before_result_retention() {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-9")]
+#[trace("FR-418-AC-2")]
 fn admission_of_a_large_result_pays_both_orderings_and_denies_one_short() {
     let (a, _) = large_pair();
     let interval = QuantityResultInterval::new(
@@ -476,7 +476,7 @@ fn admission_of_a_large_result_pays_both_orderings_and_denies_one_short() {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-9")]
+#[trace("FR-418-AC-2")]
 fn admission_in_another_unit_is_ill_typed_and_consumes_nothing() {
     let result = quantity(small(5, 1), 1);
     let interval = target(0, 10, 2);
@@ -496,7 +496,7 @@ fn admission_in_another_unit_is_ill_typed_and_consumes_nothing() {
 }
 
 #[test]
-#[trace("FR-418-AC-9")]
+#[trace("FR-418-AC-2")]
 fn prior_spend_stays_when_a_later_ordering_is_denied() {
     let (left, right) = (small(1, 2), small(1, 3));
     let entry = event(EventKind::ResultRetention, 0, None);

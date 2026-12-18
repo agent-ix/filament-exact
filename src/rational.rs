@@ -127,7 +127,7 @@ impl Rational {
     /// This is the reservation-only mathematical kernel. Accounted callers
     /// should use [`Self::new_v2`] so the work envelope and result retention
     /// are admitted through their canonical cursor.
-    #[implements("FR-416-AC-2", "FR-416-AC-4", "FR-418-AC-2", "FR-418-AC-9")]
+    #[implements("FR-416-AC-2", "FR-416-AC-4", "FR-418-AC-2")]
     pub fn new_v2_reserved(
         numerator: &Integer,
         denominator: &Integer,
@@ -172,7 +172,7 @@ impl Rational {
     /// cannot represent the full envelope and the caller must refuse before
     /// running the kernel.
     #[doc = "This planner is part of the unreleased v2 reference policy."]
-    #[implements("FR-416-AC-2", "FR-416-AC-4", "FR-418-AC-9")]
+    #[implements("FR-416-AC-2", "FR-416-AC-4")]
     pub const fn v2_gcd_work_units(max_operand_bits: u64) -> Option<u64> {
         let b = if max_operand_bits == 0 {
             1
@@ -203,7 +203,7 @@ impl Rational {
     /// buffers released before completion do not reduce it. `None` means the
     /// conservative bound cannot be represented by the host counters.
     #[doc = "This planner is part of the unreleased v2 reference policy."]
-    #[implements("FR-416-AC-2", "FR-416-AC-4", "FR-418-AC-9")]
+    #[implements("FR-416-AC-2", "FR-416-AC-4")]
     pub const fn v2_gcd_capacity_bytes(max_operand_bits: u64) -> Option<u64> {
         let b = if max_operand_bits == 0 {
             1
@@ -247,7 +247,8 @@ impl Rational {
     /// are admitted before entering the value-dependent Euclidean kernel; the
     /// result-retention event commits only after successful normalization.
     #[doc(hidden)]
-    #[implements("FR-416-AC-2", "FR-416-AC-4", "FR-418-AC-2", "FR-418-AC-9")]
+    #[implements("FR-416-AC-2", "FR-416-AC-4", "FR-418-AC-2")]
+    #[allow(clippy::result_large_err)]
     pub fn new_v2(
         numerator: &Integer,
         denominator: &Integer,
@@ -793,7 +794,7 @@ impl From<RationalV2Error> for RationalArithmeticV2Error {
 /// unreduced parts. A result outside `domain` is refused before result
 /// retention, which commits last.
 #[doc(hidden)]
-#[implements("FR-416-AC-2", "FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[implements("FR-416-AC-2", "FR-418-AC-2", "FR-418-AC-4")]
 #[allow(clippy::result_large_err)]
 pub fn evaluate_rational_arithmetic_v2(
     operation: crate::RationalArithmetic<'_>,
@@ -836,15 +837,44 @@ pub fn evaluate_rational_arithmetic_v2(
         return Err(RationalV2Error::CancellationObserved.into());
     }
 
-    let (numerator, denominator) = rational_arithmetic_parts_reserved(operation, reservation)
-        .map_err(RationalArithmeticV2Error::Arithmetic)?;
-    let value = run_rational_v2_kernel(
-        &numerator,
-        &denominator,
+    if cursor.observe_cancellation().is_some() {
+        return Err(RationalV2Error::CancellationObserved.into());
+    }
+    // The unreduced parts and the kernel share one guarded reservation, so
+    // both poll cancellation and draw on the one granted scratch capacity.
+    let mut guarded = RationalV2Reservation {
         cursor,
-        reservation,
+        inner: reservation,
         capacity_bytes,
-    )?;
+        requested_bytes: 0,
+        since_poll: 0,
+        cancelled: false,
+        capacity_exceeded: false,
+    };
+    let parts = rational_arithmetic_parts_reserved(operation, &mut guarded);
+    let mut parts_error = None;
+    let value = match parts {
+        Ok((numerator, denominator)) => {
+            Rational::new_v2_reserved(&numerator, &denominator, &mut guarded)
+                .map_err(RationalV2Error::Kernel)
+        }
+        Err(error) => {
+            parts_error = Some(error);
+            Err(RationalV2Error::Kernel(error.into()))
+        }
+    };
+    let (cancelled, capacity_exceeded) = (guarded.cancelled, guarded.capacity_exceeded);
+    let value = match value {
+        Ok(value) => value,
+        Err(_) if cancelled => return Err(RationalV2Error::CancellationObserved.into()),
+        Err(_) if capacity_exceeded => return Err(RationalV2Error::CapacityBoundExceeded.into()),
+        Err(_) if parts_error.is_some() => {
+            return Err(RationalArithmeticV2Error::Arithmetic(
+                parts_error.expect("checked above"),
+            ))
+        }
+        Err(error) => return Err(error.into()),
+    };
     if let Some(domain) = domain {
         if !domain.contains(&value) {
             return Ok(crate::Outcome::Refused(
@@ -902,6 +932,7 @@ fn rational_arithmetic_parts_reserved(
     })
 }
 
+#[allow(clippy::result_large_err)]
 fn rational_successor(
     cursor: &Cursor<'_>,
     kind: EventKind,
@@ -920,6 +951,7 @@ fn rational_successor(
     })
 }
 
+#[allow(clippy::result_large_err)]
 fn grant_rational_bulk_block(
     cursor: &mut Cursor<'_>,
     expected: EventKind,
@@ -955,6 +987,7 @@ fn grant_rational_bulk_block(
     }
 }
 
+#[allow(clippy::result_large_err)]
 pub(crate) fn commit_rational_result_retention(
     cursor: &mut Cursor<'_>,
     next_pending: EventDescriptor,
@@ -976,6 +1009,7 @@ pub(crate) fn commit_rational_result_retention(
     }
 }
 
+#[allow(clippy::result_large_err)]
 fn run_rational_v2_kernel(
     numerator: &Integer,
     denominator: &Integer,
@@ -998,7 +1032,6 @@ fn run_rational_v2_kernel(
     let value = Rational::new_v2_reserved(numerator, denominator, &mut guarded);
     let cancelled = guarded.cancelled;
     let capacity_exceeded = guarded.capacity_exceeded;
-    drop(guarded);
     match value {
         Ok(value) => Ok(value),
         Err(_) if cancelled => Err(RationalV2Error::CancellationObserved),
@@ -1080,7 +1113,7 @@ impl Rational {
     /// products are admitted before any is computed; a denial leaves earlier
     /// grants paid and no ordering.
     #[doc(hidden)]
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-4")]
     #[allow(clippy::result_large_err)]
     pub fn compare_v2(
         &self,
@@ -1797,7 +1830,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-416-AC-4", "FR-418-AC-9")]
+    #[trace("FR-416-AC-4")]
     fn v2_rational_normalization_observes_cancellation_in_the_kernel() {
         let cancel = crate::Cancel::new();
         let mut account =
