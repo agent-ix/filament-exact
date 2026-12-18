@@ -244,7 +244,8 @@ pub use division::{
     divide, divide_with_funding, modulo, modulo_with_funding, DivisionMember, DivisionProfile,
 };
 pub use equality::{
-    plan_equality, planned_equality, planned_equality_v2, planned_equality_v2_with_funding,
+    plan_equality, planned_equality, planned_equality_unretained_v2_with_funding, planned_equality_v2,
+    planned_equality_v2_with_funding,
     planned_equality_with_plan, planned_equality_with_plan_with_funding, EqualityEvaluation,
     EqualityPlan, EqualityV2Error,
 };

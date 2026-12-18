@@ -273,6 +273,41 @@ pub fn planned_equality_v2_with_funding<E>(
     mut next_pending: impl FnMut(u64) -> EventDescriptor,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<bool, V2Funded<E, EqualityV2Error>> {
+    let equal = planned_equality_walk_v2(left, right, cursor, &mut next_pending, before)?;
+    admit_event_v2(cursor, &mut next_pending, EventKind::ResultRetention, 0, 1)
+        .map_err(|error| V2Funded::Accounting(map_v2_equality_funding_error(error)))?;
+    Ok(equal)
+}
+
+/// [`planned_equality_v2_with_funding`] without the final result retention.
+///
+/// The walk, its visits, native requests, polls and stops are exactly those of
+/// the retaining entry. No `ResultRetention` is granted (R stays 0), so the
+/// cursor is left pending at the slot after the last visit, or at the entry
+/// slot when the root pair is decided without a child visit. The owner
+/// retains its own result once at that ordinal. A caller that compares many
+/// pairs under one result (closure identity, converted operands) uses this
+/// form for each pair.
+#[doc(hidden)]
+#[implements("FR-418-AC-2")]
+pub fn planned_equality_unretained_v2_with_funding<E>(
+    left: &Value,
+    right: &Value,
+    cursor: &mut Cursor<'_>,
+    mut next_pending: impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<bool, V2Funded<E, EqualityV2Error>> {
+    planned_equality_walk_v2(left, right, cursor, &mut next_pending, before)
+}
+
+/// The pair walk shared by the retaining and unretained entries.
+fn planned_equality_walk_v2<E>(
+    left: &Value,
+    right: &Value,
+    cursor: &mut Cursor<'_>,
+    next_pending: &mut impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<bool, V2Funded<E, EqualityV2Error>> {
     // The funding policy and the child admission both need the cursor, but
     // never at the same time: the walk calls them one after the other.
     let shared = RefCell::new(&mut *cursor);
@@ -284,7 +319,7 @@ pub fn planned_equality_v2_with_funding<E>(
     };
     let mut funding = Funding::new(&mut policy);
     let mut admit_child = || {
-        admit_structural_visit_v2(&mut shared.borrow_mut(), &mut next_pending).map_err(|error| {
+        admit_structural_visit_v2(&mut shared.borrow_mut(), &mut *next_pending).map_err(|error| {
             match error {
                 crate::ValueFundingError::Policy(failure) => {
                     crate::ValueFundingError::Policy(V2Policy::Admission(failure))
@@ -309,8 +344,6 @@ pub fn planned_equality_v2_with_funding<E>(
         Ok(plan) => plan.equal,
         Err(error) => return Err(map_v2_funded_failure(error)),
     };
-    admit_event_v2(cursor, &mut next_pending, EventKind::ResultRetention, 0, 1)
-        .map_err(|error| V2Funded::Accounting(map_v2_equality_funding_error(error)))?;
     Ok(equal)
 }
 
