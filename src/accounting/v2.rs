@@ -53,6 +53,9 @@ pub enum BulkPhase {
     IntegerArithmeticCompute,
     /// Additional workspace capacity for integer division and remainder.
     IntegerDivisionCapacity,
+    /// Additional temporary and retained workspace for deferred composite
+    /// evaluation, including one bounded ValueType map walk.
+    CompositeCapacity,
     /// Size-derived integer division/remainder reference work.
     IntegerDivision,
     /// Size-derived integer comparison reference work.

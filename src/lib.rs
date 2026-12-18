@@ -399,6 +399,8 @@ pub use triomphe::Arc as ValueArc;
 pub use v2_funded::V2Funded;
 pub use value::{
     evaluate_record, evaluate_tuple, evaluate_union, fill_slots, from_admitted_slots,
+    evaluate_record_v2_with_funding, CursorDeferred, CursorEvaluationError, CursorFieldExpression,
+    CursorValueOutcome,
     from_admitted_slots_with_funding, record, record_with_funding, retain_composite,
     retain_composite_with_funding, tuple, tuple_with_funding, union, union_with_funding, Component,
     CompositeValue, ConstructionCause, ConstructionRefusal, Deferred, EnumMember, EnumShape,
