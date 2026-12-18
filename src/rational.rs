@@ -84,6 +84,88 @@ impl Rational {
         Ok(Self::reduce(numerator, denominator))
     }
 
+    /// Normalize a rational with the v2 reference Euclidean reduction kernel.
+    ///
+    /// The caller must admit the v2 `RationalGcd` reference envelope before
+    /// entering this value-dependent algorithm. [`Self::v2_gcd_work_units`]
+    /// computes that envelope from the maximum operand bit length. Scratch and
+    /// output storage are still requested through `reservation`; this method
+    /// does not select a logical event locus or commit v2 work grants. A v2
+    /// owner must do those steps through its `Cursor` before calling here.
+    ///
+    /// This is an unreleased policy-specific entry point. The v1 constructor
+    /// and its current normalization schedule are unchanged.
+    #[doc = "This method is an unstable v2 reference kernel and has no wire guarantee."]
+    #[implements("FR-416-AC-2", "FR-416-AC-4", "FR-418-AC-2", "FR-418-AC-9")]
+    pub fn new_v2_reserved(
+        numerator: &Integer,
+        denominator: &Integer,
+        reservation: &mut (impl Reservation + ?Sized),
+    ) -> Result<Self, RationalReserveError> {
+        if denominator.is_zero() {
+            return Err(ZeroDenominator.into());
+        }
+
+        // QSL-4874's reference path is Euclid over non-negative magnitudes,
+        // using base-2 long division for each remainder.
+        let mut left = numerator.abs_reserved(reservation)?;
+        let mut right = denominator.abs_reserved(reservation)?;
+        while !right.is_zero() {
+            let divisor =
+                NonZeroInteger::try_from(&right).expect("positive Euclidean divisor is nonzero");
+            let (_, remainder) = left.div_mod_floor_reserved(divisor, reservation)?;
+            left = right;
+            right = remainder;
+        }
+
+        let divisor =
+            NonZeroInteger::try_from(&left).expect("a nonzero denominator gives a nonzero gcd");
+        let mut reduced_numerator = numerator.exact_div_reserved(divisor, reservation)?;
+        let mut reduced_denominator = denominator.exact_div_reserved(divisor, reservation)?;
+        if reduced_denominator.is_negative() {
+            let minus_one = Integer::from(-1_i64);
+            reduced_numerator = reduced_numerator.mul_reserved(&minus_one, reservation)?;
+            reduced_denominator = reduced_denominator.mul_reserved(&minus_one, reservation)?;
+        }
+        Ok(Self {
+            numerator: reduced_numerator,
+            denominator: reduced_denominator,
+        })
+    }
+
+    /// Number of v2 `RationalGcd` work grants for the reference envelope.
+    ///
+    /// `max_operand_bits` is the larger canonical magnitude bit length; zero
+    /// is treated as one. The reference contract grants one block per 256
+    /// bit-update slots in `64 * (b + 1)^3`. `None` means checked arithmetic
+    /// cannot represent the full envelope and the caller must refuse before
+    /// running the kernel.
+    #[doc = "This planner is part of the unreleased v2 reference policy."]
+    #[implements("FR-416-AC-2", "FR-416-AC-4", "FR-418-AC-9")]
+    pub const fn v2_gcd_work_units(max_operand_bits: u64) -> Option<u64> {
+        let b = if max_operand_bits == 0 {
+            1
+        } else {
+            max_operand_bits
+        };
+        let Some(width) = b.checked_add(1) else {
+            return None;
+        };
+        let Some(square) = width.checked_mul(width) else {
+            return None;
+        };
+        let Some(cube) = square.checked_mul(width) else {
+            return None;
+        };
+        let Some(slots) = cube.checked_mul(64) else {
+            return None;
+        };
+        let Some(rounded) = slots.checked_add(255) else {
+            return None;
+        };
+        Some(rounded / 256)
+    }
+
     /// Normalize borrowed `numerator/denominator`, admitting every temporary
     /// and result limb block through the caller's existing `reservation`.
     /// The result is reduced with a positive denominator; zero is `0/1`.

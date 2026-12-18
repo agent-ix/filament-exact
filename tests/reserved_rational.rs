@@ -249,6 +249,62 @@ fn every_real_allocation_is_reserved_and_each_denial_releases_temporaries() {
 }
 
 #[test]
+#[trace("FR-416-AC-2", "FR-416-AC-4", "FR-418-AC-9")]
+fn v2_euclidean_kernel_matches_v1_canonicalization_without_changing_it() {
+    let factor = (BigInt::one() << 384_usize) + BigInt::from(29);
+    let cases = [
+        (BigInt::from(0), BigInt::from(-21)),
+        (factor.clone(), &factor + 1),
+        (&factor * 35_u32, &factor * 77_u32),
+        (-(&factor * 35_u32), -(&factor * 77_u32)),
+    ];
+
+    for (numerator, denominator) in cases {
+        let (n, d) = (integer(&numerator), integer(&denominator));
+        let v1 = Rational::new(n.clone(), d.clone()).expect("v1 canonical value");
+        let v2 = Rational::new_v2_reserved(&n, &d, &mut Provision::new(usize::MAX))
+            .expect("v2 reference kernel value");
+        assert_eq!(v2, v1);
+    }
+
+    let zero = Integer::zero();
+    let huge = integer(&factor);
+    let mut reservation = Provision::new(usize::MAX);
+    assert_eq!(
+        Rational::new_v2_reserved(&huge, &zero, &mut reservation),
+        Err(RationalReserveError::ZeroDenominator(ZeroDenominator))
+    );
+    assert_eq!(reservation.attempts, 0, "zero denominator precedes scratch");
+}
+
+#[test]
+#[trace("FR-416-AC-2", "FR-416-AC-4")]
+fn v2_rational_gcd_envelope_uses_checked_256_slot_blocks() {
+    assert_eq!(Rational::v2_gcd_work_units(0), Some(2));
+    assert_eq!(Rational::v2_gcd_work_units(1), Some(2));
+    let b = 1_000_u64;
+    let slots = 64_u64 * (b + 1) * (b + 1) * (b + 1);
+    assert_eq!(Rational::v2_gcd_work_units(b), Some(slots.div_ceil(256)));
+    assert_eq!(Rational::v2_gcd_work_units(u64::MAX), None);
+}
+
+#[test]
+#[trace("FR-416-AC-4")]
+fn v2_rational_euclidean_kernel_preserves_typed_scratch_denial() {
+    let numerator = integer(&((BigInt::one() << 512_usize) + BigInt::from(31)));
+    let denominator = integer(&((BigInt::one() << 511_usize) + BigInt::from(17)));
+    let mut canceled = Provision::new(usize::MAX);
+    canceled.fail_at = Some(0);
+
+    assert_eq!(
+        Rational::new_v2_reserved(&numerator, &denominator, &mut canceled),
+        Err(RationalReserveError::Reserve(IntegerReserveError::Denied))
+    );
+    assert_eq!(canceled.attempts, 1);
+    assert_eq!(canceled.cause, Some(Cause::Cancelled));
+}
+
+#[test]
 #[trace("FR-416-AC-4")]
 fn owner_failure_conversion_preserves_typed_allocation_details() {
     for requested in [1, 16, usize::MAX] {
