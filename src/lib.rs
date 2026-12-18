@@ -212,10 +212,11 @@ pub use collection::{
 };
 pub use comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 pub use decimal::{
-    compare_shifted, evaluate_decimal, evaluate_decimal_with_funding, power_of_ten_bits,
+    compare_shifted, evaluate_decimal, evaluate_decimal_v2, evaluate_decimal_with_funding,
+    power_of_ten_bits,
     power_of_ten_bits_with_funding, sbits, sbits_with_funding, sdigits, sdigits_with_funding,
     Admitted, Decimal, DecimalLoss, DecimalOperation, DecimalRepresentation, DecimalResult,
-    DecimalType, Placed, Placement, RoundingMode,
+    DecimalType, DecimalV2Error, Placed, Placement, RoundingMode,
 };
 pub use decimal_membership::DecimalMembershipFailure;
 pub use division::{
@@ -231,11 +232,13 @@ pub use identity::{
 };
 pub use identity_copy::IdentityCopyError;
 pub use ieee::{
-    compare_ieee, compare_ieee_with_funding, convert_ieee_width, convert_ieee_width_with_funding,
-    evaluate_ieee, evaluate_ieee_with_funding, exact_to_ieee, exact_to_ieee_with_funding,
+    compare_ieee, compare_ieee_v2, compare_ieee_with_funding, convert_ieee_width,
+    convert_ieee_width_with_funding, evaluate_ieee, evaluate_ieee_v2,
+    evaluate_ieee_with_funding, exact_to_ieee, exact_to_ieee_with_funding,
     ieee_intrinsic_identities, ieee_to_exact, ieee_to_exact_with_funding, ExactScalar, FloatType,
     IeeeComparison, IeeeExact, IeeeExactLoss, IeeeFlag, IeeeFlags, IeeeOperand, IeeeOperation,
-    IeeeOperationKind, IeeeProvenance, IeeeResult, IeeeValue, IeeeWidth, IEEE_DEFINITION,
+    IeeeOperationKind, IeeeProvenance, IeeeResult, IeeeV2Error, IeeeValue, IeeeWidth,
+    IEEE_DEFINITION,
 };
 pub use integer::{
     BoundedInteger, EmptyInterval, Integer, IntegerCopyError, IntegerCopyFootprint,
