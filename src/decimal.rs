@@ -814,6 +814,9 @@ pub fn evaluate_decimal_v2(
     cursor: &mut Cursor<'_>,
     next_pending: EventDescriptor,
 ) -> Result<Outcome<DecimalResult>, DecimalV2Error> {
+    if target.lower().native().is_none() || target.upper().native().is_none() {
+        return Err(DecimalV2Error::ScheduleOpen);
+    }
     let (count, result_scale, input_bits, input_digits, output_bits, output_digits) =
         match operation {
             DecimalOperation::Add(left, right) | DecimalOperation::Subtract(left, right) => {
@@ -825,6 +828,17 @@ pub fn evaluate_decimal_v2(
                     .coefficient()
                     .magnitude_bits()
                     .max(right.coefficient().magnitude_bits());
+                if left.coefficient().native().is_none()
+                    || right.coefficient().native().is_none()
+                    || bits > 126
+                    || bits
+                        .checked_add(1)
+                        .map_or(true, |output_bits| output_bits > 126)
+                    || target.min_scale() != target.max_scale()
+                    || target.max_scale() != left.scale()
+                {
+                    return Err(DecimalV2Error::ScheduleOpen);
+                }
                 let digits = left
                     .coefficient()
                     .decimal_digits()
@@ -851,15 +865,23 @@ pub fn evaluate_decimal_v2(
                 let (left, right) = (left.representation(), right.representation());
                 let left_bits = left.coefficient().magnitude_bits();
                 let right_bits = right.coefficient().magnitude_bits();
-                let left_digits = left.coefficient().decimal_digits();
-                let right_digits = right.coefficient().decimal_digits();
+                let output_bits = left_bits
+                    .checked_add(right_bits)
+                    .ok_or(DecimalV2Error::SizeOverflow)?;
                 let scale = left
                     .scale()
                     .checked_add(right.scale())
                     .ok_or(DecimalV2Error::SizeOverflow)?;
-                let output_bits = left_bits
-                    .checked_add(right_bits)
-                    .ok_or(DecimalV2Error::SizeOverflow)?;
+                if left.coefficient().native().is_none()
+                    || right.coefficient().native().is_none()
+                    || output_bits > 126
+                    || target.min_scale() != target.max_scale()
+                    || target.max_scale() != scale
+                {
+                    return Err(DecimalV2Error::ScheduleOpen);
+                }
+                let left_digits = left.coefficient().decimal_digits();
+                let right_digits = right.coefficient().decimal_digits();
                 let output_digits = left_digits
                     .checked_add(right_digits)
                     .ok_or(DecimalV2Error::SizeOverflow)?;
@@ -886,10 +908,14 @@ pub fn evaluate_decimal_v2(
             DecimalOperation::Negate(value) | DecimalOperation::Round(value) => {
                 let representation = value.representation();
                 let bits = representation.coefficient().magnitude_bits();
-                let digits = representation.coefficient().decimal_digits();
-                if bits > 126 {
+                if representation.coefficient().native().is_none()
+                    || bits > 126
+                    || target.min_scale() != target.max_scale()
+                    || target.max_scale() != representation.scale()
+                {
                     return Err(DecimalV2Error::ScheduleOpen);
                 }
+                let digits = representation.coefficient().decimal_digits();
                 (1, representation.scale(), bits, digits, bits, digits)
             }
             DecimalOperation::Divide(_, _) => return Err(DecimalV2Error::ScheduleOpen),
@@ -2252,6 +2278,40 @@ mod tests {
             Err(DecimalV2Error::ScheduleOpen)
         );
         assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.pending().stream_ordinal, 0);
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn decimal_v2_rejects_non_native_coefficients_before_digit_measurement() {
+        let large: Integer = "340282366920938463463374607431768211456".parse().unwrap();
+        let left = Decimal::new(large.clone(), 0);
+        let right = Decimal::new(large, 0);
+        let target = DecimalType::new(integer(0), integer(10), 0, 0, RoundingMode::Exact).unwrap();
+        let next = EventDescriptor {
+            kind: crate::accounting_v2::EventKind::Span,
+            stream_ordinal: 1,
+            phase_block: None,
+            locus: crate::accounting_v2::EventLocus::RoutePosition {
+                route: 11,
+                ordinal: 1,
+            },
+        };
+        let mut account = v2_decimal_account(u64::MAX);
+        let mut cursor = account.cursor();
+        let mut result = None;
+        let allocation = allocation_counter::measure(|| {
+            result = Some(evaluate_decimal_v2(
+                DecimalOperation::Add(&left, &right),
+                &target,
+                &mut cursor,
+                next,
+            ));
+        });
+        assert_eq!(result, Some(Err(DecimalV2Error::ScheduleOpen)));
+        assert_eq!(allocation.count_total, 0);
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
         assert_eq!(cursor.pending().stream_ordinal, 0);
     }
 
