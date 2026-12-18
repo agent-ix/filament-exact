@@ -114,6 +114,7 @@ mod decimal;
 #[doc(hidden)]
 pub use decimal::kani_decimal;
 mod decimal_membership;
+mod decimal_order;
 mod division;
 mod drop_queue;
 mod equality;
@@ -157,6 +158,7 @@ mod node_rank;
 pub mod node_wire;
 mod numeric;
 mod numeric_membership;
+mod numeric_order;
 mod numeric_type_equality;
 mod outcome;
 mod quantity;
@@ -222,6 +224,9 @@ pub use decimal::{
     DecimalType, DecimalV2Error, Placed, Placement, RoundingMode,
 };
 pub use decimal_membership::DecimalMembershipFailure;
+pub use decimal_order::{
+    compare_decimals_v2, decimal_order_v2_schedule, DecimalOrderV2Error, DecimalOrderV2Schedule,
+};
 pub use division::{
     divide, divide_with_funding, modulo, modulo_with_funding, DivisionMember, DivisionProfile,
 };
@@ -310,6 +315,7 @@ pub use numeric::{
     IntegerArithmetic, IntegerV2Error, OrderedOperands, OrderingOperator, RationalArithmetic,
 };
 pub use integer_pow::{evaluate_integer_pow_v2, IntegerPowV2Error};
+pub use numeric_order::{order_numbers_v2, order_numbers_v2_first_event, OrderNumbersV2Error};
 pub use numeric_membership::{NumericMembershipFailure, NumericMembershipOperand};
 pub use numeric_type_equality::{NumericTypeEndpoint, NumericTypeEqualityFailure};
 pub use outcome::{
