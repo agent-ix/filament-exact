@@ -319,7 +319,8 @@ pub use quantity::{
     QuantityArithmetic, QuantityCarrier, QuantityResultInterval,
 };
 pub use rational::{
-    NonPositiveDenominatorBound, Rational, RationalDomain, RationalReserveError, RationalV2Error,
+    evaluate_rational_arithmetic_v2, NonPositiveDenominatorBound, Rational,
+    RationalArithmeticV2Error, RationalDomain, RationalReserveError, RationalV2Error,
     ZeroDenominator,
 };
 pub use reference::ObjectReference;
