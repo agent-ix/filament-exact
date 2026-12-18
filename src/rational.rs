@@ -787,6 +787,27 @@ fn push_rational_compute_phase(
     *phase_count += 1;
 }
 
+/// The size-derived grants of one rational arithmetic operation, before any
+/// grant is made.
+pub(crate) struct RationalArithmeticPlan {
+    capacity_bytes: usize,
+    capacity_blocks: u64,
+    phases: [RationalComputePhase; 11],
+    phase_count: usize,
+    sizes: alloc::vec::Vec<SizeIncrement>,
+}
+
+impl RationalArithmeticPlan {
+    /// The number of work grants: capacity blocks, then every compute block.
+    pub(crate) fn work_grants(&self) -> Option<u64> {
+        self.phases[..self.phase_count]
+            .iter()
+            .try_fold(self.capacity_blocks, |total, phase| {
+                total.checked_add(phase.blocks)
+            })
+    }
+}
+
 /// Admit all result/workspace capacity and compute phases for one rational
 /// arithmetic operation before entering its value-dependent kernels.
 #[implements("FR-418-AC-2")]
@@ -795,6 +816,16 @@ fn grant_rational_arithmetic_schedule(
     operation: crate::RationalArithmetic<'_>,
     cursor: &mut Cursor<'_>,
 ) -> Result<usize, RationalV2Error> {
+    let plan = plan_rational_arithmetic_schedule(operation)?;
+    grant_rational_arithmetic_plan(&plan, cursor, None)
+}
+
+/// Derive the grants of `operation` from its operand sizes.
+#[implements("FR-418-AC-2")]
+#[allow(clippy::result_large_err)]
+pub(crate) fn plan_rational_arithmetic_schedule(
+    operation: crate::RationalArithmetic<'_>,
+) -> Result<RationalArithmeticPlan, RationalV2Error> {
     use crate::RationalArithmetic;
 
     let (operand_bits, count) = match operation {
@@ -946,6 +977,34 @@ fn grant_rational_arithmetic_schedule(
             amount: count,
         },
     ];
+    Ok(RationalArithmeticPlan {
+        capacity_bytes,
+        capacity_blocks,
+        phases,
+        phase_count,
+        sizes,
+    })
+}
+
+/// Make the grants of `plan`. The last grant names `terminal` as the next
+/// pending event, or the result retention when there is none. Returns the
+/// canonical scratch capacity the kernel may request.
+#[implements("FR-418-AC-2")]
+#[allow(clippy::result_large_err)]
+pub(crate) fn grant_rational_arithmetic_plan(
+    plan: &RationalArithmeticPlan,
+    cursor: &mut Cursor<'_>,
+    terminal: Option<&EventDescriptor>,
+) -> Result<usize, RationalV2Error> {
+    let RationalArithmeticPlan {
+        capacity_bytes,
+        capacity_blocks,
+        phases,
+        phase_count,
+        sizes,
+    } = plan;
+    let (capacity_bytes, capacity_blocks, phase_count) =
+        (*capacity_bytes, *capacity_blocks, *phase_count);
 
     for block in 0..capacity_blocks {
         let (next_kind, next_block) = if block + 1 < capacity_blocks {
@@ -972,8 +1031,22 @@ fn grant_rational_arithmetic_schedule(
 
     for (index, phase) in phases[..phase_count].iter().enumerate() {
         for block in 0..phase.blocks {
+            let kind = EventKind::BulkCompute(phase.kind);
+            if let (true, Some(next)) = (
+                block + 1 == phase.blocks && index + 1 == phase_count,
+                terminal,
+            ) {
+                grant_rational_bulk_block_to(
+                    cursor,
+                    kind,
+                    block,
+                    next.clone(),
+                    alloc::vec::Vec::new(),
+                )?;
+                continue;
+            }
             let (next_kind, next_block) = if block + 1 < phase.blocks {
-                (EventKind::BulkCompute(phase.kind), Some(block + 1))
+                (kind, Some(block + 1))
             } else if let Some(next) = phases[index + 1..phase_count].first() {
                 (EventKind::BulkCompute(next.kind), Some(0))
             } else {
@@ -981,7 +1054,7 @@ fn grant_rational_arithmetic_schedule(
             };
             grant_rational_bulk_block(
                 cursor,
-                EventKind::BulkCompute(phase.kind),
+                kind,
                 block,
                 next_kind,
                 next_block,
@@ -1091,6 +1164,30 @@ fn evaluate_rational_arithmetic_v2_admitted(
     reservation: &mut (impl Reservation + ?Sized),
     guard_bytes: usize,
 ) -> Result<crate::Outcome<Rational>, RationalArithmeticV2Error> {
+    let outcome = run_rational_arithmetic_v2_admitted(
+        operation,
+        domain,
+        cursor,
+        reservation,
+        guard_bytes,
+    )?;
+    if matches!(outcome, crate::Outcome::Completed(_)) {
+        commit_rational_result_retention(cursor, next_pending)?;
+    }
+    Ok(outcome)
+}
+
+/// Run an admitted rational arithmetic operation to its value or domain
+/// refusal, without retaining a result.
+#[implements("FR-418-AC-2")]
+#[allow(clippy::result_large_err)]
+pub(crate) fn run_rational_arithmetic_v2_admitted(
+    operation: crate::RationalArithmetic<'_>,
+    domain: Option<&RationalDomain>,
+    cursor: &mut Cursor<'_>,
+    reservation: &mut (impl Reservation + ?Sized),
+    guard_bytes: usize,
+) -> Result<crate::Outcome<Rational>, RationalArithmeticV2Error> {
     if cursor.observe_cancellation().is_some() {
         return Err(RationalV2Error::CancellationObserved.into());
     }
@@ -1138,7 +1235,6 @@ fn evaluate_rational_arithmetic_v2_admitted(
             ));
         }
     }
-    commit_rational_result_retention(cursor, next_pending)?;
     Ok(crate::Outcome::Completed(value))
 }
 
@@ -1257,6 +1353,18 @@ fn grant_rational_bulk_block(
     next_block: Option<u64>,
     sizes: alloc::vec::Vec<SizeIncrement>,
 ) -> Result<(), RationalV2Error> {
+    let next_pending = rational_successor(cursor, next_kind, next_block)?;
+    grant_rational_bulk_block_to(cursor, expected, block, next_pending, sizes)
+}
+
+#[allow(clippy::result_large_err)]
+pub(crate) fn grant_rational_bulk_block_to(
+    cursor: &mut Cursor<'_>,
+    expected: EventKind,
+    block: u64,
+    next_pending: EventDescriptor,
+    sizes: alloc::vec::Vec<SizeIncrement>,
+) -> Result<(), RationalV2Error> {
     let pending = cursor.pending();
     if pending.kind != expected || pending.phase_block != Some(block) {
         return Err(RationalV2Error::CursorMismatch {
@@ -1266,7 +1374,6 @@ fn grant_rational_bulk_block(
             actual_phase_block: pending.phase_block,
         });
     }
-    let next_pending = rational_successor(cursor, next_kind, next_block)?;
     let token = match cursor.preflight(GrantRequest {
         event: pending.clone(),
         next_pending,
@@ -1480,6 +1587,30 @@ impl RationalOrderV2Schedule {
             .try_fold(1_u64, |total, (_, blocks)| total.checked_add(blocks))
     }
 
+    /// The event the cursor must be pending at before an ordering that
+    /// retains no result: [`EventKind::ScalarSize`] when ordinary, the first
+    /// bulk block otherwise.
+    #[doc(hidden)]
+    pub fn first_event_unretained(&self) -> (EventKind, Option<u64>) {
+        self.bulk_phases()
+            .next()
+            .map_or((EventKind::ScalarSize, None), |(kind, _)| {
+                (kind, Some(0))
+            })
+    }
+
+    /// The number of grants of an ordering that retains no result: one
+    /// size-only grant when ordinary, one per bulk block otherwise.
+    #[doc(hidden)]
+    pub fn grants_unretained(&self) -> Option<u64> {
+        if self.is_bulk() {
+            self.bulk_phases()
+                .try_fold(0_u64, |total, (_, blocks)| total.checked_add(blocks))
+        } else {
+            Some(1)
+        }
+    }
+
     fn bulk_phases(&self) -> impl Iterator<Item = (EventKind, u64)> + '_ {
         self.stages
             .iter()
@@ -1493,11 +1624,31 @@ impl RationalOrderV2Schedule {
     }
 
     #[allow(clippy::result_large_err)]
-    fn grant_bulk(&self, cursor: &mut Cursor<'_>) -> Result<(), RationalV2Error> {
+    fn grant_bulk(
+        &self,
+        cursor: &mut Cursor<'_>,
+        terminal: Option<&EventDescriptor>,
+    ) -> Result<(), RationalV2Error> {
         let phases: alloc::vec::Vec<(EventKind, u64)> = self.bulk_phases().collect();
         let mut first = true;
         for (index, &(kind, blocks)) in phases.iter().enumerate() {
             for block in 0..blocks {
+                if let (true, Some(next)) =
+                    (block + 1 == blocks && index + 1 == phases.len(), terminal)
+                {
+                    grant_rational_bulk_block_to(
+                        cursor,
+                        kind,
+                        block,
+                        next.clone(),
+                        if core::mem::take(&mut first) {
+                            self.sizes.clone()
+                        } else {
+                            alloc::vec::Vec::new()
+                        },
+                    )?;
+                    continue;
+                }
                 let (next_kind, next_block) = if block + 1 < blocks {
                     (kind, Some(block + 1))
                 } else if let Some(&(next, _)) = phases.get(index + 1) {
@@ -1636,7 +1787,7 @@ pub(crate) fn order_pairs_v2(
     let schedule = RationalOrderV2Schedule::for_pairs(pairs)?;
     let bulk = schedule.is_bulk();
     if bulk {
-        schedule.grant_bulk(cursor)?;
+        schedule.grant_bulk(cursor, None)?;
     }
     let pending = cursor.pending().clone();
     if pending.kind != EventKind::ResultRetention {
@@ -1668,6 +1819,20 @@ pub(crate) fn order_pairs_v2(
             PreflightOutcome::Stopped(stopped) => return Err(RationalV2Error::Preflight(stopped)),
         }
     };
+    let orderings = run_order_stages(pairs, &schedule, cursor, reservation)?;
+    Ok(OrderRun {
+        orderings,
+        retention,
+    })
+}
+
+#[allow(clippy::result_large_err)]
+fn run_order_stages(
+    pairs: &[(&Rational, &Rational)],
+    schedule: &RationalOrderV2Schedule,
+    cursor: &mut Cursor<'_>,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<alloc::vec::Vec<Ordering>, RationalV2Error> {
     let mut orderings = alloc::vec::Vec::with_capacity(pairs.len());
     for ((left, right), stage) in pairs.iter().zip(&schedule.stages) {
         orderings.push(run_rational_order_kernel(
@@ -1678,10 +1843,50 @@ pub(crate) fn order_pairs_v2(
             stage,
         )?);
     }
-    Ok(OrderRun {
-        orderings,
-        retention,
-    })
+    Ok(orderings)
+}
+
+/// Admit the schedule of `pairs` and order each pair under it, retaining no
+/// result. The last grant names `next_pending`: the last bulk block, or, when
+/// ordinary, one size-only grant (no work, no result) that commits after the
+/// kernels, as the ordinary retention does.
+#[allow(clippy::result_large_err)]
+pub(crate) fn order_pairs_unretained_v2(
+    pairs: &[(&Rational, &Rational)],
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<alloc::vec::Vec<Ordering>, RationalV2Error> {
+    let schedule = RationalOrderV2Schedule::for_pairs(pairs)?;
+    if schedule.is_bulk() {
+        schedule.grant_bulk(cursor, Some(&next_pending))?;
+        return run_order_stages(pairs, &schedule, cursor, reservation);
+    }
+    let pending = cursor.pending().clone();
+    if pending.kind != EventKind::ScalarSize || pending.phase_block.is_some() {
+        return Err(RationalV2Error::CursorMismatch {
+            expected: EventKind::ScalarSize,
+            expected_phase_block: None,
+            actual: pending.kind,
+            actual_phase_block: pending.phase_block,
+        });
+    }
+    let token = match cursor.preflight(GrantRequest {
+        event: pending,
+        next_pending,
+        work: 0,
+        results: 0,
+        projection: 0,
+        sizes: schedule.sizes.clone(),
+    }) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stopped) => return Err(RationalV2Error::Preflight(stopped)),
+    };
+    let orderings = run_order_stages(pairs, &schedule, cursor, reservation)?;
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(orderings),
+        stopped => Err(RationalV2Error::Admission(stopped)),
+    }
 }
 
 /// Run one admitted ordering: both cross products through the reservation,
