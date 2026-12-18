@@ -130,6 +130,7 @@ mod identity_render;
 mod ieee;
 mod integer;
 mod integer_pow;
+mod integer_unretained;
 mod json_object;
 #[cfg(kani)]
 mod kani_integer_bridge;
@@ -322,6 +323,12 @@ pub use numeric::{
 pub use integer_pow::{
     evaluate_integer_pow10_unretained_v2, evaluate_integer_pow_unretained_v2,
     evaluate_integer_pow_v2, IntegerPowV2Error,
+};
+pub use integer_unretained::{
+    evaluate_integer_arithmetic_unretained_v2, evaluate_integer_division_unretained_v2,
+    evaluate_integer_modulo_unretained_v2, integer_arithmetic_unretained_v2_schedule,
+    integer_division_unretained_v2_schedule, IntegerArithmeticUnretainedV2Schedule,
+    IntegerDivisionUnretainedV2Schedule,
 };
 pub use numeric_order::{
     order_numbers_unretained_v2, order_numbers_unretained_v2_first_event,

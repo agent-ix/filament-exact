@@ -303,7 +303,7 @@ fn integer_arithmetic_charge(operation: IntegerArithmetic<'_>) -> Charge {
     integer_bit_sum_charge(left, right)
 }
 
-fn integer_arithmetic_size(operation: IntegerArithmetic<'_>) -> Option<u64> {
+pub(crate) fn integer_arithmetic_size(operation: IntegerArithmetic<'_>) -> Option<u64> {
     match operation {
         IntegerArithmetic::Add(left, right) | IntegerArithmetic::Subtract(left, right) => left
             .magnitude_bits()
@@ -679,16 +679,20 @@ pub fn evaluate_integer_modulo_v2(
     )
 }
 
-fn evaluate_integer_division_member_v2(
-    profile: DivisionProfile,
-    member: DivisionMember,
+/// The size-derived grants of one integer division: the operand size gate
+/// and the capacity and compute blocks, none when the operands are ordinary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct DivisionPlan {
+    pub(crate) bits: u64,
+    pub(crate) bulk: bool,
+    pub(crate) capacity_blocks: u64,
+    pub(crate) compute_blocks: u64,
+}
+
+pub(crate) fn division_plan(
     dividend: &Integer,
     divisor: &Integer,
-    domain: &IntegerDomain,
-    modulo: bool,
-    cursor: &mut Cursor<'_>,
-    next_pending: &mut impl FnMut(u64) -> EventDescriptor,
-) -> Result<Integer, DivisionV2Error> {
+) -> Result<DivisionPlan, DivisionV2Error> {
     if divisor.is_zero() {
         return Err(DivisionV2Error::Undefined(Undefined::DivisionByZero));
     }
@@ -722,6 +726,83 @@ fn evaluate_integer_division_member_v2(
     };
     let compute_blocks = compute.div_ceil(256);
 
+    Ok(DivisionPlan {
+        bits,
+        bulk,
+        capacity_blocks,
+        compute_blocks,
+    })
+}
+
+fn evaluate_integer_division_member_v2(
+    profile: DivisionProfile,
+    member: DivisionMember,
+    dividend: &Integer,
+    divisor: &Integer,
+    domain: &IntegerDomain,
+    modulo: bool,
+    cursor: &mut Cursor<'_>,
+    next_pending: &mut impl FnMut(u64) -> EventDescriptor,
+) -> Result<Integer, DivisionV2Error> {
+    let exposed = evaluate_integer_division_member_unretained_v2(
+        profile,
+        member,
+        dividend,
+        divisor,
+        domain,
+        modulo,
+        cursor,
+        next_pending,
+    )?;
+    let result_ordinal = cursor
+        .pending()
+        .stream_ordinal
+        .checked_add(1)
+        .ok_or(DivisionV2Error::SizeOverflow)?;
+    if cursor.pending().kind != EventKind::ResultRetention || cursor.pending().phase_block.is_some()
+    {
+        return Err(DivisionV2Error::CursorMismatch {
+            expected: EventKind::ResultRetention,
+            expected_phase_block: None,
+            actual: cursor.pending().kind,
+            actual_phase_block: cursor.pending().phase_block,
+        });
+    }
+    let result_token = match cursor.preflight(GrantRequest {
+        event: cursor.pending().clone(),
+        next_pending: next_pending(result_ordinal),
+        work: 0,
+        results: 1,
+        projection: 0,
+        sizes: Vec::new(),
+    }) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stop) => return Err(DivisionV2Error::Preflight(stop)),
+    };
+    division_commit(cursor, result_token)?;
+    Ok(exposed)
+}
+
+/// Every grant of one division member up to and including the domain S, with
+/// no result retention. `next_pending(n)` names the event of stream ordinal
+/// `n` after each grant; the last call, for the ordinal after the domain S,
+/// names the owner's continuation.
+pub(crate) fn evaluate_integer_division_member_unretained_v2(
+    profile: DivisionProfile,
+    member: DivisionMember,
+    dividend: &Integer,
+    divisor: &Integer,
+    domain: &IntegerDomain,
+    modulo: bool,
+    cursor: &mut Cursor<'_>,
+    next_pending: &mut impl FnMut(u64) -> EventDescriptor,
+) -> Result<Integer, DivisionV2Error> {
+    let DivisionPlan {
+        bits,
+        bulk,
+        capacity_blocks,
+        compute_blocks,
+    } = division_plan(dividend, divisor)?;
     let first_next_kind = if bulk && capacity_blocks > 0 {
         EventKind::BulkCapacity(BulkPhase::IntegerDivisionCapacity)
     } else if bulk {
@@ -891,40 +972,13 @@ fn evaluate_integer_division_member_v2(
         return Err(DivisionV2Error::Refused(refusal));
     }
     division_commit(cursor, domain_token)?;
-
-    let result_ordinal = cursor
-        .pending()
-        .stream_ordinal
-        .checked_add(1)
-        .ok_or(DivisionV2Error::SizeOverflow)?;
-    if cursor.pending().kind != EventKind::ResultRetention || cursor.pending().phase_block.is_some()
-    {
-        return Err(DivisionV2Error::CursorMismatch {
-            expected: EventKind::ResultRetention,
-            expected_phase_block: None,
-            actual: cursor.pending().kind,
-            actual_phase_block: cursor.pending().phase_block,
-        });
-    }
-    let result_token = match cursor.preflight(GrantRequest {
-        event: cursor.pending().clone(),
-        next_pending: next_pending(result_ordinal),
-        work: 0,
-        results: 1,
-        projection: 0,
-        sizes: Vec::new(),
-    }) {
-        PreflightOutcome::Ready(token) => token,
-        PreflightOutcome::Stopped(stop) => return Err(DivisionV2Error::Preflight(stop)),
-    };
-    division_commit(cursor, result_token)?;
     Ok(exposed)
 }
 
-struct V2PhysicalReservation<'a, 'b> {
-    cursor: &'a mut Cursor<'b>,
-    since_poll: u64,
-    cancelled: bool,
+pub(crate) struct V2PhysicalReservation<'a, 'b> {
+    pub(crate) cursor: &'a mut Cursor<'b>,
+    pub(crate) since_poll: u64,
+    pub(crate) cancelled: bool,
 }
 
 impl V2PhysicalReservation<'_, '_> {

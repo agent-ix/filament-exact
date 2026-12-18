@@ -1,0 +1,491 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Integer arithmetic and division on the shared accounting cursor that retain
+//! no result.
+//!
+//! A decimal or quantity route composes several integer operations and retains
+//! only its own final value, once. The retaining entries
+//! ([`crate::evaluate_integer_arithmetic_v2`], [`crate::evaluate_integer_division_v2`])
+//! each end with a `ResultRetention` grant, so composing them would charge one
+//! result unit per intermediate. The entries here make every other grant of
+//! those operations (the size gate, the capacity and compute blocks, the domain
+//! size) and end at the pending event the owner names.
+
+// The shared accounting stop types are large, as in `numeric.rs`.
+#![allow(clippy::result_large_err)]
+
+use alloc::vec::Vec;
+use ix_trace_rs::implements;
+
+use crate::accounting::LimitKind;
+use crate::accounting_v2::{
+    AdmissionResult, BulkPhase, Cursor, EventDescriptor, EventKind, GrantRequest, PreflightOutcome,
+    SizeIncrement,
+};
+use crate::division::{DivisionMember, DivisionProfile};
+use crate::integer::{Integer, IntegerDomain, IntegerInterval, IntegerReserveError};
+use crate::numeric::{
+    division_plan, evaluate_integer_division_member_unretained_v2, integer_arithmetic_size,
+    DivisionV2Error, IntegerArithmetic, IntegerV2Error, V2PhysicalReservation,
+};
+
+/// Updates in one compute block and bytes in one capacity block.
+const COMPUTE_BLOCK_UPDATES: usize = 256;
+const CAPACITY_BLOCK_BYTES: usize = 512;
+const LIMB_BYTES: usize = core::mem::size_of::<u32>();
+
+/// The blocks of one bulk schedule in event order: a phase kind and its block
+/// count. Phases with no blocks are skipped.
+type Phases = [(EventKind, u64); 4];
+
+/// The size-derived grants of one integer arithmetic operation.
+struct ArithmeticPlan {
+    /// `IntegerBits` of the size gate.
+    bits: u64,
+    bulk: bool,
+    phases: Phases,
+}
+
+impl ArithmeticPlan {
+    fn of(operation: IntegerArithmetic<'_>) -> Result<Self, IntegerV2Error> {
+        let (left_bits, right_bits) = match operation {
+            IntegerArithmetic::Add(left, right)
+            | IntegerArithmetic::Subtract(left, right)
+            | IntegerArithmetic::Multiply(left, right) => {
+                (left.magnitude_bits(), right.magnitude_bits())
+            }
+            IntegerArithmetic::Negate(operand) => (operand.magnitude_bits(), 0),
+        };
+        let bits = integer_arithmetic_size(operation)
+            .ok_or(IntegerV2Error::SizeOverflow)?
+            .max(left_bits)
+            .max(right_bits);
+        let limbs = |bits: u64| {
+            usize::try_from(bits)
+                .map(|bits| bits.div_ceil(32).max(1))
+                .map_err(|_| IntegerV2Error::SizeOverflow)
+        };
+        let blocks = |count: usize, block: usize| {
+            u64::try_from(count.div_ceil(block)).map_err(|_| IntegerV2Error::SizeOverflow)
+        };
+        let overflow = || IntegerV2Error::SizeOverflow;
+        let none = (EventKind::Span, 0);
+        if let IntegerArithmetic::Multiply(..) = operation {
+            let (n, m) = (limbs(left_bits)?, limbs(right_bits)?);
+            let a = n
+                .checked_add(m)
+                .and_then(|sum| sum.checked_add(1))
+                .ok_or_else(overflow)?;
+            let cross = n.checked_mul(m).ok_or_else(overflow)?;
+            let envelope = a
+                .checked_mul(2)
+                .and_then(|ends| ends.checked_add(cross))
+                .ok_or_else(overflow)?;
+            let bytes = a.checked_mul(LIMB_BYTES).ok_or_else(overflow)?;
+            return Ok(Self {
+                bits,
+                bulk: envelope > COMPUTE_BLOCK_UPDATES || bytes > CAPACITY_BLOCK_BYTES,
+                phases: [
+                    (
+                        EventKind::BulkCapacity(BulkPhase::MultiplyCapacity),
+                        blocks(bytes, CAPACITY_BLOCK_BYTES)?,
+                    ),
+                    (
+                        EventKind::BulkCompute(BulkPhase::MultiplyInitialization),
+                        blocks(a, COMPUTE_BLOCK_UPDATES)?,
+                    ),
+                    (
+                        EventKind::BulkCompute(BulkPhase::MultiplyCrossProduct),
+                        blocks(cross, COMPUTE_BLOCK_UPDATES)?,
+                    ),
+                    (
+                        EventKind::BulkCompute(BulkPhase::MultiplyFinish),
+                        blocks(a, COMPUTE_BLOCK_UPDATES)?,
+                    ),
+                ],
+            });
+        }
+        let operand_limbs = limbs(left_bits.max(right_bits))?;
+        let bytes = operand_limbs
+            .checked_add(1)
+            .and_then(|limbs| limbs.checked_mul(LIMB_BYTES))
+            .ok_or_else(overflow)?;
+        let envelope = operand_limbs
+            .checked_mul(5)
+            .and_then(|work| work.checked_add(6))
+            .ok_or_else(overflow)?;
+        Ok(Self {
+            bits,
+            bulk: envelope > COMPUTE_BLOCK_UPDATES || bytes > CAPACITY_BLOCK_BYTES,
+            phases: [
+                (
+                    EventKind::BulkCapacity(BulkPhase::IntegerArithmeticCapacity),
+                    blocks(bytes, CAPACITY_BLOCK_BYTES)?,
+                ),
+                (
+                    EventKind::BulkCompute(BulkPhase::IntegerArithmeticCompute),
+                    blocks(envelope, COMPUTE_BLOCK_UPDATES)?,
+                ),
+                none,
+                none,
+            ],
+        })
+    }
+
+    /// The bulk events in stream order; none when the operation is ordinary.
+    fn events(&self) -> impl Iterator<Item = (EventKind, u64)> + '_ {
+        let phases: &[(EventKind, u64)] = if self.bulk { &self.phases } else { &[] };
+        phases
+            .iter()
+            .flat_map(|(kind, blocks)| (0..*blocks).map(move |block| (*kind, block)))
+    }
+}
+
+/// The work grants and the first event of one unretained integer arithmetic
+/// operation, for a caller that must name the pending events around it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IntegerArithmeticUnretainedV2Schedule {
+    /// One W per capacity and compute block; zero for an ordinary operation.
+    pub work_grants: u64,
+    /// The pending event the operation must start at: the first capacity
+    /// block (block 0) for a bulk operation, and `None` for an ordinary one,
+    /// which starts at whatever event the owner holds (its size gate rides on
+    /// that grant).
+    pub first_event: Option<EventKind>,
+}
+
+/// The [`IntegerArithmeticUnretainedV2Schedule`] of `operation`, from operand
+/// sizes alone.
+#[doc(hidden)]
+#[implements("FR-418-AC-2")]
+pub fn integer_arithmetic_unretained_v2_schedule(
+    operation: IntegerArithmetic<'_>,
+) -> Result<IntegerArithmeticUnretainedV2Schedule, IntegerV2Error> {
+    let plan = ArithmeticPlan::of(operation)?;
+    let work_grants = plan
+        .events()
+        .try_fold(0_u64, |total, _| total.checked_add(1))
+        .ok_or(IntegerV2Error::SizeOverflow)?;
+    Ok(IntegerArithmeticUnretainedV2Schedule {
+        work_grants,
+        first_event: plan.bulk.then_some(plan.phases[0].0),
+    })
+}
+
+/// Evaluate one `Add`, `Subtract`, `Multiply` or `Negate` through the cursor
+/// without retaining the result.
+///
+/// The admissions are those of [`crate::evaluate_integer_arithmetic_v2`]: the
+/// size gate `IntegerBits = max(operand bits, result bound bits)` comes before
+/// any work, an ordinary envelope (at most 256 updates and 512 bytes) pays no
+/// W, and a bulk envelope pays one W per capacity and compute block before the
+/// kernel runs. No `ResultRetention` grant is made, so the operation consumes
+/// no result unit; the owner retains its own value once.
+///
+/// # Pending-event contract
+///
+/// *Ordinary* operands make one grant (size gate only: W 0, R 0) at whatever
+/// event the cursor holds, ending at `next_pending`. *Bulk* operands (see
+/// [`integer_arithmetic_unretained_v2_schedule`]) start at the pending
+/// `BulkCapacity` event, block 0, of the operation's own schedule
+/// (`MultiplyCapacity` for multiply, `IntegerArithmeticCapacity` otherwise);
+/// the size gate rides on that first grant; every inner event is built by the
+/// operation with the pending event's locus; the last grant, the last compute
+/// block, ends at `next_pending`, whose stream ordinal must be the pending
+/// ordinal plus the work grants (the ordinary case: plus one). `next_pending`
+/// is the owner's next event: its next operation's size gate or its own result
+/// retention. With `bound`, a result outside it returns
+/// [`IntegerV2Error::DomainRefused`] after the bulk grants and before the
+/// ordinary grant is committed; the cursor is then at `next_pending` for a
+/// bulk operation and unmoved for an ordinary one.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-4")]
+pub fn evaluate_integer_arithmetic_unretained_v2(
+    operation: IntegerArithmetic<'_>,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Integer, IntegerV2Error> {
+    let plan = ArithmeticPlan::of(operation)?;
+    let sizes = || {
+        alloc::vec![SizeIncrement {
+            kind: LimitKind::IntegerBits,
+            amount: plan.bits,
+        }]
+    };
+    let token = if plan.bulk {
+        grant_bulk(cursor, &plan, sizes(), next_pending)?;
+        None
+    } else {
+        match cursor.preflight(GrantRequest {
+            event: cursor.pending().clone(),
+            next_pending,
+            work: 0,
+            results: 0,
+            projection: 0,
+            sizes: sizes(),
+        }) {
+            PreflightOutcome::Ready(token) => Some(token),
+            PreflightOutcome::Stopped(stop) => return Err(IntegerV2Error::Preflight(stop)),
+        }
+    };
+    if cursor.observe_cancellation().is_some() {
+        return Err(IntegerV2Error::CancellationObserved);
+    }
+    let result = match operation {
+        IntegerArithmetic::Multiply(left, right) => multiply(left, right, cursor)?,
+        linear => add_subtract(linear, cursor)?,
+    };
+    if bound.is_some_and(|domain| !domain.contains(&result)) {
+        return Err(IntegerV2Error::DomainRefused);
+    }
+    if let Some(token) = token {
+        match cursor.commit(token) {
+            AdmissionResult::Granted(_) => {}
+            stopped => return Err(IntegerV2Error::Admission(stopped)),
+        }
+    }
+    Ok(result)
+}
+
+fn grant_bulk(
+    cursor: &mut Cursor<'_>,
+    plan: &ArithmeticPlan,
+    sizes: Vec<SizeIncrement>,
+    next_pending: EventDescriptor,
+) -> Result<(), IntegerV2Error> {
+    let mut sizes = Some(sizes);
+    let mut events = plan.events().peekable();
+    while let Some((kind, block)) = events.next() {
+        let pending = cursor.pending().clone();
+        if pending.kind != kind || pending.phase_block != Some(block) {
+            return Err(IntegerV2Error::CursorMismatch {
+                expected: kind,
+                expected_phase_block: Some(block),
+                actual: pending.kind,
+                actual_phase_block: pending.phase_block,
+            });
+        }
+        let following = match events.peek() {
+            Some((next_kind, next_block)) => EventDescriptor {
+                kind: *next_kind,
+                stream_ordinal: pending
+                    .stream_ordinal
+                    .checked_add(1)
+                    .ok_or(IntegerV2Error::SizeOverflow)?,
+                phase_block: Some(*next_block),
+                locus: pending.locus.clone(),
+            },
+            None => next_pending.clone(),
+        };
+        let token = match cursor.preflight(GrantRequest {
+            event: pending,
+            next_pending: following,
+            work: 1,
+            results: 0,
+            projection: 0,
+            sizes: sizes.take().unwrap_or_default(),
+        }) {
+            PreflightOutcome::Ready(token) => token,
+            PreflightOutcome::Stopped(stop) => return Err(IntegerV2Error::Preflight(stop)),
+        };
+        match cursor.commit(token) {
+            AdmissionResult::Granted(_) => {}
+            stopped => return Err(IntegerV2Error::Admission(stopped)),
+        }
+    }
+    Ok(())
+}
+
+fn add_subtract(
+    operation: IntegerArithmetic<'_>,
+    cursor: &mut Cursor<'_>,
+) -> Result<Integer, IntegerV2Error> {
+    let zero = Integer::zero();
+    let (left, right, subtract) = match operation {
+        IntegerArithmetic::Add(left, right) => (left, right, false),
+        IntegerArithmetic::Subtract(left, right) => (left, right, true),
+        IntegerArithmetic::Negate(operand) => (&zero, operand, true),
+        IntegerArithmetic::Multiply(..) => return Err(IntegerV2Error::NativeFallbackRequired),
+    };
+    let mut reservation = V2PhysicalReservation {
+        cursor,
+        since_poll: 0,
+        cancelled: false,
+    };
+    let result = if subtract {
+        left.sub_reserved(right, &mut reservation)
+    } else {
+        left.add_reserved(right, &mut reservation)
+    };
+    if reservation.cancelled {
+        return Err(IntegerV2Error::CancellationObserved);
+    }
+    result.map_err(IntegerV2Error::Kernel)
+}
+
+/// Schoolbook multiply into a buffer the grants already paid for, polling
+/// cancellation after every bounded block.
+fn multiply(
+    left: &Integer,
+    right: &Integer,
+    cursor: &mut Cursor<'_>,
+) -> Result<Integer, IntegerV2Error> {
+    let limbs = |value: &Integer| {
+        usize::try_from(value.magnitude_bits())
+            .map(|bits| bits.div_ceil(32).max(1))
+            .map_err(|_| IntegerV2Error::SizeOverflow)
+    };
+    let (n, m) = (limbs(left)?, limbs(right)?);
+    let digits = n
+        .checked_add(m)
+        .and_then(|sum| sum.checked_add(1))
+        .ok_or(IntegerV2Error::SizeOverflow)?;
+    let cross = n.checked_mul(m).ok_or(IntegerV2Error::SizeOverflow)?;
+    let poll = |cursor: &mut Cursor<'_>| {
+        if cursor.observe_cancellation().is_some() {
+            Err(IntegerV2Error::CancellationObserved)
+        } else {
+            Ok(())
+        }
+    };
+    let mut output = Vec::new();
+    output.try_reserve_exact(digits).map_err(|_| {
+        IntegerV2Error::Kernel(IntegerReserveError::Allocation {
+            requested: digits.saturating_mul(LIMB_BYTES),
+        })
+    })?;
+    while output.len() < digits {
+        let end = (output.len() + COMPUTE_BLOCK_UPDATES).min(digits);
+        output.resize(end, 0);
+        poll(cursor)?;
+    }
+    let mut carry = 0_u64;
+    for start in (0..cross).step_by(COMPUTE_BLOCK_UPDATES) {
+        let end = (start + COMPUTE_BLOCK_UPDATES).min(cross);
+        carry = Integer::multiply_row_major_block(left, right, &mut output, start, end, carry);
+        poll(cursor)?;
+    }
+    let mut normalized_len = 0;
+    for start in (0..digits).step_by(COMPUTE_BLOCK_UPDATES) {
+        let end = (start + COMPUTE_BLOCK_UPDATES).min(digits);
+        normalized_len =
+            Integer::normalized_multiply_len_block(&output, start, end, normalized_len);
+        poll(cursor)?;
+    }
+    output.truncate(normalized_len);
+    Integer::from_scheduled_multiply(left.is_negative() ^ right.is_negative(), output)
+        .map_err(IntegerV2Error::Kernel)
+}
+
+/// The grant counts of one unretained integer division.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IntegerDivisionUnretainedV2Schedule {
+    /// Capacity blocks, `BulkCapacity(IntegerDivisionCapacity)`; zero when the
+    /// operands are ordinary or fit one capacity block.
+    pub capacity_blocks: u64,
+    /// Compute blocks, `BulkCompute(IntegerDivision)`; zero when ordinary.
+    pub compute_blocks: u64,
+}
+
+impl IntegerDivisionUnretainedV2Schedule {
+    /// One W per block.
+    #[must_use]
+    pub const fn work_grants(self) -> u64 {
+        self.capacity_blocks + self.compute_blocks
+    }
+}
+
+/// The [`IntegerDivisionUnretainedV2Schedule`] of `dividend / divisor`, from
+/// operand sizes alone. A zero divisor is `Undefined` before any grant.
+#[doc(hidden)]
+#[implements("FR-396-AC-11", "FR-418-AC-2")]
+pub fn integer_division_unretained_v2_schedule(
+    dividend: &Integer,
+    divisor: &Integer,
+) -> Result<IntegerDivisionUnretainedV2Schedule, DivisionV2Error> {
+    let plan = division_plan(dividend, divisor)?;
+    let (capacity_blocks, compute_blocks) = if plan.bulk {
+        (plan.capacity_blocks, plan.compute_blocks)
+    } else {
+        (0, 0)
+    };
+    Ok(IntegerDivisionUnretainedV2Schedule {
+        capacity_blocks,
+        compute_blocks,
+    })
+}
+
+/// Evaluate one division member through the caller's cursor without retaining
+/// the result.
+///
+/// The admissions are those of [`crate::evaluate_integer_division_v2`]: a zero
+/// divisor is `Undefined` before any grant; the size gate (`IntegerBits`
+/// `max(bits(dividend), bits(divisor))`, `ValueOccurrences` 2) comes first;
+/// bulk operands pay `capacity_blocks` capacity grants then `compute_blocks`
+/// compute grants, 1 W each; the exact kernel runs after them; the domain size
+/// (`ValueOccurrences` 3) is admitted and the quotient or remainder checked
+/// against `domain`, a violation being `DivisionV2Error::Refused`. No
+/// `ResultRetention` grant is made; the owner retains the returned integer
+/// once.
+///
+/// # Pending-event contract
+///
+/// The cursor is pending at a `ScalarSize` event. `next_pending(n)` returns
+/// the descriptor of stream ordinal `n` and is called once before each grant
+/// for the event that follows it: with the pending ordinal `p`, the ordinary
+/// division calls `next_pending(p + 1)` (the domain S, kind `ScalarSize`);
+/// bulk division then calls `p + 1` for the first capacity block
+/// (`BulkCapacity(IntegerDivisionCapacity)`, block 0, or
+/// `BulkCompute(IntegerDivision)` block 0 when there are no capacity blocks),
+/// the rest by block, then the domain S (`ScalarSize`, no block). The last
+/// call, for the ordinal after the domain S, is the owner's continuation and
+/// the last grant ends there. The grants between S and the domain S number
+/// [`IntegerDivisionUnretainedV2Schedule::work_grants`]. A `Refused` result
+/// leaves the cursor at the domain S, whose grant was not committed.
+#[doc(hidden)]
+#[implements("FR-396-AC-11", "FR-418-AC-2")]
+pub fn evaluate_integer_division_unretained_v2(
+    profile: DivisionProfile,
+    member: DivisionMember,
+    dividend: &Integer,
+    divisor: &Integer,
+    domain: &IntegerDomain,
+    cursor: &mut Cursor<'_>,
+    mut next_pending: impl FnMut(u64) -> EventDescriptor,
+) -> Result<Integer, DivisionV2Error> {
+    evaluate_integer_division_member_unretained_v2(
+        profile,
+        member,
+        dividend,
+        divisor,
+        domain,
+        false,
+        cursor,
+        &mut next_pending,
+    )
+}
+
+/// Evaluate the Euclidean remainder through the caller's cursor without
+/// retaining the result, with the grants and pending-event contract of
+/// [`evaluate_integer_division_unretained_v2`] for a remainder; a violation of
+/// `domain` is `Refusal::ModuloOutOfDomain`.
+#[doc(hidden)]
+#[implements("FR-396-AC-11", "FR-418-AC-2")]
+pub fn evaluate_integer_modulo_unretained_v2(
+    dividend: &Integer,
+    divisor: &Integer,
+    domain: &IntegerDomain,
+    cursor: &mut Cursor<'_>,
+    mut next_pending: impl FnMut(u64) -> EventDescriptor,
+) -> Result<Integer, DivisionV2Error> {
+    evaluate_integer_division_member_unretained_v2(
+        DivisionProfile::Euclidean,
+        DivisionMember::Remainder,
+        dividend,
+        divisor,
+        domain,
+        true,
+        cursor,
+        &mut next_pending,
+    )
+}
