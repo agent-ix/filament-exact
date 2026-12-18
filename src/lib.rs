@@ -128,6 +128,7 @@ mod identity_copy;
 mod identity_render;
 mod ieee;
 mod integer;
+mod integer_pow;
 mod json_object;
 #[cfg(kani)]
 mod kani_integer_bridge;
@@ -298,7 +299,8 @@ pub use node_rank::{
 pub use numeric::{
     evaluate_boolean, evaluate_boolean_v2, evaluate_boolean_with_funding,
     evaluate_integer_arithmetic, evaluate_integer_arithmetic_native_v2,
-    evaluate_integer_arithmetic_with_funding, evaluate_integer_add_subtract_v2,
+    evaluate_integer_arithmetic_v2, evaluate_integer_arithmetic_with_funding,
+    evaluate_integer_negate_v2, evaluate_integer_add_subtract_v2,
     evaluate_integer_division_v2, evaluate_integer_modulo_v2, evaluate_integer_multiply_v2,
     evaluate_integer_ordering_v2, evaluate_integer_ordering_native_v2,
     evaluate_rational_arithmetic, evaluate_rational_arithmetic_with_funding,
@@ -307,6 +309,7 @@ pub use numeric::{
     retain_boolean_with_funding, ArithmeticOperator, BooleanConnective, DivisionV2Error,
     IntegerArithmetic, IntegerV2Error, OrderedOperands, OrderingOperator, RationalArithmetic,
 };
+pub use integer_pow::{evaluate_integer_pow_v2, IntegerPowV2Error};
 pub use numeric_membership::{NumericMembershipFailure, NumericMembershipOperand};
 pub use numeric_type_equality::{NumericTypeEndpoint, NumericTypeEqualityFailure};
 pub use outcome::{

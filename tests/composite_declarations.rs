@@ -33,12 +33,17 @@ fn meter() -> Meter {
 }
 
 fn v2_account(work: u64) -> filament_exact::accounting_v2::SelectedAccount {
+    v2_account_with(work, u64::MAX)
+}
+
+fn v2_account_with(work: u64, results: u64) -> filament_exact::accounting_v2::SelectedAccount {
     use filament_exact::accounting_v2::{
         EventDescriptor, EventKind, EventLocus, SelectedAccount,
     };
     SelectedAccount::new(
         ScalarLimits {
             work_units: work,
+            result_units: results,
             ..*meter().limits()
         },
         EventDescriptor {
@@ -112,7 +117,7 @@ fn v2_composite_equality_admits_reached_child_pairs_and_short_circuits() {
         &left,
         &equal,
         &mut cursor,
-        |ordinal| v2_pending(&location, ordinal, ordinal == 3),
+        |ordinal| v2_pending(&location, ordinal, ordinal == 4),
     )
     .expect("nested equality admitted"));
     assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(3));
@@ -131,10 +136,93 @@ fn v2_composite_equality_admits_reached_child_pairs_and_short_circuits() {
         &left,
         &mismatch,
         &mut cursor,
-        |ordinal| v2_pending(&location, ordinal, ordinal == 1),
+        |ordinal| v2_pending(&location, ordinal, ordinal == 3),
     )
     .expect("first child mismatch is a completed comparison"));
     assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(2));
+}
+
+fn v2_nested(inner: u64) -> Value {
+    v2_composite(
+        91,
+        [
+            v2_composite(92, [Value::Integer(Integer::from(inner))]),
+            Value::Integer(Integer::from(2_u64)),
+        ],
+    )
+}
+
+fn v2_equal_with(
+    account: &mut filament_exact::accounting_v2::SelectedAccount,
+    left: &Value,
+    right: &Value,
+) -> Result<bool, filament_exact::EqualityV2Error> {
+    let location = v2_location();
+    filament_exact::planned_equality_v2(left, right, &mut account.cursor(), |ordinal| {
+        v2_pending(&location, ordinal, true)
+    })
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn v2_composite_equality_retains_one_result_after_the_last_visit() {
+    // R limit 1 completes: three visits at ordinals 0..2, retention at 3.
+    let mut account = v2_account_with(3, 1);
+    assert!(v2_equal_with(&mut account, &v2_nested(1), &v2_nested(1)).unwrap());
+    let cursor = account.cursor();
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(3));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+    assert_eq!(cursor.pending().stream_ordinal, 4);
+
+    // A mismatch stops the visits and still retains once.
+    let mut account = v2_account_with(2, 1);
+    assert!(!v2_equal_with(&mut account, &v2_nested(1), &v2_nested(9)).unwrap());
+    let cursor = account.cursor();
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(2));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+    assert_eq!(cursor.pending().stream_ordinal, 3);
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn v2_composite_equality_denied_retention_keeps_visits_and_returns_no_value() {
+    use filament_exact::accounting_v2::{AdmissionResult, Counter, EventKind};
+    let mut account = v2_account_with(3, 0);
+    let denied = v2_equal_with(&mut account, &v2_nested(1), &v2_nested(1)).unwrap_err();
+    let filament_exact::EqualityV2Error::Admission(AdmissionResult::Denied(record)) = denied
+    else {
+        panic!("expected a result denial");
+    };
+    assert_eq!(record.denied.counter, Counter::Results);
+    assert_eq!(record.event.kind, EventKind::ResultRetention);
+    assert_eq!(record.event.stream_ordinal, 3);
+    let cursor = account.cursor();
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(3));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+    assert_eq!(cursor.pending().stream_ordinal, 3);
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn v2_composite_equality_without_child_visits_retains_as_the_only_event() {
+    use filament_exact::accounting_v2::{AdmissionResult, EventKind};
+    let one = Value::Integer(Integer::from(1_u64));
+    let mut account = v2_account_with(0, 1);
+    assert!(v2_equal_with(&mut account, &one, &one.clone()).unwrap());
+    let cursor = account.cursor();
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+    assert_eq!(cursor.pending().stream_ordinal, 1);
+
+    let mut account = v2_account_with(0, 0);
+    let denied = v2_equal_with(&mut account, &one, &one.clone()).unwrap_err();
+    let filament_exact::EqualityV2Error::Admission(AdmissionResult::Denied(record)) = denied
+    else {
+        panic!("expected a result denial");
+    };
+    assert_eq!(record.event.kind, EventKind::ResultRetention);
+    assert_eq!(record.event.stream_ordinal, 0);
+    assert_eq!(account.cursor().pending().stream_ordinal, 0);
 }
 
 #[test]
