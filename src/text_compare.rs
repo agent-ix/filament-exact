@@ -48,7 +48,9 @@ pub enum TextCompareV2Error {
     SizeOverflow,
 }
 
-/// The size-derived grants of comparing two texts.
+/// The size-derived grants of comparing two texts, derived in constant time
+/// from each text's retained byte length and its scalar count taken at
+/// admission.
 ///
 /// The reference envelope is `min(left, right) + 1` primitive updates, where
 /// each operand's length is counted in the profile's unit (bytes for
@@ -114,13 +116,13 @@ pub fn compare_text_v2_schedule(
             cause: IllTypedCause::DistinctTextProfiles,
         }));
     }
+    let (left_scalars, right_scalars) =
+        (left.retained_scalar_count(), right.retained_scalar_count());
     let (left, right) = (left.retained(), right.retained());
     let count = |value: usize| u64::try_from(value).map_err(|_| TextCompareV2Error::SizeOverflow);
     let bytes = count(left.len())?
         .checked_add(count(right.len())?)
         .ok_or(TextCompareV2Error::SizeOverflow)?;
-    let (left_scalars, right_scalars) =
-        (count(left.chars().count())?, count(right.chars().count())?);
     let scalars = left_scalars
         .checked_add(right_scalars)
         .ok_or(TextCompareV2Error::SizeOverflow)?;
@@ -385,4 +387,185 @@ fn order_polled<E>(
         remaining -= chunk;
     }
     unreachable!("the envelope covers the deciding or terminating position of the comparison")
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::String;
+    use alloc::vec::Vec;
+    use ix_trace_rs::trace;
+
+    use super::*;
+    use crate::accounting::ScalarLimits;
+    use crate::accounting_v2::{EventLocus, SelectedAccount};
+    use crate::reservation::Unlimited;
+    use crate::text::{admit_text, admit_text_reserved, admit_text_v2, TextPayload, TextType};
+    use crate::Meter;
+
+    const PROFILES: [TextProfile; 6] = [
+        TextProfile::UnicodeScalars,
+        TextProfile::BinaryUtf8,
+        TextProfile::Nfc,
+        TextProfile::Nfd,
+        TextProfile::Nfkc,
+        TextProfile::Nfkd,
+    ];
+
+    const VALUES: [&str; 6] = [
+        "",
+        "abc",
+        "\u{e9}\u{65e5}\u{672c}\u{10000}",
+        "e\u{301}x",
+        "\u{fb01}\u{1e9b}\u{323}",
+        "\u{ac00}\u{11a8}",
+    ];
+
+    fn open_limits() -> ScalarLimits {
+        ScalarLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+            work_units: u64::MAX,
+            result_units: u64::MAX,
+            projection_bytes: u64::MAX,
+        }
+    }
+
+    fn assert_counted(text: &Text, how: &str) {
+        let scanned = u64::try_from(text.retained().chars().count()).expect("small");
+        assert_eq!(text.retained_scalar_count(), scanned, "{how}");
+    }
+
+    /// The count taken at admission equals a scan of the retained sequence
+    /// for every construction route: the Meter, reserved and native-funded
+    /// admissions, the ordinary cursor admission and a copy.
+    #[test]
+    #[trace("FR-418-AC-2")]
+    fn the_retained_scalar_count_matches_a_scan_for_every_construction_route() {
+        for profile in PROFILES {
+            let text_type = TextType::new(0, 1000, profile).expect("bounds");
+            for value in VALUES {
+                let how = alloc::format!("{profile:?} {value:?}");
+                let payload = TextPayload::from_source_literal(value, value);
+
+                let mut meter = Meter::new(open_limits());
+                let metered = admit_text(&payload, &text_type, &mut meter)
+                    .completed()
+                    .expect("metered admission");
+                assert_counted(&metered, &how);
+
+                let mut meter = Meter::new(open_limits());
+                let reserved =
+                    admit_text_reserved(payload.clone(), &text_type, &mut meter, &mut Unlimited)
+                        .expect("reservation")
+                        .completed()
+                        .expect("reserved admission");
+                assert_counted(&reserved, &how);
+
+                let funded =
+                    crate::text::text_from_str_with_funding(value, &text_type, &mut |_| {
+                        Ok::<(), core::convert::Infallible>(())
+                    })
+                    .expect("funding")
+                    .completed()
+                    .expect("funded admission");
+                assert_counted(&funded, &how);
+
+                assert_counted(&metered.clone(), &how);
+                assert_counted(&funded.clone(), &how);
+            }
+        }
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2")]
+    fn the_ordinary_cursor_admission_counts_its_scalars() {
+        let mut counts = Vec::new();
+        for profile in [TextProfile::UnicodeScalars, TextProfile::BinaryUtf8] {
+            let text_type = TextType::new(0, 1000, profile).expect("bounds");
+            for value in VALUES {
+                let first = EventDescriptor {
+                    kind: EventKind::ScalarSize,
+                    stream_ordinal: 0,
+                    phase_block: None,
+                    locus: EventLocus::RoutePosition {
+                        route: 1,
+                        ordinal: 0,
+                    },
+                };
+                let mut account = SelectedAccount::new(open_limits(), first).expect("account");
+                let mut cursor = account.cursor();
+                let next = EventDescriptor {
+                    kind: EventKind::Span,
+                    stream_ordinal: 1,
+                    phase_block: None,
+                    locus: EventLocus::RoutePosition {
+                        route: 1,
+                        ordinal: 1,
+                    },
+                };
+                let text = admit_text_v2(
+                    TextPayload::from_source_literal(value, value),
+                    &text_type,
+                    &mut cursor,
+                    next,
+                )
+                .expect("cursor admission")
+                .completed()
+                .expect("in bounds");
+                assert_counted(&text, value);
+                counts.push(text.retained_scalar_count());
+            }
+        }
+        let scalars: Vec<u64> = VALUES
+            .iter()
+            .map(|value| u64::try_from(value.chars().count()).expect("small"))
+            .collect();
+        assert_eq!(&counts[..VALUES.len()], scalars.as_slice());
+    }
+
+    /// The schedule reads only the stored counts and byte lengths: two texts
+    /// of a mebibyte of ASCII and of multi-byte scalars derive their
+    /// envelope from the precomputed values.
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn the_schedule_derives_from_the_stored_counts() {
+        let ascii: String = "a".repeat(1 << 20);
+        let wide: String = "\u{e9}".repeat(1 << 19);
+        for (profile, value, scalars, bytes) in [
+            (
+                TextProfile::UnicodeScalars,
+                &ascii,
+                1_u64 << 20,
+                1_u64 << 20,
+            ),
+            (TextProfile::UnicodeScalars, &wide, 1 << 19, 1 << 20),
+            (TextProfile::BinaryUtf8, &wide, 1 << 19, 1 << 20),
+        ] {
+            let text_type = TextType::new(0, 1 << 21, profile).expect("bounds");
+            let mut meter = Meter::new(open_limits());
+            let text = admit_text(
+                &TextPayload::from_source_literal(value.as_str(), "literal"),
+                &text_type,
+                &mut meter,
+            )
+            .completed()
+            .expect("admitted");
+            assert_eq!(text.retained_scalar_count(), scalars);
+            assert_eq!(text.retained().len() as u64, bytes);
+            let schedule = compare_text_v2_schedule(&text, &text).expect("schedule");
+            let shorter = if profile == TextProfile::BinaryUtf8 {
+                bytes
+            } else {
+                scalars
+            };
+            assert_eq!(schedule.updates(), shorter + 1);
+            assert_eq!(schedule.work_grants(), (shorter + 1).div_ceil(256));
+        }
+    }
 }
