@@ -33,7 +33,7 @@ use crate::integer_pow::{
     event_at, exponent_magnitude, planned_result_bits, square_and_multiply, trivial_power,
     Envelope, IntegerPowV2Error, PhysicalReservation,
 };
-use crate::rational::{Rational, RationalDomain};
+use crate::rational::{outside_domain_target, Rational, RationalDomain};
 use crate::rational_unretained::FundedReservation;
 use crate::reservation::Reservation;
 use crate::v2_funded::V2Funded;
@@ -268,10 +268,15 @@ pub fn evaluate_rational_pow_unretained_v2(
     )?;
     let value = run_kernel(&plan, exponent, cursor, reservation)?;
     if let Some(domain) = domain {
-        if !domain.contains(&value) {
-            return Ok(Outcome::Refused(Refusal::RationalOutOfDomain {
-                target: alloc::boxed::Box::new(domain.clone()),
-            }));
+        let outside =
+            outside_domain_target(domain, &value, cursor, reservation).map_err(|stop| {
+                stop.into_error(
+                    RationalPowV2Error::CancellationObserved,
+                    RationalPowV2Error::Kernel,
+                )
+            })?;
+        if let Some(target) = outside {
+            return Ok(Outcome::Refused(Refusal::RationalOutOfDomain { target }));
         }
     }
     Ok(Outcome::Completed(value))

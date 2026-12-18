@@ -1254,11 +1254,15 @@ pub(crate) fn run_rational_arithmetic_v2_admitted(
         Err(error) => return Err(error.into()),
     };
     if let Some(domain) = domain {
-        if !domain.contains(&value) {
+        let outside =
+            outside_domain_target(domain, &value, cursor, reservation).map_err(|stop| {
+                stop.into_error(RationalV2Error::CancellationObserved, |error| {
+                    RationalV2Error::Kernel(error.into())
+                })
+            })?;
+        if let Some(target) = outside {
             return Ok(crate::Outcome::Refused(
-                crate::Refusal::RationalOutOfDomain {
-                    target: alloc::boxed::Box::new(domain.clone()),
-                },
+                crate::Refusal::RationalOutOfDomain { target },
             ));
         }
     }
@@ -1368,6 +1372,76 @@ fn rational_successor(
         stream_ordinal: ordinal,
         phase_block,
         locus: cursor.pending().locus.clone(),
+    })
+}
+
+/// Why [`outside_domain_target`] stopped before a verdict.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DomainCheckStop {
+    /// Cancellation was observed before a native request.
+    Cancelled,
+    /// The caller's reservation denied a request.
+    Denied,
+    /// The allocator refused, or a size does not fit, at `requested` bytes.
+    Allocation { requested: usize },
+}
+
+impl DomainCheckStop {
+    /// The route's error for this stop: `cancelled` for cancellation, else the
+    /// physical stop through `kernel`.
+    pub(crate) fn into_error<E>(
+        self,
+        cancelled: E,
+        kernel: impl FnOnce(IntegerReserveError) -> E,
+    ) -> E {
+        match self {
+            Self::Cancelled => cancelled,
+            Self::Denied => kernel(IntegerReserveError::Denied),
+            Self::Allocation { requested } => kernel(IntegerReserveError::Allocation { requested }),
+        }
+    }
+}
+
+/// Test `value` against `domain` and, when it is outside, copy the domain
+/// into the refusal target, with every native request shown once to
+/// `reservation` after a cancellation poll on `cursor`.
+///
+/// The membership comparisons and the target copy (its limb work, limb
+/// initialization and reservations, then the box) are the funded
+/// `contains_funded` and `copy_funded`, so a caller that funds natively sees
+/// them in execution order and none is asked unseen. `None` is a member.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
+pub(crate) fn outside_domain_target(
+    domain: &RationalDomain,
+    value: &Rational,
+    cursor: &mut Cursor<'_>,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<Option<alloc::boxed::Box<RationalDomain>>, DomainCheckStop> {
+    let mut cancelled = false;
+    let mut policy = |request: crate::ValueFundingRequest| {
+        if cursor.observe_cancellation().is_some() {
+            cancelled = true;
+            return Err(());
+        }
+        crate::reservation::forward_funding_request(reservation, request).map_err(|_| ())
+    };
+    let mut funding = crate::value_funding::Funding::new(&mut policy);
+    let inside = domain.contains_funded(value, &mut funding);
+    let target = match inside {
+        Ok(true) => Ok(None),
+        Ok(false) => domain
+            .copy_funded(&mut funding)
+            .and_then(|copy| funding.boxed(copy))
+            .map(Some),
+        Err(error) => Err(error),
+    };
+    target.map_err(|error| match error {
+        crate::IdentityCopyError::Policy(()) if cancelled => DomainCheckStop::Cancelled,
+        crate::IdentityCopyError::Policy(()) => DomainCheckStop::Denied,
+        crate::IdentityCopyError::Allocation { requested }
+        | crate::IdentityCopyError::Capacity { requested } => {
+            DomainCheckStop::Allocation { requested }
+        }
     })
 }
 
