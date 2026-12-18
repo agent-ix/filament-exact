@@ -2588,8 +2588,8 @@ mod v2_tests {
 
     use super::*;
     use crate::accounting::ScalarLimits;
-    use crate::accounting_v2::{DeniedCounter, EventLocus, SelectedAccount};
     use crate::accounting_v2::{Counter, DenialRecord};
+    use crate::accounting_v2::{DeniedCounter, EventLocus, SelectedAccount};
 
     fn descriptor(ordinal: u64, kind: EventKind) -> EventDescriptor {
         EventDescriptor {
@@ -2751,7 +2751,10 @@ mod v2_tests {
         )
         .unwrap_err();
         let record = denial(error);
-        assert_eq!(record.denied.counter, Counter::Size(LimitKind::ValueOccurrences));
+        assert_eq!(
+            record.denied.counter,
+            Counter::Size(LimitKind::ValueOccurrences)
+        );
         assert_eq!(record.denied.next, 4);
         // The membership visits already committed stay paid; no result paid.
         assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
@@ -2798,7 +2801,8 @@ mod v2_tests {
     #[trace("FR-418-AC-2", "FR-418-AC-9")]
     fn bound_refusal_precedes_result_retention() {
         let bound = CardinalityBound::new(0, 1).unwrap();
-        let sequence = CollectionType::new(CollectionKind::Sequence, ValueType::Integer, Some(bound));
+        let sequence =
+            CollectionType::new(CollectionKind::Sequence, ValueType::Integer, Some(bound));
         let mut account = account(u64::MAX, u64::MAX);
         let mut cursor = account.cursor();
         let outcome = form_v2(
