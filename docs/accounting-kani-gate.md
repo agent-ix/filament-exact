@@ -31,9 +31,16 @@ cargo kani -Z function-contracts -Z unstable-options --harness <path> --exact \
   It needs `-Z unstable-options`.
 - Checks are named with `kani::assert(condition, "name")`: a formatted `assert!`
   message is dropped, so a mutant failure would not identify its check.
-- Every harness lists `kani::cover!` reachability checks where a symbolic input
-  could make the property vacuous; the gate requires `N of N cover properties
-  satisfied`.
+- Every harness that narrows a symbolic input with `kani::assume`, or
+  whose cases are chosen by symbolic data, lists `kani::cover!` checks. The gate
+  pins each harness's cover count in `PROOFS` and requires exactly that many,
+  all satisfied; a deleted cover fails it.
+- Kani reports a harness SUCCESSFUL even when checks in it are UNREACHABLE, and an unreachable named
+  check proves nothing. The gate pins, per harness, how many of the checks
+  named in the proof modules are UNREACHABLE (the `kani::assert(false, ..)` arms
+  of `let .. else`, and branches the harness's model rules out, such as the
+  denial checks of a harness with no denial). A harness that turns vacuous
+  makes more named checks unreachable and fails the gate.
 
 ## Proved properties and domains
 
@@ -46,22 +53,39 @@ order (the eight S counters, then W, R, P).
 | --- | --- | --- |
 | `accounting::v2::proofs::v2_cumulative_sum_overflow_is_denied_without_wrap` | A grant whose W, R or P sum exceeds `u64::MAX` is denied, never wrapped; an available one lands exactly the model counters; a denial changes no counter | all 11 paid counters, W, R, P amounts symbolic; bounds `u64::MAX`; ordinal 5 |
 | `accounting::v2::proofs::v2_size_high_water_is_a_maximum` | S counters take the maximum of paid value and requested sizes, never lower, never add | symbolic paid and three size requests (two on one counter); bounds `u64::MAX` |
-| `accounting::v2::proofs::v2_cumulative_denial_reports_first_of_work_results_projection` | The denial names the first unavailable of W, R, P with exact bound, consumed and request, and commits nothing | W, R, P bounds and amounts symbolic; paid zero |
+| `accounting::v2::proofs::v2_cumulative_denial_reports_first_of_work_results_projection` | The denial names the first unavailable of W, R, P with exact bound, consumed and request, and commits nothing. This is where R and P denials are proved | W, R, P bounds and amounts symbolic; paid zero |
 | `accounting::v2::proofs::v2_simultaneous_denial_reports_first_counter_in_field_order` | Every pattern of unavailable counters over S field 0, S field 7 and W reports the earliest in field order, atomically | the 8 patterns, concrete bounds 0 or `u64::MAX`, amounts 1 |
-| `accounting::v2::proofs::v2_ordinal_overflow_is_invalid_and_changes_nothing` | The grant at slot `u64::MAX - 1` installs `u64::MAX`; a request at `u64::MAX` is invalid and changes nothing | concrete |
-| `accounting::v2::proofs::v2_denied_slice_keeps_paid_prefix_and_slot` | A denied slice keeps the paid snapshot and the previous pending descriptor; the denial record carries the unchanged snapshot and names the denied slot | symbolic W bound and paid W; denial assumed by the model |
+| `accounting::v2::proofs::v2_ordinal_overflow_is_invalid_and_changes_nothing` | The grant at slot `u64::MAX - 1` installs `u64::MAX`; a request at `u64::MAX` is invalid and changes nothing | concrete slots; the request's `work` and next-pending ordinal are symbolic |
+| `accounting::v2::proofs::v2_denied_slice_keeps_paid_prefix_and_slot` | A denied slice keeps the paid snapshot and the previous pending descriptor; the denial record carries the unchanged snapshot and names the denied slot. Denies on W only (the other bounds are `u64::MAX`) | symbolic W bound, paid W and W, R, P amounts; the model's denial is assumed (one cover shows it satisfiable) |
 | `accounting::v2::proofs::v2_cancellation_names_next_slot_with_paid_prefix` | Cancellation after k grants names slot k + 1 (never k) with exactly those grants paid; a token prepared before cancelling commits nothing; later preflights stop | two grants of concrete work, cause `Requested`, ordinal 5 |
-| `accounting::v2::proofs::v2_state_is_fixed_size_and_independent_of_grant_count` | Bounded storage (see below): same final counters whether a request is split or combined; pending is replaced, not appended | concrete grants |
-| `accounting::v2::proofs::v2_token_commits_only_in_its_account_and_slot` | A foreign token is `AccountMismatch`; a stale token (another grant committed since) is invalid; neither pays | concrete |
-| `integer_pow::proofs::v2_retention_committed_publishes_the_value` | `retain_result` returns the value only with R paid by one and the pending slot advanced | R bound `u64::MAX` |
-| `integer_pow::proofs::v2_retention_cancelled_publishes_nothing` | A cancellation observed before the retention request returns no value, R unpaid, retention slot reported pending | cause `Deadline` |
-| `integer_pow::proofs::v2_retention_cancelled_before_commit_publishes_nothing` | A cancellation between preflight and commit: the commit is `Cancelled`, no value, R unpaid, retention slot pending | cause `Requested` |
-| `integer_pow::proofs::v2_retention_foreign_token_publishes_nothing` | A foreign token never retains: no value, nothing paid in either account | concrete |
+| `accounting::v2::proofs::v2_state_is_fixed_size_and_independent_of_grant_count` | Bounded storage (see below): same final counters whether a request is split or combined; pending is replaced, not appended | symbolic work, results, projection (each below 2^62) and two S sizes; concrete ordinal 5 |
+| `accounting::v2::proofs::v2_token_commits_only_in_its_account_and_slot` | A foreign token is `AccountMismatch`; a stale token (another grant committed since) is invalid; neither pays | symbolic W amount below 2^32; fresh accounts at ordinal 0; tokens go through the `prepare` rewrite |
+| `accounting::v2::proofs::v2_untouched_token_commits_from_a_paid_prefix` | The token `preflight` builds commits as it stands, without the `prepare` rewrite: `preflight`'s copy of the account identity and paid prefix is correct, so the grant lands exactly the model counters and installs the next pending descriptor | symbolic paid prefix (not all zero, covered) and W, R, P amounts with no sum overflow; bounds `u64::MAX`; no size requests; ordinal 5 |
+| `integer_pow::proofs::v2_retention_committed_publishes_the_value` | `retain_result` returns the value only with R paid by one and the pending slot advanced | R bound `u64::MAX`; fixed value `Integer::one()` |
+| `integer_pow::proofs::v2_retention_cancelled_publishes_nothing` | A cancellation observed before `retain_result`'s R request returns no value, R unpaid, retention slot reported pending | cause `Deadline`; calls `retain_result` |
+| `integer_pow::proofs::v2_retention_cancelled_before_commit_publishes_nothing` | A cancellation between preflight and commit: the `commit` helper returns `Cancelled`, the harness's own `publish_after_commit` returns no value, R unpaid, retention slot pending | cause `Requested`; does not call `retain_result` |
+| `integer_pow::proofs::v2_retention_foreign_token_publishes_nothing` | A foreign token never retains through the `commit` helper: no value (via the harness's own `publish_after_commit`), nothing paid in either account | concrete; does not call `retain_result` |
 
-Interrupted retention: a retention event is an R grant after W/S are paid. The
-three `integer_pow` harnesses prove the evaluator's only exit that carries a
-value is `commit(..)` returning `Granted`; the `v2` token harness proves a
-token commits only once in its own account.
+### What retention proofs establish
+
+- `retain_result` (called by two harnesses) publishes the value after a
+  committed R and withholds it when a cancellation is observed before its R
+  request.
+- The `commit` helper that every `integer_pow` grant goes through turns any
+  result other than `Granted` into `Err`; two harnesses prove this for a
+  cancelled and a foreign token, publishing through the harness's own
+  `publish_after_commit`.
+- R denials are proved at the admission level, in
+  `v2_cumulative_denial_reports_first_of_work_results_projection` and
+  `v2_cumulative_sum_overflow_is_denied_without_wrap`, not by
+  `v2_denied_slice_keeps_paid_prefix_and_slot`, which can deny only on W.
+- A token commits once and only in its own account
+  (`v2_token_commits_only_in_its_account_and_slot`).
+- Not proved: that `evaluate_with_kernel` (or `evaluate_integer_pow_v2`) calls
+  `retain_result`, or that an evaluator exit carries a value only through it.
+  No harness reaches either function, so a change that returned `Ok(result)`
+  from `evaluate_with_kernel` without `retain_result` would fail no harness.
+  This is a non-claim; the normal tests of `integer_pow` cover the call.
 
 ### Bounded storage
 
@@ -97,17 +121,26 @@ running into the memory cap and narrowing, never by raising it:
   concrete cause and concrete work.
 - The whole `evaluate_integer_pow_v2` pulls in `Integer` power and
   multiplication scratch recursion and exhausts memory. `retain_result` was
-  extracted from it (no behaviour change) and is the proved wrapper; the same
-  tail is shared by every power outcome. The denied-retention case is covered by
-  `v2_denied_slice_keeps_paid_prefix_and_slot` at the admission level and by the
-  foreign-token and cancelled harnesses at the wrapper level; a wrapper harness
-  over a denied R grant itself did not terminate within 8 GB (CBMC cannot
-  commit a denial built from a merged `preflight` result) and is not claimed.
+  extracted from `evaluate_with_kernel` (no behaviour change) and is the proved
+  wrapper. A wrapper harness over a denied R grant did not terminate within
+  8 GB (CBMC cannot commit a denial built from a merged `preflight` result), so
+  R denials are proved only at the admission level.
+- `prepare`, the helper every `accounting::v2` harness commits through except
+  `v2_untouched_token_commits_from_a_paid_prefix`, overwrites the token's
+  `origin`, `paid_before`, `request.event` and `request.next_pending` with the
+  harness's own values, because a symbolic size denial merges `preflight`'s two
+  return values and CBMC then runs out of memory on the token's drop glue.
+  `preflight`'s construction of those fields is therefore proved only for
+  requests without size increments (the untouched-token harness and its
+  `kani_mutant_paid_before` mutant); for requests with size increments only the
+  computed `staged_sizes` is proved, and the copied fields are assumed correct.
 
 ## Non-claims
 
 - Symbolic S-counter denial followed by a commit is not proved. The S-side denial order is proved only over the concrete patterns of `v2_simultaneous_denial_reports_first_counter_in_field_order`; a symbolic S comparison before `commit` exhausts memory.
-- A denied R grant through `retain_result` is not proved at the wrapper level (see Narrowings); it is covered at the admission level.
+- A denied R grant through `retain_result` is not proved at the wrapper level (see Narrowings); R denials are proved at the admission level only.
+- That the evaluators call `retain_result` (or that an exit with a value must pass through it) is not proved: no harness reaches `evaluate_with_kernel`.
+- `preflight`'s copy of the account identity, paid prefix, event and next pending is not proved for requests with size increments (see Narrowings).
 - Value arithmetic and the unretained power core are out of scope for these proofs.
 
 ## Mutants
@@ -122,7 +155,8 @@ named check to be among the failures.
 | --- | --- | --- | --- |
 | `kani_mutant_omit_grant` | `commit` skips the R counter update | `v2_cumulative_sum_overflow_is_denied_without_wrap` | a grant lands exactly the model counters |
 | `kani_mutant_wrap_add` | the cumulative sum wraps | `v2_cumulative_sum_overflow_is_denied_without_wrap` | an unavailable request is denied |
-| `kani_mutant_publish_denied` | the retention `commit` helper returns `Ok` on any outcome (a wrongly published result) | `v2_retention_foreign_token_publishes_nothing` | a commit that did not grant publishes no value |
+| `kani_mutant_paid_before` | `preflight` stores a zero paid prefix in the token | `v2_untouched_token_commits_from_a_paid_prefix` | an untouched token commits from a paid prefix |
+| `kani_mutant_publish_denied` | the private `commit` helper of `integer_pow`, used by every grant there including the retention, returns `Ok` on any outcome (a wrongly published result) | `v2_retention_foreign_token_publishes_nothing` | a commit that did not grant publishes no value |
 | `kani_mutant_denial_order` | `commit` checks P, R, W | `v2_cumulative_denial_reports_first_of_work_results_projection` | the denial names the first unavailable counter |
 | `kani_mutant_stale_pending` | a grant keeps the old pending descriptor | `v2_cancellation_names_next_slot_with_paid_prefix` | a grant under a live handle is granted |
 

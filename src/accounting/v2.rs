@@ -607,7 +607,11 @@ impl Admission {
         }
         PreflightOutcome::Ready(PreflightToken {
             origin: Arc::clone(&self.identity),
-            paid_before: self.paid,
+            paid_before: if cfg!(kani_mutant_paid_before) {
+                [0; LimitKind::COUNT]
+            } else {
+                self.paid
+            },
             request,
             staged_sizes: staged,
         })

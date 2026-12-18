@@ -492,6 +492,10 @@ fn v2_denied_slice_keeps_paid_prefix_and_slot() {
         names(cursor.pending(), EventKind::FunctionCall, ordinal),
         "the pending descriptor is still the one the last grant fixed"
     );
+    kani::cover!(
+        before[WORK] != 0 && amount[0] != 0,
+        "a slice is denied on a paid prefix"
+    );
 }
 
 /// Cancellation after `k` grants names slot `k + 1`, never slot `k`, with the
@@ -641,6 +645,10 @@ fn v2_state_is_fixed_size_and_independent_of_grant_count() {
         names(whole.pending(), EventKind::Span, ordinal + 1),
         "one grant leaves one pending descriptor, as two grants do"
     );
+    kani::cover!(
+        first[0] != 0 && second[0] != 0 && sizes[0] != sizes[1],
+        "both grants carry work and different sizes"
+    );
 }
 
 /// A token commits only in the account and at the slot it was prepared for,
@@ -702,6 +710,7 @@ fn v2_token_commits_only_in_its_account_and_slot() {
         origin_cursor.pending().stream_ordinal == 1,
         "a stale token keeps the pending slot"
     );
+    kani::cover!(amount != 0, "a non-zero amount is granted and replayed");
 }
 
 /// S counters are high-water maxima: a request raises the paid value to the
@@ -736,5 +745,53 @@ fn v2_size_high_water_is_a_maximum() {
     kani::cover!(
         sizes[0].1 > before[sizes[0].0],
         "a request above the high-water mark raises it"
+    );
+}
+
+/// The token `preflight` builds is committable as it stands: this harness
+/// commits it without the rewrite `prepare` applies, from any non-zero paid
+/// prefix, so `preflight`'s copy of the account identity and of the paid prefix
+/// is proved, not assumed. There are no size requests, so `preflight` returns
+/// one value.
+#[kani::proof]
+#[kani::unwind(13)]
+fn v2_untouched_token_commits_from_a_paid_prefix() {
+    let limit = [u64::MAX; COUNTERS];
+    let before: Counters = kani::any();
+    let amount: [u64; 3] = kani::any();
+    kani::assume((0..3).all(|i| before[WORK + i].checked_add(amount[i]).is_some()));
+    let ordinal: u64 = 5;
+    let mut account = account_paid(limit, before, ordinal);
+    kani::cover!(
+        before.iter().any(|paid| *paid != 0),
+        "the paid prefix is not zero"
+    );
+    kani::cover!(
+        before[WORK] != 0 && amount[0] != 0,
+        "W accumulates on a paid prefix"
+    );
+    let mut cursor = account.cursor();
+    let outcome =
+        ManuallyDrop::new(cursor.preflight(request(ordinal, amount[0], amount[1], amount[2])));
+    let PreflightOutcome::Ready(token) = ManuallyDrop::into_inner(outcome) else {
+        kani::assert(false, "a request without sizes is prepared");
+        return;
+    };
+    let result = commit(&mut cursor, token);
+    named!(
+        matches!(&*result, AdmissionResult::Granted(_)),
+        "an untouched token commits from a paid prefix"
+    );
+    let mut after = before;
+    for i in 0..3 {
+        after[WORK + i] = before[WORK + i] + amount[i];
+    }
+    named!(
+        same(&paid(&cursor), &after),
+        "an untouched token lands exactly the model counters"
+    );
+    named!(
+        names(cursor.pending(), EventKind::Span, ordinal + 1),
+        "an untouched token installs the request's next pending descriptor"
     );
 }

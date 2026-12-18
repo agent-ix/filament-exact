@@ -3,29 +3,108 @@
 //!
 //! The tests run real Kani; they are ignored by default and run by
 //! `make kani-accounting-gate`. Each harness must report
-//! `VERIFICATION:- SUCCESSFUL` with every cover satisfied within 30 minutes, and
-//! each recorded mutant must make its harness report `VERIFICATION:- FAILED`
-//! on the named check. See `docs/accounting-kani-gate.md`.
+//! `VERIFICATION:- SUCCESSFUL` within 30 minutes with exactly its pinned number
+//! of covers, all satisfied, and exactly its pinned number of unreachable
+//! named checks (the `kani::assert(false, ..)` arms of `let .. else`, and the
+//! branches a harness's model rules out). A harness that goes vacuous makes
+//! named checks unreachable, so the count rises and the gate fails. Each
+//! recorded mutant must make its harness report `VERIFICATION:- FAILED` on the
+//! named check. See `docs/accounting-kani-gate.md`.
 
+use std::collections::BTreeSet;
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const PROOFS: [&str; 13] = [
-    "accounting::v2::proofs::v2_cumulative_sum_overflow_is_denied_without_wrap",
-    "accounting::v2::proofs::v2_size_high_water_is_a_maximum",
-    "accounting::v2::proofs::v2_cumulative_denial_reports_first_of_work_results_projection",
-    "accounting::v2::proofs::v2_simultaneous_denial_reports_first_counter_in_field_order",
-    "accounting::v2::proofs::v2_ordinal_overflow_is_invalid_and_changes_nothing",
-    "accounting::v2::proofs::v2_denied_slice_keeps_paid_prefix_and_slot",
-    "accounting::v2::proofs::v2_cancellation_names_next_slot_with_paid_prefix",
-    "accounting::v2::proofs::v2_state_is_fixed_size_and_independent_of_grant_count",
-    "accounting::v2::proofs::v2_token_commits_only_in_its_account_and_slot",
-    "integer_pow::proofs::v2_retention_committed_publishes_the_value",
-    "integer_pow::proofs::v2_retention_cancelled_publishes_nothing",
-    "integer_pow::proofs::v2_retention_cancelled_before_commit_publishes_nothing",
-    "integer_pow::proofs::v2_retention_foreign_token_publishes_nothing",
+/// A harness and the reachability evidence the gate pins for it.
+struct Proof {
+    name: &'static str,
+    /// `kani::cover!` checks; every one must be satisfied.
+    covers: usize,
+    /// Named checks Kani reports as unreachable.
+    unreachable: usize,
+}
+
+const fn proof(name: &'static str, covers: usize, unreachable: usize) -> Proof {
+    Proof {
+        name,
+        covers,
+        unreachable,
+    }
+}
+
+const PROOFS: [Proof; 14] = [
+    proof(
+        "accounting::v2::proofs::v2_cumulative_sum_overflow_is_denied_without_wrap",
+        2,
+        0,
+    ),
+    proof(
+        "accounting::v2::proofs::v2_size_high_water_is_a_maximum",
+        2,
+        9,
+    ),
+    proof(
+        "accounting::v2::proofs::v2_cumulative_denial_reports_first_of_work_results_projection",
+        3,
+        0,
+    ),
+    proof(
+        "accounting::v2::proofs::v2_simultaneous_denial_reports_first_counter_in_field_order",
+        0,
+        0,
+    ),
+    proof(
+        "accounting::v2::proofs::v2_ordinal_overflow_is_invalid_and_changes_nothing",
+        0,
+        0,
+    ),
+    proof(
+        "accounting::v2::proofs::v2_denied_slice_keeps_paid_prefix_and_slot",
+        1,
+        1,
+    ),
+    proof(
+        "accounting::v2::proofs::v2_cancellation_names_next_slot_with_paid_prefix",
+        0,
+        2,
+    ),
+    proof(
+        "accounting::v2::proofs::v2_state_is_fixed_size_and_independent_of_grant_count",
+        1,
+        0,
+    ),
+    proof(
+        "accounting::v2::proofs::v2_token_commits_only_in_its_account_and_slot",
+        1,
+        2,
+    ),
+    proof(
+        "accounting::v2::proofs::v2_untouched_token_commits_from_a_paid_prefix",
+        2,
+        1,
+    ),
+    proof(
+        "integer_pow::proofs::v2_retention_committed_publishes_the_value",
+        0,
+        0,
+    ),
+    proof(
+        "integer_pow::proofs::v2_retention_cancelled_publishes_nothing",
+        0,
+        0,
+    ),
+    proof(
+        "integer_pow::proofs::v2_retention_cancelled_before_commit_publishes_nothing",
+        0,
+        0,
+    ),
+    proof(
+        "integer_pow::proofs::v2_retention_foreign_token_publishes_nothing",
+        0,
+        0,
+    ),
 ];
 
 /// A source mutant: the `--cfg` that compiles it in, the harness that must fail
@@ -36,7 +115,12 @@ struct Mutant {
     check: &'static str,
 }
 
-const MUTANTS: [Mutant; 5] = [
+const MUTANTS: [Mutant; 6] = [
+    Mutant {
+        cfg: "kani_mutant_paid_before",
+        harness: "accounting::v2::proofs::v2_untouched_token_commits_from_a_paid_prefix",
+        check: "an untouched token commits from a paid prefix",
+    },
     Mutant {
         cfg: "kani_mutant_omit_grant",
         harness: "accounting::v2::proofs::v2_cumulative_sum_overflow_is_denied_without_wrap",
@@ -65,15 +149,54 @@ const MUTANTS: [Mutant; 5] = [
     },
 ];
 
-/// Kani prints ` ** N of M cover properties satisfied` for a harness with covers;
-/// accept only N == M. A harness without covers prints no such line.
-fn covers_all_satisfied(log: &str) -> bool {
-    log.lines()
+/// Kani prints ` ** N of M cover properties satisfied` for a harness with
+/// covers and no such line for one without. Returns `Some(N)` when every cover
+/// is satisfied (`N == M`), and `None` when one is not.
+fn satisfied_covers(log: &str) -> Option<usize> {
+    let mut satisfied = 0;
+    for line in log
+        .lines()
         .filter(|line| line.contains("cover properties satisfied"))
-        .all(|line| {
-            let words: Vec<&str> = line.split_whitespace().collect();
-            matches!(words.as_slice(), ["**", n, "of", m, ..] if n == m)
-        })
+    {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let ["**", n, "of", m, ..] = words.as_slice() else {
+            return None;
+        };
+        if n != m {
+            return None;
+        }
+        satisfied += n.parse::<usize>().ok()?;
+    }
+    Some(satisfied)
+}
+
+/// Every string literal of the proof modules: the names of their checks. The
+/// library's own checks are routinely unreachable and are not counted.
+fn named_checks() -> BTreeSet<&'static str> {
+    [
+        include_str!("../src/accounting/v2_proofs.rs"),
+        include_str!("../src/integer_pow_proofs.rs"),
+    ]
+    .into_iter()
+    .flat_map(|source| source.split('"').skip(1).step_by(2))
+    .collect()
+}
+
+/// The number of checks a harness names that Kani reports as unreachable.
+fn unreachable_named_checks(log: &str) -> usize {
+    let names = named_checks();
+    let mut unreachable = false;
+    let mut count = 0;
+    for line in log.lines().map(str::trim) {
+        if let Some(status) = line.strip_prefix("- Status: ") {
+            unreachable = status == "UNREACHABLE";
+        } else if let Some(description) = line.strip_prefix("- Description: ") {
+            if unreachable && names.contains(description.trim_matches('"')) {
+                count += 1;
+            }
+        }
+    }
+    count
 }
 
 /// The descriptions of the checks Kani reports as failed.
@@ -142,7 +265,12 @@ fn run_proof(proof: &str, rustflags: Option<&str>) -> (Output, Duration) {
 #[test]
 #[ignore = "runs Kani/CBMC; run with `make kani-accounting-gate`"]
 fn accounting_v2_kani_proofs_verify() {
-    for proof in PROOFS {
+    for Proof {
+        name: proof,
+        covers,
+        unreachable,
+    } in PROOFS
+    {
         let (output, elapsed) = run_proof(proof, None);
         let log = String::from_utf8_lossy(&output.stdout);
         println!("{proof}: {elapsed:?}");
@@ -151,9 +279,15 @@ fn accounting_v2_kani_proofs_verify() {
             "{proof} did not verify:\n{log}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(
-            covers_all_satisfied(&log),
-            "{proof} left a cover unsatisfied:\n{log}"
+        assert_eq!(
+            satisfied_covers(&log),
+            Some(covers),
+            "{proof} must satisfy exactly its {covers} pinned covers:\n{log}"
+        );
+        assert_eq!(
+            unreachable_named_checks(&log),
+            unreachable,
+            "{proof} must leave exactly {unreachable} named checks unreachable:\n{log}"
         );
     }
 }
