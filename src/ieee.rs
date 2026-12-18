@@ -22,6 +22,10 @@ use core::cmp::Ordering;
 use ix_trace_rs::implements;
 
 use crate::accounting::{Charge, ChargePoint, LimitKind, Meter, UnitsCharge};
+use crate::accounting_v2::{
+    AdmissionResult, Cursor, EventDescriptor, GrantRequest, PreflightOutcome, PreflightStop,
+    SizeIncrement,
+};
 use crate::comparison::{IllTyped, IllTypedCause};
 use crate::decimal::{Decimal, RoundingMode};
 use crate::integer::{Integer, NonZeroInteger};
@@ -35,6 +39,20 @@ use vstd::prelude::*;
 
 /// The IEEE profile definition identity.
 pub const IEEE_DEFINITION: &str = "filament.value.ieee754-2019-default/v1";
+
+/// A caller-cursor IEEE operation stopped before producing its result.
+#[doc(hidden)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum IeeeV2Error {
+    /// Pre-route cancellation or semantic-size checks stopped execution.
+    Preflight(PreflightStop),
+    /// Result-retention admission or cancellation stopped execution.
+    Admission(AdmissionResult),
+    /// Caller cancellation was observed while the bounded exact kernel ran.
+    CancellationObserved,
+    /// The exact fixed-width kernel or physical allocator failed.
+    Kernel(crate::ValueFundingError<()>),
+}
 
 /// A declared `Float32[mode]`/`Float64[mode]` type: the interchange width and
 /// the rounding spelling that is part of the type (QSpec FR-322 pins
@@ -481,7 +499,9 @@ impl<O> IeeeOperation<O> {
 }
 
 /// The IEEE value of a written operand; an exact operand is `ill_typed`.
-fn ieee_operand<'a>(operand: impl Into<IeeeOperand<'a>>) -> Result<IeeeValue, IllTyped> {
+pub(crate) fn ieee_operand<'a>(
+    operand: impl Into<IeeeOperand<'a>>,
+) -> Result<IeeeValue, IllTyped> {
     match operand.into() {
         IeeeOperand::Ieee(value) => Ok(value),
         IeeeOperand::Exact(_) => Err(IllTyped {
@@ -737,6 +757,88 @@ pub fn evaluate_ieee_with_funding<'a, E, O: Into<IeeeOperand<'a>>>(
     evaluate_ieee_funded(operation, rounding, meter, &mut Funding::new(before))
 }
 
+/// Evaluate a fixed-width IEEE arithmetic operation through the caller's
+/// coarse accounting cursor. The existing rounding profile and flags are
+/// preserved; the enclosing span pays ordinary work.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub fn evaluate_ieee_v2<'a, O: Into<IeeeOperand<'a>>>(
+    operation: IeeeOperation<O>,
+    rounding: RoundingMode,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Result<Outcome<IeeeResult>, IllTyped>, IeeeV2Error> {
+    let operation = match operation.try_map(ieee_operand) {
+        Ok(operation) => operation,
+        Err(error) => return Ok(Err(error)),
+    };
+    let (first, rest) = operation.operands();
+    let width = match same_width(first, &rest) {
+        Ok(width) => width,
+        Err(error) => return Ok(Err(error)),
+    };
+    let arity = operation.arity();
+    let token = match cursor.preflight(GrantRequest {
+        event: cursor.pending().clone(),
+        next_pending,
+        work: 0,
+        results: 1,
+        projection: 0,
+        sizes: alloc::vec![
+            SizeIncrement {
+                kind: LimitKind::IntegerBits,
+                amount: width_bits(width),
+            },
+            SizeIncrement {
+                kind: LimitKind::ValueOccurrences,
+                amount: arity,
+            },
+        ],
+    }) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stopped) => return Err(IeeeV2Error::Preflight(stopped)),
+    };
+
+    let mut since_poll = 0_u64;
+    let mut cancelled = false;
+    let mut before = |request| match request {
+        crate::ValueFundingRequest::Work { units } => {
+            let mut remaining = units;
+            while remaining > 0 {
+                let take = remaining.min(256 - since_poll);
+                since_poll += take;
+                remaining -= take;
+                if since_poll == 256 {
+                    if cursor.observe_cancellation().is_some() {
+                        cancelled = true;
+                        return Err(());
+                    }
+                    since_poll = 0;
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    };
+    let result = arithmetic_v2(operation, width, rounding, &mut Funding::new(&mut before));
+    drop(before);
+    if cancelled {
+        return Err(IeeeV2Error::CancellationObserved);
+    }
+    let result = match crate::scalar_funding::split(result) {
+        Ok(Ok(result)) => Outcome::Completed(result),
+        Ok(Err(stop)) => Outcome::from_stop(Err(stop)),
+        Err(error) => return Err(IeeeV2Error::Kernel(error)),
+    };
+    if !matches!(&result, Outcome::Completed(_)) {
+        return Ok(Ok(result));
+    }
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(Ok(result)),
+        stopped => Err(IeeeV2Error::Admission(stopped)),
+    }
+}
+
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn evaluate_ieee_funded<'a, E, O: Into<IeeeOperand<'a>>>(
     operation: IeeeOperation<O>,
@@ -770,6 +872,110 @@ pub fn compare_ieee<'a>(
     crate::value_funding::permitting(|funding| {
         compare_ieee_funded(comparison, left, right, meter, funding)
     })
+}
+
+/// Compare same-width IEEE values through the caller's coarse accounting
+/// cursor. Comparison is fixed-width and adds no work debit.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub fn compare_ieee_v2<'a>(
+    comparison: IeeeComparison,
+    left: impl Into<IeeeOperand<'a>>,
+    right: impl Into<IeeeOperand<'a>>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Result<Outcome<bool>, IllTyped>, IeeeV2Error> {
+    compare_ieee_v2_with_funding(comparison, left, right, cursor, next_pending, &mut |_| {
+        Ok::<(), core::convert::Infallible>(())
+    })
+    .map_err(crate::V2Funded::into_accounting)
+}
+
+/// [`compare_ieee_v2`] with the caller's native funding.
+///
+/// `before` sees one `Work { units: 1 }` request on entry and one more
+/// immediately before the fixed-width comparison, after the size gate.
+/// Ill-typed operands (a non-IEEE operand or a width mismatch) are decided
+/// without the cursor: they return the ill-typed outcome after the entry
+/// request whatever the cursor's state, including a cursor that is already
+/// cancelled, so the outcome of a cancelled ill-typed pair is unchanged.
+/// For well-typed operands the cursor's cancellation is polled before the
+/// entry request (cancellation observed on entry is
+/// [`IeeeV2Error::Preflight`] with `PreflightStop::Cancelled` and no request
+/// is made) and again before the second request (observed there it is
+/// [`IeeeV2Error::CancellationObserved`] with no further request); neither
+/// poll adds an event or a debit. A refusal returns
+/// [`crate::V2Funded::Funding`] with the caller's error unchanged and commits
+/// nothing; the cursor's own stops return [`crate::V2Funded::Accounting`].
+#[doc(hidden)]
+#[implements("FR-418-AC-2")]
+pub fn compare_ieee_v2_with_funding<'a, E>(
+    comparison: IeeeComparison,
+    left: impl Into<IeeeOperand<'a>>,
+    right: impl Into<IeeeOperand<'a>>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Result<Outcome<bool>, IllTyped>, crate::V2Funded<E, IeeeV2Error>> {
+    let work = crate::ValueFundingRequest::Work { units: 1 };
+    let typed = match (ieee_operand(left), ieee_operand(right)) {
+        (Ok(left), Ok(right)) => same_width(left, &[right]).map(|width| (left, right, width)),
+        (Err(error), _) | (_, Err(error)) => Err(error),
+    };
+    let (left, right, width) = match typed {
+        Ok(typed) => typed,
+        Err(error) => {
+            before(work).map_err(crate::V2Funded::Funding)?;
+            return Ok(Err(error));
+        }
+    };
+    if let Some(status) = crate::integer_seams::cancellation_status(cursor) {
+        return Err(crate::V2Funded::Accounting(IeeeV2Error::Preflight(
+            PreflightStop::Cancelled(status),
+        )));
+    }
+    before(work).map_err(crate::V2Funded::Funding)?;
+    let token = match cursor.preflight(GrantRequest {
+        event: cursor.pending().clone(),
+        next_pending,
+        work: 0,
+        results: 1,
+        projection: 0,
+        sizes: alloc::vec![
+            SizeIncrement {
+                kind: LimitKind::IntegerBits,
+                amount: width_bits(width),
+            },
+            SizeIncrement {
+                kind: LimitKind::ValueOccurrences,
+                amount: 2,
+            },
+        ],
+    }) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stopped) => {
+            return Err(crate::V2Funded::Accounting(IeeeV2Error::Preflight(stopped)))
+        }
+    };
+    if cursor.observe_cancellation().is_some() {
+        return Err(crate::V2Funded::Accounting(IeeeV2Error::CancellationObserved));
+    }
+    before(work).map_err(crate::V2Funded::Funding)?;
+    let value = match comparison {
+        IeeeComparison::NumericEqual => match (decode(left), decode(right)) {
+            (Class::Nan { .. }, _) | (_, Class::Nan { .. }) => false,
+            (Class::Zero { .. }, Class::Zero { .. }) => true,
+            (Class::Infinite { .. } | Class::Zero { .. } | Class::Finite(_), _) => {
+                left.bits == right.bits
+            }
+        },
+        IeeeComparison::TotalOrder => left.total_order_key() <= right.total_order_key(),
+        IeeeComparison::BitIdentical => left.bits == right.bits,
+    };
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(Ok(Outcome::Completed(value))),
+        stopped => Err(crate::V2Funded::Accounting(IeeeV2Error::Admission(stopped))),
+    }
 }
 
 /// Compare IEEE values using original Meter and caller funding, preserving
@@ -896,7 +1102,7 @@ fn to_exact<E>(
     funding.work(1)?;
     let exact = match decode(value) {
         Class::Nan { .. } | Class::Infinite { .. } => {
-            return Err(Stop::Undefined(Undefined::IeeeNotFinite).into())
+            return Err(Stop::Undefined(Undefined::IeeeNotFinite).into());
         }
         Class::Zero { negative } => {
             charge_exact_result(meter, 1, funding)?;
@@ -1067,11 +1273,7 @@ impl Format {
     }
 
     fn sign(self, negative: bool) -> u64 {
-        if negative {
-            self.sign_mask()
-        } else {
-            0
-        }
+        if negative { self.sign_mask() } else { 0 }
     }
 
     fn infinity(self, negative: bool) -> u64 {
@@ -1095,10 +1297,10 @@ impl Format {
 
 /// A finite nonzero operand `(-1)^negative × significand × 2^exponent`.
 #[derive(Clone, Copy, Debug)]
-struct Finite {
-    negative: bool,
-    significand: u64,
-    exponent: i64,
+pub(crate) struct Finite {
+    pub(crate) negative: bool,
+    pub(crate) significand: u64,
+    pub(crate) exponent: i64,
 }
 
 impl Finite {
@@ -1137,14 +1339,14 @@ impl Finite {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Class {
+pub(crate) enum Class {
     Nan { negative: bool, signaling: bool },
     Infinite { negative: bool },
     Zero { negative: bool },
     Finite(Finite),
 }
 
-fn decode(value: IeeeValue) -> Class {
+pub(crate) fn decode(value: IeeeValue) -> Class {
     let format = value.width.format();
     let negative = value.bits & format.sign_mask() != 0;
     // The mask leaves at most eleven bits, so the low two bytes hold the whole
@@ -1193,7 +1395,7 @@ fn same_width(first: IeeeValue, rest: &[IeeeValue]) -> Result<IeeeWidth, IllType
 
 // ---- accounting -------------------------------------------------------------
 
-fn width_bits(width: IeeeWidth) -> u64 {
+pub(crate) fn width_bits(width: IeeeWidth) -> u64 {
     u64::from(width.bits())
 }
 
@@ -1380,6 +1582,83 @@ fn arithmetic<E>(
     }
 }
 
+fn arithmetic_v2<E>(
+    operation: IeeeOperation,
+    width: IeeeWidth,
+    rounding: RoundingMode,
+    funding: &mut Funding<'_, E>,
+) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
+    let format = width.format();
+    funding.work(1)?;
+    let provenance = IeeeProvenance { width, rounding };
+    if let IeeeOperation::Negate(value) = operation {
+        return Ok(IeeeResult {
+            value: IeeeValue {
+                width,
+                bits: value.bits ^ format.sign_mask(),
+            },
+            flags: IeeeFlags::EMPTY,
+            provenance,
+        });
+    }
+    let plan = match operation {
+        IeeeOperation::Negate(_) => unreachable!("negation returned before arithmetic planning"),
+        IeeeOperation::Add(a, b) => classify(format, [a, b]).map(|[a, b]| plan_add(format, a, b)),
+        IeeeOperation::Subtract(a, b) => {
+            classify(format, [a, b]).map(|[a, b]| plan_add(format, a, b.negated()))
+        }
+        IeeeOperation::Multiply(a, b) => {
+            classify(format, [a, b]).map(|[a, b]| plan_multiply(format, a, b))
+        }
+        IeeeOperation::Divide(a, b) => {
+            classify(format, [a, b]).map(|[a, b]| plan_divide(format, a, b))
+        }
+        IeeeOperation::SquareRoot(a) => {
+            classify(format, [a]).map(|[a]| plan_square_root(format, a))
+        }
+        IeeeOperation::FusedMultiplyAdd(a, b, c) => {
+            classify(format, [a, b, c]).map(|[a, b, c]| plan_fma(format, a, b, c))
+        }
+    }
+    .unwrap_or_else(Plan::Classified);
+    match plan {
+        Plan::Classified(classified) => Ok(IeeeResult {
+            value: IeeeValue {
+                width,
+                bits: classified.bits,
+            },
+            flags: classified.flags,
+            provenance,
+        }),
+        Plan::Finite(finite) => {
+            let exact = finite.exact(format, rounding, funding)?;
+            finish_rounding_v2(exact, width, rounding, funding)
+        }
+    }
+}
+
+fn finish_rounding_v2<E>(
+    exact: Exact,
+    width: IeeeWidth,
+    rounding: RoundingMode,
+    funding: &mut Funding<'_, E>,
+) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
+    funding.work(1)?;
+    let (bits, flags) = round(width.format(), exact, rounding);
+    if rounding == RoundingMode::Exact && !flags.is_empty() {
+        return Err(Stop::Refused(Refusal::IeeeNotExact {
+            target: width,
+            would_be: flags,
+        })
+        .into());
+    }
+    Ok(IeeeResult {
+        value: IeeeValue { width, bits },
+        flags,
+        provenance: IeeeProvenance { width, rounding },
+    })
+}
+
 /// Decode operands in order. Any NaN determines the result: the leftmost NaN,
 /// quieted with its sign and payload kept, raising `invalid` when any operand
 /// is signaling.
@@ -1544,7 +1823,7 @@ fn plan_fma(format: Format, a: Operand, b: Operand, c: Operand) -> Plan {
     let product_infinite = match (a, b) {
         (Operand::Infinite { .. }, Operand::Zero { .. })
         | (Operand::Zero { .. }, Operand::Infinite { .. }) => {
-            return Plan::Classified(Classified::invalid(format))
+            return Plan::Classified(Classified::invalid(format));
         }
         (Operand::Infinite { .. }, _) | (_, Operand::Infinite { .. }) => true,
         _ => false,
@@ -2071,6 +2350,35 @@ mod tests {
     use super::*;
     use crate::accounting::ScalarLimits;
     use crate::integer::Integer;
+    use ix_trace_rs::trace;
+
+    fn v2_ieee_account(results: u64) -> crate::accounting_v2::SelectedAccount {
+        crate::accounting_v2::SelectedAccount::new(
+            ScalarLimits {
+                integer_bits: 64,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: 2,
+                work_units: 0,
+                result_units: results,
+                projection_bytes: u64::MAX,
+            },
+            EventDescriptor {
+                kind: crate::accounting_v2::EventKind::ResultRetention,
+                stream_ordinal: 0,
+                phase_block: None,
+                locus: crate::accounting_v2::EventLocus::RoutePosition {
+                    route: 7,
+                    ordinal: 0,
+                },
+            },
+        )
+        .expect("valid IEEE result event")
+    }
 
     fn generous_meter() -> Meter {
         Meter::new(ScalarLimits {
@@ -2130,6 +2438,109 @@ mod tests {
 
         let one32 = IeeeValue::binary32(0x3f80_0000);
         assert!(compare_ieee(IeeeComparison::NumericEqual, one64, one32, &mut meter).is_err());
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn compare_ieee_v2_uses_only_size_and_result_admission() {
+        let one = IeeeValue::binary64(0x3ff0_0000_0000_0000);
+        let mut account = v2_ieee_account(1);
+        let mut cursor = account.cursor();
+        let result = compare_ieee_v2(
+            IeeeComparison::NumericEqual,
+            one,
+            one,
+            &mut cursor,
+            EventDescriptor {
+                kind: crate::accounting_v2::EventKind::Span,
+                stream_ordinal: 1,
+                phase_block: None,
+                locus: crate::accounting_v2::EventLocus::RoutePosition {
+                    route: 7,
+                    ordinal: 1,
+                },
+            },
+        )
+        .expect("same-width comparison");
+        assert_eq!(result.unwrap().completed(), Some(true));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::IntegerBits), Some(64));
+        assert_eq!(
+            cursor.snapshot().consumed(LimitKind::ValueOccurrences),
+            Some(2)
+        );
+
+        let mut account = v2_ieee_account(0);
+        let mut cursor = account.cursor();
+        assert!(matches!(
+            compare_ieee_v2(
+                IeeeComparison::BitIdentical,
+                one,
+                one,
+                &mut cursor,
+                EventDescriptor {
+                    kind: crate::accounting_v2::EventKind::Span,
+                    stream_ordinal: 1,
+                    phase_block: None,
+                    locus: crate::accounting_v2::EventLocus::RoutePosition {
+                        route: 7,
+                        ordinal: 1,
+                    },
+                },
+            ),
+            Err(IeeeV2Error::Admission(AdmissionResult::Denied(_)))
+        ));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn evaluate_ieee_v2_preserves_rounding_and_leaves_work_to_span() {
+        let one = IeeeValue::binary64(0x3ff0_0000_0000_0000);
+        let next = EventDescriptor {
+            kind: crate::accounting_v2::EventKind::Span,
+            stream_ordinal: 1,
+            phase_block: None,
+            locus: crate::accounting_v2::EventLocus::RoutePosition {
+                route: 7,
+                ordinal: 1,
+            },
+        };
+        let mut account = v2_ieee_account(1);
+        let mut cursor = account.cursor();
+        let result = evaluate_ieee_v2(
+            IeeeOperation::Add(one, one),
+            RoundingMode::NearestEven,
+            &mut cursor,
+            next.clone(),
+        )
+        .expect("valid same-width operation")
+        .expect("well-typed operation");
+        let result = result.completed().expect("result retained");
+        assert_eq!(result.value().bits(), 0x4000_0000_0000_0000);
+        assert_eq!(result.flags(), IeeeFlags::EMPTY);
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+        assert_eq!(cursor.pending(), &next);
+
+        let tenth = IeeeValue::binary64(0x3fb9_9999_9999_999a);
+        let two_tenths = IeeeValue::binary64(0x3fc9_9999_9999_999a);
+        let mut account = v2_ieee_account(1);
+        let mut cursor = account.cursor();
+        let refused = evaluate_ieee_v2(
+            IeeeOperation::Add(tenth, two_tenths),
+            RoundingMode::Exact,
+            &mut cursor,
+            next,
+        )
+        .expect("valid same-width operation")
+        .expect("well-typed operation");
+        assert!(matches!(
+            refused,
+            Outcome::Refused(Refusal::IeeeNotExact { .. })
+        ));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
     }
 
     /// Explicitly converting binary64 `1.0` to binary32
@@ -2209,9 +2620,9 @@ mod rational_target_ieee {
     use std::sync::Mutex;
 
     use crate::{
-        ieee_to_exact, Cancel, CancelCause, Charge, ChargePoint, IeeeExact, IeeeExactLoss,
-        IeeeValue, Incomplete, InjectedDenial, Integer, IntegerInterval, LimitKind, Meter, Outcome,
-        Rational, RationalDomain, Refusal, ScalarLimits, Undefined,
+        Cancel, CancelCause, Charge, ChargePoint, IeeeExact, IeeeExactLoss, IeeeValue, Incomplete,
+        InjectedDenial, Integer, IntegerInterval, LimitKind, Meter, Outcome, Rational,
+        RationalDomain, Refusal, ScalarLimits, Undefined, ieee_to_exact,
     };
 
     const POINTS: [ChargePoint; 3] = [

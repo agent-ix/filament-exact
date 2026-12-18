@@ -69,6 +69,11 @@ pub(crate) trait CopyControl<E> {
     }
     /// Marks a completed native write in a test trace.
     fn wrote(&mut self) {}
+    /// Units one native copy step may write before the next `Work` request;
+    /// `None` copies a payload in one step.
+    fn slice_units(&self) -> Option<usize> {
+        None
+    }
 }
 
 pub(crate) struct LegacyCopy<'a, E> {
@@ -95,6 +100,10 @@ impl<E> CopyControl<E> for LegacyCopy<'_, E> {
 impl<E> CopyControl<E> for crate::value_funding::Funding<'_, E> {
     fn wrote(&mut self) {
         crate::value_funding::Funding::wrote(self);
+    }
+
+    fn slice_units(&self) -> Option<usize> {
+        self.slice
     }
 
     #[implements("FR-418-AC-11", "FR-418-AC-13")]
@@ -145,9 +154,19 @@ pub(crate) fn copy_text_controlled<E>(
         control.block(requested)?;
         copy.try_reserve_exact(text.len())
             .map_err(|_| IdentityCopyError::Allocation { requested })?;
-        control.work(crate::length_amount(text.len()))?;
-        copy.push_str(text);
-        control.wrote();
+        let slice = control.slice_units().unwrap_or(text.len());
+        let mut rest = text;
+        while !rest.is_empty() {
+            let mut take = slice.min(rest.len());
+            while !rest.is_char_boundary(take) {
+                take -= 1;
+            }
+            let (head, tail) = rest.split_at(take);
+            control.work(crate::length_amount(head.len()))?;
+            copy.push_str(head);
+            control.wrote();
+            rest = tail;
+        }
     }
     Ok(copy)
 }

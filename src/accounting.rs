@@ -28,10 +28,6 @@ mod ieee_units_tests;
 #[cfg(test)]
 mod work_scope_tests;
 
-// The monolithic three-charge schedule harness exhausts memory and is not claimed by FR-359-AC-9
-// (see `units_proofs`). Keep its source, but exclude the module even when Kani selects a harness directly.
-#[cfg(all(kani, any()))]
-mod kani_proofs;
 mod units;
 #[cfg(kani)]
 mod units_proofs;
@@ -39,6 +35,7 @@ mod units_proofs;
 mod units_reference;
 #[cfg(test)]
 mod units_tests;
+pub mod v2;
 
 pub(crate) use units::UnitsCharge;
 #[cfg(verus_keep_ghost)]

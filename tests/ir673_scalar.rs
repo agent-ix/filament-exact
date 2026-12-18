@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Public scalar boundary and direct atom evidence for IR-673.
 
+use ix_trace_rs::trace;
 use std::num::NonZeroU64;
 
 use filament_exact::{
@@ -610,6 +611,7 @@ fn direct_integer_additions_share_meter_without_fold() {
 
 /// Trace: TC-910, FR-362-AC-17
 #[test]
+#[trace("TC-910", "FR-362-AC-17")]
 fn atom_work_boundaries_stop_on_named_points() {
     for (work, point) in [
         (2, Some(ChargePoint::IntegerArithmeticResultRetain)),

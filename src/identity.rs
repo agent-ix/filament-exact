@@ -71,9 +71,18 @@ pub struct EffectiveId {
     // the recursive FR-150 value in flat form, so Clone and Drop use no
     // call stack proportional to owner depth.
     chain: Vec<OriginalDeclarationKey>,
+    /// Total UTF-8 bytes in the flat owner chain, cached for size planning.
+    identity_text_bytes: Option<usize>,
 }
 
 impl EffectiveId {
+    #[implements("FR-418-AC-2")]
+    pub(crate) fn comparison_work_bound(&self) -> Option<usize> {
+        self.identity_text_bytes?
+            .checked_add(self.chain.len().checked_mul(3)?)?
+            .checked_add(1)
+    }
+
     // The one original Debug core; the funded route runs it over a sink.
     fn render_debug<S: RenderSink>(&self, sink: &mut S) -> fmt::Result {
         write!(sink, "EffectiveId({:?})", self.chain)
@@ -155,14 +164,39 @@ impl EffectiveId {
         owner_effective_type: Option<EffectiveId>,
         original: OriginalDeclarationKey,
     ) -> Self {
-        let mut chain = owner_effective_type.map_or_else(Vec::new, |owner| owner.chain);
+        let original_bytes = original.package.len().checked_add(original.node.len());
+        let (mut chain, prior_bytes) = owner_effective_type.map_or_else(
+            || (Vec::new(), Some(0)),
+            |owner| (owner.chain, owner.identity_text_bytes),
+        );
         chain.push(original);
-        Self { chain }
+        Self {
+            chain,
+            identity_text_bytes: prior_bytes
+                .and_then(|prior| original_bytes.and_then(|original| prior.checked_add(original))),
+        }
     }
 
     /// Copy every owned component through fallible reservations, without a caller policy.
     pub fn try_clone(&self) -> Result<Self, IdentityCopyError<core::convert::Infallible>> {
         self.try_clone_with(&mut |_| Ok(()))
+    }
+
+    /// Heap bytes the funded copy of this identity writes: the chain vector and
+    /// the package and node text of each component. Structural nodes are not
+    /// part of an `EffectiveId`; the plan reads only the stored component
+    /// lengths, one step per chain component, and visits no node.
+    #[implements("FR-418-AC-2")]
+    pub(crate) fn copy_written_bytes(&self) -> usize {
+        self.chain
+            .len()
+            .saturating_mul(core::mem::size_of::<OriginalDeclarationKey>())
+            .saturating_add(
+                self.chain
+                    .iter()
+                    .map(|key| key.package.len().saturating_add(key.node.len()))
+                    .fold(0, usize::saturating_add),
+            )
     }
 
     #[implements("FR-379-AC-8")]
@@ -248,7 +282,10 @@ impl EffectiveId {
                 node: copy_text_controlled(&original.node, control, crate::ValueRetention::Kept)?,
             });
         }
-        Ok(Self { chain })
+        Ok(Self {
+            chain,
+            identity_text_bytes: self.identity_text_bytes,
+        })
     }
 
     /// The owning effective type, when this is a member. Reconstructing the
@@ -256,6 +293,14 @@ impl EffectiveId {
     pub fn owner_effective_type(&self) -> Option<EffectiveId> {
         (self.chain.len() > 1).then(|| EffectiveId {
             chain: self.chain[..self.chain.len() - 1].to_vec(),
+            identity_text_bytes: self.identity_text_bytes.and_then(|bytes| {
+                self.chain.last().and_then(|key| {
+                    key.package
+                        .len()
+                        .checked_add(key.node.len())
+                        .and_then(|last| bytes.checked_sub(last))
+                })
+            }),
         })
     }
 
@@ -319,6 +364,13 @@ impl UniverseId {
         &self.0
     }
 
+    /// Heap bytes the funded copy writes: the new box of the root node key. The
+    /// node data behind it is shared by reference count and is not copied.
+    #[implements("FR-418-AC-2")]
+    pub(crate) const fn copy_written_bytes() -> usize {
+        core::mem::size_of::<NodeKey>()
+    }
+
     #[implements("FR-379-AC-8")]
     pub(crate) fn retained_bytes(&self) -> usize {
         core::mem::size_of::<NodeKey>().saturating_add(self.0.retained_bytes())
@@ -361,6 +413,33 @@ impl fmt::Debug for UnitId {
 }
 
 impl UnitId {
+    #[implements("FR-418-AC-2")]
+    pub(crate) fn comparison_census_count(&self) -> usize {
+        self.compound_terms().map_or(0, |terms| terms.len())
+    }
+
+    #[implements("FR-418-AC-2")]
+    pub(crate) fn comparison_work_bound(&self) -> Option<(usize, u64)> {
+        match self {
+            Self::Declared(node) => Some((node.comparison_work_bound()?, 0)),
+            Self::Compound(terms) => {
+                let mut work = 1_usize;
+                let mut bits = 0_u64;
+                for (node, exponent) in terms.iter() {
+                    let exponent_bits = exponent.magnitude_bits();
+                    let exponent_work =
+                        1_usize.checked_add(usize::try_from(exponent_bits.div_ceil(32)).ok()?)?;
+                    bits = bits.max(exponent_bits);
+                    work = work
+                        .checked_add(2)?
+                        .checked_add(node.comparison_work_bound()?)?
+                        .checked_add(exponent_work)?;
+                }
+                Some((work, bits))
+            }
+        }
+    }
+
     /// Compare borrowed unit identities through the original caller policy.
     #[implements("FR-418-AC-2", "FR-418-AC-6")]
     pub fn same_with_funding<E>(
@@ -497,6 +576,27 @@ impl UnitId {
         }
     }
 
+    /// Heap bytes the funded copy of this unit writes. A declared unit is one
+    /// shared node and writes none. A compound unit writes its term array and
+    /// the limb storage of each exponent; the plan reads the stored term count
+    /// and the exponents' own footprints, one step per term, and visits no
+    /// node.
+    #[implements("FR-418-AC-2")]
+    pub(crate) fn copy_written_bytes(&self) -> usize {
+        match self {
+            Self::Declared(_) => 0,
+            Self::Compound(terms) => terms
+                .len()
+                .saturating_mul(core::mem::size_of::<(NodeKey, Integer)>())
+                .saturating_add(
+                    terms
+                        .iter()
+                        .map(|(_, exponent)| exponent.copy_footprint().bytes)
+                        .fold(0, usize::saturating_add),
+                ),
+        }
+    }
+
     #[implements("FR-379-AC-8")]
     pub(crate) fn retained_bytes(&self) -> usize {
         match self {
@@ -543,6 +643,14 @@ impl Clone for VariantId {
 }
 
 impl VariantId {
+    #[implements("FR-418-AC-2")]
+    pub(crate) fn comparison_work_bound(&self) -> Option<usize> {
+        self.owner
+            .comparison_work_bound()?
+            .checked_add(self.case.len())?
+            .checked_add(2)
+    }
+
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
     pub(crate) fn copy_funded<E>(
         &self,
@@ -606,6 +714,13 @@ impl VariantId {
     /// The exact UTF-8 case name.
     pub fn case(&self) -> &str {
         &self.case
+    }
+
+    /// Heap bytes the funded copy writes: the case name. The owner node is
+    /// shared by reference count.
+    #[implements("FR-418-AC-2")]
+    pub(crate) fn copy_written_bytes(&self) -> usize {
+        self.case.len()
     }
 
     #[implements("FR-379-AC-8")]
@@ -692,6 +807,21 @@ impl MemberOwner {
     }
 }
 impl MemberId {
+    /// Conservative native comparison update bound and text-byte census.
+    /// The bound covers every owner component, structural token and terminal
+    /// length request without traversing or allocating during planning.
+    #[implements("FR-418-AC-2")]
+    pub(crate) fn comparison_work_bound(&self) -> Option<usize> {
+        let name = self.member.len().checked_add(1)?;
+        match &self.owner {
+            MemberOwner::Node(node) => node
+                .comparison_work_bound()?
+                .checked_add(name)?
+                .checked_add(1),
+            MemberOwner::Effective(identity) => identity.comparison_work_bound()?.checked_add(name),
+        }
+    }
+
     #[implements("FR-389-AC-5", "FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn same_funded<E>(
         &self,

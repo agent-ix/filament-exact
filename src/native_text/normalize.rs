@@ -19,6 +19,21 @@ mod trips;
 #[cfg(test)]
 mod trip_tests;
 
+#[cfg(test)]
+mod expansion_bound_probe {
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-418-AC-12")]
+    fn table_decomposition_bound_matches_generated_data() {
+        let canonical = super::tables::CANON_LEN.iter().copied().max().unwrap_or(0);
+        let compatibility = super::tables::COMPAT_LEN.iter().copied().max().unwrap_or(0);
+        assert!(u64::from(canonical) <= super::MAX_DECOMPOSITION_EXPANSION);
+        assert_eq!(u64::from(compatibility), super::MAX_DECOMPOSITION_EXPANSION);
+        assert!(3_u8 <= compatibility); // algorithmic Hangul expands to three.
+    }
+}
+
 /// One trip of the loop at `$site`, counted under `cfg(test)` only.
 macro_rules! trip {
     ($site:ident) => {
@@ -39,6 +54,9 @@ const CANON_STEPS: usize = tables::CANON_STEPS;
 const COMPAT_STEPS: usize = tables::COMPAT_STEPS;
 const CCC_STEPS: usize = tables::CCC_STEPS;
 const COMPOSE_STEPS: usize = tables::COMPOSE_STEPS;
+/// Maximum full recursive decomposition length in the pinned Unicode 17
+/// tables, including the algorithmic three-scalar Hangul decomposition.
+pub(crate) const MAX_DECOMPOSITION_EXPANSION: u64 = 18;
 
 const HANGUL_SYLLABLE_BASE: u32 = 0xAC00;
 const HANGUL_SYLLABLE_COUNT: u32 = 11172;
@@ -77,10 +95,13 @@ pub struct NormalizedSize {
 
 /// One retained scalar and its canonical combining class in the shared core.
 #[derive(Clone, Copy)]
+#[repr(C)]
 pub(crate) struct NormalizedScalar {
     pub(crate) scalar: u32,
     class: u8,
 }
+
+const _: () = assert!(core::mem::size_of::<NormalizedScalar>() == 8);
 
 /// The internal refusal or first caller funding error from the shared core.
 #[derive(Debug)]
