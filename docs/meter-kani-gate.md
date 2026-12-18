@@ -20,9 +20,6 @@ systemd-run --user --scope -p MemoryMax=24G -p MemorySwapMax=0 make kani-meter-g
 The recorded receipts (FR-359, TC-931) used exactly this 24 GiB cap with swap
 disabled.
 
-The earlier monolithic harness `src/accounting/kani_proofs.rs` stays excluded
-from compilation and is not claimed by FR-359-AC-9.
-
 Harness rules that keep the proofs tractable:
 
 - Compare `Incomplete::next_charge` through `Integer::native()`, never

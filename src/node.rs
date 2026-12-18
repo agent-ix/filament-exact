@@ -265,6 +265,9 @@ struct NodeData {
     ordinal: u64,
     structural_hash: u64,
     token_count: usize,
+    /// Total UTF-8 bytes in this node and every nested path node. Cached at
+    /// construction so size planning never builds a traversal worklist.
+    identity_text_bytes: usize,
     chain_order: Option<ChainOrder>,
     drop_frame: Option<Box<DropFrame>>,
 }
@@ -1103,6 +1106,7 @@ impl NodeKey {
             ));
         }
         let mut token_count = 3_usize;
+        let mut identity_text_bytes = package.len();
         for segment in &path {
             #[cfg(test)]
             construction_probe::direct_visit();
@@ -1112,6 +1116,15 @@ impl NodeKey {
                     .map_err(NodeKeyConstructionError::Construction)?,
             };
             token_count = token_count.checked_add(additional).ok_or(
+                NodeKeyConstructionError::Construction(InvalidNodeKey::Allocation {
+                    requested: usize::MAX,
+                }),
+            )?;
+            let text_bytes = match segment {
+                PathSegment::Text(text) => text.len(),
+                PathSegment::Node(node) => node.inner.identity_text_bytes,
+            };
+            identity_text_bytes = identity_text_bytes.checked_add(text_bytes).ok_or(
                 NodeKeyConstructionError::Construction(InvalidNodeKey::Allocation {
                     requested: usize::MAX,
                 }),
@@ -1159,6 +1172,7 @@ impl NodeKey {
             ordinal,
             structural_hash,
             token_count,
+            identity_text_bytes,
             chain_order,
             drop_frame: Some(frame),
         })
@@ -1315,6 +1329,7 @@ impl NodeKey {
                 ordinal: frame.source.inner.ordinal,
                 structural_hash: frame.source.inner.structural_hash,
                 token_count: frame.source.inner.token_count,
+                identity_text_bytes: frame.source.inner.identity_text_bytes,
                 chain_order,
                 drop_frame: Some(drop_frame),
             })
@@ -1410,6 +1425,19 @@ enum RenderPart<'a> {
 }
 
 impl NodeKey {
+    #[implements("FR-418-AC-2")]
+    pub(crate) fn comparison_work_bound(&self) -> Option<usize> {
+        // The indexed fallback re-walks a token prefix for every token,
+        // giving a quadratic term. Summing this per-identity envelope for
+        // both operands covers the descent and per-token scans around it.
+        let tokens = self.inner.token_count.checked_add(1)?;
+        tokens
+            .checked_mul(tokens)?
+            .checked_mul(8)?
+            .checked_add(self.inner.identity_text_bytes)?
+            .checked_add(2)
+    }
+
     // The one original Display core. Ordinary rendering runs it over the
     // formatter; the funded route runs it over a sink that admits each step.
     fn render_display<S: RenderSink>(&self, sink: &mut S) -> fmt::Result {
