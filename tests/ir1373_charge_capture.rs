@@ -6,6 +6,7 @@ use filament_exact::{
     ChargePoint, Integer, IntegerArithmetic, LimitKind, Meter, NativeInteger, OrderingOperator,
     Outcome, ScalarLimits,
 };
+use ix_trace_rs::trace;
 
 fn limits() -> ScalarLimits {
     ScalarLimits {
@@ -115,6 +116,7 @@ fn capture_truncation_returns_complete_prefix_and_resets_scope() {
 
 /// Trace: FR-358-AC-24
 #[test]
+#[trace("FR-358-AC-24")]
 fn capture_observes_opaque_exact_call_and_plan_boundary() {
     let mut meter = Meter::new(limits());
     meter.enable_charge_capture(5, 5);
@@ -188,6 +190,7 @@ fn capture_preserves_exact_denied_amount() {
 
 /// Trace: FR-358-AC-24
 #[test]
+#[trace("FR-358-AC-24")]
 fn capture_observes_direct_internal_units_boundary() {
     let mut meter = Meter::new(limits());
     meter.enable_charge_capture(3, 3);

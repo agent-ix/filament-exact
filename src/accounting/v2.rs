@@ -1,277 +1,473 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Internal successor-policy admission primitives.
+//! Hidden cross-crate interface for the successor Exact accounting policy.
 //!
-//! This module is crate-visible only. It deliberately has no wire encoding;
-//! the published v1 `Meter` remains the only public accounting interface.
-//!
-//! The v2 boundary is staged before its route consumers. Its intentionally
-//! unused members are part of the coordinator-reviewed interface proposal.
-#![allow(dead_code)]
-#![allow(missing_docs)]
+//! `accounting_v2` has no stability or wire-encoding guarantee. Policy identity
+//! is explicit so v1 and v2 records cannot be compared by counter amounts.
 
 use super::{LimitKind, ScalarLimits};
-use crate::cancel::Cancel;
+use crate::cancel::{Cancel, CancelCause};
 use crate::location::Location;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-/// Stable policy identity for the successor logical schedule.
+/// The immutable identity of the successor logical schedule.
 pub const POLICY_ID: &str = "filament.value.accounting/v2";
 
-/// Bounded phase names in the accepted bulk schedule.
+/// Phase labels used by the reviewed bounded bulk schedules.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum BulkPhase {
+    /// Additional canonical capacity for the multiply result buffer.
+    MultiplyCapacity,
+    /// Additional canonical capacity for rational normalization.
+    RationalCapacity,
+    /// Additional canonical capacity for text normalization.
+    TextCapacity,
+    /// Initialize A=`n + m + 1` result positions. For canonical u32 digits the
+    /// buffer is `4A` bytes. Bulk is selected when the full compute envelope
+    /// exceeds 256 updates or capacity exceeds 512 bytes; it grants
+    /// `ceil(4A/512)` capacity units before allocation, then per-phase
+    /// `ceil(updates/256)` units. The envelope is A initialization + n*m
+    /// contiguous row-major cross-products + A finish. This yields 3,940 W
+    /// for 1000x1000 digits and 5 W for 13x16 digits, including the span.
     MultiplyInitialization,
+    /// Multiply's contiguous row-major cross-product stream.
     MultiplyCrossProduct,
+    /// Normalize carry and length over `n + m + 1` positions.
     MultiplyFinish,
+    /// Rational greatest-common-divisor envelope.
     RationalGcd,
+    /// Pinned Unicode text-normalization envelope.
     TextNormalize,
 }
 
-/// Closed internal event vocabulary. Route-specific events retain the
-/// caller-owned opaque counter identity rather than adding kernel vocabulary.
+/// Closed logical event vocabulary for `filament.value.accounting/v2`.
+///
+/// Event order is the reference schedule order. The enum has no string or wire
+/// representation; adding a member requires a new policy identity.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum EventKind {
+    /// One ordinary-operation span.
     Span,
-    StructuralVisit,
-    BulkCapacity,
+    /// Dispatch selection.
+    Dispatch,
+    /// A member candidate test.
+    MemberTest,
+    /// One ordered child pair.
+    ChildPair,
+    /// A function call occurrence.
+    FunctionCall,
+    /// A collection element visit.
+    CollectionVisit,
+    /// One constructor or traversal input element.
+    CollectionElement,
+    /// One tested collection member.
+    CollectionMemberTest,
+    /// One additional structural child pair in a composite comparison.
+    StructuralChildPair,
+    /// A lookup traversal item.
+    Lookup,
+    /// A dereference traversal item.
+    Dereference,
+    /// A model navigation hop.
+    NavigationHop,
+    /// A population item.
+    PopulationItem,
+    /// A unit-path edge.
+    UnitPathEdge,
+    /// A newly reached graph node.
+    ReachNode,
+    /// An examined graph adjacency.
+    Adjacency,
+    /// A temporal visit.
+    TemporalVisit,
+    /// A frame write.
+    FrameWrite,
+    /// A redefines link.
+    RedefinesLink,
+    /// A candidate considered by a sampler route.
+    SamplerCandidate,
+    /// A draw selected by a sampler route.
+    SamplerDraw,
+    /// A sample admitted by a sampler route.
+    SamplerSample,
+    /// A committed sampler walk step.
+    SamplerStep,
+    /// A completed regenerative sampler cycle.
+    SamplerCycle,
+    /// An admitted model or engine candidate.
+    Candidate,
+    /// A checker-owned declaration check.
+    DeclarationCheck,
+    /// A committed native replay trace step.
+    ReplayStep,
+    /// One bounded solver or policy advance owned by a route.
+    SolverAdvance,
+    /// One checker work item.
+    CheckerWork,
+    /// Plan-key storage admission.
+    PlanKeyStorage,
+    /// One 512-byte canonical capacity grant in the named bulk operation.
+    BulkCapacity(BulkPhase),
+    /// A fixed-size block in a named bulk phase.
     BulkCompute(BulkPhase),
+    /// One semantic-size high-water request (S).
     ScalarSize,
+    /// Retained result admission (R).
     ResultRetention,
+    /// Projection-copy admission (P).
     ProjectionRetention,
-    RouteIncrement { counter: RouteCounterId },
 }
 
-/// Opaque route counter identity supplied by the owning route.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct RouteCounterId(pub u32);
-
-/// The logical slot whose grant is pending. Engine work uses a route ordinal;
-/// value operations use a checked source location.
+/// The locus carried in public stop evidence.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub enum PendingLocus {
-    Location(Location),
-    Route { route: u32, ordinal: u64 },
-    Settlement,
+pub enum EventLocus {
+    /// A checked value-operation location.
+    Checked(Location),
+    /// A caller-owned engine route position.
+    RoutePosition {
+        /// Opaque route identity supplied by the owning engine.
+        route: u32,
+        /// Ordinal within that route.
+        ordinal: u64,
+    },
+    /// The checked return or settlement boundary after the final event.
+    Settlement(Location),
 }
 
+/// One resolved or pending stream descriptor.
+///
+/// `stream_ordinal` names the logical slot. A resolved event can have a
+/// branch-specific locus while its separately stored pending descriptor keeps
+/// the fixed continuation locus used for cancellation. Bulk events retain both
+/// the stream ordinal and their phase block ordinal.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct PendingEvent {
+pub struct EventDescriptor {
+    /// Closed logical event kind.
     pub kind: EventKind,
-    pub ordinal: u64,
-    pub locus: PendingLocus,
+    /// Ordinal in the full logical stream.
+    pub stream_ordinal: u64,
+    /// Zero-based block within a bulk phase, or `None` for non-bulk events.
+    pub phase_block: Option<u64>,
+    /// Checked source or route position for this descriptor.
+    pub locus: EventLocus,
 }
 
-/// A high-water scalar S request. Cumulative W/R/P are separate fields.
+/// A requested high-water S amount. Cumulative W/R/P use separate fields.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SizeIncrement {
+    /// Existing S counter kind. Cumulative and session-only kinds are rejected.
     pub kind: LimitKind,
+    /// Requested high-water amount.
     pub amount: u64,
 }
 
-/// Caller-owned route counter increment and its configured cumulative limit.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RouteIncrement {
-    pub counter: RouteCounterId,
-    pub amount: u64,
-    pub limit: u64,
-}
-
-/// One requested logical grant. The caller supplies the fixed descriptor for
-/// the next pending event at this grant boundary.
+/// One v2 grant request. The owner supplies the resolved event and the fixed
+/// cancellation descriptor for the next pending event independently.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GrantRequest {
-    pub event: PendingEvent,
-    pub next: PendingEvent,
+    /// Event reached by the reference cursor; may differ in locus from the
+    /// previously fixed pending continuation while retaining its stream slot.
+    pub event: EventDescriptor,
+    /// Fixed descriptor to use for cancellation before the next grant.
+    pub next_pending: EventDescriptor,
+    /// Cumulative work amount (W).
     pub work: u64,
+    /// Cumulative result-retention amount (R).
     pub results: u64,
+    /// Cumulative projection amount (P).
     pub projection: u64,
+    /// High-water semantic-size requests (S), checked in `LimitKind` order.
     pub sizes: Vec<SizeIncrement>,
-    pub routes: Vec<RouteIncrement>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RouteCounterValue {
-    pub counter: RouteCounterId,
-    pub consumed: u64,
+/// Counter in the immutable paid snapshot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Counter {
+    /// One of the eight scalar S high-water counters.
+    Size(LimitKind),
+    /// Cumulative work W.
+    Work,
+    /// Cumulative result retention R.
+    Results,
+    /// Cumulative projection P.
+    Projection,
 }
 
-/// Immutable paid prefix. Cloning it is allocation-free so physical errors
-/// can always preserve the last committed snapshot.
+/// Immutable committed prefix for this policy.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaidSnapshot {
-    pub scalar: [u64; LimitKind::COUNT],
-    routes: Arc<Vec<RouteCounterValue>>,
+    counters: [u64; LimitKind::COUNT],
 }
 
 impl PaidSnapshot {
-    pub fn consumed(&self, kind: LimitKind) -> u64 {
-        self.scalar[kind.index()]
-    }
-
-    pub fn route(&self, id: RouteCounterId) -> u64 {
-        self.routes
-            .iter()
-            .find(|value| value.counter == id)
-            .map_or(0, |value| value.consumed)
+    /// Read a committed counter. Returns `None` for `LiveOccurrences`, which
+    /// is session-owned and never stored in the Exact accounting ledger.
+    pub fn consumed(&self, kind: LimitKind) -> Option<u64> {
+        if kind == LimitKind::LiveOccurrences {
+            None
+        } else {
+            Some(self.counters[kind.index()])
+        }
     }
 }
 
-/// Which logical ledger denied the requested grant.
+/// The first unavailable logical counter for a denied event.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DeniedCounter {
-    Scalar(LimitKind),
-    Route(RouteCounterId),
+pub struct DeniedCounter {
+    /// Counter that denied the request.
+    pub counter: Counter,
+    /// Configured bound for that counter.
+    pub limit: u64,
+    /// Committed amount before the denied event.
+    pub consumed: u64,
+    /// Exact requested increment or high-water amount.
+    pub next: u64,
 }
 
+/// Denial at the reached event. The paid prefix remains readable from the
+/// owning `Admission` and is also captured here for stop publication.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DenialRecord {
+    /// The schedule identity that produced this record.
     pub policy: &'static str,
-    pub event: PendingEvent,
-    pub counter: DeniedCounter,
-    pub limit: u64,
-    pub consumed: u64,
-    pub next: u64,
+    /// Resolved event whose request was denied.
+    pub event: EventDescriptor,
+    /// First unavailable counter and its exact request.
+    pub denied: DeniedCounter,
+    /// Paid prefix before this event.
     pub paid: PaidSnapshot,
 }
 
+/// One committed grant.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GrantRecord {
+    /// The schedule identity that produced this record.
     pub policy: &'static str,
-    pub event: PendingEvent,
+    /// Paid prefix through the grant.
     pub paid: PaidSnapshot,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum AdmissionResult {
-    Granted(GrantRecord),
-    Denied(DenialRecord),
-    Cancelled(CancellationRecord),
-    Invalid(SequenceError),
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum SequenceError {
-    PendingMismatch {
-        expected: PendingEvent,
-        provided: PendingEvent,
-        paid: PaidSnapshot,
-    },
-    RouteEventMismatch {
-        event: PendingEvent,
-        paid: PaidSnapshot,
-    },
-}
-
+/// Cancellation observed at the fixed pending descriptor.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CancellationRecord {
+    /// The schedule identity that produced this record.
     pub policy: &'static str,
-    pub cause: crate::cancel::CancelCause,
-    pub pending: PendingEvent,
+    /// Caller cancellation cause.
+    pub cause: CancelCause,
+    /// Fixed pending descriptor, independent of backend poll placement.
+    pub pending: EventDescriptor,
+    /// Paid prefix through the last committed event.
     pub paid: PaidSnapshot,
 }
 
-/// Physical admission failure. Its snapshot is the exact paid prefix and no
-/// requested counter has been committed.
+/// Result of one logical grant request.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PhysicalAdmissionError {
-    pub cause: PhysicalCause,
-    pub pending: PendingEvent,
-    pub paid: PaidSnapshot,
+pub enum AdmissionResult {
+    /// The request committed atomically.
+    Granted(GrantRecord),
+    /// The first logical counter denied the event.
+    Denied(DenialRecord),
+    /// Caller cancellation was observed at the fixed pending descriptor.
+    Cancelled(CancellationRecord),
+    /// The request does not match the currently pending stream slot or uses
+    /// a non-S kind in `sizes`; no ledger changed.
+    Invalid(InvalidRequest),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PhysicalCause {
-    Allocation,
+/// Invalid request shape or stream position; no accounting state was changed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum InvalidRequest {
+    /// Reached event is not in the pending stream slot.
+    StreamOrdinal {
+        /// Pending stream slot.
+        expected: u64,
+        /// Resolved event's stream slot.
+        provided: u64,
+    },
+    /// `sizes` contains a cumulative or session-only counter.
+    NonSizeCounter(LimitKind),
+    /// The next descriptor does not follow the stream ordinal.
+    NextOrdinal {
+        /// Current granted stream slot.
+        current: u64,
+        /// Proposed next pending slot.
+        next: u64,
+    },
+    /// The current stream ordinal cannot be incremented exactly.
+    OrdinalOverflow,
+    /// A bulk event lacks a phase block or a non-bulk event provides one.
+    PhaseBlockMismatch,
 }
 
-/// The internal v2 admission ledger. It is intentionally separate from exact
-/// value operations and from the externally stable v1 `Meter`.
-pub struct Admission {
+/// The selected accounting policy. This consumer boundary currently selects
+/// v2; v1 continues through its existing `Meter` API.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum PolicySelection {
+    /// Select `filament.value.accounting/v2`.
+    V2,
+}
+
+/// One selected canonical accounting account. It owns the only v2 ledger for
+/// a session; nested evaluations borrow its cursor instead of creating a new
+/// account or restarting the stream.
+pub struct SelectedAccount {
+    admission: Admission,
+}
+
+impl SelectedAccount {
+    /// Select a policy and bind its limits and first pending descriptor.
+    ///
+    /// Limits are interpreted under the selected identity. The v2 work limit
+    /// has only v2's W meaning; do not compare or carry amounts from v1.
+    pub fn select(
+        policy: PolicySelection,
+        limits: ScalarLimits,
+        first_pending: EventDescriptor,
+    ) -> Self {
+        match policy {
+            PolicySelection::V2 => Self {
+                admission: Admission::new(limits, first_pending),
+            },
+        }
+    }
+
+    /// Attach the caller-owned cancellation handle before borrowing a cursor.
+    pub fn with_cancel(mut self, cancel: Cancel) -> Self {
+        self.admission.cancel = Some(cancel);
+        self
+    }
+
+    /// The selected policy identity.
+    pub fn policy_identity(&self) -> &'static str {
+        POLICY_ID
+    }
+
+    /// Borrow the one canonical mutable cursor for nested evaluations.
+    pub fn cursor(&mut self) -> Cursor<'_> {
+        Cursor {
+            admission: &mut self.admission,
+        }
+    }
+}
+
+/// Exclusive borrow of the selected account's canonical ordered cursor.
+///
+/// Passing one mutable cursor through nested evaluation prevents a child from
+/// silently starting another accounting stream.
+pub struct Cursor<'a> {
+    admission: &'a mut Admission,
+}
+
+impl Cursor<'_> {
+    /// Request one grant at the canonical cursor position.
+    pub fn grant(&mut self, request: GrantRequest) -> AdmissionResult {
+        self.admission.grant(request)
+    }
+
+    /// Read the paid prefix without polling cancellation or changing state.
+    pub fn snapshot(&self) -> PaidSnapshot {
+        self.admission.snapshot()
+    }
+
+    /// Read the fixed descriptor for the next pending event.
+    pub fn pending(&self) -> &EventDescriptor {
+        self.admission.pending()
+    }
+
+    /// Observe cancellation at the current pending descriptor without
+    /// requesting a logical grant.
+    pub fn observe_cancellation(&self) -> Option<CancellationRecord> {
+        self.admission.observe_cancellation()
+    }
+}
+
+/// Private ledger implementation behind the selected account/cursor boundary.
+/// Caller-owned route limits remain in the engine; this kernel ledger contains
+/// only W/R/P and S.
+struct Admission {
     limits: ScalarLimits,
     paid: [u64; LimitKind::COUNT],
-    routes: Arc<Vec<RouteCounterValue>>,
-    pending: Option<PendingEvent>,
+    pending: EventDescriptor,
     cancel: Option<Cancel>,
 }
 
 impl Admission {
-    pub fn new(limits: ScalarLimits, first: PendingEvent) -> Self {
+    fn new(limits: ScalarLimits, first_pending: EventDescriptor) -> Self {
         Self {
             limits,
             paid: [0; LimitKind::COUNT],
-            routes: Arc::new(Vec::new()),
-            pending: Some(first),
+            pending: first_pending,
             cancel: None,
         }
     }
 
-    pub fn with_cancel(mut self, cancel: Cancel) -> Self {
-        self.cancel = Some(cancel);
-        self
-    }
-
-    pub fn snapshot(&self) -> PaidSnapshot {
+    /// Attach the caller-owned cancellation handle.
+    /// Read the paid prefix without polling cancellation or changing state.
+    fn snapshot(&self) -> PaidSnapshot {
         PaidSnapshot {
-            scalar: self.paid,
-            routes: self.routes.clone(),
+            counters: self.paid,
         }
     }
 
-    pub fn pending(&self) -> Option<&PendingEvent> {
-        self.pending.as_ref()
+    /// Read the fixed descriptor for the next pending event.
+    fn pending(&self) -> &EventDescriptor {
+        &self.pending
     }
 
-    /// Atomically settle one logical grant. Precedence is cancellation,
-    /// scalar S in v1 field order, caller route order, then cumulative W/R/P.
-    pub fn grant(
-        &mut self,
-        request: GrantRequest,
-    ) -> Result<AdmissionResult, PhysicalAdmissionError> {
-        let pending = self
-            .pending
-            .clone()
-            .unwrap_or_else(|| request.event.clone());
-        let paid = self.snapshot();
-        if pending != request.event {
-            return Ok(AdmissionResult::Invalid(SequenceError::PendingMismatch {
-                expected: pending,
-                provided: request.event,
-                paid,
-            }));
+    /// Observe caller cancellation at the current pending descriptor without
+    /// requesting a logical grant. Repeated observations return the same slot
+    /// and paid prefix.
+    fn observe_cancellation(&self) -> Option<CancellationRecord> {
+        let cancel = self.cancel.as_ref()?;
+        if !cancel.poll() {
+            return None;
         }
-        if !request.routes.is_empty()
-            && !matches!(request.event.kind, EventKind::RouteIncrement { counter } if request.routes.iter().any(|route| route.counter == counter))
+        Some(CancellationRecord {
+            policy: POLICY_ID,
+            cause: cancel.cause().unwrap_or(CancelCause::Requested),
+            pending: self.pending.clone(),
+            paid: self.snapshot(),
+        })
+    }
+
+    /// Atomically admit one event. Precedence is cancellation, valid stream
+    /// shape, S in `LimitKind` order, then W, R and P. No allocation occurs in
+    /// the ledger transition; physical failures remain the value owner's typed
+    /// failure and leave this paid prefix readable.
+    fn grant(&mut self, request: GrantRequest) -> AdmissionResult {
+        if let Some(cancelled) = self.observe_cancellation() {
+            return AdmissionResult::Cancelled(cancelled);
+        }
+        if request.event.stream_ordinal != self.pending.stream_ordinal {
+            return AdmissionResult::Invalid(InvalidRequest::StreamOrdinal {
+                expected: self.pending.stream_ordinal,
+                provided: request.event.stream_ordinal,
+            });
+        }
+        let Some(next_ordinal) = request.event.stream_ordinal.checked_add(1) else {
+            return AdmissionResult::Invalid(InvalidRequest::OrdinalOverflow);
+        };
+        if request.next_pending.stream_ordinal != next_ordinal {
+            return AdmissionResult::Invalid(InvalidRequest::NextOrdinal {
+                current: request.event.stream_ordinal,
+                next: request.next_pending.stream_ordinal,
+            });
+        }
+        if matches!(
+            request.event.kind,
+            EventKind::BulkCompute(_) | EventKind::BulkCapacity(_)
+        ) != request.event.phase_block.is_some()
         {
-            return Ok(AdmissionResult::Invalid(
-                SequenceError::RouteEventMismatch {
-                    event: request.event,
-                    paid,
-                },
-            ));
+            return AdmissionResult::Invalid(InvalidRequest::PhaseBlockMismatch);
         }
-        if let Some(cancel) = &self.cancel {
-            if cancel.poll() {
-                return Ok(AdmissionResult::Cancelled(CancellationRecord {
-                    policy: POLICY_ID,
-                    cause: cancel
-                        .cause()
-                        .unwrap_or(crate::cancel::CancelCause::Requested),
-                    pending,
-                    paid,
-                }));
+        for size in &request.sizes {
+            if size.kind.is_cumulative() || size.kind == LimitKind::LiveOccurrences {
+                return AdmissionResult::Invalid(InvalidRequest::NonSizeCounter(size.kind));
             }
         }
 
-        let mut sizes = self.paid;
+        let mut staged = self.paid;
         for kind in LimitKind::ALL {
-            if matches!(
-                kind,
-                LimitKind::WorkUnits
-                    | LimitKind::ResultUnits
-                    | LimitKind::ProjectionBytes
-                    | LimitKind::LiveOccurrences
-            ) {
+            if kind.is_cumulative() || kind == LimitKind::LiveOccurrences {
                 continue;
             }
             let amount = request
@@ -281,156 +477,94 @@ impl Admission {
                 .map(|size| size.amount)
                 .max()
                 .unwrap_or(0);
-            let next = sizes[kind.index()].max(amount);
+            let next = staged[kind.index()].max(amount);
             let limit = kind.limit(&self.limits);
             if next > limit {
-                return Ok(AdmissionResult::Denied(DenialRecord {
-                    policy: POLICY_ID,
-                    event: request.event,
-                    counter: DeniedCounter::Scalar(kind),
-                    limit,
-                    consumed: sizes[kind.index()],
-                    next: amount,
-                    paid,
-                }));
+                return self.denied(request.event, Counter::Size(kind), limit, amount);
             }
-            sizes[kind.index()] = next;
+            staged[kind.index()] = next;
         }
-
-        let mut staged_routes = Vec::new();
-        staged_routes
-            .try_reserve(self.routes.len().saturating_add(request.routes.len()))
-            .map_err(|_| PhysicalAdmissionError {
-                cause: PhysicalCause::Allocation,
-                pending: pending.clone(),
-                paid: paid.clone(),
-            })?;
-        staged_routes.extend(self.routes.iter().cloned());
-        for route in &request.routes {
-            let current = staged_routes
-                .iter()
-                .find(|value| value.counter == route.counter)
-                .map_or(0, |value| value.consumed);
-            let Some(next) = current.checked_add(route.amount) else {
-                return Ok(AdmissionResult::Denied(DenialRecord {
-                    policy: POLICY_ID,
-                    event: request.event,
-                    counter: DeniedCounter::Route(route.counter),
-                    limit: route.limit,
-                    consumed: current,
-                    next: route.amount,
-                    paid,
-                }));
-            };
-            if next > route.limit {
-                return Ok(AdmissionResult::Denied(DenialRecord {
-                    policy: POLICY_ID,
-                    event: request.event,
-                    counter: DeniedCounter::Route(route.counter),
-                    limit: route.limit,
-                    consumed: current,
-                    next: route.amount,
-                    paid,
-                }));
-            }
-            if let Some(value) = staged_routes
-                .iter_mut()
-                .find(|value| value.counter == route.counter)
-            {
-                value.consumed = next;
-            } else {
-                staged_routes.push(RouteCounterValue {
-                    counter: route.counter,
-                    consumed: next,
-                });
-            }
-        }
-
-        let (work, results, projection) = (
-            LimitKind::WorkUnits,
-            LimitKind::ResultUnits,
-            LimitKind::ProjectionBytes,
-        );
         for (kind, amount) in [
-            (work, request.work),
-            (results, request.results),
-            (projection, request.projection),
+            (LimitKind::WorkUnits, request.work),
+            (LimitKind::ResultUnits, request.results),
+            (LimitKind::ProjectionBytes, request.projection),
         ] {
-            let Some(next) = self.paid[kind.index()].checked_add(amount) else {
-                return Ok(AdmissionResult::Denied(DenialRecord {
-                    policy: POLICY_ID,
-                    event: request.event,
-                    counter: DeniedCounter::Scalar(kind),
-                    limit: kind.limit(&self.limits),
-                    consumed: self.paid[kind.index()],
-                    next: amount,
-                    paid,
-                }));
-            };
+            let consumed = staged[kind.index()];
             let limit = kind.limit(&self.limits);
-            if next > limit {
-                return Ok(AdmissionResult::Denied(DenialRecord {
-                    policy: POLICY_ID,
-                    event: request.event,
-                    counter: DeniedCounter::Scalar(kind),
+            let Some(next) = consumed.checked_add(amount).filter(|next| *next <= limit) else {
+                return self.denied(
+                    request.event,
+                    match kind {
+                        LimitKind::WorkUnits => Counter::Work,
+                        LimitKind::ResultUnits => Counter::Results,
+                        LimitKind::ProjectionBytes => Counter::Projection,
+                        _ => unreachable!("only W/R/P are cumulative"),
+                    },
                     limit,
-                    consumed: self.paid[kind.index()],
-                    next: amount,
-                    paid,
-                }));
-            }
-            sizes[kind.index()] = next;
+                    amount,
+                );
+            };
+            staged[kind.index()] = next;
         }
 
-        let staged_routes = Arc::new(staged_routes);
-        self.paid = sizes;
-        self.routes = staged_routes;
-        self.pending = Some(request.next);
-        Ok(AdmissionResult::Granted(GrantRecord {
+        self.paid = staged;
+        self.pending = request.next_pending;
+        AdmissionResult::Granted(GrantRecord {
             policy: POLICY_ID,
-            event: request.event,
             paid: self.snapshot(),
-        }))
+        })
+    }
+
+    fn denied(
+        &self,
+        event: EventDescriptor,
+        counter: Counter,
+        limit: u64,
+        next: u64,
+    ) -> AdmissionResult {
+        let kind = match counter {
+            Counter::Size(kind) => kind,
+            Counter::Work => LimitKind::WorkUnits,
+            Counter::Results => LimitKind::ResultUnits,
+            Counter::Projection => LimitKind::ProjectionBytes,
+        };
+        AdmissionResult::Denied(DenialRecord {
+            policy: POLICY_ID,
+            event,
+            denied: DeniedCounter {
+                counter,
+                limit,
+                consumed: self.paid[kind.index()],
+                next,
+            },
+            paid: self.snapshot(),
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cancel::CancelCause;
+    use crate::location::{Origin, Role};
+    use crate::node::NodeKey;
 
-    fn pending(ordinal: u64) -> PendingEvent {
-        PendingEvent {
-            kind: EventKind::Span,
-            ordinal,
-            locus: PendingLocus::Settlement,
+    fn location(ordinal: u64) -> Location {
+        Location::new(
+            NodeKey::fixture(1),
+            Origin::new(Role::from("expression"), ordinal),
+        )
+    }
+
+    fn descriptor(stream_ordinal: u64, kind: EventKind, locus: u64) -> EventDescriptor {
+        EventDescriptor {
+            kind,
+            stream_ordinal,
+            phase_block: None,
+            locus: EventLocus::Checked(location(locus)),
         }
     }
 
-    fn route_pending(counter: RouteCounterId, ordinal: u64) -> PendingEvent {
-        PendingEvent {
-            kind: EventKind::RouteIncrement { counter },
-            ordinal,
-            locus: PendingLocus::Route {
-                route: counter.0,
-                ordinal,
-            },
-        }
-    }
-
-    fn request(event: PendingEvent, next: PendingEvent, work: u64) -> GrantRequest {
-        GrantRequest {
-            event,
-            next,
-            work,
-            results: 0,
-            projection: 0,
-            sizes: Vec::new(),
-            routes: Vec::new(),
-        }
-    }
-
-    fn limits(work_units: u64) -> ScalarLimits {
+    fn limits(work: u64, results: u64, projection: u64) -> ScalarLimits {
         ScalarLimits {
             integer_bits: u64::MAX,
             decimal_digits: u64::MAX,
@@ -440,67 +574,145 @@ mod tests {
             normalized_scalars: u64::MAX,
             unit_edges: u64::MAX,
             value_occurrences: u64::MAX,
-            work_units,
-            result_units: u64::MAX,
-            projection_bytes: u64::MAX,
+            work_units: work,
+            result_units: results,
+            projection_bytes: projection,
+        }
+    }
+
+    fn request(
+        event: EventDescriptor,
+        next_pending: EventDescriptor,
+        work: u64,
+        results: u64,
+        projection: u64,
+    ) -> GrantRequest {
+        GrantRequest {
+            event,
+            next_pending,
+            work,
+            results,
+            projection,
+            sizes: Vec::new(),
         }
     }
 
     #[test]
-    fn denial_keeps_all_scalar_and_route_ledgers_atomic() {
-        let initial = route_pending(RouteCounterId(17), 0);
-        let mut admission = Admission::new(limits(2), initial.clone());
-        let id = RouteCounterId(17);
-        let mut first = request(initial.clone(), route_pending(id, 1), 1);
-        first.routes.push(RouteIncrement {
-            counter: id,
-            amount: 1,
-            limit: 1,
-        });
-        assert!(matches!(
-            admission.grant(first).unwrap(),
-            AdmissionResult::Granted(_)
-        ));
-        let before = admission.snapshot();
-
-        let mut denied = request(route_pending(id, 1), route_pending(id, 2), 2);
-        denied.routes.push(RouteIncrement {
-            counter: id,
-            amount: 1,
-            limit: 1,
-        });
-        let AdmissionResult::Denied(denial) = admission.grant(denied).unwrap() else {
-            panic!("route limit must deny before cumulative W");
-        };
-        assert_eq!(denial.counter, DeniedCounter::Route(id));
-        assert_eq!(denial.paid, before);
-        assert_eq!(admission.snapshot(), before);
-    }
-
-    #[test]
-    fn cancellation_reports_fixed_next_pending_event_and_paid_prefix() {
+    fn cancellation_uses_fixed_pending_after_resolved_grant_and_during_poll() {
+        let first = descriptor(0, EventKind::Span, 0);
+        let continuation = descriptor(1, EventKind::ChildPair, 7);
         let cancel = Cancel::new();
+        let mut admission = Admission::new(limits(2, 1, 1), first.clone());
+        admission.cancel = Some(cancel.clone());
+        let granted = admission.grant(request(
+            descriptor(0, EventKind::Span, 0),
+            continuation.clone(),
+            1,
+            0,
+            0,
+        ));
+        assert!(matches!(granted, AdmissionResult::Granted(_)));
+
+        // The reached arm has a branch-specific locus but the cancellation
+        // descriptor remains the fixed conditional continuation at B.
+        let resolved = descriptor(1, EventKind::ChildPair, 8);
         cancel.cancel(CancelCause::Deadline);
-        let first = pending(0);
-        let mut admission = Admission::new(limits(5), first.clone()).with_cancel(cancel);
-        let result = admission.grant(request(first, pending(1), 1)).unwrap();
-        let AdmissionResult::Cancelled(record) = result else {
-            panic!("cancelled admission must not grant");
+        let first_observation = admission.observe_cancellation().unwrap();
+        let second_observation = admission.grant(request(
+            resolved,
+            descriptor(2, EventKind::Span, 9),
+            1,
+            0,
+            0,
+        ));
+        let AdmissionResult::Cancelled(second_observation) = second_observation else {
+            panic!("observed cancellation must precede event-shape resolution");
         };
-        assert_eq!(record.pending.ordinal, 0);
-        assert_eq!(record.cause, CancelCause::Deadline);
-        assert_eq!(record.paid.scalar, [0; LimitKind::COUNT]);
-        assert_eq!(admission.snapshot().scalar, [0; LimitKind::COUNT]);
+        assert_eq!(first_observation, second_observation);
+        assert_eq!(second_observation.pending, continuation);
+        assert_eq!(
+            second_observation.paid.consumed(LimitKind::WorkUnits),
+            Some(1)
+        );
     }
 
     #[test]
-    fn scalar_ties_use_v1_size_order_before_cumulative_work() {
-        let mut limits = limits(0);
-        limits.decimal_digits = 0;
-        limits.integer_bits = 0;
-        let mut admission = Admission::new(limits, pending(0));
-        let mut grant = request(pending(0), pending(1), 1);
-        grant.sizes.extend([
+    fn resolved_branch_grant_keeps_its_locus_separate_from_pending_continuation() {
+        let pending_conditional = descriptor(0, EventKind::Span, 3);
+        let resolved_arm = descriptor(0, EventKind::StructuralChildPair, 8);
+        let next = descriptor(1, EventKind::Span, 9);
+        let mut admission = Admission::new(limits(0, 1, 1), pending_conditional.clone());
+        let AdmissionResult::Denied(record) =
+            admission.grant(request(resolved_arm.clone(), next.clone(), 1, 0, 0))
+        else {
+            panic!("resolved event should deny at its reached locus");
+        };
+        assert_eq!(record.event, resolved_arm);
+        assert_eq!(record.paid.consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(admission.pending(), &pending_conditional);
+        assert_ne!(record.event.locus, pending_conditional.locus);
+    }
+
+    #[test]
+    fn logical_denials_precede_storage_and_are_atomic_for_w_r_p() {
+        for (limits, request, expected) in [
+            (
+                limits(0, 0, 0),
+                request(
+                    descriptor(0, EventKind::Span, 0),
+                    descriptor(1, EventKind::Span, 1),
+                    0,
+                    1,
+                    1,
+                ),
+                Counter::Results,
+            ),
+            (
+                limits(0, 1, 0),
+                request(
+                    descriptor(0, EventKind::Span, 0),
+                    descriptor(1, EventKind::Span, 1),
+                    0,
+                    1,
+                    1,
+                ),
+                Counter::Projection,
+            ),
+            (
+                limits(0, 0, 0),
+                request(
+                    descriptor(0, EventKind::Span, 0),
+                    descriptor(1, EventKind::Span, 1),
+                    1,
+                    1,
+                    1,
+                ),
+                Counter::Work,
+            ),
+        ] {
+            let mut admission = Admission::new(limits, request.event.clone());
+            let AdmissionResult::Denied(denial) = admission.grant(request) else {
+                panic!("logical counter should deny before any physical work");
+            };
+            assert_eq!(denial.denied.counter, expected);
+            assert_eq!(denial.paid, admission.snapshot());
+            assert_eq!(admission.pending().stream_ordinal, 0);
+        }
+    }
+
+    #[test]
+    fn size_order_and_size_kind_validation_are_explicit() {
+        let mut configured = limits(0, 0, 0);
+        configured.integer_bits = 0;
+        configured.decimal_digits = 0;
+        let mut size_request = request(
+            descriptor(0, EventKind::Span, 0),
+            descriptor(1, EventKind::Span, 1),
+            1,
+            0,
+            0,
+        );
+        size_request.sizes = vec![
             SizeIncrement {
                 kind: LimitKind::DecimalDigits,
                 amount: 1,
@@ -509,36 +721,126 @@ mod tests {
                 kind: LimitKind::IntegerBits,
                 amount: 1,
             },
-        ]);
-        let AdmissionResult::Denied(denial) = admission.grant(grant).unwrap() else {
-            panic!("tied size limits must deny");
+        ];
+        let mut admission = Admission::new(configured, size_request.event.clone());
+        let AdmissionResult::Denied(denial) = admission.grant(size_request) else {
+            panic!("first S denial expected");
         };
-        assert_eq!(
-            denial.counter,
-            DeniedCounter::Scalar(LimitKind::IntegerBits)
-        );
-        assert_eq!(denial.paid, admission.snapshot());
+        assert_eq!(denial.denied.counter, Counter::Size(LimitKind::IntegerBits));
+
+        for kind in [
+            LimitKind::WorkUnits,
+            LimitKind::ResultUnits,
+            LimitKind::ProjectionBytes,
+            LimitKind::LiveOccurrences,
+        ] {
+            let mut invalid = request(
+                descriptor(0, EventKind::Span, 0),
+                descriptor(1, EventKind::Span, 1),
+                0,
+                0,
+                0,
+            );
+            invalid.sizes.push(SizeIncrement { kind, amount: 1 });
+            let mut admission = Admission::new(limits(0, 0, 0), invalid.event.clone());
+            assert!(matches!(
+                admission.grant(invalid),
+                AdmissionResult::Invalid(InvalidRequest::NonSizeCounter(found)) if found == kind
+            ));
+        }
     }
 
     #[test]
-    fn exact_maximum_and_overflow_keep_the_paid_prefix() {
-        let mut admission = Admission::new(limits(u64::MAX), pending(0));
+    fn maximum_counter_is_exact_and_the_next_increment_does_not_wrap() {
+        let first = descriptor(0, EventKind::Span, 0);
+        let mut admission = Admission::new(limits(u64::MAX, u64::MAX, u64::MAX), first.clone());
         assert!(matches!(
-            admission
-                .grant(request(pending(0), pending(1), u64::MAX))
-                .unwrap(),
+            admission.grant(request(
+                first,
+                descriptor(1, EventKind::Span, 1),
+                u64::MAX,
+                0,
+                0,
+            )),
             AdmissionResult::Granted(_)
         ));
         let before = admission.snapshot();
-        let AdmissionResult::Denied(denial) =
-            admission.grant(request(pending(1), pending(2), 1)).unwrap()
-        else {
-            panic!("one past the maximum must deny");
+        let AdmissionResult::Denied(denial) = admission.grant(request(
+            descriptor(1, EventKind::Span, 1),
+            descriptor(2, EventKind::Span, 2),
+            1,
+            0,
+            0,
+        )) else {
+            panic!("increment past u64::MAX must be denied");
         };
-        assert_eq!(denial.counter, DeniedCounter::Scalar(LimitKind::WorkUnits));
-        assert_eq!(denial.limit, u64::MAX);
-        assert_eq!(denial.consumed, u64::MAX);
+        assert_eq!(denial.denied.counter, Counter::Work);
+        assert_eq!(denial.denied.limit, u64::MAX);
+        assert_eq!(denial.denied.consumed, u64::MAX);
         assert_eq!(denial.paid, before);
         assert_eq!(admission.snapshot(), before);
+    }
+
+    #[test]
+    fn bulk_stop_descriptor_retains_stream_phase_block_and_checked_settlement() {
+        let operator = location(7);
+        let pending = EventDescriptor {
+            kind: EventKind::BulkCompute(BulkPhase::MultiplyFinish),
+            stream_ordinal: 3_939,
+            phase_block: Some(7),
+            locus: EventLocus::Checked(operator.clone()),
+        };
+        let prelude = descriptor(3_938, EventKind::Span, 6);
+        let mut admission = Admission::new(limits(3_939, 0, 0), prelude.clone());
+        assert!(matches!(
+            admission.grant(request(prelude, pending.clone(), 3_939, 0, 0)),
+            AdmissionResult::Granted(_)
+        ));
+        let bulk_request = GrantRequest {
+            event: pending.clone(),
+            next_pending: EventDescriptor {
+                kind: EventKind::Span,
+                stream_ordinal: 3_940,
+                phase_block: None,
+                locus: EventLocus::Settlement(operator.clone()),
+            },
+            work: 1,
+            results: 0,
+            projection: 0,
+            sizes: Vec::new(),
+        };
+        let AdmissionResult::Denied(denial) = admission.grant(bulk_request) else {
+            panic!("finish block 7 must deny at W=3,939");
+        };
+        assert_eq!(denial.event.stream_ordinal, 3_939);
+        assert_eq!(denial.event.phase_block, Some(7));
+        assert_eq!(denial.event.locus, EventLocus::Checked(operator));
+        assert_eq!(denial.denied.consumed, 3_939);
+        assert_eq!(admission.pending(), &pending);
+
+        let settlement = EventDescriptor {
+            kind: EventKind::Span,
+            stream_ordinal: 3_940,
+            phase_block: None,
+            locus: EventLocus::Settlement(location(7)),
+        };
+        let prelude = descriptor(3_938, EventKind::Span, 6);
+        let mut exact = Admission::new(limits(3_940, 0, 0), prelude.clone());
+        assert!(matches!(
+            exact.grant(request(prelude, pending.clone(), 3_939, 0, 0)),
+            AdmissionResult::Granted(_)
+        ));
+        assert!(matches!(
+            exact.grant(GrantRequest {
+                event: pending,
+                next_pending: settlement.clone(),
+                work: 1,
+                results: 0,
+                projection: 0,
+                sizes: Vec::new(),
+            }),
+            AdmissionResult::Granted(_)
+        ));
+        assert_eq!(exact.pending(), &settlement);
     }
 }
