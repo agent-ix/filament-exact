@@ -5,6 +5,7 @@ The exact-value kernel: checked identity, outcome and refusal, provenance and bo
 ## Commands
 
 `make kani-meter-gate` runs the units Kani proofs (FR-359-AC-9); it is not part of `make ci`. Run one heavy job at a time; see `docs/meter-kani-gate.md`.
+`make kani-accounting-gate` runs the v2 admission proofs and their mutants; see `docs/accounting-kani-gate.md`.
 
 ```bash
 make fmt            # format with rustfmt

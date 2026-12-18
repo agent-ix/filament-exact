@@ -518,9 +518,11 @@ fn preflight(
 }
 
 fn commit(cursor: &mut Cursor<'_>, token: PreflightToken) -> Result<(), IntegerPowV2Error> {
-    match cursor.commit(token) {
-        AdmissionResult::Granted(_) => Ok(()),
-        stopped => Err(IntegerPowV2Error::Admission(stopped)),
+    let result = cursor.commit(token);
+    if matches!(result, AdmissionResult::Granted(_)) || cfg!(kani_mutant_publish_denied) {
+        Ok(())
+    } else {
+        Err(IntegerPowV2Error::Admission(result))
     }
 }
 
@@ -618,16 +620,7 @@ fn evaluate_with_kernel<F: FnMut(u64) -> EventDescriptor>(
         before_kernel,
         kernel,
     )?;
-    let following = next_pending(cursor, None, pending_for)?;
-    grant(
-        cursor,
-        (EventKind::ResultRetention, None),
-        0,
-        1,
-        Vec::new(),
-        following,
-    )?;
-    Ok(result)
+    retain_result(cursor, pending_for, result)
 }
 
 /// The power up to its last grant; `pending_for` names the event after it.
@@ -731,6 +724,25 @@ fn evaluate_unretained_with_kernel<F: FnMut(u64) -> EventDescriptor>(
     Ok(result)
 }
 
+/// The final result retention (R): the value is handed back only when that
+/// grant committed, so a denied or cancelled retention publishes nothing.
+fn retain_result<F: FnMut(u64) -> EventDescriptor>(
+    cursor: &mut Cursor<'_>,
+    pending_for: &mut F,
+    result: Integer,
+) -> Result<Integer, IntegerPowV2Error> {
+    let following = next_pending(cursor, None, pending_for)?;
+    grant(
+        cursor,
+        (EventKind::ResultRetention, None),
+        0,
+        1,
+        Vec::new(),
+        following,
+    )?;
+    Ok(result)
+}
+
 /// Left-to-right binary exponentiation of a nontrivial power through the
 /// reserved multiply; `exponent` is at least 2 or the base has two bits.
 pub(crate) fn square_and_multiply(
@@ -830,6 +842,11 @@ impl Reservation for PhysicalReservation<'_, '_> {
         Ok(())
     }
 }
+
+// Proofs of the result-retention wrapper (`docs/accounting-kani-gate.md`).
+#[cfg(kani)]
+#[path = "integer_pow_proofs.rs"]
+mod proofs;
 
 #[cfg(test)]
 mod tests {

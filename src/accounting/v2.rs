@@ -371,6 +371,18 @@ pub enum InvalidRequest {
     SnapshotMismatch,
 }
 
+/// The checked cumulative sum of a paid counter and a requested amount.
+///
+/// `kani_mutant_wrap_add` compiles in a wrapping sum; the accounting Kani gate
+/// requires its proofs to fail on it (`docs/accounting-kani-gate.md`).
+fn cumulative_sum(consumed: u64, amount: u64) -> Option<u64> {
+    if cfg!(kani_mutant_wrap_add) {
+        Some(consumed.wrapping_add(amount))
+    } else {
+        consumed.checked_add(amount)
+    }
+}
+
 fn descriptor_shape_valid(descriptor: &EventDescriptor) -> bool {
     matches!(
         descriptor.kind,
@@ -595,7 +607,11 @@ impl Admission {
         }
         PreflightOutcome::Ready(PreflightToken {
             origin: Arc::clone(&self.identity),
-            paid_before: self.paid,
+            paid_before: if cfg!(kani_mutant_paid_before) {
+                [0; LimitKind::COUNT]
+            } else {
+                self.paid
+            },
             request,
             staged_sizes: staged,
         })
@@ -635,14 +651,18 @@ impl Admission {
         }
 
         let mut staged = token.staged_sizes;
-        for (kind, amount) in [
+        let mut grants = [
             (LimitKind::WorkUnits, request.work),
             (LimitKind::ResultUnits, request.results),
             (LimitKind::ProjectionBytes, request.projection),
-        ] {
+        ];
+        if cfg!(kani_mutant_denial_order) {
+            grants.reverse();
+        }
+        for (kind, amount) in grants {
             let consumed = staged[kind.index()];
             let limit = kind.limit(&self.limits);
-            let Some(next) = consumed.checked_add(amount).filter(|next| *next <= limit) else {
+            let Some(next) = cumulative_sum(consumed, amount).filter(|next| *next <= limit) else {
                 return AdmissionResult::Denied(self.denial(
                     request.event,
                     match kind {
@@ -655,11 +675,15 @@ impl Admission {
                     amount,
                 ));
             };
-            staged[kind.index()] = next;
+            if !(cfg!(kani_mutant_omit_grant) && kind == LimitKind::ResultUnits) {
+                staged[kind.index()] = next;
+            }
         }
 
         self.paid = staged;
-        self.pending = request.next_pending;
+        if !cfg!(kani_mutant_stale_pending) {
+            self.pending = request.next_pending;
+        }
         AdmissionResult::Granted(GrantRecord {
             policy: POLICY_ID,
             paid: self.snapshot(),
@@ -692,6 +716,12 @@ impl Admission {
         }
     }
 }
+
+// Proofs of this admission wrapper, and the source mutants they must reject
+// (`kani_mutant_*`, see `docs/accounting-kani-gate.md`).
+#[cfg(kani)]
+#[path = "v2_proofs.rs"]
+mod proofs;
 
 #[cfg(test)]
 mod tests {
