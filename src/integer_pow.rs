@@ -6,6 +6,10 @@
 //! kernel then runs through the reserved multiply and polls cancellation at
 //! bounded intervals.
 
+// The shared accounting stop types are large, as in `numeric.rs`; boxing them
+// is a branch-wide change.
+#![allow(clippy::result_large_err)]
+
 use alloc::vec::Vec;
 use ix_trace_rs::implements;
 
@@ -69,10 +73,12 @@ pub enum IntegerPowV2Error {
 /// 4. With `bound`: `ScalarSize` (S) `ValueOccurrences` 3, checked after the
 ///    value exists. A result outside `bound` returns
 ///    [`IntegerPowV2Error::DomainRefused`] without committing this event.
+/// 5. `ResultRetention` (R): results 1, W 0, P 0, for the kernel-created
+///    integer, as division does. A denied R returns the stop with no value
+///    and leaves every earlier grant paid. Trivial results pay it too.
 ///
-/// The result is returned, not stored, so no `ResultRetention` (R) event is
-/// issued. `pending_for(n)` is called once, for the descriptor of stream
-/// ordinal `n` that follows the last event above; every event inside the
+/// `pending_for(n)` is called once, for the descriptor of stream
+/// ordinal `n` that follows the R event; every event inside the
 /// operation uses a descriptor the operation builds itself, with the locus of
 /// the pending event it started from.
 ///
@@ -267,6 +273,7 @@ fn next_pending(
 fn preflight(
     cursor: &mut Cursor<'_>,
     work: u64,
+    results: u64,
     sizes: Vec<SizeIncrement>,
     next_pending: EventDescriptor,
 ) -> Result<PreflightToken, IntegerPowV2Error> {
@@ -274,7 +281,7 @@ fn preflight(
         event: cursor.pending().clone(),
         next_pending,
         work,
-        results: 0,
+        results,
         projection: 0,
         sizes,
     }) {
@@ -293,10 +300,11 @@ fn commit(cursor: &mut Cursor<'_>, token: PreflightToken) -> Result<(), IntegerP
 fn grant(
     cursor: &mut Cursor<'_>,
     work: u64,
+    results: u64,
     sizes: Vec<SizeIncrement>,
     next_pending: EventDescriptor,
 ) -> Result<(), IntegerPowV2Error> {
-    let token = preflight(cursor, work, sizes, next_pending)?;
+    let token = preflight(cursor, work, results, sizes, next_pending)?;
     commit(cursor, token)
 }
 
@@ -328,7 +336,10 @@ fn evaluate_with_kernel<F: FnMut(u64) -> EventDescriptor>(
         Some(_) => Some(Envelope::default()),
         None => exponent_value.and_then(|value| Envelope::of(base.magnitude_bits(), value)),
     };
-    let domain_event: Upcoming = bound.map(|_| (EventKind::ScalarSize, None));
+    let after_kernel: Upcoming = Some(match bound {
+        Some(_) => (EventKind::ScalarSize, None),
+        None => (EventKind::ResultRetention, None),
+    });
     // An overflowed envelope is bulk by size, so the first S names its start.
     let overflow_start: Upcoming = Some((
         EventKind::BulkCapacity(BulkPhase::MultiplyCapacity),
@@ -339,12 +350,13 @@ fn evaluate_with_kernel<F: FnMut(u64) -> EventDescriptor>(
             .bulk_events()
             .next()
             .map(|(kind, block)| (kind, Some(block)))
-            .or(domain_event)
+            .or(after_kernel)
     };
     let first_upcoming = envelope.as_ref().map_or(overflow_start, bulk_start);
     let first_next = next_pending(cursor, first_upcoming, pending_for)?;
     grant(
         cursor,
+        0,
         0,
         alloc::vec![
             SizeIncrement {
@@ -365,9 +377,9 @@ fn evaluate_with_kernel<F: FnMut(u64) -> EventDescriptor>(
         let upcoming = events
             .peek()
             .map(|(kind, block)| (*kind, Some(*block)))
-            .or(domain_event);
+            .or(after_kernel);
         let following = next_pending(cursor, upcoming, pending_for)?;
-        grant(cursor, 1, Vec::new(), following)?;
+        grant(cursor, 1, 0, Vec::new(), following)?;
     }
 
     let result = match trivial {
@@ -394,9 +406,14 @@ fn evaluate_with_kernel<F: FnMut(u64) -> EventDescriptor>(
     };
 
     if let Some(interval) = bound {
-        let following = next_pending(cursor, None, pending_for)?;
+        let following = next_pending(
+            cursor,
+            Some((EventKind::ResultRetention, None)),
+            pending_for,
+        )?;
         let token = preflight(
             cursor,
+            0,
             0,
             alloc::vec![SizeIncrement {
                 kind: LimitKind::ValueOccurrences,
@@ -409,6 +426,8 @@ fn evaluate_with_kernel<F: FnMut(u64) -> EventDescriptor>(
         }
         commit(cursor, token)?;
     }
+    let following = next_pending(cursor, None, pending_for)?;
+    grant(cursor, 0, 1, Vec::new(), following)?;
     Ok(result)
 }
 
@@ -525,6 +544,13 @@ mod tests {
         }
     }
 
+    fn retention(ordinal: u64) -> EventDescriptor {
+        EventDescriptor {
+            kind: EventKind::ResultRetention,
+            ..span(ordinal)
+        }
+    }
+
     fn integer(value: i64) -> Integer {
         Integer::from(value)
     }
@@ -587,13 +613,13 @@ mod tests {
         let cursor = account.cursor();
         assert_eq!(result.unwrap(), integer(243));
         assert_eq!(work(&cursor), 0);
-        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
         assert_eq!(cursor.snapshot().consumed(LimitKind::IntegerBits), Some(8));
         assert_eq!(
             cursor.snapshot().consumed(LimitKind::ValueOccurrences),
             Some(2)
         );
-        assert_eq!(cursor.pending(), &span(1));
+        assert_eq!(cursor.pending(), &span(2));
     }
 
     #[test]
@@ -619,7 +645,8 @@ mod tests {
             assert_eq!(result.unwrap(), expected);
             assert_eq!(work(&cursor), 0);
             assert_eq!(cursor.snapshot().consumed(LimitKind::IntegerBits), Some(1));
-            assert_eq!(cursor.pending(), &span(1));
+            assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+            assert_eq!(cursor.pending(), &span(2));
         }
     }
 
@@ -670,12 +697,12 @@ mod tests {
         let (last_ordinary, mut account) = pow(&base, &integer(18), None, limits(0));
         assert_eq!(last_ordinary.unwrap(), base.pow(&integer(18)));
         assert_eq!(work(&account.cursor()), 0);
-        assert_eq!(account.cursor().pending(), &span(1));
+        assert_eq!(account.cursor().pending(), &span(2));
 
         let (first_bulk, mut account) = pow(&base, &integer(19), None, limits(24));
         assert_eq!(first_bulk.unwrap(), base.pow(&integer(19)));
         assert_eq!(work(&account.cursor()), 24);
-        assert_eq!(account.cursor().pending(), &span(25));
+        assert_eq!(account.cursor().pending(), &span(26));
 
         let (short, mut account) = pow(&base, &integer(19), None, limits(23));
         assert!(matches!(
@@ -707,7 +734,11 @@ mod tests {
             exact.cursor().snapshot().consumed(LimitKind::IntegerBits),
             Some(POWER_45_BITS)
         );
-        assert_eq!(calls, [POWER_45_WORK + 1]);
+        assert_eq!(calls, [POWER_45_WORK + 2]);
+        assert_eq!(
+            exact.cursor().snapshot().consumed(LimitKind::ResultUnits),
+            Some(1)
+        );
 
         // A limit of w denies the (w+1)-th W grant: stream ordinal w + 1, with
         // exactly w paid and the denied slot still pending.
@@ -732,6 +763,42 @@ mod tests {
                 Some(POWER_45_BITS)
             );
         }
+    }
+
+    #[test]
+    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    fn a_denied_result_retention_leaves_every_earlier_grant_paid() {
+        let mut none = limits(POWER_45_WORK);
+        none.result_units = 0;
+        let mut called = false;
+        let mut account = account(none);
+        let failure = evaluate_integer_pow_v2(
+            &integer(FULL_LIMB),
+            &integer(45),
+            None,
+            &mut account.cursor(),
+            |ordinal| {
+                called = true;
+                span(ordinal)
+            },
+        );
+        let Err(IntegerPowV2Error::Admission(AdmissionResult::Denied(denial))) = failure else {
+            panic!("R = 0 must deny the result retention");
+        };
+        assert_eq!(denial.event.kind, EventKind::ResultRetention);
+        assert_eq!(denial.event.stream_ordinal, POWER_45_WORK + 1);
+        assert_eq!(denial.denied.counter, Counter::Results);
+        assert_eq!(denial.denied.limit, 0);
+        assert_eq!(denial.denied.next, 1);
+        let cursor = account.cursor();
+        assert_eq!(work(&cursor), POWER_45_WORK);
+        assert_eq!(
+            cursor.snapshot().consumed(LimitKind::IntegerBits),
+            Some(POWER_45_BITS)
+        );
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+        assert_eq!(cursor.pending(), &retention(POWER_45_WORK + 1));
+        assert!(called, "the descriptor after R is fixed in the request");
     }
 
     #[test]
@@ -826,7 +893,7 @@ mod tests {
         );
         assert_eq!(failure, Err(IntegerPowV2Error::CancellationObserved));
         assert_eq!(work(&gate.cursor()), POWER_45_WORK);
-        assert_eq!(gate.cursor().pending(), &span(POWER_45_WORK + 1));
+        assert_eq!(gate.cursor().pending(), &retention(POWER_45_WORK + 1));
 
         // Inside the kernel, observed at a bounded poll.
         let cancel = Cancel::new();
@@ -845,7 +912,7 @@ mod tests {
         );
         assert_eq!(failure, Err(IntegerPowV2Error::CancellationObserved));
         assert_eq!(work(&inside.cursor()), POWER_45_WORK);
-        assert_eq!(inside.cursor().pending(), &span(POWER_45_WORK + 1));
+        assert_eq!(inside.cursor().pending(), &retention(POWER_45_WORK + 1));
     }
 
     #[test]
@@ -868,12 +935,12 @@ mod tests {
             }))
         );
         assert_eq!(work(&account.cursor()), POWER_45_WORK);
-        assert_eq!(account.cursor().pending(), &span(POWER_45_WORK + 1));
+        assert_eq!(account.cursor().pending(), &retention(POWER_45_WORK + 1));
     }
 
     #[test]
     #[trace("FR-396-AC-10", "FR-418-AC-2")]
-    fn bound_is_checked_by_size_and_a_returned_result_issues_no_retention() {
+    fn bound_is_checked_by_size_before_the_result_is_retained() {
         let bound = IntegerInterval::new(integer(0), integer(1_000)).unwrap();
         let (inside, mut account) = pow(&integer(3), &integer(5), Some(&bound), limits(0));
         assert_eq!(inside.unwrap(), integer(243));
@@ -882,8 +949,8 @@ mod tests {
             cursor.snapshot().consumed(LimitKind::ValueOccurrences),
             Some(3)
         );
-        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
-        assert_eq!(cursor.pending(), &span(2));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+        assert_eq!(cursor.pending(), &span(3));
 
         let (outside, mut account) = pow(&integer(3), &integer(7), Some(&bound), limits(0));
         assert_eq!(outside, Err(IntegerPowV2Error::DomainRefused));
