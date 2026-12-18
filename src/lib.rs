@@ -206,9 +206,9 @@ pub use collection::{
     build_typed_prestate, construct_collection, form, form_collection, form_grouped,
     form_grouped_with_funding, form_with_funding, from_admitted, from_admitted_map,
     from_admitted_map_with_funding, from_admitted_small_ints, from_admitted_with_funding,
-    inspect_typed_poststate, member_equal, member_equal_with_funding, CardinalityBound,
-    CollectionKind, CollectionType, CollectionValue, ElementAdmission, EmptyCardinalityBound,
-    MapType, MapValue, NestedMapKey,
+    inspect_typed_poststate, member_equal, member_equal_v2, member_equal_with_funding,
+    CardinalityBound, CollectionKind, CollectionType, CollectionValue, ElementAdmission,
+    EmptyCardinalityBound, MapType, MapValue, NestedMapKey,
 };
 pub use comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 pub use decimal::{
@@ -223,8 +223,8 @@ pub use division::{
     divide, divide_with_funding, modulo, modulo_with_funding, DivisionMember, DivisionProfile,
 };
 pub use equality::{
-    plan_equality, planned_equality, planned_equality_with_plan,
-    planned_equality_with_plan_with_funding, EqualityEvaluation, EqualityPlan,
+    plan_equality, planned_equality, planned_equality_v2, planned_equality_with_plan,
+    planned_equality_with_plan_with_funding, EqualityEvaluation, EqualityPlan, EqualityV2Error,
 };
 pub use identity::{
     EffectiveId, EmptyMemberName, EmptyObjectIdentity, EmptyVariantName, MemberId, MemberOwner,
@@ -254,7 +254,9 @@ pub use native_decimal::{
     NativeDecimalCapacityQuantity, NativeDecimalCapacityRefusal, NativeDecimalLoss,
     NativeDecimalOperation, NativeDecimalRefusal, NativeDecimalResult, NativeDecimalType,
 };
-pub use native_enum::{compare_native_enum, NativeEnum, NativeEnumRefusal};
+pub use native_enum::{
+    compare_native_enum, compare_native_enum_v2, NativeEnum, NativeEnumRefusal, NativeEnumV2Error,
+};
 pub use native_float::{
     compare_native_float, evaluate_native_float, NativeFloat, NativeFloatOperation,
     NativeFloatRefusal, NativeFloatResult,

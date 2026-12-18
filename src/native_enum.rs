@@ -7,10 +7,14 @@
 //! `compare_enum` over two carriers with a loop-free, allocation-free body and
 //! one source for host and Kani builds.
 
+use crate::accounting::v2::{
+    AdmissionResult, Cursor, GrantRequest, PreflightOutcome, PreflightStop, SizeIncrement,
+};
 use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::outcome::{Outcome, Stop};
 use crate::value::{EnumMember, EnumShape};
+use ix_trace_rs::implements;
 
 /// The refusals of the [`NativeEnum`] constructors (FR-407 Behavior 3, 4).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -21,6 +25,17 @@ pub enum NativeEnumRefusal {
     /// The member is not the shape's member at its claimed rank.
     #[error("enum member is not in the shape at its claimed rank")]
     MemberNotInShape,
+}
+
+/// A logical stop while comparing native enum identities under the shared cursor.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NativeEnumV2Error {
+    /// Semantic-size preflight stopped before the comparison.
+    Preflight(PreflightStop),
+    /// Result admission or cancellation stopped the comparison.
+    Admission(AdmissionResult),
+    /// The next stream ordinal cannot be represented.
+    OrdinalOverflow,
 }
 
 /// A fixed-size enum member: rank, member count, ordered flag and an opaque
@@ -133,6 +148,60 @@ pub fn compare_native_enum(
         });
     }
     Ok(Outcome::from_stop(compare(operator, left, right, meter)))
+}
+
+/// Compare two native enum members through the caller's shared accounting cursor.
+///
+/// Declaration and ordering checks retain their existing ill-typed behavior and
+/// happen before admission. The two enum operands require a ValueOccurrences
+/// high-water mark of two; the Boolean result is then committed with R=1 and W=0.
+/// The caller supplies the fixed continuation descriptor for the next stream slot.
+#[implements("FR-407-AC-7", "FR-418-AC-2", "FR-418-AC-9")]
+pub fn compare_native_enum_v2(
+    operator: ComparisonOperator,
+    left: &NativeEnum,
+    right: &NativeEnum,
+    cursor: &mut Cursor<'_>,
+    mut next_pending: impl FnMut(u64) -> crate::accounting::v2::EventDescriptor,
+) -> Result<Result<bool, IllTyped>, NativeEnumV2Error> {
+    if left.declaration != right.declaration
+        || left.count != right.count
+        || left.ordered != right.ordered
+    {
+        return Ok(Err(IllTyped {
+            cause: IllTypedCause::DistinctEnumDeclarations,
+        }));
+    }
+    if operator.is_ordering() && !left.ordered {
+        return Ok(Err(IllTyped {
+            cause: IllTypedCause::UnorderedEnumOrdering,
+        }));
+    }
+
+    let ordinal = cursor.pending().stream_ordinal;
+    let next_ordinal = ordinal
+        .checked_add(1)
+        .ok_or(NativeEnumV2Error::OrdinalOverflow)?;
+    let request = GrantRequest {
+        event: cursor.pending().clone(),
+        next_pending: next_pending(next_ordinal),
+        work: 0,
+        results: 1,
+        projection: 0,
+        sizes: alloc::vec![SizeIncrement {
+            kind: LimitKind::ValueOccurrences,
+            amount: 2,
+        }],
+    };
+    let token = match cursor.preflight(request) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stop) => return Err(NativeEnumV2Error::Preflight(stop)),
+    };
+    let result = operator.holds(left.rank.cmp(&right.rank));
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(Ok(result)),
+        stopped => Err(NativeEnumV2Error::Admission(stopped)),
+    }
 }
 
 fn compare(

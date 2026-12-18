@@ -3,9 +3,9 @@
 //! The differential against the owner's `compare_enum` (FR-407-AC-7) lives in
 //! filament-semantic-value.
 use filament_exact::{
-    compare_native_enum, ChargePoint, ComparisonOperator, EnumMember, EnumShape, IllTyped,
-    IllTypedCause, Integer, LimitKind, Meter, NativeEnum, NativeEnumRefusal, NodeKey, Outcome,
-    PathSegment, ScalarLimits, VariantId,
+    compare_native_enum, compare_native_enum_v2, ChargePoint, ComparisonOperator, EnumMember,
+    EnumShape, IllTyped, IllTypedCause, Integer, LimitKind, Meter, NativeEnum, NativeEnumRefusal,
+    NodeKey, Outcome, PathSegment, ScalarLimits, VariantId,
 };
 use ix_trace_rs::trace;
 
@@ -23,6 +23,58 @@ fn limits(value_occurrences: u64, result_units: u64) -> ScalarLimits {
         result_units,
         projection_bytes: u64::MAX,
     }
+}
+
+#[test]
+#[trace("TC-955", "FR-407-AC-7")]
+fn cursor_enum_comparison_preflights_both_identities_and_commits_only_result() {
+    use filament_exact::accounting_v2::{EventDescriptor, EventKind, EventLocus, SelectedAccount};
+
+    let location = filament_exact::Location::new(
+        NodeKey::new("test", vec![PathSegment::Text("enum".into())], 0).unwrap(),
+        filament_exact::Origin::new(filament_exact::Role::from("enum"), 0),
+    );
+    let initial = EventDescriptor {
+        kind: EventKind::ResultRetention,
+        stream_ordinal: 0,
+        phase_block: None,
+        locus: EventLocus::Checked(location.clone()),
+    };
+    let successor = |ordinal| EventDescriptor {
+        stream_ordinal: ordinal,
+        ..initial.clone()
+    };
+    let left = carrier(7, true, 0, 3);
+    let right = carrier(7, true, 2, 3);
+    let mut account = SelectedAccount::new(limits(2, 1), initial.clone()).unwrap();
+    let mut cursor = account.cursor();
+    assert_eq!(
+        compare_native_enum_v2(
+            ComparisonOperator::Less,
+            &left,
+            &right,
+            &mut cursor,
+            successor,
+        ),
+        Ok(Ok(true))
+    );
+    let snapshot = cursor.snapshot();
+    assert_eq!(snapshot.consumed(LimitKind::ValueOccurrences), Some(2));
+    assert_eq!(snapshot.consumed(LimitKind::ResultUnits), Some(1));
+    assert_eq!(snapshot.consumed(LimitKind::WorkUnits), Some(0));
+
+    let mut short = SelectedAccount::new(limits(1, 1), successor(0)).unwrap();
+    let mut cursor = short.cursor();
+    let before = cursor.snapshot();
+    assert!(compare_native_enum_v2(
+        ComparisonOperator::Less,
+        &left,
+        &right,
+        &mut cursor,
+        successor,
+    )
+    .is_err());
+    assert_eq!(cursor.snapshot(), before);
 }
 
 fn generous() -> Meter {

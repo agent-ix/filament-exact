@@ -6,7 +6,7 @@
 //! unbounded collection's construction never refuses for cardinality: it
 //! still charges `collection.bound`, and stops only when the caller's meter
 //! does. Construction
-//! charges the `filament.value.accounting/v1` collection family: one
+//! Its Meter adapter charges the collection family: one
 //! `collection.element` before each element expression; for a set, bag or
 //! ordered set, one `collection.member-walk` and `collection.member-test`
 //! per membership comparison against the members retained so far, in
@@ -34,6 +34,7 @@ use alloc::{boxed::Box, vec::Vec};
 use core::cmp::Ordering;
 use ix_trace_rs::implements;
 
+use crate::accounting::v2::Cursor;
 use crate::accounting::{length_amount, Charge, ChargePoint, LimitKind, Meter, UnitsCharge};
 use crate::equality::{plan_pairs_funded, LeafRelation};
 use crate::integer::Integer;
@@ -1230,6 +1231,23 @@ pub fn member_equal(candidate: &Value, member: &Value, meter: &mut Meter) -> Out
     permitting(|funding| {
         crate::scalar_funding::finish(member_equal_funded(candidate, member, meter, funding))
     })
+}
+
+/// Compare a candidate with one retained member through the caller's shared
+/// accounting cursor.
+///
+/// The cursor supplies the checked locus, and the caller provides a fixed
+/// pending descriptor factory keyed by successor stream ordinal. This admits
+/// one structural visit before the member comparison, then one more for each
+/// reached child pair.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+pub fn member_equal_v2(
+    candidate: &Value,
+    member: &Value,
+    cursor: &mut Cursor<'_>,
+    next_pending: impl FnMut(u64) -> crate::accounting::v2::EventDescriptor,
+) -> Result<bool, crate::equality::EqualityV2Error> {
+    crate::equality::member_equality_v2(candidate, member, cursor, next_pending)
 }
 
 /// Compare collection members through the original semantic meter and funding.

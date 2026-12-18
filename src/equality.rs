@@ -28,6 +28,10 @@
 //! composite against a non-composite, and two composites of one declaration
 //! with different slot counts, still refuse with the checked invariant.
 
+use crate::accounting::v2::{
+    AdmissionResult, Cursor, EventDescriptor, EventKind, GrantRequest, PreflightOutcome,
+    PreflightStop,
+};
 use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
 use crate::integer::Integer;
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop};
@@ -36,6 +40,7 @@ use crate::value::{FieldValue, Value};
 use crate::value_funding::{permitting, Funding};
 use alloc::vec::Vec;
 use core::cmp::Ordering;
+use core::convert::Infallible;
 use ix_trace_rs::implements;
 
 #[cfg(kani)]
@@ -97,6 +102,30 @@ impl EqualityPlan {
 pub struct EqualityEvaluation {
     equal: bool,
     plan: EqualityPlan,
+}
+
+/// Failure while comparing values through the shared accounting cursor.
+/// Admission stops remain distinct from semantic outcomes and physical errors.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum EqualityV2Error {
+    /// A pre-route stop occurred before the next structural visit.
+    Preflight(PreflightStop),
+    /// A logical denial or cancellation occurred while committing a visit.
+    Admission(AdmissionResult),
+    /// A value pair has undefined semantics.
+    Undefined(crate::Undefined),
+    /// A value pair is malformed under the exact value invariants.
+    Refused(Refusal),
+    /// The exact operation's semantic size or value limit denied the pair.
+    Incomplete(crate::Incomplete),
+    /// A physical workspace allocation or capacity calculation failed.
+    Physical(crate::ValueFundingError<Infallible>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum EqualityAdmissionFailure {
+    Preflight(PreflightStop),
+    Admission(AdmissionResult),
 }
 
 impl EqualityEvaluation {
@@ -180,6 +209,141 @@ pub fn planned_equality_with_plan_with_funding<E>(
         meter,
         &mut Funding::new(before),
     ))
+}
+
+/// Compare two values through the caller's shared accounting cursor.
+///
+/// The caller has already admitted the enclosing span or collection-member
+/// event. The root pair is covered by that event; each subsequently reached
+/// child pair commits one `CollectionVisit` before its comparison. Every
+/// descriptor inherits the checked locus from the cursor's pending event, while
+/// its stream ordinal distinguishes reached pairs. Comparison stops at the
+/// first mismatch, preserving reference order and short-circuit behavior.
+/// The caller supplies the fixed pending descriptor for each successor slot;
+/// this keeps the continuation anchor with the owner that knows what follows
+/// the comparison.
+///
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub fn planned_equality_v2(
+    left: &Value,
+    right: &Value,
+    cursor: &mut Cursor<'_>,
+    mut next_pending: impl FnMut(u64) -> EventDescriptor,
+) -> Result<bool, EqualityV2Error> {
+    let mut no_op_policy = |_| Ok::<(), EqualityAdmissionFailure>(());
+    let mut funding = Funding::new(&mut no_op_policy);
+    let mut admit_child = || admit_structural_visit_v2(cursor, &mut next_pending);
+    match plan_pairs_funded_inner(
+        left,
+        right,
+        LeafRelation::Ordinary,
+        &mut funding,
+        &mut admit_child,
+        true,
+    ) {
+        Ok(plan) => Ok(plan.equal),
+        Err(error) => Err(map_v2_equality_failure(error)),
+    }
+}
+
+/// One Exact-owned collection membership test under v2.
+///
+/// The tested member itself is admitted before comparing the root pair. Any
+/// reached structural child pair is then admitted separately. Float leaves
+/// retain membership's bit-identity relation.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+pub(crate) fn member_equality_v2(
+    candidate: &Value,
+    member: &Value,
+    cursor: &mut Cursor<'_>,
+    mut next_pending: impl FnMut(u64) -> EventDescriptor,
+) -> Result<bool, EqualityV2Error> {
+    admit_structural_visit_v2(cursor, &mut next_pending).map_err(map_v2_equality_funding_error)?;
+    let mut no_op_policy = |_| Ok::<(), EqualityAdmissionFailure>(());
+    let mut funding = Funding::new(&mut no_op_policy);
+    let mut admit_child = || admit_structural_visit_v2(cursor, &mut next_pending);
+    match plan_pairs_funded_inner(
+        member,
+        candidate,
+        LeafRelation::Membership,
+        &mut funding,
+        &mut admit_child,
+        true,
+    ) {
+        Ok(plan) => Ok(plan.equal),
+        Err(error) => Err(map_v2_equality_failure(error)),
+    }
+}
+
+fn map_v2_equality_failure(error: Failure<EqualityAdmissionFailure>) -> EqualityV2Error {
+    match error {
+        Failure::Semantic(Stop::Undefined(reason)) => EqualityV2Error::Undefined(reason),
+        Failure::Semantic(Stop::Refused(reason)) => EqualityV2Error::Refused(reason),
+        Failure::Semantic(Stop::Incomplete(record)) => EqualityV2Error::Incomplete(record),
+        Failure::Funding(error) => map_v2_equality_funding_error(error),
+    }
+}
+
+fn map_v2_equality_funding_error(
+    error: crate::ValueFundingError<EqualityAdmissionFailure>,
+) -> EqualityV2Error {
+    match error {
+        crate::ValueFundingError::Policy(EqualityAdmissionFailure::Preflight(stop)) => {
+            EqualityV2Error::Preflight(stop)
+        }
+        crate::ValueFundingError::Policy(EqualityAdmissionFailure::Admission(result)) => {
+            EqualityV2Error::Admission(result)
+        }
+        crate::ValueFundingError::Allocation { requested } => {
+            EqualityV2Error::Physical(crate::ValueFundingError::Allocation { requested })
+        }
+        crate::ValueFundingError::Capacity { requested } => {
+            EqualityV2Error::Physical(crate::ValueFundingError::Capacity { requested })
+        }
+    }
+}
+
+fn admit_structural_visit_v2(
+    cursor: &mut Cursor<'_>,
+    next_pending: &mut impl FnMut(u64) -> EventDescriptor,
+) -> Result<(), crate::ValueFundingError<EqualityAdmissionFailure>> {
+    let ordinal = cursor.pending().stream_ordinal;
+    let Some(next_ordinal) = ordinal.checked_add(1) else {
+        return Err(crate::ValueFundingError::Policy(
+            EqualityAdmissionFailure::Admission(AdmissionResult::Invalid(
+                crate::accounting::v2::InvalidRequest::OrdinalOverflow,
+            )),
+        ));
+    };
+    let descriptor = EventDescriptor {
+        kind: EventKind::CollectionVisit,
+        stream_ordinal: ordinal,
+        phase_block: None,
+        locus: cursor.pending().locus.clone(),
+    };
+    let next_pending = next_pending(next_ordinal);
+    let request = GrantRequest {
+        event: descriptor,
+        next_pending,
+        work: 1,
+        results: 0,
+        projection: 0,
+        sizes: Vec::new(),
+    };
+    let token = match cursor.preflight(request) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stop) => {
+            return Err(crate::ValueFundingError::Policy(
+                EqualityAdmissionFailure::Preflight(stop),
+            ));
+        }
+    };
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(()),
+        result => Err(crate::ValueFundingError::Policy(
+            EqualityAdmissionFailure::Admission(result),
+        )),
+    }
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -309,6 +473,18 @@ pub(crate) fn plan_pairs_funded<E>(
     relation: LeafRelation,
     funding: &mut Funding<'_, E>,
 ) -> Result<PlannedPairs, Failure<E>> {
+    let mut admit_child = || Ok(());
+    plan_pairs_funded_inner(left, right, relation, funding, &mut admit_child, false)
+}
+
+fn plan_pairs_funded_inner<E>(
+    left: &Value,
+    right: &Value,
+    relation: LeafRelation,
+    funding: &mut Funding<'_, E>,
+    admit_child: &mut impl FnMut() -> Result<(), crate::ValueFundingError<E>>,
+    short_circuit: bool,
+) -> Result<PlannedPairs, Failure<E>> {
     let mut pairs = Integer::zero();
     let mut equal = true;
     let mut pending = Vec::new();
@@ -322,6 +498,9 @@ pub(crate) fn plan_pairs_funded<E>(
         let Some(pair) = pending.pop() else {
             break;
         };
+        if root.is_none() {
+            admit_child()?;
+        }
         let (left, right, relation) = if let Some(root) = root.take() {
             root
         } else {
@@ -341,6 +520,9 @@ pub(crate) fn plan_pairs_funded<E>(
                 ) => {
                     pairs = funding.add(&pairs, &Integer::one())?;
                     equal = false;
+                    if short_circuit {
+                        return Ok(PlannedPairs { pairs, equal });
+                    }
                     continue;
                 }
                 Pair::Values(left, right, relation) | Pair::MapKeys(left, right, relation) => {
@@ -531,6 +713,9 @@ pub(crate) fn plan_pairs_funded<E>(
             }
         };
         equal = fold_equal(equal, leaf);
+        if short_circuit && !equal {
+            return Ok(PlannedPairs { pairs, equal });
+        }
     }
     Ok(PlannedPairs { pairs, equal })
 }
