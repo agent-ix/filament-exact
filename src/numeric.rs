@@ -426,6 +426,9 @@ pub enum IntegerV2Error {
     NativeFallbackRequired,
     /// The checked-native result is outside the declared result domain.
     DomainRefused,
+    /// The cursor's pending and continuation descriptors carry no checked
+    /// location for the size-derived multiply schedule.
+    MissingLocation,
 }
 
 /// Failure while evaluating integer division or remainder through the shared cursor.
@@ -457,16 +460,22 @@ pub enum DivisionV2Error {
     SizeOverflow,
 }
 
+/// Results issued by an integer arithmetic grant: its value is a stored
+/// result. Operations that only return a Boolean issue none; the owner that
+/// stores the value pays.
+const ARITHMETIC_RESULTS: u64 = 1;
+
 fn commit_v2_result_retention(
     cursor: &mut Cursor<'_>,
     next_pending: EventDescriptor,
+    results: u64,
     sizes: Vec<SizeIncrement>,
 ) -> Result<(), IntegerV2Error> {
     let request = GrantRequest {
         event: cursor.pending().clone(),
         next_pending,
         work: 0,
-        results: 1,
+        results,
         projection: 0,
         sizes,
     };
@@ -483,13 +492,14 @@ fn commit_v2_result_retention(
 fn preflight_v2_result_retention(
     cursor: &mut Cursor<'_>,
     next_pending: EventDescriptor,
+    results: u64,
     sizes: Vec<SizeIncrement>,
 ) -> Result<crate::accounting_v2::PreflightToken, IntegerV2Error> {
     match cursor.preflight(GrantRequest {
         event: cursor.pending().clone(),
         next_pending,
         work: 0,
-        results: 1,
+        results,
         projection: 0,
         sizes,
     }) {
@@ -969,7 +979,7 @@ pub fn evaluate_boolean_v2(
         BooleanConnective::Implies(left, right) => !left || right,
         BooleanConnective::Not(operand) => !operand,
     };
-    commit_v2_result_retention(cursor, next_pending, Vec::new())?;
+    commit_v2_result_retention(cursor, next_pending, 0, Vec::new())?;
     Ok(result)
 }
 
@@ -1003,6 +1013,7 @@ pub fn evaluate_integer_arithmetic_native_v2(
     let token = preflight_v2_result_retention(
         cursor,
         next_pending,
+        ARITHMETIC_RESULTS,
         alloc::vec![SizeIncrement {
             kind: LimitKind::IntegerBits,
             amount: input_bits.max(arithmetic_bits),
@@ -1047,6 +1058,7 @@ pub fn evaluate_integer_ordering_native_v2(
     let token = preflight_v2_result_retention(
         cursor,
         next_pending,
+        0,
         alloc::vec![SizeIncrement {
             kind: LimitKind::IntegerBits,
             amount: left.magnitude_bits().max(right.magnitude_bits()),
@@ -1074,8 +1086,88 @@ pub fn evaluate_integer_add_subtract_v2(
     cursor: &mut Cursor<'_>,
     next_pending: EventDescriptor,
 ) -> Result<Integer, IntegerV2Error> {
+    let operation = if subtract {
+        IntegerArithmetic::Subtract(left, right)
+    } else {
+        IntegerArithmetic::Add(left, right)
+    };
+    evaluate_integer_linear_v2(operation, bound, cursor, next_pending)
+}
+
+/// Negate an exact integer through the caller's accounting cursor. Ordinary
+/// and bulk operands use the add/subtract capacity and compute schedule, since
+/// negation is subtraction from zero over the operand's limbs; the semantic
+/// size is the operand's own bit count.
+#[implements("FR-396-AC-2", "FR-396-AC-9", "FR-418-AC-2", "FR-418-AC-9")]
+#[doc(hidden)]
+pub fn evaluate_integer_negate_v2(
+    operand: &Integer,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Integer, IntegerV2Error> {
+    evaluate_integer_linear_v2(
+        IntegerArithmetic::Negate(operand),
+        bound,
+        cursor,
+        next_pending,
+    )
+}
+
+/// Evaluate one `Add`, `Subtract`, `Multiply` or `Negate` through the cursor.
+///
+/// Checked-native operands whose result fits take the no-W size-gated path.
+/// Otherwise add, subtract and negate follow the shared capacity/compute
+/// schedule, and multiply follows its own phased schedule at the checked
+/// location of the cursor's pending (or continuation) descriptor, with its
+/// bound checked after the product. Native fallback is decided before any
+/// grant is committed.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[doc(hidden)]
+pub fn evaluate_integer_arithmetic_v2(
+    operation: IntegerArithmetic<'_>,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Integer, IntegerV2Error> {
+    match evaluate_integer_arithmetic_native_v2(operation, bound, cursor, next_pending.clone()) {
+        Err(IntegerV2Error::NativeFallbackRequired) => {}
+        decided => return decided,
+    }
+    match operation {
+        IntegerArithmetic::Multiply(left, right) => {
+            let location = match (&cursor.pending().locus, &next_pending.locus) {
+                (EventLocus::Checked(location) | EventLocus::Settlement(location), _)
+                | (_, EventLocus::Checked(location) | EventLocus::Settlement(location)) => {
+                    location.clone()
+                }
+                _ => return Err(IntegerV2Error::MissingLocation),
+            };
+            let product = evaluate_integer_multiply_v2(left, right, cursor, &location)?;
+            if bound.is_some_and(|domain| !domain.contains(&product)) {
+                return Err(IntegerV2Error::DomainRefused);
+            }
+            Ok(product)
+        }
+        linear => evaluate_integer_linear_v2(linear, bound, cursor, next_pending),
+    }
+}
+
+fn evaluate_integer_linear_v2(
+    operation: IntegerArithmetic<'_>,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Integer, IntegerV2Error> {
+    let zero = Integer::zero();
+    let (left, right, subtract) = match operation {
+        IntegerArithmetic::Add(left, right) => (left, right, false),
+        IntegerArithmetic::Subtract(left, right) => (left, right, true),
+        IntegerArithmetic::Negate(operand) => (&zero, operand, true),
+        IntegerArithmetic::Multiply(..) => return Err(IntegerV2Error::NativeFallbackRequired),
+    };
     let bits = left.magnitude_bits().max(right.magnitude_bits());
-    let size = bits.checked_add(1).ok_or(IntegerV2Error::SizeOverflow)?;
+    let size = integer_arithmetic_size(operation).ok_or(IntegerV2Error::SizeOverflow)?;
     let limbs = usize::try_from(bits)
         .map_err(|_| IntegerV2Error::SizeOverflow)?
         .div_ceil(32)
@@ -1148,6 +1240,7 @@ pub fn evaluate_integer_add_subtract_v2(
         Some(preflight_v2_result_retention(
             cursor,
             next_pending.clone(),
+            ARITHMETIC_RESULTS,
             sizes,
         )?)
     };
@@ -1178,7 +1271,12 @@ pub fn evaluate_integer_add_subtract_v2(
             stopped => return Err(IntegerV2Error::Admission(stopped)),
         }
     } else {
-        commit_v2_result_retention(reservation.cursor, next_pending, Vec::new())?;
+        commit_v2_result_retention(
+            reservation.cursor,
+            next_pending,
+            ARITHMETIC_RESULTS,
+            Vec::new(),
+        )?;
     }
     Ok(result)
 }
@@ -1263,10 +1361,10 @@ pub fn evaluate_integer_ordering_v2(
             return Err(IntegerV2Error::CancellationObserved);
         }
         let ordering = ordering.map_err(|_| IntegerV2Error::CancellationObserved)?;
-        commit_v2_result_retention(cursor, next_pending, Vec::new())?;
+        commit_v2_result_retention(cursor, next_pending, 0, Vec::new())?;
         Ok(operator.holds(ordering))
     } else {
-        let token = preflight_v2_result_retention(cursor, next_pending, sizes)?;
+        let token = preflight_v2_result_retention(cursor, next_pending, 0, sizes)?;
         let ordering = left.cmp(right);
         match cursor.commit(token) {
             AdmissionResult::Granted(_) => Ok(operator.holds(ordering)),
@@ -2118,7 +2216,7 @@ mod tests {
 
     #[test]
     #[trace("FR-418-AC-2", "FR-418-AC-9")]
-    fn boolean_v2_retains_result_without_work_debit() {
+    fn boolean_v2_issues_no_result_and_no_work_debit() {
         let mut account = v2_result_cursor(0, 1);
         let mut cursor = account.cursor();
 
@@ -2131,7 +2229,7 @@ mod tests {
 
         assert!(!result);
         assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
-        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
     }
 
     #[test]
@@ -2153,7 +2251,7 @@ mod tests {
 
         assert!(result);
         assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
-        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
         assert_eq!(cursor.snapshot().consumed(LimitKind::IntegerBits), Some(2));
     }
 
@@ -2828,3 +2926,7 @@ mod tests {
 #[cfg(test)]
 #[path = "numeric/multiply_seam_tests.rs"]
 mod multiply_seam_tests;
+
+#[cfg(test)]
+#[path = "numeric/integer_cursor_tests.rs"]
+mod integer_cursor_tests;
