@@ -500,6 +500,8 @@ pub struct Text {
     text_type: TextType,
     payload: TextPayload,
     retained: Option<String>,
+    /// Scalars of the retained sequence, counted once when it is built.
+    scalar_count: u64,
 }
 
 impl Text {
@@ -510,6 +512,7 @@ impl Text {
             text_type: TextType::new(1, 1, TextProfile::UnicodeScalars).unwrap(),
             payload: TextPayload::from_source_literal(value, value),
             retained: None,
+            scalar_count: 1,
         }
     }
 
@@ -537,6 +540,11 @@ impl Text {
     #[implements("FR-418-AC-11")]
     pub fn retained_storage(&self) -> Option<&str> {
         self.retained.as_deref()
+    }
+
+    /// Scalars of the retained sequence, from the count taken at admission.
+    pub(crate) fn retained_scalar_count(&self) -> u64 {
+        self.scalar_count
     }
 
     /// Profile length of the retained sequence.
@@ -720,6 +728,7 @@ pub fn admit_text_v2(
             text_type: *text_type,
             payload,
             retained: None,
+            scalar_count: input_scalars,
         }));
     };
 
@@ -843,6 +852,7 @@ pub fn admit_text_v2(
         text_type: *text_type,
         payload,
         retained: Some(retained),
+        scalar_count: output_scalars,
     }))
 }
 
@@ -964,7 +974,7 @@ fn construct_text_funded<E>(
         )?,
         provenance: TextProvenance::Runtime,
     };
-    let [retained] = prepare_selected_funded(
+    let ([retained], scalar_count) = prepare_selected_funded(
         text_type.profile,
         [&payload],
         Some(text_type),
@@ -977,6 +987,7 @@ fn construct_text_funded<E>(
         text_type: *text_type,
         payload,
         retained,
+        scalar_count,
     })
 }
 
@@ -991,7 +1002,7 @@ pub fn admit_text_reserved(
     meter: &mut Meter,
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<Outcome<Text>, TextReservationError> {
-    let retained = match prepare_admission_reserved(
+    let (retained, scalar_count) = match prepare_admission_reserved(
         text_type.profile,
         &payload,
         Some(text_type),
@@ -1018,6 +1029,7 @@ pub fn admit_text_reserved(
         text_type: *text_type,
         payload,
         retained,
+        scalar_count,
     }))
 }
 
@@ -1231,9 +1243,9 @@ fn prepare_admission_reserved(
     bound: Option<&TextType>,
     meter: &mut Meter,
     reservation: &mut (impl Reservation + ?Sized),
-) -> Result<Option<String>, ReservedTextFailure> {
+) -> Result<(Option<String>, u64), ReservedTextFailure> {
     with_text_reservation(reservation, |funding| {
-        let [retained] = prepare_selected_funded(
+        let ([retained], scalar_count) = prepare_selected_funded(
             profile,
             [payload],
             bound,
@@ -1241,7 +1253,7 @@ fn prepare_admission_reserved(
             funding,
             TextPreparation::BorrowNonnormal,
         )?;
-        Ok(retained)
+        Ok((retained, scalar_count))
     })
 }
 
@@ -1307,10 +1319,12 @@ fn compare_text_funded<E>(
 fn admit(payload: &TextPayload, text_type: &TextType, meter: &mut Meter) -> Result<Text, Stop> {
     let [retained] = prepare(text_type.profile, [payload], Some(text_type), meter)?;
     meter.charge(Charge::new(ChargePoint::TextResultRetain).results(1))?;
+    let scalar_count = length_amount(retained.chars().count());
     Ok(Text {
         text_type: *text_type,
         payload: payload.clone(),
         retained: Some(retained),
+        scalar_count,
     })
 }
 
@@ -1359,7 +1373,7 @@ fn prepare_funded<const N: usize, E>(
     meter: &mut Meter,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<[String; N], crate::scalar_funding::Failure<E>> {
-    let sequences = prepare_selected_funded(
+    let (sequences, _) = prepare_selected_funded(
         profile,
         payloads,
         bound,
@@ -1392,7 +1406,7 @@ fn prepare_selected_funded<const N: usize, E>(
     mut meter: Option<&mut Meter>,
     funding: &mut crate::value_funding::Funding<'_, E>,
     preparation: TextPreparation,
-) -> Result<[Option<String>; N], crate::scalar_funding::Failure<E>> {
+) -> Result<([Option<String>; N], u64), crate::scalar_funding::Failure<E>> {
     funding.work(1)?;
     let inputs = payloads.map(TextPayload::as_str);
     let mut input_bytes = 0_u64;
@@ -1445,7 +1459,7 @@ fn prepare_selected_funded<const N: usize, E>(
                 )?);
             }
         }
-        return Ok(sequences);
+        return Ok((sequences, scalar_count));
     };
     if let Some(meter) = meter.as_deref_mut() {
         Meter::charge_funded(meter, Charge::new(ChargePoint::TextNormalizeInput), funding)?;
@@ -1512,7 +1526,7 @@ fn prepare_selected_funded<const N: usize, E>(
             .map(|sequence| sequence.as_deref().expect("normalization owns its output")),
         funding,
     )?;
-    Ok(sequences)
+    Ok((sequences, emitted))
 }
 
 /// Refuse a retained sequence outside an admission's declared length bounds.
@@ -1611,6 +1625,7 @@ impl Text {
             text_type,
             payload,
             retained,
+            scalar_count: self.scalar_count,
         })
     }
 }
@@ -2342,6 +2357,7 @@ mod tests {
         let result = result.completed().expect("text length is in bounds");
         assert_eq!(result.payload().as_str(), "e\u{301}");
         assert_eq!(result.retained(), "é");
+        assert_eq!(result.retained_scalar_count(), 1);
         assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(work));
         assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
         assert_eq!(

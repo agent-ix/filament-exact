@@ -29,16 +29,18 @@
 //! with different slot counts, still refuse with the checked invariant.
 
 use crate::accounting::v2::{
-    AdmissionResult, Cursor, EventDescriptor, EventKind, GrantRequest, PreflightOutcome,
-    PreflightStop,
+    AdmissionResult, CancellationStatus, Cursor, EventDescriptor, EventKind, GrantRequest,
+    PreflightOutcome, PreflightStop,
 };
 use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
 use crate::integer::Integer;
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop};
 use crate::scalar_funding::Failure;
 use crate::value::{FieldValue, Value};
+use crate::v2_funded::V2Funded;
 use crate::value_funding::{permitting, Funding};
 use alloc::vec::Vec;
+use core::cell::RefCell;
 use core::cmp::Ordering;
 use core::convert::Infallible;
 use ix_trace_rs::implements;
@@ -234,11 +236,68 @@ pub fn planned_equality_v2(
     left: &Value,
     right: &Value,
     cursor: &mut Cursor<'_>,
-    mut next_pending: impl FnMut(u64) -> EventDescriptor,
+    next_pending: impl FnMut(u64) -> EventDescriptor,
 ) -> Result<bool, EqualityV2Error> {
-    let mut no_op_policy = |_| Ok::<(), EqualityAdmissionFailure>(());
-    let mut funding = Funding::new(&mut no_op_policy);
-    let mut admit_child = || admit_structural_visit_v2(cursor, &mut next_pending);
+    planned_equality_v2_with_funding(left, right, cursor, next_pending, &mut |_| {
+        Ok::<(), Infallible>(())
+    })
+    .map_err(V2Funded::into_accounting)
+}
+
+/// [`planned_equality_v2`] with the caller's native funding.
+///
+/// Every native request of the pair walk reaches `before` as a
+/// [`ValueFundingRequest`](crate::ValueFundingRequest), in traversal order and
+/// before the request executes; each reached child pair is admitted on the
+/// cursor after the walk's own request for it. The final result retention is
+/// cursor-only and issues no request.
+///
+/// The walk polls the cursor's cancellation before every request it shows to
+/// `before` (bounded native work between two polls is one request), so a
+/// caller that cannot reborrow the exclusive cursor inside `before` still
+/// stops at the next safe point. A poll adds no event and no debit. Observed
+/// cancellation stops with the same `Preflight(Cancelled)` the next visit
+/// grant would return, issues no further request, and leaves earlier visits
+/// paid.
+///
+/// A refusal by `before` stops with [`V2Funded::Funding`] carrying the
+/// caller's error unchanged. Visits already granted stay paid, no retention is
+/// attempted and no value is returned. Cursor denial, cancellation and
+/// semantic stops return [`V2Funded::Accounting`] with their existing
+/// precedence.
+#[implements("FR-418-AC-2")]
+pub fn planned_equality_v2_with_funding<E>(
+    left: &Value,
+    right: &Value,
+    cursor: &mut Cursor<'_>,
+    mut next_pending: impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<bool, V2Funded<E, EqualityV2Error>> {
+    // The funding policy and the child admission both need the cursor, but
+    // never at the same time: the walk calls them one after the other.
+    let shared = RefCell::new(&mut *cursor);
+    let mut policy = |request| {
+        if let Some(stop) = observe_cancelled_v2(&mut shared.borrow_mut()) {
+            return Err(V2Policy::Admission(stop));
+        }
+        before(request).map_err(V2Policy::Caller)
+    };
+    let mut funding = Funding::new(&mut policy);
+    let mut admit_child = || {
+        admit_structural_visit_v2(&mut shared.borrow_mut(), &mut next_pending).map_err(|error| {
+            match error {
+                crate::ValueFundingError::Policy(failure) => {
+                    crate::ValueFundingError::Policy(V2Policy::Admission(failure))
+                }
+                crate::ValueFundingError::Allocation { requested } => {
+                    crate::ValueFundingError::Allocation { requested }
+                }
+                crate::ValueFundingError::Capacity { requested } => {
+                    crate::ValueFundingError::Capacity { requested }
+                }
+            }
+        })
+    };
     let equal = match plan_pairs_funded_inner(
         left,
         right,
@@ -248,11 +307,22 @@ pub fn planned_equality_v2(
         true,
     ) {
         Ok(plan) => plan.equal,
-        Err(error) => return Err(map_v2_equality_failure(error)),
+        Err(error) => return Err(map_v2_funded_failure(error)),
     };
     admit_event_v2(cursor, &mut next_pending, EventKind::ResultRetention, 0, 1)
-        .map_err(map_v2_equality_funding_error)?;
+        .map_err(|error| V2Funded::Accounting(map_v2_equality_funding_error(error)))?;
     Ok(equal)
+}
+
+/// The cursor's cancellation, as the stop its next grant would return.
+fn observe_cancelled_v2(cursor: &mut Cursor<'_>) -> Option<EqualityAdmissionFailure> {
+    cursor.observe_cancellation().map(|record| {
+        EqualityAdmissionFailure::Preflight(PreflightStop::Cancelled(CancellationStatus {
+            policy: record.policy,
+            cause: record.cause,
+            paid: record.paid,
+        }))
+    })
 }
 
 /// One Exact-owned collection membership test under v2.
@@ -281,6 +351,32 @@ pub(crate) fn member_equality_v2(
     ) {
         Ok(plan) => Ok(plan.equal),
         Err(error) => Err(map_v2_equality_failure(error)),
+    }
+}
+
+/// Either the caller's funding refusal or the cursor's own admission stop,
+/// threaded through one pair walk as its single policy error.
+enum V2Policy<E> {
+    Caller(E),
+    Admission(EqualityAdmissionFailure),
+}
+
+fn map_v2_funded_failure<E>(error: Failure<V2Policy<E>>) -> V2Funded<E, EqualityV2Error> {
+    use crate::ValueFundingError as Physical;
+    match error {
+        Failure::Semantic(stop) => V2Funded::Accounting(map_v2_equality_failure(
+            Failure::<EqualityAdmissionFailure>::Semantic(stop),
+        )),
+        Failure::Funding(Physical::Policy(V2Policy::Caller(error))) => V2Funded::Funding(error),
+        Failure::Funding(Physical::Policy(V2Policy::Admission(failure))) => V2Funded::Accounting(
+            map_v2_equality_funding_error(Physical::Policy(failure)),
+        ),
+        Failure::Funding(Physical::Allocation { requested }) => V2Funded::Accounting(
+            EqualityV2Error::Physical(Physical::Allocation { requested }),
+        ),
+        Failure::Funding(Physical::Capacity { requested }) => V2Funded::Accounting(
+            EqualityV2Error::Physical(Physical::Capacity { requested }),
+        ),
     }
 }
 
