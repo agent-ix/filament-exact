@@ -19,6 +19,7 @@
 //! above 512 bytes of chunks).
 
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::time::{Duration, Instant};
 
 use filament_exact::accounting_v2::{
@@ -26,11 +27,11 @@ use filament_exact::accounting_v2::{
     PreflightStop, SelectedAccount,
 };
 use filament_exact::{
-    decimal_to_rational_v2_with_funding, evaluate_decimal, integer_to_decimal_v2_with_funding,
-    round_decimal_v2_with_funding, Cancel, CancelCause, Decimal, DecimalOperation, DecimalResult,
-    DecimalType, DecimalV2Error, Integer, IntegerPowV2Error, IntegerSeamV2Error, IntegerV2Error,
-    LimitKind, Meter, Outcome, Rational, RationalV2Error, Refusal, RoundingMode, ScalarLimits,
-    V2Funded, ValueFundingRequest,
+    decimal_to_rational_v2_with_funding, integer_to_decimal_v2_with_funding,
+    round_decimal_v2_with_funding, Cancel, CancelCause, Decimal, DecimalResult, DecimalType,
+    DecimalV2Error, Integer, IntegerPowV2Error, IntegerSeamV2Error, IntegerV2Error, LimitKind,
+    Outcome, Rational, RationalV2Error, Refusal, RoundingMode, ScalarLimits, V2Funded,
+    ValueFundingRequest,
 };
 use ix_trace_rs::trace;
 use num_bigint::BigInt;
@@ -996,17 +997,83 @@ fn grid_membership_lifts_the_coefficient_to_the_minimum_scale() {
 }
 
 // ---------------------------------------------------------------------------
-// Agreement with the Meter routes on small values
+// Agreement with an independent reference over small values
 // ---------------------------------------------------------------------------
 
-fn generous_meter() -> Meter {
-    Meter::new(unlimited())
+/// The expected result of rounding `coefficient × 10^-scale` into a target,
+/// from integer division alone: the floor and remainder of `c / 10^k` for a
+/// reduction, `c × 10^k` for an expansion, then the mode's choice, and the
+/// QSpec-FR-140 membership of the normalized pair.
+#[derive(Debug, Eq, PartialEq)]
+enum Expected {
+    Inexact,
+    OutOfDomain,
+    /// Rounded coefficient at the target scale, and whether a fraction was
+    /// discarded.
+    Completed(i128, bool),
+}
+
+fn pow10(exponent: u32) -> i128 {
+    10_i128.pow(exponent)
+}
+
+fn expected_round(
+    coefficient: i128,
+    scale: u32,
+    (lower, upper, min_scale, max_scale): (i128, i128, u32, u32),
+    mode: RoundingMode,
+) -> Expected {
+    let (rounded, discarded) = if max_scale >= scale {
+        (coefficient * pow10(max_scale - scale), false)
+    } else {
+        let divisor = pow10(scale - max_scale);
+        let floor = coefficient.div_euclid(divisor);
+        let remainder = coefficient.rem_euclid(divisor);
+        if remainder == 0 {
+            (floor, false)
+        } else {
+            let twice = 2 * remainder;
+            let ceiling = match mode {
+                RoundingMode::Exact => return Expected::Inexact,
+                RoundingMode::TowardZero => coefficient < 0,
+                RoundingMode::TowardPositive => true,
+                RoundingMode::TowardNegative => false,
+                RoundingMode::NearestEven => match twice.cmp(&divisor) {
+                    Ordering::Less => false,
+                    Ordering::Greater => true,
+                    Ordering::Equal => floor % 2 != 0,
+                },
+                RoundingMode::NearestAway => match twice.cmp(&divisor) {
+                    Ordering::Less => false,
+                    Ordering::Greater => true,
+                    Ordering::Equal => coefficient > 0,
+                },
+            };
+            (floor + i128::from(ceiling), true)
+        }
+    };
+    // Normalize: remove trailing zeros while the scale is positive.
+    let (mut normalized, mut normalized_scale) = (rounded, max_scale);
+    if normalized == 0 {
+        normalized_scale = 0;
+    }
+    while normalized_scale > 0 && normalized % 10 == 0 {
+        normalized /= 10;
+        normalized_scale -= 1;
+    }
+    let member_scale = normalized_scale.max(min_scale);
+    let member = normalized * pow10(member_scale - normalized_scale);
+    if member_scale > max_scale || member < lower || member > upper {
+        Expected::OutOfDomain
+    } else {
+        Expected::Completed(rounded, discarded)
+    }
 }
 
 #[test]
 #[trace("FR-418-AC-2", "FR-418-AC-7")]
-fn round_agrees_with_the_unmetered_route_over_a_grid() {
-    let types = [
+fn round_agrees_with_an_independent_reference_over_a_grid() {
+    let types: [(i128, i128, u32, u32); 6] = [
         (-100_000, 100_000, 0, 2),
         (0, 10, 0, 1),
         (-10, 10, 1, 1),
@@ -1014,36 +1081,85 @@ fn round_agrees_with_the_unmetered_route_over_a_grid() {
         (-5, 5, 2, 3),
         (0, 1000, 1, 3),
     ];
-    let coefficients = [
+    let coefficients: [i128; 14] = [
         -1250, -105, -15, -5, -1, 0, 1, 5, 15, 25, 99, 100, 125, 1250,
     ];
-    for (lower, upper, min_scale, max_scale) in types {
+    for bounds in types {
+        let (lower, upper, min_scale, max_scale) = bounds;
         for mode in MODES {
-            let grid = target(lower, upper, min_scale, max_scale, mode);
+            let grid = DecimalType::new(
+                Integer::from(lower),
+                Integer::from(upper),
+                u64::from(min_scale),
+                u64::from(max_scale),
+                mode,
+            )
+            .unwrap();
             for coefficient in coefficients {
                 for scale in 0..5 {
-                    let value = decimal(coefficient, scale);
-                    let expected = evaluate_decimal(
-                        DecimalOperation::Round(&value),
-                        &grid,
-                        &mut generous_meter(),
-                    );
-                    let run = round(&value, &grid, Script::default());
-                    assert_eq!(
-                        run.result.expect("an ordinary rounding is not stopped"),
-                        expected,
+                    let value = Decimal::new(Integer::from(coefficient), scale);
+                    let what = format!(
                         "{coefficient}e-{scale} into {lower}..={upper} scales {min_scale}..={max_scale} {mode:?}"
                     );
+                    let outcome = round(&value, &grid, Script::default())
+                        .result
+                        .expect("an ordinary rounding is not stopped");
+                    match (expected_round(coefficient, scale, bounds, mode), outcome) {
+                        (Expected::Inexact, Outcome::Refused(Refusal::InexactDecimal { .. }))
+                        | (
+                            Expected::OutOfDomain,
+                            Outcome::Refused(Refusal::DecimalOutOfDomain { .. }),
+                        ) => {}
+                        (Expected::Completed(rounded, discarded), Outcome::Completed(result)) => {
+                            assert_eq!(
+                                pair(&result),
+                                (Integer::from(rounded), max_scale),
+                                "{what}"
+                            );
+                            assert_eq!(result.loss().is_some(), discarded, "{what}");
+                            if let Some(loss) = result.loss() {
+                                let exact = Rational::new(
+                                    Integer::from(coefficient),
+                                    Integer::from(pow10(scale)),
+                                )
+                                .unwrap();
+                                assert_eq!(loss.exact(), exact, "{what}");
+                                assert_eq!(loss.rounded_coefficient(), &Integer::from(rounded));
+                                assert_eq!(loss.rounded_scale(), max_scale);
+                                assert_eq!(loss.mode(), mode);
+                            }
+                        }
+                        (expected, outcome) => {
+                            panic!("{what}: expected {expected:?}, got {outcome:?}")
+                        }
+                    }
                 }
             }
         }
     }
 }
 
+/// The least `k <= smax` with `d | n × 10^k` is the scale of the exact
+/// coefficient `n × 10^k / d`; the value is a member when `s* = max(k, smin)`
+/// and `lo <= c × 10^(s* - k) <= hi`.
+fn expected_member(
+    numerator: i128,
+    denominator: i128,
+    (lower, upper, min_scale, max_scale): (i128, i128, u32, u32),
+) -> bool {
+    let Some(scale) = (0..=max_scale).find(|&k| (numerator * pow10(k)) % denominator == 0) else {
+        return false;
+    };
+    let coefficient = numerator * pow10(scale) / denominator;
+    let member_scale = scale.max(min_scale);
+    let member = coefficient * pow10(member_scale - scale);
+    member_scale <= max_scale && lower <= member && member <= upper
+}
+
 #[test]
 #[trace("FR-418-AC-2", "FR-418-AC-7")]
-fn grid_membership_agrees_with_the_unmetered_route_over_a_grid() {
-    let types = [
+fn grid_membership_agrees_with_an_independent_reference_over_a_grid() {
+    let types: [(i128, i128, u32, u32); 7] = [
         (0, 10, 0, 1),
         (-10, 10, 0, 2),
         (0, 1000, 2, 3),
@@ -1052,19 +1168,25 @@ fn grid_membership_agrees_with_the_unmetered_route_over_a_grid() {
         (-100_000, 100_000, 0, 6),
         (-900, -100, 2, 3),
     ];
-    let denominators = [1, 2, 3, 4, 5, 6, 8, 10, 16, 20, 25, 40, 125, 1000, 1 << 7];
-    for (lower, upper, min_scale, max_scale) in types {
-        let grid = target(lower, upper, min_scale, max_scale, RoundingMode::Exact);
+    let denominators: [i128; 15] = [1, 2, 3, 4, 5, 6, 8, 10, 16, 20, 25, 40, 125, 1000, 1 << 7];
+    for bounds in types {
+        let (lower, upper, min_scale, max_scale) = bounds;
+        let grid = DecimalType::new(
+            Integer::from(lower),
+            Integer::from(upper),
+            u64::from(min_scale),
+            u64::from(max_scale),
+            RoundingMode::Exact,
+        )
+        .unwrap();
         for denominator in denominators {
-            for numerator in -12..=12 {
-                let value = rational(numerator, denominator);
-                let expected = grid
-                    .contains_rational_exact_with_funding(&value, &mut |_| Ok::<_, ()>(()))
-                    .unwrap();
+            for numerator in -12..=12_i128 {
+                let value =
+                    Rational::new(Integer::from(numerator), Integer::from(denominator)).unwrap();
                 let run = contains(&grid, &value, Script::default());
                 assert_eq!(
                     run.result,
-                    Ok(expected),
+                    Ok(expected_member(numerator, denominator, bounds)),
                     "{numerator}/{denominator} in {lower}..={upper} scales {min_scale}..={max_scale}"
                 );
             }
