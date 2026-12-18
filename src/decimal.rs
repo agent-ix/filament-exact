@@ -954,8 +954,9 @@ pub fn round_decimal_v2_with_funding<E>(
             return Ok(Outcome::Refused(refusal));
         }
         let negative = input.is_negative();
-        let choose_ceiling =
-            decimal_rounds_up(target.rounding, negative, against_half, || rounded.is_even());
+        let choose_ceiling = decimal_rounds_up(target.rounding, negative, against_half, || {
+            rounded.is_even()
+        });
         if choose_ceiling {
             rounded = decimal_arithmetic_v2(
                 crate::IntegerArithmetic::Add(&rounded, &Integer::one()),
@@ -1071,9 +1072,9 @@ pub fn decimal_type_contains_v2_with_funding<E>(
     Ok(!decimal_order_v2(upper, cursor, &mut pending_for, before)?.is_gt())
 }
 
-/// A rational placed at the scale of a target and admitted by its
-/// membership: the coefficient of `n × 10^T / d` at scale `T`, and the loss of
-/// a rounding step. The chain stops before the owner's retention.
+/// An integer placed by a scale-zero target and admitted by its membership,
+/// with the loss of a rounding step. Nothing is retained: the owner admits the
+/// integer into its own domain and retains it once.
 #[doc(hidden)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IntegerPlacement {
@@ -1186,11 +1187,13 @@ fn decimal_place_rational<E>(
                 pending_for,
                 before,
             )?;
-            let exact = exact.as_ref().unwrap_or(numerator);
             if scale > needed {
+                let exact = exact.as_ref().unwrap_or(numerator);
                 decimal_scale_up(exact, scale - needed, cursor, pending_for, before)?
+            } else if let Some(exact) = exact {
+                exact
             } else {
-                decimal_copy(exact, cursor, pending_for, before)?
+                decimal_copy(numerator, cursor, pending_for, before)?
             }
         };
         (coefficient, None)
@@ -1198,7 +1201,8 @@ fn decimal_place_rational<E>(
         decimal_round_rational(target, value, factors, cursor, pending_for, before)?
     };
 
-    if let Some(refusal) = decimal_domain_refusal(&coefficient, target, cursor, pending_for, before)?
+    if let Some(refusal) =
+        decimal_domain_refusal(&coefficient, target, cursor, pending_for, before)?
     {
         return Ok(Err(refusal));
     }
@@ -1228,7 +1232,13 @@ fn decimal_round_rational<E>(
     let scaled = if scale == 0 {
         None
     } else {
-        Some(decimal_scale_up(numerator, scale, cursor, pending_for, before)?)
+        Some(decimal_scale_up(
+            numerator,
+            scale,
+            cursor,
+            pending_for,
+            before,
+        )?)
     };
     let units = scaled.as_ref().unwrap_or(numerator);
     let (mut rounded, remainder) = decimal_divide_pair(
@@ -1258,9 +1268,12 @@ fn decimal_round_rational<E>(
     } else {
         Ordering::Less
     };
-    let ceiling = decimal_rounds_up(target.rounding, numerator.is_negative(), against_half, || {
-        rounded.is_even()
-    });
+    let ceiling = decimal_rounds_up(
+        target.rounding,
+        numerator.is_negative(),
+        against_half,
+        || rounded.is_even(),
+    );
     if ceiling {
         rounded = decimal_arithmetic_v2(
             crate::IntegerArithmetic::Add(&rounded, &Integer::one()),
@@ -1324,8 +1337,8 @@ fn decimal_integer_sizes<E>(
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<alloc::vec::Vec<SizeIncrement>, crate::V2Funded<E, DecimalV2Error>> {
     decimal_poll(cursor)?;
-    let bits = sbits_funded(coefficient, 0, &mut Funding::new(before))
-        .map_err(decimal_funding_failure)?;
+    let bits =
+        sbits_funded(coefficient, 0, &mut Funding::new(before)).map_err(decimal_funding_failure)?;
     Ok(alloc::vec![
         SizeIncrement {
             kind: LimitKind::IntegerBits,
@@ -1350,20 +1363,25 @@ fn decimal_integer_sizes<E>(
 /// QSpec-FR-140 membership is refused `DecimalOutOfDomain`. Both refusals
 /// carry a copy of the target made on the caller's channel.
 ///
-/// Events, in order, each at the pending ordinal and locus with the kind and
-/// phase of the provider seam it comes from (only the ordinal is checked):
-/// the denominator's copy and factor divisions (none for an integer value);
-/// the census of the numerator; the one size gate of the materialization,
-/// `ScaleExpansion = smax`, `IntegerBits = sbits(n, smax)`, `DecimalDigits =
-/// sdigits(n, smax)` and one value occurrence, before any power of ten exists;
-/// the coefficient's provider events; the loss copies; the membership events;
-/// and the one `ResultRetention` grant, `R = 1`, with the coefficient's own
-/// bits, after which the Decimal is built on the caller's channel. A
-/// refusal or any stop before that grant retains nothing. `pending_for(n)`
-/// names the owner's event after each grant at ordinal `n - 1`; the grants are
-/// data dependent, so the owner reads the ordinal it continues from at the
-/// cursor after the call: one past the retention grant of a completed value,
-/// one past the last grant otherwise.
+/// Events, in order, each a grant at the pending ordinal and locus (only the
+/// ordinal is checked; the kind and phase come from the provider seam that
+/// makes it): the denominator's copy and factor divisions (none for an integer
+/// value); the census of the numerator; the one size gate of the
+/// materialization, `ScaleExpansion = smax`, `IntegerBits = sbits(n, smax)`,
+/// `DecimalDigits = sdigits(n, smax)` and one value occurrence, before any
+/// power of ten exists; the coefficient's provider events; the loss copies;
+/// the membership events; and the one `ResultRetention` grant, `R = 1`, whose
+/// sizes are the coefficient's own bits and the admitted digits, after which
+/// the Decimal is built on the caller's channel. A refusal or any stop before
+/// that grant retains nothing; a refusal's target copy is shown to `before`
+/// after the last grant.
+///
+/// The first event is at the ordinal the cursor is pending at on entry; the
+/// grants are data dependent, so the owner reads the ordinal it continues from
+/// at the cursor after the call: one past the retention grant of a completed
+/// value, one past the last grant otherwise. `pending_for(n)` is asked for the
+/// owner's event at each ordinal `n` that follows a grant, and the last
+/// answer is the one the cursor is left pending at.
 #[doc(hidden)]
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
 #[allow(clippy::result_large_err)]
@@ -1561,7 +1579,7 @@ fn decimal_domain_refusal<E>(
 /// and the sizes of the coefficient, and then the value built on the caller's
 /// channel, after the unit is committed. `expansion` and `digits` are the
 /// amounts the first grant of the route admitted.
-#[allow(clippy::result_large_err, clippy::too_many_arguments)]
+#[allow(clippy::result_large_err)]
 fn decimal_retain_placed<E>(
     coefficient: Integer,
     loss: Option<DecimalLoss>,
