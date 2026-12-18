@@ -12,16 +12,20 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const PROOFS: [&str; 9] = [
-    "v2_cumulative_sum_overflow_is_denied_without_wrap",
-    "v2_simultaneous_denial_reports_first_counter_in_field_order",
-    "v2_ordinal_overflow_is_invalid_and_changes_nothing",
-    "v2_denied_slice_keeps_paid_prefix_and_slot",
-    "v2_cancellation_names_next_slot_with_paid_prefix",
-    "v2_state_is_fixed_size_and_independent_of_grant_count",
-    "v2_token_commits_only_in_its_account_and_slot",
-    "v2_power_publishes_only_after_retention_commit",
-    "v2_power_cancelled_before_retention_publishes_nothing",
+const PROOFS: [&str; 13] = [
+    "accounting::v2::proofs::v2_cumulative_sum_overflow_is_denied_without_wrap",
+    "accounting::v2::proofs::v2_size_high_water_is_a_maximum",
+    "accounting::v2::proofs::v2_cumulative_denial_reports_first_of_work_results_projection",
+    "accounting::v2::proofs::v2_simultaneous_denial_reports_first_counter_in_field_order",
+    "accounting::v2::proofs::v2_ordinal_overflow_is_invalid_and_changes_nothing",
+    "accounting::v2::proofs::v2_denied_slice_keeps_paid_prefix_and_slot",
+    "accounting::v2::proofs::v2_cancellation_names_next_slot_with_paid_prefix",
+    "accounting::v2::proofs::v2_state_is_fixed_size_and_independent_of_grant_count",
+    "accounting::v2::proofs::v2_token_commits_only_in_its_account_and_slot",
+    "integer_pow::proofs::v2_retention_committed_publishes_the_value",
+    "integer_pow::proofs::v2_retention_cancelled_publishes_nothing",
+    "integer_pow::proofs::v2_retention_cancelled_before_commit_publishes_nothing",
+    "integer_pow::proofs::v2_retention_foreign_token_publishes_nothing",
 ];
 
 /// A source mutant: the `--cfg` that compiles it in, the harness that must fail
@@ -35,27 +39,28 @@ struct Mutant {
 const MUTANTS: [Mutant; 5] = [
     Mutant {
         cfg: "kani_mutant_omit_grant",
-        harness: "v2_cumulative_sum_overflow_is_denied_without_wrap",
+        harness: "accounting::v2::proofs::v2_cumulative_sum_overflow_is_denied_without_wrap",
         check: "a grant lands exactly the model counters",
     },
     Mutant {
         cfg: "kani_mutant_wrap_add",
-        harness: "v2_cumulative_sum_overflow_is_denied_without_wrap",
+        harness: "accounting::v2::proofs::v2_cumulative_sum_overflow_is_denied_without_wrap",
         check: "an available request is granted",
     },
     Mutant {
         cfg: "kani_mutant_publish_denied",
-        harness: "v2_power_publishes_only_after_retention_commit",
-        check: "a value is returned only when every grant was available",
+        harness: "integer_pow::proofs::v2_retention_foreign_token_publishes_nothing",
+        check: "a commit that did not grant publishes no value",
     },
     Mutant {
         cfg: "kani_mutant_denial_order",
-        harness: "v2_simultaneous_denial_reports_first_counter_in_field_order",
+        harness:
+            "accounting::v2::proofs::v2_simultaneous_denial_reports_first_counter_in_field_order",
         check: "the denial names the first unavailable counter",
     },
     Mutant {
         cfg: "kani_mutant_stale_pending",
-        harness: "v2_cancellation_names_next_slot_with_paid_prefix",
+        harness: "accounting::v2::proofs::v2_cancellation_names_next_slot_with_paid_prefix",
         check: "cancellation after k grants names slot k + 1",
     },
 ];
@@ -68,6 +73,18 @@ fn covers_all_satisfied(log: &str) -> bool {
     })
 }
 
+/// The descriptions of the checks Kani reports as failed.
+fn failed_checks(log: &str) -> impl Iterator<Item = &str> {
+    let mut failing = false;
+    log.lines().filter_map(move |line| {
+        let line = line.trim();
+        if let Some(status) = line.strip_prefix("- Status: ") {
+            failing = status == "FAILURE";
+        }
+        line.strip_prefix("- Description: ").filter(|_| failing)
+    })
+}
+
 /// Per-harness wall-clock limit; a harness that does not finish in time fails the gate.
 const TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
@@ -75,8 +92,14 @@ fn run_proof(proof: &str, rustflags: Option<&str>) -> (Output, Duration) {
     let mut command = Command::new("cargo");
     command
         .args(["kani", "--harness"])
-        .arg(format!("accounting::v2_proofs::{proof}"))
-        .args(["-Z", "function-contracts", "--exact"])
+        .arg(proof)
+        .args([
+            "-Z",
+            "function-contracts",
+            "-Z",
+            "unstable-options",
+            "--exact",
+        ])
         .args([
             "--jobs",
             "1",
@@ -84,6 +107,9 @@ fn run_proof(proof: &str, rustflags: Option<&str>) -> (Output, Duration) {
             "cadical",
             "--output-format",
             "regular",
+            "--cbmc-args",
+            "--unwindset",
+            "memcmp.0:91",
         ])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .stdout(Stdio::piped())
@@ -145,9 +171,7 @@ fn accounting_v2_kani_proofs_detect_mutants() {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(
-            log.lines().any(|line| {
-                line.contains("Description:") && line.contains(mutant.check)
-            }),
+            failed_checks(&log).any(|description| description.contains(mutant.check)),
             "{} failed {} without the check `{}`:\n{log}",
             mutant.cfg,
             mutant.harness,

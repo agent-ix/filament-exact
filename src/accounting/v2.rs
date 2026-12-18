@@ -171,7 +171,7 @@ pub struct SizeIncrement {
 }
 
 /// One v2 grant request. The owner supplies the resolved event and the fixed
-/// cancellation descriptor for the let Some(next) = cumulative_sum(consumed, amount).filter(|next| *next <= limit) else { pending event independently.
+/// cancellation descriptor for the next pending event independently.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GrantRequest {
     /// Event reached by the reference cursor; may differ in locus from the
@@ -641,7 +641,7 @@ impl Admission {
         for (kind, amount) in grants {
             let consumed = staged[kind.index()];
             let limit = kind.limit(&self.limits);
-            let Some(next) = consumed.checked_add(amount).filter(|next| *next <= limit) else {
+            let Some(next) = cumulative_sum(consumed, amount).filter(|next| *next <= limit) else {
                 return AdmissionResult::Denied(self.denial(
                     request.event,
                     match kind {

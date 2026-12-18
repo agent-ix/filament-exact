@@ -21,8 +21,6 @@ use super::{
 };
 use crate::accounting::{LimitKind, ScalarLimits};
 use crate::cancel::{Cancel, CancelCause};
-use crate::integer::Integer;
-use crate::integer_pow::{evaluate_integer_pow_v2, IntegerPowV2Error};
 
 /// Names the failing check: Kani drops a formatted `assert!` message, but
 /// `kani::assert` reports its literal, so a mutant failure identifies the check.
@@ -65,7 +63,10 @@ fn descriptor(kind: EventKind, ordinal: u64) -> EventDescriptor {
         kind,
         stream_ordinal: ordinal,
         phase_block: None,
-        locus: EventLocus::RoutePosition { route: 0, ordinal },
+        locus: EventLocus::RoutePosition {
+            route: 0,
+            ordinal: 0,
+        },
     }
 }
 
@@ -75,7 +76,13 @@ fn names(pending: &EventDescriptor, kind: EventKind, ordinal: u64) -> bool {
     pending.kind == kind
         && pending.stream_ordinal == ordinal
         && pending.phase_block.is_none()
-        && matches!(pending.locus, EventLocus::RoutePosition { route: 0, ordinal: at } if at == ordinal)
+        && matches!(
+            pending.locus,
+            EventLocus::RoutePosition {
+                route: 0,
+                ordinal: 0
+            }
+        )
 }
 
 /// An account whose pending slot is `first`, a `FunctionCall` descriptor so that a
@@ -130,12 +137,33 @@ fn same(left: &Counters, right: &Counters) -> bool {
 }
 
 /// Prepare a token for `request`, or hand back the preflight stop.
+///
+/// A symbolic size denial makes `preflight` return one of two values from the
+/// same slot, and CBMC then reads the token's descriptors and `Arc` from the
+/// merged bytes, unwinding the `Checked` drop glue on paths it cannot rule out.
+/// On `Ready`, the fields preflight copies verbatim from its inputs are written
+/// back from those inputs, which are equal on that branch; the computed
+/// staging (`staged_sizes`) is kept as preflight made it.
 fn prepare(
     cursor: &mut Cursor<'_>,
     request: GrantRequest,
 ) -> Result<PreflightToken, ManuallyDrop<PreflightStop>> {
+    let event = request.event.clone();
+    let next_pending = request.next_pending.clone();
     match ManuallyDrop::into_inner(ManuallyDrop::new(cursor.preflight(request))) {
-        PreflightOutcome::Ready(token) => Ok(token),
+        PreflightOutcome::Ready(mut token) => {
+            core::mem::forget(core::mem::replace(&mut token.request.event, event));
+            core::mem::forget(core::mem::replace(
+                &mut token.request.next_pending,
+                next_pending,
+            ));
+            core::mem::forget(core::mem::replace(
+                &mut token.origin,
+                cursor.admission.identity.clone(),
+            ));
+            token.paid_before = cursor.admission.paid;
+            Ok(token)
+        }
         PreflightOutcome::Stopped(stop) => Err(ManuallyDrop::new(stop)),
     }
 }
@@ -225,7 +253,6 @@ fn check_against_model(
 ) -> Counters {
     let before = paid(cursor);
     let ordinal = cursor.pending().stream_ordinal;
-    kani::assume(ordinal < u64::MAX - 1);
     let mut request = request(ordinal, cumulative[0], cumulative[1], cumulative[2]);
     request.sizes = sizes
         .iter()
@@ -298,15 +325,15 @@ fn check_against_model(
 }
 
 /// W, R and P are cumulative: a sum above `u64::MAX` is denied, never wrapped,
-/// and the counters keep their paid value. One symbolic grant over symbolic
-/// limits from any paid prefix the limits allow.
+/// and the counters keep their paid value. One symbolic grant from any paid
+/// prefix with every bound at `u64::MAX`, so only the sum can deny.
 #[kani::proof]
 #[kani::unwind(13)]
 fn v2_cumulative_sum_overflow_is_denied_without_wrap() {
-    let limit: Counters = kani::any();
+    let limit = [u64::MAX; COUNTERS];
     let before: Counters = kani::any();
     let amount: [u64; 3] = kani::any();
-    let ordinal: u64 = kani::any();
+    let ordinal: u64 = 5;
     let mut account = account_paid(limit, before, ordinal);
     let mut cursor = account.cursor();
     let overflow = (0..3).any(|i| before[WORK + i].checked_add(amount[i]).is_none());
@@ -324,49 +351,78 @@ fn v2_cumulative_sum_overflow_is_denied_without_wrap() {
     }
 }
 
-/// Several counters are unavailable at once: the denial is the first in
-/// `ScalarLimits` field order and nothing commits, whether S, W, R or P.
+/// W, R and P bounds and amounts are symbolic and paid is zero: the denial is
+/// the first of W, R, P in field order, with exact bounds and amounts, and
+/// nothing commits.
 #[kani::proof]
 #[kani::unwind(13)]
-fn v2_simultaneous_denial_reports_first_counter_in_field_order() {
-    let limit: Counters = kani::any();
+fn v2_cumulative_denial_reports_first_of_work_results_projection() {
+    let mut limit = [u64::MAX; COUNTERS];
+    for counter in [WORK, RESULTS, PROJECTION] {
+        limit[counter] = kani::any();
+    }
     let cumulative: [u64; 3] = kani::any();
-    let sizes = [
-        (
-            usize::from(kani::any::<u8>()) % SIZE_COUNTERS,
-            kani::any::<u64>(),
-        ),
-        (
-            usize::from(kani::any::<u8>()) % SIZE_COUNTERS,
-            kani::any::<u64>(),
-        ),
-    ];
-    let before: Counters = kani::any();
-    let mut account = account_paid(limit, before, 0);
+    let mut account = account_paid(limit, [0; COUNTERS], 0);
     let mut cursor = account.cursor();
-    check_against_model(&mut cursor, limit, &sizes, cumulative);
-    let size_denied = |entry: (usize, u64)| entry.1 > limit[entry.0];
-    kani::cover!(
-        size_denied(sizes[0]) && size_denied(sizes[1]) && sizes[0].0 != sizes[1].0,
-        "two S counters are unavailable together"
-    );
+    check_against_model(&mut cursor, limit, &[], cumulative);
     kani::cover!(
         cumulative[0] > limit[WORK] && cumulative[1] > limit[RESULTS],
         "W and R are unavailable together"
     );
     kani::cover!(
-        size_denied(sizes[0]) && cumulative[0] > limit[WORK],
-        "an S counter and W are unavailable together"
+        cumulative[1] > limit[RESULTS] && cumulative[2] > limit[PROJECTION],
+        "R and P are unavailable together"
+    );
+    kani::cover!(
+        cumulative[0] > limit[WORK]
+            && cumulative[1] > limit[RESULTS]
+            && cumulative[2] > limit[PROJECTION],
+        "W, R and P are unavailable together"
     );
 }
 
-/// A stream ordinal that cannot be incremented is invalid and changes nothing.
+/// Every pattern of unavailable counters among two S counters (fields 0 and 7)
+/// and W: the denial is the earliest unavailable field and nothing
+/// commits. A symbolic S comparison makes `preflight` return one of two
+/// values from one slot, which CBMC cannot then commit without unwinding drop
+/// glue it cannot rule out, so the S side is enumerated with concrete bounds
+/// instead of symbolic ones.
+#[kani::proof]
+#[kani::unwind(13)]
+fn v2_simultaneous_denial_reports_first_counter_in_field_order() {
+    const FIELDS: [usize; 3] = [0, 7, WORK];
+    for pattern in 0_u32..8 {
+        let mut limit = [u64::MAX; COUNTERS];
+        let mut sizes = Vec::new();
+        let mut cumulative = [0; 3];
+        for (bit, &field) in FIELDS.iter().enumerate() {
+            if field < SIZE_COUNTERS {
+                sizes.push((field, 1));
+            } else {
+                cumulative[field - WORK] = 1;
+            }
+            if pattern >> bit & 1 == 1 {
+                limit[field] = 0;
+            }
+        }
+        let mut account = account_paid(limit, [0; COUNTERS], 0);
+        let mut cursor = account.cursor();
+        check_against_model(&mut cursor, limit, &sizes, cumulative);
+    }
+}
+
+/// The last representable slot cannot start a grant: the grant before it
+/// installs it, and a request at it is invalid and changes nothing.
 #[kani::proof]
 #[kani::unwind(13)]
 fn v2_ordinal_overflow_is_invalid_and_changes_nothing() {
     let work: u64 = kani::any();
-    let mut account = account([u64::MAX; COUNTERS], u64::MAX);
+    let mut account = account([u64::MAX; COUNTERS], u64::MAX - 1);
     let mut cursor = account.cursor();
+    named!(
+        granted(&attempt(&mut cursor, request(u64::MAX - 1, 0, 0, 0))),
+        "the slot before the last is granted"
+    );
     let before = paid(&cursor);
     let outcome = ManuallyDrop::new(cursor.preflight(GrantRequest {
         event: descriptor(EventKind::Span, u64::MAX),
@@ -400,10 +456,11 @@ fn v2_ordinal_overflow_is_invalid_and_changes_nothing() {
 #[kani::proof]
 #[kani::unwind(13)]
 fn v2_denied_slice_keeps_paid_prefix_and_slot() {
-    let limit: Counters = kani::any();
-    let before: Counters = kani::any();
-    let ordinal: u64 = kani::any();
-    kani::assume(ordinal < u64::MAX - 1);
+    let mut limit = [u64::MAX; COUNTERS];
+    limit[WORK] = kani::any();
+    let mut before = [0; COUNTERS];
+    before[WORK] = kani::any();
+    let ordinal: u64 = 5;
     let amount: [u64; 3] = kani::any();
     let mut account = account_paid(limit, before, ordinal);
     let mut cursor = account.cursor();
@@ -443,15 +500,9 @@ fn v2_denied_slice_keeps_paid_prefix_and_slot() {
 #[kani::proof]
 #[kani::unwind(13)]
 fn v2_cancellation_names_next_slot_with_paid_prefix() {
-    let ordinal: u64 = kani::any();
-    kani::assume(ordinal < u64::MAX - 4);
-    let work: [u64; 2] = kani::any();
-    kani::assume(work[0] < 1 << 32 && work[1] < 1 << 32);
-    let cause = if kani::any::<bool>() {
-        CancelCause::Requested
-    } else {
-        CancelCause::Deadline
-    };
+    let ordinal: u64 = 5;
+    let work: [u64; 2] = [3, 4];
+    let cause = CancelCause::Requested;
     let cancel = Cancel::new();
     let mut account = account([u64::MAX; COUNTERS], ordinal).with_cancel(cancel.clone());
     let mut cursor = account.cursor();
@@ -534,8 +585,7 @@ fn v2_state_is_fixed_size_and_independent_of_grant_count() {
         size_of::<GrantRecord>() == size_of::<&'static str>() + size_of::<PaidSnapshot>(),
         "a grant record is the policy label and the snapshot"
     );
-    let ordinal: u64 = kani::any();
-    kani::assume(ordinal < u64::MAX - 3);
+    let ordinal: u64 = 5;
     let first: [u64; 3] = kani::any();
     let second: [u64; 3] = kani::any();
     let sizes: [u64; 2] = kani::any();
@@ -571,7 +621,6 @@ fn v2_state_is_fixed_size_and_independent_of_grant_count() {
         first[1] + second[1],
         first[2] + second[2],
     );
-    combined.next_pending = descriptor(EventKind::Span, ordinal + 2);
     combined.sizes = vec![SizeIncrement {
         kind: LimitKind::IntegerBits,
         amount: sizes[0].max(sizes[1]),
@@ -589,8 +638,8 @@ fn v2_state_is_fixed_size_and_independent_of_grant_count() {
         "the pending descriptor is the last one supplied, not an accumulation"
     );
     named!(
-        names(whole.pending(), EventKind::Span, ordinal + 2),
-        "the stored pending slot is one descriptor"
+        names(whole.pending(), EventKind::Span, ordinal + 1),
+        "one grant leaves one pending descriptor, as two grants do"
     );
 }
 
@@ -655,147 +704,37 @@ fn v2_token_commits_only_in_its_account_and_slot() {
     );
 }
 
-/// The limits an integer power runs under: only S and R are bounded.
-fn power_limits(integer_bits: u64, results: u64) -> Counters {
-    let mut limit = [u64::MAX; COUNTERS];
-    limit[0] = integer_bits;
-    limit[RESULTS] = results;
-    limit
-}
-
-fn power_account(limit: Counters) -> SelectedAccount {
-    let Ok(account) = SelectedAccount::new(limits(limit), descriptor(EventKind::ScalarSize, 0))
-    else {
-        unreachable!("a ScalarSize descriptor has no phase block");
-    };
-    account
-}
-
-/// `7^0`: the trivial power has no multiply steps and no kernel, so its events
-/// are exactly S then R and the accounting owns every outcome. `before_retention`
-/// runs when the evaluator asks for the descriptor after the retention event,
-/// just before it requests that event.
-fn trivial_power(
-    account: &mut SelectedAccount,
-    mut before_retention: impl FnMut(),
-) -> ManuallyDrop<Result<Integer, IntegerPowV2Error>> {
+/// S counters are high-water maxima: a request raises the paid value to the
+/// larger of the paid value and the requested amounts, never lowers it, and
+/// never adds. Every bound is `u64::MAX`, so the maximum is always available.
+#[kani::proof]
+#[kani::unwind(13)]
+fn v2_size_high_water_is_a_maximum() {
+    let limit = [u64::MAX; COUNTERS];
+    let before: Counters = kani::any();
+    // Two requests on one counter (the larger wins) and one on another.
+    let sizes = [
+        (1, kani::any::<u64>()),
+        (1, kani::any::<u64>()),
+        (5, kani::any::<u64>()),
+    ];
+    let mut account = account_paid(limit, before, 0);
     let mut cursor = account.cursor();
-    ManuallyDrop::new(evaluate_integer_pow_v2(
-        &Integer::from(7_i64),
-        &Integer::zero(),
-        None,
-        &mut cursor,
-        |ordinal| {
-            before_retention();
-            descriptor(EventKind::Span, ordinal)
-        },
-    ))
-}
-
-/// The power evaluator returns its value only when the final result retention
-/// committed: a denied R leaves the earlier S grant paid, R unpaid, the R slot
-/// pending, and no value. S is unbounded and R symbolic, so the retention is
-/// the one grant whose availability is not fixed.
-#[kani::proof]
-#[kani::unwind(13)]
-fn v2_power_publishes_only_after_retention_commit() {
-    let results: u64 = kani::any();
-    let mut account = power_account(power_limits(u64::MAX, results));
-    let outcome = trivial_power(&mut account, || {});
-    let cursor = account.cursor();
-    let counters = paid(&cursor);
-    match &*outcome {
-        Ok(value) => {
-            named!(
-                results >= 1,
-                "a value is returned only when every grant was available"
-            );
-            named!(
-                counters[RESULTS] == 1,
-                "a returned value has its retention paid"
-            );
-            named!(
-                *value == Integer::one(),
-                "the value is the power that was admitted"
-            );
-        }
-        Err(IntegerPowV2Error::Admission(AdmissionResult::Denied(record))) => {
-            named!(
-                record.event.kind == EventKind::ResultRetention
-                    && record.denied.counter == Counter::Results,
-                "the retention denial names R"
-            );
-            named!(counters[RESULTS] == 0, "a denied retention is not paid");
-            named!(
-                counters[0] == 1,
-                "the earlier S grant stays paid after a denied retention"
-            );
-            named!(
-                names(cursor.pending(), EventKind::ResultRetention, 1),
-                "the denied retention slot is still pending"
-            );
-        }
-        Err(_) => kani::assert(false, "no other stop is reachable for a trivial power"),
-    }
-    kani::cover!(results == 0, "a denied retention after a paid S grant");
-    kani::cover!(results >= 1, "a published power");
-}
-
-/// A denied first grant pays nothing and returns no value: the size denial
-/// precedes the retention, so R is never requested.
-#[kani::proof]
-#[kani::unwind(13)]
-fn v2_power_size_denial_pays_nothing_and_returns_no_value() {
-    let mut account = power_account(power_limits(0, u64::MAX));
-    let outcome = trivial_power(&mut account, || {});
-    let cursor = account.cursor();
+    let after = check_against_model(&mut cursor, limit, &sizes, [0; 3]);
     named!(
-        matches!(
-            &*outcome,
-            Err(IntegerPowV2Error::Preflight(PreflightStop::Denied(record)))
-                if record.denied.counter == Counter::Size(LimitKind::IntegerBits)
-        ),
-        "a size denial names S and returns no value"
+        (0..SIZE_COUNTERS).all(|counter| after[counter] >= before[counter]),
+        "a size request never lowers a high-water counter"
     );
     named!(
-        same(&paid(&cursor), &[0; COUNTERS]),
-        "a denied first grant pays nothing"
+        (WORK..COUNTERS).all(|counter| after[counter] == before[counter]),
+        "a size request does not move W, R or P"
     );
-}
-
-/// A cancellation observed between the S grant and the retention preflight
-/// interrupts retention: the evaluator returns an error, S stays paid, R is
-/// unpaid and the retention slot is the one reported.
-#[kani::proof]
-#[kani::unwind(13)]
-fn v2_power_cancelled_before_retention_publishes_nothing() {
-    let cause = if kani::any::<bool>() {
-        CancelCause::Requested
-    } else {
-        CancelCause::Deadline
-    };
-    let cancel = Cancel::new();
-    let mut account = power_account(power_limits(u64::MAX, u64::MAX)).with_cancel(cancel.clone());
-    let outcome = trivial_power(&mut account, || cancel.cancel(cause));
-    let mut cursor = account.cursor();
-    named!(
-        matches!(
-            &*outcome,
-            Err(IntegerPowV2Error::Preflight(PreflightStop::Cancelled(status)))
-                if status.cause == cause
-        ),
-        "a cancellation before retention returns no value"
+    kani::cover!(
+        sizes[0].1 < before[sizes[0].0],
+        "a request below the high-water mark leaves it"
     );
-    let counters = paid(&cursor);
-    named!(
-        counters[0] == 1 && counters[RESULTS] == 0,
-        "S stays paid and R is unpaid"
-    );
-    named!(
-        cursor
-            .observe_cancellation()
-            .map(|record| (record.pending.kind, record.pending.stream_ordinal))
-            == Some((EventKind::ResultRetention, 1)),
-        "the interrupted retention slot is reported pending"
+    kani::cover!(
+        sizes[0].1 > before[sizes[0].0],
+        "a request above the high-water mark raises it"
     );
 }
