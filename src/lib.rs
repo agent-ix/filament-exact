@@ -173,6 +173,7 @@ mod text;
 mod text_compare;
 mod v2_funded;
 mod value;
+mod value_copy;
 mod value_funding;
 #[cfg(verus_keep_ghost)]
 mod verus_kernel_model;
@@ -396,6 +397,11 @@ pub use value::{
     CompositeValue, ConstructionCause, ConstructionRefusal, Deferred, EnumMember, EnumShape,
     FieldDeclaration, FieldExpression, FieldValue, OptionValue, Presence, Timestamp, UnionMember,
     UnionValue, Uuid, Value, ValueType,
+};
+pub use value_copy::{
+    copy_decimal_v2, copy_decimal_v2_schedule, copy_decimal_v2_with_funding, copy_rational_v2,
+    copy_rational_v2_schedule, copy_rational_v2_with_funding, copy_value_v2,
+    copy_value_v2_schedule, copy_value_v2_with_funding, ValueCopyV2Error, ValueCopyV2Schedule,
 };
 pub use value_funding::{
     compare_bytes_with_funding, ValueFundingError, ValueFundingRequest, ValueRetention,

@@ -1231,6 +1231,36 @@ impl Value {
         crate::value_funding::permitting(|funding| self.occ_funded(funding))
     }
 
+    /// `occ(v)` read from the stored node metadata, without a copy or a walk;
+    /// `None` when it does not fit `u64`.
+    #[implements("FR-418-AC-2")]
+    pub(crate) fn stored_occurrences(&self) -> Option<u64> {
+        match self {
+            Self::Option(option) => option.occ.to_u64(),
+            Self::Composite(composite) => composite.occ.to_u64(),
+            Self::Union(union) => union.occ.to_u64(),
+            Self::Collection(collection) => collection.occ().to_u64(),
+            Self::Map(map) => map.occ().to_u64(),
+            Self::Boolean(_)
+            | Self::Integer(_)
+            | Self::Rational(_)
+            | Self::Decimal(_)
+            | Self::Float(_)
+            | Self::Quantity(_)
+            | Self::Text(_)
+            | Self::String(_)
+            | Self::Bytes(_)
+            | Self::JsonObject(_)
+            | Self::ClockReference(_)
+            | Self::Uuid(_)
+            | Self::Timestamp(_)
+            | Self::Enum(_)
+            | Self::Population(_)
+            | Self::Reference(_) => Some(1),
+            Self::UnavailableSequenceOccurrence => Some(0),
+        }
+    }
+
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn occ_funded<E>(
         &self,
