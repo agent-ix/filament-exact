@@ -608,6 +608,7 @@ pub enum EqualityV2Error {
 /// See [`planned_equality_with_plan_v2`] for the schedule.
 #[doc(hidden)]
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[allow(clippy::result_large_err)]
 pub fn planned_equality_v2(
     left: &Value,
     right: &Value,
@@ -647,6 +648,7 @@ pub fn planned_equality_v2(
 /// that locus.
 #[doc(hidden)]
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[allow(clippy::result_large_err)]
 pub fn planned_equality_with_plan_v2(
     left: &Value,
     right: &Value,
@@ -703,6 +705,7 @@ pub fn planned_equality_with_plan_v2(
     }))
 }
 
+#[allow(clippy::result_large_err)]
 fn grant(
     cursor: &mut Cursor<'_>,
     event: EventDescriptor,

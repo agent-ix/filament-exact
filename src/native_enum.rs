@@ -172,6 +172,7 @@ pub enum NativeEnumV2Error {
 /// carries the identity-read size (two value occurrences) and one retained
 /// result; work stays with the enclosing span.
 #[doc(hidden)]
+#[allow(clippy::result_large_err)]
 pub fn compare_native_enum_v2(
     operator: ComparisonOperator,
     left: &NativeEnum,
