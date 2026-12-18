@@ -901,7 +901,7 @@ pub fn compare_ieee_v2<'a>(
 /// [`crate::V2Funded::Funding`] with the caller's error unchanged and commits
 /// nothing; the cursor's own stops return [`crate::V2Funded::Accounting`].
 #[doc(hidden)]
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[implements("FR-418-AC-2")]
 pub fn compare_ieee_v2_with_funding<'a, E>(
     comparison: IeeeComparison,
     left: impl Into<IeeeOperand<'a>>,

@@ -358,7 +358,7 @@ impl IntegerDecimalDigitsV2Schedule {
 /// [`IntegerSeamV2Error`]: cancellation before planning is a `Preflight`
 /// cancelled stop with nothing paid.
 #[doc(hidden)]
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-4")]
 pub fn integer_decimal_digits_v2(
     value: &Integer,
     cursor: &mut Cursor<'_>,
@@ -378,7 +378,7 @@ pub fn integer_decimal_digits_v2(
 /// pending contract and the cancellation points are those of
 /// [`integer_decimal_digits_v2`].
 #[doc(hidden)]
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-11")]
 pub fn integer_decimal_digits_v2_with_funding<E>(
     value: &Integer,
     cursor: &mut Cursor<'_>,
@@ -543,7 +543,7 @@ impl IntegerCopyV2Schedule {
 /// `pending_for(n)` is called once, for `n = p + 1 + c + w`, the owner's
 /// continuation. No result unit is consumed (R = 0).
 #[doc(hidden)]
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-4")]
 pub fn reserve_integer_copy_v2(
     value: &Integer,
     cursor: &mut Cursor<'_>,
@@ -558,7 +558,7 @@ pub fn reserve_integer_copy_v2(
 /// order. A refusal is [`V2Funded::Funding`] with the grants already made
 /// paid and no copy; every other stop is [`V2Funded::Accounting`].
 #[doc(hidden)]
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-11")]
 pub fn reserve_integer_copy_v2_with_funding<E>(
     value: &Integer,
     cursor: &mut Cursor<'_>,

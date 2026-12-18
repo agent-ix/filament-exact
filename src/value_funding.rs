@@ -234,7 +234,7 @@ impl<'a, E> Funding<'a, E> {
 
     /// A unit identity whose compound exponents are copied in slices. A
     /// declared node is shared by reference count, as `Clone` shares it.
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-4")]
     fn copy_unit_sliced(
         &mut self,
         value: &crate::UnitId,
@@ -338,7 +338,7 @@ impl<'a, E> Funding<'a, E> {
     /// Append `source` to `copied`, in steps of at most the slice size when
     /// one is set, each step asking one `Work` request for its own units
     /// before it writes.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-11")]
     pub(crate) fn extend_bytes(
         &mut self,
         copied: &mut Vec<u8>,
