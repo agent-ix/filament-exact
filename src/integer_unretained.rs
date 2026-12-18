@@ -29,6 +29,10 @@ use crate::numeric::{
     integer_arithmetic_size, DivisionV2Error, IntegerArithmetic, IntegerV2Error,
     V2PhysicalReservation,
 };
+use crate::rational_unretained::FundedReservation;
+use crate::reservation::{Reservation, Unlimited};
+use crate::v2_funded::V2Funded;
+use crate::ValueFundingRequest;
 
 /// Updates in one compute block and bytes in one capacity block.
 const COMPUTE_BLOCK_UPDATES: usize = 256;
@@ -211,6 +215,47 @@ pub fn evaluate_integer_arithmetic_unretained_v2(
     cursor: &mut Cursor<'_>,
     next_pending: EventDescriptor,
 ) -> Result<Integer, IntegerV2Error> {
+    evaluate_arithmetic_reserved(operation, bound, cursor, next_pending, &mut Unlimited)
+}
+
+/// [`evaluate_integer_arithmetic_unretained_v2`] with the caller's native
+/// funding.
+///
+/// Every native request reaches `before` exactly once, in execution order
+/// and before it takes effect. For add, subtract and negate these are the
+/// requests of the guarded limb kernel. For multiply they are, in order, one
+/// `Reserve` of the product buffer (`4 * (n + m + 1)` bytes), then for each
+/// block of up to 256 buffer limbs an `InitializeInteger` and a `Work` of
+/// that many limbs, then one `Work` per 256 cross-product updates, then one
+/// `Work` per 256 finish limbs. A refusal by `before` is
+/// [`V2Funded::Funding`] carrying the caller's error unchanged; grants
+/// already made stay paid and no value is returned. Every other stop is
+/// [`V2Funded::Accounting`]. The grants, the pending-event contract and the
+/// cancellation points are those of [`evaluate_integer_arithmetic_unretained_v2`].
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-4")]
+pub fn evaluate_integer_arithmetic_unretained_v2_with_funding<E>(
+    operation: IntegerArithmetic<'_>,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+    before: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>,
+) -> Result<Integer, V2Funded<E, IntegerV2Error>> {
+    let mut funded = FundedReservation {
+        before,
+        refusal: None,
+    };
+    let result = evaluate_arithmetic_reserved(operation, bound, cursor, next_pending, &mut funded);
+    funded.finish(result)
+}
+
+fn evaluate_arithmetic_reserved(
+    operation: IntegerArithmetic<'_>,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+    reservation: &mut dyn Reservation,
+) -> Result<Integer, IntegerV2Error> {
     let plan = ArithmeticPlan::of(operation)?;
     let sizes = || {
         alloc::vec![SizeIncrement {
@@ -238,8 +283,8 @@ pub fn evaluate_integer_arithmetic_unretained_v2(
         return Err(IntegerV2Error::CancellationObserved);
     }
     let result = match operation {
-        IntegerArithmetic::Multiply(left, right) => multiply(left, right, cursor)?,
-        linear => add_subtract(linear, cursor)?,
+        IntegerArithmetic::Multiply(left, right) => multiply(left, right, cursor, reservation)?,
+        linear => add_subtract(linear, cursor, reservation)?,
     };
     if bound.is_some_and(|domain| !domain.contains(&result)) {
         return Err(IntegerV2Error::DomainRefused);
@@ -313,6 +358,7 @@ fn grant_bulk(
 fn add_subtract(
     operation: IntegerArithmetic<'_>,
     cursor: &mut Cursor<'_>,
+    reservation: &mut dyn Reservation,
 ) -> Result<Integer, IntegerV2Error> {
     let zero = Integer::zero();
     let (left, right, subtract) = match operation {
@@ -323,6 +369,7 @@ fn add_subtract(
     };
     let mut reservation = V2PhysicalReservation {
         cursor,
+        inner: reservation,
         since_poll: 0,
         cancelled: false,
     };
@@ -343,6 +390,7 @@ fn multiply(
     left: &Integer,
     right: &Integer,
     cursor: &mut Cursor<'_>,
+    reservation: &mut dyn Reservation,
 ) -> Result<Integer, IntegerV2Error> {
     let limbs = |value: &Integer| {
         usize::try_from(value.magnitude_bits())
@@ -362,26 +410,40 @@ fn multiply(
             Ok(())
         }
     };
+    let denied = |_| IntegerV2Error::Kernel(IntegerReserveError::Denied);
+    let bytes = digits.saturating_mul(LIMB_BYTES);
+    reservation.reserve(bytes).map_err(denied)?;
     let mut output = Vec::new();
     output.try_reserve_exact(digits).map_err(|_| {
-        IntegerV2Error::Kernel(IntegerReserveError::Allocation {
-            requested: digits.saturating_mul(LIMB_BYTES),
-        })
+        IntegerV2Error::Kernel(IntegerReserveError::Allocation { requested: bytes })
     })?;
     while output.len() < digits {
-        let end = (output.len() + COMPUTE_BLOCK_UPDATES).min(digits);
+        let start = output.len();
+        let end = (start + COMPUTE_BLOCK_UPDATES).min(digits);
+        reservation
+            .initialize_integer(start, end - start)
+            .map_err(denied)?;
+        reservation
+            .mechanical_work((end - start) as u64)
+            .map_err(denied)?;
         output.resize(end, 0);
         poll(cursor)?;
     }
     let mut carry = 0_u64;
     for start in (0..cross).step_by(COMPUTE_BLOCK_UPDATES) {
         let end = (start + COMPUTE_BLOCK_UPDATES).min(cross);
+        reservation
+            .mechanical_work((end - start) as u64)
+            .map_err(denied)?;
         carry = Integer::multiply_row_major_block(left, right, &mut output, start, end, carry);
         poll(cursor)?;
     }
     let mut normalized_len = 0;
     for start in (0..digits).step_by(COMPUTE_BLOCK_UPDATES) {
         let end = (start + COMPUTE_BLOCK_UPDATES).min(digits);
+        reservation
+            .mechanical_work((end - start) as u64)
+            .map_err(denied)?;
         normalized_len =
             Integer::normalized_multiply_len_block(&output, start, end, normalized_len);
         poll(cursor)?;
@@ -512,7 +574,46 @@ pub fn evaluate_integer_division_unretained_v2(
         false,
         cursor,
         &mut next_pending,
+        &mut Unlimited,
     )
+}
+
+/// [`evaluate_integer_division_unretained_v2`] with the caller's native
+/// funding: every native request of the exact kernel (and of building a
+/// domain refusal's target) reaches `before` exactly once, in execution
+/// order, before it takes effect. A refusal by `before` is
+/// [`V2Funded::Funding`] carrying the caller's error unchanged, with the
+/// grants already made paid and no value; every other stop is
+/// [`V2Funded::Accounting`]. The grants and pending-event contract are those
+/// of [`evaluate_integer_division_unretained_v2`].
+#[doc(hidden)]
+#[implements("FR-396-AC-11", "FR-418-AC-2")]
+pub fn evaluate_integer_division_unretained_v2_with_funding<E>(
+    profile: DivisionProfile,
+    member: DivisionMember,
+    dividend: &Integer,
+    divisor: &Integer,
+    domain: &IntegerDomain,
+    cursor: &mut Cursor<'_>,
+    mut next_pending: impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>,
+) -> Result<Integer, V2Funded<E, DivisionV2Error>> {
+    let mut funded = FundedReservation {
+        before,
+        refusal: None,
+    };
+    let result = evaluate_integer_division_member_unretained_v2(
+        profile,
+        member,
+        dividend,
+        divisor,
+        domain,
+        false,
+        cursor,
+        &mut next_pending,
+        &mut funded,
+    );
+    funded.finish(result)
 }
 
 /// Evaluate the Euclidean remainder through the caller's cursor without
@@ -537,7 +638,38 @@ pub fn evaluate_integer_modulo_unretained_v2(
         true,
         cursor,
         &mut next_pending,
+        &mut Unlimited,
     )
+}
+
+/// [`evaluate_integer_modulo_unretained_v2`] with the caller's native funding,
+/// with the contract of [`evaluate_integer_division_unretained_v2_with_funding`].
+#[doc(hidden)]
+#[implements("FR-396-AC-11", "FR-418-AC-2")]
+pub fn evaluate_integer_modulo_unretained_v2_with_funding<E>(
+    dividend: &Integer,
+    divisor: &Integer,
+    domain: &IntegerDomain,
+    cursor: &mut Cursor<'_>,
+    mut next_pending: impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>,
+) -> Result<Integer, V2Funded<E, DivisionV2Error>> {
+    let mut funded = FundedReservation {
+        before,
+        refusal: None,
+    };
+    let result = evaluate_integer_division_member_unretained_v2(
+        DivisionProfile::Euclidean,
+        DivisionMember::Remainder,
+        dividend,
+        divisor,
+        domain,
+        true,
+        cursor,
+        &mut next_pending,
+        &mut funded,
+    );
+    funded.finish(result)
 }
 
 /// Evaluate one division exposing both the quotient and the remainder through
@@ -578,5 +710,37 @@ pub fn evaluate_integer_division_pair_unretained_v2(
         domain,
         cursor,
         &mut next_pending,
+        &mut Unlimited,
     )
+}
+
+/// [`evaluate_integer_division_pair_unretained_v2`] with the caller's native
+/// funding, with the contract of
+/// [`evaluate_integer_division_unretained_v2_with_funding`]: the one exact
+/// kernel's requests reach `before` once for both members.
+#[doc(hidden)]
+#[implements("FR-396-AC-11", "FR-418-AC-2")]
+pub fn evaluate_integer_division_pair_unretained_v2_with_funding<E>(
+    profile: DivisionProfile,
+    dividend: &Integer,
+    divisor: &Integer,
+    domain: &IntegerDomain,
+    cursor: &mut Cursor<'_>,
+    mut next_pending: impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>,
+) -> Result<(Integer, Integer), V2Funded<E, DivisionV2Error>> {
+    let mut funded = FundedReservation {
+        before,
+        refusal: None,
+    };
+    let result = evaluate_division_pair(
+        profile,
+        dividend,
+        divisor,
+        domain,
+        cursor,
+        &mut next_pending,
+        &mut funded,
+    );
+    funded.finish(result)
 }

@@ -321,15 +321,19 @@ pub use numeric::{
     IntegerArithmetic, IntegerV2Error, OrderedOperands, OrderingOperator, RationalArithmetic,
 };
 pub use integer_pow::{
-    evaluate_integer_pow10_unretained_v2, evaluate_integer_pow_unretained_v2,
+    evaluate_integer_pow10_unretained_v2, evaluate_integer_pow10_unretained_v2_with_funding,
+    evaluate_integer_pow_unretained_v2, evaluate_integer_pow_unretained_v2_with_funding,
     evaluate_integer_pow_v2, IntegerPowV2Error,
 };
 pub use integer_unretained::{
-    evaluate_integer_arithmetic_unretained_v2, evaluate_integer_division_unretained_v2,
-    evaluate_integer_division_pair_unretained_v2, evaluate_integer_modulo_unretained_v2,
-    integer_arithmetic_unretained_v2_schedule,
-    integer_division_unretained_v2_schedule, IntegerArithmeticUnretainedV2Schedule,
-    IntegerDivisionUnretainedV2Schedule,
+    evaluate_integer_arithmetic_unretained_v2,
+    evaluate_integer_arithmetic_unretained_v2_with_funding,
+    evaluate_integer_division_pair_unretained_v2,
+    evaluate_integer_division_pair_unretained_v2_with_funding,
+    evaluate_integer_division_unretained_v2, evaluate_integer_division_unretained_v2_with_funding,
+    evaluate_integer_modulo_unretained_v2, evaluate_integer_modulo_unretained_v2_with_funding,
+    integer_arithmetic_unretained_v2_schedule, integer_division_unretained_v2_schedule,
+    IntegerArithmeticUnretainedV2Schedule, IntegerDivisionUnretainedV2Schedule,
 };
 pub use numeric_order::{
     order_numbers_unretained_v2, order_numbers_unretained_v2_first_event,

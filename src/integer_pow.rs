@@ -20,8 +20,11 @@ use crate::accounting_v2::{
 };
 use crate::identity_copy::IdentityCopyError;
 use crate::integer::{Integer, IntegerInterval, IntegerReserveError};
-use crate::reservation::{Reservation, ReservationDenied};
+use crate::rational_unretained::FundedReservation;
+use crate::reservation::{forward_funding_request, Reservation, ReservationDenied, Unlimited};
+use crate::v2_funded::V2Funded;
 use crate::value_funding::Funding;
+use crate::ValueFundingRequest;
 
 /// Bounded physical primitives between two cancellation polls.
 const POLL_INTERVAL: u64 = 256;
@@ -183,7 +186,46 @@ pub fn evaluate_integer_pow_unretained_v2(
     exponent: &Integer,
     bound: Option<&IntegerInterval>,
     cursor: &mut Cursor<'_>,
+    pending_for: impl FnMut(u64) -> EventDescriptor,
+) -> Result<Integer, IntegerPowV2Error> {
+    evaluate_pow_reserved(base, exponent, bound, cursor, pending_for, &mut Unlimited)
+}
+
+/// [`evaluate_integer_pow_unretained_v2`] with the caller's native funding.
+///
+/// Every native request of the operation reaches `before` exactly once, in
+/// execution order and before it takes effect: the size planning's limb work,
+/// then each `Reserve`, `Work` and `InitializeInteger` of the guarded
+/// multiplies. A refusal by `before` is [`V2Funded::Funding`] carrying the
+/// caller's error unchanged; grants already made stay paid and no value is
+/// returned. Every other stop is [`V2Funded::Accounting`] with its existing
+/// precedence. The event stream, the pending-event contract and the
+/// cancellation points are those of [`evaluate_integer_pow_unretained_v2`].
+#[implements("FR-418-AC-2")]
+#[doc(hidden)]
+pub fn evaluate_integer_pow_unretained_v2_with_funding<E>(
+    base: &Integer,
+    exponent: &Integer,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    pending_for: impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>,
+) -> Result<Integer, V2Funded<E, IntegerPowV2Error>> {
+    let mut funded = FundedReservation {
+        before,
+        refusal: None,
+    };
+    let result = evaluate_pow_reserved(base, exponent, bound, cursor, pending_for, &mut funded);
+    funded.finish(result)
+}
+
+fn evaluate_pow_reserved(
+    base: &Integer,
+    exponent: &Integer,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
     mut pending_for: impl FnMut(u64) -> EventDescriptor,
+    reservation: &mut dyn Reservation,
 ) -> Result<Integer, IntegerPowV2Error> {
     evaluate_unretained_with_kernel(
         base,
@@ -191,6 +233,7 @@ pub fn evaluate_integer_pow_unretained_v2(
         bound,
         cursor,
         &mut pending_for,
+        reservation,
         || {},
         |reservation, exponent| square_and_multiply(base, exponent, reservation),
     )
@@ -204,6 +247,11 @@ pub fn evaluate_integer_pow_unretained_v2(
 /// The first S carries `bits(10^exponent)`, which equals
 /// [`crate::power_of_ten_bits`]`(exponent)`, the `SB` term of a decimal
 /// `sbits` size, so the caller's size model and this admission agree.
+///
+/// The grants are at stream ordinals `p ..= p + g - 1` for the pending
+/// ordinal `p` and `g` grants (the size gate, the bulk blocks and a domain S
+/// when `bound` is given); `pending_for` is called once, for the ordinal
+/// `p + g` of the owner's continuation.
 #[implements("FR-418-AC-2")]
 #[doc(hidden)]
 pub fn evaluate_integer_pow10_unretained_v2(
@@ -218,6 +266,27 @@ pub fn evaluate_integer_pow10_unretained_v2(
         bound,
         cursor,
         pending_for,
+    )
+}
+
+/// [`evaluate_integer_pow10_unretained_v2`] with the caller's native funding,
+/// with the contract of [`evaluate_integer_pow_unretained_v2_with_funding`].
+#[implements("FR-418-AC-2")]
+#[doc(hidden)]
+pub fn evaluate_integer_pow10_unretained_v2_with_funding<E>(
+    exponent: u64,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    pending_for: impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>,
+) -> Result<Integer, V2Funded<E, IntegerPowV2Error>> {
+    evaluate_integer_pow_unretained_v2_with_funding(
+        &Integer::from(10_i64),
+        &Integer::from(exponent),
+        bound,
+        cursor,
+        pending_for,
+        before,
     )
 }
 
@@ -439,8 +508,15 @@ fn planned_result_bits(
     base: &Integer,
     exponent: &Integer,
     cursor: &mut Cursor<'_>,
+    reservation: &mut dyn Reservation,
 ) -> Result<u64, IntegerPowV2Error> {
-    fn stop(cursor: &mut Cursor<'_>) -> Option<CancellationStatus> {
+    /// Why the planning stopped: the cursor's cancellation or the caller's
+    /// reservation.
+    enum Stop {
+        Cancelled(CancellationStatus),
+        Denied,
+    }
+    fn cancelled(cursor: &mut Cursor<'_>) -> Option<CancellationStatus> {
         cursor
             .observe_cancellation()
             .map(|record| CancellationStatus {
@@ -449,18 +525,26 @@ fn planned_result_bits(
                 paid: record.paid,
             })
     }
-    if let Some(status) = stop(cursor) {
+    if let Some(status) = cancelled(cursor) {
         return Err(IntegerPowV2Error::Preflight(PreflightStop::Cancelled(
             status,
         )));
     }
-    let mut poll = |_request| stop(cursor).map_or(Ok(()), Err);
+    let mut poll = |request| {
+        if let Some(status) = cancelled(cursor) {
+            return Err(Stop::Cancelled(status));
+        }
+        forward_funding_request(reservation, request).map_err(|ReservationDenied| Stop::Denied)
+    };
     let mut funding = Funding::new(&mut poll);
     match Integer::power_product_bits_funded(&Integer::one(), base, exponent, &mut funding) {
         Ok(bits) => Ok(bits.to_u64().unwrap_or(u64::MAX)),
-        Err(IdentityCopyError::Policy(status)) => Err(IntegerPowV2Error::Preflight(
-            PreflightStop::Cancelled(status),
-        )),
+        Err(IdentityCopyError::Policy(Stop::Cancelled(status))) => Err(
+            IntegerPowV2Error::Preflight(PreflightStop::Cancelled(status)),
+        ),
+        Err(IdentityCopyError::Policy(Stop::Denied)) => {
+            Err(IntegerPowV2Error::Kernel(IntegerReserveError::Denied))
+        }
         Err(IdentityCopyError::Allocation { .. } | IdentityCopyError::Capacity { .. }) => {
             Err(IntegerPowV2Error::SizeOverflow)
         }
@@ -490,6 +574,7 @@ fn evaluate_with_kernel<F: FnMut(u64) -> EventDescriptor>(
         bound,
         cursor,
         &mut retention_pending,
+        &mut Unlimited,
         before_kernel,
         kernel,
     )?;
@@ -512,10 +597,11 @@ fn evaluate_unretained_with_kernel<F: FnMut(u64) -> EventDescriptor>(
     bound: Option<&IntegerInterval>,
     cursor: &mut Cursor<'_>,
     pending_for: &mut F,
+    reservation: &mut dyn Reservation,
     before_kernel: impl FnOnce(),
     kernel: impl FnOnce(&mut PhysicalReservation<'_, '_>, u64) -> Result<Integer, IntegerReserveError>,
 ) -> Result<Integer, IntegerPowV2Error> {
-    let result_bits = planned_result_bits(base, exponent, cursor)?;
+    let result_bits = planned_result_bits(base, exponent, cursor, reservation)?;
     let trivial = trivial_power(base, exponent);
     let exponent_value = exponent_magnitude(exponent);
     let envelope = match &trivial {
@@ -578,6 +664,7 @@ fn evaluate_unretained_with_kernel<F: FnMut(u64) -> EventDescriptor>(
             let exponent_value = exponent_value.ok_or(IntegerPowV2Error::SizeOverflow)?;
             let mut reservation = PhysicalReservation {
                 cursor,
+                inner: reservation,
                 since_poll: 0,
                 cancelled: false,
                 #[cfg(test)]
@@ -639,6 +726,8 @@ fn square_and_multiply(
 /// primitives and never denies storage: the logical grants already paid for it.
 struct PhysicalReservation<'a, 'b> {
     cursor: &'a mut Cursor<'b>,
+    /// The caller's reservation, shown every request before it takes effect.
+    inner: &'a mut dyn Reservation,
     since_poll: u64,
     cancelled: bool,
     /// Bytes the kernel asked for, to compare with the granted capacity.
@@ -654,12 +743,28 @@ impl Reservation for PhysicalReservation<'_, '_> {
                 .reserved_bytes
                 .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
         }
-        #[cfg(not(test))]
-        let _ = bytes;
-        Ok(())
+        self.inner.reserve(bytes)
+    }
+
+    fn initialize_integer(
+        &mut self,
+        previous_limbs32: usize,
+        initialized_limbs32: usize,
+    ) -> Result<(), ReservationDenied> {
+        self.inner
+            .initialize_integer(previous_limbs32, initialized_limbs32)
+    }
+
+    fn initialize_payload(
+        &mut self,
+        retention: crate::ValueRetention,
+        initialized_bytes: usize,
+    ) -> Result<(), ReservationDenied> {
+        self.inner.initialize_payload(retention, initialized_bytes)
     }
 
     fn mechanical_work(&mut self, units: u64) -> Result<(), ReservationDenied> {
+        self.inner.mechanical_work(units)?;
         let mut remaining = units;
         while remaining > 0 {
             let consumed = remaining.min(POLL_INTERVAL - self.since_poll);

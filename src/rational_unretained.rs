@@ -316,9 +316,21 @@ pub fn compare_unretained_v2_with_funding<E>(
 /// A [`Reservation`] that forwards each request to the caller's native
 /// funding callback and keeps its first refusal, so the caller's error
 /// returns unchanged next to the typed Exact stop.
-struct FundedReservation<'a, F, E> {
-    before: &'a mut F,
-    refusal: Option<E>,
+pub(crate) struct FundedReservation<'a, F, E> {
+    pub(crate) before: &'a mut F,
+    pub(crate) refusal: Option<E>,
+}
+
+impl<F, E> FundedReservation<'_, F, E> {
+    /// Join the operation's result with the caller's first refusal, which
+    /// takes precedence as `V2Funded::Funding` and keeps its error unchanged.
+    pub(crate) fn finish<T, X>(self, result: Result<T, X>) -> Result<T, V2Funded<E, X>> {
+        match (self.refusal, result) {
+            (Some(error), _) => Err(V2Funded::Funding(error)),
+            (None, Ok(value)) => Ok(value),
+            (None, Err(error)) => Err(V2Funded::Accounting(error)),
+        }
+    }
 }
 
 impl<F, E> FundedReservation<'_, F, E>

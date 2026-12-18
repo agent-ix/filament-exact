@@ -31,7 +31,7 @@ use crate::integer::{Integer, IntegerDomain, IntegerInterval, NonZeroInteger};
 use crate::location::Location;
 use crate::outcome::{Outcome, Refusal, Stop, Undefined};
 use crate::rational::{Rational, RationalDomain};
-use crate::reservation::Reservation;
+use crate::reservation::{forward_funding_request, Reservation, ReservationDenied, Unlimited};
 
 /// A binary `+`, `-`, `*` or `/` before its operand values exist.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -746,6 +746,7 @@ fn evaluate_integer_division_member_v2(
         modulo,
         cursor,
         next_pending,
+        &mut Unlimited,
     )?;
     let result_ordinal = cursor
         .pending()
@@ -780,15 +781,30 @@ pub(crate) fn evaluate_integer_division_member_unretained_v2(
     modulo: bool,
     cursor: &mut Cursor<'_>,
     next_pending: &mut impl FnMut(u64) -> EventDescriptor,
+    reservation: &mut dyn Reservation,
 ) -> Result<Integer, DivisionV2Error> {
-    let (quotient, remainder) =
-        run_integer_division_unretained_v2(profile, dividend, divisor, cursor, next_pending)?;
+    let (quotient, remainder) = run_integer_division_unretained_v2(
+        profile,
+        dividend,
+        divisor,
+        cursor,
+        next_pending,
+        &mut *reservation,
+    )?;
     let exposed = if member == DivisionMember::Quotient {
         quotient
     } else {
         remainder
     };
-    admit_division_member_domain(member, &exposed, domain, modulo, cursor, next_pending)?;
+    admit_division_member_domain(
+        member,
+        &exposed,
+        domain,
+        modulo,
+        cursor,
+        next_pending,
+        reservation,
+    )?;
     Ok(exposed)
 }
 
@@ -801,14 +817,29 @@ pub(crate) fn evaluate_integer_division_pair_unretained_v2(
     domain: &IntegerDomain,
     cursor: &mut Cursor<'_>,
     next_pending: &mut impl FnMut(u64) -> EventDescriptor,
+    reservation: &mut dyn Reservation,
 ) -> Result<(Integer, Integer), DivisionV2Error> {
-    let (quotient, remainder) =
-        run_integer_division_unretained_v2(profile, dividend, divisor, cursor, next_pending)?;
+    let (quotient, remainder) = run_integer_division_unretained_v2(
+        profile,
+        dividend,
+        divisor,
+        cursor,
+        next_pending,
+        &mut *reservation,
+    )?;
     for (member, exposed) in [
         (DivisionMember::Quotient, &quotient),
         (DivisionMember::Remainder, &remainder),
     ] {
-        admit_division_member_domain(member, exposed, domain, false, cursor, next_pending)?;
+        admit_division_member_domain(
+            member,
+            exposed,
+            domain,
+            false,
+            cursor,
+            next_pending,
+            &mut *reservation,
+        )?;
     }
     Ok((quotient, remainder))
 }
@@ -821,6 +852,7 @@ fn run_integer_division_unretained_v2(
     divisor: &Integer,
     cursor: &mut Cursor<'_>,
     next_pending: &mut impl FnMut(u64) -> EventDescriptor,
+    reservation: &mut dyn Reservation,
 ) -> Result<(Integer, Integer), DivisionV2Error> {
     let DivisionPlan {
         bits,
@@ -913,6 +945,7 @@ fn run_integer_division_unretained_v2(
         .map_err(|_| DivisionV2Error::Undefined(Undefined::DivisionByZero))?;
     let mut reservation = V2PhysicalReservation {
         cursor,
+        inner: reservation,
         since_poll: 0,
         cancelled: false,
     };
@@ -966,6 +999,7 @@ fn admit_division_member_domain(
     modulo: bool,
     cursor: &mut Cursor<'_>,
     next_pending: &mut impl FnMut(u64) -> EventDescriptor,
+    reservation: &mut dyn Reservation,
 ) -> Result<(), DivisionV2Error> {
     let domain_ordinal = cursor
         .pending()
@@ -984,10 +1018,26 @@ fn admit_division_member_domain(
     if !domain.contains(exposed) {
         let refusal = match domain {
             IntegerDomain::Bounded(interval) => {
-                let mut allow_physical = |_| Ok::<(), core::convert::Infallible>(());
-                let target = interval
-                    .refusal_target_with_funding(&mut allow_physical)
-                    .map_err(DivisionV2Error::PhysicalValue)?;
+                let mut forward = |request| forward_funding_request(&mut *reservation, request);
+                let target = interval.refusal_target_with_funding(&mut forward).map_err(
+                    |error| match error {
+                        crate::identity_copy::IdentityCopyError::Policy(ReservationDenied) => {
+                            DivisionV2Error::PhysicalInteger(
+                                crate::integer::IntegerReserveError::Denied,
+                            )
+                        }
+                        crate::identity_copy::IdentityCopyError::Allocation { requested } => {
+                            DivisionV2Error::PhysicalValue(
+                                crate::identity_copy::IdentityCopyError::Allocation { requested },
+                            )
+                        }
+                        crate::identity_copy::IdentityCopyError::Capacity { requested } => {
+                            DivisionV2Error::PhysicalValue(
+                                crate::identity_copy::IdentityCopyError::Capacity { requested },
+                            )
+                        }
+                    },
+                )?;
                 if modulo {
                     Refusal::ModuloOutOfDomain { domain: target }
                 } else {
@@ -1009,6 +1059,8 @@ fn admit_division_member_domain(
 
 pub(crate) struct V2PhysicalReservation<'a, 'b> {
     pub(crate) cursor: &'a mut Cursor<'b>,
+    /// The caller's reservation, shown every request before it takes effect.
+    pub(crate) inner: &'a mut dyn Reservation,
     pub(crate) since_poll: u64,
     pub(crate) cancelled: bool,
 }
@@ -1025,11 +1077,29 @@ impl V2PhysicalReservation<'_, '_> {
 }
 
 impl crate::reservation::Reservation for V2PhysicalReservation<'_, '_> {
-    fn reserve(&mut self, _bytes: usize) -> Result<(), crate::reservation::ReservationDenied> {
-        Ok(())
+    fn reserve(&mut self, bytes: usize) -> Result<(), crate::reservation::ReservationDenied> {
+        self.inner.reserve(bytes)
+    }
+
+    fn initialize_integer(
+        &mut self,
+        previous_limbs32: usize,
+        initialized_limbs32: usize,
+    ) -> Result<(), crate::reservation::ReservationDenied> {
+        self.inner
+            .initialize_integer(previous_limbs32, initialized_limbs32)
+    }
+
+    fn initialize_payload(
+        &mut self,
+        retention: crate::ValueRetention,
+        initialized_bytes: usize,
+    ) -> Result<(), crate::reservation::ReservationDenied> {
+        self.inner.initialize_payload(retention, initialized_bytes)
     }
 
     fn mechanical_work(&mut self, units: u64) -> Result<(), crate::reservation::ReservationDenied> {
+        self.inner.mechanical_work(units)?;
         let mut remaining = units;
         while remaining > 0 {
             let until_poll = 256 - self.since_poll;
@@ -1397,6 +1467,7 @@ fn evaluate_integer_linear_v2(
     }
     let mut reservation = V2PhysicalReservation {
         cursor,
+        inner: &mut Unlimited,
         since_poll: 0,
         cancelled: false,
     };
