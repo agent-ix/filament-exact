@@ -3,8 +3,7 @@
 //! and allocator measurements outside fixture and oracle construction.
 
 use filament_exact::accounting_v2::{
-    AdmissionResult, BulkPhase, EventDescriptor, EventKind, EventLocus, PreflightStop,
-    SelectedAccount,
+    AdmissionResult, BulkPhase, EventDescriptor, EventKind, EventLocus, SelectedAccount,
 };
 use filament_exact::{
     Integer, IntegerReserveError, LimitKind, Rational, RationalReserveError, RationalV2Error,
@@ -395,7 +394,7 @@ fn v2_rational_cursor_admits_capacity_compute_and_result_in_order() {
             expected_next,
             &mut Provision::new(usize::MAX),
         ),
-        Err(RationalV2Error::Preflight(PreflightStop::Denied(_)))
+        Err(RationalV2Error::Admission(AdmissionResult::Denied(_)))
     ));
     assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(3));
     assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
