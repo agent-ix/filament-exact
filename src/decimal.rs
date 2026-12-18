@@ -795,7 +795,7 @@ pub enum DecimalV2Error {
 /// range checks and retention share the caller's cursor; intermediate integer
 /// values do not consume result units.
 #[doc(hidden)]
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-4")]
 #[allow(clippy::result_large_err)]
 pub fn integer_to_decimal_v2_with_funding<E>(
     value: &Integer,
@@ -869,31 +869,12 @@ pub fn integer_to_decimal_v2_with_funding<E>(
                 crate::V2Funded::Accounting(DecimalV2Error::IntegerPower(error))
             }
         })?;
-        let operation = crate::IntegerArithmetic::Multiply(value, &power);
-        let schedule =
-            crate::integer_arithmetic_unretained_v2_schedule(operation).map_err(|error| {
-                crate::V2Funded::Accounting(DecimalV2Error::IntegerArithmetic(error))
-            })?;
-        let arithmetic_grants = schedule
-            .work_grants
-            .checked_add(1)
-            .ok_or_else(|| crate::V2Funded::Accounting(DecimalV2Error::SizeOverflow))?;
-        let after_multiply =
-            decimal_pending_after_grants(cursor, arithmetic_grants, &mut pending_for)
-                .map_err(crate::V2Funded::Accounting)?;
-        crate::evaluate_integer_arithmetic_unretained_v2_with_funding(
-            operation,
-            None,
+        decimal_arithmetic_v2(
+            crate::IntegerArithmetic::Multiply(value, &power),
             cursor,
-            after_multiply,
+            &mut pending_for,
             before,
-        )
-        .map_err(|error| match error {
-            crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-            crate::V2Funded::Accounting(error) => {
-                crate::V2Funded::Accounting(DecimalV2Error::IntegerArithmetic(error))
-            }
-        })?
+        )?
     };
 
     let lift = u64::from(target.max_scale() - target.min_scale());
@@ -913,28 +894,12 @@ pub fn integer_to_decimal_v2_with_funding<E>(
                 crate::V2Funded::Accounting(DecimalV2Error::IntegerPower(error))
             }
         })?;
-        let operation = crate::IntegerArithmetic::Multiply(&coefficient, &power);
-        let schedule =
-            crate::integer_arithmetic_unretained_v2_schedule(operation).map_err(|error| {
-                crate::V2Funded::Accounting(DecimalV2Error::IntegerArithmetic(error))
-            })?;
-        let arithmetic_grants = schedule
-            .work_grants
-            .checked_add(1)
-            .ok_or_else(|| crate::V2Funded::Accounting(DecimalV2Error::SizeOverflow))?;
-        let after_lift = decimal_pending_after_grants(cursor, arithmetic_grants, &mut pending_for)
-            .map_err(crate::V2Funded::Accounting)?;
-        Some(
-            crate::evaluate_integer_arithmetic_unretained_v2_with_funding(
-                operation, None, cursor, after_lift, before,
-            )
-            .map_err(|error| match error {
-                crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-                crate::V2Funded::Accounting(error) => {
-                    crate::V2Funded::Accounting(DecimalV2Error::IntegerArithmetic(error))
-                }
-            })?,
-        )
+        Some(decimal_arithmetic_v2(
+            crate::IntegerArithmetic::Multiply(&coefficient, &power),
+            cursor,
+            &mut pending_for,
+            before,
+        )?)
     };
     let comparison_coefficient = comparison_coefficient.as_ref().unwrap_or(&coefficient);
 
@@ -1034,7 +999,7 @@ pub fn integer_to_decimal_v2_with_funding<E>(
 /// accounting cursor. The power-of-ten denominator and GCD are intermediates;
 /// only the returned Rational consumes a result unit.
 #[doc(hidden)]
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-4")]
 #[allow(clippy::result_large_err)]
 pub fn decimal_to_rational_v2_with_funding<E>(
     value: &Decimal,
@@ -1167,7 +1132,7 @@ pub fn decimal_to_rational_v2_with_funding<E>(
 /// cursor. Intermediate integers and the exact loss numerator consume no R;
 /// the completed Decimal consumes one result unit.
 #[doc(hidden)]
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-11")]
 #[allow(clippy::result_large_err)]
 pub fn round_decimal_v2_with_funding<E>(
     value: &Decimal,
@@ -1319,7 +1284,7 @@ pub fn round_decimal_v2_with_funding<E>(
                     Ordering::Equal if target.rounding == RoundingMode::NearestEven => {
                         !rounded.is_even()
                     }
-                    Ordering::Equal => negative,
+                    Ordering::Equal => !negative,
                 }
             }
         };
@@ -1405,16 +1370,18 @@ pub fn round_decimal_v2_with_funding<E>(
             return Err(crate::V2Funded::Accounting(DecimalV2Error::Preflight(stop)))
         }
     };
-    let result = DecimalResult {
-        value: Decimal::new(rounded, target_scale),
-        loss,
-    };
     match cursor.commit(token) {
-        AdmissionResult::Granted(_) => Ok(Outcome::Completed(result)),
-        stopped => Err(crate::V2Funded::Accounting(DecimalV2Error::Admission(
-            stopped,
-        ))),
+        AdmissionResult::Granted(_) => {}
+        stopped => {
+            return Err(crate::V2Funded::Accounting(DecimalV2Error::Admission(
+                stopped,
+            )))
+        }
     }
+    let representation = DecimalRepresentation::new(rounded, target_scale);
+    let value = Decimal::from_representation_funded(representation, &mut Funding::new(before))
+        .map_err(decimal_funding_failure)?;
+    Ok(Outcome::Completed(DecimalResult { value, loss }))
 }
 
 /// Name the external continuation after `grants` events from the current
@@ -1478,10 +1445,9 @@ fn decimal_arithmetic_v2<E>(
 ) -> Result<Integer, crate::V2Funded<E, DecimalV2Error>> {
     let schedule = crate::integer_arithmetic_unretained_v2_schedule(operation)
         .map_err(|error| crate::V2Funded::Accounting(DecimalV2Error::IntegerArithmetic(error)))?;
-    let grants = schedule
-        .work_grants
-        .checked_add(1)
-        .ok_or_else(|| crate::V2Funded::Accounting(DecimalV2Error::SizeOverflow))?;
+    // A bulk operation ends at the pending ordinal plus its work grants; an
+    // ordinary one makes a single size grant.
+    let grants = schedule.work_grants.max(1);
     let next = decimal_pending_after_grants(cursor, grants, pending_for)
         .map_err(crate::V2Funded::Accounting)?;
     crate::evaluate_integer_arithmetic_unretained_v2_with_funding(
@@ -1575,26 +1541,12 @@ fn split_decimal_loss_factor<E>(
         let next_width = width
             .checked_mul(2)
             .ok_or_else(|| crate::V2Funded::Accounting(DecimalV2Error::SizeOverflow))?;
-        let operation = crate::IntegerArithmetic::Multiply(power, power);
-        let schedule =
-            crate::integer_arithmetic_unretained_v2_schedule(operation).map_err(|error| {
-                crate::V2Funded::Accounting(DecimalV2Error::IntegerArithmetic(error))
-            })?;
-        let grants = schedule
-            .work_grants
-            .checked_add(1)
-            .ok_or_else(|| crate::V2Funded::Accounting(DecimalV2Error::SizeOverflow))?;
-        let next = decimal_pending_after_grants(cursor, grants, pending_for)
-            .map_err(crate::V2Funded::Accounting)?;
-        let next_power = crate::evaluate_integer_arithmetic_unretained_v2_with_funding(
-            operation, None, cursor, next, before,
-        )
-        .map_err(|error| match error {
-            crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-            crate::V2Funded::Accounting(error) => {
-                crate::V2Funded::Accounting(DecimalV2Error::IntegerArithmetic(error))
-            }
-        })?;
+        let next_power = decimal_arithmetic_v2(
+            crate::IntegerArithmetic::Multiply(power, power),
+            cursor,
+            pending_for,
+            before,
+        )?;
         if len == powers.len() {
             return Err(crate::V2Funded::Accounting(DecimalV2Error::SizeOverflow));
         }
@@ -2481,28 +2433,12 @@ impl DecimalType {
                     crate::V2Funded::Accounting(DecimalV2Error::IntegerPower(error))
                 }
             })?;
-            let operation = crate::IntegerArithmetic::Multiply(value.numerator(), &power);
-            let schedule =
-                crate::integer_arithmetic_unretained_v2_schedule(operation).map_err(|error| {
-                    crate::V2Funded::Accounting(DecimalV2Error::IntegerArithmetic(error))
-                })?;
-            let grants = schedule
-                .work_grants
-                .checked_add(1)
-                .ok_or_else(|| crate::V2Funded::Accounting(DecimalV2Error::SizeOverflow))?;
-            let next = decimal_pending_after_grants(cursor, grants, &mut pending_for)
-                .map_err(crate::V2Funded::Accounting)?;
-            Some(
-                crate::evaluate_integer_arithmetic_unretained_v2_with_funding(
-                    operation, None, cursor, next, before,
-                )
-                .map_err(|error| match error {
-                    crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-                    crate::V2Funded::Accounting(error) => {
-                        crate::V2Funded::Accounting(DecimalV2Error::IntegerArithmetic(error))
-                    }
-                })?,
-            )
+            Some(decimal_arithmetic_v2(
+                crate::IntegerArithmetic::Multiply(value.numerator(), &power),
+                cursor,
+                &mut pending_for,
+                before,
+            )?)
         };
         let dividend = scaled_numerator.as_ref().unwrap_or(value.numerator());
 
