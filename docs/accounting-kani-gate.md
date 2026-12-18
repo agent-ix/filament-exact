@@ -182,7 +182,7 @@ included); time is Kani's reported verification time.
 | retention_cancelled_before_commit_publishes_nothing | 14.0 s | 0.48 GB | - |
 | retention_foreign_token_publishes_nothing | 14.2 s | 0.47 GB | - |
 
-All 13 report `VERIFICATION:- SUCCESSFUL`, and `make kani-accounting-gate` passed both tests end to end (387 s, 2 passed). After merging provider PR #246 (the retaining power is the unretained core plus one `ResultRetention` grant, proved through `retain_result`) the gate passed again: 430 s, 2 passed, 13 proofs and 5 mutants as specified, whole-gate peak 4.2 GB. Per-harness times moved by at most about 40 percent (host load; the table above is the first run). Mutants (all `VERIFICATION:- FAILED`
+All 14 report `VERIFICATION:- SUCCESSFUL` (the table lists the first 13 runs; `untouched_token_commits_from_a_paid_prefix` took 7.8 s and 0.51 GB, its mutant `paid_before` 7.8 s and 0.52 GB), and `make kani-accounting-gate` passed both tests end to end (387 s, 2 passed). After merging provider PR #246 (the retaining power is the unretained core plus one `ResultRetention` grant, proved through `retain_result`) the gate passed again: 430 s, 2 passed, 13 proofs and 5 mutants as specified, whole-gate peak 4.2 GB. After the review round (untouched-token harness, pinned covers and unreachable counts) the gate passed once more: 455 s, 2 passed, 14 proofs and 6 mutants, whole-gate peak 4.16 GB. Per-harness times moved by at most about 40 percent (host load; the table above is the first run). Mutants (all `VERIFICATION:- FAILED`
 on exactly the named check; verification time and peak memory):
 
 | Mutant | Time | Peak memory |
