@@ -105,6 +105,7 @@ mod accounting;
 /// consumers. This interface has no release or wire-compatibility guarantee
 /// while STD-794 is under review.
 pub use accounting::v2 as accounting_v2;
+mod bulk_blocks;
 mod cancel;
 mod clock_reference;
 mod collection;

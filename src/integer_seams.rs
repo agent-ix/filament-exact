@@ -20,6 +20,7 @@ use crate::accounting_v2::{
     AdmissionResult, BulkPhase, CancellationStatus, Cursor, EventDescriptor, EventKind,
     GrantRequest, PreflightOutcome, PreflightStop, SizeIncrement,
 };
+use crate::bulk_blocks;
 use crate::identity_copy::IdentityCopyError;
 use crate::integer::{Integer, IntegerReserveError};
 use crate::rational_unretained::FundedReservation;
@@ -28,11 +29,9 @@ use crate::v2_funded::V2Funded;
 use crate::value_funding::Funding;
 use crate::ValueFundingRequest;
 
-/// Bounded physical work between two cancellation polls, and the updates one
+/// Bounded physical work between two cancellation polls: the updates one
 /// compute block grants.
-const POLL_INTERVAL: u64 = 256;
-/// Bytes one capacity block grants.
-const CAPACITY_BLOCK_BYTES: u64 = 512;
+const POLL_INTERVAL: u64 = bulk_blocks::COMPUTE_BLOCK_UPDATES;
 /// `log10(2)` rounded up to five places: the digit count of a `b`-bit value is
 /// at most `floor(b * 30103 / 100000) + 1`.
 const LOG10_2_UP: u128 = 30_103;
@@ -195,7 +194,11 @@ fn run_kernel<T>(
         }
         forward_funding_request(reservation, request).map_err(|_| Stop::Denied)
     };
-    match kernel(&mut Funding::new(&mut poll)) {
+    let mut funding = Funding::new(&mut poll);
+    // A copy writes in steps of one poll interval, so a request and a poll
+    // come at least every 256 units.
+    funding.slice = Some(POLL_INTERVAL as usize);
+    match kernel(&mut funding) {
         Ok(value) => Ok(value),
         Err(IdentityCopyError::Policy(Stop::Cancelled)) => {
             Err(IntegerSeamV2Error::CancellationObserved)
@@ -219,6 +222,48 @@ fn observe_before_plan(cursor: &mut Cursor<'_>) -> Result<(), IntegerSeamV2Error
     }
 }
 
+/// The reference envelope of the decimal digit census of an integer of `bits`
+/// magnitude bits: `(updates, bytes)`, derived from the bit width alone in
+/// constant time.
+///
+/// The conversion adds the limbs of the magnitude, most significant first,
+/// into base-10^9 chunks. For `l` limbs whose top limb has `t` bits, after
+/// `k` limbs the value has at most `t + 32 (k - 1)` bits and so at most
+/// `c_k = ceil((floor(bits * 30103 / 100000) + 1) / 9)` chunks. The work is
+/// exactly `2 + l + sum(c_k)` update units, bounded by
+/// `2 + 2 l + ceil(30103 * (l t + 16 l (l - 1)) / 900000)`; the chunk storage
+/// is at most `4 * c_l` bytes. Zero is two updates and no storage.
+///
+/// # Errors
+///
+/// [`IntegerSeamV2Error::SizeOverflow`] if a counter overflows.
+pub(crate) fn census_envelope(bits: u64) -> Result<(u64, u64), IntegerSeamV2Error> {
+    let overflow = || IntegerSeamV2Error::SizeOverflow;
+    if bits == 0 {
+        return Ok((2, 0));
+    }
+    let limbs = u128::from(bits.div_ceil(32));
+    let top = u128::from(bits) - 32 * (limbs - 1);
+    let prefix_bits = limbs
+        .checked_mul(top)
+        .and_then(|head| head.checked_add(16u128.checked_mul(limbs)?.checked_mul(limbs - 1)?))
+        .ok_or_else(overflow)?;
+    let chunk_sum = LOG10_2_UP
+        .checked_mul(prefix_bits)
+        .ok_or_else(overflow)?
+        .div_ceil(900_000);
+    let work = 2u128
+        .checked_add(limbs.checked_mul(2).ok_or_else(overflow)?)
+        .and_then(|work| work.checked_add(chunk_sum))
+        .ok_or_else(overflow)?;
+    let digits = u128::from(bits) * LOG10_2_UP / LOG10_2_SCALE + 1;
+    let bytes = digits.div_ceil(9) * u128::from(CHUNK_BYTES);
+    Ok((
+        u64::try_from(work).map_err(|_| overflow())?,
+        u64::try_from(bytes).map_err(|_| overflow())?,
+    ))
+}
+
 /// The size-derived schedule of the decimal digit census of one integer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IntegerDecimalDigitsV2Schedule {
@@ -235,62 +280,23 @@ pub struct IntegerDecimalDigitsV2Schedule {
 impl IntegerDecimalDigitsV2Schedule {
     /// The size-derived schedule of `value`'s census.
     ///
-    /// The conversion adds the limbs of the magnitude, most significant
-    /// first, into base-10^9 chunks. For `l` limbs whose top limb has `t`
-    /// bits, after `k` limbs the value has at most `t + 32 (k - 1)` bits and
-    /// so at most `c_k = ceil((floor(bits * 30103 / 100000) + 1) / 9)` chunks.
-    /// The work is exactly `2 + l + sum(c_k)` update units, bounded by
-    /// `2 + 2 l + ceil(30103 * (l t + 16 l (l - 1)) / 900000)`; the chunk
-    /// storage is at most `4 * c_l` bytes. The schedule is bulk when the work
-    /// exceeds 256 updates or the storage 512 bytes, and then grants
-    /// `ceil(bytes / 512)` capacity blocks (when over 512 bytes) and
-    /// `ceil(work / 256)` compute blocks.
+    /// The envelope is that of [`census_envelope`]: `2 + l + sum(c_k)` update
+    /// units over at most `4 * c_l` bytes of chunk storage. The schedule is
+    /// bulk when the work exceeds 256 updates or the storage 512 bytes, and
+    /// then, as for every bulk schedule, grants `ceil(bytes / 512)` capacity
+    /// blocks and `ceil(work / 256)` compute blocks.
     ///
     /// # Errors
     ///
     /// [`IntegerSeamV2Error::SizeOverflow`] if a counter overflows.
     pub fn of(value: &Integer) -> Result<Self, IntegerSeamV2Error> {
         let bits = value.magnitude_bits();
-        let overflow = || IntegerSeamV2Error::SizeOverflow;
-        let (work, bytes) = if value.is_zero() {
-            (2, 0)
-        } else {
-            let limbs = u128::from(bits.div_ceil(32));
-            let top = u128::from(bits) - 32 * (limbs - 1);
-            let prefix_bits = limbs
-                .checked_mul(top)
-                .and_then(|head| {
-                    head.checked_add(16u128.checked_mul(limbs)?.checked_mul(limbs - 1)?)
-                })
-                .ok_or_else(overflow)?;
-            let chunk_sum = LOG10_2_UP
-                .checked_mul(prefix_bits)
-                .ok_or_else(overflow)?
-                .div_ceil(900_000);
-            let work = 2u128
-                .checked_add(limbs.checked_mul(2).ok_or_else(overflow)?)
-                .and_then(|work| work.checked_add(chunk_sum))
-                .ok_or_else(overflow)?;
-            let digits = u128::from(bits) * LOG10_2_UP / LOG10_2_SCALE + 1;
-            let bytes = digits.div_ceil(9) * u128::from(CHUNK_BYTES);
-            (
-                u64::try_from(work).map_err(|_| overflow())?,
-                u64::try_from(bytes).map_err(|_| overflow())?,
-            )
-        };
-        let bulk = work > POLL_INTERVAL || bytes > CAPACITY_BLOCK_BYTES;
+        let (work, bytes) = census_envelope(bits)?;
+        let (capacity_blocks, compute_blocks) = bulk_blocks::blocks(work, bytes);
         Ok(Self {
             bits,
-            capacity_blocks: if bytes > CAPACITY_BLOCK_BYTES {
-                bytes.div_ceil(CAPACITY_BLOCK_BYTES)
-            } else {
-                0
-            },
-            compute_blocks: if bulk {
-                work.div_ceil(POLL_INTERVAL)
-            } else {
-                0
-            },
+            capacity_blocks,
+            compute_blocks,
         })
     }
 
@@ -443,42 +449,57 @@ fn scalar_after_blocks(
 }
 
 /// The size-derived schedule of an exact copy of one integer.
+///
+/// It is the one integer copy rule of the crate, shared with
+/// [`crate::copy_value_v2`] of an integer value: the same bulk decision, the
+/// same capacity blocks and the same compute blocks, so the same integer
+/// costs the same W through either entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IntegerCopyV2Schedule {
     /// `IntegerBits` of the size gate: the integer's magnitude bits.
     pub bits: u64,
     /// Payload bytes the copy reserves: `4 * limbs`, zero for an inline value.
     pub bytes: u64,
-    /// Capacity blocks, one W each: `ceil(bytes / 512)` when `bytes > 512`,
-    /// else none.
+    /// Native copy updates: one per base-2^32 limb, at least one.
+    pub updates: u64,
+    /// Capacity blocks, one W each: `ceil(bytes / 512)` when the copy is
+    /// bulk, else none.
     pub capacity_blocks: u64,
+    /// Compute blocks, one W each: `ceil(updates / 256)` when the copy is
+    /// bulk, else none.
+    pub compute_blocks: u64,
 }
 
 impl IntegerCopyV2Schedule {
-    /// The schedule of copying `value`.
+    /// The schedule of copying `value`: more than 256 updates or more than
+    /// 512 bytes is bulk (both inclusive for the ordinary treatment).
     ///
     /// # Errors
     ///
     /// [`IntegerSeamV2Error::SizeOverflow`] if the payload size is not a
     /// `u64`.
     pub fn of(value: &Integer) -> Result<Self, IntegerSeamV2Error> {
-        let footprint = value.copy_footprint();
-        let bytes = u64::try_from(footprint.bytes).map_err(|_| IntegerSeamV2Error::SizeOverflow)?;
+        let schedule = crate::value_copy::copy_integer_v2_schedule(value)
+            .map_err(|_| IntegerSeamV2Error::SizeOverflow)?;
         Ok(Self {
-            bits: value.magnitude_bits(),
-            bytes,
-            capacity_blocks: if bytes > CAPACITY_BLOCK_BYTES {
-                bytes.div_ceil(CAPACITY_BLOCK_BYTES)
-            } else {
-                0
-            },
+            bits: schedule.integer_bits,
+            bytes: schedule.heap_bytes,
+            updates: schedule.updates,
+            capacity_blocks: schedule.capacity_blocks,
+            compute_blocks: schedule.compute_blocks,
         })
     }
 
-    /// Grants of the copy: the size gate and the capacity blocks.
+    /// W of the whole copy: one per capacity and compute block.
+    #[must_use]
+    pub fn work_grants(&self) -> u64 {
+        self.capacity_blocks.saturating_add(self.compute_blocks)
+    }
+
+    /// Grants of the copy: the size gate and the work blocks.
     #[must_use]
     pub fn grants(&self) -> u64 {
-        self.capacity_blocks.saturating_add(1)
+        self.work_grants().saturating_add(1)
     }
 }
 
@@ -492,18 +513,23 @@ impl IntegerCopyV2Schedule {
 ///
 /// 1. `ScalarSize` S at `p`: `IntegerBits = magnitude_bits(value)`, W 0, so a
 ///    size denial returns [`IntegerSeamV2Error::Preflight`] before the copy.
-/// 2. `BulkCapacity(IntegerCopyCapacity)` blocks `0..c`, W 1 each, when the
-///    payload exceeds 512 bytes (`c = ceil(bytes / 512)`). These also cover
-///    the copy's `limbs` update units, which are fewer than 256 per block.
-/// 3. The exact copy: a `Work` of `max(limbs, 1)` units, an
-///    `InitializeInteger(0, max(limbs, 1))` and, for a value outside the
-///    `i128` range, a `Reserve` of `4 * limbs` bytes, each shown to
-///    `reservation` before it takes effect. The allocation is made after the
-///    `Reserve` was admitted.
+/// 2. In a bulk schedule only (more than 256 updates or 512 bytes; see
+///    [`IntegerCopyV2Schedule::of`]): `BulkCapacity(IntegerCopyCapacity)`
+///    blocks `0..c`, `c = ceil(bytes / 512)`, then
+///    `BulkCompute(IntegerCopy)` blocks `0..w`, `w = ceil(limbs / 256)`, one W
+///    each. The same integer is charged the same W by
+///    [`crate::copy_value_v2`].
+/// 3. The exact copy. A value outside the `i128` range first requests one
+///    `Reserve` of `4 * limbs` bytes, then writes in slices of at most 256
+///    limbs, each slice preceded by one `Work` and one `InitializeInteger`
+///    of its own units. An inline value is one `Work` and one
+///    `InitializeInteger(0, 1)`. Each request is shown to `reservation`
+///    before it takes effect, and cancellation is polled at every
+///    request, so a cancelled copy stops within 256 further units.
 ///
-/// There are `1 + c` grants at ordinals `p ..= p + c`; `pending_for(n)` is
-/// called once, for `n = p + 1 + c`, the owner's continuation. No result
-/// unit is consumed (R = 0).
+/// There are `1 + c + w` grants at ordinals `p ..= p + c + w`;
+/// `pending_for(n)` is called once, for `n = p + 1 + c + w`, the owner's
+/// continuation. No result unit is consumed (R = 0).
 #[doc(hidden)]
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn reserve_integer_copy_v2(
@@ -561,7 +587,10 @@ fn copy_reserved(
                 EventKind::BulkCapacity(BulkPhase::IntegerCopyCapacity),
                 schedule.capacity_blocks,
             ),
-            (EventKind::ScalarSize, 0),
+            (
+                EventKind::BulkCompute(BulkPhase::IntegerCopy),
+                schedule.compute_blocks,
+            ),
         ),
         next,
     )?;
