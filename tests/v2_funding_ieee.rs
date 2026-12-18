@@ -2,11 +2,12 @@
 //! Native funding through the cursor-routed IEEE comparison (FR-418-AC-2).
 
 use filament_exact::accounting_v2::{
-    AdmissionResult, EventDescriptor, EventKind, EventLocus, SelectedAccount,
+    AdmissionResult, EventDescriptor, EventKind, EventLocus, PreflightStop, SelectedAccount,
 };
 use filament_exact::{
-    compare_ieee_v2, compare_ieee_v2_with_funding, compare_ieee_with_funding, IeeeComparison,
-    IeeeV2Error, IeeeValue, LimitKind, Meter, ScalarLimits, V2Funded, ValueFundingRequest,
+    compare_ieee_v2, compare_ieee_v2_with_funding, compare_ieee_with_funding, Cancel, CancelCause,
+    IeeeComparison, IeeeV2Error, IeeeValue, LimitKind, Meter, ScalarLimits, V2Funded,
+    ValueFundingRequest,
 };
 use ix_trace_rs::trace;
 
@@ -233,4 +234,69 @@ fn ill_typed_operands_return_after_the_entry_request() {
     );
     assert!(matches!(result, Err(V2Funded::Funding("caller refused"))));
     assert_eq!(seen.len(), 1);
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn cancellation_fired_by_a_request_stops_without_a_later_request() {
+    for comparison in COMPARISONS {
+        for fire_at in [0, 1] {
+            let cancel = Cancel::new();
+            let mut account = account(2, 1).with_cancel(cancel.clone());
+            let mut seen = Vec::new();
+            let result = compare_ieee_v2_with_funding::<()>(
+                comparison,
+                one(),
+                two(),
+                &mut account.cursor(),
+                event(1),
+                &mut |request| {
+                    seen.push(request);
+                    if seen.len() == fire_at + 1 {
+                        cancel.cancel(CancelCause::Requested);
+                    }
+                    Ok(())
+                },
+            );
+            match (fire_at, result) {
+                (
+                    0,
+                    Err(V2Funded::Accounting(IeeeV2Error::Preflight(PreflightStop::Cancelled(_)))),
+                )
+                | (
+                    1,
+                    Err(V2Funded::Accounting(IeeeV2Error::Admission(AdmissionResult::Cancelled(
+                        _,
+                    )))),
+                ) => {}
+                (_, other) => panic!("{comparison:?} at {fire_at}: {other:?}"),
+            }
+            assert_eq!(seen.len(), fire_at + 1, "no request after the cancellation");
+            assert_eq!(consumed(&mut account, LimitKind::ResultUnits), Some(0));
+            assert_eq!(account.cursor().pending().stream_ordinal, 0);
+        }
+    }
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn a_never_fired_cancel_handle_changes_no_counter_or_request() {
+    for comparison in COMPARISONS {
+        let mut plain = account(2, 1);
+        let (expected, plain_seen) = funded(&mut plain, comparison, one(), two(), None);
+        let mut watched = account(2, 1).with_cancel(Cancel::new());
+        let (actual, watched_seen) = funded(&mut watched, comparison, one(), two(), None);
+        assert_eq!(
+            actual.ok().expect("completes").unwrap().completed(),
+            expected.ok().expect("completes").unwrap().completed()
+        );
+        assert_eq!(watched_seen, plain_seen);
+        for kind in [
+            LimitKind::WorkUnits,
+            LimitKind::ResultUnits,
+            LimitKind::IntegerBits,
+        ] {
+            assert_eq!(consumed(&mut watched, kind), consumed(&mut plain, kind));
+        }
+    }
 }

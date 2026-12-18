@@ -893,7 +893,11 @@ pub fn compare_ieee_v2<'a>(
 ///
 /// `before` sees one `Work { units: 1 }` request on entry, as the Meter route
 /// does before typing the operands, and one more immediately before the
-/// fixed-width comparison, after the pre-route checks. A refusal returns
+/// fixed-width comparison, after the pre-route checks. The cursor's
+/// cancellation is polled once more before that second request (the pre-route
+/// check covers the first, and the commit covers the last), adding no event
+/// and no debit; observed there it returns
+/// [`IeeeV2Error::CancellationObserved`] with no further request. A refusal returns
 /// [`crate::V2Funded::Funding`] with the caller's error unchanged and commits
 /// nothing; the cursor's own stops return [`crate::V2Funded::Accounting`].
 #[doc(hidden)]
@@ -938,6 +942,9 @@ pub fn compare_ieee_v2_with_funding<'a, E>(
             return Err(crate::V2Funded::Accounting(IeeeV2Error::Preflight(stopped)))
         }
     };
+    if cursor.observe_cancellation().is_some() {
+        return Err(crate::V2Funded::Accounting(IeeeV2Error::CancellationObserved));
+    }
     before(work).map_err(crate::V2Funded::Funding)?;
     let value = match comparison {
         IeeeComparison::NumericEqual => match (decode(left), decode(right)) {

@@ -2,12 +2,13 @@
 //! Native funding through the cursor-routed equality walk (FR-418-AC-2).
 
 use filament_exact::accounting_v2::{
-    AdmissionResult, EventDescriptor, EventKind, EventLocus, SelectedAccount,
+    AdmissionResult, EventDescriptor, EventKind, EventLocus, PreflightStop, SelectedAccount,
 };
 use filament_exact::{
     from_admitted_slots, planned_equality_v2, planned_equality_v2_with_funding,
-    planned_equality_with_plan_with_funding, EqualityV2Error, Integer, LimitKind, Location, Meter,
-    NodeKey, Origin, PathSegment, Role, ScalarLimits, V2Funded, Value, ValueFundingRequest,
+    planned_equality_with_plan_with_funding, Cancel, CancelCause, EqualityV2Error, Integer,
+    LimitKind, Location, Meter, NodeKey, Origin, PathSegment, Role, ScalarLimits, V2Funded, Value,
+    ValueFundingRequest,
 };
 use ix_trace_rs::trace;
 
@@ -228,4 +229,124 @@ fn cursor_denial_keeps_its_precedence_over_a_later_refusal() {
     ));
     assert_eq!(seen, all);
     assert_eq!(consumed(&mut no_result, LimitKind::WorkUnits), Some(3));
+}
+
+fn cancellable(work: u64, results: u64) -> (SelectedAccount, Cancel) {
+    let cancel = Cancel::new();
+    let account = account(work, results).with_cancel(cancel.clone());
+    (account, cancel)
+}
+
+/// Run the funded walk, firing cancellation inside the callback once the
+/// `fire_at`-th request (zero-based) has been shown.
+fn cancelled_at(
+    account: &mut SelectedAccount,
+    cancel: &Cancel,
+    left: &Value,
+    right: &Value,
+    fire_at: usize,
+) -> (Result<bool, V2Funded<(), EqualityV2Error>>, Recorded) {
+    let location = location();
+    let mut seen = Recorded::new();
+    let result = planned_equality_v2_with_funding(
+        left,
+        right,
+        &mut account.cursor(),
+        |ordinal| pending(&location, ordinal),
+        &mut |request| {
+            seen.push(request);
+            if seen.len() == fire_at + 1 {
+                cancel.cancel(CancelCause::Requested);
+            }
+            Ok::<(), ()>(())
+        },
+    );
+    (result, seen)
+}
+
+fn is_cancelled(result: &Result<bool, V2Funded<(), EqualityV2Error>>) -> bool {
+    matches!(
+        result,
+        Err(V2Funded::Accounting(EqualityV2Error::Preflight(
+            PreflightStop::Cancelled(_)
+        )))
+    )
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn cancellation_at_every_request_stops_without_a_later_request() {
+    let (left, right) = (nested(1), nested(1));
+    let (mut quiet, _never_fired) = cancellable(3, 1);
+    let (result, all) = funded(&mut quiet, &left, &right, None);
+    assert!(result.unwrap());
+
+    let mut previous_visits = 0;
+    for fire_at in 0..all.len() {
+        let (mut account, cancel) = cancellable(3, 1);
+        let (result, seen) = cancelled_at(&mut account, &cancel, &left, &right, fire_at);
+        assert!(is_cancelled(&result), "fire_at {fire_at}: {result:?}");
+        assert_eq!(seen, all[..=fire_at], "no request after the observed poll");
+        let visits = consumed(&mut account, LimitKind::WorkUnits).unwrap();
+        assert!(visits >= previous_visits);
+        previous_visits = visits;
+        assert_eq!(consumed(&mut account, LimitKind::ResultUnits), Some(0));
+        assert_eq!(account.cursor().pending().stream_ordinal, visits);
+    }
+    assert_eq!(
+        previous_visits, 3,
+        "cancelled at the last request keeps all visits"
+    );
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn a_never_fired_cancel_handle_changes_no_counter_or_request() {
+    for (left, right, work) in [(nested(1), nested(1), 3), (nested(1), nested(9), 2)] {
+        let mut plain = account(work, 1);
+        let (expected, plain_seen) = funded(&mut plain, &left, &right, None);
+        let (mut watched, _cancel) = cancellable(work, 1);
+        let (actual, watched_seen) = funded(&mut watched, &left, &right, None);
+        assert_eq!(actual, expected);
+        assert_eq!(watched_seen, plain_seen);
+        for kind in [LimitKind::WorkUnits, LimitKind::ResultUnits] {
+            assert_eq!(consumed(&mut watched, kind), consumed(&mut plain, kind));
+        }
+        assert_eq!(
+            watched.cursor().pending().stream_ordinal,
+            plain.cursor().pending().stream_ordinal
+        );
+    }
+}
+
+fn work_units(requests: &[ValueFundingRequest]) -> u64 {
+    requests
+        .iter()
+        .map(|request| match request {
+            ValueFundingRequest::Work { units } => *units,
+            _ => 0,
+        })
+        .sum()
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn a_wide_leaf_cancels_within_one_poll_interval() {
+    let wide = Value::Integer(Integer::one().shifted_left(40_000));
+    let (mut quiet, _cancel) = cancellable(0, 1);
+    let (result, all) = funded(&mut quiet, &wide, &wide.clone(), None);
+    assert!(result.unwrap());
+    assert!(work_units(&all) > 1_000, "the leaf comparison is long");
+
+    let fire_at = all.len() / 2;
+    let (mut account, cancel) = cancellable(0, 1);
+    let (result, seen) = cancelled_at(&mut account, &cancel, &wide, &wide.clone(), fire_at);
+    assert!(is_cancelled(&result));
+    let after = work_units(&seen) - work_units(&all[..=fire_at]);
+    assert!(
+        after <= 256,
+        "{after} native work units ran after cancellation"
+    );
+    assert_eq!(seen.len(), fire_at + 1);
+    assert_eq!(consumed(&mut account, LimitKind::ResultUnits), Some(0));
 }

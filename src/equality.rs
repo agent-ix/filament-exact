@@ -29,8 +29,8 @@
 //! with different slot counts, still refuse with the checked invariant.
 
 use crate::accounting::v2::{
-    AdmissionResult, Cursor, EventDescriptor, EventKind, GrantRequest, PreflightOutcome,
-    PreflightStop,
+    AdmissionResult, CancellationStatus, Cursor, EventDescriptor, EventKind, GrantRequest,
+    PreflightOutcome, PreflightStop,
 };
 use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
 use crate::integer::Integer;
@@ -40,6 +40,7 @@ use crate::value::{FieldValue, Value};
 use crate::v2_funded::V2Funded;
 use crate::value_funding::{permitting, Funding};
 use alloc::vec::Vec;
+use core::cell::RefCell;
 use core::cmp::Ordering;
 use core::convert::Infallible;
 use ix_trace_rs::implements;
@@ -251,6 +252,14 @@ pub fn planned_equality_v2(
 /// cursor after the walk's own request for it. The final result retention is
 /// cursor-only and issues no request.
 ///
+/// The walk polls the cursor's cancellation before every request it shows to
+/// `before` (bounded native work between two polls is one request), so a
+/// caller that cannot reborrow the exclusive cursor inside `before` still
+/// stops at the next safe point. A poll adds no event and no debit. Observed
+/// cancellation stops with the same `Preflight(Cancelled)` the next visit
+/// grant would return, issues no further request, and leaves earlier visits
+/// paid.
+///
 /// A refusal by `before` stops with [`V2Funded::Funding`] carrying the
 /// caller's error unchanged. Visits already granted stay paid, no retention is
 /// attempted and no value is returned. Cursor denial, cancellation and
@@ -264,18 +273,28 @@ pub fn planned_equality_v2_with_funding<E>(
     mut next_pending: impl FnMut(u64) -> EventDescriptor,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<bool, V2Funded<E, EqualityV2Error>> {
-    let mut policy = |request| before(request).map_err(V2Policy::Caller);
+    // The funding policy and the child admission both need the cursor, but
+    // never at the same time: the walk calls them one after the other.
+    let shared = RefCell::new(&mut *cursor);
+    let mut policy = |request| {
+        if let Some(stop) = observe_cancelled_v2(&mut shared.borrow_mut()) {
+            return Err(V2Policy::Admission(stop));
+        }
+        before(request).map_err(V2Policy::Caller)
+    };
     let mut funding = Funding::new(&mut policy);
     let mut admit_child = || {
-        admit_structural_visit_v2(cursor, &mut next_pending).map_err(|error| match error {
-            crate::ValueFundingError::Policy(failure) => {
-                crate::ValueFundingError::Policy(V2Policy::Admission(failure))
-            }
-            crate::ValueFundingError::Allocation { requested } => {
-                crate::ValueFundingError::Allocation { requested }
-            }
-            crate::ValueFundingError::Capacity { requested } => {
-                crate::ValueFundingError::Capacity { requested }
+        admit_structural_visit_v2(&mut shared.borrow_mut(), &mut next_pending).map_err(|error| {
+            match error {
+                crate::ValueFundingError::Policy(failure) => {
+                    crate::ValueFundingError::Policy(V2Policy::Admission(failure))
+                }
+                crate::ValueFundingError::Allocation { requested } => {
+                    crate::ValueFundingError::Allocation { requested }
+                }
+                crate::ValueFundingError::Capacity { requested } => {
+                    crate::ValueFundingError::Capacity { requested }
+                }
             }
         })
     };
@@ -293,6 +312,17 @@ pub fn planned_equality_v2_with_funding<E>(
     admit_event_v2(cursor, &mut next_pending, EventKind::ResultRetention, 0, 1)
         .map_err(|error| V2Funded::Accounting(map_v2_equality_funding_error(error)))?;
     Ok(equal)
+}
+
+/// The cursor's cancellation, as the stop its next grant would return.
+fn observe_cancelled_v2(cursor: &mut Cursor<'_>) -> Option<EqualityAdmissionFailure> {
+    cursor.observe_cancellation().map(|record| {
+        EqualityAdmissionFailure::Preflight(PreflightStop::Cancelled(CancellationStatus {
+            policy: record.policy,
+            cause: record.cause,
+            paid: record.paid,
+        }))
+    })
 }
 
 /// One Exact-owned collection membership test under v2.
