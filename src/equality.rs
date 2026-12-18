@@ -29,6 +29,10 @@
 //! with different slot counts, still refuse with the checked invariant.
 
 use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
+use crate::accounting_v2::{
+    AdmissionResult, Cursor, EventDescriptor, EventKind, GrantRequest, PreflightOutcome,
+    PreflightStop, SizeIncrement,
+};
 use crate::integer::Integer;
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop};
 use crate::scalar_funding::Failure;
@@ -585,6 +589,340 @@ fn map_entry_matches_funded<'a, E>(
         )?;
     }
     Ok(Some(matches))
+}
+
+/// A cursor-based equality stopped before retaining its result.
+#[doc(hidden)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum EqualityV2Error {
+    /// Pre-route cancellation or semantic-size checks stopped execution.
+    Preflight(PreflightStop),
+    /// A structural-visit or result-retention admission, or cancellation,
+    /// stopped execution.
+    Admission(AdmissionResult),
+    /// A checked size or stream ordinal does not fit host counters.
+    SizeOverflow,
+}
+
+/// Evaluate equality through the caller's cursor and return the relation.
+/// See [`planned_equality_with_plan_v2`] for the schedule.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub fn planned_equality_v2(
+    left: &Value,
+    right: &Value,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Outcome<bool>, EqualityV2Error> {
+    Ok(
+        match planned_equality_with_plan_v2(left, right, cursor, next_pending)? {
+            Outcome::Completed(result) => Outcome::Completed(result.equal()),
+            Outcome::Undefined(reason) => Outcome::Undefined(reason),
+            Outcome::Refused(reason) => Outcome::Refused(reason),
+            Outcome::Incomplete(record) => Outcome::Incomplete(record),
+        },
+    )
+}
+
+/// Evaluate equality through the caller's cursor.
+///
+/// The root pair belongs to the enclosing span. Every further reached pair
+/// (a composite slot, option payload, union payload, collection element or
+/// map key or value) is one admitted `StructuralVisit` of one work unit,
+/// granted when the pair is reached and before it is compared. Leaf
+/// comparisons add no work. The walk stops at the first mismatch, and a
+/// mismatch decided by shape (different declaration, variant, length or map
+/// type) never descends. The first grant carries the equality's size, the
+/// smaller operand's occurrence count (S), and the closing grant retains the
+/// result (R = 1). Map pairs are visited in key order, so equivalent layouts
+/// give the same stop.
+///
+/// The returned plan's pair count is the number of pairs tested, root
+/// included; it is smaller than the full plan after a mismatch.
+///
+/// `next_pending` describes the event after retention. Its stream ordinal is
+/// replaced by the actual successor slot, which depends on how many visits
+/// the values needed. The pending descriptor at entry supplies the ordinal
+/// and locus of the first grant; later visit and retention descriptors keep
+/// that locus.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub fn planned_equality_with_plan_v2(
+    left: &Value,
+    right: &Value,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Outcome<EqualityEvaluation>, EqualityV2Error> {
+    let occurrences = left.occ().min(right.occ());
+    let occurrences = occurrences.to_u64().ok_or(EqualityV2Error::SizeOverflow)?;
+    let mut sizes = Some(alloc::vec![SizeIncrement {
+        kind: LimitKind::ValueOccurrences,
+        amount: occurrences,
+    }]);
+    let walked = {
+        let mut gate = |next_is_visit: bool| -> Result<(), EqualityV2Error> {
+            let event = cursor.pending().clone();
+            let ordinal = event
+                .stream_ordinal
+                .checked_add(1)
+                .ok_or(EqualityV2Error::SizeOverflow)?;
+            let next = EventDescriptor {
+                kind: if next_is_visit {
+                    EventKind::StructuralVisit
+                } else {
+                    EventKind::ResultRetention
+                },
+                stream_ordinal: ordinal,
+                phase_block: None,
+                locus: event.locus.clone(),
+            };
+            grant(cursor, event, next, 1, 0, sizes.take())
+        };
+        permitting(|funding| walk_pairs_v2(left, right, funding, &mut gate))
+    };
+    let walk = match walked {
+        Ok(walk) => walk,
+        Err(WalkStop::Gate(error)) => return Err(error),
+        Err(WalkStop::Refused(refusal)) => return Ok(Outcome::Refused(refusal)),
+    };
+    let event = cursor.pending().clone();
+    let ordinal = event
+        .stream_ordinal
+        .checked_add(1)
+        .ok_or(EqualityV2Error::SizeOverflow)?;
+    let next = EventDescriptor {
+        stream_ordinal: ordinal,
+        ..next_pending
+    };
+    grant(cursor, event, next, 0, 1, sizes.take())?;
+    Ok(Outcome::Completed(EqualityEvaluation {
+        equal: walk.equal,
+        plan: EqualityPlan {
+            pair_events: Integer::from(walk.pairs),
+        },
+    }))
+}
+
+fn grant(
+    cursor: &mut Cursor<'_>,
+    event: EventDescriptor,
+    next_pending: EventDescriptor,
+    work: u64,
+    results: u64,
+    sizes: Option<Vec<SizeIncrement>>,
+) -> Result<(), EqualityV2Error> {
+    let token = match cursor.preflight(GrantRequest {
+        event,
+        next_pending,
+        work,
+        results,
+        projection: 0,
+        sizes: sizes.unwrap_or_default(),
+    }) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stopped) => return Err(EqualityV2Error::Preflight(stopped)),
+    };
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(()),
+        stopped => Err(EqualityV2Error::Admission(stopped)),
+    }
+}
+
+struct Walk {
+    pairs: u64,
+    equal: bool,
+}
+
+enum WalkStop {
+    Gate(EqualityV2Error),
+    Refused(Refusal),
+}
+
+/// What reaching one pair decided.
+enum Reached {
+    /// The pair is decided; `true` when its sides are equal.
+    Decided(bool),
+    /// Its children were pushed for later visits.
+    Expanded,
+}
+
+fn walk_pairs_v2(
+    left: &Value,
+    right: &Value,
+    funding: &mut Funding<'_, core::convert::Infallible>,
+    gate: &mut impl FnMut(bool) -> Result<(), EqualityV2Error>,
+) -> Result<Result<Walk, WalkStop>, crate::ValueFundingError<core::convert::Infallible>> {
+    let relation = LeafRelation::Ordinary;
+    let mut pending = Vec::new();
+    funding.push(&mut pending, Pair::Values(left, right, relation))?;
+    let mut pairs = 0_u64;
+    let mut equal = true;
+    let mut root = true;
+    while let Some(pair) = pending.pop() {
+        pairs += 1;
+        let reached = match reach_pair_v2(pair, &mut pending, funding) {
+            Ok(reached) => Ok(reached),
+            Err(Failure::Funding(error)) => return Err(error),
+            Err(Failure::Semantic(Stop::Refused(refusal))) => Err(refusal),
+            Err(Failure::Semantic(_)) => unreachable!("pair reaching has no semantic meter"),
+        };
+        if !root {
+            let next_is_visit = match &reached {
+                Ok(Reached::Decided(leaf)) => *leaf && !pending.is_empty(),
+                Ok(Reached::Expanded) => !pending.is_empty(),
+                Err(_) => true,
+            };
+            if let Err(error) = gate(next_is_visit) {
+                return Ok(Err(WalkStop::Gate(error)));
+            }
+        }
+        root = false;
+        match reached {
+            Ok(Reached::Decided(true)) | Ok(Reached::Expanded) => {}
+            Ok(Reached::Decided(false)) => {
+                equal = false;
+                break;
+            }
+            Err(refusal) => return Ok(Err(WalkStop::Refused(refusal))),
+        }
+    }
+    Ok(Ok(Walk { pairs, equal }))
+}
+
+fn reach_pair_v2<'a>(
+    pair: Pair<'a>,
+    pending: &mut Vec<Pair<'a>>,
+    funding: &mut Funding<'_, core::convert::Infallible>,
+) -> Result<Reached, Failure<core::convert::Infallible>> {
+    let (left, right, relation) = match pair {
+        Pair::Slots(FieldValue::Present(left), FieldValue::Present(right), relation) => {
+            (left, right, relation)
+        }
+        Pair::Slots(FieldValue::Absent, FieldValue::Absent, _)
+        | Pair::Slots(FieldValue::Null, FieldValue::Null, _) => return Ok(Reached::Decided(true)),
+        Pair::Slots(_, _, _) => return Ok(Reached::Decided(false)),
+        Pair::Values(left, right, relation) | Pair::MapKeys(left, right, relation) => {
+            (left, right, relation)
+        }
+    };
+    let invariant = |cause| Failure::Semantic(Stop::Refused(Refusal::CheckedInvariant { cause }));
+    let leaf = match (left, right) {
+        (Value::Float(l), Value::Float(r)) if l.width() == r.width() => match relation {
+            LeafRelation::Ordinary => l.numeric_equal(*r),
+            LeafRelation::Membership => l.bits() == r.bits(),
+        },
+        (Value::Boolean(l), Value::Boolean(r)) => l == r,
+        (Value::Integer(l), Value::Integer(r)) => integer_equal(l, r, funding)?,
+        (Value::Rational(l), Value::Rational(r)) => l.equal_funded(r, funding)?,
+        (Value::Decimal(l), Value::Decimal(r)) => l.numerically_equal_funded(r, funding)?,
+        (Value::Quantity(l), Value::Quantity(r)) if l.unit().equal_funded(r.unit(), funding)? => {
+            l.magnitude().equal_funded(r.magnitude(), funding)?
+        }
+        (Value::Text(l), Value::Text(r)) if l.text_type().profile() == r.text_type().profile() => {
+            retained_text_equal(l.retained(), r.retained(), funding)?
+        }
+        (Value::String(l), Value::String(r)) => funding.bytes(l.as_bytes(), r.as_bytes())?.is_eq(),
+        (Value::Bytes(l), Value::Bytes(r)) => funding.bytes(l, r)?.is_eq(),
+        (Value::JsonObject(l), Value::JsonObject(r)) => funding
+            .bytes(l.canonical_text().as_bytes(), r.canonical_text().as_bytes())?
+            .is_eq(),
+        (Value::Uuid(l), Value::Uuid(r)) => uuid_equal(l, r),
+        (Value::Timestamp(l), Value::Timestamp(r)) => l == r,
+        (Value::Enum(l), Value::Enum(r)) => l.variant().equal_funded(r.variant(), funding)?,
+        (Value::Reference(l), Value::Reference(r)) => {
+            if !l.universe().compare_funded(r.universe(), funding)?.is_eq() {
+                return Err(Failure::Semantic(Stop::Refused(
+                    Refusal::ForeignReference {
+                        required: l.universe().copy_funded(funding)?,
+                        supplied: r.universe().copy_funded(funding)?,
+                    },
+                )));
+            }
+            l.compare_funded(r, funding)?.is_eq()
+        }
+        (Value::ClockReference(l), Value::ClockReference(r)) => funding
+            .bytes(l.text().as_bytes(), r.text().as_bytes())?
+            .is_eq(),
+        (Value::Option(l), Value::Option(r)) => match (l.payload(), r.payload()) {
+            (Some(l), Some(r)) => {
+                funding.push(pending, Pair::Values(l, r, relation))?;
+                return Ok(Reached::Expanded);
+            }
+            (l, r) => l.is_some() == r.is_some(),
+        },
+        (Value::Composite(l), Value::Composite(r))
+            if !l
+                .declaration()
+                .compare_funded(r.declaration(), funding)?
+                .is_eq() =>
+        {
+            false
+        }
+        (Value::Composite(l), Value::Composite(r)) if l.slots().len() == r.slots().len() => {
+            for (l, r) in l.slots().iter().zip(r.slots()).rev() {
+                funding.push(pending, Pair::Slots(l, r, relation))?;
+            }
+            return Ok(Reached::Expanded);
+        }
+        (Value::Union(l), Value::Union(r))
+            if l.declaration()
+                .compare_funded(r.declaration(), funding)?
+                .is_eq() =>
+        {
+            if !l.variant().equal_funded(r.variant(), funding)? {
+                false
+            } else if l.payload().len() != r.payload().len() {
+                return Err(invariant(CheckedInvariantCause::ValueKindMismatch));
+            } else {
+                for (l, r) in l.payload().iter().zip(r.payload()).rev() {
+                    funding.push(pending, Pair::Values(l, r, relation))?;
+                }
+                return Ok(Reached::Expanded);
+            }
+        }
+        (Value::Collection(l), Value::Collection(r)) => {
+            let kind = l.collection_type().kind();
+            if kind != r.collection_type().kind() {
+                return Err(invariant(CheckedInvariantCause::CollectionKindMismatch));
+            }
+            let (l, r) = (l.elements(), r.elements());
+            if l.len() != r.len() {
+                false
+            } else {
+                let element_relation = if kind == crate::collection::CollectionKind::Sequence {
+                    relation
+                } else {
+                    LeafRelation::Membership
+                };
+                for (l, r) in l.iter().zip(r).rev() {
+                    funding.push(pending, Pair::Values(l, r, element_relation))?;
+                }
+                return Ok(Reached::Expanded);
+            }
+        }
+        (Value::Map(l), Value::Map(r)) => {
+            if !l.map_type().equal_funded(r.map_type(), funding)?
+                || l.entries().len() != r.entries().len()
+            {
+                false
+            } else if let Some(matches) =
+                map_entry_matches_funded(l.entries(), r.entries(), relation, funding)?
+            {
+                for (left_key, left_value, right_key, right_value) in matches.into_iter().rev() {
+                    funding.push(pending, Pair::MapKeys(left_key, right_key, relation))?;
+                    funding.push(pending, Pair::Values(left_value, right_value, relation))?;
+                }
+                return Ok(Reached::Expanded);
+            } else {
+                false
+            }
+        }
+        (Value::Population(_), Value::Population(_)) => {
+            return Err(invariant(CheckedInvariantCause::PopulationPair));
+        }
+        _ => return Err(invariant(CheckedInvariantCause::ValueKindMismatch)),
+    };
+    Ok(Reached::Decided(leaf))
 }
 
 #[cfg(test)]

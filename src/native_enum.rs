@@ -8,6 +8,10 @@
 //! one source for host and Kani builds.
 
 use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
+use crate::accounting_v2::{
+    AdmissionResult, Cursor, EventDescriptor, GrantRequest, PreflightOutcome, PreflightStop,
+    SizeIncrement,
+};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::outcome::{Outcome, Stop};
 use crate::value::{EnumMember, EnumShape};
@@ -148,4 +152,63 @@ fn compare(
     let holds = operator.holds(left.rank.cmp(&right.rank));
     meter.charge(Charge::new(ChargePoint::EnumResultRetain).results(1))?;
     Ok(holds)
+}
+
+/// A cursor-based enum comparison stopped before retaining its result.
+#[doc(hidden)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NativeEnumV2Error {
+    /// The operands cannot be compared; nothing was admitted.
+    IllTyped(IllTyped),
+    /// Pre-route cancellation or semantic-size checks stopped execution.
+    Preflight(PreflightStop),
+    /// Result-retention admission or cancellation stopped execution.
+    Admission(AdmissionResult),
+}
+
+/// Compare two native enum members through the caller's cursor.
+///
+/// Ill-typed operands are refused before any admission. Otherwise one grant
+/// carries the identity-read size (two value occurrences) and one retained
+/// result; work stays with the enclosing span.
+#[doc(hidden)]
+pub fn compare_native_enum_v2(
+    operator: ComparisonOperator,
+    left: &NativeEnum,
+    right: &NativeEnum,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Outcome<bool>, NativeEnumV2Error> {
+    if left.declaration != right.declaration
+        || left.count != right.count
+        || left.ordered != right.ordered
+    {
+        return Err(NativeEnumV2Error::IllTyped(IllTyped {
+            cause: IllTypedCause::DistinctEnumDeclarations,
+        }));
+    }
+    if operator.is_ordering() && !left.ordered {
+        return Err(NativeEnumV2Error::IllTyped(IllTyped {
+            cause: IllTypedCause::UnorderedEnumOrdering,
+        }));
+    }
+    let token = match cursor.preflight(GrantRequest {
+        event: cursor.pending().clone(),
+        next_pending,
+        work: 0,
+        results: 1,
+        projection: 0,
+        sizes: alloc::vec![SizeIncrement {
+            kind: LimitKind::ValueOccurrences,
+            amount: 2,
+        }],
+    }) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stopped) => return Err(NativeEnumV2Error::Preflight(stopped)),
+    };
+    let holds = operator.holds(left.rank.cmp(&right.rank));
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(Outcome::Completed(holds)),
+        stopped => Err(NativeEnumV2Error::Admission(stopped)),
+    }
 }

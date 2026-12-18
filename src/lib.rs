@@ -226,7 +226,8 @@ pub use division::{
 };
 pub use equality::{
     plan_equality, planned_equality, planned_equality_with_plan,
-    planned_equality_with_plan_with_funding, EqualityEvaluation, EqualityPlan,
+    planned_equality_v2, planned_equality_with_plan_v2, planned_equality_with_plan_with_funding,
+    EqualityEvaluation, EqualityPlan, EqualityV2Error,
 };
 pub use identity::{
     EffectiveId, EmptyMemberName, EmptyObjectIdentity, EmptyVariantName, MemberId, MemberOwner,
@@ -256,7 +257,9 @@ pub use native_decimal::{
     NativeDecimalCapacityQuantity, NativeDecimalCapacityRefusal, NativeDecimalLoss,
     NativeDecimalOperation, NativeDecimalRefusal, NativeDecimalResult, NativeDecimalType,
 };
-pub use native_enum::{compare_native_enum, NativeEnum, NativeEnumRefusal};
+pub use native_enum::{
+    compare_native_enum, compare_native_enum_v2, NativeEnum, NativeEnumRefusal, NativeEnumV2Error,
+};
 pub use native_float::{
     compare_native_float, evaluate_native_float, NativeFloat, NativeFloatOperation,
     NativeFloatRefusal, NativeFloatResult,
