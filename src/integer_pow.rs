@@ -120,12 +120,12 @@ pub fn evaluate_integer_pow_v2(
 /// pending ordinal and locus, and only an ordinal mismatch is an error. The
 /// operation consumes, in order:
 ///
-/// 1. `ScalarSize` (S): `IntegerBits` high-water `bits(|base|^|exponent|)`
+/// 1. `evaluation.span` (S): `IntegerBits` high-water `bits(|base|^|exponent|)`
 ///    from [`Integer::power_product_bits`], saturated at `u64::MAX`, and
 ///    `ValueOccurrences` 2. Denial here means no work and no allocation.
 /// 2. Bulk only: the envelope grants below, 1 W each.
 /// 3. The kernel, which pays nothing and polls cancellation.
-/// 4. With `bound`: `ScalarSize` (S) `ValueOccurrences` 3, checked after the
+/// 4. With `bound`: `evaluation.span` (S) `ValueOccurrences` 3, checked after the
 ///    value exists. A result outside `bound` returns
 ///    [`IntegerPowV2Error::DomainRefused`] without committing this event.
 ///
@@ -319,6 +319,13 @@ impl Envelope {
         };
         let base_limbs = limbs(1)?;
         let mut envelope = Self::default();
+        // The `e == 1` kernel must still create an owned result. Model that
+        // copy as a multiply by one so its allocation is covered by the same
+        // capacity envelope as every other result-producing step.
+        if exponent == 1 {
+            envelope.push(base_limbs, 1)?;
+            return Some(envelope);
+        }
         let mut power = 1_u64;
         let top = exponent.checked_ilog2()?;
         for bit in (0..top).rev() {
@@ -643,7 +650,7 @@ fn evaluate_unretained_with_kernel<F: FnMut(u64) -> EventDescriptor>(
     };
     // Past the kernel only the domain S is the operation's own event; the
     // event after the last grant is the caller's.
-    let after_kernel: Upcoming = bound.map(|_| (EventKind::ScalarSize, None));
+    let after_kernel: Upcoming = bound.map(|_| (EventKind::Span, None));
     let bulk_start = |envelope: &Envelope| {
         envelope
             .bulk_events()
@@ -657,7 +664,7 @@ fn evaluate_unretained_with_kernel<F: FnMut(u64) -> EventDescriptor>(
     let first_next = next_pending(cursor, first_upcoming, pending_for)?;
     grant(
         cursor,
-        (EventKind::ScalarSize, None),
+        (EventKind::Span, None),
         0,
         0,
         alloc::vec![
@@ -707,7 +714,7 @@ fn evaluate_unretained_with_kernel<F: FnMut(u64) -> EventDescriptor>(
         let following = next_pending(cursor, None, pending_for)?;
         let token = preflight(
             cursor,
-            (EventKind::ScalarSize, None),
+            (EventKind::Span, None),
             0,
             0,
             alloc::vec![SizeIncrement {
@@ -750,6 +757,9 @@ pub(crate) fn square_and_multiply(
     exponent: u64,
     reservation: &mut PhysicalReservation<'_, '_>,
 ) -> Result<Integer, IntegerReserveError> {
+    if exponent == 1 {
+        return base.mul_reserved(&Integer::one(), reservation);
+    }
     let Some(top) = exponent.checked_ilog2() else {
         return Ok(Integer::one());
     };
@@ -891,13 +901,13 @@ mod tests {
         SelectedAccount::new(
             limits,
             EventDescriptor {
-                kind: EventKind::ScalarSize,
+                kind: EventKind::Span,
                 stream_ordinal: 0,
                 phase_block: None,
                 locus: EventLocus::Checked(location()),
             },
         )
-        .expect("a ScalarSize event has no phase block")
+        .expect("a span event has no phase block")
     }
 
     fn span(ordinal: u64) -> EventDescriptor {
@@ -1083,6 +1093,32 @@ mod tests {
 
     #[test]
     #[trace("FR-418-AC-2")]
+    fn exponent_one_reserves_the_owned_copy() {
+        use num_traits::One;
+
+        // A 512-limb value copied through multiplication by one needs 2,056
+        // capacity bytes and 1,540 updates, so the copy is admitted as bulk.
+        let base = Integer::from_big((num_bigint::BigInt::one() << (32 * 512)) - 1_u32);
+        let (result, mut account) = pow(&base, &integer(1), None, limits(13));
+        assert_eq!(result.unwrap(), base);
+        assert_eq!(work(&account.cursor()), 13);
+        assert_eq!(account.cursor().pending(), &span(15));
+
+        let (short, mut account) = pow(&base, &integer(1), None, limits(12));
+        let Err(IntegerPowV2Error::Admission(AdmissionResult::Denied(denial))) = short else {
+            panic!("one short of the final multiply grant must deny");
+        };
+        assert_eq!(
+            denial.event.kind,
+            EventKind::BulkCompute(BulkPhase::MultiplyFinish)
+        );
+        assert_eq!(denial.event.phase_block, Some(2));
+        assert_eq!(denial.event.stream_ordinal, 13);
+        assert_eq!(work(&account.cursor()), 12);
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2")]
     fn bulk_power_is_exact_and_one_short_at_every_phase() {
         let base = integer(FULL_LIMB);
         let exponent = integer(45);
@@ -1194,7 +1230,7 @@ mod tests {
         let Err(IntegerPowV2Error::Preflight(PreflightStop::Denied(denial))) = failure else {
             panic!("an oversized result must be denied by the S check");
         };
-        assert_eq!(denial.event.kind, EventKind::ScalarSize);
+        assert_eq!(denial.event.kind, EventKind::Span);
         assert_eq!(denial.event.stream_ordinal, 0);
         assert_eq!(denial.denied.counter, Counter::Size(LimitKind::IntegerBits));
         assert_eq!(denial.denied.next, POWER_45_BITS);
@@ -1354,7 +1390,7 @@ mod tests {
         let Err(IntegerPowV2Error::Preflight(PreflightStop::Denied(denial))) = denied else {
             panic!("the domain S check must be denied by the occurrence limit");
         };
-        assert_eq!(denial.event.kind, EventKind::ScalarSize);
+        assert_eq!(denial.event.kind, EventKind::Span);
         assert_eq!(denial.event.stream_ordinal, 1);
         assert_eq!(account.cursor().pending().stream_ordinal, 1);
     }
@@ -1372,7 +1408,7 @@ mod tests {
         assert_eq!(outside, Err(IntegerPowV2Error::DomainRefused));
         let cursor = account.cursor();
         assert_eq!(work(&cursor), POWER_45_WORK);
-        assert_eq!(cursor.pending().kind, EventKind::ScalarSize);
+        assert_eq!(cursor.pending().kind, EventKind::Span);
         assert_eq!(cursor.pending().stream_ordinal, POWER_45_WORK + 1);
     }
 
