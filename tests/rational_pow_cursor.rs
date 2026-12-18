@@ -746,3 +746,35 @@ fn an_overflowed_envelope_ends_at_the_callers_slot_with_the_ordinal_after_the_si
     assert_eq!(consumed(&cursor, LimitKind::WorkUnits), 0);
     assert_eq!(consumed(&cursor, LimitKind::ValueOccurrences), 2);
 }
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn a_pair_is_ordinary_at_exactly_256_summed_updates_and_bulk_at_257() {
+    // A square of an n-limb part is one multiply of A = 2n + 1, X = n^2:
+    // n^2 + 4n + 2 updates, so the squares of 12 and 6 limbs sum to
+    // 194 + 62 = 256 (ordinary) and those of 13 and 4 limbs to 223 + 34 = 257
+    // (bulk: one block per phase for each part, 8 W, 9 grants with the gate).
+    // The numerators are 2^(32 n - 1); 3^110 has 175 bits (6 limbs) and 3^70
+    // has 111 bits (4 limbs).
+    let power_of_three =
+        |exponent: u32| Integer::from_big(num_bigint::BigInt::from(3).pow(exponent));
+    let part = |bits: usize| Integer::from_big(num_bigint::BigInt::from(1) << bits);
+    let ordinary = Rational::new(part(383), power_of_three(110)).expect("coprime");
+    assert_eq!(
+        rational_pow_unretained_v2_grants(&ordinary, &integer(2)),
+        Ok(1)
+    );
+    let (result, mut account) = pow(&ordinary, 2, None, limits(0), 1);
+    assert_eq!(completed(result.expect("ordinary")), {
+        let numerator = part(766);
+        let denominator = power_of_three(220);
+        Rational::new(numerator, denominator).expect("coprime")
+    });
+    assert_eq!(paid(&mut account).work, 0);
+
+    let bulk = Rational::new(part(415), power_of_three(70)).expect("coprime");
+    assert_eq!(rational_pow_unretained_v2_grants(&bulk, &integer(2)), Ok(9));
+    let (result, mut account) = pow(&bulk, 2, None, limits(8), 9);
+    assert!(result.is_ok());
+    assert_eq!(paid(&mut account).work, 8);
+}

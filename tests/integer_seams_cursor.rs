@@ -178,6 +178,51 @@ fn a_bulk_census_grants_the_compute_blocks_before_the_conversion() {
 
 #[test]
 #[trace("FR-418-AC-2")]
+fn the_census_is_ordinary_at_exactly_256_updates_and_bulk_at_257() {
+    // 2^622 has 623 bits: l = 20, t = 15, prefix 6,380, chunk sum 214, work
+    // envelope 2 + 2 * 20 + 214 = 256 updates over 84 bytes: ordinary.
+    // 2^623 has 624 bits: l = 20, t = 16, prefix 6,400, chunk sum 215, work envelope
+    // 257 over 84 bytes: bulk,
+    // one capacity block and ceil(257 / 256) = 2 compute blocks, 3 W.
+    // The storage threshold is not reachable alone: 512 bytes is a work
+    // envelope of 7,839, so the bytes of a census never decide its schedule.
+    let ordinary = power_of_two(622);
+    let schedule = IntegerDecimalDigitsV2Schedule::of(&ordinary).unwrap();
+    assert_eq!(
+        (
+            schedule.bits,
+            schedule.capacity_blocks,
+            schedule.compute_blocks
+        ),
+        (623, 0, 0)
+    );
+    let (digits, paid) = census(&ordinary, 2, limits());
+    assert_eq!(digits, Ok(188));
+    assert_eq!(
+        (paid.work, paid.bits, paid.digits, paid.pending),
+        (0, 623, 188, 2)
+    );
+
+    let bulk = power_of_two(623);
+    let schedule = IntegerDecimalDigitsV2Schedule::of(&bulk).unwrap();
+    assert_eq!(
+        (
+            schedule.bits,
+            schedule.capacity_blocks,
+            schedule.compute_blocks
+        ),
+        (624, 1, 2)
+    );
+    let (digits, paid) = census(&bulk, 5, limits());
+    assert_eq!(digits, Ok(188));
+    assert_eq!(
+        (paid.work, paid.bits, paid.digits, paid.pending),
+        (3, 624, 188, 5)
+    );
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
 fn a_large_census_also_grants_capacity_blocks() {
     // 10^2000: 6644 bits, work envelope 23600 = 93 blocks; storage
     // 4 * ceil(2001 / 9) = 892 bytes = 2 capacity blocks. Grants 97.

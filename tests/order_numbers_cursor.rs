@@ -1155,6 +1155,26 @@ fn both_integer_entries_check_only_the_pending_ordinal() {
     }
 }
 
+#[test]
+#[trace("FR-418-AC-2")]
+fn integer_ordering_is_ordinary_at_exactly_256_updates_and_bulk_at_257() {
+    // The comparison pass is `limbs + 1` updates. 2^8159 has 8160 bits, 255
+    // limbs: 256 updates, ordinary. 2^8191 has 8192 bits, 256 limbs: 257
+    // updates, two compute blocks, 2 W and a retention after them.
+    let (small, large) = (big(&power_of_two(8_159)), big(&(power_of_two(8_159) + 1)));
+    assert_ordinary(OrderedOperands::Integers(&small, &large), Ordering::Less);
+
+    let (small, large) = (big(&power_of_two(8_191)), big(&(power_of_two(8_191) + 1)));
+    let operands = OrderedOperands::Integers(&small, &large);
+    assert_eq!(order_numbers_v2_grants(operands), Ok(3));
+    for operator in OPERATORS {
+        let (result, work, results, pending) = run(operator, operands);
+        assert_eq!(result, Ok(holds(operator, Ordering::Less)), "{operator:?}");
+        assert_eq!((work, results), (2, 1), "{operator:?}");
+        assert_eq!(pending, after(3));
+    }
+}
+
 /// The grants of one ordering started from a cursor pending at `start`, which
 /// need not be the schedule's first event, with the paid counters and the
 /// pending descriptor after it.
