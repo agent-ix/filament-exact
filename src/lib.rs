@@ -314,13 +314,16 @@ pub use outcome::{
     BoundViolation, CheckedInvariantCause, InexactTarget, Outcome, Refusal, Undefined,
 };
 pub use quantity::{
-    admit_quantity_result, admit_quantity_result_with_funding, compare_quantity,
-    evaluate_quantity_arithmetic, BoundedQuantityType, CarriedQuantityType, Quantity,
+    admit_quantity_result, admit_quantity_result_v2, admit_quantity_result_v2_schedule,
+    admit_quantity_result_with_funding, compare_quantity, compare_quantity_v2,
+    compare_quantity_v2_schedule, evaluate_quantity_arithmetic, evaluate_quantity_arithmetic_v2,
+    QuantityV2Error, BoundedQuantityType, CarriedQuantityType, Quantity,
     QuantityArithmetic, QuantityCarrier, QuantityResultInterval,
 };
 pub use rational::{
     evaluate_rational_arithmetic_v2, NonPositiveDenominatorBound, Rational,
-    RationalArithmeticV2Error, RationalDomain, RationalReserveError, RationalV2Error,
+    RationalArithmeticV2Error, RationalDomain, RationalOrderV2Schedule, RationalReserveError,
+    RationalV2Error,
     ZeroDenominator,
 };
 pub use reference::ObjectReference;
