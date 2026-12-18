@@ -26,10 +26,12 @@ use crate::accounting_v2::{
     PreflightOutcome, PreflightStop, SizeIncrement,
 };
 use crate::decimal::Decimal;
-use crate::integer::{Integer, IntegerInterval};
+use crate::division::{DivisionMember, DivisionProfile};
+use crate::integer::{Integer, IntegerDomain, IntegerInterval, NonZeroInteger};
 use crate::location::Location;
 use crate::outcome::{Outcome, Refusal, Stop, Undefined};
 use crate::rational::{Rational, RationalDomain};
+use crate::reservation::Reservation;
 
 /// A binary `+`, `-`, `*` or `/` before its operand values exist.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -426,6 +428,35 @@ pub enum IntegerV2Error {
     DomainRefused,
 }
 
+/// Failure while evaluating integer division or remainder through the shared cursor.
+#[doc(hidden)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DivisionV2Error {
+    /// A non-committing semantic-size preflight stopped the operation.
+    Preflight(PreflightStop),
+    /// A logical grant was denied or cancelled.
+    Admission(AdmissionResult),
+    /// The next cursor event did not match this operation's schedule.
+    CursorMismatch {
+        expected: EventKind,
+        expected_phase_block: Option<u64>,
+        actual: EventKind,
+        actual_phase_block: Option<u64>,
+    },
+    /// The divisor is zero.
+    Undefined(Undefined),
+    /// The exposed quotient or remainder violates its checked domain.
+    Refused(Refusal),
+    /// Bounded physical cancellation was observed inside the exact kernel.
+    CancellationObserved,
+    /// The reserved exact kernel failed to allocate its requested block.
+    PhysicalInteger(crate::integer::IntegerReserveError),
+    /// A typed refusal target failed to allocate or represent its capacity.
+    PhysicalValue(crate::ValueFundingError<core::convert::Infallible>),
+    /// The size-derived reference envelope or a counter amount overflowed.
+    SizeOverflow,
+}
+
 fn commit_v2_result_retention(
     cursor: &mut Cursor<'_>,
     next_pending: EventDescriptor,
@@ -518,6 +549,370 @@ fn grant_v2_bulk_block(
         AdmissionResult::Granted(_) => Ok(()),
         stopped => Err(IntegerV2Error::Admission(stopped)),
     }
+}
+
+fn grant_division_block(
+    cursor: &mut Cursor<'_>,
+    expected: EventKind,
+    block: u64,
+    mut next_pending: impl FnMut(u64) -> EventDescriptor,
+) -> Result<(), DivisionV2Error> {
+    let pending = cursor.pending();
+    if pending.kind != expected || pending.phase_block != Some(block) {
+        return Err(DivisionV2Error::CursorMismatch {
+            expected,
+            expected_phase_block: Some(block),
+            actual: pending.kind,
+            actual_phase_block: pending.phase_block,
+        });
+    }
+    let next_ordinal = pending
+        .stream_ordinal
+        .checked_add(1)
+        .ok_or(DivisionV2Error::SizeOverflow)?;
+    let token = match cursor.preflight(GrantRequest {
+        event: pending.clone(),
+        next_pending: next_pending(next_ordinal),
+        work: 1,
+        results: 0,
+        projection: 0,
+        sizes: Vec::new(),
+    }) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stop) => return Err(DivisionV2Error::Preflight(stop)),
+    };
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(()),
+        stopped => Err(DivisionV2Error::Admission(stopped)),
+    }
+}
+
+fn division_sizes_token(
+    cursor: &mut Cursor<'_>,
+    expected: EventKind,
+    sizes: Vec<SizeIncrement>,
+    next_pending: EventDescriptor,
+) -> Result<crate::accounting_v2::PreflightToken, DivisionV2Error> {
+    if cursor.pending().kind != expected || cursor.pending().phase_block.is_some() {
+        return Err(DivisionV2Error::CursorMismatch {
+            expected,
+            expected_phase_block: None,
+            actual: cursor.pending().kind,
+            actual_phase_block: cursor.pending().phase_block,
+        });
+    }
+    match cursor.preflight(GrantRequest {
+        event: cursor.pending().clone(),
+        next_pending,
+        work: 0,
+        results: 0,
+        projection: 0,
+        sizes,
+    }) {
+        PreflightOutcome::Ready(token) => Ok(token),
+        PreflightOutcome::Stopped(stop) => Err(DivisionV2Error::Preflight(stop)),
+    }
+}
+
+fn division_commit(
+    cursor: &mut Cursor<'_>,
+    token: crate::accounting_v2::PreflightToken,
+) -> Result<(), DivisionV2Error> {
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(()),
+        stopped => Err(DivisionV2Error::Admission(stopped)),
+    }
+}
+
+/// Evaluate one division member under the caller's shared accounting cursor.
+/// Size preflight precedes ordered capacity and compute blocks; the bounded
+/// reference kernel runs only after all bulk grants, then domain S and result R
+/// are admitted before exposing the selected integer.
+#[implements("FR-396-AC-11", "FR-418-AC-2", "FR-418-AC-9")]
+#[doc(hidden)]
+pub fn evaluate_integer_division_v2(
+    profile: DivisionProfile,
+    member: DivisionMember,
+    dividend: &Integer,
+    divisor: &Integer,
+    domain: &IntegerDomain,
+    cursor: &mut Cursor<'_>,
+    mut next_pending: impl FnMut(u64) -> EventDescriptor,
+) -> Result<Integer, DivisionV2Error> {
+    evaluate_integer_division_member_v2(
+        profile,
+        member,
+        dividend,
+        divisor,
+        domain,
+        false,
+        cursor,
+        &mut next_pending,
+    )
+}
+
+/// Evaluate the Euclidean remainder under the caller's shared accounting cursor.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[doc(hidden)]
+pub fn evaluate_integer_modulo_v2(
+    dividend: &Integer,
+    divisor: &Integer,
+    domain: &IntegerDomain,
+    cursor: &mut Cursor<'_>,
+    mut next_pending: impl FnMut(u64) -> EventDescriptor,
+) -> Result<Integer, DivisionV2Error> {
+    evaluate_integer_division_member_v2(
+        DivisionProfile::Euclidean,
+        DivisionMember::Remainder,
+        dividend,
+        divisor,
+        domain,
+        true,
+        cursor,
+        &mut next_pending,
+    )
+}
+
+fn evaluate_integer_division_member_v2(
+    profile: DivisionProfile,
+    member: DivisionMember,
+    dividend: &Integer,
+    divisor: &Integer,
+    domain: &IntegerDomain,
+    modulo: bool,
+    cursor: &mut Cursor<'_>,
+    next_pending: &mut impl FnMut(u64) -> EventDescriptor,
+) -> Result<Integer, DivisionV2Error> {
+    if divisor.is_zero() {
+        return Err(DivisionV2Error::Undefined(Undefined::DivisionByZero));
+    }
+    let bits = dividend.magnitude_bits().max(divisor.magnitude_bits());
+    let limbs =
+        usize::try_from(bits.div_ceil(32).max(1)).map_err(|_| DivisionV2Error::SizeOverflow)?;
+    let digits = limbs.div_ceil(2);
+    let compute = u64::try_from(digits)
+        .map_err(|_| DivisionV2Error::SizeOverflow)?
+        .checked_mul(
+            u64::try_from(digits)
+                .map_err(|_| DivisionV2Error::SizeOverflow)?
+                .checked_mul(2)
+                .and_then(|value| value.checked_add(4))
+                .ok_or(DivisionV2Error::SizeOverflow)?,
+        )
+        .and_then(|value| value.checked_add(u64::try_from(limbs).ok()?.checked_mul(36)?))
+        .and_then(|value| value.checked_add(64))
+        .ok_or(DivisionV2Error::SizeOverflow)?;
+    let capacity = u64::try_from(digits)
+        .map_err(|_| DivisionV2Error::SizeOverflow)?
+        .checked_mul(16)
+        .and_then(|value| value.checked_add(u64::try_from(limbs).ok()?.checked_mul(8)?))
+        .and_then(|value| value.checked_add(24))
+        .ok_or(DivisionV2Error::SizeOverflow)?;
+    let bulk = compute > 256 || capacity > 512;
+    let capacity_blocks = if capacity > 512 {
+        capacity.div_ceil(512)
+    } else {
+        0
+    };
+    let compute_blocks = compute.div_ceil(256);
+
+    let first_next_kind = if bulk && capacity_blocks > 0 {
+        EventKind::BulkCapacity(BulkPhase::IntegerDivisionCapacity)
+    } else if bulk {
+        EventKind::BulkCompute(BulkPhase::IntegerDivision)
+    } else {
+        EventKind::ScalarSize
+    };
+    let first_next_block = if bulk { Some(0) } else { None };
+    let ordinal = cursor
+        .pending()
+        .stream_ordinal
+        .checked_add(1)
+        .ok_or(DivisionV2Error::SizeOverflow)?;
+    let input_token = division_sizes_token(
+        cursor,
+        EventKind::ScalarSize,
+        alloc::vec![
+            SizeIncrement {
+                kind: LimitKind::IntegerBits,
+                amount: bits,
+            },
+            SizeIncrement {
+                kind: LimitKind::ValueOccurrences,
+                amount: 2,
+            },
+        ],
+        next_pending(ordinal),
+    )?;
+    division_commit(cursor, input_token)?;
+
+    if bulk {
+        for block in 0..capacity_blocks {
+            let next = if block + 1 < capacity_blocks {
+                (
+                    EventKind::BulkCapacity(BulkPhase::IntegerDivisionCapacity),
+                    Some(block + 1),
+                )
+            } else {
+                (EventKind::BulkCompute(BulkPhase::IntegerDivision), Some(0))
+            };
+            grant_division_block(
+                cursor,
+                EventKind::BulkCapacity(BulkPhase::IntegerDivisionCapacity),
+                block,
+                |ordinal| {
+                    let descriptor = next_pending(ordinal);
+                    debug_assert_eq!(descriptor.kind, next.0);
+                    debug_assert_eq!(descriptor.phase_block, next.1);
+                    descriptor
+                },
+            )?;
+        }
+        for block in 0..compute_blocks {
+            let next = if block + 1 < compute_blocks {
+                (
+                    EventKind::BulkCompute(BulkPhase::IntegerDivision),
+                    Some(block + 1),
+                )
+            } else {
+                (EventKind::ScalarSize, None)
+            };
+            grant_division_block(
+                cursor,
+                EventKind::BulkCompute(BulkPhase::IntegerDivision),
+                block,
+                |ordinal| {
+                    let descriptor = next_pending(ordinal);
+                    debug_assert_eq!(descriptor.kind, next.0);
+                    debug_assert_eq!(descriptor.phase_block, next.1);
+                    descriptor
+                },
+            )?;
+        }
+    } else {
+        debug_assert_eq!(first_next_kind, EventKind::ScalarSize);
+        debug_assert_eq!(first_next_block, None);
+    }
+    if cursor.observe_cancellation().is_some() {
+        return Err(DivisionV2Error::CancellationObserved);
+    }
+
+    let nonzero = NonZeroInteger::try_from(divisor)
+        .map_err(|_| DivisionV2Error::Undefined(Undefined::DivisionByZero))?;
+    let mut reservation = V2PhysicalReservation {
+        cursor,
+        since_poll: 0,
+        cancelled: false,
+    };
+    let (mut quotient, mut remainder) = dividend
+        .div_mod_floor_reserved(nonzero, &mut reservation)
+        .map_err(|error| match error {
+            crate::integer::IntegerReserveError::Denied if reservation.cancelled => {
+                DivisionV2Error::CancellationObserved
+            }
+            other => DivisionV2Error::PhysicalInteger(other),
+        })?;
+    reservation
+        .mechanical_work(1)
+        .map_err(|_| DivisionV2Error::CancellationObserved)?;
+    let adjust = match profile {
+        DivisionProfile::Floor => false,
+        DivisionProfile::Truncating => {
+            dividend.is_negative() != divisor.is_negative() && !remainder.is_zero()
+        }
+        DivisionProfile::Euclidean => remainder.is_negative(),
+    };
+    if adjust {
+        quotient = quotient
+            .add_reserved(&Integer::one(), &mut reservation)
+            .map_err(|error| match error {
+                crate::integer::IntegerReserveError::Denied if reservation.cancelled => {
+                    DivisionV2Error::CancellationObserved
+                }
+                other => DivisionV2Error::PhysicalInteger(other),
+            })?;
+        remainder =
+            remainder
+                .sub_reserved(divisor, &mut reservation)
+                .map_err(|error| match error {
+                    crate::integer::IntegerReserveError::Denied if reservation.cancelled => {
+                        DivisionV2Error::CancellationObserved
+                    }
+                    other => DivisionV2Error::PhysicalInteger(other),
+                })?;
+    }
+    drop(reservation);
+    let exposed = if member == DivisionMember::Quotient {
+        quotient
+    } else {
+        remainder
+    };
+
+    let domain_ordinal = cursor
+        .pending()
+        .stream_ordinal
+        .checked_add(1)
+        .ok_or(DivisionV2Error::SizeOverflow)?;
+    let domain_token = division_sizes_token(
+        cursor,
+        EventKind::ScalarSize,
+        alloc::vec![SizeIncrement {
+            kind: LimitKind::ValueOccurrences,
+            amount: 3,
+        }],
+        next_pending(domain_ordinal),
+    )?;
+    if !domain.contains(&exposed) {
+        let refusal = match domain {
+            IntegerDomain::Bounded(interval) => {
+                let mut allow_physical = |_| Ok::<(), core::convert::Infallible>(());
+                let target = interval
+                    .refusal_target_with_funding(&mut allow_physical)
+                    .map_err(DivisionV2Error::PhysicalValue)?;
+                if modulo {
+                    Refusal::ModuloOutOfDomain { domain: target }
+                } else {
+                    Refusal::DivisionOutOfDomain {
+                        domain: target,
+                        member,
+                    }
+                }
+            }
+            IntegerDomain::Mathematical => Refusal::CheckedInvariant {
+                cause: crate::CheckedInvariantCause::BoundedDivisionExpected,
+            },
+        };
+        return Err(DivisionV2Error::Refused(refusal));
+    }
+    division_commit(cursor, domain_token)?;
+
+    let result_ordinal = cursor
+        .pending()
+        .stream_ordinal
+        .checked_add(1)
+        .ok_or(DivisionV2Error::SizeOverflow)?;
+    if cursor.pending().kind != EventKind::ResultRetention || cursor.pending().phase_block.is_some()
+    {
+        return Err(DivisionV2Error::CursorMismatch {
+            expected: EventKind::ResultRetention,
+            expected_phase_block: None,
+            actual: cursor.pending().kind,
+            actual_phase_block: cursor.pending().phase_block,
+        });
+    }
+    let result_token = match cursor.preflight(GrantRequest {
+        event: cursor.pending().clone(),
+        next_pending: next_pending(result_ordinal),
+        work: 0,
+        results: 1,
+        projection: 0,
+        sizes: Vec::new(),
+    }) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stop) => return Err(DivisionV2Error::Preflight(stop)),
+    };
+    division_commit(cursor, result_token)?;
+    Ok(exposed)
 }
 
 struct V2PhysicalReservation<'a, 'b> {
@@ -1651,6 +2046,47 @@ mod tests {
         .expect("valid comparison event")
     }
 
+    fn v2_division_cursor(work: u64, value_occurrences: u64) -> SelectedAccount {
+        let mut limits = v2_limits(work);
+        limits.value_occurrences = value_occurrences;
+        limits.result_units = 1;
+        SelectedAccount::new(
+            limits,
+            EventDescriptor {
+                kind: EventKind::ScalarSize,
+                stream_ordinal: 0,
+                phase_block: None,
+                locus: EventLocus::Checked(v2_location()),
+            },
+        )
+        .expect("valid division size event")
+    }
+
+    fn v2_division_next(ordinal: u64, bulk: bool) -> EventDescriptor {
+        let (kind, phase_block) = if bulk && ordinal <= 2 {
+            (
+                EventKind::BulkCompute(BulkPhase::IntegerDivision),
+                Some(ordinal - 1),
+            )
+        } else if bulk && ordinal == 3 || !bulk && ordinal == 1 {
+            (EventKind::ScalarSize, None)
+        } else if bulk && ordinal == 4 || !bulk && ordinal == 2 {
+            (EventKind::ResultRetention, None)
+        } else {
+            (EventKind::Span, None)
+        };
+        EventDescriptor {
+            kind,
+            stream_ordinal: ordinal,
+            phase_block,
+            locus: if bulk && ordinal >= 5 || !bulk && ordinal >= 3 {
+                EventLocus::Settlement(v2_location())
+            } else {
+                EventLocus::Checked(v2_location())
+            },
+        }
+    }
+
     fn limb_sized_integer(limbs: usize) -> (Integer, num_bigint::BigInt) {
         use num_traits::One;
 
@@ -1826,37 +2262,33 @@ mod tests {
         let ordinary_right = Integer::from_big(ordinary_big - 1_u8);
         let mut account = v2_result_cursor(0, 1);
         let mut cursor = account.cursor();
-        assert!(
-            evaluate_integer_ordering_v2(
-                OrderingOperator::Greater,
-                &ordinary_left,
-                &ordinary_right,
-                &mut cursor,
-                v2_next_result_event(),
-            )
-            .expect("256 updates is ordinary")
-        );
+        assert!(evaluate_integer_ordering_v2(
+            OrderingOperator::Greater,
+            &ordinary_left,
+            &ordinary_right,
+            &mut cursor,
+            v2_next_result_event(),
+        )
+        .expect("256 updates is ordinary"));
         assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
 
         let (bulk_left, bulk_big) = limb_sized_integer(256);
         let bulk_right = Integer::from_big(bulk_big - 1_u8);
         let mut account = v2_compare_bulk_cursor(2);
         let mut cursor = account.cursor();
-        assert!(
-            evaluate_integer_ordering_v2(
-                OrderingOperator::Greater,
-                &bulk_left,
-                &bulk_right,
-                &mut cursor,
-                EventDescriptor {
-                    kind: EventKind::Span,
-                    stream_ordinal: 3,
-                    phase_block: None,
-                    locus: EventLocus::Settlement(v2_location()),
-                },
-            )
-            .expect("257 updates take two blocks")
-        );
+        assert!(evaluate_integer_ordering_v2(
+            OrderingOperator::Greater,
+            &bulk_left,
+            &bulk_right,
+            &mut cursor,
+            EventDescriptor {
+                kind: EventKind::Span,
+                stream_ordinal: 3,
+                phase_block: None,
+                locus: EventLocus::Settlement(v2_location()),
+            },
+        )
+        .expect("257 updates take two blocks"));
         assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(2));
 
         let mut account = v2_compare_bulk_cursor(1);
@@ -1878,6 +2310,135 @@ mod tests {
         ));
         assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(1));
         assert_eq!(cursor.pending().phase_block, Some(1));
+    }
+
+    #[test]
+    #[trace("FR-396-AC-11", "FR-418-AC-2", "FR-418-AC-9")]
+    fn integer_division_v2_has_ordinary_and_first_bulk_schedules() {
+        let left = Integer::from(-17_i64);
+        let divisor = Integer::from(5_i64);
+        let domain = IntegerDomain::Mathematical;
+        let mut account = v2_division_cursor(0, 3);
+        let mut cursor = account.cursor();
+        let quotient = evaluate_integer_division_v2(
+            DivisionProfile::Truncating,
+            DivisionMember::Quotient,
+            &left,
+            &divisor,
+            &domain,
+            &mut cursor,
+            |ordinal| v2_division_next(ordinal, false),
+        )
+        .expect("small division uses the enclosing span");
+        assert_eq!(quotient, Integer::from(-3_i64));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::IntegerBits), Some(5));
+        assert_eq!(
+            cursor.snapshot().consumed(LimitKind::ValueOccurrences),
+            Some(3)
+        );
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+
+        let mut account = v2_division_cursor(0, 3);
+        let mut cursor = account.cursor();
+        let remainder =
+            evaluate_integer_modulo_v2(&left, &divisor, &domain, &mut cursor, |ordinal| {
+                v2_division_next(ordinal, false)
+            })
+            .expect("modulo always uses the Euclidean profile");
+        assert_eq!(remainder, Integer::from(3_i64));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+
+        let (dividend, dividend_big) = limb_sized_integer(5);
+        let (large_divisor, divisor_big) = limb_sized_integer(3);
+        let dividend = dividend.neg();
+        let dividend_big = -dividend_big;
+        let expected = Integer::from_big(dividend_big.clone() / divisor_big.clone());
+        let mut account = v2_division_cursor(2, 3);
+        let mut cursor = account.cursor();
+        let quotient = evaluate_integer_division_v2(
+            DivisionProfile::Truncating,
+            DivisionMember::Quotient,
+            &dividend,
+            &large_divisor,
+            &domain,
+            &mut cursor,
+            |ordinal| v2_division_next(ordinal, true),
+        )
+        .expect("first bulk division grants both compute blocks");
+        assert_eq!(quotient, expected);
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(2));
+    }
+
+    #[test]
+    #[trace("FR-396-AC-11", "FR-418-AC-2", "FR-418-AC-9")]
+    fn integer_division_v2_denies_the_second_bulk_block_atomically() {
+        let (dividend, _) = limb_sized_integer(5);
+        let (divisor, _) = limb_sized_integer(3);
+        let mut account = v2_division_cursor(1, 3);
+        let mut cursor = account.cursor();
+        let failure = evaluate_integer_division_v2(
+            DivisionProfile::Floor,
+            DivisionMember::Quotient,
+            &dividend,
+            &divisor,
+            &IntegerDomain::Mathematical,
+            &mut cursor,
+            |ordinal| v2_division_next(ordinal, true),
+        )
+        .unwrap_err();
+        let DivisionV2Error::Admission(AdmissionResult::Denied(denial)) = failure else {
+            panic!("one-short division grant must deny before entering the kernel");
+        };
+        assert_eq!(denial.event.phase_block, Some(1));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(1));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+    }
+
+    #[test]
+    #[trace("FR-396-AC-11", "FR-418-AC-2", "FR-418-AC-9")]
+    fn integer_division_v2_grants_capacity_before_compute() {
+        let (dividend, dividend_big) = limb_sized_integer(33);
+        let (divisor, divisor_big) = limb_sized_integer(30);
+        let expected = Integer::from_big(dividend_big / divisor_big);
+        let mut account = v2_division_cursor(10, 3);
+        let mut cursor = account.cursor();
+        let quotient = evaluate_integer_division_v2(
+            DivisionProfile::Floor,
+            DivisionMember::Quotient,
+            &dividend,
+            &divisor,
+            &IntegerDomain::Mathematical,
+            &mut cursor,
+            |ordinal| {
+                let (kind, phase_block) = match ordinal {
+                    1 | 2 => (
+                        EventKind::BulkCapacity(BulkPhase::IntegerDivisionCapacity),
+                        Some(ordinal - 1),
+                    ),
+                    3..=10 => (
+                        EventKind::BulkCompute(BulkPhase::IntegerDivision),
+                        Some(ordinal - 3),
+                    ),
+                    11 => (EventKind::ScalarSize, None),
+                    12 => (EventKind::ResultRetention, None),
+                    _ => (EventKind::Span, None),
+                };
+                EventDescriptor {
+                    kind,
+                    stream_ordinal: ordinal,
+                    phase_block,
+                    locus: if ordinal >= 13 {
+                        EventLocus::Settlement(v2_location())
+                    } else {
+                        EventLocus::Checked(v2_location())
+                    },
+                }
+            },
+        )
+        .expect("capacity blocks precede all eight compute blocks");
+        assert_eq!(quotient, expected);
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(10));
     }
 
     #[test]

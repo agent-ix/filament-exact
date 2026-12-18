@@ -47,6 +47,10 @@ pub enum BulkPhase {
     IntegerArithmeticCapacity,
     /// Size-derived integer addition/subtraction reference work.
     IntegerArithmeticCompute,
+    /// Additional workspace capacity for integer division and remainder.
+    IntegerDivisionCapacity,
+    /// Size-derived integer division/remainder reference work.
+    IntegerDivision,
     /// Size-derived integer comparison reference work.
     IntegerComparison,
     /// Pinned Unicode text-normalization envelope.
