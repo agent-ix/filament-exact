@@ -15,8 +15,8 @@
 //!
 //! A census of `b` bits in `l` limbs of which the top has `t` bits is bulk
 //! above 256 updates, `2 + 2l + ceil(30103 (l t + 16 l (l - 1)) / 900000)`,
-//! and then pays `ceil(updates / 256)` compute blocks (and capacity blocks
-//! above 512 bytes of chunks).
+//! and then pays `ceil(updates / 256)` compute blocks and `ceil(bytes / 512)`
+//! capacity blocks, one W each, even when the bytes alone are under 512.
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -645,10 +645,12 @@ fn a_bulk_scale_growth_one_work_unit_short_stops_on_its_last_block() {
 }
 
 /// Round grows 10^1000 to scale two. The census is 3322 bits in 104 limbs:
-/// 6034 updates and 448 bytes, 24 compute blocks in 26 grants (0 to 25). The
-/// size grant is 26, `10^2` is 27, and the multiply (`a = 106`, `l = 104`) is
-/// `1 + 1 + 1 + 1` blocks at 28 to 31. A bound of 10^1003 keeps both orders
-/// ordinary (32, 33). Retention is 34.
+/// 6034 updates and 448 bytes. The envelope is bulk by its updates, so it pays
+/// one W per started 512 bytes of its full capacity, `ceil(448 / 512) = 1`,
+/// and one per started 256 updates, `ceil(6034 / 256) = 24`: 25 W in 27 grants
+/// (0 to 26). The size grant is 27, `10^2` is ordinary (28), and the multiply
+/// (`a = 106`, `l = 104`, 424 bytes) is `1 + 1 + 1 + 1` blocks at 29 to 32. A
+/// bound of 10^1003 keeps both orders ordinary (33, 34). Retention is 35.
 #[test]
 #[trace("FR-418-AC-2", "FR-418-AC-4")]
 fn a_bulk_round_expansion_pays_the_multiply_blocks_once() {
@@ -665,10 +667,10 @@ fn a_bulk_round_expansion_pays_the_multiply_blocks_once() {
     assert_eq!(
         run.paid,
         Paid {
-            work: 28,
+            work: 29,
             results: 1,
             expansion: 2,
-            pending: 35
+            pending: 36
         }
     );
     assert_eq!(
@@ -678,8 +680,8 @@ fn a_bulk_round_expansion_pays_the_multiply_blocks_once() {
             .coefficient(),
         &ten_to(1002)
     );
-    let run = round(&value, &wide, Script::limits(with(|l| l.work_units = 27)));
-    assert_eq!(denial(&run), (Counter::Work, 27, 27, 1, 31));
+    let run = round(&value, &wide, Script::limits(with(|l| l.work_units = 28)));
+    assert_eq!(denial(&run), (Counter::Work, 28, 28, 1, 32));
 }
 
 /// Scale reduction of a coefficient shorter than the excess forms no power of
