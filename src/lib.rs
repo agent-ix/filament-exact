@@ -168,6 +168,7 @@ mod reference;
 mod reservation;
 mod scalar_funding;
 mod text;
+mod text_compare;
 mod v2_funded;
 mod value;
 mod value_funding;
@@ -353,6 +354,10 @@ pub use rational_unretained::{
 };
 pub use reference::ObjectReference;
 pub use reservation::{Reservation, ReservationDenied};
+pub use text_compare::{
+    compare_text_v2, compare_text_v2_schedule, compare_text_v2_with_funding, TextCompareV2Error,
+    TextCompareV2Schedule,
+};
 pub use text::{
     admit_text, admit_text_reserved, admit_text_v2, compare_text, compare_text_with_funding,
     text_from_str_with_funding, EmptyTextBounds, InvalidUtf8, NormalizationForm, Text,
