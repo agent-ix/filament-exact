@@ -1031,6 +1031,89 @@ impl Integer {
         Self::from_limbs(negative, out, reservation)
     }
 
+    /// Multiply one contiguous range of canonical u32 cross-product updates
+    /// into an already initialized result buffer. The caller owns the logical
+    /// grant for the range and chooses the block boundaries.
+    #[implements("FR-371-AC-1")]
+    pub(crate) fn multiply_row_major_block(
+        left: &Self,
+        right: &Self,
+        output: &mut [u32],
+        update_start: usize,
+        update_end: usize,
+        mut carry: u64,
+    ) -> u64 {
+        let left = left.magnitude();
+        let right = right.magnitude();
+        let (left, right) = (left.as_slice(), right.as_slice());
+        let (n, m) = (left.len().max(1), right.len().max(1));
+        debug_assert!(update_start <= update_end);
+        debug_assert!(update_end <= n.saturating_mul(m));
+
+        for update in update_start..update_end {
+            let row = update / m;
+            let column = update % m;
+            if column == 0 {
+                carry = 0;
+            }
+            let left_digit = left.get(row).copied().unwrap_or(0);
+            let right_digit = right.get(column).copied().unwrap_or(0);
+            let position = row + column;
+            let total = u64::from(left_digit) * u64::from(right_digit)
+                + u64::from(output[position])
+                + carry;
+            output[position] = total as u32;
+            carry = total >> 32;
+            if column + 1 == m {
+                output[row + m] = carry as u32;
+                carry = 0;
+            }
+        }
+        carry
+    }
+
+    /// Update the normalized result length from one bounded finish slice.
+    #[implements("FR-371-AC-1")]
+    pub(crate) fn normalized_multiply_len_block(
+        output: &[u32],
+        start: usize,
+        end: usize,
+        previous: usize,
+    ) -> usize {
+        output[start..end]
+            .iter()
+            .rposition(|digit| *digit != 0)
+            .map_or(previous, |index| previous.max(start + index + 1))
+    }
+
+    /// Retain a completed scheduled multiply's initialized digit buffer.
+    #[implements("FR-371-AC-1")]
+    pub(crate) fn from_scheduled_multiply(
+        negative: bool,
+        output: Vec<u32>,
+    ) -> Result<Self, IntegerReserveError> {
+        debug_assert!(output.is_empty() || output.last().is_some_and(|digit| *digit != 0));
+        if output.len() <= 4 {
+            let magnitude = output
+                .iter()
+                .rev()
+                .fold(0_u128, |value, limb| (value << 32) | u128::from(*limb));
+            let signed = if negative {
+                0_i128.checked_sub_unsigned(magnitude)
+            } else {
+                i128::try_from(magnitude).ok()
+            };
+            if let Some(value) = signed {
+                return Ok(Self::small128(value));
+            }
+        }
+        Ok(Self(IntegerRepr::LargeDigits {
+            sign: if negative { Sign::Minus } else { Sign::Plus },
+            limbs: output,
+            cache: once_cell::race::OnceBox::new(),
+        }))
+    }
+
     /// The quotient rounded toward zero, asking `reservation` for the full size
     /// of each limb block (divisor work copy, dividend work copy and quotient,
     /// each a whole number of 64-bit digits) before requesting it. Divisibility

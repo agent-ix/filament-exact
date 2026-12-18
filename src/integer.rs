@@ -1672,9 +1672,11 @@ impl core::hash::Hash for IntegerInterval {
 #[cfg(test)]
 mod tests {
     use alloc::string::ToString;
+    use alloc::vec::Vec;
     use core::str::FromStr;
 
     use ix_trace_rs::trace;
+    use num_traits::One;
 
     use super::*;
 
@@ -1696,6 +1698,75 @@ mod tests {
                 panic!("expected an inline value")
             }
         }
+    }
+
+    fn scheduled_multiply_with_physical_width(
+        left: &Integer,
+        right: &Integer,
+        physical_width: usize,
+    ) -> Integer {
+        let n = usize::try_from(left.magnitude_bits())
+            .unwrap()
+            .div_ceil(32)
+            .max(1);
+        let m = usize::try_from(right.magnitude_bits())
+            .unwrap()
+            .div_ceil(32)
+            .max(1);
+        let a = n + m + 1;
+        let mut output = Vec::new();
+        output.try_reserve_exact(a).unwrap();
+        output.resize(a, 0);
+
+        let updates = n * m;
+        let mut carry = 0;
+        for logical_start in (0..updates).step_by(256) {
+            let logical_end = (logical_start + 256).min(updates);
+            for physical_start in (logical_start..logical_end).step_by(physical_width) {
+                let physical_end = (physical_start + physical_width).min(logical_end);
+                carry = Integer::multiply_row_major_block(
+                    left,
+                    right,
+                    &mut output,
+                    physical_start,
+                    physical_end,
+                    carry,
+                );
+            }
+        }
+
+        let mut normalized_len = 0;
+        for logical_start in (0..a).step_by(256) {
+            let logical_end = (logical_start + 256).min(a);
+            for physical_start in (logical_start..logical_end).step_by(physical_width) {
+                let physical_end = (physical_start + physical_width).min(logical_end);
+                normalized_len = Integer::normalized_multiply_len_block(
+                    &output,
+                    physical_start,
+                    physical_end,
+                    normalized_len,
+                );
+            }
+        }
+
+        output.truncate(normalized_len);
+        Integer::from_scheduled_multiply(left.is_negative() ^ right.is_negative(), output).unwrap()
+    }
+
+    #[trace("FR-371-AC-1")]
+    #[test]
+    fn scheduled_row_major_product_is_independent_of_physical_chunk_width() {
+        let left_big = (BigInt::one() << 640_u32) + BigInt::from(12_345_u32);
+        let right_big = (BigInt::one() << 608_u32) + BigInt::from(987_u32);
+        let left = Integer::from_big(left_big.clone());
+        let right = Integer::from_big(right_big.clone());
+        let expected = left_big * right_big;
+
+        let narrow = scheduled_multiply_with_physical_width(&left, &right, 1);
+        let wide = scheduled_multiply_with_physical_width(&left, &right, 256);
+
+        assert_eq!(narrow.as_big(), &expected);
+        assert_eq!(wide, narrow);
     }
 
     #[trace("FR-418-AC-2", "FR-418-AC-11")]

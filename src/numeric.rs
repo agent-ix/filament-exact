@@ -14,14 +14,20 @@
 //! already-computed `Ordering`, so exposing it exposes no unmetered
 //! computation.
 
+use alloc::vec::Vec;
 use core::cmp::Ordering;
 use ix_trace_rs::implements;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::verus_spec;
 
 use crate::accounting::{Charge, ChargePoint, LimitKind, Meter, UnitsCharge};
+use crate::accounting_v2::{
+    AdmissionResult, BulkPhase, Cursor, EventDescriptor, EventKind, EventLocus, GrantRequest,
+    PreflightOutcome, PreflightStop,
+};
 use crate::decimal::Decimal;
 use crate::integer::{Integer, IntegerInterval};
+use crate::location::Location;
 use crate::outcome::{Outcome, Refusal, Stop, Undefined};
 use crate::rational::{Rational, RationalDomain};
 
@@ -375,6 +381,343 @@ pub enum IntegerArithmetic<'a> {
     Negate(&'a Integer),
 }
 
+/// Failure of the unpublished v2 integer multiply adapter.
+#[doc(hidden)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum IntegerV2Error {
+    /// A logical grant, cancellation or cursor-shape failure stopped execution.
+    Admission(AdmissionResult),
+    /// Pre-route cancellation, shape, or semantic-size checks stopped execution.
+    Preflight(PreflightStop),
+    /// Cancellation was observed during a bounded physical chunk. The fixed
+    /// descriptor remains available through the cursor's pending/evidence API.
+    CancellationObserved,
+    /// The selected cursor was not positioned at this schedule's expected event.
+    CursorMismatch {
+        expected: EventKind,
+        expected_phase_block: Option<u64>,
+        actual: EventKind,
+        actual_phase_block: Option<u64>,
+    },
+    /// The private exact kernel or output-buffer allocation returned its
+    /// existing typed physical failure; paid state remains readable from Cursor.
+    Kernel(crate::integer::IntegerReserveError),
+    /// The checked reference envelope cannot be represented by host counters.
+    SizeOverflow,
+    /// Physical polling width must be in 1..=256.
+    InvalidPhysicalChunkWidth,
+}
+
+/// Evaluate an integer product under the hidden v2 policy.
+///
+/// The caller provides the one selected v2 cursor and the checked operator
+/// location. Existing v1 arithmetic remains on `evaluate_integer_arithmetic`.
+#[doc(hidden)]
+pub fn evaluate_integer_multiply_v2(
+    left: &Integer,
+    right: &Integer,
+    cursor: &mut Cursor<'_>,
+    location: &Location,
+) -> Result<Integer, IntegerV2Error> {
+    evaluate_integer_multiply_v2_with_chunk_width(left, right, cursor, location, 256)
+}
+
+fn evaluate_integer_multiply_v2_with_chunk_width(
+    left: &Integer,
+    right: &Integer,
+    cursor: &mut Cursor<'_>,
+    location: &Location,
+    physical_chunk_width: usize,
+) -> Result<Integer, IntegerV2Error> {
+    evaluate_integer_multiply_v2_with_allocator(
+        left,
+        right,
+        cursor,
+        location,
+        physical_chunk_width,
+        || {},
+        |digits| {
+            let mut output = Vec::new();
+            output.try_reserve_exact(digits).map_err(|_| ())?;
+            Ok(output)
+        },
+    )
+}
+
+fn evaluate_integer_multiply_v2_with_allocator(
+    left: &Integer,
+    right: &Integer,
+    cursor: &mut Cursor<'_>,
+    location: &Location,
+    physical_chunk_width: usize,
+    after_capacity_grants: impl FnOnce(),
+    allocate: impl FnOnce(usize) -> Result<Vec<u32>, ()>,
+) -> Result<Integer, IntegerV2Error> {
+    macro_rules! grant_or_return {
+        ($grant:expr) => {
+            match $grant {
+                Ok(()) => {}
+                Err(error) => return Err(error),
+            }
+        };
+    }
+
+    if !(1..=256).contains(&physical_chunk_width) {
+        return Err(IntegerV2Error::InvalidPhysicalChunkWidth);
+    }
+
+    // Zero has one canonical u32 digit for the reference schedule.
+    let left_bits =
+        usize::try_from(left.magnitude_bits()).map_err(|_| IntegerV2Error::SizeOverflow)?;
+    let right_bits =
+        usize::try_from(right.magnitude_bits()).map_err(|_| IntegerV2Error::SizeOverflow)?;
+    let n = left_bits.div_ceil(32).max(1);
+    let m = right_bits.div_ceil(32).max(1);
+    let a = n
+        .checked_add(m)
+        .and_then(|sum| sum.checked_add(1))
+        .ok_or(IntegerV2Error::SizeOverflow)?;
+    let cross_updates = n.checked_mul(m).ok_or(IntegerV2Error::SizeOverflow)?;
+    let envelope = a
+        .checked_mul(2)
+        .and_then(|ends| ends.checked_add(cross_updates))
+        .ok_or(IntegerV2Error::SizeOverflow)?;
+    let capacity_bytes = a
+        .checked_mul(core::mem::size_of::<u32>())
+        .ok_or(IntegerV2Error::SizeOverflow)?;
+    let bulk = envelope > 256 || capacity_bytes > 512;
+    let capacity_blocks = capacity_bytes.div_ceil(512);
+    let init_blocks = a.div_ceil(256);
+    let cross_blocks = cross_updates.div_ceil(256);
+    let finish_blocks = a.div_ceil(256);
+
+    grant_or_return!(grant_v2_multiply_event(
+        cursor,
+        location,
+        EventKind::Span,
+        None,
+        if bulk && capacity_blocks > 0 {
+            EventKind::BulkCapacity(BulkPhase::MultiplyCapacity)
+        } else if bulk {
+            EventKind::BulkCompute(BulkPhase::MultiplyInitialization)
+        } else {
+            EventKind::Span
+        },
+        bulk.then_some(0),
+        !bulk,
+    ));
+
+    if bulk {
+        for block in 0..capacity_blocks {
+            let next = if block + 1 < capacity_blocks {
+                EventKind::BulkCapacity(BulkPhase::MultiplyCapacity)
+            } else {
+                EventKind::BulkCompute(BulkPhase::MultiplyInitialization)
+            };
+            let next_block = (block + 1 < capacity_blocks)
+                .then_some(block + 1)
+                .or(Some(0));
+            grant_or_return!(grant_v2_multiply_event(
+                cursor,
+                location,
+                EventKind::BulkCapacity(BulkPhase::MultiplyCapacity),
+                Some(block),
+                next,
+                next_block,
+                false,
+            ));
+        }
+    }
+
+    // Capacity is fully paid, but the value buffer has not been requested yet.
+    // If cancellation arrived during the capacity sequence, publish the fixed
+    // next descriptor without performing physical allocation.
+    after_capacity_grants();
+    grant_or_return!(observe_v2_multiply_cancellation(cursor));
+
+    let mut output = allocate(a).map_err(|_| {
+        IntegerV2Error::Kernel(crate::integer::IntegerReserveError::Allocation {
+            requested: capacity_bytes,
+        })
+    })?;
+
+    for block in 0..init_blocks {
+        if bulk {
+            let next = if block + 1 < init_blocks {
+                (
+                    EventKind::BulkCompute(BulkPhase::MultiplyInitialization),
+                    Some(block + 1),
+                )
+            } else if cross_blocks > 0 {
+                (
+                    EventKind::BulkCompute(BulkPhase::MultiplyCrossProduct),
+                    Some(0),
+                )
+            } else if finish_blocks > 0 {
+                (EventKind::BulkCompute(BulkPhase::MultiplyFinish), Some(0))
+            } else {
+                (EventKind::Span, None)
+            };
+            grant_v2_multiply_event(
+                cursor,
+                location,
+                EventKind::BulkCompute(BulkPhase::MultiplyInitialization),
+                Some(block),
+                next.0,
+                next.1,
+                false,
+            )?;
+        }
+        let start = block * 256;
+        let end = (start + 256).min(a);
+        for chunk_start in (start..end).step_by(physical_chunk_width) {
+            let chunk_end = (chunk_start + physical_chunk_width).min(end);
+            output.extend(core::iter::repeat_n(0, chunk_end - chunk_start));
+            grant_or_return!(observe_v2_multiply_cancellation(cursor));
+        }
+    }
+
+    let mut carry = 0_u64;
+    for block in 0..cross_blocks {
+        let next = if block + 1 < cross_blocks {
+            (
+                EventKind::BulkCompute(BulkPhase::MultiplyCrossProduct),
+                Some(block + 1),
+            )
+        } else if finish_blocks > 0 {
+            (EventKind::BulkCompute(BulkPhase::MultiplyFinish), Some(0))
+        } else {
+            (EventKind::Span, None)
+        };
+        if bulk {
+            grant_or_return!(grant_v2_multiply_event(
+                cursor,
+                location,
+                EventKind::BulkCompute(BulkPhase::MultiplyCrossProduct),
+                Some(block),
+                next.0,
+                next.1,
+                false,
+            ));
+        }
+        let start = block * 256;
+        let end = (start + 256).min(cross_updates);
+        for chunk_start in (start..end).step_by(physical_chunk_width) {
+            let chunk_end = (chunk_start + physical_chunk_width).min(end);
+            carry = Integer::multiply_row_major_block(
+                left,
+                right,
+                &mut output,
+                chunk_start,
+                chunk_end,
+                carry,
+            );
+            grant_or_return!(observe_v2_multiply_cancellation(cursor));
+        }
+    }
+
+    let mut normalized_len = 0;
+    for block in 0..finish_blocks {
+        let next = if block + 1 < finish_blocks {
+            (
+                EventKind::BulkCompute(BulkPhase::MultiplyFinish),
+                Some(block + 1),
+            )
+        } else {
+            (EventKind::Span, None)
+        };
+        if bulk {
+            grant_or_return!(grant_v2_multiply_event(
+                cursor,
+                location,
+                EventKind::BulkCompute(BulkPhase::MultiplyFinish),
+                Some(block),
+                next.0,
+                next.1,
+                block + 1 == finish_blocks,
+            ));
+        }
+        let start = block * 256;
+        let end = (start + 256).min(a);
+        for chunk_start in (start..end).step_by(physical_chunk_width) {
+            let chunk_end = (chunk_start + physical_chunk_width).min(end);
+            normalized_len = Integer::normalized_multiply_len_block(
+                &output,
+                chunk_start,
+                chunk_end,
+                normalized_len,
+            );
+            grant_or_return!(observe_v2_multiply_cancellation(cursor));
+        }
+    }
+
+    output.truncate(normalized_len);
+    Integer::from_scheduled_multiply(left.is_negative() ^ right.is_negative(), output)
+        .map_err(IntegerV2Error::Kernel)
+}
+
+fn grant_v2_multiply_event(
+    cursor: &mut Cursor<'_>,
+    location: &Location,
+    kind: EventKind,
+    phase_block: Option<usize>,
+    next_kind: EventKind,
+    next_phase_block: Option<usize>,
+    settlement: bool,
+) -> Result<(), IntegerV2Error> {
+    let pending = cursor.pending();
+    if pending.kind != kind || pending.phase_block != phase_block.map(|block| block as u64) {
+        return Err(IntegerV2Error::CursorMismatch {
+            expected: kind,
+            expected_phase_block: phase_block.map(|block| block as u64),
+            actual: pending.kind,
+            actual_phase_block: pending.phase_block,
+        });
+    }
+    let ordinal = pending.stream_ordinal;
+    let next_ordinal = ordinal.checked_add(1).ok_or(IntegerV2Error::SizeOverflow)?;
+    let descriptor = |kind: EventKind,
+                      stream_ordinal: u64,
+                      phase_block: Option<usize>,
+                      settlement: bool| EventDescriptor {
+        kind,
+        stream_ordinal,
+        phase_block: phase_block.map(|block| block as u64),
+        locus: if settlement {
+            EventLocus::Settlement(location.clone())
+        } else {
+            EventLocus::Checked(location.clone())
+        },
+    };
+    let event = descriptor(kind, ordinal, phase_block, false);
+    let next_pending = descriptor(next_kind, next_ordinal, next_phase_block, settlement);
+    let request = GrantRequest {
+        event,
+        next_pending,
+        work: 1,
+        results: 0,
+        projection: 0,
+        sizes: Vec::new(),
+    };
+    let token = match cursor.preflight(request) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stopped) => return Err(IntegerV2Error::Preflight(stopped)),
+    };
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(()),
+        stopped => Err(IntegerV2Error::Admission(stopped)),
+    }
+}
+
+fn observe_v2_multiply_cancellation(cursor: &mut Cursor<'_>) -> Result<(), IntegerV2Error> {
+    if let Some(cancelled) = cursor.observe_cancellation() {
+        let _ = cancelled;
+        Err(IntegerV2Error::CancellationObserved)
+    } else {
+        Ok(())
+    }
+}
+
 /// Evaluate integer arithmetic: `integer-arithmetic.operands`,
 /// `integer-arithmetic.arithmetic`, the uncharged membership of an optional
 /// result bound, then `integer-arithmetic.result-retain`.
@@ -725,6 +1068,9 @@ mod tests {
 
     use super::*;
     use crate::accounting::ScalarLimits;
+    use crate::accounting_v2::{PolicySelection, SelectedAccount};
+    use crate::location::{Origin, Role};
+    use crate::node::NodeKey;
 
     fn generous_meter() -> Meter {
         Meter::new(ScalarLimits {
@@ -740,6 +1086,270 @@ mod tests {
             result_units: u64::MAX,
             projection_bytes: u64::MAX,
         })
+    }
+
+    fn v2_limits(work: u64) -> ScalarLimits {
+        ScalarLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+            work_units: work,
+            result_units: u64::MAX,
+            projection_bytes: u64::MAX,
+        }
+    }
+
+    fn v2_location() -> Location {
+        Location::new(
+            NodeKey::fixture(1),
+            Origin::new(Role::from("expression"), 0),
+        )
+    }
+
+    fn v2_multiply_cursor(work: u64) -> (SelectedAccount, Location) {
+        let location = v2_location();
+        let account = SelectedAccount::select(
+            PolicySelection::V2,
+            v2_limits(work),
+            EventDescriptor {
+                kind: EventKind::Span,
+                stream_ordinal: 0,
+                phase_block: None,
+                locus: EventLocus::Checked(location.clone()),
+            },
+        )
+        .unwrap();
+        (account, location)
+    }
+
+    fn limb_sized_integer(limbs: usize) -> (Integer, num_bigint::BigInt) {
+        use num_traits::One;
+
+        let value = (num_bigint::BigInt::one() << (limbs * 32)) - 1_u32;
+        (Integer::from_big(value.clone()), value)
+    }
+
+    #[test]
+    #[trace("FR-371-AC-1")]
+    fn v2_multiply_ordinary_exact_and_one_short_grants_are_atomic() {
+        let left = Integer::from(7_i64);
+        let right = Integer::from(-9_i64);
+        let mut exact_account = v2_multiply_cursor(1).0;
+        let mut exact_cursor = exact_account.cursor();
+        let exact = evaluate_integer_multiply_v2(&left, &right, &mut exact_cursor, &v2_location())
+            .expect("one ordinary span grant admits the entire bounded envelope");
+        assert_eq!(exact, Integer::from(-63_i64));
+        assert_eq!(
+            exact_cursor.snapshot().consumed(LimitKind::WorkUnits),
+            Some(1)
+        );
+        assert_eq!(exact_cursor.pending().kind, EventKind::Span);
+        assert_eq!(exact_cursor.pending().stream_ordinal, 1);
+
+        let mut short_account = v2_multiply_cursor(0).0;
+        let mut short_cursor = short_account.cursor();
+        let failure =
+            evaluate_integer_multiply_v2(&left, &right, &mut short_cursor, &v2_location())
+                .unwrap_err();
+        let IntegerV2Error::Admission(AdmissionResult::Denied(denial)) = failure else {
+            panic!("one-short ordinary grant must deny before returning a value");
+        };
+        assert_eq!(denial.denied.limit, 0);
+        assert_eq!(denial.denied.consumed, 0);
+        assert_eq!(denial.event.kind, EventKind::Span);
+        assert_eq!(short_cursor.pending().stream_ordinal, 0);
+    }
+
+    #[test]
+    #[trace("FR-371-AC-1")]
+    fn v2_multiply_bulk_exact_and_one_short_capacity_grants_are_atomic() {
+        // A=30, n*m=208, envelope=268 and capacity=120 bytes: one span,
+        // one capacity, one initialization, one cross-product, one finish.
+        let (left, _) = limb_sized_integer(13);
+        let (right, _) = limb_sized_integer(16);
+        let mut exact_account = v2_multiply_cursor(5).0;
+        let mut exact_cursor = exact_account.cursor();
+        let product =
+            evaluate_integer_multiply_v2(&left, &right, &mut exact_cursor, &v2_location())
+                .expect("exact schedule grant count admits the full product");
+        assert_eq!(product.as_big(), &(left.as_big() * right.as_big()));
+        assert_eq!(
+            exact_cursor.snapshot().consumed(LimitKind::WorkUnits),
+            Some(5)
+        );
+        assert_eq!(exact_cursor.pending().kind, EventKind::Span);
+        assert_eq!(exact_cursor.pending().stream_ordinal, 5);
+
+        let mut short_capacity = v2_multiply_cursor(1).0;
+        let mut short_cursor = short_capacity.cursor();
+        let failure =
+            evaluate_integer_multiply_v2(&left, &right, &mut short_cursor, &v2_location())
+                .unwrap_err();
+        let IntegerV2Error::Admission(AdmissionResult::Denied(denial)) = failure else {
+            panic!("capacity grant must be denied before output allocation");
+        };
+        assert_eq!(
+            denial.event.kind,
+            EventKind::BulkCapacity(BulkPhase::MultiplyCapacity)
+        );
+        assert_eq!(denial.event.phase_block, Some(0));
+        assert_eq!(denial.denied.consumed, 1);
+        assert_eq!(
+            short_cursor.snapshot().consumed(LimitKind::WorkUnits),
+            Some(1)
+        );
+        assert_eq!(short_cursor.pending().phase_block, Some(0));
+    }
+
+    #[test]
+    #[trace("FR-371-AC-1")]
+    fn v2_multiply_schedule_is_invariant_to_physical_chunk_width() {
+        let (left, left_big) = limb_sized_integer(13);
+        let (right, right_big) = limb_sized_integer(16);
+        let (mut narrow_account, location) = v2_multiply_cursor(5);
+        let mut narrow_cursor = narrow_account.cursor();
+        let narrow = evaluate_integer_multiply_v2_with_chunk_width(
+            &left,
+            &right,
+            &mut narrow_cursor,
+            &location,
+            1,
+        )
+        .unwrap();
+        let (mut wide_account, location) = v2_multiply_cursor(5);
+        let mut wide_cursor = wide_account.cursor();
+        let wide = evaluate_integer_multiply_v2_with_chunk_width(
+            &left,
+            &right,
+            &mut wide_cursor,
+            &location,
+            256,
+        )
+        .unwrap();
+        assert_eq!(narrow.as_big(), &(left_big * right_big));
+        assert_eq!(wide, narrow);
+        assert_eq!(
+            narrow_cursor.snapshot().consumed(LimitKind::WorkUnits),
+            wide_cursor.snapshot().consumed(LimitKind::WorkUnits)
+        );
+        assert_eq!(narrow_cursor.pending(), wide_cursor.pending());
+    }
+
+    #[test]
+    #[trace("FR-371-AC-1")]
+    fn v2_multiply_allocation_failure_keeps_only_the_paid_capacity_prefix() {
+        let (left, _) = limb_sized_integer(13);
+        let (right, _) = limb_sized_integer(16);
+        let (mut account, location) = v2_multiply_cursor(5);
+        let mut cursor = account.cursor();
+        let failure = evaluate_integer_multiply_v2_with_allocator(
+            &left,
+            &right,
+            &mut cursor,
+            &location,
+            256,
+            || {},
+            |_| Err(()),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            failure,
+            IntegerV2Error::Kernel(crate::integer::IntegerReserveError::Allocation {
+                requested: 120
+            })
+        ));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(2));
+        assert_eq!(
+            cursor.pending().kind,
+            EventKind::BulkCompute(BulkPhase::MultiplyInitialization)
+        );
+        assert_eq!(cursor.pending().phase_block, Some(0));
+    }
+
+    #[test]
+    #[trace("FR-371-AC-1")]
+    fn v2_multiply_cancellation_after_capacity_grant_reports_next_init_block() {
+        use crate::{Cancel, CancelCause};
+
+        let (left, _) = limb_sized_integer(13);
+        let (right, _) = limb_sized_integer(16);
+        let cancel = Cancel::new();
+        let (account, location) = v2_multiply_cursor(5);
+        let mut account = account.with_cancel(cancel.clone());
+        let mut cursor = account.cursor();
+        let failure = evaluate_integer_multiply_v2_with_allocator(
+            &left,
+            &right,
+            &mut cursor,
+            &location,
+            256,
+            || cancel.cancel(CancelCause::Requested),
+            |_| panic!("allocation must not run after cancellation is observed"),
+        )
+        .unwrap_err();
+        let IntegerV2Error::CancellationObserved = failure else {
+            panic!("cancellation must stop at the next ungranted phase block");
+        };
+        let evidence = cursor.observe_cancellation().unwrap();
+        assert_eq!(evidence.cause, CancelCause::Requested);
+        assert_eq!(evidence.paid.consumed(LimitKind::WorkUnits), Some(2));
+        assert_eq!(
+            evidence.pending.kind,
+            EventKind::BulkCompute(BulkPhase::MultiplyInitialization)
+        );
+        assert_eq!(evidence.pending.phase_block, Some(0));
+    }
+
+    #[test]
+    #[trace("FR-371-AC-1")]
+    fn v2_multiply_1000_by_1000_exact_and_one_short_finish_grants() {
+        let (left, left_big) = limb_sized_integer(1000);
+        let (right, right_big) = limb_sized_integer(1000);
+        let location = v2_location();
+
+        // One span, 16 capacity, 8 initialization, 3,907 cross-product, and
+        // 8 finish grants make the exact schedule 3,940 W.
+        let (mut exact_account, _) = v2_multiply_cursor(3940);
+        let mut exact_cursor = exact_account.cursor();
+        let exact = evaluate_integer_multiply_v2(&left, &right, &mut exact_cursor, &location)
+            .expect("the exact 3,940-event grant admits the full product");
+        assert_eq!(exact.as_big(), &(left_big * right_big));
+        assert_eq!(
+            exact_cursor.snapshot().consumed(LimitKind::WorkUnits),
+            Some(3940)
+        );
+        assert_eq!(exact_cursor.pending().kind, EventKind::Span);
+        assert_eq!(exact_cursor.pending().phase_block, None);
+        assert_eq!(
+            exact_cursor.pending().locus,
+            EventLocus::Settlement(location.clone())
+        );
+
+        let (mut short_account, _) = v2_multiply_cursor(3939);
+        let mut short_cursor = short_account.cursor();
+        let failure =
+            evaluate_integer_multiply_v2(&left, &right, &mut short_cursor, &location).unwrap_err();
+        let IntegerV2Error::Admission(AdmissionResult::Denied(denial)) = failure else {
+            panic!("one-short 1000x1000 grant must deny the final finish event");
+        };
+        assert_eq!(
+            denial.event.kind,
+            EventKind::BulkCompute(BulkPhase::MultiplyFinish)
+        );
+        assert_eq!(denial.event.phase_block, Some(7));
+        assert_eq!(denial.denied.limit, 3939);
+        assert_eq!(denial.denied.consumed, 3939);
+        assert_eq!(
+            short_cursor.snapshot().consumed(LimitKind::WorkUnits),
+            Some(3939)
+        );
+        assert_eq!(short_cursor.pending().kind, denial.event.kind);
+        assert_eq!(short_cursor.pending().phase_block, Some(7));
     }
 
     #[test]
