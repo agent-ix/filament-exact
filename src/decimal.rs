@@ -804,6 +804,43 @@ pub fn integer_to_decimal_v2_with_funding<E>(
     value: &Integer,
     target: &DecimalType,
     cursor: &mut Cursor<'_>,
+    pending_for: impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<DecimalResult>, crate::V2Funded<E, DecimalV2Error>> {
+    integer_to_decimal_with(value, target, true, cursor, pending_for, before)
+}
+
+/// [`integer_to_decimal_v2_with_funding`] without the result retention: the
+/// same census, size gate and scale-up, and the same refusals, but the chain
+/// ends at the scale-up's last grant and no result unit is consumed. The
+/// Decimal is built on the caller's channel after that grant, and the owner
+/// retains it once, at the ordinal the cursor is then pending at.
+///
+/// Ordinals: the retaining route's retention grant sits at the cursor's
+/// pending ordinal after the scale-up, so on completion this route leaves the
+/// cursor exactly one ordinal before where the retaining one ends, and the
+/// owner's retention takes the ordinal the retaining route's would have.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-4")]
+#[allow(clippy::result_large_err)]
+pub fn integer_to_decimal_unretained_v2_with_funding<E>(
+    value: &Integer,
+    target: &DecimalType,
+    cursor: &mut Cursor<'_>,
+    pending_for: impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<DecimalResult>, crate::V2Funded<E, DecimalV2Error>> {
+    integer_to_decimal_with(value, target, false, cursor, pending_for, before)
+}
+
+/// The chain of both integer entries: census, the one size gate, the scale-up,
+/// then the retention grant when `retain`, then the build.
+#[allow(clippy::result_large_err)]
+fn integer_to_decimal_with<E>(
+    value: &Integer,
+    target: &DecimalType,
+    retain: bool,
+    cursor: &mut Cursor<'_>,
     mut pending_for: impl FnMut(u64) -> EventDescriptor,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<DecimalResult>, crate::V2Funded<E, DecimalV2Error>> {
@@ -812,7 +849,9 @@ pub fn integer_to_decimal_v2_with_funding<E>(
     let sizes = decimal_scaled_sizes(value, digits, scale, cursor, before)?;
     decimal_grant(cursor, &mut pending_for, 0, sizes.clone())?;
     let coefficient = decimal_scale_up(value, scale, cursor, &mut pending_for, before)?;
-    decimal_grant(cursor, &mut pending_for, 1, sizes)?;
+    if retain {
+        decimal_grant(cursor, &mut pending_for, 1, sizes)?;
+    }
     let representation = DecimalRepresentation::new(coefficient, target.min_scale());
     let value = Decimal::from_representation_funded(representation, &mut Funding::new(before))
         .map_err(decimal_funding_failure)?;
@@ -919,6 +958,48 @@ pub fn round_decimal_v2_with_funding<E>(
     value: &Decimal,
     target: &DecimalType,
     cursor: &mut Cursor<'_>,
+    pending_for: impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<DecimalResult>, crate::V2Funded<E, DecimalV2Error>> {
+    round_decimal_with(value, target, true, cursor, pending_for, before)
+}
+
+/// [`round_decimal_v2_with_funding`] without the result retention: the same
+/// census, size gate, scale change, loss, refusals and domain check, but the
+/// chain ends at the last of those grants and no result unit is consumed. The
+/// Decimal is built on the caller's channel after that grant, and the owner
+/// retains it once, at the ordinal the cursor is then pending at.
+///
+/// Ordinals: the retaining route's retention grant sits at the cursor's
+/// pending ordinal after the domain check. When the scale grows or stays, the
+/// retention is the only grant after that check, so on completion this route
+/// leaves the cursor exactly one ordinal before where the retaining one ends.
+/// When the scale is reduced, the retaining route first counts the digits of
+/// the rounded coefficient, two grants that exist only to size its retention;
+/// this route makes neither, and ends three ordinals before it. A refusal ends
+/// at the same ordinal as the retaining route's, which never reaches either.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-11")]
+#[allow(clippy::result_large_err)]
+pub fn round_decimal_unretained_v2_with_funding<E>(
+    value: &Decimal,
+    target: &DecimalType,
+    cursor: &mut Cursor<'_>,
+    pending_for: impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<DecimalResult>, crate::V2Funded<E, DecimalV2Error>> {
+    round_decimal_with(value, target, false, cursor, pending_for, before)
+}
+
+/// The chain of both rounding entries: census, the one size gate, the scale
+/// change with its loss, the refusals and domain check, then the retention
+/// grant when `retain`, then the build.
+#[allow(clippy::result_large_err)]
+fn round_decimal_with<E>(
+    value: &Decimal,
+    target: &DecimalType,
+    retain: bool,
+    cursor: &mut Cursor<'_>,
     mut pending_for: impl FnMut(u64) -> EventDescriptor,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<DecimalResult>, crate::V2Funded<E, DecimalV2Error>> {
@@ -986,8 +1067,12 @@ pub fn round_decimal_v2_with_funding<E>(
         return Ok(Outcome::Refused(refusal));
     }
 
+    if !retain {
+        let result = decimal_build_placed(rounded, loss, target, before)?;
+        return Ok(Outcome::Completed(result));
+    }
     // An expanded coefficient has the digits its first grant admitted; a
-    // reduced one is counted.
+    // reduced one is counted, for the retention's size gate alone.
     let digits = if target_scale >= input_scale {
         input_digits
             .checked_add(expansion)
