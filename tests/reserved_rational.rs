@@ -2,9 +2,13 @@
 //! Reserved Rational construction (FR-416), with independent BigInt arithmetic
 //! and allocator measurements outside fixture and oracle construction.
 
+use filament_exact::accounting_v2::{
+    AdmissionResult, BulkPhase, EventDescriptor, EventKind, EventLocus, PreflightStop,
+    SelectedAccount,
+};
 use filament_exact::{
-    Integer, IntegerReserveError, Rational, RationalReserveError, Reservation, ReservationDenied,
-    ZeroDenominator,
+    Integer, IntegerReserveError, LimitKind, Rational, RationalReserveError, RationalV2Error,
+    Reservation, ReservationDenied, ScalarLimits, ZeroDenominator,
 };
 use ix_trace_rs::trace;
 use num_bigint::BigInt;
@@ -250,21 +254,36 @@ fn every_real_allocation_is_reserved_and_each_denial_releases_temporaries() {
 
 #[test]
 #[trace("FR-416-AC-2", "FR-416-AC-4", "FR-418-AC-9")]
-fn v2_euclidean_kernel_matches_v1_canonicalization_without_changing_it() {
+fn v2_euclidean_kernel_returns_reduced_canonical_values() {
     let factor = (BigInt::one() << 384_usize) + BigInt::from(29);
     let cases = [
-        (BigInt::from(0), BigInt::from(-21)),
-        (factor.clone(), &factor + 1),
-        (&factor * 35_u32, &factor * 77_u32),
-        (-(&factor * 35_u32), -(&factor * 77_u32)),
+        (
+            BigInt::from(0),
+            BigInt::from(-21),
+            BigInt::from(0),
+            BigInt::from(1),
+        ),
+        (factor.clone(), &factor + 1, factor.clone(), &factor + 1),
+        (
+            &factor * 35_u32,
+            &factor * 77_u32,
+            BigInt::from(5),
+            BigInt::from(11),
+        ),
+        (
+            -(&factor * 35_u32),
+            -(&factor * 77_u32),
+            BigInt::from(5),
+            BigInt::from(11),
+        ),
     ];
 
-    for (numerator, denominator) in cases {
+    for (numerator, denominator, expected_numerator, expected_denominator) in cases {
         let (n, d) = (integer(&numerator), integer(&denominator));
-        let v1 = Rational::new(n.clone(), d.clone()).expect("v1 canonical value");
         let v2 = Rational::new_v2_reserved(&n, &d, &mut Provision::new(usize::MAX))
-            .expect("v2 reference kernel value");
-        assert_eq!(v2, v1);
+            .expect("reference Euclidean kernel value");
+        assert_eq!(v2.numerator(), &integer(&expected_numerator));
+        assert_eq!(v2.denominator(), &integer(&expected_denominator));
     }
 
     let zero = Integer::zero();
@@ -282,10 +301,135 @@ fn v2_euclidean_kernel_matches_v1_canonicalization_without_changing_it() {
 fn v2_rational_gcd_envelope_uses_checked_256_slot_blocks() {
     assert_eq!(Rational::v2_gcd_work_units(0), Some(2));
     assert_eq!(Rational::v2_gcd_work_units(1), Some(2));
+    assert_eq!(Rational::v2_gcd_capacity_bytes(1), Some(152));
     let b = 1_000_u64;
     let slots = 64_u64 * (b + 1) * (b + 1) * (b + 1);
     assert_eq!(Rational::v2_gcd_work_units(b), Some(slots.div_ceil(256)));
     assert_eq!(Rational::v2_gcd_work_units(u64::MAX), None);
+    assert_eq!(Rational::v2_gcd_capacity_bytes(u64::MAX), None);
+}
+
+fn rational_gcd_event(block: u64) -> EventDescriptor {
+    EventDescriptor {
+        kind: EventKind::BulkCapacity(BulkPhase::RationalGcd),
+        stream_ordinal: block,
+        phase_block: Some(block),
+        locus: EventLocus::RoutePosition {
+            route: 9,
+            ordinal: block,
+        },
+    }
+}
+
+fn rational_limits(work: u64, results: u64) -> ScalarLimits {
+    ScalarLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+        work_units: work,
+        result_units: results,
+        projection_bytes: u64::MAX,
+    }
+}
+
+#[test]
+#[trace("FR-416-AC-2", "FR-416-AC-4", "FR-418-AC-2", "FR-418-AC-9")]
+fn v2_rational_cursor_admits_capacity_compute_and_result_in_order() {
+    let one = Integer::one();
+    let expected_next = EventDescriptor {
+        kind: EventKind::Span,
+        stream_ordinal: 4,
+        phase_block: None,
+        locus: EventLocus::RoutePosition {
+            route: 9,
+            ordinal: 4,
+        },
+    };
+    let mut account = SelectedAccount::new(rational_limits(3, 1), rational_gcd_event(0))
+        .expect("valid GCD cursor");
+    let mut cursor = account.cursor();
+    let value = Rational::new_v2(
+        &one,
+        &one,
+        &mut cursor,
+        expected_next.clone(),
+        &mut Provision::new(usize::MAX),
+    )
+    .expect("exact capacity, compute, and result grants");
+    assert_eq!(value.numerator(), &one);
+    assert_eq!(value.denominator(), &one);
+    assert_eq!(cursor.snapshot().consumed(LimitKind::IntegerBits), Some(1));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(3));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+    assert_eq!(cursor.pending(), &expected_next);
+
+    let mut account = SelectedAccount::new(rational_limits(2, 1), rational_gcd_event(0))
+        .expect("valid GCD cursor");
+    let mut cursor = account.cursor();
+    assert!(matches!(
+        Rational::new_v2(
+            &one,
+            &one,
+            &mut cursor,
+            expected_next.clone(),
+            &mut Provision::new(usize::MAX),
+        ),
+        Err(RationalV2Error::Admission(AdmissionResult::Denied(_)))
+    ));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(2));
+    assert_eq!(cursor.pending().phase_block, Some(1));
+
+    let mut account = SelectedAccount::new(rational_limits(3, 0), rational_gcd_event(0))
+        .expect("valid GCD cursor");
+    let mut cursor = account.cursor();
+    assert!(matches!(
+        Rational::new_v2(
+            &one,
+            &one,
+            &mut cursor,
+            expected_next,
+            &mut Provision::new(usize::MAX),
+        ),
+        Err(RationalV2Error::Preflight(PreflightStop::Denied(_)))
+    ));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(3));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+}
+
+#[test]
+#[trace("FR-416-AC-4")]
+fn v2_rational_zero_denominator_stops_before_cursor_or_storage() {
+    let huge = integer(&((BigInt::one() << 384_usize) + BigInt::from(29)));
+    let zero = Integer::zero();
+    let mut account = SelectedAccount::new(rational_limits(3, 1), rational_gcd_event(0))
+        .expect("valid GCD cursor");
+    let mut cursor = account.cursor();
+    let mut reservation = Provision::new(usize::MAX);
+    assert!(matches!(
+        Rational::new_v2(
+            &huge,
+            &zero,
+            &mut cursor,
+            EventDescriptor {
+                kind: EventKind::Span,
+                stream_ordinal: 4,
+                phase_block: None,
+                locus: EventLocus::RoutePosition {
+                    route: 9,
+                    ordinal: 4,
+                },
+            },
+            &mut reservation,
+        ),
+        Err(RationalV2Error::ZeroDenominator(_))
+    ));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+    assert_eq!(reservation.attempts, 0);
 }
 
 #[test]

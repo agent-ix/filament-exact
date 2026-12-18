@@ -311,7 +311,8 @@ pub use quantity::{
     QuantityArithmetic, QuantityCarrier, QuantityResultInterval,
 };
 pub use rational::{
-    NonPositiveDenominatorBound, Rational, RationalDomain, RationalReserveError, ZeroDenominator,
+    NonPositiveDenominatorBound, Rational, RationalDomain, RationalReserveError, RationalV2Error,
+    ZeroDenominator,
 };
 pub use reference::ObjectReference;
 pub use reservation::{Reservation, ReservationDenied};

@@ -19,11 +19,15 @@ use core::cmp::Ordering;
 use core::fmt;
 use ix_trace_rs::implements;
 
+use crate::accounting_v2::{
+    AdmissionResult, BulkPhase, Cursor, EventDescriptor, EventKind, GrantRequest, PreflightOutcome,
+    PreflightStop, SizeIncrement,
+};
 use crate::integer::{
     Integer, IntegerDecimalBudget, IntegerInterval, IntegerReserveError, NonZeroInteger,
 };
 use crate::numeric::ArithmeticOperator;
-use crate::reservation::Reservation;
+use crate::reservation::{Reservation, ReservationDenied};
 
 /// A reduced rational: positive denominator, `gcd(numerator, denominator) = 1`,
 /// and zero is exactly `0/1`. Construction is the only way to obtain one.
@@ -48,6 +52,33 @@ pub enum RationalReserveError {
     /// The caller denied storage or the allocator refused an admitted block.
     #[error(transparent)]
     Reserve(#[from] IntegerReserveError),
+}
+
+/// A cursor-based rational normalization stopped before producing a value.
+#[doc(hidden)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RationalV2Error {
+    /// The denominator is zero; no accounting event was committed.
+    ZeroDenominator(ZeroDenominator),
+    /// A logical grant, cancellation or cursor-shape failure stopped execution.
+    Admission(AdmissionResult),
+    /// Pre-route cancellation or semantic-size checks stopped execution.
+    Preflight(PreflightStop),
+    /// Cancellation was observed during a bounded physical chunk.
+    CancellationObserved,
+    /// The cursor is not positioned at the expected rational bulk event.
+    CursorMismatch {
+        expected: EventKind,
+        expected_phase_block: Option<u64>,
+        actual: EventKind,
+        actual_phase_block: Option<u64>,
+    },
+    /// The checked reference envelope cannot be represented by host counters.
+    SizeOverflow,
+    /// The reserved mathematical kernel or physical allocator failed.
+    Kernel(RationalReserveError),
+    /// The kernel requested more canonical scratch capacity than the proved bound.
+    CapacityBoundExceeded,
 }
 
 impl Rational {
@@ -93,9 +124,9 @@ impl Rational {
     /// does not select a logical event locus or commit v2 work grants. A v2
     /// owner must do those steps through its `Cursor` before calling here.
     ///
-    /// This is an unreleased policy-specific entry point. The v1 constructor
-    /// and its current normalization schedule are unchanged.
-    #[doc = "This method is an unstable v2 reference kernel and has no wire guarantee."]
+    /// This is the reservation-only mathematical kernel. Accounted callers
+    /// should use [`Self::new_v2`] so the work envelope and result retention
+    /// are admitted through their canonical cursor.
     #[implements("FR-416-AC-2", "FR-416-AC-4", "FR-418-AC-2", "FR-418-AC-9")]
     pub fn new_v2_reserved(
         numerator: &Integer,
@@ -164,6 +195,129 @@ impl Rational {
             return None;
         };
         Some(rounded / 256)
+    }
+
+    /// Canonical scratch capacity for the v2 Euclidean reference route.
+    ///
+    /// The returned byte count is a total across the operation, so temporary
+    /// buffers released before completion do not reduce it. `None` means the
+    /// conservative bound cannot be represented by the host counters.
+    #[doc = "This planner is part of the unreleased v2 reference policy."]
+    #[implements("FR-416-AC-2", "FR-416-AC-4", "FR-418-AC-9")]
+    pub const fn v2_gcd_capacity_bytes(max_operand_bits: u64) -> Option<u64> {
+        let b = if max_operand_bits == 0 {
+            1
+        } else {
+            max_operand_bits
+        };
+        let limbs = b.div_ceil(32);
+        let digits = limbs.div_ceil(2);
+        let Some(divisions) = b.checked_mul(2) else {
+            return None;
+        };
+        let Some(divisions) = divisions.checked_add(2) else {
+            return None;
+        };
+        let Some(division_digits) = digits.checked_mul(16) else {
+            return None;
+        };
+        let Some(division_bytes) = division_digits.checked_add(16) else {
+            return None;
+        };
+        let Some(division_capacity) = divisions.checked_mul(division_bytes) else {
+            return None;
+        };
+        let Some(abs_capacity) = limbs.checked_mul(8) else {
+            return None;
+        };
+        let Some(sign_limbs) = limbs.checked_add(1) else {
+            return None;
+        };
+        let Some(sign_capacity) = sign_limbs.checked_mul(8) else {
+            return None;
+        };
+        let Some(base_capacity) = abs_capacity.checked_add(sign_capacity) else {
+            return None;
+        };
+        division_capacity.checked_add(base_capacity)
+    }
+
+    /// Reduce borrowed `numerator/denominator` through the caller's one
+    /// accounting cursor. The full size-derived scratch and compute envelopes
+    /// are admitted before entering the value-dependent Euclidean kernel; the
+    /// result-retention event commits only after successful normalization.
+    #[doc(hidden)]
+    #[implements("FR-416-AC-2", "FR-416-AC-4", "FR-418-AC-2", "FR-418-AC-9")]
+    pub fn new_v2(
+        numerator: &Integer,
+        denominator: &Integer,
+        cursor: &mut Cursor<'_>,
+        next_pending: EventDescriptor,
+        reservation: &mut (impl Reservation + ?Sized),
+    ) -> Result<Self, RationalV2Error> {
+        if denominator.is_zero() {
+            return Err(RationalV2Error::ZeroDenominator(ZeroDenominator));
+        }
+
+        let bits = numerator.magnitude_bits().max(denominator.magnitude_bits());
+        let work_blocks = Self::v2_gcd_work_units(bits).ok_or(RationalV2Error::SizeOverflow)?;
+        let capacity_bytes =
+            Self::v2_gcd_capacity_bytes(bits).ok_or(RationalV2Error::SizeOverflow)?;
+        let capacity_blocks = capacity_bytes.div_ceil(512);
+        let capacity_bytes =
+            usize::try_from(capacity_bytes).map_err(|_| RationalV2Error::SizeOverflow)?;
+        let sizes = alloc::vec![SizeIncrement {
+            kind: crate::accounting::LimitKind::IntegerBits,
+            amount: bits,
+        }];
+
+        for block in 0..capacity_blocks {
+            let (next_kind, next_block) = if block + 1 < capacity_blocks {
+                (
+                    EventKind::BulkCapacity(BulkPhase::RationalGcd),
+                    Some(block + 1),
+                )
+            } else {
+                (EventKind::BulkCompute(BulkPhase::RationalGcd), Some(0))
+            };
+            grant_rational_bulk_block(
+                cursor,
+                EventKind::BulkCapacity(BulkPhase::RationalGcd),
+                block,
+                next_kind,
+                next_block,
+                if block == 0 {
+                    sizes.clone()
+                } else {
+                    alloc::vec::Vec::new()
+                },
+            )?;
+        }
+
+        for block in 0..work_blocks {
+            let (next_kind, next_block) = if block + 1 < work_blocks {
+                (
+                    EventKind::BulkCompute(BulkPhase::RationalGcd),
+                    Some(block + 1),
+                )
+            } else {
+                (EventKind::ResultRetention, None)
+            };
+            grant_rational_bulk_block(
+                cursor,
+                EventKind::BulkCompute(BulkPhase::RationalGcd),
+                block,
+                next_kind,
+                next_block,
+                alloc::vec::Vec::new(),
+            )?;
+        }
+
+        let value =
+            run_rational_v2_kernel(numerator, denominator, cursor, reservation, capacity_bytes)?;
+
+        commit_rational_result_retention(cursor, next_pending)?;
+        Ok(value)
     }
 
     /// Normalize borrowed `numerator/denominator`, admitting every temporary
@@ -600,6 +754,179 @@ impl Rational {
     }
 }
 
+fn rational_successor(
+    cursor: &Cursor<'_>,
+    kind: EventKind,
+    phase_block: Option<u64>,
+) -> Result<EventDescriptor, RationalV2Error> {
+    let ordinal = cursor
+        .pending()
+        .stream_ordinal
+        .checked_add(1)
+        .ok_or(RationalV2Error::SizeOverflow)?;
+    Ok(EventDescriptor {
+        kind,
+        stream_ordinal: ordinal,
+        phase_block,
+        locus: cursor.pending().locus.clone(),
+    })
+}
+
+fn grant_rational_bulk_block(
+    cursor: &mut Cursor<'_>,
+    expected: EventKind,
+    block: u64,
+    next_kind: EventKind,
+    next_block: Option<u64>,
+    sizes: alloc::vec::Vec<SizeIncrement>,
+) -> Result<(), RationalV2Error> {
+    let pending = cursor.pending();
+    if pending.kind != expected || pending.phase_block != Some(block) {
+        return Err(RationalV2Error::CursorMismatch {
+            expected,
+            expected_phase_block: Some(block),
+            actual: pending.kind,
+            actual_phase_block: pending.phase_block,
+        });
+    }
+    let next_pending = rational_successor(cursor, next_kind, next_block)?;
+    let token = match cursor.preflight(GrantRequest {
+        event: pending.clone(),
+        next_pending,
+        work: 1,
+        results: 0,
+        projection: 0,
+        sizes,
+    }) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stopped) => return Err(RationalV2Error::Preflight(stopped)),
+    };
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(()),
+        stopped => Err(RationalV2Error::Admission(stopped)),
+    }
+}
+
+fn commit_rational_result_retention(
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<(), RationalV2Error> {
+    let token = match cursor.preflight(GrantRequest {
+        event: cursor.pending().clone(),
+        next_pending,
+        work: 0,
+        results: 1,
+        projection: 0,
+        sizes: alloc::vec::Vec::new(),
+    }) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stopped) => return Err(RationalV2Error::Preflight(stopped)),
+    };
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(()),
+        stopped => Err(RationalV2Error::Admission(stopped)),
+    }
+}
+
+fn run_rational_v2_kernel(
+    numerator: &Integer,
+    denominator: &Integer,
+    cursor: &mut Cursor<'_>,
+    reservation: &mut (impl Reservation + ?Sized),
+    capacity_bytes: usize,
+) -> Result<Rational, RationalV2Error> {
+    if cursor.observe_cancellation().is_some() {
+        return Err(RationalV2Error::CancellationObserved);
+    }
+    let mut guarded = RationalV2Reservation {
+        cursor,
+        inner: reservation,
+        capacity_bytes,
+        requested_bytes: 0,
+        since_poll: 0,
+        cancelled: false,
+        capacity_exceeded: false,
+    };
+    let value = Rational::new_v2_reserved(numerator, denominator, &mut guarded);
+    let cancelled = guarded.cancelled;
+    let capacity_exceeded = guarded.capacity_exceeded;
+    drop(guarded);
+    match value {
+        Ok(value) => Ok(value),
+        Err(_) if cancelled => Err(RationalV2Error::CancellationObserved),
+        Err(_) if capacity_exceeded => Err(RationalV2Error::CapacityBoundExceeded),
+        Err(error) => Err(RationalV2Error::Kernel(error)),
+    }
+}
+
+struct RationalV2Reservation<'a, 'b, R: Reservation + ?Sized> {
+    cursor: &'a mut Cursor<'b>,
+    inner: &'a mut R,
+    capacity_bytes: usize,
+    requested_bytes: usize,
+    since_poll: u64,
+    cancelled: bool,
+    capacity_exceeded: bool,
+}
+
+impl<R: Reservation + ?Sized> RationalV2Reservation<'_, '_, R> {
+    fn poll(&mut self) -> Result<(), ReservationDenied> {
+        if self.cursor.observe_cancellation().is_some() {
+            self.cancelled = true;
+            Err(ReservationDenied)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl<R: Reservation + ?Sized> Reservation for RationalV2Reservation<'_, '_, R> {
+    fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
+        let Some(requested) = self.requested_bytes.checked_add(bytes) else {
+            self.capacity_exceeded = true;
+            return Err(ReservationDenied);
+        };
+        if requested > self.capacity_bytes {
+            self.capacity_exceeded = true;
+            return Err(ReservationDenied);
+        }
+        self.inner.reserve(bytes)?;
+        self.requested_bytes = requested;
+        Ok(())
+    }
+
+    fn mechanical_work(&mut self, units: u64) -> Result<(), ReservationDenied> {
+        let mut remaining = units;
+        while remaining > 0 {
+            let take = remaining.min(256 - self.since_poll);
+            self.since_poll += take;
+            remaining -= take;
+            if self.since_poll == 256 {
+                self.poll()?;
+                self.since_poll = 0;
+            }
+        }
+        Ok(())
+    }
+
+    fn initialize_integer(
+        &mut self,
+        previous_limbs32: usize,
+        initialized_limbs32: usize,
+    ) -> Result<(), ReservationDenied> {
+        self.inner
+            .initialize_integer(previous_limbs32, initialized_limbs32)
+    }
+
+    fn initialize_payload(
+        &mut self,
+        retention: crate::ValueRetention,
+        initialized_bytes: usize,
+    ) -> Result<(), ReservationDenied> {
+        self.inner.initialize_payload(retention, initialized_bytes)
+    }
+}
+
 impl Ord for Rational {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> Ordering {
@@ -882,6 +1209,40 @@ mod tests {
 
     use super::*;
 
+    struct CancelOnReserve(crate::Cancel);
+
+    impl Reservation for CancelOnReserve {
+        fn reserve(&mut self, _bytes: usize) -> Result<(), ReservationDenied> {
+            self.0.cancel(crate::CancelCause::Deadline);
+            Ok(())
+        }
+    }
+
+    fn v2_limits() -> crate::ScalarLimits {
+        crate::ScalarLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+            work_units: u64::MAX,
+            result_units: u64::MAX,
+            projection_bytes: u64::MAX,
+        }
+    }
+
+    fn rational_result_event(ordinal: u64) -> EventDescriptor {
+        EventDescriptor {
+            kind: EventKind::ResultRetention,
+            stream_ordinal: ordinal,
+            phase_block: None,
+            locus: crate::accounting_v2::EventLocus::RoutePosition { route: 1, ordinal },
+        }
+    }
+
     /// `Rational::new` reduces to lowest terms and normalizes the
     /// sign onto the numerator, so `2/4` and `-1/-2` both construct the same
     /// canonical `1/2`.
@@ -905,6 +1266,41 @@ mod tests {
         assert_eq!(
             Rational::new(Integer::one(), Integer::zero()),
             Err(ZeroDenominator)
+        );
+    }
+
+    #[test]
+    #[trace("FR-416-AC-4", "FR-418-AC-9")]
+    fn v2_rational_normalization_observes_cancellation_in_the_kernel() {
+        let cancel = crate::Cancel::new();
+        let mut account =
+            crate::accounting_v2::SelectedAccount::new(v2_limits(), rational_result_event(0))
+                .expect("valid result event")
+                .with_cancel(cancel.clone());
+        let mut cursor = account.cursor();
+        let numerator = Integer::from_big((num_bigint::BigInt::from(1_u8) << 512_usize) + 31_u8);
+        let denominator = Integer::from_big((num_bigint::BigInt::from(1_u8) << 509_usize) + 19_u8);
+        let capacity = Rational::v2_gcd_capacity_bytes(
+            numerator.magnitude_bits().max(denominator.magnitude_bits()),
+        )
+        .and_then(|bytes| usize::try_from(bytes).ok())
+        .expect("bounded test envelope");
+        let mut reservation = CancelOnReserve(cancel);
+
+        assert!(matches!(
+            run_rational_v2_kernel(
+                &numerator,
+                &denominator,
+                &mut cursor,
+                &mut reservation,
+                capacity,
+            ),
+            Err(RationalV2Error::CancellationObserved)
+        ));
+        assert_eq!(cursor.pending(), &rational_result_event(0));
+        assert_eq!(
+            cursor.snapshot().consumed(crate::LimitKind::ResultUnits),
+            Some(0)
         );
     }
 
