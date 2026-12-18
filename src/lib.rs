@@ -101,6 +101,13 @@ use vstd::prelude::*;
 pub const KERNEL_VERSION: u32 = 5;
 
 mod accounting;
+/// Staged successor accounting policy for cooperating kernel consumers.
+///
+/// This interface is intentionally hidden from generated documentation and
+/// carries no release or wire-compatibility guarantee while STD-794 is under
+/// review.
+#[doc(hidden)]
+pub use accounting::v2 as accounting_v2;
 mod cancel;
 mod clock_reference;
 mod collection;

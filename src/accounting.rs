@@ -39,6 +39,7 @@ mod units_proofs;
 mod units_reference;
 #[cfg(test)]
 mod units_tests;
+pub mod v2;
 
 pub(crate) use units::UnitsCharge;
 #[cfg(verus_keep_ghost)]

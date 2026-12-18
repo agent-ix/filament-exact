@@ -413,6 +413,27 @@ fn integer_arithmetic<E>(
     meter: &mut Meter,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Integer, crate::scalar_funding::Failure<E>> {
+    admit_integer_arithmetic(operation, meter, funding)?;
+    let result = compute_integer_arithmetic(operation, bound, funding)?;
+    Meter::charge_funded(
+        meter,
+        Charge::new(ChargePoint::IntegerArithmeticResultRetain).results(1),
+        funding,
+    )?;
+    Ok(result)
+}
+
+/// Admit the complete v1 semantic prefix for one integer operation.
+///
+/// Keeping this boundary separate from the value kernel lets a successor
+/// policy supply admission independently, while this adapter retains the v1
+/// charge order and exact-stop behavior.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+fn admit_integer_arithmetic<E>(
+    operation: IntegerArithmetic<'_>,
+    meter: &mut Meter,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<(), crate::scalar_funding::Failure<E>> {
     let (bits, count) = match operation {
         IntegerArithmetic::Add(left, right)
         | IntegerArithmetic::Subtract(left, right)
@@ -429,6 +450,16 @@ fn integer_arithmetic<E>(
         funding,
     )?;
     Meter::charge_funded(meter, integer_arithmetic_charge(operation), funding)?;
+    Ok(())
+}
+
+/// Run the exact integer kernel after its caller has admitted the v1 prefix.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+fn compute_integer_arithmetic<E>(
+    operation: IntegerArithmetic<'_>,
+    bound: Option<&IntegerInterval>,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Integer, crate::scalar_funding::Failure<E>> {
     let result = match operation {
         IntegerArithmetic::Add(left, right) => funding.add(left, right)?,
         IntegerArithmetic::Subtract(left, right) => funding.subtract(left, right)?,
@@ -442,11 +473,6 @@ fn integer_arithmetic<E>(
             return Err(Stop::Refused(Refusal::IntegerOutOfDomain { target }).into());
         }
     }
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::IntegerArithmeticResultRetain).results(1),
-        funding,
-    )?;
     Ok(result)
 }
 
@@ -865,6 +891,36 @@ mod tests {
         let outcome =
             evaluate_integer_arithmetic(IntegerArithmetic::Add(&two, &three), None, &mut meter);
         assert_eq!(outcome.completed(), Some(Integer::from(5_u64)));
+        assert_eq!(meter.admission_count(), 3);
+        assert_eq!(meter.consumed(LimitKind::WorkUnits), 3);
+        assert_eq!(meter.consumed(LimitKind::ResultUnits), 1);
+    }
+
+    /// The v1 exact stop remains at result retention after the same two
+    /// admitted arithmetic events; no computed value escapes that denial.
+    #[test]
+    fn integer_addition_preserves_v1_one_short_stop() {
+        let mut limits = *generous_meter().limits();
+        limits.work_units = 2;
+        let mut meter = Meter::new(limits);
+        let (two, three) = (Integer::from(2_u64), Integer::from(3_u64));
+
+        let outcome =
+            evaluate_integer_arithmetic(IntegerArithmetic::Add(&two, &three), None, &mut meter);
+
+        assert_eq!(
+            outcome,
+            Outcome::Incomplete(crate::accounting::Incomplete {
+                limit_kind: LimitKind::WorkUnits,
+                limit: 2,
+                consumed: 2,
+                next_charge: Integer::one(),
+                charge_point: ChargePoint::IntegerArithmeticResultRetain,
+            })
+        );
+        assert_eq!(meter.admission_count(), 2);
+        assert_eq!(meter.consumed(LimitKind::WorkUnits), 2);
+        assert_eq!(meter.consumed(LimitKind::ResultUnits), 0);
     }
 
     /// `a implies b` is false only when `a` is true and `b` is
