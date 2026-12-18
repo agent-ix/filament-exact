@@ -972,6 +972,34 @@ fn division_and_modulo_values_equal_the_integer_reference() {
     assert_eq!(euclidean.cursor().pending().stream_ordinal, owner_ordinal);
 }
 
+/// The owner names only its own next event, a `Span` at whatever ordinal is
+/// asked for; the bulk blocks take their kind and phase from the schedule and
+/// only the ordinal is the owner's. 2^970 / 3 (nine bulk grants, `2` capacity
+/// and `7` compute blocks) completes with 9 W and one result unit: the size
+/// gate at 0, the blocks at 1 to 9, the domain gate at 10, the retention at
+/// 11, and the stream ends at 12.
+#[test]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
+fn a_bulk_division_takes_only_the_ordinal_of_an_opaque_owner_descriptor() {
+    let dividend = power_of_two(970);
+    let mut retaining = account(limits(9));
+    let quotient = evaluate_integer_division_v2(
+        DivisionProfile::Floor,
+        DivisionMember::Quotient,
+        &dividend,
+        &integer(3),
+        &IntegerDomain::Mathematical,
+        &mut retaining.cursor(),
+        |ordinal| event(EventKind::Span, ordinal, None),
+    )
+    .unwrap();
+    assert_eq!(quotient, Integer::from_big((BigInt::one() << 970) / 3));
+    let cursor = retaining.cursor();
+    assert_eq!(consumed(&cursor, LimitKind::WorkUnits), 9);
+    assert_eq!(consumed(&cursor, LimitKind::ResultUnits), 1);
+    assert_eq!(cursor.pending(), &event(EventKind::Span, 12, None));
+}
+
 #[test]
 #[trace("FR-396-AC-11", "FR-418-AC-2")]
 fn the_retaining_division_and_modulo_pay_the_same_grants_plus_one_result() {
