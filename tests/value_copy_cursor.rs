@@ -438,13 +438,90 @@ fn text_and_quantity_plans_follow_their_stored_parts() {
     assert_eq!(planned.updates, planned.heap_bytes);
     assert_eq!(planned.value_occurrences, 1);
 
-    // A quantity is its magnitude's limbs plus its unit's retained heap.
+    // A quantity is its magnitude's limbs plus the heap its unit's copy
+    // writes. A declared unit is one node shared by reference count, so it
+    // writes none however long its path.
     let ratio = Rational::new(Integer::from(3_i64), Integer::from(4_i64)).unwrap();
     let quantity = Value::Quantity(Quantity::new(ratio, unit()));
     let planned = schedule(&quantity);
     assert_eq!(planned.integer_bits, 3);
-    assert_eq!(planned.updates, 2 + planned.heap_bytes);
-    assert!(planned.heap_bytes > 0, "a unit identity has retained heap");
+    assert_eq!((planned.heap_bytes, planned.updates), (0, 2));
+}
+
+/// A node whose path is `length` bytes long.
+fn long_node(length: usize) -> NodeKey {
+    node(&"p".repeat(length))
+}
+
+/// The bytes of the `Reserve` requests of a copy.
+fn reserved_bytes(requests: &[ValueFundingRequest]) -> u64 {
+    requests
+        .iter()
+        .filter_map(|request| match request {
+            ValueFundingRequest::Reserve { bytes } => Some(*bytes as u64),
+            _ => None,
+        })
+        .sum()
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn identity_nodes_shared_by_reference_count_are_not_planned_as_written_payload() {
+    // A population holds one node, shared by reference count: nothing is
+    // written, so a 600-byte path plans no heap, is ordinary and the copy asks
+    // only the root's Work.
+    let population = Value::Population(PopulationId::new(long_node(600)));
+    let planned = schedule(&population);
+    assert_eq!((planned.heap_bytes, planned.updates), (0, 0));
+    assert!(!planned.is_bulk());
+    assert_eq!(planned.work_grants(), 0);
+    let copied = run(&population, &Script::default());
+    assert_eq!(copied.requests, [ValueFundingRequest::Work { units: 1 }]);
+
+    // An enum member writes its case name; the owner node is shared.
+    let member = Value::Enum(EnumMember::new(
+        VariantId::new(long_node(600), "Second").unwrap(),
+        1,
+    ));
+    let planned = schedule(&member);
+    assert_eq!((planned.heap_bytes, planned.updates), (6, 6));
+    let copied = run(&member, &Script::default());
+    assert_eq!(reserved_bytes(&copied.requests), planned.heap_bytes);
+
+    // A declared unit is shared: the quantity writes only its magnitude.
+    let ratio = Rational::new(Integer::from(3_i64), Integer::from(4_i64)).unwrap();
+    let quantity = Value::Quantity(Quantity::new(
+        ratio.clone(),
+        UnitId::declared(long_node(600)),
+    ));
+    assert_eq!(schedule(&quantity).heap_bytes, 0);
+
+    // A compound unit writes its term array and each exponent's storage and
+    // nothing of its nodes.
+    let compound = UnitId::compound(vec![
+        (long_node(600), Integer::from(2_i64)),
+        (node("second"), Integer::from(-1_i64)),
+    ]);
+    let quantity = Value::Quantity(Quantity::new(ratio, compound));
+    let planned = schedule(&quantity);
+    let terms = 2 * std::mem::size_of::<(NodeKey, Integer)>() as u64;
+    assert_eq!((planned.heap_bytes, planned.updates), (terms, terms + 2));
+    let copied = run(&quantity, &Script::default());
+    assert_eq!(reserved_bytes(&copied.requests), planned.heap_bytes);
+
+    // A reference writes its universe's new box, the chain of its object type
+    // and the object's text; the universe's node is shared.
+    let reference = Value::Reference(ObjectReference::new(
+        UniverseId::new(long_node(600)),
+        EffectiveId::new(None, OriginalDeclarationKey::new("test", "7")),
+        ObjectId::new("object-1").unwrap(),
+    ));
+    let planned = schedule(&reference);
+    let boxed = std::mem::size_of::<NodeKey>() as u64;
+    let chain = std::mem::size_of::<OriginalDeclarationKey>() as u64 + "test".len() as u64 + 1;
+    assert_eq!(planned.heap_bytes, boxed + chain + "object-1".len() as u64);
+    let copied = run(&reference, &Script::default());
+    assert_eq!(reserved_bytes(&copied.requests), planned.heap_bytes);
 }
 
 #[test]

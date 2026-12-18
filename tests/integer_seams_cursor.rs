@@ -15,10 +15,10 @@ use filament_exact::accounting_v2::{
     PreflightStop, SelectedAccount,
 };
 use filament_exact::{
-    integer_decimal_digits_v2, integer_decimal_digits_v2_with_funding, reserve_integer_copy_v2,
-    reserve_integer_copy_v2_with_funding, Cancel, CancelCause, Integer, IntegerCopyV2Schedule,
-    IntegerDecimalDigitsV2Schedule, IntegerReserveError, IntegerSeamV2Error, LimitKind,
-    Reservation, ReservationDenied, ScalarLimits, V2Funded, ValueFundingRequest,
+    copy_value_v2_with_funding, integer_decimal_digits_v2, integer_decimal_digits_v2_with_funding,
+    reserve_integer_copy_v2, reserve_integer_copy_v2_with_funding, Cancel, CancelCause, Integer,
+    IntegerCopyV2Schedule, IntegerDecimalDigitsV2Schedule, IntegerReserveError, IntegerSeamV2Error,
+    LimitKind, Reservation, ReservationDenied, ScalarLimits, V2Funded, Value, ValueFundingRequest,
 };
 use ix_trace_rs::trace;
 use num_bigint::BigInt;
@@ -148,8 +148,9 @@ fn a_small_census_is_two_size_grants_and_no_work() {
 #[trace("FR-418-AC-2")]
 fn a_bulk_census_grants_the_compute_blocks_before_the_conversion() {
     // 10^1000: 3322 bits, l = 104, t = 26: work envelope 6034 = 24 blocks;
-    // storage 4 * ceil(1001 / 9) = 448 bytes <= 512: no capacity blocks.
-    // Grants 1 + 24 + 1 = 26; the owner is at ordinal 26.
+    // storage 4 * ceil(1001 / 9) = 448 bytes: bulk, so one capacity block
+    // (one per started 512 bytes whenever the schedule is bulk).
+    // Grants 1 + 1 + 24 + 1 = 27; the owner is at ordinal 27.
     let value = ten_to(1000);
     let schedule = IntegerDecimalDigitsV2Schedule::of(&value).unwrap();
     assert_eq!(
@@ -158,20 +159,65 @@ fn a_bulk_census_grants_the_compute_blocks_before_the_conversion() {
             schedule.capacity_blocks,
             schedule.compute_blocks
         ),
-        (3_322, 0, 24)
+        (3_322, 1, 24)
     );
-    assert_eq!((schedule.work_grants(), schedule.grants()), (24, 26));
-    let (digits, paid) = census(&value, 26, limits());
+    assert_eq!((schedule.work_grants(), schedule.grants()), (25, 27));
+    let (digits, paid) = census(&value, 27, limits());
     assert_eq!(digits, Ok(1_001));
     assert_eq!(
         paid,
         Paid {
-            work: 24,
+            work: 25,
             results: 0,
             bits: 3_322,
             digits: 1_001,
-            pending: 26
+            pending: 27
         }
+    );
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn the_census_is_ordinary_at_exactly_256_updates_and_bulk_at_257() {
+    // 2^622 has 623 bits: l = 20, t = 15, prefix 6,380, chunk sum 214, work
+    // envelope 2 + 2 * 20 + 214 = 256 updates over 84 bytes: ordinary.
+    // 2^623 has 624 bits: l = 20, t = 16, prefix 6,400, chunk sum 215, work envelope
+    // 257 over 84 bytes: bulk,
+    // one capacity block and ceil(257 / 256) = 2 compute blocks, 3 W.
+    // The storage threshold is not reachable alone: 512 bytes is a work
+    // envelope of 7,839, so the bytes of a census never decide its schedule.
+    let ordinary = power_of_two(622);
+    let schedule = IntegerDecimalDigitsV2Schedule::of(&ordinary).unwrap();
+    assert_eq!(
+        (
+            schedule.bits,
+            schedule.capacity_blocks,
+            schedule.compute_blocks
+        ),
+        (623, 0, 0)
+    );
+    let (digits, paid) = census(&ordinary, 2, limits());
+    assert_eq!(digits, Ok(188));
+    assert_eq!(
+        (paid.work, paid.bits, paid.digits, paid.pending),
+        (0, 623, 188, 2)
+    );
+
+    let bulk = power_of_two(623);
+    let schedule = IntegerDecimalDigitsV2Schedule::of(&bulk).unwrap();
+    assert_eq!(
+        (
+            schedule.bits,
+            schedule.capacity_blocks,
+            schedule.compute_blocks
+        ),
+        (624, 1, 2)
+    );
+    let (digits, paid) = census(&bulk, 5, limits());
+    assert_eq!(digits, Ok(188));
+    assert_eq!(
+        (paid.work, paid.bits, paid.digits, paid.pending),
+        (3, 624, 188, 5)
     );
 }
 
@@ -245,8 +291,8 @@ fn the_size_gate_precedes_work_and_the_digit_gate_follows_it() {
     let mut exact = limits();
     exact.integer_bits = 3_322;
     exact.decimal_digits = 1_001;
-    exact.work_units = 24;
-    assert_eq!(census(&value, 26, exact).0, Ok(1_001));
+    exact.work_units = 25;
+    assert_eq!(census(&value, 27, exact).0, Ok(1_001));
 
     // One bit short: denied by the first grant, nothing paid.
     let mut short = exact;
@@ -269,21 +315,21 @@ fn the_size_gate_precedes_work_and_the_digit_gate_follows_it() {
         }
     );
 
-    // One work unit short: the 24th block is denied; 23 are paid.
+    // One work unit short: the 24th compute block is denied; 24 W are paid.
     let mut short = exact;
-    short.work_units = 23;
+    short.work_units = 24;
     let mut account = self::account(short);
     let failure = integer_decimal_digits_v2(&value, &mut account.cursor(), owner);
     let Err(IntegerSeamV2Error::Admission(AdmissionResult::Denied(denial))) = failure else {
-        panic!("23 W cannot pay 24 blocks");
+        panic!("24 W cannot pay 25 blocks");
     };
     assert_eq!(denial.denied.counter, Counter::Work);
     assert_eq!(
         denial.event.kind,
         EventKind::BulkCompute(BulkPhase::IntegerDecimal)
     );
-    assert_eq!(denial.event.stream_ordinal, 24);
-    assert_eq!(paid(&mut account).work, 23);
+    assert_eq!(denial.event.stream_ordinal, 25);
+    assert_eq!(paid(&mut account).work, 24);
 
     // One digit short: the conversion ran, its grants stay paid, no count.
     let mut short = exact;
@@ -301,11 +347,11 @@ fn the_size_gate_precedes_work_and_the_digit_gate_follows_it() {
     assert_eq!(
         paid(&mut account),
         Paid {
-            work: 24,
+            work: 25,
             results: 0,
             bits: 3_322,
             digits: 0,
-            pending: 25
+            pending: 26
         }
     );
 }
@@ -464,7 +510,8 @@ fn an_inline_copy_is_one_size_grant_and_reserves_no_storage() {
 #[trace("FR-418-AC-2")]
 fn a_copy_over_512_bytes_grants_one_capacity_block_per_512_bytes() {
     // 2^200: 201 bits, 7 limbs = 28 bytes: ordinary. 2^5000: 5001 bits,
-    // 157 limbs = 628 bytes: 2 capacity blocks, grants 3, owner at 3.
+    // 157 limbs = 628 bytes: bulk by bytes, so 2 capacity blocks and
+    // ceil(157 / 256) = 1 compute block: 3 W, grants 4, owner at 4.
     let small = power_of_two(200);
     assert_eq!(IntegerCopyV2Schedule::of(&small).unwrap().grants(), 1);
     let value = power_of_two(5000);
@@ -473,10 +520,12 @@ fn a_copy_over_512_bytes_grants_one_capacity_block_per_512_bytes() {
         (
             schedule.bits,
             schedule.bytes,
+            schedule.updates,
             schedule.capacity_blocks,
+            schedule.compute_blocks,
             schedule.grants()
         ),
-        (5_001, 628, 2, 3)
+        (5_001, 628, 157, 2, 1, 4)
     );
     let mut account = account(limits());
     let mut reservation = Recording {
@@ -489,7 +538,7 @@ fn a_copy_over_512_bytes_grants_one_capacity_block_per_512_bytes() {
         &value,
         &mut account.cursor(),
         |ordinal| {
-            assert_eq!(ordinal, 3);
+            assert_eq!(ordinal, 4);
             owner(ordinal)
         },
         &mut reservation,
@@ -506,11 +555,11 @@ fn a_copy_over_512_bytes_grants_one_capacity_block_per_512_bytes() {
     assert_eq!(
         paid(&mut account),
         Paid {
-            work: 2,
+            work: 3,
             results: 0,
             bits: 5_001,
             digits: 0,
-            pending: 3
+            pending: 4
         }
     );
 }
@@ -534,11 +583,11 @@ fn a_refused_copy_reservation_leaves_the_grants_paid_and_no_value() {
     assert_eq!(
         paid(&mut account),
         Paid {
-            work: 2,
+            work: 3,
             results: 0,
             bits: 5_001,
             digits: 0,
-            pending: 3
+            pending: 4
         }
     );
 }
@@ -549,7 +598,7 @@ fn the_copy_size_gate_is_exact_and_one_short_pays_nothing() {
     let value = power_of_two(5000);
     let mut exact = limits();
     exact.integer_bits = 5_001;
-    exact.work_units = 2;
+    exact.work_units = 3;
     let mut account = account(exact);
     reserve_integer_copy_v2(&value, &mut account.cursor(), owner, &mut Permit).unwrap();
 
@@ -577,6 +626,21 @@ fn the_copy_size_gate_is_exact_and_one_short_pays_nothing() {
     );
     assert_eq!(denial.event.stream_ordinal, 2);
     assert_eq!(paid(&mut account).work, 1);
+
+    // Two W pay both capacity blocks; the compute block is denied.
+    let mut short = exact;
+    short.work_units = 2;
+    let mut account = self::account(short);
+    let failure = reserve_integer_copy_v2(&value, &mut account.cursor(), owner, &mut Permit);
+    let Err(IntegerSeamV2Error::Admission(AdmissionResult::Denied(denial))) = failure else {
+        panic!("2 W cannot pay 2 capacity and 1 compute block");
+    };
+    assert_eq!(
+        denial.event.kind,
+        EventKind::BulkCompute(BulkPhase::IntegerCopy)
+    );
+    assert_eq!(denial.event.stream_ordinal, 3);
+    assert_eq!(paid(&mut account).work, 2);
 }
 
 /// How a funded run treats its requests.
@@ -722,22 +786,22 @@ fn the_funded_bulk_census_pays_its_blocks_before_the_first_request() {
     let accepted = run(&Policy::Accept, &operation);
     let count = accepted.requests.len();
     let before_conversion = Paid {
-        work: 24,
+        work: 25,
         results: 0,
         bits: 3_322,
         digits: 0,
-        pending: 25,
+        pending: 26,
     };
     check(
         &operation,
         (
             1_001,
             Paid {
-                work: 24,
+                work: 25,
                 results: 0,
                 bits: 3_322,
                 digits: 1_001,
-                pending: 26,
+                pending: 27,
             },
         ),
         |_| Paid {
@@ -764,30 +828,30 @@ fn the_funded_copy_shows_work_initialization_and_reserve_once() {
         (
             value.clone(),
             Paid {
-                work: 2,
+                work: 3,
                 results: 0,
                 bits: 5_001,
                 digits: 0,
-                pending: 3,
+                pending: 4,
             },
         ),
         |_| Paid {
-            work: 2,
+            work: 3,
             results: 0,
             bits: 5_001,
             digits: 0,
-            pending: 3,
+            pending: 4,
         },
     );
     assert_eq!(
         requests,
         [
+            ValueFundingRequest::Reserve { bytes: 628 },
             ValueFundingRequest::Work { units: 157 },
             ValueFundingRequest::InitializeInteger {
                 previous_limbs32: 0,
                 initialized_limbs32: 157,
             },
-            ValueFundingRequest::Reserve { bytes: 628 },
         ]
     );
 }
@@ -805,7 +869,7 @@ fn a_cancellation_in_the_callback_is_observed_at_the_next_safe_point() {
             IntegerSeamV2Error::CancellationObserved
         ))
     ));
-    assert_eq!(attempt.paid.work, 2);
+    assert_eq!(attempt.paid.work, 3);
     assert_eq!(attempt.paid.results, 0);
 
     let value = ten_to(1000);
@@ -820,4 +884,94 @@ fn a_cancellation_in_the_callback_is_observed_at_the_next_safe_point() {
     ));
     assert_eq!(attempt.paid.digits, 0);
     assert_eq!(attempt.paid.results, 0);
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn the_same_integer_costs_the_same_w_through_both_copy_entries() {
+    // (value, W by hand). 2^4095 is 128 limbs and 512 bytes: ordinary. 2^4096
+    // is 129 limbs and 516 bytes: 2 capacity + 1 compute block. 2^8192 is 257
+    // limbs and 1,028 bytes: 3 capacity + 2 compute blocks. An inline integer
+    // writes no heap and one update.
+    for (value, expected) in [
+        (Integer::from(5_i64), 0),
+        (power_of_two(4095), 0),
+        (power_of_two(4096), 3),
+        (power_of_two(8192), 5),
+        (power_of_two(8192).neg(), 5),
+    ] {
+        let mut seam_account = account(limits());
+        let seam = reserve_integer_copy_v2(&value, &mut seam_account.cursor(), owner, &mut Permit)
+            .unwrap();
+        assert_eq!(seam, value);
+
+        let source = Value::Integer(value.clone());
+        let mut value_account = account(limits());
+        let copy = copy_value_v2_with_funding::<()>(
+            &source,
+            &mut value_account.cursor(),
+            owner,
+            &mut |_| Ok(()),
+        )
+        .map_err(|_| ())
+        .unwrap();
+        assert!(matches!(&copy, Value::Integer(copied) if *copied == value));
+
+        let seam_work = paid(&mut seam_account).work;
+        let value_work = paid(&mut value_account).work;
+        assert_eq!((seam_work, value_work), (expected, expected), "{value:?}");
+    }
+}
+
+#[test]
+#[trace("FR-418-AC-2", "FR-418-AC-11")]
+fn a_huge_integer_copy_polls_within_256_units() {
+    // 100,001 limbs: 391 compute and 783 capacity blocks are scheduled, and
+    // the copy writes in slices of at most 256 limbs.
+    let value = power_of_two(100_001 * 32 - 1);
+    let schedule = IntegerCopyV2Schedule::of(&value).unwrap();
+    assert_eq!(
+        (
+            schedule.updates,
+            schedule.capacity_blocks,
+            schedule.compute_blocks
+        ),
+        (100_001, 782, 391)
+    );
+    let accepted = run(&Policy::Accept, |cursor, before| {
+        reserve_integer_copy_v2_with_funding(&value, cursor, owner, &mut |r| before(r))
+    });
+    assert!(accepted.result.is_ok());
+    let work: Vec<u64> = accepted
+        .requests
+        .iter()
+        .filter_map(|request| match request {
+            ValueFundingRequest::Work { units } => Some(*units),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(work.len(), 391, "one Work per slice");
+    assert!(work.iter().all(|units| *units <= 256));
+    assert_eq!(work.iter().sum::<u64>(), 100_001);
+
+    // Cancelling inside the callback of the second slice's Work stops the copy
+    // at the next request: no further unit is shown.
+    let attempt = run(&Policy::CancelAt(3), |cursor, before| {
+        reserve_integer_copy_v2_with_funding(&value, cursor, owner, &mut |r| before(r))
+    });
+    assert!(matches!(
+        attempt.result,
+        Err(V2Funded::Accounting(
+            IntegerSeamV2Error::CancellationObserved
+        ))
+    ));
+    let shown: u64 = attempt
+        .requests
+        .iter()
+        .filter_map(|request| match request {
+            ValueFundingRequest::Work { units } => Some(*units),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(shown, 512, "two slices were shown, none after the cancel");
 }

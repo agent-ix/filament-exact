@@ -35,6 +35,8 @@ use crate::accounting_v2::{
     AdmissionResult, BulkPhase, CancellationStatus, Cursor, EventDescriptor, EventKind,
     GrantRequest, PreflightOutcome, PreflightStop, PreflightToken, SizeIncrement,
 };
+use crate::bulk_blocks;
+use crate::identity::UniverseId;
 use crate::reservation::{forward_funding_request, Reservation, ReservationDenied};
 use crate::v2_funded::V2Funded;
 use crate::value_funding::Funding;
@@ -43,12 +45,9 @@ use crate::{
     ValueFundingRequest,
 };
 
-/// Updates in one compute block and bytes in one capacity block.
-const COMPUTE_BLOCK_UPDATES: u64 = 256;
 /// Units one native copy step writes before the next request and poll: the
 /// updates of one compute block.
 const SLICE_UNITS: usize = 256;
-const CAPACITY_BLOCK_BYTES: u64 = 512;
 const LIMB_BITS: u64 = 32;
 
 /// Why a value, rational or decimal copy stopped.
@@ -92,8 +91,9 @@ pub struct ValueCopyV2Schedule {
     pub text_scalars: u64,
     /// Heap bytes the copy allocates: the exact-capacity limb storage of each
     /// integer part ([`Integer::copy_footprint`], zero for an inline integer),
-    /// the length of each string or byte payload, and the retained size of an
-    /// identity payload.
+    /// the length of each string or byte payload, and the heap an identity payload
+    /// writes (owned text and arrays; structural nodes are shared by reference
+    /// count and write none).
     pub heap_bytes: u64,
     /// Native copy updates: one per base-2^32 limb (at least one per integer
     /// part) or byte written, the units of the copier's own `Work` requests.
@@ -111,7 +111,7 @@ impl ValueCopyV2Schedule {
     /// bytes. Both thresholds are inclusive for the ordinary treatment.
     #[must_use]
     pub const fn is_bulk(self) -> bool {
-        self.updates > COMPUTE_BLOCK_UPDATES || self.heap_bytes > CAPACITY_BLOCK_BYTES
+        bulk_blocks::is_bulk(self.updates, self.heap_bytes)
     }
 
     /// One W per capacity and compute block; zero for an ordinary copy.
@@ -205,10 +205,8 @@ impl Cost {
             capacity_blocks: 0,
             compute_blocks: 0,
         };
-        if schedule.is_bulk() {
-            schedule.capacity_blocks = self.heap.div_ceil(CAPACITY_BLOCK_BYTES);
-            schedule.compute_blocks = self.updates.div_ceil(COMPUTE_BLOCK_UPDATES);
-        }
+        (schedule.capacity_blocks, schedule.compute_blocks) =
+            bulk_blocks::blocks(self.updates, self.heap);
         schedule
     }
 
@@ -243,7 +241,7 @@ impl Cost {
 
     fn quantity(&mut self, value: &Quantity) -> Result<(), ValueCopyV2Error> {
         self.rational(value.magnitude())?;
-        self.identity(value.unit().retained_bytes())
+        self.identity(value.unit().copy_written_bytes())
     }
 
     /// A string or byte payload of `length` bytes.
@@ -253,7 +251,7 @@ impl Cost {
         self.add(length, length)
     }
 
-    /// An identity payload, sized by its retained heap.
+    /// An identity payload of `bytes` written bytes.
     fn identity(&mut self, bytes: usize) -> Result<(), ValueCopyV2Error> {
         let bytes = count(bytes)?;
         self.add(bytes, bytes)
@@ -266,9 +264,14 @@ fn count(length: usize) -> Result<u64, ValueCopyV2Error> {
 
 /// The [`ValueCopyV2Schedule`] of copying `value`, from stored sizes alone.
 ///
-/// The plan reads the root's stored metadata and visits no nested value: a
-/// shared node costs nothing, and a payload is measured by its length, so the
-/// plan itself is constant time and needs no poll.
+/// The plan reads the root's stored metadata and visits no nested value and no
+/// structural node. It charges only the heap the copy writes: a payload is
+/// measured by its stored length or limb count, and a node shared by reference
+/// count (a record, tuple or collection node, a population, a declared unit,
+/// an enum owner or a reference universe node) costs nothing. The plan is
+/// constant time except for the stored terms of a compound unit and the
+/// stored components of a reference's effective identity, which it sums once
+/// each and which are bounded by the stored value itself; it needs no poll.
 #[doc(hidden)]
 #[implements("FR-418-AC-2")]
 pub fn copy_value_v2_schedule(value: &Value) -> Result<ValueCopyV2Schedule, ValueCopyV2Error> {
@@ -294,16 +297,22 @@ pub fn copy_value_v2_schedule(value: &Value) -> Result<ValueCopyV2Schedule, Valu
         Value::String(text) => cost.text(text.len())?,
         Value::Bytes(bytes) => cost.text(bytes.len())?,
         Value::JsonObject(object) => cost.text(object.canonical_text().len())?,
-        Value::ClockReference(reference) => cost.identity(reference.retained_bytes())?,
-        Value::Enum(member) => cost.identity(member.variant().retained_bytes())?,
-        Value::Population(population) => cost.identity(population.retained_bytes())?,
-        Value::Reference(reference) => cost.identity(reference.retained_bytes())?,
+        Value::ClockReference(reference) => {
+            cost.identity(UniverseId::copy_written_bytes().saturating_add(reference.text().len()))?
+        }
+        Value::Enum(member) => cost.identity(member.variant().copy_written_bytes())?,
+        Value::Reference(reference) => cost.identity(
+            UniverseId::copy_written_bytes()
+                .saturating_add(reference.object_type().copy_written_bytes())
+                .saturating_add(reference.object().as_str().len()),
+        )?,
         // Scalars with no heap, and shared nodes copied by reference count.
         Value::UnavailableSequenceOccurrence
         | Value::Boolean(_)
         | Value::Float(_)
         | Value::Uuid(_)
         | Value::Timestamp(_)
+        | Value::Population(_)
         | Value::Option(_)
         | Value::Composite(_)
         | Value::Union(_)
@@ -311,6 +320,17 @@ pub fn copy_value_v2_schedule(value: &Value) -> Result<ValueCopyV2Schedule, Valu
         | Value::Map(_) => {}
     }
     Ok(cost.schedule(occurrences))
+}
+
+/// The [`ValueCopyV2Schedule`] of copying one [`Integer`]: the single rule of
+/// the integer copy entries ([`copy_value_v2`] of an integer and
+/// [`crate::reserve_integer_copy_v2`]), so both charge the same W.
+pub(crate) fn copy_integer_v2_schedule(
+    value: &Integer,
+) -> Result<ValueCopyV2Schedule, ValueCopyV2Error> {
+    let mut cost = Cost::default();
+    cost.integer(value)?;
+    Ok(cost.schedule(1))
 }
 
 /// The [`ValueCopyV2Schedule`] of copying `value` as a [`Rational`]: both

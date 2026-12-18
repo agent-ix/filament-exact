@@ -496,7 +496,7 @@ impl Integer {
     /// block is requested once, then each step asks its own `Work` and
     /// `InitializeInteger` before it writes. An inline integer has no block
     /// and copies whole.
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-11")]
     pub(crate) fn copy_sliced<E>(
         &self,
         slice: usize,

@@ -5,9 +5,8 @@ use filament_exact::accounting_v2::{
     AdmissionResult, EventDescriptor, EventKind, EventLocus, PreflightStop, SelectedAccount,
 };
 use filament_exact::{
-    compare_ieee_v2, compare_ieee_v2_with_funding, compare_ieee_with_funding, Cancel, CancelCause,
-    IeeeComparison, IeeeV2Error, IeeeValue, LimitKind, Meter, ScalarLimits, V2Funded,
-    ValueFundingRequest,
+    compare_ieee_v2, compare_ieee_v2_with_funding, Cancel, CancelCause, IeeeComparison,
+    IeeeV2Error, IeeeValue, LimitKind, ScalarLimits, V2Funded, ValueFundingRequest,
 };
 use ix_trace_rs::trace;
 
@@ -90,36 +89,61 @@ fn consumed(account: &mut SelectedAccount, kind: LimitKind) -> Option<u64> {
     account.cursor().snapshot().consumed(kind)
 }
 
-fn meter_requests(comparison: IeeeComparison) -> Vec<ValueFundingRequest> {
-    let mut meter = Meter::new(ScalarLimits {
-        integer_bits: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        ..limits(0, 0)
-    });
-    let mut seen = Vec::new();
-    let _ = compare_ieee_with_funding::<()>(comparison, one(), two(), &mut meter, &mut |request| {
-        seen.push(request);
-        Ok(())
-    })
-    .expect("meter route funded")
-    .expect("same width");
-    seen
-}
-
 #[test]
 #[trace("FR-418-AC-2")]
-fn callback_sees_the_meter_routes_native_work_requests_for_each_comparison() {
+fn the_callback_sees_exactly_two_unit_work_requests_for_each_comparison() {
+    // One on entry and one before the fixed-width comparison, whatever the
+    // comparison; nothing else is funded.
     for comparison in COMPARISONS {
         let (result, seen) = funded(&mut account(2, 1), comparison, one(), two(), None);
         assert!(result.expect("comparison completes").is_ok());
         let work = ValueFundingRequest::Work { units: 1 };
         assert_eq!(seen, [work, work], "{comparison:?}");
-        // The Meter route issues the same two leading requests; the rest of
-        // its sequence funds Meter charging, which the cursor replaces.
-        assert_eq!(meter_requests(comparison)[..2], seen[..], "{comparison:?}");
     }
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn a_cancelled_cursor_makes_no_request_for_well_typed_operands() {
+    for comparison in COMPARISONS {
+        let cancel = Cancel::new();
+        cancel.cancel(CancelCause::Requested);
+        let mut account = account(2, 1).with_cancel(cancel);
+        let (result, seen) = funded(&mut account, comparison, one(), two(), None);
+        assert!(
+            matches!(
+                result,
+                Err(V2Funded::Accounting(IeeeV2Error::Preflight(
+                    PreflightStop::Cancelled(_)
+                )))
+            ),
+            "{comparison:?}"
+        );
+        assert!(seen.is_empty(), "no request on a cancelled cursor");
+        assert_eq!(consumed(&mut account, LimitKind::ResultUnits), Some(0));
+        assert_eq!(consumed(&mut account, LimitKind::IntegerBits), Some(0));
+        assert_eq!(account.cursor().pending().stream_ordinal, 0);
+    }
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn a_cancelled_cursor_does_not_change_the_ill_typed_outcome() {
+    // Ill-typed operands are decided without the cursor: the entry request is
+    // made and the ill-typed outcome returned, cancelled or not.
+    let narrow = IeeeValue::binary32(0x3f80_0000);
+    let cancel = Cancel::new();
+    cancel.cancel(CancelCause::Requested);
+    let mut account = account(2, 1).with_cancel(cancel);
+    let (result, seen) = funded(
+        &mut account,
+        IeeeComparison::NumericEqual,
+        one(),
+        narrow,
+        None,
+    );
+    assert!(result.expect("ill-typed is not a stop").is_err());
+    assert_eq!(seen, [ValueFundingRequest::Work { units: 1 }]);
 }
 
 #[test]

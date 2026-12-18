@@ -105,7 +105,7 @@ impl TextCompareV2Schedule {
 /// The schedule of comparing `left` with `right`. Operands of different
 /// profiles are ill-typed.
 #[doc(hidden)]
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
+#[implements("FR-418-AC-2")]
 pub fn compare_text_v2_schedule(
     left: &Text,
     right: &Text,
@@ -161,7 +161,7 @@ pub fn compare_text_v2_schedule(
 ///
 /// [`compare_text_v2_with_funding`] whose native funding never refuses.
 #[doc(hidden)]
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
+#[implements("FR-418-AC-2")]
 pub fn compare_text_v2(
     operator: ComparisonOperator,
     left: &Text,
@@ -207,7 +207,7 @@ pub fn compare_text_v2(
 /// nothing, so it makes no storage request. A refusal by `before` is
 /// [`V2Funded::Funding`] carrying the caller's error unchanged.
 #[doc(hidden)]
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
+#[implements("FR-418-AC-2")]
 pub fn compare_text_v2_with_funding<E>(
     operator: ComparisonOperator,
     left: &Text,
@@ -533,7 +533,7 @@ mod tests {
     /// of a mebibyte of ASCII and of multi-byte scalars derive their
     /// envelope from the precomputed values.
     #[test]
-    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    #[trace("FR-418-AC-2")]
     fn the_schedule_derives_from_the_stored_counts() {
         let ascii: String = "a".repeat(1 << 20);
         let wide: String = "\u{e9}".repeat(1 << 19);

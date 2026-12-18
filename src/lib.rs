@@ -105,6 +105,7 @@ mod accounting;
 /// consumers. This interface has no release or wire-compatibility guarantee
 /// while STD-794 is under review.
 pub use accounting::v2 as accounting_v2;
+mod bulk_blocks;
 mod cancel;
 mod clock_reference;
 mod collection;
@@ -165,6 +166,7 @@ mod numeric_type_equality;
 mod outcome;
 mod quantity;
 mod rational;
+mod rational_pow;
 mod rational_unretained;
 mod reference;
 mod reservation;
@@ -365,6 +367,10 @@ pub use rational::{
     evaluate_rational_arithmetic_v2, NonPositiveDenominatorBound, Rational,
     RationalArithmeticV2Error, RationalDomain, RationalOrderV2Schedule, RationalReserveError,
     RationalV2Error, ZeroDenominator,
+};
+pub use rational_pow::{
+    evaluate_rational_pow_unretained_v2, evaluate_rational_pow_unretained_v2_with_funding,
+    rational_pow_unretained_v2_grants, RationalPowV2Error,
 };
 pub use rational_unretained::{
     compare_unretained_v2, compare_unretained_v2_schedule, compare_unretained_v2_with_funding,
