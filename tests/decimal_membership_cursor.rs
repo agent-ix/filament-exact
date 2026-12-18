@@ -561,7 +561,7 @@ fn a_huge_scale_is_answered_or_denied_before_anything_is_allocated() {
 /// has already consumed 4 bits and 2 digits. The value-occurrence size of the
 /// gate (1) never binds, since the census and the power of ten pay 2.
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-9")]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
 fn the_lift_sizes_are_admitted_exactly_on_the_first_grant() {
     let ty = domain(0, 1500, 4, 4);
     let value = decimal(12, 2);
@@ -701,7 +701,7 @@ fn cancellation_at_any_native_request_stops_the_membership() {
 /// A refusal by the caller's callback at any request is returned as the
 /// caller's own error; the grants already made stay paid, in order.
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-11")]
+#[trace("FR-418-AC-2", "FR-418-AC-7")]
 fn a_funding_refusal_returns_the_callers_error_with_its_grants_kept() {
     let ty = domain(-100_000, 100_000, 2, 4);
     let value = decimal(12, 0);
