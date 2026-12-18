@@ -791,9 +791,12 @@ pub enum DecimalV2Error {
     Physical(crate::ValueFundingError<core::convert::Infallible>),
 }
 
-/// Convert an Integer into a Decimal at the target's minimum scale. Scaling,
-/// range checks and retention share the caller's cursor; intermediate integer
-/// values do not consume result units.
+/// Convert an Integer into a Decimal at the target's minimum scale, retained
+/// as `(n × 10^smin, smin)`. The scale expansion and both sizes of the product
+/// are admitted on the first grant, before any power of ten exists; the
+/// product, like every intermediate, consumes no result unit, and the one
+/// retained Decimal consumes one. Admitting the Decimal into its target's
+/// domain is the caller's.
 #[doc(hidden)]
 #[implements("FR-418-AC-2", "FR-418-AC-4")]
 #[allow(clippy::result_large_err)]
@@ -804,191 +807,12 @@ pub fn integer_to_decimal_v2_with_funding<E>(
     mut pending_for: impl FnMut(u64) -> EventDescriptor,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<DecimalResult>, crate::V2Funded<E, DecimalV2Error>> {
-    let input_digits =
-        crate::integer_decimal_digits_v2_with_funding(value, cursor, &mut pending_for, before)
-            .map_err(|error| match error {
-                crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-                crate::V2Funded::Accounting(error) => {
-                    crate::V2Funded::Accounting(DecimalV2Error::IntegerSeam(error))
-                }
-            })?;
-
+    let digits = decimal_census(value, cursor, &mut pending_for, before)?;
     let scale = u64::from(target.min_scale());
-    let after_scale =
-        decimal_pending_after(cursor, &mut pending_for).map_err(crate::V2Funded::Accounting)?;
-    let token = match cursor.preflight(GrantRequest {
-        event: cursor.pending().clone(),
-        next_pending: after_scale,
-        work: 0,
-        results: 0,
-        projection: 0,
-        sizes: alloc::vec![
-            SizeIncrement {
-                kind: LimitKind::ScaleExpansion,
-                amount: scale,
-            },
-            SizeIncrement {
-                kind: LimitKind::ValueOccurrences,
-                amount: 1,
-            },
-        ],
-    }) {
-        PreflightOutcome::Ready(token) => token,
-        PreflightOutcome::Stopped(stop) => {
-            return Err(crate::V2Funded::Accounting(DecimalV2Error::Preflight(stop)))
-        }
-    };
-    match cursor.commit(token) {
-        AdmissionResult::Granted(_) => {}
-        stopped => {
-            return Err(crate::V2Funded::Accounting(DecimalV2Error::Admission(
-                stopped,
-            )))
-        }
-    }
-
-    let coefficient = if scale == 0 {
-        crate::reserve_integer_copy_v2_with_funding(value, cursor, &mut pending_for, before)
-            .map_err(|error| match error {
-                crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-                crate::V2Funded::Accounting(error) => {
-                    crate::V2Funded::Accounting(DecimalV2Error::IntegerSeam(error))
-                }
-            })?
-    } else {
-        let power = crate::evaluate_integer_pow10_unretained_v2_with_funding(
-            scale,
-            None,
-            cursor,
-            &mut pending_for,
-            before,
-        )
-        .map_err(|error| match error {
-            crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-            crate::V2Funded::Accounting(error) => {
-                crate::V2Funded::Accounting(DecimalV2Error::IntegerPower(error))
-            }
-        })?;
-        decimal_arithmetic_v2(
-            crate::IntegerArithmetic::Multiply(value, &power),
-            cursor,
-            &mut pending_for,
-            before,
-        )?
-    };
-
-    let lift = u64::from(target.max_scale() - target.min_scale());
-    let comparison_coefficient = if lift == 0 {
-        None
-    } else {
-        let power = crate::evaluate_integer_pow10_unretained_v2_with_funding(
-            lift,
-            None,
-            cursor,
-            &mut pending_for,
-            before,
-        )
-        .map_err(|error| match error {
-            crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-            crate::V2Funded::Accounting(error) => {
-                crate::V2Funded::Accounting(DecimalV2Error::IntegerPower(error))
-            }
-        })?;
-        Some(decimal_arithmetic_v2(
-            crate::IntegerArithmetic::Multiply(&coefficient, &power),
-            cursor,
-            &mut pending_for,
-            before,
-        )?)
-    };
-    let comparison_coefficient = comparison_coefficient.as_ref().unwrap_or(&coefficient);
-
-    let lower = crate::OrderedOperands::Integers(comparison_coefficient, target.lower());
-    let lower_grants = crate::order_numbers_unretained_v2_grants(lower)
-        .map_err(|error| crate::V2Funded::Accounting(DecimalV2Error::NumericOrdering(error)))?;
-    let lower_next = decimal_pending_after_grants(cursor, lower_grants, &mut pending_for)
-        .map_err(crate::V2Funded::Accounting)?;
-    let lower_order =
-        crate::order_numbers_unretained_v2_with_funding(lower, cursor, lower_next, before)
-            .map_err(|error| match error {
-                crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-                crate::V2Funded::Accounting(error) => {
-                    crate::V2Funded::Accounting(DecimalV2Error::NumericOrdering(error))
-                }
-            })?;
-    if lower_order.is_lt() {
-        let refusal = target
-            .out_of_domain_funded(&mut Funding::new(before))
-            .map_err(decimal_funding_failure)?;
-        return Ok(Outcome::Refused(refusal));
-    }
-
-    let upper = crate::OrderedOperands::Integers(comparison_coefficient, target.upper());
-    let upper_grants = crate::order_numbers_unretained_v2_grants(upper)
-        .map_err(|error| crate::V2Funded::Accounting(DecimalV2Error::NumericOrdering(error)))?;
-    let upper_next = decimal_pending_after_grants(cursor, upper_grants, &mut pending_for)
-        .map_err(crate::V2Funded::Accounting)?;
-    let upper_order =
-        crate::order_numbers_unretained_v2_with_funding(upper, cursor, upper_next, before)
-            .map_err(|error| match error {
-                crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-                crate::V2Funded::Accounting(error) => {
-                    crate::V2Funded::Accounting(DecimalV2Error::NumericOrdering(error))
-                }
-            })?;
-    if upper_order.is_gt() {
-        let refusal = target
-            .out_of_domain_funded(&mut Funding::new(before))
-            .map_err(decimal_funding_failure)?;
-        return Ok(Outcome::Refused(refusal));
-    }
-
-    let result_digits = if value.is_zero() {
-        1
-    } else {
-        input_digits
-            .checked_add(scale)
-            .ok_or_else(|| crate::V2Funded::Accounting(DecimalV2Error::SizeOverflow))?
-    };
-    let token = match cursor.preflight(GrantRequest {
-        event: cursor.pending().clone(),
-        next_pending: decimal_pending_after(cursor, &mut pending_for)
-            .map_err(crate::V2Funded::Accounting)?,
-        work: 0,
-        results: 1,
-        projection: 0,
-        sizes: alloc::vec![
-            SizeIncrement {
-                kind: LimitKind::IntegerBits,
-                amount: coefficient.magnitude_bits(),
-            },
-            SizeIncrement {
-                kind: LimitKind::DecimalDigits,
-                amount: result_digits,
-            },
-            SizeIncrement {
-                kind: LimitKind::ScaleExpansion,
-                amount: lift,
-            },
-            SizeIncrement {
-                kind: LimitKind::ValueOccurrences,
-                amount: 1,
-            },
-        ],
-    }) {
-        PreflightOutcome::Ready(token) => token,
-        PreflightOutcome::Stopped(stop) => {
-            return Err(crate::V2Funded::Accounting(DecimalV2Error::Preflight(stop)))
-        }
-    };
-    match cursor.commit(token) {
-        AdmissionResult::Granted(_) => {}
-        stopped => {
-            return Err(crate::V2Funded::Accounting(DecimalV2Error::Admission(
-                stopped,
-            )))
-        }
-    }
+    let sizes = decimal_scaled_sizes(value, digits, scale, before)?;
+    decimal_grant(cursor, &mut pending_for, 0, sizes.clone())?;
+    let coefficient = decimal_scale_up(value, scale, cursor, &mut pending_for, before)?;
+    decimal_grant(cursor, &mut pending_for, 1, sizes)?;
     let representation = DecimalRepresentation::new(coefficient, target.min_scale());
     let value = Decimal::from_representation_funded(representation, &mut Funding::new(before))
         .map_err(decimal_funding_failure)?;
@@ -996,8 +820,10 @@ pub fn integer_to_decimal_v2_with_funding<E>(
 }
 
 /// Convert a retained Decimal to its exact canonical Rational on the caller's
-/// accounting cursor. The power-of-ten denominator and GCD are intermediates;
-/// only the returned Rational consumes a result unit.
+/// accounting cursor. The scale expansion and the sizes of the power-of-ten
+/// denominator are admitted on the first grant, before it exists. The
+/// denominator and GCD are intermediates; only the returned Rational consumes
+/// a result unit.
 #[doc(hidden)]
 #[implements("FR-418-AC-2", "FR-418-AC-4")]
 #[allow(clippy::result_large_err)]
@@ -1011,65 +837,40 @@ pub fn decimal_to_rational_v2_with_funding<E>(
     let coefficient = representation.coefficient();
     let scale = u64::from(representation.scale());
 
-    // The size-only census runs on the same cursor, carries exact IntegerBits
-    // and DecimalDigits requests, and polls the native callback while scanning.
-    crate::integer_decimal_digits_v2_with_funding(coefficient, cursor, &mut pending_for, before)
-        .map_err(|error| match error {
-            crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-            crate::V2Funded::Accounting(error) => {
-                crate::V2Funded::Accounting(DecimalV2Error::IntegerSeam(error))
-            }
-        })?;
-
-    let first_pending =
-        decimal_pending_after(cursor, &mut pending_for).map_err(crate::V2Funded::Accounting)?;
-    let token = match cursor.preflight(GrantRequest {
-        event: cursor.pending().clone(),
-        next_pending: first_pending,
-        work: 0,
-        results: 0,
-        projection: 0,
-        sizes: alloc::vec![
+    let digits = decimal_census(coefficient, cursor, &mut pending_for, before)?;
+    let power_bits = power_of_ten_bits_funded(scale, &mut Funding::new(&mut *before))
+        .map_err(decimal_funding_failure)?;
+    let scale_digits = scale
+        .checked_add(1)
+        .ok_or_else(|| crate::V2Funded::Accounting(DecimalV2Error::SizeOverflow))?;
+    decimal_grant(
+        cursor,
+        &mut pending_for,
+        0,
+        alloc::vec![
             SizeIncrement {
                 kind: LimitKind::ScaleExpansion,
                 amount: scale,
+            },
+            SizeIncrement {
+                kind: LimitKind::IntegerBits,
+                amount: coefficient.magnitude_bits().max(size_amount(&power_bits)),
+            },
+            SizeIncrement {
+                kind: LimitKind::DecimalDigits,
+                amount: digits.max(scale_digits),
             },
             SizeIncrement {
                 kind: LimitKind::ValueOccurrences,
                 amount: 1,
             },
         ],
-    }) {
-        PreflightOutcome::Ready(token) => token,
-        PreflightOutcome::Stopped(stop) => {
-            return Err(crate::V2Funded::Accounting(DecimalV2Error::Preflight(stop)))
-        }
-    };
-    match cursor.commit(token) {
-        AdmissionResult::Granted(_) => {}
-        stopped => {
-            return Err(crate::V2Funded::Accounting(DecimalV2Error::Admission(
-                stopped,
-            )))
-        }
-    }
+    )?;
 
     let denominator = if scale == 0 {
         Integer::one()
     } else {
-        crate::evaluate_integer_pow10_unretained_v2_with_funding(
-            scale,
-            None,
-            cursor,
-            &mut pending_for,
-            before,
-        )
-        .map_err(|error| match error {
-            crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-            crate::V2Funded::Accounting(error) => {
-                crate::V2Funded::Accounting(DecimalV2Error::IntegerPower(error))
-            }
-        })?
+        decimal_pow10(scale, cursor, &mut pending_for, before)?
     };
 
     let grants = crate::normalize_rational_unretained_v2_grants(coefficient, &denominator)
@@ -1095,42 +896,21 @@ pub fn decimal_to_rational_v2_with_funding<E>(
         retention,
         before,
     )
-    .map_err(|error| match error {
-        crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-        crate::V2Funded::Accounting(error) => {
-            crate::V2Funded::Accounting(DecimalV2Error::RationalNormalization(error))
-        }
-    })?;
+    .map_err(decimal_seam(DecimalV2Error::RationalNormalization))?;
 
     let value = match normalized {
         Outcome::Completed(value) => value,
         other => return Ok(other),
     };
-    let token = match cursor.preflight(GrantRequest {
-        event: cursor.pending().clone(),
-        next_pending: decimal_pending_after(cursor, &mut pending_for)
-            .map_err(crate::V2Funded::Accounting)?,
-        work: 0,
-        results: 1,
-        projection: 0,
-        sizes: alloc::vec![],
-    }) {
-        PreflightOutcome::Ready(token) => token,
-        PreflightOutcome::Stopped(stop) => {
-            return Err(crate::V2Funded::Accounting(DecimalV2Error::Preflight(stop)))
-        }
-    };
-    match cursor.commit(token) {
-        AdmissionResult::Granted(_) => Ok(Outcome::Completed(value)),
-        stopped => Err(crate::V2Funded::Accounting(DecimalV2Error::Admission(
-            stopped,
-        ))),
-    }
+    decimal_grant(cursor, &mut pending_for, 1, alloc::vec![])?;
+    Ok(Outcome::Completed(value))
 }
 
 /// Round a retained Decimal to the target's maximum scale on the caller's
-/// cursor. Intermediate integers and the exact loss numerator consume no R;
-/// the completed Decimal consumes one result unit.
+/// cursor. The scale expansion and the sizes of the scaled coefficient are
+/// admitted on the first grant, before any power of ten exists. Intermediate
+/// integers and the exact loss numerator consume no R; the completed Decimal
+/// consumes one result unit.
 #[doc(hidden)]
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-11")]
 #[allow(clippy::result_large_err)]
@@ -1143,120 +923,34 @@ pub fn round_decimal_v2_with_funding<E>(
 ) -> Result<Outcome<DecimalResult>, crate::V2Funded<E, DecimalV2Error>> {
     let representation = value.representation();
     let input = representation.coefficient();
-    crate::integer_decimal_digits_v2_with_funding(input, cursor, &mut pending_for, before)
-        .map_err(|error| match error {
-            crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-            crate::V2Funded::Accounting(error) => {
-                crate::V2Funded::Accounting(DecimalV2Error::IntegerSeam(error))
-            }
-        })?;
+    let input_digits = decimal_census(input, cursor, &mut pending_for, before)?;
 
     let target_scale = target.max_scale;
     let input_scale = representation.scale();
     let expansion = u64::from(target_scale.saturating_sub(input_scale));
-    let scale_token = match cursor.preflight(GrantRequest {
-        event: cursor.pending().clone(),
-        next_pending: decimal_pending_after(cursor, &mut pending_for)
-            .map_err(crate::V2Funded::Accounting)?,
-        work: 0,
-        results: 0,
-        projection: 0,
-        sizes: alloc::vec![
-            SizeIncrement {
-                kind: LimitKind::ScaleExpansion,
-                amount: expansion,
-            },
-            SizeIncrement {
-                kind: LimitKind::ValueOccurrences,
-                amount: 1,
-            },
-        ],
-    }) {
-        PreflightOutcome::Ready(token) => token,
-        PreflightOutcome::Stopped(stop) => {
-            return Err(crate::V2Funded::Accounting(DecimalV2Error::Preflight(stop)))
-        }
-    };
-    match cursor.commit(scale_token) {
-        AdmissionResult::Granted(_) => {}
-        stopped => {
-            return Err(crate::V2Funded::Accounting(DecimalV2Error::Admission(
-                stopped,
-            )))
-        }
-    }
+    let sizes = decimal_scaled_sizes(input, input_digits, expansion, before)?;
+    decimal_grant(cursor, &mut pending_for, 0, sizes)?;
 
-    let (mut rounded, remainder, divisor) = if target_scale >= input_scale {
-        let shift = u64::from(target_scale - input_scale);
-        let coefficient = if shift == 0 {
-            crate::reserve_integer_copy_v2_with_funding(input, cursor, &mut pending_for, before)
-                .map_err(|error| match error {
-                    crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-                    crate::V2Funded::Accounting(error) => {
-                        crate::V2Funded::Accounting(DecimalV2Error::IntegerSeam(error))
-                    }
-                })?
-        } else {
-            let power = crate::evaluate_integer_pow10_unretained_v2_with_funding(
-                shift,
-                None,
-                cursor,
-                &mut pending_for,
-                before,
-            )
-            .map_err(|error| match error {
-                crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-                crate::V2Funded::Accounting(error) => {
-                    crate::V2Funded::Accounting(DecimalV2Error::IntegerPower(error))
-                }
-            })?;
-            decimal_arithmetic_v2(
-                crate::IntegerArithmetic::Multiply(input, &power),
-                cursor,
-                &mut pending_for,
-                before,
-            )?
-        };
-        (coefficient, Integer::zero(), Integer::one())
+    let (mut rounded, discarded) = if target_scale >= input_scale {
+        let scaled = decimal_scale_up(input, expansion, cursor, &mut pending_for, before)?;
+        (scaled, Discarded::Nothing)
     } else {
-        let shift = u64::from(input_scale - target_scale);
-        let power = crate::evaluate_integer_pow10_unretained_v2_with_funding(
-            shift,
-            None,
+        decimal_scale_down(
+            input,
+            input_digits,
+            u64::from(input_scale - target_scale),
+            target.rounding,
             cursor,
             &mut pending_for,
             before,
-        )
-        .map_err(|error| match error {
-            crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-            crate::V2Funded::Accounting(error) => {
-                crate::V2Funded::Accounting(DecimalV2Error::IntegerPower(error))
-            }
-        })?;
-        let (quotient, remainder) =
-            crate::evaluate_integer_division_pair_unretained_v2_with_funding(
-                crate::division::DivisionProfile::Floor,
-                input,
-                &power,
-                &crate::IntegerDomain::Mathematical,
-                cursor,
-                &mut pending_for,
-                before,
-            )
-            .map_err(|error| match error {
-                crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-                crate::V2Funded::Accounting(error) => {
-                    crate::V2Funded::Accounting(DecimalV2Error::IntegerDivision(error))
-                }
-            })?;
-        (quotient, remainder, power)
+        )?
     };
 
     let mut loss = None;
-    if !remainder.is_zero() {
+    if let Discarded::Fraction { against_half } = discarded {
         if target.rounding == RoundingMode::Exact {
             let refusal = target
-                .inexact_funded(&mut Funding::new(before))
+                .inexact_funded(&mut Funding::new(&mut *before))
                 .map_err(decimal_funding_failure)?;
             return Ok(Outcome::Refused(refusal));
         }
@@ -1266,27 +960,14 @@ pub fn round_decimal_v2_with_funding<E>(
             RoundingMode::TowardZero => negative,
             RoundingMode::TowardPositive => true,
             RoundingMode::TowardNegative => false,
-            RoundingMode::NearestEven | RoundingMode::NearestAway => {
-                let twice_remainder = decimal_arithmetic_v2(
-                    crate::IntegerArithmetic::Multiply(&remainder, &Integer::from(2_i64)),
-                    cursor,
-                    &mut pending_for,
-                    before,
-                )?;
-                match decimal_order_v2(
-                    crate::OrderedOperands::Integers(&twice_remainder, &divisor),
-                    cursor,
-                    &mut pending_for,
-                    before,
-                )? {
-                    Ordering::Less => false,
-                    Ordering::Greater => true,
-                    Ordering::Equal if target.rounding == RoundingMode::NearestEven => {
-                        !rounded.is_even()
-                    }
-                    Ordering::Equal => !negative,
+            RoundingMode::NearestEven | RoundingMode::NearestAway => match against_half {
+                Ordering::Less => false,
+                Ordering::Greater => true,
+                Ordering::Equal if target.rounding == RoundingMode::NearestEven => {
+                    !rounded.is_even()
                 }
-            }
+                Ordering::Equal => !negative,
+            },
         };
         if choose_ceiling {
             rounded = decimal_arithmetic_v2(
@@ -1303,14 +984,7 @@ pub fn round_decimal_v2_with_funding<E>(
             &mut pending_for,
             before,
         )?;
-        let rounded_copy =
-            crate::reserve_integer_copy_v2_with_funding(&rounded, cursor, &mut pending_for, before)
-                .map_err(|error| match error {
-                    crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-                    crate::V2Funded::Accounting(error) => {
-                        crate::V2Funded::Accounting(DecimalV2Error::IntegerSeam(error))
-                    }
-                })?;
+        let rounded_copy = decimal_copy(&rounded, cursor, &mut pending_for, before)?;
         loss = Some(DecimalLoss {
             exact,
             rounded: DecimalRepresentation::new(rounded_copy, target_scale),
@@ -1322,7 +996,7 @@ pub fn round_decimal_v2_with_funding<E>(
     let lower_order = decimal_order_v2(lower, cursor, &mut pending_for, before)?;
     if lower_order.is_lt() {
         let refusal = target
-            .out_of_domain_funded(&mut Funding::new(before))
+            .out_of_domain_funded(&mut Funding::new(&mut *before))
             .map_err(decimal_funding_failure)?;
         return Ok(Outcome::Refused(refusal));
     }
@@ -1330,27 +1004,29 @@ pub fn round_decimal_v2_with_funding<E>(
     let upper_order = decimal_order_v2(upper, cursor, &mut pending_for, before)?;
     if upper_order.is_gt() {
         let refusal = target
-            .out_of_domain_funded(&mut Funding::new(before))
+            .out_of_domain_funded(&mut Funding::new(&mut *before))
             .map_err(decimal_funding_failure)?;
         return Ok(Outcome::Refused(refusal));
     }
 
-    let digits =
-        crate::integer_decimal_digits_v2_with_funding(&rounded, cursor, &mut pending_for, before)
-            .map_err(|error| match error {
-            crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-            crate::V2Funded::Accounting(error) => {
-                crate::V2Funded::Accounting(DecimalV2Error::IntegerSeam(error))
-            }
-        })?;
-    let token = match cursor.preflight(GrantRequest {
-        event: cursor.pending().clone(),
-        next_pending: decimal_pending_after(cursor, &mut pending_for)
-            .map_err(crate::V2Funded::Accounting)?,
-        work: 0,
-        results: 1,
-        projection: 0,
-        sizes: alloc::vec![
+    // An expanded coefficient has the digits its first grant admitted; a
+    // reduced one is counted.
+    let digits = if target_scale >= input_scale {
+        input_digits
+            .checked_add(expansion)
+            .ok_or_else(|| crate::V2Funded::Accounting(DecimalV2Error::SizeOverflow))?
+    } else {
+        decimal_census(&rounded, cursor, &mut pending_for, before)?
+    };
+    decimal_grant(
+        cursor,
+        &mut pending_for,
+        1,
+        alloc::vec![
+            SizeIncrement {
+                kind: LimitKind::ScaleExpansion,
+                amount: expansion,
+            },
             SizeIncrement {
                 kind: LimitKind::IntegerBits,
                 amount: rounded.magnitude_bits(),
@@ -1364,24 +1040,110 @@ pub fn round_decimal_v2_with_funding<E>(
                 amount: 1,
             },
         ],
-    }) {
-        PreflightOutcome::Ready(token) => token,
-        PreflightOutcome::Stopped(stop) => {
-            return Err(crate::V2Funded::Accounting(DecimalV2Error::Preflight(stop)))
-        }
-    };
-    match cursor.commit(token) {
-        AdmissionResult::Granted(_) => {}
-        stopped => {
-            return Err(crate::V2Funded::Accounting(DecimalV2Error::Admission(
-                stopped,
-            )))
-        }
-    }
+    )?;
     let representation = DecimalRepresentation::new(rounded, target_scale);
     let value = Decimal::from_representation_funded(representation, &mut Funding::new(before))
         .map_err(decimal_funding_failure)?;
     Ok(Outcome::Completed(DecimalResult { value, loss }))
+}
+
+/// The part of an exact quotient that a rounding step discards.
+enum Discarded {
+    /// The quotient is an integer.
+    Nothing,
+    /// The quotient has a fraction. `against_half` orders it against one half;
+    /// only the nearest modes read it, and no other mode computes it.
+    Fraction { against_half: Ordering },
+}
+
+/// `coefficient × 10^shift` on the cursor, whose sizes the caller admitted.
+#[allow(clippy::result_large_err)]
+fn decimal_scale_up<E>(
+    coefficient: &Integer,
+    shift: u64,
+    cursor: &mut Cursor<'_>,
+    pending_for: &mut impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Integer, crate::V2Funded<E, DecimalV2Error>> {
+    if shift == 0 {
+        return decimal_copy(coefficient, cursor, pending_for, before);
+    }
+    let power = decimal_pow10(shift, cursor, pending_for, before)?;
+    decimal_arithmetic_v2(
+        crate::IntegerArithmetic::Multiply(coefficient, &power),
+        cursor,
+        pending_for,
+        before,
+    )
+}
+
+/// `floor(coefficient / 10^shift)` and what the floor discards.
+///
+/// A power of ten is formed only when `shift <= digits(coefficient)`, where it
+/// is at most ten times the coefficient. Otherwise `0 < |c| < 10^(shift - 1)`
+/// and the quotient is a fraction inside `(-1/10, 1/10)`: the floor is `0` or
+/// `-1` and the discarded fraction is below one half for a positive value and
+/// above it for a negative one, which every rounding mode resolves the same
+/// way as the exact quotient.
+#[allow(clippy::result_large_err)]
+fn decimal_scale_down<E>(
+    coefficient: &Integer,
+    digits: u64,
+    shift: u64,
+    rounding: RoundingMode,
+    cursor: &mut Cursor<'_>,
+    pending_for: &mut impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<(Integer, Discarded), crate::V2Funded<E, DecimalV2Error>> {
+    if coefficient.is_zero() {
+        return Ok((Integer::zero(), Discarded::Nothing));
+    }
+    if shift > digits {
+        let negative = coefficient.is_negative();
+        let floor = if negative {
+            Integer::from(-1_i64)
+        } else {
+            Integer::zero()
+        };
+        let against_half = if negative {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        };
+        return Ok((floor, Discarded::Fraction { against_half }));
+    }
+    let power = decimal_pow10(shift, cursor, pending_for, before)?;
+    let (quotient, remainder) = decimal_divide_pair(
+        crate::division::DivisionProfile::Floor,
+        coefficient,
+        &power,
+        cursor,
+        pending_for,
+        before,
+    )?;
+    if remainder.is_zero() {
+        return Ok((quotient, Discarded::Nothing));
+    }
+    let against_half = if matches!(
+        rounding,
+        RoundingMode::NearestEven | RoundingMode::NearestAway
+    ) {
+        let twice = decimal_arithmetic_v2(
+            crate::IntegerArithmetic::Multiply(&remainder, &Integer::from(2_i64)),
+            cursor,
+            pending_for,
+            before,
+        )?;
+        decimal_order_v2(
+            crate::OrderedOperands::Integers(&twice, &power),
+            cursor,
+            pending_for,
+            before,
+        )?
+    } else {
+        Ordering::Less
+    };
+    Ok((quotient, Discarded::Fraction { against_half }))
 }
 
 /// Name the external continuation after `grants` events from the current
@@ -1406,6 +1168,131 @@ fn decimal_pending_after(
     pending_for: &mut impl FnMut(u64) -> EventDescriptor,
 ) -> Result<EventDescriptor, DecimalV2Error> {
     decimal_pending_after_grants(cursor, 1, pending_for)
+}
+
+/// The `u64` of a size amount, saturating.
+fn size_amount(amount: &Integer) -> u64 {
+    amount.to_u64().unwrap_or(u64::MAX)
+}
+
+/// Lift the failure of a provider seam into the Decimal failure.
+fn decimal_seam<E, X>(
+    wrap: fn(X) -> DecimalV2Error,
+) -> impl FnOnce(crate::V2Funded<E, X>) -> crate::V2Funded<E, DecimalV2Error> {
+    move |error| match error {
+        crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
+        crate::V2Funded::Accounting(error) => crate::V2Funded::Accounting(wrap(error)),
+    }
+}
+
+/// One grant at the pending ordinal: `sizes`, no work, and `results` result
+/// units. It ends at the next ordinal.
+#[allow(clippy::result_large_err)]
+fn decimal_grant<E>(
+    cursor: &mut Cursor<'_>,
+    pending_for: &mut impl FnMut(u64) -> EventDescriptor,
+    results: u64,
+    sizes: alloc::vec::Vec<SizeIncrement>,
+) -> Result<(), crate::V2Funded<E, DecimalV2Error>> {
+    let next_pending =
+        decimal_pending_after(cursor, pending_for).map_err(crate::V2Funded::Accounting)?;
+    let token = match cursor.preflight(GrantRequest {
+        event: cursor.pending().clone(),
+        next_pending,
+        work: 0,
+        results,
+        projection: 0,
+        sizes,
+    }) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stop) => {
+            return Err(crate::V2Funded::Accounting(DecimalV2Error::Preflight(stop)))
+        }
+    };
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(()),
+        stopped => Err(crate::V2Funded::Accounting(DecimalV2Error::Admission(
+            stopped,
+        ))),
+    }
+}
+
+/// The sizes of `coefficient × 10^shift`, known before any power exists:
+/// `ScaleExpansion = shift`, `IntegerBits = sbits(c, shift)`, and
+/// `DecimalDigits = sdigits(c, shift)`, which is the census count plus the
+/// shift, with one value occurrence.
+#[allow(clippy::result_large_err)]
+fn decimal_scaled_sizes<E>(
+    coefficient: &Integer,
+    digits: u64,
+    shift: u64,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<alloc::vec::Vec<SizeIncrement>, crate::V2Funded<E, DecimalV2Error>> {
+    let bits = sbits_funded(coefficient, shift, &mut Funding::new(before))
+        .map_err(decimal_funding_failure)?;
+    let digits = digits
+        .checked_add(shift)
+        .ok_or_else(|| crate::V2Funded::Accounting(DecimalV2Error::SizeOverflow))?;
+    Ok(alloc::vec![
+        SizeIncrement {
+            kind: LimitKind::ScaleExpansion,
+            amount: shift,
+        },
+        SizeIncrement {
+            kind: LimitKind::IntegerBits,
+            amount: size_amount(&bits),
+        },
+        SizeIncrement {
+            kind: LimitKind::DecimalDigits,
+            amount: digits,
+        },
+        SizeIncrement {
+            kind: LimitKind::ValueOccurrences,
+            amount: 1,
+        },
+    ])
+}
+
+/// The decimal digit count of `value` on the cursor.
+#[allow(clippy::result_large_err)]
+fn decimal_census<E>(
+    value: &Integer,
+    cursor: &mut Cursor<'_>,
+    pending_for: &mut impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<u64, crate::V2Funded<E, DecimalV2Error>> {
+    crate::integer_decimal_digits_v2_with_funding(value, cursor, pending_for, before)
+        .map_err(decimal_seam(DecimalV2Error::IntegerSeam))
+}
+
+/// An exact copy of `value` on the cursor.
+#[allow(clippy::result_large_err)]
+fn decimal_copy<E>(
+    value: &Integer,
+    cursor: &mut Cursor<'_>,
+    pending_for: &mut impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Integer, crate::V2Funded<E, DecimalV2Error>> {
+    crate::reserve_integer_copy_v2_with_funding(value, cursor, pending_for, before)
+        .map_err(decimal_seam(DecimalV2Error::IntegerSeam))
+}
+
+/// `10^exponent` on the cursor, with the provider's own schedule.
+#[allow(clippy::result_large_err)]
+fn decimal_pow10<E>(
+    exponent: u64,
+    cursor: &mut Cursor<'_>,
+    pending_for: &mut impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Integer, crate::V2Funded<E, DecimalV2Error>> {
+    crate::evaluate_integer_pow10_unretained_v2_with_funding(
+        exponent,
+        None,
+        cursor,
+        pending_for,
+        before,
+    )
+    .map_err(decimal_seam(DecimalV2Error::IntegerPower))
 }
 
 #[allow(clippy::result_large_err)]
