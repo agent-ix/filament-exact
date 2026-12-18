@@ -85,6 +85,9 @@ pub fn evaluate_rational_arithmetic_unretained_v2(
     next_pending: EventDescriptor,
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<Outcome<Rational>, RationalArithmeticV2Error> {
+    if cursor.observe_cancellation().is_some() {
+        return Err(RationalV2Error::CancellationObserved.into());
+    }
     if let RationalArithmetic::Divide(_, divisor) = operation {
         if divisor.is_zero() {
             return Ok(Outcome::Undefined(Undefined::DivisionByZero));

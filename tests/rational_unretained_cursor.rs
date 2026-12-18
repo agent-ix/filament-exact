@@ -95,6 +95,44 @@ fn limits() -> ScalarLimits {
     }
 }
 
+#[test]
+#[trace("FR-418-AC-2")]
+fn latched_cancellation_precedes_zero_divisor_for_retaining_and_unretained() {
+    let one = ratio(1, 1);
+    let zero = ratio(0, 1);
+    for unretained in [false, true] {
+        let pending = arithmetic_start();
+        let cancel = Cancel::new();
+        cancel.cancel(CancelCause::Deadline);
+        let mut account = SelectedAccount::new(limits(), pending.clone())
+            .expect("account")
+            .with_cancel(cancel);
+        let mut cursor = account.cursor();
+        let result = if unretained {
+            evaluate_rational_arithmetic_unretained_v2(
+                RationalArithmetic::Divide(&one, &zero),
+                None,
+                &mut cursor,
+                after(0),
+                &mut Permit,
+            )
+            .map(|_| ())
+        } else {
+            evaluate_rational_arithmetic_v2(
+                RationalArithmetic::Divide(&one, &zero),
+                None,
+                &mut cursor,
+                owner(0),
+                &mut Permit,
+            )
+            .map(|_| ())
+        };
+        assert_eq!(result, Err(RationalV2Error::CancellationObserved.into()));
+        assert_eq!(cursor.pending(), &pending);
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+    }
+}
+
 fn ratio(numerator: i64, denominator: i64) -> Rational {
     Rational::new(Integer::from(numerator), Integer::from(denominator)).expect("nonzero")
 }
