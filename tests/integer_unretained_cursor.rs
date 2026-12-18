@@ -1253,3 +1253,94 @@ fn power_and_division_accept_any_pending_event_kind() {
     assert_eq!(consumed(&cursor, LimitKind::WorkUnits), 9);
     assert_eq!(cursor.pending(), &owner(11));
 }
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn a_pre_cancelled_power_stops_before_planning_with_nothing_consumed() {
+    let cancel = Cancel::new();
+    cancel.cancel(CancelCause::Deadline);
+    let mut account = account(limits(24)).with_cancel(cancel);
+    let mut planned = false;
+    let failure = evaluate_integer_pow_unretained_v2(
+        &integer(3),
+        &integer(1 << 60),
+        None,
+        &mut account.cursor(),
+        |ordinal| {
+            planned = true;
+            owner(ordinal)
+        },
+    );
+    let Err(IntegerPowV2Error::Preflight(PreflightStop::Cancelled(status))) = failure else {
+        panic!("a cancelled cursor stops before any grant");
+    };
+    assert_eq!(status.cause, CancelCause::Deadline);
+    assert!(!planned, "the owner's descriptor is not requested");
+    let cursor = account.cursor();
+    for kind in [
+        LimitKind::WorkUnits,
+        LimitKind::ResultUnits,
+        LimitKind::IntegerBits,
+        LimitKind::ValueOccurrences,
+    ] {
+        assert_eq!(consumed(&cursor, kind), 0, "{kind:?}");
+    }
+    assert_eq!(cursor.pending().stream_ordinal, 0);
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn a_huge_exponent_is_denied_at_the_size_gate_without_long_planning() {
+    // 3^(2^60) has more than 2^60 bits; the planner brackets it from sizes
+    // alone, so a small IntegerBits limit denies the first S at once.
+    let exponent = integer(1 << 60);
+    let mut small = limits(u64::MAX);
+    small.integer_bits = 1_000_000;
+    let mut account = account(small);
+    let started = std::time::Instant::now();
+    let failure = evaluate_integer_pow_unretained_v2(
+        &integer(3),
+        &exponent,
+        None,
+        &mut account.cursor(),
+        owner,
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    let Err(IntegerPowV2Error::Preflight(PreflightStop::Denied(denial))) = failure else {
+        panic!("the size gate denies the first S");
+    };
+    assert_eq!(denial.denied.counter, Counter::Size(LimitKind::IntegerBits));
+    assert!(denial.denied.next > 1 << 60);
+    let cursor = account.cursor();
+    assert_eq!(consumed(&cursor, LimitKind::WorkUnits), 0);
+    assert_eq!(consumed(&cursor, LimitKind::IntegerBits), 0);
+    assert_eq!(cursor.pending().stream_ordinal, 0);
+}
+
+#[test]
+#[trace("FR-396-AC-11", "FR-418-AC-2")]
+fn the_division_schedule_pins_the_size_gate_and_total_grants() {
+    // 2^970 / 3: 971 bits, 9 W; the size gate, nine blocks, one domain S (or
+    // two for the pair) put the owner's event 11 (or 12) ordinals on.
+    let schedule =
+        integer_division_unretained_v2_schedule(&power_of_two(970), &integer(3)).unwrap();
+    assert_eq!(schedule.bits, 971);
+    assert_eq!(schedule.work_grants(), 9);
+    assert_eq!(schedule.grants(), 11);
+    assert_eq!(schedule.pair_grants(), 12);
+    let sizes = schedule.first_sizes();
+    assert_eq!(
+        (sizes[0].kind, sizes[0].amount),
+        (LimitKind::IntegerBits, 971)
+    );
+    assert_eq!(
+        (sizes[1].kind, sizes[1].amount),
+        (LimitKind::ValueOccurrences, 2)
+    );
+    // 100 / 7 is ordinary: S and the domain S.
+    let ordinary = integer_division_unretained_v2_schedule(&integer(100), &integer(7)).unwrap();
+    assert_eq!(
+        (ordinary.bits, ordinary.grants(), ordinary.pair_grants()),
+        (7, 2, 3)
+    );
+}

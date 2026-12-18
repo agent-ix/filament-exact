@@ -391,9 +391,11 @@ fn multiply(
         .map_err(IntegerV2Error::Kernel)
 }
 
-/// The grant counts of one unretained integer division.
+/// The size-derived schedule of one unretained integer division.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IntegerDivisionUnretainedV2Schedule {
+    /// `IntegerBits` of the size gate: the larger operand's bit length.
+    pub bits: u64,
     /// Capacity blocks, `BulkCapacity(IntegerDivisionCapacity)`; zero when the
     /// operands are ordinary or fit one capacity block.
     pub capacity_blocks: u64,
@@ -406,6 +408,37 @@ impl IntegerDivisionUnretainedV2Schedule {
     #[must_use]
     pub const fn work_grants(self) -> u64 {
         self.capacity_blocks + self.compute_blocks
+    }
+
+    /// The sizes of the first grant, the size gate: `IntegerBits` the larger
+    /// operand's bit length and `ValueOccurrences` 2.
+    #[must_use]
+    pub fn first_sizes(self) -> [SizeIncrement; 2] {
+        [
+            SizeIncrement {
+                kind: LimitKind::IntegerBits,
+                amount: self.bits,
+            },
+            SizeIncrement {
+                kind: LimitKind::ValueOccurrences,
+                amount: 2,
+            },
+        ]
+    }
+
+    /// The grants of a single-member division: the size gate, the work
+    /// blocks and one domain S. The owner's continuation is at the pending
+    /// ordinal plus this count.
+    #[must_use]
+    pub const fn grants(self) -> u64 {
+        self.work_grants() + 2
+    }
+
+    /// The grants of [`evaluate_integer_division_pair_unretained_v2`]: the
+    /// single-member grants and a second domain S.
+    #[must_use]
+    pub const fn pair_grants(self) -> u64 {
+        self.work_grants() + 3
     }
 }
 
@@ -424,6 +457,7 @@ pub fn integer_division_unretained_v2_schedule(
         (0, 0)
     };
     Ok(IntegerDivisionUnretainedV2Schedule {
+        bits: plan.bits,
         capacity_blocks,
         compute_blocks,
     })

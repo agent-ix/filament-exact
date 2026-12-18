@@ -15,11 +15,13 @@ use ix_trace_rs::implements;
 
 use crate::accounting::LimitKind;
 use crate::accounting_v2::{
-    AdmissionResult, BulkPhase, Cursor, EventDescriptor, EventKind, GrantRequest, PreflightOutcome,
-    PreflightStop, PreflightToken, SizeIncrement,
+    AdmissionResult, BulkPhase, CancellationStatus, Cursor, EventDescriptor, EventKind,
+    GrantRequest, PreflightOutcome, PreflightStop, PreflightToken, SizeIncrement,
 };
+use crate::identity_copy::IdentityCopyError;
 use crate::integer::{Integer, IntegerInterval, IntegerReserveError};
 use crate::reservation::{Reservation, ReservationDenied};
+use crate::value_funding::Funding;
 
 /// Bounded physical primitives between two cancellation polls.
 const POLL_INTERVAL: u64 = 256;
@@ -425,6 +427,46 @@ fn grant(
     commit(cursor, token)
 }
 
+/// `bits(|base|^|exponent|)`, saturated at `u64::MAX`, for the size gate.
+///
+/// This planning runs before the first grant, so it is bounded and polls the
+/// caller's cancellation: once before it starts and at every funded request
+/// it makes (one per limb of the base and per precision step, never an
+/// allocation of the power). A cancellation stops with the same
+/// [`PreflightStop::Cancelled`] a first grant would report, with nothing
+/// consumed.
+fn planned_result_bits(
+    base: &Integer,
+    exponent: &Integer,
+    cursor: &mut Cursor<'_>,
+) -> Result<u64, IntegerPowV2Error> {
+    fn stop(cursor: &mut Cursor<'_>) -> Option<CancellationStatus> {
+        cursor
+            .observe_cancellation()
+            .map(|record| CancellationStatus {
+                policy: record.policy,
+                cause: record.cause,
+                paid: record.paid,
+            })
+    }
+    if let Some(status) = stop(cursor) {
+        return Err(IntegerPowV2Error::Preflight(PreflightStop::Cancelled(
+            status,
+        )));
+    }
+    let mut poll = |_request| stop(cursor).map_or(Ok(()), Err);
+    let mut funding = Funding::new(&mut poll);
+    match Integer::power_product_bits_funded(&Integer::one(), base, exponent, &mut funding) {
+        Ok(bits) => Ok(bits.to_u64().unwrap_or(u64::MAX)),
+        Err(IdentityCopyError::Policy(status)) => Err(IntegerPowV2Error::Preflight(
+            PreflightStop::Cancelled(status),
+        )),
+        Err(IdentityCopyError::Allocation { .. } | IdentityCopyError::Capacity { .. }) => {
+            Err(IntegerPowV2Error::SizeOverflow)
+        }
+    }
+}
+
 /// The retaining power: the unretained core, then one `ResultRetention`.
 fn evaluate_with_kernel<F: FnMut(u64) -> EventDescriptor>(
     base: &Integer,
@@ -473,9 +515,7 @@ fn evaluate_unretained_with_kernel<F: FnMut(u64) -> EventDescriptor>(
     before_kernel: impl FnOnce(),
     kernel: impl FnOnce(&mut PhysicalReservation<'_, '_>, u64) -> Result<Integer, IntegerReserveError>,
 ) -> Result<Integer, IntegerPowV2Error> {
-    let result_bits = Integer::power_product_bits(&Integer::one(), base, exponent)
-        .to_u64()
-        .unwrap_or(u64::MAX);
+    let result_bits = planned_result_bits(base, exponent, cursor)?;
     let trivial = trivial_power(base, exponent);
     let exponent_value = exponent_magnitude(exponent);
     let envelope = match &trivial {
