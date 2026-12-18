@@ -335,7 +335,7 @@ fn large_quantity_compare_grants_exact_and_one_short() {
 
 #[test]
 #[trace("FR-418-AC-2")]
-fn quantity_arithmetic_keeps_both_result_units_and_the_exact_value() {
+fn quantity_arithmetic_retains_one_result_unit_and_the_exact_value() {
     let (left, right) = (quantity(small(1, 2), 1), quantity(small(1, 3), 1));
     let bits = filament_exact::rational_arithmetic_bits(filament_exact::RationalArithmetic::Add(
         left.magnitude(),
@@ -364,24 +364,24 @@ fn quantity_arithmetic_keeps_both_result_units_and_the_exact_value() {
             cursor.snapshot().consumed(LimitKind::ResultUnits),
         )
     };
-    let (outcome, spent_work, spent_results) = run(work, 2, QuantityArithmetic::Add(&left, &right));
+    let (outcome, spent_work, spent_results) = run(work, 1, QuantityArithmetic::Add(&left, &right));
     let Ok(Outcome::Completed(sum)) = outcome else {
         panic!("expected a completed quantity");
     };
     assert_eq!(sum, quantity(small(5, 6), 1));
-    assert_eq!((spent_work, spent_results), (Some(work), Some(2)));
+    assert_eq!((spent_work, spent_results), (Some(work), Some(1)));
 
-    // The unit retention is the second result unit; one short is denied after
-    // the magnitude's own retention stays paid.
-    let (outcome, _, spent_results) = run(work, 1, QuantityArithmetic::Add(&left, &right));
+    // The one retention is the only result unit; none left is denied after
+    // the work stays paid.
+    let (outcome, spent_work, spent_results) = run(work, 0, QuantityArithmetic::Add(&left, &right));
     assert!(matches!(
         outcome,
         Err(QuantityV2Error::Arithmetic(_)) | Err(QuantityV2Error::Order(_))
     ));
-    assert_eq!(spent_results, Some(1));
+    assert_eq!((spent_work, spent_results), (Some(work), Some(0)));
 
     let (outcome, spent_work, spent_results) =
-        run(work - 1, 2, QuantityArithmetic::Subtract(&left, &right));
+        run(work - 1, 1, QuantityArithmetic::Subtract(&left, &right));
     assert!(outcome.is_err());
     assert_eq!((spent_work, spent_results), (Some(work - 1), Some(0)));
 
@@ -405,15 +405,15 @@ fn admission_refuses_with_the_target_before_result_retention() {
     let (kind, block) = schedule.first_event();
     assert_eq!(schedule.grants(), Some(1));
 
-    let mut account = SelectedAccount::new(limits(0, 2), event(kind, 0, block)).expect("account");
+    let mut account = SelectedAccount::new(limits(0, 1), event(kind, 0, block)).expect("account");
     let mut cursor = account.cursor();
     let admitted =
         admit_quantity_result_v2(inside, &interval, &mut cursor, after, &mut Permit).expect("ok");
     assert!(matches!(admitted, Outcome::Completed(_)));
-    assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(2));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
 
-    // One result unit is one short of the two ordering retentions.
-    let mut account = SelectedAccount::new(limits(0, 1), event(kind, 0, block)).expect("account");
+    // No result unit is one short of the one retention.
+    let mut account = SelectedAccount::new(limits(0, 0), event(kind, 0, block)).expect("account");
     let mut cursor = account.cursor();
     assert!(matches!(
         admit_quantity_result_v2(
@@ -444,7 +444,7 @@ fn admission_refuses_with_the_target_before_result_retention() {
 
 #[test]
 #[trace("FR-418-AC-2")]
-fn admission_of_a_large_result_pays_both_orderings_and_two_result_units() {
+fn admission_of_a_large_result_pays_both_orderings_and_one_result_unit() {
     // Each ordering has the shape of `large_pair`, so costs 7 work blocks.
     let interval = QuantityResultInterval::new(
         unit(1),
@@ -470,11 +470,11 @@ fn admission_of_a_large_result_pays_both_orderings_and_two_result_units() {
         )
     };
 
-    let (outcome, spent_work, spent_results) = run(work, 2);
-    assert!(matches!(outcome, Ok(Outcome::Completed(_))));
-    assert_eq!((spent_work, spent_results), (Some(work), Some(2)));
-
     let (outcome, spent_work, spent_results) = run(work, 1);
+    assert!(matches!(outcome, Ok(Outcome::Completed(_))));
+    assert_eq!((spent_work, spent_results), (Some(work), Some(1)));
+
+    let (outcome, spent_work, spent_results) = run(work, 0);
     assert!(matches!(
         outcome,
         Err(QuantityV2Error::Order(RationalV2Error::Admission(
@@ -483,7 +483,7 @@ fn admission_of_a_large_result_pays_both_orderings_and_two_result_units() {
     ));
     assert_eq!((spent_work, spent_results), (Some(work), Some(0)));
 
-    let (outcome, spent_work, spent_results) = run(work - 1, 2);
+    let (outcome, spent_work, spent_results) = run(work - 1, 1);
     assert!(matches!(
         outcome,
         Err(QuantityV2Error::Order(RationalV2Error::Admission(
@@ -563,7 +563,7 @@ fn karatsuba_sized_operands_complete_with_exactly_the_reference_grants() {
         let (kind, block) = schedule.first_event();
         let grants = schedule.grants().expect("bounded");
         let mut account =
-            SelectedAccount::new(limits(grants - 1, 2), event(kind, 0, block)).expect("account");
+            SelectedAccount::new(limits(grants - 1, 1), event(kind, 0, block)).expect("account");
         let mut cursor = account.cursor();
         let outcome = admit_quantity_result_v2(result, &interval, &mut cursor, after, &mut Permit);
         assert!(

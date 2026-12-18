@@ -14,7 +14,7 @@
 //! Reference-identity limits in `crate::value`'s and `crate::key`'s module docs.
 
 use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
-use crate::accounting_v2::{Cursor, EventDescriptor, EventKind};
+use crate::accounting_v2::{Cursor, EventDescriptor};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::decimal::{DecimalType, RoundingMode};
 use crate::identity::UnitId;
@@ -547,10 +547,10 @@ pub fn compare_quantity_v2(
 /// Add or subtract two quantities in the same unit through the caller's cursor.
 ///
 /// Operands in different units are ill-typed before any grant. The magnitude
-/// runs [`evaluate_rational_arithmetic_v2`](crate::evaluate_rational_arithmetic_v2)
-/// with its result retention, then the quantity's own result retention
-/// commits, so the two result units of the original charges are kept.
-/// `pending_for(n)` names the slot `n` after the second retention.
+/// runs [`evaluate_rational_arithmetic_v2`](crate::evaluate_rational_arithmetic_v2),
+/// whose one result retention is the quantity's only one: the quantity wrapper
+/// adds none, so the operation retains one result unit.
+/// `pending_for(n)` names the slot `n` after that retention.
 #[doc(hidden)]
 #[implements("FR-418-AC-2")]
 #[allow(clippy::result_large_err)]
@@ -585,23 +585,16 @@ pub fn evaluate_quantity_arithmetic_v2(
         .checked_add(grants)
         .and_then(|ordinal| ordinal.checked_add(1))
         .ok_or_else(overflow)?;
-    let unit_retention = EventDescriptor {
-        kind: EventKind::ResultRetention,
-        stream_ordinal: rational_retention,
-        phase_block: None,
-        locus: cursor.pending().locus.clone(),
-    };
+    let next_pending = pending_for(rational_retention);
     let outcome = crate::rational::evaluate_rational_arithmetic_v2(
         arithmetic,
         None,
         cursor,
-        unit_retention,
+        next_pending,
         reservation,
     )?;
     Ok(match outcome {
         Outcome::Completed(magnitude) => {
-            let next_pending = pending_for(rational_retention.checked_add(1).ok_or_else(overflow)?);
-            crate::rational::commit_rational_result_retention(cursor, next_pending)?;
             Outcome::Completed(Quantity::new(magnitude, left.unit.clone()))
         }
         Outcome::Undefined(reason) => Outcome::Undefined(reason),
@@ -637,8 +630,8 @@ pub fn admit_quantity_result_v2_schedule(
 /// A quantity in another unit is ill-typed before any grant. Both magnitude
 /// orderings are admitted as one cross-product schedule before either is
 /// computed. A result outside the target is refused with the target before
-/// result retention; an admitted result retains last, as two result units (one
-/// per ordering, as the original charges did). `pending_for(n)` names
+/// result retention; an admitted result retains last, as one result unit.
+/// `pending_for(n)` names
 /// the slot `n` after that retention.
 #[doc(hidden)]
 #[implements("FR-418-AC-2", "FR-418-AC-4")]
@@ -663,7 +656,7 @@ pub fn admit_quantity_result_v2(
         cursor,
         pending_for,
         reservation,
-        2,
+        1,
     )?;
     if run.orderings[0].is_lt() || run.orderings[1].is_gt() {
         return Ok(Outcome::Refused(Refusal::BoundedQuantityOutOfDomain {
