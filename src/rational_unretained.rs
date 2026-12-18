@@ -20,7 +20,7 @@ use crate::accounting::LimitKind;
 use crate::accounting_v2::{Cursor, EventDescriptor, SizeIncrement};
 use crate::rational::{
     grant_rational_arithmetic_plan, grant_rational_gcd_schedule, order_pairs_unretained_v2,
-    plan_rational_arithmetic_schedule, rational_gcd_schedule_grants,
+    outside_domain_target, plan_rational_arithmetic_schedule, rational_gcd_schedule_grants,
     run_rational_arithmetic_v2_admitted, run_rational_v2_kernel, Rational,
     RationalArithmeticV2Error, RationalDomain, RationalOrderV2Schedule, RationalV2Error,
 };
@@ -202,10 +202,14 @@ pub fn normalize_rational_unretained_v2(
     let value =
         run_rational_v2_kernel(numerator, denominator, cursor, reservation, capacity_bytes)?;
     if let Some(domain) = domain {
-        if !domain.contains(&value) {
-            return Ok(Outcome::Refused(Refusal::RationalOutOfDomain {
-                target: alloc::boxed::Box::new(domain.clone()),
-            }));
+        let outside =
+            outside_domain_target(domain, &value, cursor, reservation).map_err(|stop| {
+                stop.into_error(RationalV2Error::CancellationObserved, |error| {
+                    RationalV2Error::Kernel(error.into())
+                })
+            })?;
+        if let Some(target) = outside {
+            return Ok(Outcome::Refused(Refusal::RationalOutOfDomain { target }));
         }
     }
     Ok(Outcome::Completed(value))

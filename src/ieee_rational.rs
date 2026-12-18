@@ -37,7 +37,7 @@ use crate::accounting_v2::{
 use crate::comparison::IllTyped;
 use crate::ieee::{decode, ieee_operand, width_bits, Class, IeeeOperand, IeeeValue};
 use crate::integer::{Integer, IntegerReserveError};
-use crate::rational::{event_at_pending, Rational, RationalDomain};
+use crate::rational::{event_at_pending, outside_domain_target, Rational, RationalDomain};
 use crate::rational_unretained::FundedReservation;
 use crate::reservation::{Reservation, ReservationDenied};
 use crate::v2_funded::V2Funded;
@@ -402,7 +402,8 @@ pub fn ieee_to_rational_v2_grants<'a>(
 /// `(+/-m, 1 << -e)`, in lowest terms with no gcd. Classes, as the Meter route
 /// has them: a zero of either sign is `0/1`; a NaN or infinity is
 /// `Outcome::Undefined(Undefined::IeeeNotFinite)` after the size grant; a
-/// result outside `domain` is `Outcome::Refused(RationalOutOfDomain)` after
+/// result outside `domain` is `Outcome::Refused(IeeeRationalOutOfDomain)`
+/// (code `ieee_rational_out_of_domain`) carrying a copy of the domain, after
 /// every grant; an exact operand is `ill_typed` (`IeeeWithExactOperand`)
 /// before anything is requested, polled or granted. The Meter route's
 /// `NegativeZeroSign` loss is the owner's to read from the operand (negative
@@ -469,6 +470,13 @@ pub fn ieee_to_rational_unretained_v2<'a>(
 /// limbs, `previous` the limbs already written. A part of at most 127 bits is
 /// one such pair and no `Reserve`. No request writes more than 256 units, so
 /// cancellation is observed at least every 256 primitives.
+///
+/// With a `domain`, after the grants are committed the membership test and,
+/// for a value outside it, the copy of the domain into the refusal target are
+/// shown the same way, each after a cancellation poll: the bound comparisons'
+/// `Work` requests, then the copy's `Work`, the limb `Work` and
+/// `InitializeInteger` and `Reserve` requests of each bound, and the box's
+/// `Work` and `Reserve`. A member shows only the membership requests.
 ///
 /// A refusal by `before` is [`V2Funded::Funding`] carrying the caller's error
 /// unchanged and no value is returned (bulk blocks already granted stay paid;
@@ -579,9 +587,16 @@ fn convert(
         return Ok(Outcome::Undefined(Undefined::IeeeNotFinite));
     };
     if let Some(domain) = domain {
-        if !domain.contains(&value) {
-            return Ok(Outcome::Refused(Refusal::RationalOutOfDomain {
-                target: alloc::boxed::Box::new(domain.clone()),
+        let outside =
+            outside_domain_target(domain, &value, cursor, reservation).map_err(|stop| {
+                stop.into_error(
+                    IeeeRationalV2Error::CancellationObserved,
+                    IeeeRationalV2Error::Kernel,
+                )
+            })?;
+        if let Some(target) = outside {
+            return Ok(Outcome::Refused(Refusal::IeeeRationalOutOfDomain {
+                target,
             }));
         }
     }

@@ -524,7 +524,11 @@ fn the_domain_refuses_after_every_grant() {
         .expect("typed");
         match (inside, outcome) {
             (true, Outcome::Completed(_)) => {}
-            (false, Outcome::Refused(Refusal::RationalOutOfDomain { target })) => {
+            (false, Outcome::Refused(refusal)) => {
+                assert_eq!(refusal.code(), Some("ieee_rational_out_of_domain"));
+                let Refusal::IeeeRationalOutOfDomain { target } = refusal else {
+                    panic!("the IEEE refusal variant");
+                };
                 assert_eq!(*target, domain);
             }
             (_, other) => panic!("unexpected {other:?}"),
@@ -873,4 +877,213 @@ fn the_retaining_form_retains_nothing_for_a_stop_and_one_short_r_denies() {
     .expect("completed");
     assert_eq!(seen, smallest_subnormal_requests());
     assert_eq!(consumed(&cursor, LimitKind::ResultUnits), 1);
+}
+
+fn ieee_domain() -> RationalDomain {
+    RationalDomain::new(
+        IntegerInterval::new(Integer::from(-1_i64), Integer::from(1_i64)).unwrap(),
+        IntegerInterval::new(Integer::one(), Integer::from(8_i64)).unwrap(),
+    )
+    .unwrap()
+}
+
+/// The requests of the kernel for 3.0 (`3/1`): the operand, then each inline
+/// part's work and initialization.
+fn three_kernel() -> Vec<ValueFundingRequest> {
+    let work = ValueFundingRequest::Work { units: 1 };
+    let initialized = ValueFundingRequest::InitializeInteger {
+        previous_limbs32: 0,
+        initialized_limbs32: 1,
+    };
+    vec![work, work, initialized, work, initialized]
+}
+
+/// The domain check of 3.0 against numerator `[-1, 1]`, denominator `[1, 8]`.
+/// Membership: `-1` against `3` differs in sign (one `Work`), `3` against `1`
+/// is a `Work` and one limb comparison; the numerator fails, so the
+/// denominator is not tested. The target copy is the domain's `Work`, each
+/// interval's `Work` and, per bound, a `Work` and `InitializeInteger { 0, 1 }`,
+/// then the box's `Work` and a `Reserve` of the domain's size.
+fn three_domain_phase() -> Vec<ValueFundingRequest> {
+    let work = ValueFundingRequest::Work { units: 1 };
+    let initialized = ValueFundingRequest::InitializeInteger {
+        previous_limbs32: 0,
+        initialized_limbs32: 1,
+    };
+    vec![
+        work,
+        work,
+        work,
+        work,
+        work,
+        work,
+        initialized,
+        work,
+        initialized,
+        work,
+        work,
+        initialized,
+        work,
+        initialized,
+        work,
+        ValueFundingRequest::Reserve {
+            bytes: core::mem::size_of::<RationalDomain>(),
+        },
+    ]
+}
+
+#[test]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
+fn a_domain_refusal_shows_the_membership_and_target_copy_requests() {
+    let domain = ieee_domain();
+    let mut account = account(limits());
+    let mut cursor = account.cursor();
+    let mut seen = Vec::new();
+    let outcome = ieee_to_rational_unretained_v2_with_funding(
+        f64v(3.0),
+        Some(&domain),
+        &mut cursor,
+        owner(1),
+        &mut |request| {
+            seen.push(request);
+            Ok::<(), ()>(())
+        },
+    )
+    .expect("grants")
+    .expect("typed");
+    let mut expected = three_kernel();
+    expected.extend(three_domain_phase());
+    assert_eq!(seen, expected);
+    assert!(matches!(
+        outcome,
+        Outcome::Refused(Refusal::IeeeRationalOutOfDomain { .. })
+    ));
+    // The ordinary grant is committed before the domain check.
+    assert_eq!(paid(&cursor), [64, 1, 0, 0, 1]);
+
+    // A member of the domain shows only the comparisons: 0.5 is 1/2, whose
+    // numerator takes three `Work`s and denominator two bounds of two each.
+    let mut account = self::account(limits());
+    let mut cursor = account.cursor();
+    let mut seen = Vec::new();
+    ieee_to_rational_unretained_v2_with_funding(
+        f64v(0.5),
+        Some(&domain),
+        &mut cursor,
+        owner(1),
+        &mut |request| {
+            seen.push(request);
+            Ok::<(), ()>(())
+        },
+    )
+    .expect("grants")
+    .expect("typed")
+    .completed()
+    .expect("a member");
+    assert_eq!(seen.len(), 5 + 7);
+    assert!(seen[5..]
+        .iter()
+        .all(|request| *request == ValueFundingRequest::Work { units: 1 }));
+}
+
+#[test]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
+fn a_refusal_at_each_domain_request_returns_the_callers_error_with_the_grant_paid() {
+    let domain = ieee_domain();
+    let base = three_kernel().len();
+    for offset in 0..three_domain_phase().len() {
+        let mut account = account(limits());
+        let mut cursor = account.cursor();
+        let mut index = 0_usize;
+        let result = ieee_to_rational_unretained_v2_with_funding(
+            f64v(3.0),
+            Some(&domain),
+            &mut cursor,
+            owner(1),
+            &mut |_| {
+                let current = index;
+                index += 1;
+                if current == base + offset {
+                    Err("caller refused")
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!(
+            result,
+            Err(V2Funded::Funding("caller refused")),
+            "request {offset}"
+        );
+        assert_eq!(index, base + offset + 1, "no request after the refusal");
+        assert_eq!(paid(&cursor), [64, 1, 0, 0, 1], "request {offset}");
+    }
+}
+
+#[test]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
+fn cancellation_between_membership_and_copy_stops_before_the_copy() {
+    let domain = ieee_domain();
+    let base = three_kernel().len();
+    // Cancelled while the last membership request (index 2) or a copy request
+    // is shown: the next request is not.
+    for offset in [2_usize, 5, 14] {
+        let cancel = Cancel::new();
+        let mut account = account(limits()).with_cancel(cancel.clone());
+        let mut cursor = account.cursor();
+        let mut index = 0_usize;
+        let result = ieee_to_rational_unretained_v2_with_funding(
+            f64v(3.0),
+            Some(&domain),
+            &mut cursor,
+            owner(1),
+            &mut |_| {
+                if index == base + offset {
+                    cancel.cancel(CancelCause::Deadline);
+                }
+                index += 1;
+                Ok::<(), ()>(())
+            },
+        );
+        assert_eq!(
+            result,
+            Err(V2Funded::Accounting(
+                IeeeRationalV2Error::CancellationObserved
+            )),
+            "offset {offset}"
+        );
+        assert_eq!(index, base + offset + 1, "offset {offset}");
+        assert_eq!(paid(&cursor), [64, 1, 0, 0, 1], "offset {offset}");
+    }
+}
+
+#[test]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
+fn a_storage_refusal_stops_the_target_copy_before_it_is_made() {
+    // A domain whose upper bound is 2000 bits: a caller that refuses every
+    // `Reserve` is shown the bound's block request and stops the copy there.
+    let domain = RationalDomain::new(
+        IntegerInterval::new(Integer::from(-1_i64), Integer::from(1_i64)).unwrap(),
+        IntegerInterval::new(Integer::one(), Integer::from_big(power_of_two(2000))).unwrap(),
+    )
+    .unwrap();
+    let mut account = account(limits());
+    let mut cursor = account.cursor();
+    let mut reserves = Vec::new();
+    let result = ieee_to_rational_unretained_v2_with_funding(
+        f64v(3.0),
+        Some(&domain),
+        &mut cursor,
+        owner(1),
+        &mut |request| match request {
+            ValueFundingRequest::Reserve { bytes } => {
+                reserves.push(bytes);
+                Err("no storage")
+            }
+            _ => Ok(()),
+        },
+    );
+    assert_eq!(result, Err(V2Funded::Funding("no storage")));
+    // The first block the copy asks for is the 2000-bit bound's: 63 limbs.
+    assert_eq!(reserves, [252]);
 }
