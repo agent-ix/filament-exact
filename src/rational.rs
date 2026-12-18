@@ -2003,6 +2003,7 @@ impl<R: Reservation + ?Sized> Reservation for RationalV2Reservation<'_, '_, R> {
         let mut remaining = units;
         while remaining > 0 {
             let take = remaining.min(256 - self.since_poll);
+            self.inner.mechanical_work(take)?;
             self.since_poll += take;
             remaining -= take;
             if self.since_poll == 256 {
