@@ -9,14 +9,15 @@
 //! - the census of a one-limb integer: two size grants; an exact copy, a power
 //!   of ten or of five, an arithmetic step and an integer order: one each; a
 //!   division pair: three; the retention: one;
-//! - the factor ladder of a denominator `d` is a copy of `d` (one grant) and,
-//!   for the prime two and then five, a ladder of divisions that the cases
-//!   below count; for `d = 1` there is none and no copy. A prime that divides
-//!   `d` once costs 13 grants (the pair that divides, the square, the pair
-//!   that leaves a remainder, and both entries once more); a prime that does
-//!   not divide it costs 6 (the pair and its retry). So `d = 2` costs
-//!   `1 + 13 + 6 = 20` grants, `d = 3` costs `1 + 6 + 6 = 13`, and `d = 4`,
-//!   whose ladder of two has one more square and pair, costs 20 as well.
+//! - the grid test of a denominator `d` against a target of scale `T` is a copy
+//!   of `d` (one grant) and then, for the prime two and, unless the twos
+//!   exceed `T`, five, a ladder of divisions that counts at most `T + 1`
+//!   factors of the prime; for `d = 1` there is none and no copy. A prime
+//!   absent from `d` costs 6 grants (the pair and its retry); a prime dividing
+//!   `d` with room under the cap costs 13 (the pair that divides, the square,
+//!   the pair that leaves a remainder, and both entries once more); a cap that
+//!   is reached stops the ladder without those. A rounding then completes the
+//!   counts its loss needs, from the rest, and skips a rest of one.
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -385,6 +386,9 @@ fn is_refused<T>(run: &Run<T>) -> bool {
     matches!(&run.result, Err(V2Funded::Funding("refused")))
 }
 
+/// Sets one counter of a limit set.
+type LimitSetter = fn(&mut ScalarLimits, u64);
+
 const MODES: [RoundingMode; 6] = [
     RoundingMode::Exact,
     RoundingMode::TowardZero,
@@ -727,7 +731,7 @@ fn every_mode_rounds_ties_and_negatives_as_the_table_says() {
 /// 3/4 into `Decimal[-1000, 1000; 2, 2; exact]` is on the grid, 75 at scale
 /// two, and has no loss.
 ///
-/// Events: the copy of 4 (0); the ladder of two over a limit of `u64::MAX`:
+/// Events: the copy of 4 (0); the ladder of two over the cap of three:
 /// the pair that divides (1, 2, 3), the square 2 × 2 (4), the pair of 2 by 4
 /// that leaves a remainder (5, 6, 7), then the entry 4 again (8, 9, 10) and 2
 /// (11, 12, 13) which divides, so two factors of two; the ladder of five over
@@ -826,19 +830,21 @@ fn a_rounded_value_pays_its_ladder_scale_division_loss_and_retention() {
     assert_eq!(run.paid.pending, 29);
     assert_eq!(pair(&completed(run.result.unwrap())), (int(67), 2));
 
-    // 5/2 at scale zero, a tie. The ladder of 2 is 1 to 13 and the retry of
-    // five 14 to 19 after the copy (0); census of 5 (20, 21); size grant
-    // (22); no power at scale zero; the floor pair (23, 24, 25) leaves 1; the
-    // doubled remainder (26) ties with 2 (27); the even floor 2 stays; the
-    // copies (28, 29), the orders (30, 31) and retention (32). Away from zero
-    // adds one more (28) and so ends at 34.
+    // 5/2 at scale zero, a tie. After the copy (0) the ladder of two has a cap
+    // of one: its one division (1, 2, 3) divides, and the next square would
+    // pass the cap, so it stops with one two, more than the target holds. The
+    // rest is one, so the loss needs no more divisions. Census of 5 (4, 5);
+    // size grant (6); no power at scale zero; the floor pair (7, 8, 9) leaves
+    // 1; the doubled remainder (10) ties with 2 (11); the even floor 2 stays;
+    // the copies (12, 13), the orders (14, 15) and retention (16). Away from
+    // zero adds the increment (12) and so ends at 18.
     let ty = target(-10, 10, 0, 0, RoundingMode::NearestEven);
     let run = place(&ty, &rational(5, 2), Script::default());
-    assert_eq!(run.paid.pending, 33);
+    assert_eq!(run.paid.pending, 17);
     assert_eq!(pair(&completed(run.result.unwrap())), (int(2), 0));
     let ty = target(-10, 10, 0, 0, RoundingMode::NearestAway);
     let run = place(&ty, &rational(5, 2), Script::default());
-    assert_eq!(run.paid.pending, 34);
+    assert_eq!(run.paid.pending, 18);
     assert_eq!(pair(&completed(run.result.unwrap())), (int(3), 0));
 }
 
@@ -902,17 +908,100 @@ fn strict_exact_refuses_inexact_before_any_size_grant() {
     ));
 }
 
-/// 7/2 at one place is 35 tenths, outside `-30..=30`: 3 and the ladder of
-/// two (0 to 19), the census of 7 (20, 21), the size grant (22), `5^1` (23),
-/// `7 × 5` (24), the order against the lower bound (25) and the upper bound
-/// (26). The refusal retains nothing and carries the target.
+/// A strict target decides its grid from the capped ladder alone. 1/2^5000
+/// into `Decimal[-10, 10; 0, 2; exact]`, whose cap is three twos: the copy of
+/// the 5001-bit denominator (157 limbs, 628 bytes) is bulk, `ceil(628 / 512) =
+/// 2` capacity and `ceil(157 / 256) = 1` compute block, 3 W in 4 grants (0 to
+/// 3); the first division by 2 is 157 limbs, `D = 79`, `79 × 162 + 36 × 157 +
+/// 64 = 18514` updates (73 blocks) over `16 × 79 + 8 × 157 + 24 = 2544` bytes
+/// (5 blocks), 78 W in 81 grants (4 to 84), and divides; the square 2 × 2 is
+/// ordinary (85); the division by 4 of the 5000-bit quotient (still 157 limbs)
+/// is 78 W in 81 grants (86 to 166), divides, and the count of three reaches
+/// the cap so the ladder ends. Three twos exceed two: the value is off the
+/// grid, no ladder of five runs, and the refusal follows at 167. W is
+/// `3 + 78 + 78 = 159`.
+///
+/// For 2^20000 the copy is 626 limbs, 2504 bytes: `5 + 3 = 8` W in 9 grants (0
+/// to 8); each division is 626 and 625 limbs (`D = 313`): 859 compute and 20
+/// capacity blocks, 879 W in 882 grants (9 to 890 and 892 to 1773), the square
+/// is 891, and the refusal follows at 1774. W is `8 + 879 + 879 = 1766`. Both
+/// are refused `InexactDecimal` under 2000 W, and one short stops on the last
+/// compute block of the second division (ordinals 164 and 1771).
+#[test]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
+fn a_strict_target_refuses_a_large_power_of_two_from_the_capped_ladder() {
+    let ty = target(-10, 10, 0, 2, RoundingMode::Exact);
+    let cases: [(u32, u64, u64, u64); 2] = [(5000, 159, 167, 164), (20_000, 1766, 1774, 1771)];
+    for (exponent, work, pending, last_block) in cases {
+        let denominator = Integer::from_big(BigInt::from(2).pow(exponent));
+        let value = Rational::new(Integer::one(), denominator).unwrap();
+        let run = place(&ty, &value, Script::limits(with(|l| l.work_units = 2000)));
+        assert!(
+            matches!(
+                run.result,
+                Ok(Outcome::Refused(Refusal::InexactDecimal { .. }))
+            ),
+            "2^{exponent}: {:?}",
+            run.result
+        );
+        assert_eq!(
+            run.paid,
+            Paid {
+                work,
+                results: 0,
+                expansion: 0,
+                pending
+            },
+            "2^{exponent}"
+        );
+
+        let run = place(
+            &ty,
+            &value,
+            Script::limits(with(|l| l.work_units = work - 1)),
+        );
+        assert_eq!(
+            denial(&run),
+            (Counter::Work, work - 1, work - 1, 1, last_block),
+            "2^{exponent}"
+        );
+        let run = place(&ty, &value, Script::limits(with(|l| l.work_units = work)));
+        assert!(matches!(
+            run.result,
+            Ok(Outcome::Refused(Refusal::InexactDecimal { .. }))
+        ));
+    }
+}
+
+/// The same denominator under a rounding mode completes the counts its loss
+/// needs: 1/2^40 toward zero at two places has a cap of three, so the ladder
+/// stops with three twos and a rest of 2^37 × 5^3, and the loss ladder divides the
+/// rest to its full count. The loss and the value are exact.
+#[test]
+#[trace("FR-418-AC-2", "FR-418-AC-7")]
+fn a_rounding_completes_the_factor_counts_its_loss_needs() {
+    let denominator = Integer::from_big(BigInt::from(2).pow(40_u32) * BigInt::from(5).pow(3_u32));
+    let value = Rational::new(Integer::one(), denominator).unwrap();
+    let ty = target(-10, 10, 0, 2, RoundingMode::TowardPositive);
+    let run = place(&ty, &value, Script::default());
+    let result = completed(run.result.unwrap());
+    assert_eq!(pair(&result), (int(1), 2));
+    assert_eq!(result.loss().unwrap().exact(), value);
+}
+
+/// 7/2 at one place is 35 tenths, outside `-30..=30`: the copy of 2 (0), the
+/// ladder of two over a cap of two (one division that divides, no square
+/// since it would pass the cap, and the retry: 1 to 6), the ladder of five (7
+/// to 12), the census of 7 (13, 14), the size grant (15), `5^1` (16), `7 × 5`
+/// (17), the order against the lower bound (18) and the upper bound (19). The
+/// refusal retains nothing and carries the target.
 #[test]
 #[trace("FR-418-AC-2", "FR-418-AC-7")]
 fn a_value_outside_the_bounds_is_refused_and_retains_nothing() {
     let ty = target(-30, 30, 1, 1, RoundingMode::Exact);
     let none = Script::limits(with(|l| l.result_units = 0));
     let run = place(&ty, &rational(7, 2), none);
-    assert_eq!(run.paid.pending, 27);
+    assert_eq!(run.paid.pending, 20);
     assert_eq!(run.paid.results, 0);
     let Ok(Outcome::Refused(Refusal::DecimalOutOfDomain { target: refused })) = &run.result else {
         panic!("expected DecimalOutOfDomain, got {:?}", run.result);
@@ -923,7 +1012,7 @@ fn a_value_outside_the_bounds_is_refused_and_retains_nothing() {
 
     // Below the lower bound the upper one is not reached: one order fewer.
     let run = place(&ty, &rational(-7, 2), Script::default());
-    assert_eq!(run.paid.pending, 26);
+    assert_eq!(run.paid.pending, 19);
     assert!(matches!(
         run.result,
         Ok(Outcome::Refused(Refusal::DecimalOutOfDomain { .. }))
@@ -987,7 +1076,7 @@ fn membership_is_judged_at_the_membership_scale_of_the_normalized_pair() {
 fn the_one_size_gate_is_exact_and_one_short_on_its_first_grant() {
     let ty = target(-1000, 1000, 2, 2, RoundingMode::TowardZero);
     let value = rational(1, 3);
-    let cases: [(LimitKind, u64, fn(&mut ScalarLimits, u64)); 3] = [
+    let cases: [(LimitKind, u64, LimitSetter); 3] = [
         (LimitKind::ScaleExpansion, 2, |l, v| l.scale_expansion = v),
         (LimitKind::IntegerBits, 8, |l, v| l.integer_bits = v),
         (LimitKind::DecimalDigits, 3, |l, v| l.decimal_digits = v),
@@ -1168,11 +1257,12 @@ fn the_integer_placement_gates_integer_bits_alone_and_retains_nothing() {
     assert_eq!(counter, Counter::Size(LimitKind::DecimalDigits));
 }
 
-/// The integer chain of 7/2 nearest-even: the ladder of 2 (0 to 19), the one
-/// size grant (20), the floor pair (21, 22, 23) leaving 1, the doubled
-/// remainder (24) ordered against 2 (25), a tie to the odd floor 3, so the
-/// increment (26), the copies of the loss (27, 28) and the two orders (29, 30).
-/// The owner continues at 31 and no result unit is paid.
+/// The integer chain of 7/2 nearest-even: the copy of 2 (0) and the ladder of
+/// two over a cap of one (1, 2, 3), which leaves a rest of one, the one size
+/// grant (4), the floor pair (5, 6, 7) leaving 1, the doubled remainder (8)
+/// ordered against 2 (9), a tie to the odd floor 3, so the increment (10), the
+/// copies of the loss (11, 12) and the two orders (13, 14). The owner
+/// continues at 15 and no result unit is paid.
 #[test]
 #[trace("FR-418-AC-2", "FR-418-AC-7")]
 fn a_rounded_integer_pays_its_ladder_division_and_loss_without_a_result() {
@@ -1184,7 +1274,7 @@ fn a_rounded_integer_pays_its_ladder_division_and_loss_without_a_result() {
             work: 0,
             results: 0,
             expansion: 0,
-            pending: 31
+            pending: 15
         }
     );
     let (coefficient, loss) = placed(run.result.unwrap()).into_parts();

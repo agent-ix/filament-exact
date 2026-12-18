@@ -1124,11 +1124,13 @@ struct PlacedRational {
 /// the target's membership, on the caller's cursor and without retaining.
 ///
 /// 1. After a cancellation poll, the grid test of the placement: the
-///    denominator is copied and its factors of two and five are divided out
-///    first, which forms no power of ten. A value is on the grid when nothing
-///    else remains and neither count exceeds `T`; for `T = 0` only an integer
-///    is, and a strict-`exact` target refuses any other without factoring.
-///    A value off the grid under strict `exact` is refused `InexactDecimal`.
+///    denominator is copied and at most `T + 1` factors of two and, unless
+///    those exceed `T`, of five are divided out, which forms no power of ten.
+///    A value is on the grid when nothing else remains and neither count
+///    exceeds `T`; for `T = 0` only an integer is, and a strict-`exact` target
+///    refuses any other without factoring. A value off the grid under strict
+///    `exact` is refused `InexactDecimal` after that decision alone; a rounding
+///    completes the counts, which its loss needs.
 /// 2. The one size gate of the materialization, on its first grant and before
 ///    any power of ten exists ([`PlacementGate`]).
 /// 3. The coefficient: on the grid `n × 2^(k - a) × 5^(k - b)` at the needed
@@ -1155,11 +1157,12 @@ fn decimal_place_rational<E>(
     if !whole && strict && scale == 0 {
         return decimal_inexact_refusal(target, cursor, before).map(Err);
     }
-    let factors = decimal_denominator_factors(denominator, cursor, pending_for, before)?;
-    let on_grid = factors.rest == Integer::one() && factors.twos <= scale && factors.fives <= scale;
+    let grid = decimal_grid_factors(denominator, scale, cursor, pending_for, before)?;
+    let on_grid = grid.on_grid(scale).is_some();
     if !on_grid && strict {
         return decimal_inexact_refusal(target, cursor, before).map(Err);
     }
+    let factors = decimal_complete_factors(grid, scale, cursor, pending_for, before)?;
 
     let sizes = match gate {
         PlacementGate::Decimal => {
@@ -1305,26 +1308,108 @@ struct DenominatorFactors {
     fives: u64,
 }
 
-/// Factor the twos and fives out of `denominator` on the cursor, with the
-/// provider's own division schedules and no power of ten. A denominator of one
-/// has none and is not copied.
+/// The factors of two and five of a denominator, each counted up to `smax + 1`:
+/// enough to decide whether the value is on the grid of a target with scale
+/// `smax`, and no more. The fives are not counted once the twos exceed `smax`.
+struct GridFactors {
+    rest: Integer,
+    twos: u64,
+    fives: Option<u64>,
+}
+
+impl GridFactors {
+    /// The exponents `(a, b)` of a denominator `2^a 5^b` with both at most
+    /// `max_scale`, or `None` when the value is off the grid.
+    fn on_grid(&self, max_scale: u64) -> Option<(u64, u64)> {
+        let fives = self.fives?;
+        (self.twos <= max_scale && fives <= max_scale && self.rest == Integer::one())
+            .then_some((self.twos, fives))
+    }
+}
+
+/// Decide the grid question of a denominator on the cursor with the
+/// provider's own division schedules and no power of ten: copy it, divide out
+/// at most `smax + 1` factors of two and, unless those exceed `smax`, of five.
+/// A denominator of one has none and is not copied. This is the one grid test
+/// of the grid predicate and of placement.
 #[allow(clippy::result_large_err)]
-fn decimal_denominator_factors<E>(
+fn decimal_grid_factors<E>(
     denominator: &Integer,
+    max_scale: u64,
+    cursor: &mut Cursor<'_>,
+    pending_for: &mut impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<GridFactors, crate::V2Funded<E, DecimalV2Error>> {
+    if denominator == &Integer::one() {
+        return Ok(GridFactors {
+            rest: Integer::one(),
+            twos: 0,
+            fives: Some(0),
+        });
+    }
+    let limit = max_scale + 1;
+    let copy = decimal_copy(denominator, cursor, pending_for, before)?;
+    let (rest, twos) = split_decimal_factor(copy, 2, limit, cursor, pending_for, before)?;
+    if twos > max_scale {
+        return Ok(GridFactors {
+            rest,
+            twos,
+            fives: None,
+        });
+    }
+    let (rest, fives) = split_decimal_factor(rest, 5, limit, cursor, pending_for, before)?;
+    Ok(GridFactors {
+        rest,
+        twos,
+        fives: Some(fives),
+    })
+}
+
+/// The complete factors `d = rest × 2^twos × 5^fives` of a denominator whose
+/// grid test is `grid`, as the loss of a rounding needs them. A count below
+/// `smax + 1` is already complete; one that reached it, or the fives not yet
+/// started, continue from the rest, and a rest of one needs no division.
+#[allow(clippy::result_large_err)]
+fn decimal_complete_factors<E>(
+    grid: GridFactors,
+    max_scale: u64,
     cursor: &mut Cursor<'_>,
     pending_for: &mut impl FnMut(u64) -> EventDescriptor,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<DenominatorFactors, crate::V2Funded<E, DecimalV2Error>> {
-    if denominator == &Integer::one() {
-        return Ok(DenominatorFactors {
-            rest: Integer::one(),
-            twos: 0,
-            fives: 0,
-        });
-    }
-    let copy = decimal_copy(denominator, cursor, pending_for, before)?;
-    let (rest, twos) = split_decimal_factor(copy, 2, u64::MAX, cursor, pending_for, before)?;
-    let (rest, fives) = split_decimal_factor(rest, 5, u64::MAX, cursor, pending_for, before)?;
+    let GridFactors {
+        mut rest,
+        mut twos,
+        fives,
+    } = grid;
+    let one = Integer::one();
+    let overflow = || crate::V2Funded::Accounting(DecimalV2Error::SizeOverflow);
+    let fives = match fives {
+        // The twos stopped at the cap, so more may follow and no five was split.
+        None => {
+            if rest != one {
+                let (next, more) =
+                    split_decimal_factor(rest, 2, u64::MAX, cursor, pending_for, before)?;
+                rest = next;
+                twos = twos.checked_add(more).ok_or_else(overflow)?;
+            }
+            if rest == one {
+                0
+            } else {
+                let (next, count) =
+                    split_decimal_factor(rest, 5, u64::MAX, cursor, pending_for, before)?;
+                rest = next;
+                count
+            }
+        }
+        Some(count) if count > max_scale && rest != one => {
+            let (next, more) =
+                split_decimal_factor(rest, 5, u64::MAX, cursor, pending_for, before)?;
+            rest = next;
+            count.checked_add(more).ok_or_else(overflow)?
+        }
+        Some(count) => count,
+    };
     Ok(DenominatorFactors { rest, twos, fives })
 }
 
@@ -2993,22 +3078,9 @@ impl DecimalType {
         let denominator = value.denominator();
         let max_scale = u64::from(self.max_scale);
 
-        let (twos, fives) = if denominator == &Integer::one() {
-            (0, 0)
-        } else {
-            let limit = max_scale + 1;
-            let copy = decimal_copy(denominator, cursor, &mut pending_for, before)?;
-            let (rest, twos) =
-                split_decimal_factor(copy, 2, limit, cursor, &mut pending_for, before)?;
-            if twos > max_scale {
-                return Ok(false);
-            }
-            let (rest, fives) =
-                split_decimal_factor(rest, 5, limit, cursor, &mut pending_for, before)?;
-            if fives > max_scale || rest != Integer::one() {
-                return Ok(false);
-            }
-            (twos, fives)
+        let grid = decimal_grid_factors(denominator, max_scale, cursor, &mut pending_for, before)?;
+        let Some((twos, fives)) = grid.on_grid(max_scale) else {
+            return Ok(false);
         };
         let scale = twos.max(fives);
 
