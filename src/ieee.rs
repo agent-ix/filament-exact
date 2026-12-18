@@ -48,6 +48,10 @@ pub enum IeeeV2Error {
     Preflight(PreflightStop),
     /// Result-retention admission or cancellation stopped execution.
     Admission(AdmissionResult),
+    /// Caller cancellation was observed while the bounded exact kernel ran.
+    CancellationObserved,
+    /// The exact fixed-width kernel or physical allocator failed.
+    Kernel(crate::ValueFundingError<()>),
 }
 
 /// A declared `Float32[mode]`/`Float64[mode]` type: the interchange width and
@@ -751,6 +755,87 @@ pub fn evaluate_ieee_with_funding<'a, E, O: Into<IeeeOperand<'a>>>(
     evaluate_ieee_funded(operation, rounding, meter, &mut Funding::new(before))
 }
 
+/// Evaluate a fixed-width IEEE arithmetic operation through the caller's
+/// coarse accounting cursor. The existing rounding profile and flags are
+/// preserved; the enclosing span pays ordinary work.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub fn evaluate_ieee_v2<'a, O: Into<IeeeOperand<'a>>>(
+    operation: IeeeOperation<O>,
+    rounding: RoundingMode,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Result<Outcome<IeeeResult>, IllTyped>, IeeeV2Error> {
+    let operation = match operation.try_map(ieee_operand) {
+        Ok(operation) => operation,
+        Err(error) => return Ok(Err(error)),
+    };
+    let (first, rest) = operation.operands();
+    let width = match same_width(first, &rest) {
+        Ok(width) => width,
+        Err(error) => return Ok(Err(error)),
+    };
+    let arity = operation.arity();
+    let token = match cursor.preflight(GrantRequest {
+        event: cursor.pending().clone(),
+        next_pending,
+        work: 0,
+        results: 1,
+        projection: 0,
+        sizes: alloc::vec![
+            SizeIncrement {
+                kind: LimitKind::IntegerBits,
+                amount: width_bits(width),
+            },
+            SizeIncrement {
+                kind: LimitKind::ValueOccurrences,
+                amount: arity,
+            },
+        ],
+    }) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stopped) => return Err(IeeeV2Error::Preflight(stopped)),
+    };
+
+    let mut since_poll = 0_u64;
+    let mut cancelled = false;
+    let mut before = |request| match request {
+        crate::ValueFundingRequest::Work { units } => {
+            let mut remaining = units;
+            while remaining > 0 {
+                let take = remaining.min(256 - since_poll);
+                since_poll += take;
+                remaining -= take;
+                if since_poll == 256 {
+                    if cursor.observe_cancellation().is_some() {
+                        cancelled = true;
+                        return Err(());
+                    }
+                    since_poll = 0;
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    };
+    let result = arithmetic_v2(operation, width, rounding, &mut Funding::new(&mut before));
+    drop(before);
+    if cancelled {
+        return Err(IeeeV2Error::CancellationObserved);
+    }
+    let result = match result {
+        Ok(result) => crate::scalar_funding::finish(result),
+        Err(error) => return Err(IeeeV2Error::Kernel(error)),
+    };
+    if !matches!(&result, Outcome::Completed(_)) {
+        return Ok(Ok(result));
+    }
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(Ok(result)),
+        stopped => Err(IeeeV2Error::Admission(stopped)),
+    }
+}
+
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn evaluate_ieee_funded<'a, E, O: Into<IeeeOperand<'a>>>(
     operation: IeeeOperation<O>,
@@ -1444,6 +1529,83 @@ fn arithmetic<E>(
             finish_rounding(meter, exact, width, rounding, funding)
         }
     }
+}
+
+fn arithmetic_v2<E>(
+    operation: IeeeOperation,
+    width: IeeeWidth,
+    rounding: RoundingMode,
+    funding: &mut Funding<'_, E>,
+) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
+    let format = width.format();
+    funding.work(1)?;
+    let provenance = IeeeProvenance { width, rounding };
+    if let IeeeOperation::Negate(value) = operation {
+        return Ok(IeeeResult {
+            value: IeeeValue {
+                width,
+                bits: value.bits ^ format.sign_mask(),
+            },
+            flags: IeeeFlags::EMPTY,
+            provenance,
+        });
+    }
+    let plan = match operation {
+        IeeeOperation::Negate(_) => unreachable!("negation returned before arithmetic planning"),
+        IeeeOperation::Add(a, b) => classify(format, [a, b]).map(|[a, b]| plan_add(format, a, b)),
+        IeeeOperation::Subtract(a, b) => {
+            classify(format, [a, b]).map(|[a, b]| plan_add(format, a, b.negated()))
+        }
+        IeeeOperation::Multiply(a, b) => {
+            classify(format, [a, b]).map(|[a, b]| plan_multiply(format, a, b))
+        }
+        IeeeOperation::Divide(a, b) => {
+            classify(format, [a, b]).map(|[a, b]| plan_divide(format, a, b))
+        }
+        IeeeOperation::SquareRoot(a) => {
+            classify(format, [a]).map(|[a]| plan_square_root(format, a))
+        }
+        IeeeOperation::FusedMultiplyAdd(a, b, c) => {
+            classify(format, [a, b, c]).map(|[a, b, c]| plan_fma(format, a, b, c))
+        }
+    }
+    .unwrap_or_else(Plan::Classified);
+    match plan {
+        Plan::Classified(classified) => Ok(IeeeResult {
+            value: IeeeValue {
+                width,
+                bits: classified.bits,
+            },
+            flags: classified.flags,
+            provenance,
+        }),
+        Plan::Finite(finite) => {
+            let exact = finite.exact(format, rounding, funding)?;
+            finish_rounding_v2(exact, width, rounding, funding)
+        }
+    }
+}
+
+fn finish_rounding_v2<E>(
+    exact: Exact,
+    width: IeeeWidth,
+    rounding: RoundingMode,
+    funding: &mut Funding<'_, E>,
+) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
+    funding.work(1)?;
+    let (bits, flags) = round(width.format(), exact, rounding);
+    if rounding == RoundingMode::Exact && !flags.is_empty() {
+        return Err(Stop::Refused(Refusal::IeeeNotExact {
+            target: width,
+            would_be: flags,
+        })
+        .into());
+    }
+    Ok(IeeeResult {
+        value: IeeeValue { width, bits },
+        flags,
+        provenance: IeeeProvenance { width, rounding },
+    })
 }
 
 /// Decode operands in order. Any NaN determines the result: the leftmost NaN,
@@ -2278,6 +2440,55 @@ mod tests {
             Err(IeeeV2Error::Admission(AdmissionResult::Denied(_)))
         ));
         assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn evaluate_ieee_v2_preserves_rounding_and_leaves_work_to_span() {
+        let one = IeeeValue::binary64(0x3ff0_0000_0000_0000);
+        let next = EventDescriptor {
+            kind: crate::accounting_v2::EventKind::Span,
+            stream_ordinal: 1,
+            phase_block: None,
+            locus: crate::accounting_v2::EventLocus::RoutePosition {
+                route: 7,
+                ordinal: 1,
+            },
+        };
+        let mut account = v2_ieee_account(1);
+        let mut cursor = account.cursor();
+        let result = evaluate_ieee_v2(
+            IeeeOperation::Add(one, one),
+            RoundingMode::NearestEven,
+            &mut cursor,
+            next.clone(),
+        )
+        .expect("valid same-width operation")
+        .expect("well-typed operation");
+        let result = result.completed().expect("result retained");
+        assert_eq!(result.value().bits(), 0x4000_0000_0000_0000);
+        assert_eq!(result.flags(), IeeeFlags::EMPTY);
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+        assert_eq!(cursor.pending(), &next);
+
+        let tenth = IeeeValue::binary64(0x3fb9_9999_9999_999a);
+        let mut account = v2_ieee_account(1);
+        let mut cursor = account.cursor();
+        let refused = evaluate_ieee_v2(
+            IeeeOperation::Add(tenth, tenth),
+            RoundingMode::Exact,
+            &mut cursor,
+            next,
+        )
+        .expect("valid same-width operation")
+        .expect("well-typed operation");
+        assert!(matches!(
+            refused,
+            Outcome::Refused(Refusal::IeeeNotExact { .. })
+        ));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
     }
 
     /// Explicitly converting binary64 `1.0` to binary32
