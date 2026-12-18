@@ -33,6 +33,10 @@ use ix_trace_rs::implements;
 
 use unicode_normalization::{Decompositions, Recompositions, UnicodeNormalization};
 
+use crate::accounting::v2::{
+    AdmissionResult, BulkPhase, Cursor, EventDescriptor, EventKind, GrantRequest, PreflightOutcome,
+    PreflightStop, SizeIncrement,
+};
 use crate::accounting::{length_amount, Charge, ChargePoint, LimitKind, Meter};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::outcome::{Outcome, Refusal, Stop};
@@ -51,6 +55,25 @@ pub enum TextReservationError {
         /// Full String capacity requested, or `usize::MAX` if it overflows.
         requested: usize,
     },
+}
+
+/// Failure while admitting text through the caller's ordered cursor.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TextV2Error {
+    /// A semantic-size or cancellation stop occurred before result admission.
+    Preflight(PreflightStop),
+    /// A logical grant was denied or cancelled.
+    Admission(AdmissionResult),
+    /// Cancellation was observed while the normalization kernel was running.
+    CancellationObserved,
+    /// The size-derived schedule does not fit its exact integer representation.
+    SizeOverflow,
+    /// The kernel exceeded its derived capacity or work envelope.
+    EnvelopeExceeded,
+    /// Unicode normalization rejected input or its bounded intermediate form.
+    Normalize(crate::native_text::NormalizeRefusal),
+    /// Physical text storage failed after logical admission.
+    Storage(TextReservationError),
 }
 
 impl From<ReservationDenied> for TextReservationError {
@@ -532,6 +555,380 @@ impl Text {
 /// Admit `payload` into `text_type` under `filament.value.accounting/v1`.
 pub fn admit_text(payload: &TextPayload, text_type: &TextType, meter: &mut Meter) -> Outcome<Text> {
     Outcome::from_stop(admit(payload, text_type, meter))
+}
+
+/// Admit `payload` through the caller's ordered cursor. The Unicode 17 table
+/// bound is applied before normalization, and oversized work is admitted in
+/// fixed blocks before entering the reference kernel.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
+pub fn admit_text_v2(
+    payload: TextPayload,
+    text_type: &TextType,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Outcome<Text>, TextV2Error> {
+    let profile = text_type.profile;
+    let input = payload.as_str();
+    let input_bytes = u64::try_from(input.len()).map_err(|_| TextV2Error::SizeOverflow)?;
+    let input_scalars =
+        u64::try_from(input.chars().count()).map_err(|_| TextV2Error::SizeOverflow)?;
+    let normalization = profile.normalization();
+    let normalized_bound = if normalization.is_some() {
+        input_bytes
+            .checked_mul(crate::native_text::MAX_DECOMPOSITION_EXPANSION)
+            .ok_or(TextV2Error::SizeOverflow)?
+    } else {
+        input_scalars
+    };
+    let mut sizes = alloc::vec![
+        SizeIncrement {
+            kind: LimitKind::TextInputBytes,
+            amount: input_bytes,
+        },
+        SizeIncrement {
+            kind: LimitKind::TextScalars,
+            amount: input_scalars,
+        },
+    ];
+    if normalization.is_some() {
+        sizes.push(SizeIncrement {
+            kind: LimitKind::NormalizedScalars,
+            amount: normalized_bound,
+        });
+    }
+
+    let (capacity_bytes, compute_slots) = if normalization.is_some() {
+        let capacity = text_capacity_bound(normalized_bound)?;
+        let length = input_bytes
+            .checked_add(normalized_bound)
+            .and_then(|sum| sum.checked_add(1))
+            .ok_or(TextV2Error::SizeOverflow)?;
+        let compute = 32_u64
+            .checked_mul(length)
+            .and_then(|value| value.checked_mul(length))
+            .ok_or(TextV2Error::SizeOverflow)?;
+        (capacity, compute)
+    } else {
+        (0, 0)
+    };
+    let capacity_blocks = capacity_bytes.div_ceil(512);
+    let bulk = normalization.is_some() && (capacity_bytes > 512 || compute_slots > 256);
+    let compute_blocks = if bulk { compute_slots.div_ceil(256) } else { 0 };
+    let first_after_result = if !bulk {
+        if normalization.is_some() {
+            EventKind::ProjectionRetention
+        } else {
+            next_pending.kind
+        }
+    } else if capacity_blocks > 0 {
+        EventKind::BulkCapacity(BulkPhase::TextCapacity)
+    } else {
+        EventKind::BulkCompute(BulkPhase::TextNormalize)
+    };
+    let first_block = if first_after_result == EventKind::BulkCapacity(BulkPhase::TextCapacity) {
+        Some(0)
+    } else if first_after_result == EventKind::BulkCompute(BulkPhase::TextNormalize) {
+        Some(0)
+    } else {
+        None
+    };
+    let result_next = if first_block.is_some() {
+        text_successor(cursor, first_after_result, first_block)?
+    } else if normalization.is_some() {
+        text_successor(cursor, EventKind::ProjectionRetention, None)?
+    } else {
+        next_pending.clone()
+    };
+    let token = match cursor.preflight(GrantRequest {
+        event: cursor.pending().clone(),
+        next_pending: result_next,
+        work: 0,
+        results: 1,
+        projection: 0,
+        sizes,
+    }) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stopped) => return Err(TextV2Error::Preflight(stopped)),
+    };
+    if normalization.is_none() {
+        let length = if profile == TextProfile::BinaryUtf8 {
+            input_bytes
+        } else {
+            input_scalars
+        };
+        if length < text_type.min || length > text_type.max {
+            return Ok(Outcome::Refused(Refusal::TextLengthOutOfDomain {
+                target: *text_type,
+            }));
+        }
+    } else if text_type.min > normalized_bound {
+        return Ok(Outcome::Refused(Refusal::TextLengthOutOfDomain {
+            target: *text_type,
+        }));
+    }
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => {}
+        stopped => return Err(TextV2Error::Admission(stopped)),
+    }
+
+    if bulk {
+        for block in 0..capacity_blocks {
+            let (next_kind, next_block) = if block + 1 < capacity_blocks {
+                (
+                    EventKind::BulkCapacity(BulkPhase::TextCapacity),
+                    Some(block + 1),
+                )
+            } else {
+                (EventKind::BulkCompute(BulkPhase::TextNormalize), Some(0))
+            };
+            text_grant(
+                cursor,
+                EventKind::BulkCapacity(BulkPhase::TextCapacity),
+                block,
+                next_kind,
+                next_block,
+            )?;
+        }
+        for block in 0..compute_blocks {
+            let (next_kind, next_block) = if block + 1 < compute_blocks {
+                (
+                    EventKind::BulkCompute(BulkPhase::TextNormalize),
+                    Some(block + 1),
+                )
+            } else if normalization.is_some() {
+                (EventKind::ProjectionRetention, None)
+            } else {
+                (next_pending.kind, next_pending.phase_block)
+            };
+            let next = if block + 1 == compute_blocks && normalization.is_none() {
+                next_pending.clone()
+            } else {
+                text_successor(cursor, next_kind, next_block)?
+            };
+            text_grant_to(
+                cursor,
+                EventKind::BulkCompute(BulkPhase::TextNormalize),
+                block,
+                next,
+            )?;
+        }
+    }
+
+    let Some(form) = normalization else {
+        return Ok(Outcome::Completed(Text {
+            text_type: *text_type,
+            payload,
+            retained: None,
+        }));
+    };
+
+    let capacity_bytes = usize::try_from(capacity_bytes).map_err(|_| TextV2Error::SizeOverflow)?;
+    if cursor.observe_cancellation().is_some() {
+        return Err(TextV2Error::CancellationObserved);
+    }
+    let mut work_seen = 0_u64;
+    let mut since_poll = 0_u64;
+    let mut requested_capacity = 0_usize;
+    let mut cancelled = false;
+    let mut envelope_exceeded = false;
+    let mut before = |request| match request {
+        crate::ValueFundingRequest::Work { units } => {
+            work_seen = match work_seen.checked_add(units) {
+                Some(value) if value <= compute_slots => value,
+                _ => {
+                    envelope_exceeded = true;
+                    return Err(());
+                }
+            };
+            let mut remaining = units;
+            while remaining > 0 {
+                let take = remaining.min(256 - since_poll);
+                since_poll += take;
+                remaining -= take;
+                if since_poll == 256 {
+                    if cursor.observe_cancellation().is_some() {
+                        cancelled = true;
+                        return Err(());
+                    }
+                    since_poll = 0;
+                }
+            }
+            Ok(())
+        }
+        crate::ValueFundingRequest::Reserve { bytes } => {
+            requested_capacity = match requested_capacity.checked_add(bytes) {
+                Some(value) if value <= capacity_bytes => value,
+                _ => {
+                    envelope_exceeded = true;
+                    return Err(());
+                }
+            };
+            Ok(())
+        }
+        crate::ValueFundingRequest::InitializePayload { .. }
+        | crate::ValueFundingRequest::InitializeInteger { .. } => Ok(()),
+    };
+    let normalized = crate::native_text::normalize_funded(
+        form,
+        input,
+        &mut crate::value_funding::Funding::new(&mut before),
+    );
+    drop(before);
+    if cancelled {
+        return Err(TextV2Error::CancellationObserved);
+    }
+    if envelope_exceeded {
+        return Err(TextV2Error::EnvelopeExceeded);
+    }
+    let normalized = match normalized {
+        Ok(normalized) => normalized,
+        Err(crate::native_text::NormalizeFailure::Refusal(refusal)) => {
+            return Err(TextV2Error::Normalize(refusal));
+        }
+        Err(crate::native_text::NormalizeFailure::Funding(error)) => {
+            return Err(TextV2Error::Storage(match error {
+                crate::IdentityCopyError::Policy(()) => TextReservationError::Denied,
+                crate::IdentityCopyError::Capacity { requested }
+                | crate::IdentityCopyError::Allocation { requested } => {
+                    TextReservationError::Allocation { requested }
+                }
+            }));
+        }
+    };
+    let output_scalars = u64::try_from(normalized.len()).map_err(|_| TextV2Error::SizeOverflow)?;
+    if output_scalars < text_type.min || output_scalars > text_type.max {
+        return Ok(Outcome::Refused(Refusal::TextLengthOutOfDomain {
+            target: *text_type,
+        }));
+    }
+    let output_bytes = normalized.iter().try_fold(0_u64, |bytes, scalar| {
+        let scalar = char::from_u32(scalar.scalar).ok_or(TextV2Error::EnvelopeExceeded)?;
+        bytes
+            .checked_add(u64::try_from(scalar.len_utf8()).map_err(|_| TextV2Error::SizeOverflow)?)
+            .ok_or(TextV2Error::SizeOverflow)
+    })?;
+    let token = match cursor.preflight(GrantRequest {
+        event: cursor.pending().clone(),
+        next_pending,
+        work: 0,
+        results: 0,
+        projection: output_bytes,
+        sizes: alloc::vec::Vec::new(),
+    }) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stopped) => return Err(TextV2Error::Preflight(stopped)),
+    };
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => {}
+        stopped => return Err(TextV2Error::Admission(stopped)),
+    }
+    let output_bytes = usize::try_from(output_bytes).map_err(|_| TextV2Error::SizeOverflow)?;
+    let mut retained = String::new();
+    retained.try_reserve_exact(output_bytes).map_err(|_| {
+        TextV2Error::Storage(TextReservationError::Allocation {
+            requested: output_bytes,
+        })
+    })?;
+    let mut copied = 0_u64;
+    for scalar in normalized {
+        copied += 1;
+        if copied % 256 == 0 && cursor.observe_cancellation().is_some() {
+            return Err(TextV2Error::CancellationObserved);
+        }
+        let scalar = char::from_u32(scalar.scalar).ok_or(TextV2Error::EnvelopeExceeded)?;
+        retained.push(scalar);
+    }
+    Ok(Outcome::Completed(Text {
+        text_type: *text_type,
+        payload,
+        retained: Some(retained),
+    }))
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
+fn text_capacity_bound(max_scalars: u64) -> Result<u64, TextV2Error> {
+    if max_scalars == 0 {
+        return Ok(0);
+    }
+    let max_scalars = usize::try_from(max_scalars).map_err(|_| TextV2Error::SizeOverflow)?;
+    let final_workspace_capacity = max_scalars
+        .checked_next_power_of_two()
+        .ok_or(TextV2Error::SizeOverflow)?;
+    let workspace_capacity_sum = final_workspace_capacity
+        .checked_mul(2)
+        .and_then(|capacity| capacity.checked_sub(1))
+        .ok_or(TextV2Error::SizeOverflow)?;
+    let workspace_bytes = workspace_capacity_sum
+        .checked_mul(core::mem::size_of::<crate::native_text::NormalizedScalar>())
+        .ok_or(TextV2Error::SizeOverflow)?;
+    let output_bytes = max_scalars
+        .checked_mul(4)
+        .ok_or(TextV2Error::SizeOverflow)?;
+    u64::try_from(
+        workspace_bytes
+            .checked_add(output_bytes)
+            .ok_or(TextV2Error::SizeOverflow)?,
+    )
+    .map_err(|_| TextV2Error::SizeOverflow)
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
+fn text_successor(
+    cursor: &Cursor<'_>,
+    kind: EventKind,
+    phase_block: Option<u64>,
+) -> Result<EventDescriptor, TextV2Error> {
+    let pending = cursor.pending();
+    let stream_ordinal = pending
+        .stream_ordinal
+        .checked_add(1)
+        .ok_or(TextV2Error::SizeOverflow)?;
+    Ok(EventDescriptor {
+        kind,
+        stream_ordinal,
+        phase_block,
+        locus: pending.locus.clone(),
+    })
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
+fn text_grant(
+    cursor: &mut Cursor<'_>,
+    kind: EventKind,
+    phase_block: u64,
+    next_kind: EventKind,
+    next_block: Option<u64>,
+) -> Result<(), TextV2Error> {
+    let next_pending = text_successor(cursor, next_kind, next_block)?;
+    text_grant_to(cursor, kind, phase_block, next_pending)
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
+fn text_grant_to(
+    cursor: &mut Cursor<'_>,
+    kind: EventKind,
+    phase_block: u64,
+    next_pending: EventDescriptor,
+) -> Result<(), TextV2Error> {
+    let mut event = cursor.pending().clone();
+    event.kind = kind;
+    event.phase_block = Some(phase_block);
+    let token = match cursor.preflight(GrantRequest {
+        event,
+        next_pending,
+        work: 1,
+        results: 0,
+        projection: 0,
+        sizes: alloc::vec::Vec::new(),
+    }) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stopped) => return Err(TextV2Error::Preflight(stopped)),
+    };
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(()),
+        stopped => Err(TextV2Error::Admission(stopped)),
+    }
 }
 
 /// Construct a runtime Text literal using the original caller's mechanical
@@ -1228,6 +1625,50 @@ mod tests {
     use alloc::vec::Vec;
     use ix_trace_rs::trace;
 
+    fn v2_text_account(
+        work_units: u64,
+        result_units: u64,
+        projection_bytes: u64,
+        text_input_bytes: u64,
+        text_scalars: u64,
+        normalized_scalars: u64,
+    ) -> crate::accounting_v2::SelectedAccount {
+        crate::accounting_v2::SelectedAccount::new(
+            ScalarLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes,
+                text_scalars,
+                normalized_scalars,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+                work_units,
+                result_units,
+                projection_bytes,
+            },
+            EventDescriptor {
+                kind: EventKind::ScalarSize,
+                stream_ordinal: 0,
+                phase_block: None,
+                locus: crate::accounting_v2::EventLocus::RoutePosition {
+                    route: 42,
+                    ordinal: 0,
+                },
+            },
+        )
+        .expect("valid text size event")
+    }
+
+    fn v2_text_next(ordinal: u64) -> EventDescriptor {
+        EventDescriptor {
+            kind: EventKind::Span,
+            stream_ordinal: ordinal,
+            phase_block: None,
+            locus: crate::accounting_v2::EventLocus::RoutePosition { route: 42, ordinal },
+        }
+    }
+
     #[derive(Default)]
     struct Recorder {
         requests: Vec<usize>,
@@ -1882,5 +2323,94 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
+    fn text_v2_normalization_admits_bulk_work_and_exact_projection() {
+        let input = TextPayload::from_utf8("e\u{301}".as_bytes()).expect("valid UTF-8");
+        let target = TextType::new(1, 1, TextProfile::Nfc).unwrap();
+        let normalized_bound = 3 * crate::native_text::MAX_DECOMPOSITION_EXPANSION;
+        let capacity_blocks = text_capacity_bound(normalized_bound).unwrap().div_ceil(512);
+        let compute_slots = 32 * (3 + normalized_bound + 1).pow(2);
+        let compute_blocks = compute_slots.div_ceil(256);
+        let work = capacity_blocks + compute_blocks;
+        let mut account = v2_text_account(work, 1, 2, 3, 2, normalized_bound);
+        let mut cursor = account.cursor();
+        let result = admit_text_v2(input, &target, &mut cursor, v2_text_next(1 + work + 1))
+            .expect("admission succeeds");
+        let result = result.completed().expect("text length is in bounds");
+        assert_eq!(result.payload().as_str(), "e\u{301}");
+        assert_eq!(result.retained(), "é");
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(work));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+        assert_eq!(
+            cursor.snapshot().consumed(LimitKind::ProjectionBytes),
+            Some(2)
+        );
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
+    fn text_v2_one_byte_short_projection_denies_before_copy() {
+        let input = TextPayload::from_utf8("e\u{301}".as_bytes()).expect("valid UTF-8");
+        let target = TextType::new(1, 1, TextProfile::Nfc).unwrap();
+        let normalized_bound = 3 * crate::native_text::MAX_DECOMPOSITION_EXPANSION;
+        let capacity_blocks = text_capacity_bound(normalized_bound).unwrap().div_ceil(512);
+        let compute_slots = 32 * (3 + normalized_bound + 1).pow(2);
+        let work = capacity_blocks + compute_slots.div_ceil(256);
+        let mut account = v2_text_account(work, 1, 1, 3, 2, normalized_bound);
+        let mut cursor = account.cursor();
+        assert!(matches!(
+            admit_text_v2(input, &target, &mut cursor, v2_text_next(1 + work + 1)),
+            Err(TextV2Error::Admission(AdmissionResult::Denied(record)))
+                if record.denied.counter == crate::accounting::v2::Counter::Projection
+        ));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(work));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+        assert_eq!(
+            cursor.snapshot().consumed(LimitKind::ProjectionBytes),
+            Some(0)
+        );
+        assert_eq!(
+            cursor.pending().kind,
+            EventKind::ProjectionRetention,
+            "the failed projection remains the next event"
+        );
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn text_v2_ordinary_unicode_admission_has_no_routine_work_or_projection() {
+        let input = TextPayload::from_utf8(b"abc").expect("valid UTF-8");
+        let target = TextType::new(3, 3, TextProfile::UnicodeScalars).unwrap();
+        let mut account = v2_text_account(0, 1, 0, 3, 3, 3);
+        let mut cursor = account.cursor();
+        let result = admit_text_v2(input, &target, &mut cursor, v2_text_next(1))
+            .expect("ordinary text admission");
+        assert_eq!(result.completed().unwrap().retained(), "abc");
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+        assert_eq!(
+            cursor.snapshot().consumed(LimitKind::ProjectionBytes),
+            Some(0)
+        );
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn text_v2_size_preflight_denial_precedes_result_and_bulk_grants() {
+        let input = TextPayload::from_utf8("e\u{301}".as_bytes()).expect("valid UTF-8");
+        let target = TextType::new(1, 1, TextProfile::Nfc).unwrap();
+        let mut account = v2_text_account(u64::MAX, 1, 2, 2, u64::MAX, u64::MAX);
+        let mut cursor = account.cursor();
+        assert!(matches!(
+            admit_text_v2(input, &target, &mut cursor, v2_text_next(1)),
+            Err(TextV2Error::Preflight(PreflightStop::Denied(record)))
+                if record.denied.counter == crate::accounting::v2::Counter::Size(LimitKind::TextInputBytes)
+        ));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+        assert_eq!(cursor.pending().stream_ordinal, 0);
     }
 }

@@ -320,10 +320,10 @@ pub use rational::{
 pub use reference::ObjectReference;
 pub use reservation::{Reservation, ReservationDenied};
 pub use text::{
-    admit_text, admit_text_reserved, compare_text, compare_text_with_funding,
+    admit_text, admit_text_reserved, admit_text_v2, compare_text, compare_text_with_funding,
     text_from_str_with_funding, EmptyTextBounds, InvalidUtf8, NormalizationForm, Text,
     TextNotAdmittedCause, TextPayload, TextPayloadError, TextProfile, TextProvenance,
-    TextReservationError, TextType, UNICODE_TEXT_DEFINITION, UNICODE_VERSION,
+    TextReservationError, TextType, TextV2Error, UNICODE_TEXT_DEFINITION, UNICODE_VERSION,
 };
 /// The native fallible shared owner used by retained Value payload nodes.
 /// Descriptor links retain their existing standard Arc type. This owner offers

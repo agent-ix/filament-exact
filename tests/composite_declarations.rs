@@ -42,7 +42,7 @@ fn v2_account(work: u64) -> filament_exact::accounting_v2::SelectedAccount {
             ..*meter().limits()
         },
         EventDescriptor {
-            kind: EventKind::StructuralVisit,
+            kind: EventKind::CollectionVisit,
             stream_ordinal: 0,
             phase_block: None,
             locus: EventLocus::Checked(filament_exact::Location::new(
@@ -64,7 +64,7 @@ fn v2_location() -> filament_exact::Location {
 fn v2_pending(location: &filament_exact::Location, ordinal: u64, settlement: bool) -> EventDescriptor {
     use filament_exact::accounting_v2::{EventDescriptor, EventKind, EventLocus};
     EventDescriptor {
-        kind: EventKind::StructuralVisit,
+        kind: EventKind::CollectionVisit,
         stream_ordinal: ordinal,
         phase_block: None,
         locus: if settlement {
