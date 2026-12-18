@@ -29,6 +29,8 @@ pub enum BulkPhase {
     RationalCapacity,
     /// Rational addition or subtraction of unreduced cross-products.
     RationalAddSubtract,
+    /// Copy an already-admitted rational part into the output.
+    RationalCopy,
     /// Additional canonical capacity for text normalization.
     TextCapacity,
     /// Initialize A=`n + m + 1` result positions. For canonical u32 digits the
