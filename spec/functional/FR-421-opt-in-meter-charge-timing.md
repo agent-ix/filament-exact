@@ -1,5 +1,5 @@
 ---
-id: FR-404
+id: FR-421
 title: "Measure complete meter charge paths with opt-in caller-clock timing"
 type: FR
 ---
@@ -27,5 +27,5 @@ The caller can select entry, shim, or native-outside-shim scope without changing
 
 ## Dependencies
 
-- [TC-952](../test-cases/TC-952-opt-in-meter-charge-timing.md) verifies this requirement.
+- [TC-969](../test-cases/TC-969-opt-in-meter-charge-timing.md) verifies this requirement.
 - FSL's four-component accounting and matched-run perturbation evidence are owned by QSL-1943 and IR-1714; this requirement measures only the time inside exact meter charge boundaries.

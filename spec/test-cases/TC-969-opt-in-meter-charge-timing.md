@@ -1,16 +1,16 @@
 ---
-id: TC-952
+id: TC-969
 title: "Opt-in meter charge timing"
 type: TC
 relationships:
-  - target: ix://agent-ix/quire-exact/FR-404
+  - target: ix://agent-ix/filament-exact/FR-421
     type: verifies
 ---
 # TC-952: Opt-in meter charge timing
 
 ## Description
 
-Verify FR-404's optional caller-clock observer around complete meter charge routes. Timing is diagnostic only; the existing charge transition remains the oracle.
+Verify FR-421's optional caller-clock observer around complete meter charge routes. Timing is diagnostic only; the existing charge transition remains the oracle.
 
 ## Test Procedure
 

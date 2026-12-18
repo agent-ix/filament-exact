@@ -1829,13 +1829,13 @@ impl Meter {
     #[inline(always)]
     fn profile_charge_finish(&mut self, _started: Option<()>) {}
 
-    #[cfg(feature = "meter-profile")]
+    #[cfg(all(feature = "meter-profile", not(feature = "test-support")))]
     #[inline(always)]
     fn charge_profile_inactive(&self) -> bool {
         self.charge_profile.is_none()
     }
 
-    #[cfg(not(feature = "meter-profile"))]
+    #[cfg(all(not(feature = "meter-profile"), not(feature = "test-support")))]
     #[inline(always)]
     fn charge_profile_inactive(&self) -> bool {
         true

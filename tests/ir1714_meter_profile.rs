@@ -34,7 +34,7 @@ fn limits() -> ScalarLimits {
     }
 }
 
-/// Trace: FR-404-AC-1, FR-404-AC-2, FR-404-AC-3
+/// Trace: FR-421-AC-1, FR-421-AC-2, FR-421-AC-3
 #[test]
 fn meter_profile_observes_each_charge_route_once_by_scope() {
     let _guard = CLOCK_LOCK.lock().expect("clock lock is not poisoned");
@@ -120,7 +120,7 @@ fn meter_profile_observes_each_charge_route_once_by_scope() {
     );
 }
 
-/// Trace: FR-404-AC-1, FR-404-AC-3
+/// Trace: FR-421-AC-1, FR-421-AC-3
 #[test]
 fn meter_profile_counts_refusal_and_reports_clock_regression() {
     let _guard = CLOCK_LOCK.lock().expect("clock lock is not poisoned");
@@ -174,7 +174,10 @@ fn meter_profile_counts_refusal_and_reports_clock_regression() {
     CLOCK_VALUE.store(0, Ordering::Relaxed);
     CLOCK_STEP.store(7, Ordering::Relaxed);
     let mut fast_path = Meter::new(limits());
+    #[cfg(not(feature = "test-support"))]
     assert!(fast_path.cell_mut().is_some());
+    #[cfg(feature = "test-support")]
+    assert!(fast_path.cell_mut().is_none());
     fast_path.enable_charge_profile(fake_clock);
     assert!(fast_path.cell_mut().is_none());
     fast_path
