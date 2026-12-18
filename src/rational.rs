@@ -365,6 +365,15 @@ impl Rational {
         })
     }
 
+    /// A rational from the parts of an existing one, kept as they are: the
+    /// caller copied them from a normalized rational, so nothing is reduced.
+    pub(crate) fn from_copied_parts(numerator: Integer, denominator: Integer) -> Self {
+        Self {
+            numerator,
+            denominator,
+        }
+    }
+
     /// Reduce a fraction whose denominator is known to be nonzero.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn reduce(numerator: Integer, denominator: Integer) -> Self {

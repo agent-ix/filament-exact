@@ -267,6 +267,18 @@ impl Decimal {
         })
     }
 
+    /// A decimal from the two representations of an existing one, kept as
+    /// they are: nothing is renormalized.
+    pub(crate) fn from_copied_parts(
+        representation: DecimalRepresentation,
+        normalized: DecimalRepresentation,
+    ) -> Self {
+        Self {
+            representation,
+            normalized,
+        }
+    }
+
     /// Pre-normalized provenance.
     pub fn representation(&self) -> &DecimalRepresentation {
         &self.representation

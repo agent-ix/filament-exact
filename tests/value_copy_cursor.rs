@@ -572,7 +572,7 @@ fn the_native_request_sequences_are_hand_pinned() {
         ]
     );
     // The root, the payload initialization, the empty-vector reserve's work, the
-    // block, then the bytes written.
+    // one block, then the bytes in slices of at most 256: 256 + 44.
     assert_eq!(
         requests(&bytes(300)),
         [
@@ -583,10 +583,11 @@ fn the_native_request_sequences_are_hand_pinned() {
             },
             Work { units: 0 },
             Reserve { bytes: 300 },
-            Work { units: 300 },
+            Work { units: 256 },
+            Work { units: 44 },
         ]
     );
-    // A string: the root, the payload, the block, then the bytes written.
+    // A string: the root, the payload, the one block, then 256 + 44 bytes.
     assert_eq!(
         requests(&string(300)),
         [
@@ -596,20 +597,41 @@ fn the_native_request_sequences_are_hand_pinned() {
                 initialized_bytes: 300
             },
             Reserve { bytes: 300 },
-            Work { units: 300 },
+            Work { units: 256 },
+            Work { units: 44 },
         ]
     );
-    // 128 limbs: the root, the limb work and initialization, then the block.
+    // 128 limbs (one slice): the root, the one block, then the slice's work and
+    // initialization.
     assert_eq!(
         requests(&two_to(4095)),
         [
             Work { units: 1 },
+            Reserve { bytes: 512 },
             Work { units: 128 },
             InitializeInteger {
                 previous_limbs32: 0,
                 initialized_limbs32: 128
             },
-            Reserve { bytes: 512 },
+        ]
+    );
+    // 300 limbs: the block once, then 256 + 44 limbs, each slice initializing
+    // after the limbs already written.
+    assert_eq!(
+        requests(&two_to(300 * 32 - 1)),
+        [
+            Work { units: 1 },
+            Reserve { bytes: 1200 },
+            Work { units: 256 },
+            InitializeInteger {
+                previous_limbs32: 0,
+                initialized_limbs32: 256
+            },
+            Work { units: 44 },
+            InitializeInteger {
+                previous_limbs32: 256,
+                initialized_limbs32: 44
+            },
         ]
     );
 }
@@ -1481,4 +1503,201 @@ fn the_rational_and_decimal_wrappers_show_reserves_to_the_reservation() {
     let mut recorder = Recorder(Vec::new());
     copy_decimal_v2(&decimal, &mut account.cursor(), owner_at(5), &mut recorder).unwrap();
     assert_eq!(recorder.0, [516, 516]);
+}
+
+/// The units of the `Work` requests of one run, in order.
+fn work_units(requests: &[ValueFundingRequest]) -> Vec<u64> {
+    requests
+        .iter()
+        .filter_map(|request| match request {
+            ValueFundingRequest::Work { units } => Some(*units),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A payload copied in slices: (name, source, request index of the first slice,
+/// requests per slice, slice count). The 100,000 bytes are 390 slices of 256
+/// and one of 160; the 5,000 limbs are 19 of 256 and one of 136, each asking
+/// `Work` then `InitializeInteger`.
+fn sliced_sources() -> Vec<(&'static str, Value, usize, usize, usize)> {
+    vec![
+        ("string", string(100_000), 3, 1, 391),
+        ("bytes", bytes(100_000), 4, 1, 391),
+        ("integer", two_to(5000 * 32 - 1), 2, 2, 20),
+    ]
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn a_large_payload_is_copied_in_slices_of_at_most_256_units_and_equals_the_source() {
+    for (name, source, first, per_slice, slices) in sliced_sources() {
+        let mut copied = run(&source, &Script::default());
+        let copy = completed(&mut copied);
+        match (&source, &copy) {
+            (Value::String(left), Value::String(right)) => assert_eq!(left, right),
+            (Value::Bytes(left), Value::Bytes(right)) => assert_eq!(left, right),
+            (Value::Integer(left), Value::Integer(right)) => assert_eq!(left, right),
+            _ => panic!("the variant changed"),
+        }
+        assert_eq!(copied.requests.len(), first + per_slice * slices, "{name}");
+        let slice_work = work_units(&copied.requests[first..]);
+        assert_eq!(slice_work.len(), slices, "{name}");
+        assert!(slice_work.iter().all(|units| *units <= 256), "{name}");
+        // Every slice but the last is full; the planned updates are all written.
+        assert!(slice_work[..slices - 1].iter().all(|units| *units == 256));
+        assert_eq!(
+            slice_work.iter().sum::<u64>(),
+            schedule(&source).updates,
+            "{name}"
+        );
+        // The grants are those of the schedule, unchanged by slicing.
+        let planned = schedule(&source);
+        let cursor = copied.account.cursor();
+        assert_eq!(
+            consumed(&cursor, LimitKind::WorkUnits),
+            planned.work_grants()
+        );
+        assert_eq!(cursor.pending().stream_ordinal, planned.grants());
+    }
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn cancellation_at_slice_k_stops_within_256_further_units_with_grants_as_scheduled() {
+    for (name, source, first, per_slice, slices) in sliced_sources() {
+        let planned = schedule(&source);
+        for slice in [0, 1, slices / 2, slices - 2, slices - 1] {
+            let index = first + per_slice * slice;
+            let mut stopped = run(
+                &source,
+                &Script {
+                    cancel_at: Some(index),
+                    ..Script::default()
+                },
+            );
+            assert_eq!(
+                accounting(&stopped),
+                &ValueCopyV2Error::CancellationObserved
+            );
+            // The request that fired the cancel was the last one shown: the copy
+            // stops before the next request, so at most the one admitted slice
+            // (256 units) is written after the cancel.
+            assert_eq!(stopped.requests.len(), index + 1, "{name} slice {slice}");
+            let admitted = work_units(&stopped.requests[first..]);
+            assert_eq!(admitted.len(), slice + 1);
+            assert!(*admitted.last().unwrap() <= 256);
+            let cursor = stopped.account.cursor();
+            assert_eq!(
+                consumed(&cursor, LimitKind::WorkUnits),
+                planned.work_grants()
+            );
+            assert_eq!(cursor.pending().stream_ordinal, planned.grants());
+            assert_eq!(consumed(&cursor, LimitKind::ResultUnits), 0);
+            assert_eq!(consumed(&cursor, LimitKind::ProjectionBytes), 0);
+        }
+    }
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn a_refusal_at_slice_k_returns_the_callers_error() {
+    for (name, source, first, per_slice, slices) in sliced_sources() {
+        let planned = schedule(&source);
+        for slice in [0, 1, slices / 2, slices - 1] {
+            let index = first + per_slice * slice;
+            let mut refused = run(
+                &source,
+                &Script {
+                    refuse_at: Some(index),
+                    ..Script::default()
+                },
+            );
+            assert_eq!(
+                refused.result.clone().unwrap_err(),
+                V2Funded::Funding("refused"),
+                "{name} slice {slice}"
+            );
+            assert_eq!(refused.requests.len(), index + 1);
+            let cursor = refused.account.cursor();
+            assert_eq!(
+                consumed(&cursor, LimitKind::WorkUnits),
+                planned.work_grants()
+            );
+            assert_eq!(consumed(&cursor, LimitKind::ResultUnits), 0);
+        }
+    }
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn a_multibyte_string_is_sliced_at_character_boundaries() {
+    // 200 three-byte characters: 600 bytes. Offset 256 is inside a character, so
+    // the first slice ends at 255; no slice splits a character.
+    let source = Value::String("\u{20ac}".repeat(200));
+    let mut copied = run(&source, &Script::default());
+    let copy = completed(&mut copied);
+    let (Value::String(left), Value::String(right)) = (&source, &copy) else {
+        panic!("string")
+    };
+    assert_eq!(left, right);
+    let slices = work_units(&copied.requests[1..]);
+    assert_eq!(slices, [255, 255, 90]);
+    assert_eq!(slices.iter().sum::<u64>(), 600);
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn rational_decimal_and_unit_exponents_are_sliced_like_integers() {
+    // A rational of two 300-limb parts: each part is one block, then 256 + 44.
+    let wide = Integer::one().shifted_left(300 * 32 - 1);
+    let rational =
+        Rational::new(wide.add(&Integer::one()), wide.add(&Integer::from(3_i64))).unwrap();
+    let mut copied = run_rational(&rational, &Script::default());
+    assert_eq!(copied.result.clone().unwrap(), rational);
+    assert_eq!(work_units(&copied.requests), [1, 256, 44, 256, 44]);
+    assert_eq!(
+        copied
+            .requests
+            .iter()
+            .filter(|request| matches!(request, ValueFundingRequest::Reserve { .. }))
+            .count(),
+        2
+    );
+    assert!(copied
+        .account
+        .cursor()
+        .snapshot()
+        .consumed(LimitKind::WorkUnits)
+        .is_some());
+
+    let decimal = Decimal::from_representation(DecimalRepresentation::new(wide.clone(), 3));
+    let copied = run_decimal(&decimal, &Script::default());
+    let copy = copied.result.clone().unwrap();
+    assert_eq!(
+        copy.representation().coefficient(),
+        decimal.representation().coefficient()
+    );
+    assert_eq!(work_units(&copied.requests), [1, 256, 44, 256, 44]);
+
+    // A compound unit's exponents are copied in slices too.
+    let unit = UnitId::Compound(
+        vec![
+            (node("metre"), wide.clone()),
+            (node("second"), Integer::from(-2_i64)),
+        ]
+        .into_boxed_slice(),
+    );
+    let quantity = Value::Quantity(Quantity::new(
+        Rational::new(Integer::from(3_i64), Integer::from(4_i64)).unwrap(),
+        unit,
+    ));
+    let copied = run(&quantity, &Script::default());
+    let Ok(Value::Quantity(copy)) = &copied.result else {
+        panic!("copied")
+    };
+    assert_eq!(copy.unit().compound_terms().unwrap()[0].1, wide);
+    assert!(work_units(&copied.requests)
+        .iter()
+        .all(|units| *units <= 256));
 }

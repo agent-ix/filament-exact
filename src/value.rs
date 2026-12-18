@@ -965,8 +965,7 @@ impl Value {
             )?),
             Self::Bytes(value) => {
                 let mut copied = funding.vector(crate::ValueRetention::Kept, value.len())?;
-                funding.work(crate::length_amount(value.len()))?;
-                copied.extend_from_slice(value);
+                funding.extend_bytes(&mut copied, value)?;
                 Self::Bytes(copied)
             }
             Self::JsonObject(value) => Self::JsonObject(value.copy_funded(funding)?),

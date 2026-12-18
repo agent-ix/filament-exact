@@ -45,6 +45,9 @@ use crate::{
 
 /// Updates in one compute block and bytes in one capacity block.
 const COMPUTE_BLOCK_UPDATES: u64 = 256;
+/// Units one native copy step writes before the next request and poll: the
+/// updates of one compute block.
+const SLICE_UNITS: usize = 256;
 const CAPACITY_BLOCK_BYTES: u64 = 512;
 const LIMB_BITS: u64 = 32;
 
@@ -656,7 +659,9 @@ fn run_copy<T, E>(
             }
             before(request).map_err(Stop::Caller)
         };
-        copy(&mut Funding::new(&mut gate))
+        let mut funding = Funding::new(&mut gate);
+        funding.slice = Some(SLICE_UNITS);
+        copy(&mut funding)
     };
     let copied = match result {
         Ok(copied) => copied,
