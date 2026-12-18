@@ -167,6 +167,7 @@ mod reference;
 mod reservation;
 mod scalar_funding;
 mod text;
+mod v2_funded;
 mod value;
 mod value_funding;
 #[cfg(verus_keep_ghost)]
@@ -346,6 +347,7 @@ pub use text::{
 /// count/as_ptr/ptr_eq and shared Clone; it does not expose Weak pointers.
 pub use triomphe::Arc as ValueArc;
 
+pub use v2_funded::V2Funded;
 pub use value::{
     evaluate_record, evaluate_tuple, evaluate_union, fill_slots, from_admitted_slots,
     from_admitted_slots_with_funding, record, record_with_funding, retain_composite,
