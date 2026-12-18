@@ -38,7 +38,11 @@ use alloc::boxed::Box;
 use core::cmp::Ordering;
 use ix_trace_rs::implements;
 
-use crate::accounting::{length_amount, Charge, ChargePoint, LimitKind, Meter};
+use crate::accounting::{Charge, ChargePoint, LimitKind, Meter, length_amount};
+use crate::accounting_v2::{
+    AdmissionResult, Cursor, EventDescriptor, GrantRequest, PreflightOutcome, PreflightStop,
+    SizeIncrement,
+};
 use crate::comparison::{IllTyped, IllTypedCause};
 use crate::integer::{Integer, IntegerDecimalBudget, IntegerReserveError, NonZeroInteger};
 use crate::outcome::{InexactTarget, Outcome, Refusal, Stop, Undefined};
@@ -746,6 +750,21 @@ pub struct DecimalResult {
     loss: Option<DecimalLoss>,
 }
 
+/// A cursor-based decimal operation stopped before retaining its result.
+#[doc(hidden)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DecimalV2Error {
+    /// Pre-route cancellation or semantic-size checks stopped execution.
+    Preflight(PreflightStop),
+    /// Result-retention admission or cancellation stopped execution.
+    Admission(AdmissionResult),
+    /// This operation reaches a Decimal power/division schedule that remains
+    /// open in the shared reference table.
+    ScheduleOpen,
+    /// A checked size or update envelope does not fit host counters.
+    SizeOverflow,
+}
+
 /// Result identity is the exact retained representation and loss record.
 impl PartialEq for DecimalResult {
     fn eq(&self, other: &Self) -> bool {
@@ -782,6 +801,188 @@ pub fn evaluate_decimal(
     crate::value_funding::permitting(|funding| {
         crate::scalar_funding::finish(evaluate(operation, target, meter, funding))
     })
+}
+
+/// Evaluate a no-expansion Decimal operation through the caller's coarse
+/// cursor. This ordinary path applies semantic S gates and result retention;
+/// work remains with the enclosing span.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub fn evaluate_decimal_v2(
+    operation: DecimalOperation<'_>,
+    target: &DecimalType,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Outcome<DecimalResult>, DecimalV2Error> {
+    let (count, result_scale, input_bits, input_digits, output_bits, output_digits) =
+        match operation {
+            DecimalOperation::Add(left, right) | DecimalOperation::Subtract(left, right) => {
+                let (left, right) = (left.representation(), right.representation());
+                if left.scale() != right.scale() {
+                    return Err(DecimalV2Error::ScheduleOpen);
+                }
+                let bits = left
+                    .coefficient()
+                    .magnitude_bits()
+                    .max(right.coefficient().magnitude_bits());
+                let digits = left
+                    .coefficient()
+                    .decimal_digits()
+                    .max(right.coefficient().decimal_digits());
+                let output_bits = bits.checked_add(1).ok_or(DecimalV2Error::SizeOverflow)?;
+                let output_digits = digits.checked_add(1).ok_or(DecimalV2Error::SizeOverflow)?;
+                let limbs = bits
+                    .div_ceil(32)
+                    .max(right.coefficient().magnitude_bits().div_ceil(32));
+                let updates = limbs
+                    .checked_mul(5)
+                    .and_then(|units| units.checked_add(6))
+                    .ok_or(DecimalV2Error::SizeOverflow)?;
+                let capacity = limbs
+                    .checked_add(1)
+                    .and_then(|limbs| limbs.checked_mul(4))
+                    .ok_or(DecimalV2Error::SizeOverflow)?;
+                if updates > 256 || capacity > 512 || output_bits > 126 {
+                    return Err(DecimalV2Error::ScheduleOpen);
+                }
+                (2, left.scale(), bits, digits, output_bits, output_digits)
+            }
+            DecimalOperation::Multiply(left, right) => {
+                let (left, right) = (left.representation(), right.representation());
+                let left_bits = left.coefficient().magnitude_bits();
+                let right_bits = right.coefficient().magnitude_bits();
+                let left_digits = left.coefficient().decimal_digits();
+                let right_digits = right.coefficient().decimal_digits();
+                let scale = left
+                    .scale()
+                    .checked_add(right.scale())
+                    .ok_or(DecimalV2Error::SizeOverflow)?;
+                let output_bits = left_bits
+                    .checked_add(right_bits)
+                    .ok_or(DecimalV2Error::SizeOverflow)?;
+                let output_digits = left_digits
+                    .checked_add(right_digits)
+                    .ok_or(DecimalV2Error::SizeOverflow)?;
+                let n = left_bits.div_ceil(32).max(1);
+                let m = right_bits.div_ceil(32).max(1);
+                let edge = n
+                    .checked_add(m)
+                    .and_then(|sum| sum.checked_add(1))
+                    .ok_or(DecimalV2Error::SizeOverflow)?;
+                let cross = n.checked_mul(m).ok_or(DecimalV2Error::SizeOverflow)?;
+                let capacity = edge.checked_mul(4).ok_or(DecimalV2Error::SizeOverflow)?;
+                if edge > 256 || cross > 256 || capacity > 512 || output_bits > 126 {
+                    return Err(DecimalV2Error::ScheduleOpen);
+                }
+                (
+                    2,
+                    scale,
+                    left_bits.max(right_bits),
+                    left_digits.max(right_digits),
+                    output_bits,
+                    output_digits,
+                )
+            }
+            DecimalOperation::Negate(value) | DecimalOperation::Round(value) => {
+                let representation = value.representation();
+                let bits = representation.coefficient().magnitude_bits();
+                let digits = representation.coefficient().decimal_digits();
+                if bits > 126 {
+                    return Err(DecimalV2Error::ScheduleOpen);
+                }
+                (1, representation.scale(), bits, digits, bits, digits)
+            }
+            DecimalOperation::Divide(_, _) => return Err(DecimalV2Error::ScheduleOpen),
+        };
+    if target.min_scale() != target.max_scale() || target.max_scale() != result_scale {
+        return Err(DecimalV2Error::ScheduleOpen);
+    }
+
+    let inputs = match operation {
+        DecimalOperation::Add(left, right)
+        | DecimalOperation::Subtract(left, right)
+        | DecimalOperation::Multiply(left, right) => [Some(left), Some(right)],
+        DecimalOperation::Negate(value) | DecimalOperation::Round(value) => [Some(value), None],
+        DecimalOperation::Divide(_, _) => unreachable!("division returned before admission"),
+    };
+    if inputs
+        .iter()
+        .flatten()
+        .any(|value| value.representation().coefficient().native().is_none())
+        || target.lower().native().is_none()
+        || target.upper().native().is_none()
+    {
+        return Err(DecimalV2Error::ScheduleOpen);
+    }
+
+    let sizes = alloc::vec![
+        SizeIncrement {
+            kind: LimitKind::IntegerBits,
+            amount: input_bits.max(output_bits),
+        },
+        SizeIncrement {
+            kind: LimitKind::DecimalDigits,
+            amount: input_digits.max(output_digits),
+        },
+        SizeIncrement {
+            kind: LimitKind::ValueOccurrences,
+            amount: count,
+        },
+    ];
+    let token = match cursor.preflight(GrantRequest {
+        event: cursor.pending().clone(),
+        next_pending,
+        work: 0,
+        results: 1,
+        projection: 0,
+        sizes,
+    }) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stopped) => return Err(DecimalV2Error::Preflight(stopped)),
+    };
+
+    let (coefficient, scale) = match operation {
+        DecimalOperation::Add(left, right) => (
+            left.representation()
+                .coefficient()
+                .add(right.representation().coefficient()),
+            result_scale,
+        ),
+        DecimalOperation::Subtract(left, right) => (
+            left.representation()
+                .coefficient()
+                .sub(right.representation().coefficient()),
+            result_scale,
+        ),
+        DecimalOperation::Multiply(left, right) => (
+            left.representation()
+                .coefficient()
+                .mul(right.representation().coefficient()),
+            result_scale,
+        ),
+        DecimalOperation::Negate(value) => (
+            Integer::zero().sub(value.representation().coefficient()),
+            result_scale,
+        ),
+        DecimalOperation::Round(value) => {
+            (value.representation().coefficient().clone(), result_scale)
+        }
+        DecimalOperation::Divide(_, _) => unreachable!("division returned before admission"),
+    };
+    if coefficient.magnitude_bits() > 126 {
+        return Err(DecimalV2Error::SizeOverflow);
+    }
+    if coefficient < *target.lower() || coefficient > *target.upper() {
+        return Ok(Outcome::Refused(target.out_of_domain()));
+    }
+    let result = DecimalResult {
+        value: Decimal::new(coefficient, scale),
+        loss: None,
+    };
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(Outcome::Completed(result)),
+        stopped => Err(DecimalV2Error::Admission(stopped)),
+    }
 }
 
 /// One retained coefficient multiplied by `10^shift`.
@@ -1653,10 +1854,10 @@ fn in_target_units_funded<E>(
             return Ok(TargetUnits::Exact {
                 coefficient: funding.copy_integer(quotient.numerator())?,
                 scale: target_scale,
-            })
+            });
         }
         Intermediate::Quotient(quotient) => {
-            return Ok(TargetUnits::RoundingStep(funding.copy_rational(quotient)?))
+            return Ok(TargetUnits::RoundingStep(funding.copy_rational(quotient)?));
         }
         Intermediate::Scaled { value, scale } => (value, *scale),
     };
@@ -1665,7 +1866,7 @@ fn in_target_units_funded<E>(
             return Ok(TargetUnits::Exact {
                 coefficient: funding.copy_integer(value)?,
                 scale,
-            })
+            });
         }
         _ => scale - u64::from(target_scale),
     };
@@ -1943,6 +2144,117 @@ mod tests {
         Integer::from(value)
     }
 
+    fn v2_decimal_account(integer_bits: u64) -> crate::accounting_v2::SelectedAccount {
+        crate::accounting_v2::SelectedAccount::new(
+            ScalarLimits {
+                integer_bits,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+                work_units: 0,
+                result_units: 1,
+                projection_bytes: u64::MAX,
+            },
+            EventDescriptor {
+                kind: crate::accounting_v2::EventKind::ResultRetention,
+                stream_ordinal: 0,
+                phase_block: None,
+                locus: crate::accounting_v2::EventLocus::RoutePosition {
+                    route: 11,
+                    ordinal: 0,
+                },
+            },
+        )
+        .expect("valid Decimal result event")
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn decimal_v2_same_scale_add_is_s_gated_and_work_free() {
+        let left = Decimal::new(integer(12), 1);
+        let right = Decimal::new(integer(23), 1);
+        let target =
+            DecimalType::new(integer(0), integer(100), 1, 1, RoundingMode::NearestEven).unwrap();
+        let next = EventDescriptor {
+            kind: crate::accounting_v2::EventKind::Span,
+            stream_ordinal: 1,
+            phase_block: None,
+            locus: crate::accounting_v2::EventLocus::RoutePosition {
+                route: 11,
+                ordinal: 1,
+            },
+        };
+        let mut account = v2_decimal_account(u64::MAX);
+        let mut cursor = account.cursor();
+        let result = evaluate_decimal_v2(
+            DecimalOperation::Add(&left, &right),
+            &target,
+            &mut cursor,
+            next.clone(),
+        )
+        .expect("ordinary same-scale addition");
+        let result = match result {
+            Outcome::Completed(result) => result,
+            other => panic!("unexpected Decimal v2 result: {other:?}"),
+        };
+        assert_eq!(result.value().representation().coefficient(), &integer(35));
+        assert_eq!(result.value().representation().scale(), 1);
+        assert_eq!(result.loss(), None);
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::IntegerBits), Some(6));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+        assert_eq!(cursor.pending(), &next);
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn decimal_v2_size_denial_precedes_addition_and_scale_growth_stays_open() {
+        let left = Decimal::new(integer(12), 1);
+        let right = Decimal::new(integer(23), 1);
+        let target = DecimalType::new(integer(0), integer(100), 1, 1, RoundingMode::Exact).unwrap();
+        let next = EventDescriptor {
+            kind: crate::accounting_v2::EventKind::Span,
+            stream_ordinal: 1,
+            phase_block: None,
+            locus: crate::accounting_v2::EventLocus::RoutePosition {
+                route: 11,
+                ordinal: 1,
+            },
+        };
+        let mut account = v2_decimal_account(5);
+        let mut cursor = account.cursor();
+        assert!(matches!(
+            evaluate_decimal_v2(
+                DecimalOperation::Add(&left, &right),
+                &target,
+                &mut cursor,
+                next.clone(),
+            ),
+            Err(DecimalV2Error::Preflight(PreflightStop::Denied(_)))
+        ));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.pending().stream_ordinal, 0);
+
+        let different_scale = Decimal::new(integer(3), 0);
+        let mut account = v2_decimal_account(u64::MAX);
+        let mut cursor = account.cursor();
+        assert_eq!(
+            evaluate_decimal_v2(
+                DecimalOperation::Add(&left, &different_scale),
+                &target,
+                &mut cursor,
+                next,
+            ),
+            Err(DecimalV2Error::ScheduleOpen)
+        );
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.pending().stream_ordinal, 0);
+    }
+
     #[test]
     #[trace("FR-418-AC-2", "FR-418-AC-9")]
     fn fixed_membership_denial_preserves_the_pre_retention_meter() {
@@ -1988,16 +2300,18 @@ mod tests {
             .unwrap()
             .unwrap();
         let mut expected = alloc::vec![ValueFundingRequest::Work { units: 1 }];
-        assert!(fixed_range(
-            &placed.coefficient,
-            target.lower(),
-            target.upper(),
-            &mut Funding::new(&mut |request| {
-                expected.push(request);
-                Ok::<_, ()>(())
-            })
-        )
-        .unwrap());
+        assert!(
+            fixed_range(
+                &placed.coefficient,
+                target.lower(),
+                target.upper(),
+                &mut Funding::new(&mut |request| {
+                    expected.push(request);
+                    Ok::<_, ()>(())
+                })
+            )
+            .unwrap()
+        );
         assert_eq!(requests, expected);
 
         let mut meter = generous_meter();
@@ -2162,9 +2476,11 @@ mod tests {
         let two = Decimal::new(Integer::from(200_u64), 2);
         let outcome = evaluate_decimal(DecimalOperation::Add(&one, &two), &target, &mut meter);
         let result = outcome.completed().expect("within the generous target");
-        assert!(result
-            .value()
-            .numerically_equal(&Decimal::new(Integer::from(300_u64), 2)));
+        assert!(
+            result
+                .value()
+                .numerically_equal(&Decimal::new(Integer::from(300_u64), 2))
+        );
     }
 
     /// a value's normalized coefficient outside the declared bound
