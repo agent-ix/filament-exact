@@ -130,6 +130,7 @@ mod identity_render;
 mod ieee;
 mod integer;
 mod integer_pow;
+mod integer_seams;
 mod integer_unretained;
 mod json_object;
 #[cfg(kani)]
@@ -324,6 +325,11 @@ pub use integer_pow::{
     evaluate_integer_pow10_unretained_v2, evaluate_integer_pow10_unretained_v2_with_funding,
     evaluate_integer_pow_unretained_v2, evaluate_integer_pow_unretained_v2_with_funding,
     evaluate_integer_pow_v2, IntegerPowV2Error,
+};
+pub use integer_seams::{
+    integer_decimal_digits_v2, integer_decimal_digits_v2_with_funding, reserve_integer_copy_v2,
+    reserve_integer_copy_v2_with_funding, IntegerCopyV2Schedule, IntegerDecimalDigitsV2Schedule,
+    IntegerSeamV2Error,
 };
 pub use integer_unretained::{
     evaluate_integer_arithmetic_unretained_v2,

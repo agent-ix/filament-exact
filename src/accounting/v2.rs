@@ -57,6 +57,12 @@ pub enum BulkPhase {
     IntegerDivision,
     /// Size-derived integer comparison reference work.
     IntegerComparison,
+    /// Radix-chunk storage for the decimal digit census of an integer.
+    IntegerDecimalCapacity,
+    /// Size-derived reference work of the decimal digit census of an integer.
+    IntegerDecimal,
+    /// Exact-capacity storage of an integer copy, one unit per 512 bytes.
+    IntegerCopyCapacity,
     /// Pinned Unicode text-normalization envelope.
     TextNormalize,
 }
