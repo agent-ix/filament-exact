@@ -169,8 +169,11 @@ pub enum NativeEnumV2Error {
 /// Compare two native enum members through the caller's cursor.
 ///
 /// Ill-typed operands are refused before any admission. Otherwise one grant
-/// carries the identity-read size (two value occurrences) and one retained
-/// result; work stays with the enclosing span.
+/// carries the identity-read size (two value occurrences) and retains the
+/// Boolean result (R = 1) at its next-pending slot, as
+/// `evaluate_integer_ordering_native_v2` does for native integers; work stays
+/// with the enclosing span. Composite equality instead leaves retention to
+/// the owning operator.
 #[doc(hidden)]
 #[allow(clippy::result_large_err)]
 pub fn compare_native_enum_v2(
@@ -257,7 +260,7 @@ mod v2_tests {
 
     /// An enum comparison pays one size grant and one retained result, and no
     /// work.
-    #[trace("FR-407-AC-1", "FR-418-AC-2", "FR-418-AC-9")]
+    #[trace("FR-407-AC-1", "FR-418-AC-2")]
     #[test]
     fn enum_comparison_retains_one_result_and_no_work() {
         let mut account = account(1, 2);
@@ -278,7 +281,7 @@ mod v2_tests {
 
     /// The result is reserved: with R exhausted the denial pays nothing, and
     /// a size one short denies first.
-    #[trace("FR-407-AC-1", "FR-418-AC-2", "FR-418-AC-9")]
+    #[trace("FR-407-AC-1", "FR-418-AC-2")]
     #[test]
     fn enum_comparison_denials_leave_the_ledger_intact() {
         let mut account = account(1, 2);
@@ -315,7 +318,7 @@ mod v2_tests {
     }
 
     /// Ill-typed operands consume nothing, not even the pending slot.
-    #[trace("FR-407-AC-1", "FR-418-AC-9")]
+    #[trace("FR-407-AC-1")]
     #[test]
     fn ill_typed_enum_operands_consume_nothing() {
         let mut account = account(1, 2);
