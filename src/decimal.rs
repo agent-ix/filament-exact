@@ -40,8 +40,8 @@ use ix_trace_rs::implements;
 
 use crate::accounting::{length_amount, Charge, ChargePoint, LimitKind, Meter};
 use crate::accounting_v2::{
-    AdmissionResult, Cursor, EventDescriptor, EventKind, GrantRequest, PreflightOutcome,
-    PreflightStop, SizeIncrement,
+    AdmissionResult, CancellationStatus, Cursor, EventDescriptor, EventKind, GrantRequest,
+    PreflightOutcome, PreflightStop, SizeIncrement,
 };
 use crate::comparison::{IllTyped, IllTypedCause};
 use crate::integer::{Integer, IntegerDecimalBudget, IntegerReserveError, NonZeroInteger};
@@ -809,7 +809,7 @@ pub fn integer_to_decimal_v2_with_funding<E>(
 ) -> Result<Outcome<DecimalResult>, crate::V2Funded<E, DecimalV2Error>> {
     let digits = decimal_census(value, cursor, &mut pending_for, before)?;
     let scale = u64::from(target.min_scale());
-    let sizes = decimal_scaled_sizes(value, digits, scale, before)?;
+    let sizes = decimal_scaled_sizes(value, digits, scale, cursor, before)?;
     decimal_grant(cursor, &mut pending_for, 0, sizes.clone())?;
     let coefficient = decimal_scale_up(value, scale, cursor, &mut pending_for, before)?;
     decimal_grant(cursor, &mut pending_for, 1, sizes)?;
@@ -838,6 +838,7 @@ pub fn decimal_to_rational_v2_with_funding<E>(
     let scale = u64::from(representation.scale());
 
     let digits = decimal_census(coefficient, cursor, &mut pending_for, before)?;
+    decimal_poll(cursor)?;
     let power_bits = power_of_ten_bits_funded(scale, &mut Funding::new(&mut *before))
         .map_err(decimal_funding_failure)?;
     let scale_digits = scale
@@ -928,7 +929,7 @@ pub fn round_decimal_v2_with_funding<E>(
     let target_scale = target.max_scale;
     let input_scale = representation.scale();
     let expansion = u64::from(target_scale.saturating_sub(input_scale));
-    let sizes = decimal_scaled_sizes(input, input_digits, expansion, before)?;
+    let sizes = decimal_scaled_sizes(input, input_digits, expansion, cursor, before)?;
     decimal_grant(cursor, &mut pending_for, 0, sizes)?;
 
     let (mut rounded, discarded) = if target_scale >= input_scale {
@@ -1219,6 +1220,21 @@ fn decimal_grant<E>(
     }
 }
 
+/// Stop on a cancelled cursor before the next native request is shown.
+#[allow(clippy::result_large_err)]
+fn decimal_poll<E>(cursor: &mut Cursor<'_>) -> Result<(), crate::V2Funded<E, DecimalV2Error>> {
+    match cursor.observe_cancellation() {
+        None => Ok(()),
+        Some(record) => Err(crate::V2Funded::Accounting(DecimalV2Error::Preflight(
+            PreflightStop::Cancelled(CancellationStatus {
+                policy: record.policy,
+                cause: record.cause,
+                paid: record.paid,
+            }),
+        ))),
+    }
+}
+
 /// The sizes of `coefficient × 10^shift`, known before any power exists:
 /// `ScaleExpansion = shift`, `IntegerBits = sbits(c, shift)`, and
 /// `DecimalDigits = sdigits(c, shift)`, which is the census count plus the
@@ -1228,8 +1244,10 @@ fn decimal_scaled_sizes<E>(
     coefficient: &Integer,
     digits: u64,
     shift: u64,
+    cursor: &mut Cursor<'_>,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<alloc::vec::Vec<SizeIncrement>, crate::V2Funded<E, DecimalV2Error>> {
+    decimal_poll(cursor)?;
     let bits = sbits_funded(coefficient, shift, &mut Funding::new(before))
         .map_err(decimal_funding_failure)?;
     let digits = digits
@@ -2372,6 +2390,7 @@ impl DecimalType {
         };
         let scale = twos.max(fives);
 
+        decimal_poll(cursor)?;
         let bits = sbits_funded(numerator, scale, &mut Funding::new(&mut *before))
             .map_err(decimal_funding_failure)?;
         decimal_grant(
