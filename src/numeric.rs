@@ -307,9 +307,9 @@ fn integer_arithmetic_size(operation: IntegerArithmetic<'_>) -> Option<u64> {
             .magnitude_bits()
             .max(right.magnitude_bits())
             .checked_add(1),
-        IntegerArithmetic::Multiply(left, right) => left
-            .magnitude_bits()
-            .checked_add(right.magnitude_bits()),
+        IntegerArithmetic::Multiply(left, right) => {
+            left.magnitude_bits().checked_add(right.magnitude_bits())
+        }
         IntegerArithmetic::Negate(operand) => Some(operand.magnitude_bits()),
     }
 }
@@ -542,10 +542,7 @@ impl crate::reservation::Reservation for V2PhysicalReservation<'_, '_> {
         Ok(())
     }
 
-    fn mechanical_work(
-        &mut self,
-        units: u64,
-    ) -> Result<(), crate::reservation::ReservationDenied> {
+    fn mechanical_work(&mut self, units: u64) -> Result<(), crate::reservation::ReservationDenied> {
         let mut remaining = units;
         while remaining > 0 {
             let until_poll = 256 - self.since_poll;
@@ -688,9 +685,7 @@ pub fn evaluate_integer_add_subtract_v2(
         .map_err(|_| IntegerV2Error::SizeOverflow)?
         .div_ceil(32)
         .max(1);
-    let capacity_limbs = limbs
-        .checked_add(1)
-        .ok_or(IntegerV2Error::SizeOverflow)?;
+    let capacity_limbs = limbs.checked_add(1).ok_or(IntegerV2Error::SizeOverflow)?;
     let capacity_bytes = capacity_limbs
         .checked_mul(core::mem::size_of::<u32>())
         .ok_or(IntegerV2Error::SizeOverflow)?;
@@ -728,7 +723,11 @@ pub fn evaluate_integer_add_subtract_v2(
                 block,
                 next_kind,
                 next_block,
-                if block == 0 { sizes.clone() } else { Vec::new() },
+                if block == 0 {
+                    sizes.clone()
+                } else {
+                    Vec::new()
+                },
             )?;
         }
         for block in 0..compute_blocks {
@@ -1663,6 +1662,55 @@ mod tests {
         ));
         assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(2));
         assert_eq!(cursor.pending().phase_block, Some(1));
+
+        let (ordinary_left, ordinary_big) = limb_sized_integer(50);
+        let ordinary_right = Integer::from(1_i64);
+        let mut account = v2_result_cursor(0, 1);
+        let mut cursor = account.cursor();
+        let ordinary = evaluate_integer_add_subtract_v2(
+            &ordinary_left,
+            &ordinary_right,
+            false,
+            None,
+            &mut cursor,
+            v2_next_result_event(),
+        )
+        .expect("last ordinary size is covered by the span");
+        assert_eq!(ordinary, Integer::from_big(ordinary_big + 1_u8));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn checked_native_integer_v2_denies_one_short_size_before_commit() {
+        let mut limits = v2_limits(0);
+        limits.integer_bits = 2;
+        limits.result_units = 1;
+        let mut account = SelectedAccount::new(
+            limits,
+            EventDescriptor {
+                kind: EventKind::ResultRetention,
+                stream_ordinal: 0,
+                phase_block: None,
+                locus: EventLocus::Checked(v2_location()),
+            },
+        )
+        .expect("valid result event");
+        let mut cursor = account.cursor();
+        let left = Integer::from(2_i64);
+        let right = Integer::from(3_i64);
+
+        assert!(matches!(
+            evaluate_integer_arithmetic_native_v2(
+                IntegerArithmetic::Add(&left, &right),
+                None,
+                &mut cursor,
+                v2_next_result_event(),
+            ),
+            Err(IntegerV2Error::Preflight(PreflightStop::Denied(_)))
+        ));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::IntegerBits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
     }
 
     #[test]
