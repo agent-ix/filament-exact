@@ -14,6 +14,7 @@
 use super::{LimitKind, ScalarLimits};
 use crate::cancel::{Cancel, CancelCause};
 use crate::location::Location;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 /// The immutable identity of the successor logical schedule.
@@ -307,7 +308,7 @@ pub enum PreflightOutcome {
 /// It is intentionally not `Clone` or `Debug`: callers cannot duplicate the
 /// commit authorization or log the internal ordered descriptor stream.
 pub struct PreflightToken {
-    origin: *const Admission,
+    origin: Arc<()>,
     paid_before: [u64; LimitKind::COUNT],
     request: GrantRequest,
     staged_sizes: [u64; LimitKind::COUNT],
@@ -449,6 +450,9 @@ impl Cursor<'_> {
 /// Caller-owned route limits remain in the engine; this kernel ledger contains
 /// only W/R/P and S.
 struct Admission {
+    /// Stable identity retained by preflight tokens so replacing an account
+    /// at the same address cannot authorize a stale token.
+    identity: Arc<()>,
     limits: ScalarLimits,
     paid: [u64; LimitKind::COUNT],
     pending: EventDescriptor,
@@ -459,6 +463,7 @@ struct Admission {
 impl Admission {
     fn new(limits: ScalarLimits, first_pending: EventDescriptor) -> Self {
         Self {
+            identity: Arc::new(()),
             limits,
             paid: [0; LimitKind::COUNT],
             pending: first_pending,
@@ -488,8 +493,7 @@ impl Admission {
             return Some(cause);
         }
         let cancel = self.cancel.as_ref()?;
-        if cancel.poll() {
-            let cause = cancel.cause().unwrap_or(CancelCause::Requested);
+        if let Some(cause) = cancel.cause() {
             self.cancelled = Some(cause);
             Some(cause)
         } else {
@@ -576,7 +580,7 @@ impl Admission {
             staged[kind.index()] = next;
         }
         PreflightOutcome::Ready(PreflightToken {
-            origin: self as *const Admission,
+            origin: Arc::clone(&self.identity),
             paid_before: self.paid,
             request,
             staged_sizes: staged,
@@ -593,7 +597,7 @@ impl Admission {
                 paid: self.snapshot(),
             });
         }
-        if !core::ptr::eq(self as *const Admission, token.origin) {
+        if !Arc::ptr_eq(&self.identity, &token.origin) {
             return AdmissionResult::Invalid(InvalidRequest::AccountMismatch);
         }
         if self.paid != token.paid_before {

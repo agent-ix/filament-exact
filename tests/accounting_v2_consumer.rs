@@ -5,6 +5,8 @@ use filament_exact::accounting_v2::{
     InvalidRequest, PolicySelection, PreflightOutcome, PreflightStop, SelectedAccount, POLICY_ID,
 };
 use filament_exact::{Cancel, CancelCause, LimitKind, ScalarLimits};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::vec::Vec;
 
 fn event(ordinal: u64) -> EventDescriptor {
@@ -249,6 +251,33 @@ fn cancellation_observation_borrows_the_fixed_pending_descriptor() {
 }
 
 #[test]
+fn v2_cancellation_observation_does_not_charge_physical_polls() {
+    let observations = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&observations);
+    let cancel = Cancel::observing(move || {
+        observed.fetch_add(1, Ordering::SeqCst);
+    });
+    let mut account = SelectedAccount::select(PolicySelection::V2, limits(1), event(0))
+        .expect("valid initial descriptor")
+        .with_cancel(cancel);
+    let mut cursor = account.cursor();
+
+    assert!(cursor.observe_cancellation().is_none());
+    assert!(matches!(
+        cursor.preflight(GrantRequest {
+            event: event(0),
+            next_pending: event(1),
+            work: 1,
+            results: 0,
+            projection: 0,
+            sizes: Vec::new(),
+        }),
+        PreflightOutcome::Ready(_)
+    ));
+    assert_eq!(observations.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn selection_and_grant_validate_initial_and_continuation_descriptor_shapes() {
     let mut malformed_initial = event(0);
     malformed_initial.kind = EventKind::BulkCompute(BulkPhase::MultiplyFinish);
@@ -452,5 +481,40 @@ fn commit_rejects_foreign_or_stale_tokens_and_rechecks_cancellation() {
             .pending
             .stream_ordinal,
         0
+    );
+}
+
+#[test]
+fn commit_rejects_token_after_account_is_replaced_in_place() {
+    let mut account = SelectedAccount::select(PolicySelection::V2, limits(2), event(0))
+        .expect("valid initial descriptor");
+    let token = match account.cursor().preflight(GrantRequest {
+        event: event(0),
+        next_pending: event(1),
+        work: 0,
+        results: 0,
+        projection: 0,
+        sizes: vec![filament_exact::accounting_v2::SizeIncrement {
+            kind: LimitKind::IntegerBits,
+            amount: 1,
+        }],
+    }) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(_) => panic!("preflight expected"),
+    };
+
+    let mut tighter_limits = limits(2);
+    tighter_limits.integer_bits = 0;
+    let replacement = SelectedAccount::select(PolicySelection::V2, tighter_limits, event(0))
+        .expect("valid replacement account");
+    let _old = core::mem::replace(&mut account, replacement);
+
+    assert!(matches!(
+        account.cursor().commit(token),
+        AdmissionResult::Invalid(InvalidRequest::AccountMismatch)
+    ));
+    assert_eq!(
+        account.cursor().snapshot().consumed(LimitKind::IntegerBits),
+        Some(0)
     );
 }
