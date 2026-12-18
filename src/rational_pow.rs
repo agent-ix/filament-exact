@@ -25,7 +25,7 @@ use ix_trace_rs::implements;
 
 use crate::accounting::LimitKind;
 use crate::accounting_v2::{
-    AdmissionResult, BulkPhase, Cursor, EventDescriptor, EventKind, GrantRequest, PreflightOutcome,
+    AdmissionResult, Cursor, EventDescriptor, EventKind, GrantRequest, PreflightOutcome,
     PreflightStop, SizeIncrement,
 };
 use crate::integer::{Integer, IntegerReserveError};
@@ -209,7 +209,10 @@ pub fn rational_pow_unretained_v2_grants(
 ///    exceeds 512 bytes, as one operation; otherwise it is ordinary and has
 ///    no W. A part of magnitude one, a zero base and exponent zero have no
 ///    steps. An overflowed envelope is
-///    [`RationalPowV2Error::SizeOverflow`] after the first S.
+///    [`RationalPowV2Error::SizeOverflow`] after the first S, the only grant,
+///    which ends at `next_pending` with its stream ordinal replaced by `p + 1`
+///    (the count of grants is not representable, so the caller cannot name the
+///    ordinal after it).
 /// 3. The kernel, which pays nothing: both powers by square-and-multiply
 ///    through one guarded reservation that polls cancellation at least every
 ///    256 primitives and that shows every request to `reservation`. A
@@ -337,15 +340,24 @@ fn grant_schedule(
             None => Ok(next_pending.clone()),
         }
     };
-    // An overflowed envelope is bulk by size, so the S names its start.
-    let overflow_start = Some((EventKind::BulkCapacity(BulkPhase::MultiplyCapacity), 0));
     let mut events = plan.bulk_events().peekable();
-    let upcoming = if plan.overflowed {
-        overflow_start
+    // An overflowed envelope has no schedule and its count of grants is not
+    // representable, so the caller cannot name the ordinal after it: the S is
+    // the only grant and ends at the caller's slot, with the ordinal that
+    // follows the S.
+    let following = if plan.overflowed {
+        let ordinal = cursor
+            .pending()
+            .stream_ordinal
+            .checked_add(1)
+            .ok_or(RationalPowV2Error::SizeOverflow)?;
+        EventDescriptor {
+            stream_ordinal: ordinal,
+            ..next_pending.clone()
+        }
     } else {
-        events.peek().copied()
+        successor(cursor, events.peek().copied())?
     };
-    let following = successor(cursor, upcoming)?;
     grant(
         cursor,
         (EventKind::ScalarSize, None),

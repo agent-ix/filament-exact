@@ -172,6 +172,9 @@ pub fn evaluate_integer_pow_v2(
 /// when total updates are at most 256 and total capacity at most 512 bytes;
 /// otherwise it is bulk and pays the whole schedule before the kernel runs.
 /// All arithmetic is checked and failure is `SizeOverflow` after the first S.
+/// An overflowed envelope has no bulk blocks: the first S is the only grant
+/// and it ends at `pending_for(p + 1)`, the caller's slot for the ordinal
+/// after it, so the cursor is left at the caller's own event.
 ///
 /// Trivial cases (`exponent == 0`, `base == 0`, `|base| == 1`) have no steps,
 /// are ordinary and run no kernel.
@@ -648,11 +651,6 @@ fn evaluate_unretained_with_kernel<F: FnMut(u64) -> EventDescriptor>(
     // Past the kernel only the domain S is the operation's own event; the
     // event after the last grant is the caller's.
     let after_kernel: Upcoming = bound.map(|_| (EventKind::ScalarSize, None));
-    // An overflowed envelope is bulk by size, so the first S names its start.
-    let overflow_start: Upcoming = Some((
-        EventKind::BulkCapacity(BulkPhase::MultiplyCapacity),
-        Some(0),
-    ));
     let bulk_start = |envelope: &Envelope| {
         envelope
             .bulk_events()
@@ -660,7 +658,9 @@ fn evaluate_unretained_with_kernel<F: FnMut(u64) -> EventDescriptor>(
             .map(|(kind, block)| (kind, Some(block)))
             .or(after_kernel)
     };
-    let first_upcoming = envelope.as_ref().map_or(overflow_start, bulk_start);
+    // An overflowed envelope has no schedule: the first S is its only grant and
+    // ends at the caller's slot for the ordinal after it.
+    let first_upcoming = envelope.as_ref().and_then(bulk_start);
     let first_next = next_pending(cursor, first_upcoming, pending_for)?;
     grant(
         cursor,
@@ -1211,6 +1211,24 @@ mod tests {
         let (result, mut account) = pow(&integer(3), &exponent, None, unbounded);
         assert_eq!(result, Err(IntegerPowV2Error::SizeOverflow));
         assert_eq!(work(&account.cursor()), 0);
+
+        // The only grant is the size gate; the unretained operation leaves the
+        // cursor at the caller's slot for the ordinal after it.
+        let mut account = self::account(unbounded);
+        let mut asked = Vec::new();
+        let result = evaluate_integer_pow_unretained_v2(
+            &integer(3),
+            &exponent,
+            None,
+            &mut account.cursor(),
+            |n| {
+                asked.push(n);
+                span(n)
+            },
+        );
+        assert_eq!(result, Err(IntegerPowV2Error::SizeOverflow));
+        assert_eq!(asked, [1]);
+        assert_eq!(account.cursor().pending(), &span(1));
     }
 
     #[test]

@@ -731,3 +731,18 @@ fn cancellation_during_planning_pays_nothing_and_in_the_kernel_keeps_the_grants(
     ));
     assert_eq!(late.paid, expected(48, 608, FUNDED_AFTER));
 }
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn an_overflowed_envelope_ends_at_the_callers_slot_with_the_ordinal_after_the_size_gate() {
+    // 3/2 to the 2^60: the size gate is representable and unbounded here, the
+    // envelope is not. The size gate is the one grant; the count of grants is
+    // not representable, so the owner's slot named for ordinal 40 is used at
+    // ordinal 1.
+    let (result, mut account) = pow(&rational(3, 2), 1 << 60, None, limits(u64::MAX), 40);
+    assert_eq!(result, Err(RationalPowV2Error::SizeOverflow));
+    let cursor = account.cursor();
+    assert_eq!(cursor.pending(), &owner(1));
+    assert_eq!(consumed(&cursor, LimitKind::WorkUnits), 0);
+    assert_eq!(consumed(&cursor, LimitKind::ValueOccurrences), 2);
+}
