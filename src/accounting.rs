@@ -2594,6 +2594,7 @@ impl Meter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "meter-profile")]
     use ix_trace_rs::trace;
 
     #[cfg(feature = "meter-profile")]
