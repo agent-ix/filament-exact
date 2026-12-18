@@ -2407,6 +2407,31 @@ fn map_decimal_cancelled<E>(shared: &RefCell<&mut Cursor<'_>>) -> CursorEvaluati
     }
 }
 
+fn map_physical_funding_error<E>(
+    error: crate::ValueFundingError<Infallible>,
+) -> CursorEvaluationError<E> {
+    match error {
+        crate::ValueFundingError::Allocation { requested } => {
+            CursorEvaluationError::Physical(crate::ValueFundingError::Allocation { requested })
+        }
+        crate::ValueFundingError::Capacity { requested } => {
+            CursorEvaluationError::Physical(crate::ValueFundingError::Capacity { requested })
+        }
+        crate::ValueFundingError::Policy(never) => match never {},
+    }
+}
+
+fn map_integer_reserve_error<E>(
+    error: crate::integer::IntegerReserveError,
+) -> CursorEvaluationError<E> {
+    match error {
+        crate::integer::IntegerReserveError::Allocation { requested } => {
+            CursorEvaluationError::Physical(crate::ValueFundingError::Allocation { requested })
+        }
+        crate::integer::IntegerReserveError::Denied => CursorEvaluationError::SizeOverflow,
+    }
+}
+
 fn map_integer_stop<E>(
     error: crate::IntegerV2Error,
     shared: &RefCell<&mut Cursor<'_>>,
@@ -2415,6 +2440,7 @@ fn map_integer_stop<E>(
         crate::IntegerV2Error::Preflight(stopped) => CursorEvaluationError::Preflight(stopped),
         crate::IntegerV2Error::Admission(stopped) => CursorEvaluationError::Admission(stopped),
         crate::IntegerV2Error::CancellationObserved => map_decimal_cancelled(shared),
+        crate::IntegerV2Error::Kernel(error) => map_integer_reserve_error(error),
         _ => CursorEvaluationError::SizeOverflow,
     }
 }
@@ -2427,6 +2453,9 @@ fn map_rational_stop<E>(
         crate::RationalV2Error::Preflight(stopped) => CursorEvaluationError::Preflight(stopped),
         crate::RationalV2Error::Admission(stopped) => CursorEvaluationError::Admission(stopped),
         crate::RationalV2Error::CancellationObserved => map_decimal_cancelled(shared),
+        crate::RationalV2Error::Kernel(crate::RationalReserveError::Reserve(error)) => {
+            map_integer_reserve_error(error)
+        }
         _ => CursorEvaluationError::SizeOverflow,
     }
 }
@@ -2444,6 +2473,12 @@ fn map_decimal_order_stop<E>(
         }
         crate::decimal_order::DecimalOrderV2Error::CancellationObserved => {
             map_decimal_cancelled(shared)
+        }
+        crate::decimal_order::DecimalOrderV2Error::Kernel(error) => {
+            map_integer_reserve_error(error)
+        }
+        crate::decimal_order::DecimalOrderV2Error::Physical(error) => {
+            map_physical_funding_error(error)
         }
         _ => CursorEvaluationError::SizeOverflow,
     }
@@ -2497,13 +2532,19 @@ fn map_decimal_membership_error<E>(
             crate::DivisionV2Error::Admission(stopped) => {
                 CursorEvaluationError::Admission(stopped)
             }
+            crate::DivisionV2Error::PhysicalInteger(error) => {
+                map_integer_reserve_error(error)
+            }
+            crate::DivisionV2Error::PhysicalValue(error) => {
+                map_physical_funding_error(error)
+            }
             _ => CursorEvaluationError::SizeOverflow,
         },
         crate::decimal::DecimalV2Error::NumericOrdering(error) => match error {
             crate::OrderNumbersV2Error::Integer(error) => map_integer_stop(error, shared),
             crate::OrderNumbersV2Error::Rational(error) => map_rational_stop(error, shared),
             crate::OrderNumbersV2Error::Decimal(error) => map_decimal_order_stop(error, shared),
-            crate::OrderNumbersV2Error::Physical(_) => CursorEvaluationError::SizeOverflow,
+            crate::OrderNumbersV2Error::Physical(error) => map_physical_funding_error(error),
         },
         crate::decimal::DecimalV2Error::Physical(crate::ValueFundingError::Allocation {
             requested,
@@ -2514,6 +2555,15 @@ fn map_decimal_membership_error<E>(
         crate::decimal::DecimalV2Error::Physical(crate::ValueFundingError::Policy(never)) => {
             match never {}
         }
+        crate::decimal::DecimalV2Error::IntegerPower(crate::IntegerPowV2Error::Kernel(error)) => {
+            map_integer_reserve_error(error)
+        }
+        crate::decimal::DecimalV2Error::RationalNormalization(
+            crate::RationalV2Error::Kernel(crate::RationalReserveError::Reserve(error)),
+        )
+        | crate::decimal::DecimalV2Error::IntegerSeam(
+            crate::IntegerSeamV2Error::Kernel(error),
+        ) => map_integer_reserve_error(error),
         _ => CursorEvaluationError::SizeOverflow,
     }
 }
@@ -2845,9 +2895,6 @@ fn value_membership_envelope_on_cursor<E>(
             let Some(member_work) = member.variant().comparison_work_bound() else {
                 return Ok(None);
             };
-            for (index, _) in shape.variants().enumerate() {
-                poll_bound_census(shared, index)?;
-            }
             let Some(work) = member_work.checked_mul(shape.comparison_census_count()) else {
                 return Ok(None);
             };
@@ -6278,6 +6325,19 @@ mod tests {
             &shared,
         );
         assert_eq!(mapped, CursorEvaluationError::Admission(stop));
+
+        let physical = map_decimal_membership_error::<Infallible>(
+            crate::decimal::DecimalV2Error::IntegerPower(crate::IntegerPowV2Error::Kernel(
+                crate::integer::IntegerReserveError::Allocation { requested: 4096 },
+            )),
+            &shared,
+        );
+        assert_eq!(
+            physical,
+            CursorEvaluationError::Physical(crate::ValueFundingError::Allocation {
+                requested: 4096
+            })
+        );
     }
 
     /// Bounded quantity value checks use the provider's Rational order phases;
