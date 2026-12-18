@@ -30,10 +30,11 @@
 
 use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
 use crate::accounting_v2::{
-    AdmissionResult, Cursor, EventDescriptor, EventKind, GrantRequest, PreflightOutcome,
-    PreflightStop, SizeIncrement,
+    AdmissionResult, Cursor, EventDescriptor, EventKind, EventLocus, GrantRequest,
+    PreflightOutcome, PreflightStop, SizeIncrement,
 };
 use crate::integer::Integer;
+use crate::location::Location;
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop};
 use crate::scalar_funding::Failure;
 use crate::value::{FieldValue, Value};
@@ -591,15 +592,17 @@ fn map_entry_matches_funded<'a, E>(
     Ok(Some(matches))
 }
 
-/// A cursor-based equality stopped before retaining its result.
+/// A cursor-based equality stopped before completing.
 #[doc(hidden)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EqualityV2Error {
     /// Pre-route cancellation or semantic-size checks stopped execution.
     Preflight(PreflightStop),
-    /// A structural-visit or result-retention admission, or cancellation,
-    /// stopped execution.
+    /// A structural-visit admission, or cancellation, stopped execution.
     Admission(AdmissionResult),
+    /// The operands are not comparable (a checked invariant or a foreign
+    /// reference); visits paid before the refusal stay paid.
+    Refused(Refusal),
     /// A checked size or stream ordinal does not fit host counters.
     SizeOverflow,
 }
@@ -607,22 +610,17 @@ pub enum EqualityV2Error {
 /// Evaluate equality through the caller's cursor and return the relation.
 /// See [`planned_equality_with_plan_v2`] for the schedule.
 #[doc(hidden)]
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
 #[allow(clippy::result_large_err)]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn planned_equality_v2(
     left: &Value,
     right: &Value,
     cursor: &mut Cursor<'_>,
-    next_pending: EventDescriptor,
-) -> Result<Outcome<bool>, EqualityV2Error> {
-    Ok(
-        match planned_equality_with_plan_v2(left, right, cursor, next_pending)? {
-            Outcome::Completed(result) => Outcome::Completed(result.equal()),
-            Outcome::Undefined(reason) => Outcome::Undefined(reason),
-            Outcome::Refused(reason) => Outcome::Refused(reason),
-            Outcome::Incomplete(record) => Outcome::Incomplete(record),
-        },
-    )
+    location: &Location,
+    pending_for: impl FnMut(u64) -> EventDescriptor,
+) -> Result<bool, EqualityV2Error> {
+    planned_equality_with_plan_v2(left, right, cursor, location, pending_for)
+        .map(|evaluation| evaluation.equal())
 }
 
 /// Evaluate equality through the caller's cursor.
@@ -630,95 +628,101 @@ pub fn planned_equality_v2(
 /// The root pair belongs to the enclosing span. Every further reached pair
 /// (a composite slot, option payload, union payload, collection element or
 /// map key or value) is one admitted `StructuralVisit` of one work unit,
-/// granted when the pair is reached and before it is compared. Leaf
-/// comparisons add no work. The walk stops at the first mismatch, and a
-/// mismatch decided by shape (different declaration, variant, length or map
-/// type) never descends. The first grant carries the equality's size, the
-/// smaller operand's occurrence count (S), and the closing grant retains the
-/// result (R = 1). Map pairs are visited in key order, so equivalent layouts
-/// give the same stop.
+/// granted when the pair is reached and before it is compared, at the
+/// checked `location`. Leaf comparisons add no work. The walk stops at the
+/// first mismatch, and a mismatch decided by shape (different declaration,
+/// variant, length or map type) never descends. The first visit carries the
+/// equality's size, the smaller operand's occurrence count (S). Map pairs
+/// are visited in key order, so equivalent layouts give the same stop. The
+/// result is not retained here: the enclosing operator retains it.
+///
+/// `pending_for(n)` gives the fixed pending descriptor for stream slot `n`,
+/// the slot after the grant now being made; the last call names the slot at
+/// which the walk settles. The cursor's pending slot at entry is the first
+/// visit's slot.
 ///
 /// The returned plan's pair count is the number of pairs tested, root
 /// included; it is smaller than the full plan after a mismatch.
-///
-/// `next_pending` describes the event after retention. Its stream ordinal is
-/// replaced by the actual successor slot, which depends on how many visits
-/// the values needed. The pending descriptor at entry supplies the ordinal
-/// and locus of the first grant; later visit and retention descriptors keep
-/// that locus.
 #[doc(hidden)]
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
 #[allow(clippy::result_large_err)]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn planned_equality_with_plan_v2(
     left: &Value,
     right: &Value,
     cursor: &mut Cursor<'_>,
-    next_pending: EventDescriptor,
-) -> Result<Outcome<EqualityEvaluation>, EqualityV2Error> {
+    location: &Location,
+    pending_for: impl FnMut(u64) -> EventDescriptor,
+) -> Result<EqualityEvaluation, EqualityV2Error> {
     let occurrences = left.occ().min(right.occ());
     let occurrences = occurrences.to_u64().ok_or(EqualityV2Error::SizeOverflow)?;
-    let mut sizes = Some(alloc::vec![SizeIncrement {
-        kind: LimitKind::ValueOccurrences,
-        amount: occurrences,
-    }]);
-    let walked = {
-        let mut gate = |next_is_visit: bool| -> Result<(), EqualityV2Error> {
-            let event = cursor.pending().clone();
-            let ordinal = event
-                .stream_ordinal
-                .checked_add(1)
-                .ok_or(EqualityV2Error::SizeOverflow)?;
-            let next = EventDescriptor {
-                kind: if next_is_visit {
-                    EventKind::StructuralVisit
-                } else {
-                    EventKind::ResultRetention
-                },
-                stream_ordinal: ordinal,
-                phase_block: None,
-                locus: event.locus.clone(),
-            };
-            grant(cursor, event, next, 1, 0, sizes.take())
-        };
-        permitting(|funding| walk_pairs_v2(left, right, funding, &mut gate))
-    };
-    let walk = match walked {
-        Ok(walk) => walk,
-        Err(WalkStop::Gate(error)) => return Err(error),
-        Err(WalkStop::Refused(refusal)) => return Ok(Outcome::Refused(refusal)),
-    };
-    let event = cursor.pending().clone();
-    let ordinal = event
-        .stream_ordinal
-        .checked_add(1)
-        .ok_or(EqualityV2Error::SizeOverflow)?;
-    let next = EventDescriptor {
-        stream_ordinal: ordinal,
-        ..next_pending
-    };
-    grant(cursor, event, next, 0, 1, sizes.take())?;
-    Ok(Outcome::Completed(EqualityEvaluation {
+    let walk = walk_gated_v2(
+        left,
+        right,
+        LeafRelation::Ordinary,
+        cursor,
+        location,
+        pending_for,
+        Some(alloc::vec![SizeIncrement {
+            kind: LimitKind::ValueOccurrences,
+            amount: occurrences,
+        }]),
+    )?;
+    Ok(EqualityEvaluation {
         equal: walk.equal,
         plan: EqualityPlan {
             pair_events: Integer::from(walk.pairs),
         },
-    }))
+    })
+}
+
+/// Walk two values, granting one structural visit per reached non-root pair.
+/// `sizes` ride on the first grant.
+#[allow(clippy::result_large_err)]
+pub(crate) fn walk_gated_v2(
+    left: &Value,
+    right: &Value,
+    relation: LeafRelation,
+    cursor: &mut Cursor<'_>,
+    location: &Location,
+    mut pending_for: impl FnMut(u64) -> EventDescriptor,
+    mut sizes: Option<Vec<SizeIncrement>>,
+) -> Result<Walk, EqualityV2Error> {
+    let mut gate = || -> Result<(), EqualityV2Error> {
+        let ordinal = cursor.pending().stream_ordinal;
+        let next_ordinal = ordinal
+            .checked_add(1)
+            .ok_or(EqualityV2Error::SizeOverflow)?;
+        let event = EventDescriptor {
+            kind: EventKind::StructuralVisit,
+            stream_ordinal: ordinal,
+            phase_block: None,
+            locus: EventLocus::Checked(location.clone()),
+        };
+        let next_pending = EventDescriptor {
+            stream_ordinal: next_ordinal,
+            ..pending_for(next_ordinal)
+        };
+        grant_visit(cursor, event, next_pending, sizes.take())
+    };
+    match permitting(|funding| walk_pairs_v2(left, right, relation, funding, &mut gate)) {
+        Ok(walk) => Ok(walk),
+        Err(WalkStop::Gate(error)) => Err(error),
+        Err(WalkStop::Refused(refusal)) => Err(EqualityV2Error::Refused(refusal)),
+    }
 }
 
 #[allow(clippy::result_large_err)]
-fn grant(
+pub(crate) fn grant_visit(
     cursor: &mut Cursor<'_>,
     event: EventDescriptor,
     next_pending: EventDescriptor,
-    work: u64,
-    results: u64,
     sizes: Option<Vec<SizeIncrement>>,
 ) -> Result<(), EqualityV2Error> {
     let token = match cursor.preflight(GrantRequest {
         event,
         next_pending,
-        work,
-        results,
+        work: 1,
+        results: 0,
         projection: 0,
         sizes: sizes.unwrap_or_default(),
     }) {
@@ -731,9 +735,9 @@ fn grant(
     }
 }
 
-struct Walk {
-    pairs: u64,
-    equal: bool,
+pub(crate) struct Walk {
+    pub(crate) pairs: u64,
+    pub(crate) equal: bool,
 }
 
 enum WalkStop {
@@ -752,10 +756,10 @@ enum Reached {
 fn walk_pairs_v2(
     left: &Value,
     right: &Value,
+    relation: LeafRelation,
     funding: &mut Funding<'_, core::convert::Infallible>,
-    gate: &mut impl FnMut(bool) -> Result<(), EqualityV2Error>,
+    gate: &mut impl FnMut() -> Result<(), EqualityV2Error>,
 ) -> Result<Result<Walk, WalkStop>, crate::ValueFundingError<core::convert::Infallible>> {
-    let relation = LeafRelation::Ordinary;
     let mut pending = Vec::new();
     funding.push(&mut pending, Pair::Values(left, right, relation))?;
     let mut pairs = 0_u64;
@@ -770,12 +774,7 @@ fn walk_pairs_v2(
             Err(Failure::Semantic(_)) => unreachable!("pair reaching has no semantic meter"),
         };
         if !root {
-            let next_is_visit = match &reached {
-                Ok(Reached::Decided(leaf)) => *leaf && !pending.is_empty(),
-                Ok(Reached::Expanded) => !pending.is_empty(),
-                Err(_) => true,
-            };
-            if let Err(error) = gate(next_is_visit) {
+            if let Err(error) = gate() {
                 return Ok(Err(WalkStop::Gate(error)));
             }
         }
@@ -1916,52 +1915,47 @@ mod v2_tests {
 
     use super::*;
     use crate::accounting::ScalarLimits;
-    use crate::accounting_v2::{
-        Counter, DeniedCounter, EventLocus, PreflightStop, SelectedAccount,
-    };
+    use crate::accounting_v2::{Counter, DeniedCounter, PreflightStop, SelectedAccount};
     use crate::collection::{
         from_admitted, from_admitted_map, CollectionKind, CollectionType, MapType,
     };
     use crate::value::ValueType;
+    use crate::{NodeKey, Origin, PathSegment, Role};
 
-    fn limits(work: u64, results: u64, occurrences: u64) -> ScalarLimits {
-        ScalarLimits {
-            integer_bits: u64::MAX,
-            decimal_digits: u64::MAX,
-            scale_expansion: u64::MAX,
-            text_input_bytes: u64::MAX,
-            text_scalars: u64::MAX,
-            normalized_scalars: u64::MAX,
-            unit_edges: u64::MAX,
-            value_occurrences: occurrences,
-            work_units: work,
-            result_units: results,
-            projection_bytes: u64::MAX,
-        }
+    fn location() -> Location {
+        Location::new(
+            NodeKey::new("test", alloc::vec![PathSegment::Text("1".to_owned())], 0).unwrap(),
+            Origin::new(Role::from("equality"), 0),
+        )
     }
 
-    fn descriptor(kind: EventKind, ordinal: u64) -> EventDescriptor {
+    fn descriptor(ordinal: u64) -> EventDescriptor {
         EventDescriptor {
-            kind,
+            kind: EventKind::StructuralVisit,
             stream_ordinal: ordinal,
             phase_block: None,
-            locus: EventLocus::RoutePosition {
-                route: 21,
-                ordinal: 0,
-            },
+            locus: EventLocus::Checked(location()),
         }
     }
 
-    fn account(work: u64, results: u64, occurrences: u64) -> SelectedAccount {
+    fn account(work: u64, occurrences: u64) -> SelectedAccount {
         SelectedAccount::new(
-            limits(work, results, occurrences),
-            descriptor(EventKind::StructuralVisit, 0),
+            ScalarLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: occurrences,
+                work_units: work,
+                result_units: u64::MAX,
+                projection_bytes: u64::MAX,
+            },
+            descriptor(0),
         )
         .expect("valid first event")
-    }
-
-    fn after() -> EventDescriptor {
-        descriptor(EventKind::Span, 0)
     }
 
     fn int(value: i64) -> Value {
@@ -1997,44 +1991,39 @@ mod v2_tests {
         account: &mut SelectedAccount,
         left: &Value,
         right: &Value,
-    ) -> Result<Outcome<EqualityEvaluation>, EqualityV2Error> {
-        planned_equality_with_plan_v2(left, right, &mut account.cursor(), after())
+    ) -> Result<EqualityEvaluation, EqualityV2Error> {
+        planned_equality_with_plan_v2(left, right, &mut account.cursor(), &location(), descriptor)
     }
 
-    fn consumed(account: &mut SelectedAccount) -> (u64, u64) {
-        let snapshot = account.cursor().snapshot();
-        (
-            snapshot.consumed(LimitKind::WorkUnits).unwrap(),
-            snapshot.consumed(LimitKind::ResultUnits).unwrap(),
-        )
+    fn work(account: &mut SelectedAccount) -> u64 {
+        account
+            .cursor()
+            .snapshot()
+            .consumed(LimitKind::WorkUnits)
+            .unwrap()
     }
 
-    fn evaluation(result: Result<Outcome<EqualityEvaluation>, EqualityV2Error>) -> (bool, Integer) {
-        match result.expect("admitted") {
-            Outcome::Completed(evaluation) => {
-                (evaluation.equal(), evaluation.plan().pair_events().clone())
-            }
-            other => panic!("expected completion, got {other:?}"),
-        }
+    fn evaluation(result: Result<EqualityEvaluation, EqualityV2Error>) -> (bool, Integer) {
+        let evaluation = result.expect("admitted");
+        (evaluation.equal(), evaluation.plan().pair_events().clone())
     }
 
-    /// Nested equal values pay one visit per reached child pair and one
-    /// retained result; the root and leaf comparisons add no work.
+    /// Nested equal values pay one visit per reached child pair; the root,
+    /// the leaf comparisons and the result add no work.
     #[trace("FR-418-AC-2", "FR-418-AC-9")]
     #[test]
     fn nested_equal_values_pay_one_visit_per_child_pair() {
         let value = nested(&[&[1, 2], &[3]]);
-        let mut account = account(5, 1, u64::MAX);
+        let mut account = account(5, u64::MAX);
         let (equal, pairs) = evaluation(run(&mut account, &value, &value.clone()));
         assert!(equal);
         assert_eq!(pairs, Integer::from(6_i64));
-        assert_eq!(consumed(&mut account), (5, 1));
+        assert_eq!(work(&mut account), 5);
+        assert_eq!(account.cursor().pending().stream_ordinal, 5);
         assert_eq!(
-            account.cursor().pending().kind,
-            EventKind::Span,
-            "the caller's descriptor follows retention"
+            account.cursor().snapshot().consumed(LimitKind::ResultUnits),
+            Some(0)
         );
-        assert_eq!(account.cursor().pending().stream_ordinal, 6);
     }
 
     /// The walk stops at the first mismatch in traversal order.
@@ -2043,22 +2032,23 @@ mod v2_tests {
     fn first_mismatch_stops_the_walk() {
         let left = nested(&[&[1, 2], &[3]]);
         let right = nested(&[&[1, 9], &[3]]);
-        let mut account = account(3, 1, u64::MAX);
+        let mut account = account(3, u64::MAX);
         let (equal, pairs) = evaluation(run(&mut account, &left, &right));
         assert!(!equal);
         assert_eq!(pairs, Integer::from(4_i64));
-        assert_eq!(consumed(&mut account), (3, 1));
+        assert_eq!(work(&mut account), 3);
     }
 
     /// A mismatch decided by collection shape descends nowhere.
     #[trace("FR-418-AC-2", "FR-418-AC-9")]
     #[test]
     fn length_mismatch_is_decided_without_visits() {
-        let mut account = account(0, 1, u64::MAX);
+        let mut account = account(0, u64::MAX);
         let (equal, pairs) = evaluation(run(&mut account, &seq(vec![int(1)]), &seq(vec![])));
         assert!(!equal);
         assert_eq!(pairs, Integer::from(1_i64));
-        assert_eq!(consumed(&mut account), (0, 1));
+        assert_eq!(work(&mut account), 0);
+        assert_eq!(account.cursor().pending().stream_ordinal, 0);
     }
 
     /// A shared sub-structure is visited at every occurrence.
@@ -2067,10 +2057,10 @@ mod v2_tests {
     fn shared_structure_is_paid_per_occurrence() {
         let shared = seq(vec![int(1), int(2)]);
         let value = seq(vec![shared.clone(), shared]);
-        let mut account = account(6, 1, u64::MAX);
+        let mut account = account(6, u64::MAX);
         let (equal, _) = evaluation(run(&mut account, &value, &value.clone()));
         assert!(equal);
-        assert_eq!(consumed(&mut account), (6, 1));
+        assert_eq!(work(&mut account), 6);
     }
 
     /// One unit short of the visit schedule denies the first unpaid visit and
@@ -2079,7 +2069,7 @@ mod v2_tests {
     #[test]
     fn one_short_visit_denies_and_keeps_prior_spend() {
         let value = nested(&[&[1, 2], &[3]]);
-        let mut account = account(4, 1, u64::MAX);
+        let mut account = account(4, u64::MAX);
         let denied = run(&mut account, &value, &value.clone()).unwrap_err();
         let EqualityV2Error::Admission(AdmissionResult::Denied(record)) = denied else {
             panic!("expected a work denial");
@@ -2095,51 +2085,26 @@ mod v2_tests {
         );
         assert_eq!(record.event.stream_ordinal, 4);
         assert_eq!(record.event.kind, EventKind::StructuralVisit);
-        assert_eq!(consumed(&mut account), (4, 0));
-    }
-
-    /// Result retention is reserved: when the visits fit but R is exhausted,
-    /// the denial leaves every visit paid and nothing retained.
-    #[trace("FR-418-AC-2", "FR-418-AC-9")]
-    #[test]
-    fn exhausted_result_budget_denies_retention_after_visits() {
-        let value = nested(&[&[1]]);
-        let mut account = account(2, 1, u64::MAX);
-        evaluation(run(&mut account, &value, &value.clone()));
-        let denied = run(&mut account, &value, &value.clone());
-        // Work is exhausted before the second walk's first visit.
-        assert!(matches!(
-            denied,
-            Err(EqualityV2Error::Admission(AdmissionResult::Denied(_)))
-        ));
-        assert_eq!(consumed(&mut account), (2, 1));
-
-        let mut roomy = self::account(10, 0, u64::MAX);
-        let denied = run(&mut roomy, &value, &value.clone()).unwrap_err();
-        let EqualityV2Error::Admission(AdmissionResult::Denied(record)) = denied else {
-            panic!("expected a result denial");
-        };
-        assert_eq!(record.denied.counter, Counter::Results);
-        assert_eq!(record.event.stream_ordinal, 2);
-        assert_eq!(consumed(&mut roomy), (2, 0));
+        assert_eq!(work(&mut account), 4);
+        assert_eq!(account.cursor().pending().stream_ordinal, 4);
     }
 
     /// The smaller operand's occurrence count is the size gate and is checked
-    /// before any work is paid.
+    /// with the first visit, before any work is paid.
     #[trace("FR-418-AC-2", "FR-418-AC-9")]
     #[test]
     fn occurrence_size_denies_before_work() {
         let value = nested(&[&[1, 2], &[3]]);
         let occurrences = value.occ().to_u64().unwrap();
-        let mut account = account(10, 1, occurrences - 1);
+        let mut account = account(10, occurrences - 1);
         let denied = run(&mut account, &value, &value.clone()).unwrap_err();
         assert!(matches!(
             denied,
             EqualityV2Error::Preflight(PreflightStop::Denied(_))
         ));
-        assert_eq!(consumed(&mut account), (0, 0));
+        assert_eq!(work(&mut account), 0);
 
-        let mut exact = self::account(10, 1, occurrences);
+        let mut exact = self::account(10, occurrences);
         assert!(evaluation(run(&mut exact, &value, &value.clone())).0);
     }
 
@@ -2152,34 +2117,61 @@ mod v2_tests {
         let one_shuffled = map(&[("c", 3), ("a", 1), ("b", 2)]);
         let other = map(&[("a", 1), ("b", 9), ("c", 3)]);
         let other_shuffled = map(&[("b", 9), ("c", 3), ("a", 1)]);
-        let mut first = account(u64::MAX, 1, u64::MAX);
-        let mut second = self::account(u64::MAX, 1, u64::MAX);
+        let mut first = account(u64::MAX, u64::MAX);
+        let mut second = self::account(u64::MAX, u64::MAX);
         let (equal_first, pairs_first) = evaluation(run(&mut first, &one, &other));
         let (equal_second, pairs_second) =
             evaluation(run(&mut second, &one_shuffled, &other_shuffled));
         assert!(!equal_first && !equal_second);
         assert_eq!(pairs_first, pairs_second);
-        assert_eq!(consumed(&mut first), consumed(&mut second));
         assert_eq!(first.cursor().snapshot(), second.cursor().snapshot());
         // a-key, a-value, b-key, b-value (mismatch): four visits.
-        assert_eq!(consumed(&mut first), (4, 1));
+        assert_eq!(work(&mut first), 4);
     }
 
     /// Kind-mismatched operands refuse when reached, after the visit that
-    /// reaches them, and retain nothing.
+    /// reaches them.
     #[trace("FR-418-AC-2", "FR-418-AC-9")]
     #[test]
     fn checked_invariant_refuses_after_its_visit() {
         let left = seq(vec![int(1)]);
         let right = seq(vec![Value::Boolean(true)]);
-        let mut account = account(1, 1, u64::MAX);
-        let result = run(&mut account, &left, &right).expect("visit admitted");
-        assert!(matches!(
-            result,
-            Outcome::Refused(Refusal::CheckedInvariant {
+        let mut account = account(1, u64::MAX);
+        let refused = run(&mut account, &left, &right).unwrap_err();
+        assert_eq!(
+            refused,
+            EqualityV2Error::Refused(Refusal::CheckedInvariant {
                 cause: CheckedInvariantCause::ValueKindMismatch
             })
-        ));
-        assert_eq!(consumed(&mut account), (1, 0));
+        );
+        assert_eq!(work(&mut account), 1);
+    }
+
+    /// The pending descriptor of each next slot comes from the callback.
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    #[test]
+    fn pending_descriptors_come_from_the_callback() {
+        let value = nested(&[&[1]]);
+        let mut account = account(2, u64::MAX);
+        let mut asked = Vec::new();
+        planned_equality_v2(
+            &value,
+            &value.clone(),
+            &mut account.cursor(),
+            &location(),
+            |ordinal| {
+                asked.push(ordinal);
+                EventDescriptor {
+                    locus: EventLocus::Settlement(location()),
+                    ..descriptor(ordinal)
+                }
+            },
+        )
+        .expect("admitted");
+        assert_eq!(asked, [1, 2]);
+        assert_eq!(
+            account.cursor().pending().locus,
+            EventLocus::Settlement(location())
+        );
     }
 }

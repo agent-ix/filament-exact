@@ -37,12 +37,15 @@ use ix_trace_rs::implements;
 
 use crate::accounting::{length_amount, Charge, ChargePoint, LimitKind, Meter, UnitsCharge};
 use crate::accounting_v2::{
-    AdmissionResult, Cursor, EventDescriptor, EventKind, GrantRequest, PreflightOutcome,
-    PreflightStop, PreflightToken, SizeIncrement,
+    AdmissionResult, Cursor, EventDescriptor, EventKind, EventLocus, GrantRequest,
+    PreflightOutcome, PreflightStop, PreflightToken, SizeIncrement,
 };
-use crate::equality::{plan_pairs_funded, LeafRelation};
+use crate::equality::{
+    grant_visit, plan_pairs_funded, walk_gated_v2, EqualityV2Error, LeafRelation,
+};
 use crate::integer::Integer;
 use crate::key::compare_membership_keys_funded;
+use crate::location::Location;
 use crate::outcome::{BoundViolation, CheckedInvariantCause, Outcome, Refusal, Stop};
 use crate::scalar_funding::Failure;
 use crate::value::{
@@ -1306,8 +1309,21 @@ pub enum CollectionV2Error {
     Admission(AdmissionResult),
     /// A candidate occurrence is outside the declared element type.
     Construction(ConstructionRefusal),
+    /// The operands are not comparable; visits paid before stay paid.
+    Refused(Refusal),
     /// A checked size envelope does not fit host counters.
     SizeOverflow,
+}
+
+impl From<EqualityV2Error> for CollectionV2Error {
+    fn from(error: EqualityV2Error) -> Self {
+        match error {
+            EqualityV2Error::Preflight(stopped) => Self::Preflight(stopped),
+            EqualityV2Error::Admission(stopped) => Self::Admission(stopped),
+            EqualityV2Error::Refused(refusal) => Self::Refused(refusal),
+            EqualityV2Error::SizeOverflow => Self::SizeOverflow,
+        }
+    }
 }
 
 /// Run a Meter-free funded step whose only semantic stop is a refusal.
@@ -1424,23 +1440,60 @@ fn test_member_v2(
     Ok(Ok(equal))
 }
 
-/// One admitted membership test through the caller's cursor: a single
-/// structural visit gated on the larger operand's occurrence count. No
-/// per-leaf operation is charged. `next_pending` supplies the continuation's
-/// kind and locus; its stream ordinal is assigned by this operation.
+/// One admitted membership test through the caller's cursor: a structural
+/// visit for the tested member, gated on the larger operand's occurrence
+/// count, then one structural visit per reached child pair of the
+/// comparison, stopping at the first mismatch. The root and leaf
+/// comparisons add no work and nothing is retained here.
+///
+/// `pending_for(n)` gives the fixed pending descriptor for stream slot `n`,
+/// the slot after the grant now being made; `location` is the checked
+/// comparison site.
 #[doc(hidden)]
+#[allow(clippy::result_large_err)]
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn member_equal_v2(
     candidate: &Value,
     member: &Value,
     cursor: &mut Cursor<'_>,
-    next_pending: EventDescriptor,
-) -> Result<Outcome<bool>, CollectionV2Error> {
-    let next = continuation(cursor, &next_pending)?;
-    Ok(match test_member_v2(candidate, member, cursor, next)? {
-        Ok(equal) => Outcome::Completed(equal),
-        Err(refusal) => Outcome::Refused(refusal),
-    })
+    location: &Location,
+    mut pending_for: impl FnMut(u64) -> EventDescriptor,
+) -> Result<bool, CollectionV2Error> {
+    let size = occurrence_size(&candidate.occ().max(member.occ()))?;
+    let ordinal = cursor.pending().stream_ordinal;
+    let next_ordinal = ordinal
+        .checked_add(1)
+        .ok_or(CollectionV2Error::SizeOverflow)?;
+    let event = EventDescriptor {
+        kind: EventKind::StructuralVisit,
+        stream_ordinal: ordinal,
+        phase_block: None,
+        locus: EventLocus::Checked(location.clone()),
+    };
+    let next_pending = EventDescriptor {
+        stream_ordinal: next_ordinal,
+        ..pending_for(next_ordinal)
+    };
+    grant_visit(
+        cursor,
+        event,
+        next_pending,
+        Some(alloc::vec![SizeIncrement {
+            kind: LimitKind::ValueOccurrences,
+            amount: size,
+        }]),
+    )?;
+    // The retained member owns the required universe.
+    let walk = walk_gated_v2(
+        member,
+        candidate,
+        LeafRelation::Membership,
+        cursor,
+        location,
+        pending_for,
+        None,
+    )?;
+    Ok(walk.equal)
 }
 
 /// Form caller-admitted occurrences through the caller's cursor. Each tested
@@ -2643,26 +2696,66 @@ mod v2_tests {
         }
     }
 
+    fn checked_location() -> Location {
+        Location::new(
+            crate::NodeKey::new(
+                "test",
+                alloc::vec![crate::PathSegment::Text("member".into())],
+                0,
+            )
+            .unwrap(),
+            crate::Origin::new(crate::Role::from("membership"), 0),
+        )
+    }
+
+    fn visit_slot(ordinal: u64) -> EventDescriptor {
+        EventDescriptor {
+            kind: EventKind::StructuralVisit,
+            stream_ordinal: ordinal,
+            phase_block: None,
+            locus: EventLocus::Checked(checked_location()),
+        }
+    }
+
+    fn account_with_work(work: u64, occurrences: u64) -> SelectedAccount {
+        SelectedAccount::new(
+            ScalarLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: occurrences,
+                work_units: work,
+                result_units: 0,
+                projection_bytes: u64::MAX,
+            },
+            visit_slot(0),
+        )
+        .expect("valid first event")
+    }
+
     #[test]
     #[trace("FR-418-AC-2", "FR-418-AC-9")]
-    fn member_equal_is_one_visit_with_no_leaf_work() {
+    fn member_equal_pays_the_member_visit_and_each_child_pair() {
         let inner = from_admitted(
             CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None),
             ints(&[1, 2, 3]),
         );
         let same = inner.clone();
-        let mut account = account(u64::MAX, 0);
+        let mut account = account_with_work(4, u64::MAX);
         let mut cursor = account.cursor();
-        let next = descriptor(9, EventKind::Span);
-        let outcome = member_equal_v2(&inner, &same, &mut cursor, next.clone()).unwrap();
-        assert_eq!(outcome, Outcome::Completed(true));
-        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        let equal =
+            member_equal_v2(&inner, &same, &mut cursor, &checked_location(), visit_slot).unwrap();
+        assert!(equal);
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(4));
         assert_eq!(
             cursor.snapshot().consumed(LimitKind::ValueOccurrences),
             Some(4)
         );
-        assert_eq!(cursor.pending().stream_ordinal, 1);
-        assert_eq!(cursor.pending().kind, next.kind);
+        assert_eq!(cursor.pending().stream_ordinal, 4);
     }
 
     #[test]
@@ -2672,14 +2765,15 @@ mod v2_tests {
             CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None),
             ints(&[1, 2, 3]),
         );
-        let mut account = account(3, 0);
+        let mut account = account_with_work(u64::MAX, 3);
         let mut cursor = account.cursor();
         let before = cursor.snapshot();
         let error = member_equal_v2(
             &value,
             &value.clone(),
             &mut cursor,
-            descriptor(1, EventKind::Span),
+            &checked_location(),
+            visit_slot,
         )
         .unwrap_err();
         let record = denial(error);
@@ -2694,6 +2788,21 @@ mod v2_tests {
         );
         assert_eq!(cursor.snapshot(), before);
         assert_eq!(cursor.pending().stream_ordinal, 0);
+
+        let mut account = account_with_work(3, u64::MAX);
+        let mut cursor = account.cursor();
+        let error = member_equal_v2(
+            &value,
+            &value.clone(),
+            &mut cursor,
+            &checked_location(),
+            visit_slot,
+        )
+        .unwrap_err();
+        let record = denial(error);
+        assert_eq!(record.denied.counter, Counter::Work);
+        assert_eq!(record.event.stream_ordinal, 3);
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(3));
     }
 
     #[test]
