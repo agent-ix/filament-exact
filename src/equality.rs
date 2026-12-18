@@ -219,11 +219,17 @@ pub fn planned_equality_with_plan_with_funding<E>(
 /// descriptor inherits the checked locus from the cursor's pending event, while
 /// its stream ordinal distinguishes reached pairs. Comparison stops at the
 /// first mismatch, preserving reference order and short-circuit behavior.
-/// The caller supplies the fixed pending descriptor for each successor slot;
-/// this keeps the continuation anchor with the owner that knows what follows
-/// the comparison.
 ///
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
+/// The result is then retained by one final `ResultRetention` event of
+/// R = 1 (W = 0, P = 0, no size), per the STD-794 result-retention row and
+/// FR-149. It is the first and only event when the root pair is decided
+/// without a child visit. A denied or cancelled retention leaves every earlier
+/// visit paid and returns the stop with no value.
+///
+/// The caller supplies the fixed pending descriptor for each successor slot;
+/// `next_pending(n)` is called for the slot after each grant, so the last
+/// slot named is the one after the retention, where the comparison settles.
+#[implements("FR-418-AC-2")]
 pub fn planned_equality_v2(
     left: &Value,
     right: &Value,
@@ -233,7 +239,7 @@ pub fn planned_equality_v2(
     let mut no_op_policy = |_| Ok::<(), EqualityAdmissionFailure>(());
     let mut funding = Funding::new(&mut no_op_policy);
     let mut admit_child = || admit_structural_visit_v2(cursor, &mut next_pending);
-    match plan_pairs_funded_inner(
+    let equal = match plan_pairs_funded_inner(
         left,
         right,
         LeafRelation::Ordinary,
@@ -241,9 +247,12 @@ pub fn planned_equality_v2(
         &mut admit_child,
         true,
     ) {
-        Ok(plan) => Ok(plan.equal),
-        Err(error) => Err(map_v2_equality_failure(error)),
-    }
+        Ok(plan) => plan.equal,
+        Err(error) => return Err(map_v2_equality_failure(error)),
+    };
+    admit_event_v2(cursor, &mut next_pending, EventKind::ResultRetention, 0, 1)
+        .map_err(map_v2_equality_funding_error)?;
+    Ok(equal)
 }
 
 /// One Exact-owned collection membership test under v2.
@@ -307,6 +316,16 @@ fn admit_structural_visit_v2(
     cursor: &mut Cursor<'_>,
     next_pending: &mut impl FnMut(u64) -> EventDescriptor,
 ) -> Result<(), crate::ValueFundingError<EqualityAdmissionFailure>> {
+    admit_event_v2(cursor, next_pending, EventKind::CollectionVisit, 1, 0)
+}
+
+fn admit_event_v2(
+    cursor: &mut Cursor<'_>,
+    next_pending: &mut impl FnMut(u64) -> EventDescriptor,
+    kind: EventKind,
+    work: u64,
+    results: u64,
+) -> Result<(), crate::ValueFundingError<EqualityAdmissionFailure>> {
     let ordinal = cursor.pending().stream_ordinal;
     let Some(next_ordinal) = ordinal.checked_add(1) else {
         return Err(crate::ValueFundingError::Policy(
@@ -316,7 +335,7 @@ fn admit_structural_visit_v2(
         ));
     };
     let descriptor = EventDescriptor {
-        kind: EventKind::CollectionVisit,
+        kind,
         stream_ordinal: ordinal,
         phase_block: None,
         locus: cursor.pending().locus.clone(),
@@ -325,8 +344,8 @@ fn admit_structural_visit_v2(
     let request = GrantRequest {
         event: descriptor,
         next_pending,
-        work: 1,
-        results: 0,
+        work,
+        results,
         projection: 0,
         sizes: Vec::new(),
     };
