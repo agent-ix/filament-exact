@@ -3307,31 +3307,13 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    #[trace("FR-418-AC-2")]
     fn integer_to_decimal_v2_scales_and_retains_once() {
+        // Census of 12 (0, 1), size grant (2), 10^2 (3), 12 x 100 (4) and the
+        // one retention (5): the cursor ends at ordinal 6 with no work.
         let input = integer(12);
         let target =
             DecimalType::new(integer(-10_000), integer(10_000), 2, 2, RoundingMode::Exact).unwrap();
-        let census = crate::IntegerDecimalDigitsV2Schedule::of(&input)
-            .unwrap()
-            .grants();
-        let power_grants = 1_u64; // 10^2 is an ordinary power operation.
-        let multiply = crate::integer_arithmetic_unretained_v2_schedule(
-            crate::IntegerArithmetic::Multiply(&input, &Integer::from(100_i64)),
-        )
-        .unwrap();
-        let multiply_grants = multiply.work_grants + 1;
-        let scaled = Integer::from(1200_i64);
-        let lower = crate::OrderedOperands::Integers(&scaled, target.lower());
-        let upper = crate::OrderedOperands::Integers(&scaled, target.upper());
-        let grants = census
-            + 1 // scale and occurrence S
-            + power_grants
-            + multiply_grants
-            + crate::order_numbers_unretained_v2_grants(lower).unwrap()
-            + crate::order_numbers_unretained_v2_grants(upper).unwrap()
-            + 1; // result retention
-        let next = v2_next(grants);
         let mut account = v2_decimal_account_with(u64::MAX, 0, 1);
         let mut cursor = account.cursor();
         let mut before = |_| Ok::<_, ()>(());
@@ -3344,7 +3326,7 @@ mod tests {
         )
         .unwrap();
         let Outcome::Completed(result) = outcome else {
-            panic!("integer conversion should be admitted");
+            panic!("integer conversion should complete");
         };
         assert_eq!(
             result.value().representation().coefficient(),
@@ -3354,25 +3336,16 @@ mod tests {
         assert_eq!(result.loss(), None);
         assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
         assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
-        assert_eq!(cursor.pending(), &next);
+        assert_eq!(cursor.pending().stream_ordinal, 6);
     }
 
     #[test]
-    #[trace("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    #[trace("FR-418-AC-2", "FR-418-AC-4")]
     fn decimal_to_rational_v2_normalizes_intermediates_without_extra_results() {
+        // Census of 1200 (0, 1), size grant (2), 10^2 (3), the normalization
+        // of 1200 over 100 (b = 11: 432 compute and 2 capacity blocks, 434
+        // grants at 4 to 437) and the one retention (438).
         let decimal = Decimal::new(integer(1200), 2);
-        let coefficient = integer(1200);
-        let denominator = Integer::from(100_i64);
-        let census = crate::IntegerDecimalDigitsV2Schedule::of(&coefficient)
-            .unwrap()
-            .grants();
-        let normalization = crate::normalize_rational_unretained_v2_grants(
-            decimal.representation().coefficient(),
-            &denominator,
-        )
-        .unwrap();
-        let total_grants = census + 1 + 1 + normalization + 1;
-        let next = v2_next(total_grants);
         let mut account = v2_decimal_account_with(u64::MAX, u64::MAX, 1);
         let mut cursor = account.cursor();
         let mut before = |_| Ok::<_, ()>(());
@@ -3387,8 +3360,9 @@ mod tests {
             panic!("positive Decimal denominator should normalize");
         };
         assert_eq!(result, Rational::new(integer(12), integer(1)).unwrap());
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(434));
         assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
-        assert_eq!(cursor.pending(), &next);
+        assert_eq!(cursor.pending().stream_ordinal, 439);
     }
 
     #[test]
@@ -3408,6 +3382,11 @@ mod tests {
             )
             .unwrap());
         assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+        // Copy of 2 (0); with smax = 1 the ladder limit is 2: the ladder for
+        // two divides once (1 to 3) and retries the entry (4 to 6), for five a
+        // pair and its retry (7 to 12); size grant (13), 5^1 (14), 1 x 5 (15)
+        // and two orders (16, 17).
+        assert_eq!(cursor.pending().stream_ordinal, 18);
 
         let integer_grid =
             DecimalType::new(integer(0), integer(10), 0, 0, RoundingMode::Exact).unwrap();
@@ -3426,7 +3405,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[trace("FR-418-AC-2", "FR-418-AC-11")]
     fn decimal_round_v2_preserves_midpoint_and_exact_loss() {
         let input = Decimal::new(integer(125), 2);
         let target = DecimalType::new(
@@ -3437,7 +3416,8 @@ mod tests {
             RoundingMode::NearestEven,
         )
         .unwrap();
-        let mut account = v2_decimal_account_with(u64::MAX, u64::MAX, 1);
+        // The loss and the midpoint order pay no work: 28 ordinary events.
+        let mut account = v2_decimal_account_with(u64::MAX, 0, 1);
         let mut cursor = account.cursor();
         let mut before = |_| Ok::<_, ()>(());
         let outcome = round_decimal_v2_with_funding(
@@ -3458,7 +3438,9 @@ mod tests {
             Rational::new(integer(5), integer(4)).unwrap()
         );
         assert_eq!(result.loss().unwrap().mode(), RoundingMode::NearestEven);
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
         assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+        assert_eq!(cursor.pending().stream_ordinal, 28);
 
         let exact =
             DecimalType::new(integer(-1000), integer(1000), 1, 1, RoundingMode::Exact).unwrap();
