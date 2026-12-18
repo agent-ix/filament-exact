@@ -1001,6 +1001,7 @@ pub fn evaluate_rational_arithmetic_v2(
 pub(crate) fn evaluate_quantity_rational_arithmetic_v2(
     operation: crate::RationalArithmetic<'_>,
     cursor: &mut Cursor<'_>,
+    pending_for: impl FnOnce(u64) -> EventDescriptor,
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<crate::Outcome<Rational>, RationalArithmeticV2Error> {
     use crate::RationalArithmetic;
@@ -1025,20 +1026,18 @@ pub(crate) fn evaluate_quantity_rational_arithmetic_v2(
         },
     ];
     let capacity_bytes = grant_quantity_arithmetic_schedule(operand_bits, sizes, cursor)?;
+    let next_pending = pending_for(
+        cursor
+            .pending()
+            .stream_ordinal
+            .checked_add(1)
+            .ok_or(RationalV2Error::SizeOverflow)?,
+    );
     evaluate_rational_arithmetic_v2_admitted(
         operation,
         None,
         cursor,
-        EventDescriptor {
-            kind: EventKind::ResultRetention,
-            stream_ordinal: cursor
-                .pending()
-                .stream_ordinal
-                .checked_add(1)
-                .ok_or(RationalV2Error::SizeOverflow)?,
-            phase_block: None,
-            locus: cursor.pending().locus.clone(),
-        },
+        next_pending,
         reservation,
         capacity_bytes,
     )

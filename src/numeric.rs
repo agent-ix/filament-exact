@@ -457,16 +457,21 @@ pub enum DivisionV2Error {
     SizeOverflow,
 }
 
+/// Results issued by an integer arithmetic grant: the `result-retention`
+/// event row of the accounting standard.
+const ARITHMETIC_RESULTS: u64 = 1;
+
 fn commit_v2_result_retention(
     cursor: &mut Cursor<'_>,
     next_pending: EventDescriptor,
+    results: u64,
     sizes: Vec<SizeIncrement>,
 ) -> Result<(), IntegerV2Error> {
     let request = GrantRequest {
         event: cursor.pending().clone(),
         next_pending,
         work: 0,
-        results: 1,
+        results,
         projection: 0,
         sizes,
     };
@@ -483,13 +488,14 @@ fn commit_v2_result_retention(
 fn preflight_v2_result_retention(
     cursor: &mut Cursor<'_>,
     next_pending: EventDescriptor,
+    results: u64,
     sizes: Vec<SizeIncrement>,
 ) -> Result<crate::accounting_v2::PreflightToken, IntegerV2Error> {
     match cursor.preflight(GrantRequest {
         event: cursor.pending().clone(),
         next_pending,
         work: 0,
-        results: 1,
+        results,
         projection: 0,
         sizes,
     }) {
@@ -969,7 +975,7 @@ pub fn evaluate_boolean_v2(
         BooleanConnective::Implies(left, right) => !left || right,
         BooleanConnective::Not(operand) => !operand,
     };
-    commit_v2_result_retention(cursor, next_pending, Vec::new())?;
+    commit_v2_result_retention(cursor, next_pending, 1, Vec::new())?;
     Ok(result)
 }
 
@@ -1003,6 +1009,7 @@ pub fn evaluate_integer_arithmetic_native_v2(
     let token = preflight_v2_result_retention(
         cursor,
         next_pending,
+        ARITHMETIC_RESULTS,
         alloc::vec![SizeIncrement {
             kind: LimitKind::IntegerBits,
             amount: input_bits.max(arithmetic_bits),
@@ -1047,6 +1054,7 @@ pub fn evaluate_integer_ordering_native_v2(
     let token = preflight_v2_result_retention(
         cursor,
         next_pending,
+        1,
         alloc::vec![SizeIncrement {
             kind: LimitKind::IntegerBits,
             amount: left.magnitude_bits().max(right.magnitude_bits()),
@@ -1074,8 +1082,153 @@ pub fn evaluate_integer_add_subtract_v2(
     cursor: &mut Cursor<'_>,
     next_pending: EventDescriptor,
 ) -> Result<Integer, IntegerV2Error> {
+    let operation = if subtract {
+        IntegerArithmetic::Subtract(left, right)
+    } else {
+        IntegerArithmetic::Add(left, right)
+    };
+    evaluate_integer_linear_v2(operation, bound, cursor, next_pending)
+}
+
+/// Negate an exact integer through the caller's accounting cursor. Ordinary
+/// and bulk operands use the add/subtract capacity and compute schedule, since
+/// negation is subtraction from zero over the operand's limbs; the semantic
+/// size is the operand's own bit count.
+#[implements("FR-418-AC-2")]
+#[doc(hidden)]
+pub fn evaluate_integer_negate_v2(
+    operand: &Integer,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Integer, IntegerV2Error> {
+    evaluate_integer_linear_v2(
+        IntegerArithmetic::Negate(operand),
+        bound,
+        cursor,
+        next_pending,
+    )
+}
+
+/// Evaluate one `Add`, `Subtract`, `Multiply` or `Negate` through the cursor.
+///
+/// Checked-native operands whose result fits take the no-W size-gated path.
+/// Otherwise add, subtract and negate follow the shared capacity/compute
+/// schedule. Multiply issues no routine W when its envelope is ordinary
+/// (at most 256 updates and 512 bytes) and otherwise follows the phased
+/// capacity, initialization, cross-product and finish schedule. Every path
+/// gates the semantic size before any work, checks `bound` before the one
+/// result-retention grant, and ends at `next_pending`. The pending event is
+/// the caller's for ordinary operands and the first capacity block of the
+/// path's own schedule for bulk operands.
+#[implements("FR-418-AC-2", "FR-418-AC-4")]
+#[doc(hidden)]
+pub fn evaluate_integer_arithmetic_v2(
+    operation: IntegerArithmetic<'_>,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Integer, IntegerV2Error> {
+    match evaluate_integer_arithmetic_native_v2(operation, bound, cursor, next_pending.clone()) {
+        Err(IntegerV2Error::NativeFallbackRequired) => {}
+        decided => return decided,
+    }
+    match operation {
+        IntegerArithmetic::Multiply(left, right) => {
+            evaluate_integer_multiply_retained_v2(left, right, bound, cursor, next_pending)
+        }
+        linear => evaluate_integer_linear_v2(linear, bound, cursor, next_pending),
+    }
+}
+
+/// Multiply under an enclosing span: the size-derived S gate precedes all
+/// work, an ordinary envelope pays no W, a bulk envelope pays the multiply
+/// phase blocks, and one result-retention grant ends at `next_pending`.
+fn evaluate_integer_multiply_retained_v2(
+    left: &Integer,
+    right: &Integer,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Integer, IntegerV2Error> {
+    let operation = IntegerArithmetic::Multiply(left, right);
+    let arithmetic_bits = integer_arithmetic_size(operation).ok_or(IntegerV2Error::SizeOverflow)?;
+    let sizes = alloc::vec![SizeIncrement {
+        kind: LimitKind::IntegerBits,
+        amount: left
+            .magnitude_bits()
+            .max(right.magnitude_bits())
+            .max(arithmetic_bits),
+    }];
+    let limbs = |value: &Integer| {
+        usize::try_from(value.magnitude_bits())
+            .map(|bits| bits.div_ceil(32).max(1))
+            .map_err(|_| IntegerV2Error::SizeOverflow)
+    };
+    let (n, m) = (limbs(left)?, limbs(right)?);
+    let digits = n
+        .checked_add(m)
+        .and_then(|sum| sum.checked_add(1))
+        .ok_or(IntegerV2Error::SizeOverflow)?;
+    let envelope = n
+        .checked_mul(m)
+        .and_then(|cross| cross.checked_add(digits.checked_mul(2)?))
+        .ok_or(IntegerV2Error::SizeOverflow)?;
+    let bytes = digits
+        .checked_mul(core::mem::size_of::<u32>())
+        .ok_or(IntegerV2Error::SizeOverflow)?;
+    let bulk = envelope > 256 || bytes > 512;
+    let token = if bulk {
+        None
+    } else {
+        Some(preflight_v2_result_retention(
+            cursor,
+            next_pending.clone(),
+            ARITHMETIC_RESULTS,
+            sizes.clone(),
+        )?)
+    };
+    let product = multiply_schedule(
+        left,
+        right,
+        cursor,
+        &MultiplyEntry::Retained { sizes },
+        256,
+        || {},
+        |digits| {
+            let mut output = Vec::new();
+            output.try_reserve_exact(digits).map_err(|_| ())?;
+            Ok(output)
+        },
+    )?;
+    if bound.is_some_and(|domain| !domain.contains(&product)) {
+        return Err(IntegerV2Error::DomainRefused);
+    }
+    match token {
+        Some(token) => match cursor.commit(token) {
+            AdmissionResult::Granted(_) => {}
+            stopped => return Err(IntegerV2Error::Admission(stopped)),
+        },
+        None => commit_v2_result_retention(cursor, next_pending, ARITHMETIC_RESULTS, Vec::new())?,
+    }
+    Ok(product)
+}
+
+fn evaluate_integer_linear_v2(
+    operation: IntegerArithmetic<'_>,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Integer, IntegerV2Error> {
+    let zero = Integer::zero();
+    let (left, right, subtract) = match operation {
+        IntegerArithmetic::Add(left, right) => (left, right, false),
+        IntegerArithmetic::Subtract(left, right) => (left, right, true),
+        IntegerArithmetic::Negate(operand) => (&zero, operand, true),
+        IntegerArithmetic::Multiply(..) => return Err(IntegerV2Error::NativeFallbackRequired),
+    };
     let bits = left.magnitude_bits().max(right.magnitude_bits());
-    let size = bits.checked_add(1).ok_or(IntegerV2Error::SizeOverflow)?;
+    let size = integer_arithmetic_size(operation).ok_or(IntegerV2Error::SizeOverflow)?;
     let limbs = usize::try_from(bits)
         .map_err(|_| IntegerV2Error::SizeOverflow)?
         .div_ceil(32)
@@ -1148,6 +1301,7 @@ pub fn evaluate_integer_add_subtract_v2(
         Some(preflight_v2_result_retention(
             cursor,
             next_pending.clone(),
+            ARITHMETIC_RESULTS,
             sizes,
         )?)
     };
@@ -1178,7 +1332,12 @@ pub fn evaluate_integer_add_subtract_v2(
             stopped => return Err(IntegerV2Error::Admission(stopped)),
         }
     } else {
-        commit_v2_result_retention(reservation.cursor, next_pending, Vec::new())?;
+        commit_v2_result_retention(
+            reservation.cursor,
+            next_pending,
+            ARITHMETIC_RESULTS,
+            Vec::new(),
+        )?;
     }
     Ok(result)
 }
@@ -1263,10 +1422,10 @@ pub fn evaluate_integer_ordering_v2(
             return Err(IntegerV2Error::CancellationObserved);
         }
         let ordering = ordering.map_err(|_| IntegerV2Error::CancellationObserved)?;
-        commit_v2_result_retention(cursor, next_pending, Vec::new())?;
+        commit_v2_result_retention(cursor, next_pending, 1, Vec::new())?;
         Ok(operator.holds(ordering))
     } else {
-        let token = preflight_v2_result_retention(cursor, next_pending, sizes)?;
+        let token = preflight_v2_result_retention(cursor, next_pending, 1, sizes)?;
         let ordering = left.cmp(right);
         match cursor.commit(token) {
             AdmissionResult::Granted(_) => Ok(operator.holds(ordering)),
@@ -1320,6 +1479,81 @@ fn evaluate_integer_multiply_v2_with_allocator(
     after_capacity_grants: impl FnOnce(),
     allocate: impl FnOnce(usize) -> Result<Vec<u32>, ()>,
 ) -> Result<Integer, IntegerV2Error> {
+    multiply_schedule(
+        left,
+        right,
+        cursor,
+        &MultiplyEntry::Span(location),
+        physical_chunk_width,
+        after_capacity_grants,
+        allocate,
+    )
+}
+
+/// How a multiply schedule enters and leaves the cursor.
+enum MultiplyEntry<'a> {
+    /// The pinned operator schedule: one W-paying span grant at the checked
+    /// location, bulk phases after it, ending at the settlement span.
+    Span(&'a Location),
+    /// An ordinary operation under an enclosing span. Bulk phases start at the
+    /// pending capacity block, carry `sizes` on that first grant and end at a
+    /// result-retention event; ordinary sizes issue no grant here.
+    Retained { sizes: Vec<SizeIncrement> },
+}
+
+impl MultiplyEntry<'_> {
+    fn tail(&self) -> EventKind {
+        match self {
+            Self::Span(_) => EventKind::Span,
+            Self::Retained { .. } => EventKind::ResultRetention,
+        }
+    }
+}
+
+fn multiply_step(
+    cursor: &mut Cursor<'_>,
+    entry: &MultiplyEntry<'_>,
+    kind: EventKind,
+    phase_block: Option<usize>,
+    next_kind: EventKind,
+    next_phase_block: Option<usize>,
+    settlement: bool,
+) -> Result<(), IntegerV2Error> {
+    match entry {
+        MultiplyEntry::Span(location) => grant_v2_multiply_event(
+            cursor,
+            location,
+            kind,
+            phase_block,
+            next_kind,
+            next_phase_block,
+            settlement,
+        ),
+        MultiplyEntry::Retained { sizes } => {
+            let block = phase_block.map_or(0, |block| block as u64);
+            let first = kind == EventKind::BulkCapacity(BulkPhase::MultiplyCapacity) && block == 0;
+            grant_v2_bulk_block(
+                cursor,
+                kind,
+                block,
+                next_kind,
+                next_phase_block.map(|block| block as u64),
+                if first { sizes.clone() } else { Vec::new() },
+            )
+        }
+    }
+}
+
+fn multiply_schedule(
+    left: &Integer,
+    right: &Integer,
+    cursor: &mut Cursor<'_>,
+    entry: &MultiplyEntry<'_>,
+    physical_chunk_width: usize,
+    after_capacity_grants: impl FnOnce(),
+    allocate: impl FnOnce(usize) -> Result<Vec<u32>, ()>,
+) -> Result<Integer, IntegerV2Error> {
+    let tail = entry.tail();
     macro_rules! grant_or_return {
         ($grant:expr) => {
             match $grant {
@@ -1358,21 +1592,23 @@ fn evaluate_integer_multiply_v2_with_allocator(
     let cross_blocks = cross_updates.div_ceil(256);
     let finish_blocks = a.div_ceil(256);
 
-    grant_or_return!(grant_v2_multiply_event(
-        cursor,
-        location,
-        EventKind::Span,
-        None,
-        if bulk && capacity_blocks > 0 {
-            EventKind::BulkCapacity(BulkPhase::MultiplyCapacity)
-        } else if bulk {
-            EventKind::BulkCompute(BulkPhase::MultiplyInitialization)
-        } else {
-            EventKind::Span
-        },
-        bulk.then_some(0),
-        !bulk,
-    ));
+    if matches!(entry, MultiplyEntry::Span(_)) {
+        grant_or_return!(multiply_step(
+            cursor,
+            entry,
+            EventKind::Span,
+            None,
+            if bulk && capacity_blocks > 0 {
+                EventKind::BulkCapacity(BulkPhase::MultiplyCapacity)
+            } else if bulk {
+                EventKind::BulkCompute(BulkPhase::MultiplyInitialization)
+            } else {
+                EventKind::Span
+            },
+            bulk.then_some(0),
+            !bulk,
+        ));
+    }
 
     if bulk {
         for block in 0..capacity_blocks {
@@ -1384,9 +1620,9 @@ fn evaluate_integer_multiply_v2_with_allocator(
             let next_block = (block + 1 < capacity_blocks)
                 .then_some(block + 1)
                 .or(Some(0));
-            grant_or_return!(grant_v2_multiply_event(
+            grant_or_return!(multiply_step(
                 cursor,
-                location,
+                entry,
                 EventKind::BulkCapacity(BulkPhase::MultiplyCapacity),
                 Some(block),
                 next,
@@ -1423,11 +1659,11 @@ fn evaluate_integer_multiply_v2_with_allocator(
             } else if finish_blocks > 0 {
                 (EventKind::BulkCompute(BulkPhase::MultiplyFinish), Some(0))
             } else {
-                (EventKind::Span, None)
+                (tail, None)
             };
-            grant_v2_multiply_event(
+            multiply_step(
                 cursor,
-                location,
+                entry,
                 EventKind::BulkCompute(BulkPhase::MultiplyInitialization),
                 Some(block),
                 next.0,
@@ -1454,12 +1690,12 @@ fn evaluate_integer_multiply_v2_with_allocator(
         } else if finish_blocks > 0 {
             (EventKind::BulkCompute(BulkPhase::MultiplyFinish), Some(0))
         } else {
-            (EventKind::Span, None)
+            (tail, None)
         };
         if bulk {
-            grant_or_return!(grant_v2_multiply_event(
+            grant_or_return!(multiply_step(
                 cursor,
-                location,
+                entry,
                 EventKind::BulkCompute(BulkPhase::MultiplyCrossProduct),
                 Some(block),
                 next.0,
@@ -1491,12 +1727,12 @@ fn evaluate_integer_multiply_v2_with_allocator(
                 Some(block + 1),
             )
         } else {
-            (EventKind::Span, None)
+            (tail, None)
         };
         if bulk {
-            grant_or_return!(grant_v2_multiply_event(
+            grant_or_return!(multiply_step(
                 cursor,
-                location,
+                entry,
                 EventKind::BulkCompute(BulkPhase::MultiplyFinish),
                 Some(block),
                 next.0,
@@ -2828,3 +3064,7 @@ mod tests {
 #[cfg(test)]
 #[path = "numeric/multiply_seam_tests.rs"]
 mod multiply_seam_tests;
+
+#[cfg(test)]
+#[path = "numeric/integer_cursor_tests.rs"]
+mod integer_cursor_tests;
