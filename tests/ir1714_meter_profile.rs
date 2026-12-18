@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Focused integration checks for the opt-in meter timing sidecar.
+#![cfg(feature = "meter-profile")]
+
+use core::sync::atomic::{AtomicU64, Ordering};
+use filament_exact::{
+    charge_native_integer_schedule, Charge, ChargePoint, Integer, LimitKind, Meter,
+    MeterProfileScope, NativeIntegerSchedule, ScalarLimits,
+};
+
+static CLOCK_VALUE: AtomicU64 = AtomicU64::new(0);
+static CLOCK_STEP: AtomicU64 = AtomicU64::new(7);
+static CLOCK_CALLS: AtomicU64 = AtomicU64::new(0);
+static CLOCK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn fake_clock() -> u64 {
+    CLOCK_CALLS.fetch_add(1, Ordering::Relaxed);
+    CLOCK_VALUE.fetch_add(CLOCK_STEP.load(Ordering::Relaxed), Ordering::Relaxed)
+}
+
+fn limits() -> ScalarLimits {
+    ScalarLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+        projection_bytes: u64::MAX,
+        work_units: u64::MAX,
+        result_units: u64::MAX,
+    }
+}
+
+/// Trace: FR-404-AC-1, FR-404-AC-2, FR-404-AC-3
+#[test]
+fn meter_profile_observes_each_charge_route_once_by_scope() {
+    let _guard = CLOCK_LOCK.lock().expect("clock lock is not poisoned");
+    CLOCK_VALUE.store(0, Ordering::Relaxed);
+    CLOCK_STEP.store(7, Ordering::Relaxed);
+    CLOCK_CALLS.store(0, Ordering::Relaxed);
+
+    let mut meter = Meter::new(limits());
+    let mut ordinary = Meter::new(limits());
+    meter.enable_charge_capture(32, 64);
+    ordinary.enable_charge_capture(32, 64);
+    meter
+        .charge(Charge::new(ChargePoint::FunctionCall))
+        .expect("inactive profiling leaves charging available");
+    ordinary
+        .charge(Charge::new(ChargePoint::FunctionCall))
+        .expect("ordinary charge is admitted");
+    assert_eq!(CLOCK_CALLS.load(Ordering::Relaxed), 0);
+
+    meter.enable_charge_profile(fake_clock);
+    meter
+        .charge(Charge::new(ChargePoint::FunctionCall))
+        .expect("common charge is admitted");
+    ordinary
+        .charge(Charge::new(ChargePoint::FunctionCall))
+        .expect("ordinary common charge is admitted");
+    let general_charge = Charge::new(ChargePoint::FunctionCall)
+        .exact_size(LimitKind::IntegerBits, Integer::from(1_u64))
+        .exact_size(LimitKind::DecimalDigits, Integer::from(2_u64))
+        .exact_size(LimitKind::ScaleExpansion, Integer::from(3_u64));
+    meter
+        .charge(general_charge.clone())
+        .expect("general charge is admitted");
+    ordinary
+        .charge(general_charge)
+        .expect("ordinary general charge is admitted");
+    meter
+        .charge_plan(&Integer::one())
+        .expect("planned charge is admitted");
+    ordinary
+        .charge_plan(&Integer::one())
+        .expect("ordinary planned charge is admitted");
+
+    let entry_profile = meter
+        .take_charge_profile()
+        .expect("profiling interval is available");
+    assert!(entry_profile.complete);
+    assert_eq!(entry_profile.entry_charges, 3);
+    assert_eq!(entry_profile.entry_elapsed_ticks, 21);
+
+    meter.set_charge_profile_scope(MeterProfileScope::Shim);
+    assert!(matches!(
+        charge_native_integer_schedule(NativeIntegerSchedule::Equality, &mut meter),
+        filament_exact::Outcome::Completed(())
+    ));
+    assert!(matches!(
+        charge_native_integer_schedule(NativeIntegerSchedule::Equality, &mut ordinary),
+        filament_exact::Outcome::Completed(())
+    ));
+
+    assert_eq!(CLOCK_CALLS.load(Ordering::Relaxed), 14);
+    let profile = meter
+        .disable_charge_profile()
+        .expect("profiling was active");
+    assert!(profile.complete);
+    assert_eq!(profile.entry_charges, 0);
+    assert_eq!(profile.entry_elapsed_ticks, 0);
+    assert_eq!(profile.shim_charges, 4);
+    assert_eq!(profile.shim_elapsed_ticks, 28);
+    assert_eq!(meter.admission_count(), ordinary.admission_count());
+    for kind in LimitKind::ALL {
+        assert_eq!(meter.consumed(kind), ordinary.consumed(kind), "{kind:?}");
+    }
+    assert_eq!(
+        meter
+            .disable_charge_capture()
+            .expect("profiled meter capture was active")
+            .expect("profiled capture was complete"),
+        ordinary
+            .disable_charge_capture()
+            .expect("ordinary meter capture was active")
+            .expect("ordinary capture was complete")
+    );
+}
+
+/// Trace: FR-404-AC-1, FR-404-AC-3
+#[test]
+fn meter_profile_counts_refusal_and_reports_clock_regression() {
+    let _guard = CLOCK_LOCK.lock().expect("clock lock is not poisoned");
+    CLOCK_VALUE.store(0, Ordering::Relaxed);
+    CLOCK_STEP.store(7, Ordering::Relaxed);
+    CLOCK_CALLS.store(0, Ordering::Relaxed);
+    let mut denied_limits = limits();
+    denied_limits.work_units = 0;
+    let mut meter = Meter::new(denied_limits);
+    let mut ordinary = Meter::new(denied_limits);
+    meter.enable_charge_profile(fake_clock);
+    let refusal = meter
+        .charge(Charge::new(ChargePoint::FunctionCall))
+        .expect_err("zero work budget refuses the charge");
+    let ordinary_refusal = ordinary
+        .charge(Charge::new(ChargePoint::FunctionCall))
+        .expect_err("ordinary meter refuses the same charge");
+    assert_eq!(refusal, ordinary_refusal);
+    assert_eq!(refusal.limit_kind, LimitKind::WorkUnits);
+    assert_eq!(CLOCK_CALLS.load(Ordering::Relaxed), 2);
+
+    CLOCK_VALUE.store(100, Ordering::Relaxed);
+    CLOCK_STEP.store(u64::MAX, Ordering::Relaxed);
+    let mut regressing = Meter::new(limits());
+    regressing.enable_charge_profile(fake_clock);
+    regressing
+        .charge(Charge::new(ChargePoint::FunctionCall))
+        .expect("the charge is admitted");
+    let profile = regressing
+        .disable_charge_profile()
+        .expect("profiling was active");
+    assert!(!profile.complete);
+    assert_eq!(profile.clock_regressions, 1);
+    assert_eq!(profile.entry_charges, 0);
+
+    CLOCK_VALUE.store(0, Ordering::Relaxed);
+    CLOCK_STEP.store(7, Ordering::Relaxed);
+    let mut native_scope = Meter::new(limits());
+    native_scope.enable_charge_profile(fake_clock);
+    native_scope.set_charge_profile_scope(MeterProfileScope::Native);
+    native_scope
+        .charge(Charge::new(ChargePoint::FunctionCall))
+        .expect("the charge is admitted");
+    let profile = native_scope
+        .disable_charge_profile()
+        .expect("profiling was active");
+    assert!(!profile.complete);
+    assert_eq!(profile.native_charges, 1);
+    assert_eq!(profile.native_elapsed_ticks, 7);
+
+    CLOCK_VALUE.store(0, Ordering::Relaxed);
+    CLOCK_STEP.store(7, Ordering::Relaxed);
+    let mut fast_path = Meter::new(limits());
+    assert!(fast_path.cell_mut().is_some());
+    fast_path.enable_charge_profile(fake_clock);
+    assert!(fast_path.cell_mut().is_none());
+    fast_path
+        .charge(Charge::new(ChargePoint::FunctionCall))
+        .expect("profiled fast-path charge is admitted");
+    let profile = fast_path
+        .disable_charge_profile()
+        .expect("profiling was active");
+    assert!(profile.complete);
+    assert_eq!(profile.entry_charges, 1);
+    assert_eq!(profile.entry_elapsed_ticks, 7);
+}

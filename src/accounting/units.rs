@@ -151,7 +151,10 @@ impl Meter {
     pub(crate) fn charge_units(&mut self, charge: UnitsCharge) -> Result<(), Incomplete> {
         #[cfg(not(feature = "test-support"))]
         if self.charge_capture.is_none() {
-            return self.charge_units_inner(charge);
+            let profile_started = self.profile_charge_start();
+            let result = self.charge_units_inner(charge);
+            self.profile_charge_finish(profile_started);
+            return result;
         }
         permitting(|funding| Meter::incomplete_only(self.charge_units_funded(charge, funding)))
     }
@@ -249,12 +252,17 @@ impl Meter {
         &mut self,
         funding: &mut Funding<'_, E>,
     ) -> Result<(), Failure<E>> {
-        funding.work(1)?;
-        let request = self.capture_plan_funded(&Integer::from(PLAN_PAIRS), funding)?;
-        let result = self.charge_plan_one_pair_inner();
-        self.record_capture(request, result.is_ok());
-        self.flush_log_funded(funding)?;
-        result.map_err(Into::into)
+        let profile_started = self.profile_charge_start();
+        let result = (|| {
+            funding.work(1)?;
+            let request = self.capture_plan_funded(&Integer::from(PLAN_PAIRS), funding)?;
+            let result = self.charge_plan_one_pair_inner();
+            self.record_capture(request, result.is_ok());
+            self.flush_log_funded(funding)?;
+            result.map_err(Into::into)
+        })();
+        self.profile_charge_finish(profile_started);
+        result
     }
 
     fn charge_plan_one_pair_inner(&mut self) -> Result<(), Incomplete> {
