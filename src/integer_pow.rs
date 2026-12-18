@@ -301,14 +301,14 @@ struct MultiplyStep {
 
 /// The size-derived grants of one power, in algorithm order.
 #[derive(Debug, Default)]
-struct Envelope {
+pub(crate) struct Envelope {
     steps: Vec<MultiplyStep>,
-    updates: u64,
-    capacity_bytes: u64,
+    pub(crate) updates: u64,
+    pub(crate) capacity_bytes: u64,
 }
 
 impl Envelope {
-    fn of(base_bits: u64, exponent: u64) -> Option<Self> {
+    pub(crate) fn of(base_bits: u64, exponent: u64) -> Option<Self> {
         let limbs = |power: u64| {
             power
                 .checked_mul(base_bits)
@@ -353,9 +353,43 @@ impl Envelope {
         self.updates > COMPUTE_BLOCK_UPDATES || self.capacity_bytes > CAPACITY_BLOCK_BYTES
     }
 
+    /// The number of events of every step, without walking them.
+    pub(crate) fn event_count(&self) -> Option<u64> {
+        self.steps.iter().try_fold(0_u64, |total, step| {
+            total
+                .checked_add(step.capacity)?
+                .checked_add(step.initialization)?
+                .checked_add(step.cross_product)?
+                .checked_add(step.finish)
+        })
+    }
+
+    /// Whether two powers scheduled together exceed the ordinary limits, by
+    /// their summed updates and capacity. A sum that overflows is bulk.
+    pub(crate) fn is_bulk_with(&self, other: &Self) -> bool {
+        let updates = self.updates.checked_add(other.updates);
+        let capacity = self.capacity_bytes.checked_add(other.capacity_bytes);
+        match (updates, capacity) {
+            (Some(updates), Some(capacity)) => {
+                updates > COMPUTE_BLOCK_UPDATES || capacity > CAPACITY_BLOCK_BYTES
+            }
+            _ => true,
+        }
+    }
+
     /// The bulk events in stream order; none when the power is ordinary.
     fn bulk_events(&self) -> impl Iterator<Item = (EventKind, u64)> + '_ {
         let steps: &[MultiplyStep] = if self.is_bulk() { &self.steps } else { &[] };
+        Self::step_events(steps)
+    }
+
+    /// The events of every step in stream order, whether or not this power is
+    /// bulk on its own: a composite schedule decides bulk for its parts.
+    pub(crate) fn events(&self) -> impl Iterator<Item = (EventKind, u64)> + '_ {
+        Self::step_events(&self.steps)
+    }
+
+    fn step_events(steps: &[MultiplyStep]) -> impl Iterator<Item = (EventKind, u64)> + '_ {
         steps.iter().flat_map(|step| {
             let phase = |kind: EventKind, blocks: u64| (0..blocks).map(move |block| (kind, block));
             phase(
@@ -392,7 +426,7 @@ fn karatsuba_scratch_bytes(n: u64, m: u64) -> Option<u64> {
 }
 
 /// The result when no multiply is needed.
-fn trivial_power(base: &Integer, exponent: &Integer) -> Option<Integer> {
+pub(crate) fn trivial_power(base: &Integer, exponent: &Integer) -> Option<Integer> {
     if exponent.is_zero() {
         return Some(Integer::one());
     }
@@ -409,7 +443,7 @@ fn trivial_power(base: &Integer, exponent: &Integer) -> Option<Integer> {
     None
 }
 
-fn exponent_magnitude(exponent: &Integer) -> Option<u64> {
+pub(crate) fn exponent_magnitude(exponent: &Integer) -> Option<u64> {
     let magnitude = exponent.magnitude();
     match magnitude.as_slice() {
         [] => Some(0),
@@ -447,7 +481,10 @@ fn next_pending(
 /// The event a grant is recorded at: the schedule's kind and phase block at
 /// the cursor's pending ordinal and locus. The pending event's own kind is not
 /// compared; only its ordinal must be the grant's.
-fn event_at(cursor: &Cursor<'_>, (kind, phase_block): (EventKind, Option<u64>)) -> EventDescriptor {
+pub(crate) fn event_at(
+    cursor: &Cursor<'_>,
+    (kind, phase_block): (EventKind, Option<u64>),
+) -> EventDescriptor {
     EventDescriptor {
         kind,
         stream_ordinal: cursor.pending().stream_ordinal,
@@ -504,7 +541,7 @@ fn grant(
 /// allocation of the power). A cancellation stops with the same
 /// [`PreflightStop::Cancelled`] a first grant would report, with nothing
 /// consumed.
-fn planned_result_bits(
+pub(crate) fn planned_result_bits(
     base: &Integer,
     exponent: &Integer,
     cursor: &mut Cursor<'_>,
@@ -662,14 +699,7 @@ fn evaluate_unretained_with_kernel<F: FnMut(u64) -> EventDescriptor>(
                 return Err(IntegerPowV2Error::CancellationObserved);
             }
             let exponent_value = exponent_value.ok_or(IntegerPowV2Error::SizeOverflow)?;
-            let mut reservation = PhysicalReservation {
-                cursor,
-                inner: reservation,
-                since_poll: 0,
-                cancelled: false,
-                #[cfg(test)]
-                reserved_bytes: 0,
-            };
+            let mut reservation = PhysicalReservation::new(cursor, reservation);
             match kernel(&mut reservation, exponent_value) {
                 Ok(result) => result,
                 Err(IntegerReserveError::Denied) if reservation.cancelled => {
@@ -703,7 +733,7 @@ fn evaluate_unretained_with_kernel<F: FnMut(u64) -> EventDescriptor>(
 
 /// Left-to-right binary exponentiation of a nontrivial power through the
 /// reserved multiply; `exponent` is at least 2 or the base has two bits.
-fn square_and_multiply(
+pub(crate) fn square_and_multiply(
     base: &Integer,
     exponent: u64,
     reservation: &mut PhysicalReservation<'_, '_>,
@@ -724,7 +754,7 @@ fn square_and_multiply(
 
 /// Polls the caller's cancellation every [`POLL_INTERVAL`] announced
 /// primitives and never denies storage: the logical grants already paid for it.
-struct PhysicalReservation<'a, 'b> {
+pub(crate) struct PhysicalReservation<'a, 'b> {
     cursor: &'a mut Cursor<'b>,
     /// The caller's reservation, shown every request before it takes effect.
     inner: &'a mut dyn Reservation,
@@ -733,6 +763,25 @@ struct PhysicalReservation<'a, 'b> {
     /// Bytes the kernel asked for, to compare with the granted capacity.
     #[cfg(test)]
     reserved_bytes: u64,
+}
+
+impl<'a, 'b> PhysicalReservation<'a, 'b> {
+    pub(crate) fn new(cursor: &'a mut Cursor<'b>, inner: &'a mut dyn Reservation) -> Self {
+        Self {
+            cursor,
+            inner,
+            since_poll: 0,
+            cancelled: false,
+            #[cfg(test)]
+            reserved_bytes: 0,
+        }
+    }
+
+    /// Whether a denial came from the cursor's cancellation, not the caller's
+    /// reservation.
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancelled
+    }
 }
 
 impl Reservation for PhysicalReservation<'_, '_> {
