@@ -2400,8 +2400,58 @@ fn map_cursor_funding_error<E>(
     }
 }
 
+fn map_decimal_cancelled<E>(shared: &RefCell<&mut Cursor<'_>>) -> CursorEvaluationError<E> {
+    match cursor_cancellation(&mut shared.borrow_mut()) {
+        Some(status) => CursorEvaluationError::Preflight(PreflightStop::Cancelled(status)),
+        None => CursorEvaluationError::SizeOverflow,
+    }
+}
+
+fn map_integer_stop<E>(
+    error: crate::IntegerV2Error,
+    shared: &RefCell<&mut Cursor<'_>>,
+) -> CursorEvaluationError<E> {
+    match error {
+        crate::IntegerV2Error::Preflight(stopped) => CursorEvaluationError::Preflight(stopped),
+        crate::IntegerV2Error::Admission(stopped) => CursorEvaluationError::Admission(stopped),
+        crate::IntegerV2Error::CancellationObserved => map_decimal_cancelled(shared),
+        _ => CursorEvaluationError::SizeOverflow,
+    }
+}
+
+fn map_rational_stop<E>(
+    error: crate::RationalV2Error,
+    shared: &RefCell<&mut Cursor<'_>>,
+) -> CursorEvaluationError<E> {
+    match error {
+        crate::RationalV2Error::Preflight(stopped) => CursorEvaluationError::Preflight(stopped),
+        crate::RationalV2Error::Admission(stopped) => CursorEvaluationError::Admission(stopped),
+        crate::RationalV2Error::CancellationObserved => map_decimal_cancelled(shared),
+        _ => CursorEvaluationError::SizeOverflow,
+    }
+}
+
+fn map_decimal_order_stop<E>(
+    error: crate::decimal_order::DecimalOrderV2Error,
+    shared: &RefCell<&mut Cursor<'_>>,
+) -> CursorEvaluationError<E> {
+    match error {
+        crate::decimal_order::DecimalOrderV2Error::Preflight(stopped) => {
+            CursorEvaluationError::Preflight(stopped)
+        }
+        crate::decimal_order::DecimalOrderV2Error::Admission(stopped) => {
+            CursorEvaluationError::Admission(stopped)
+        }
+        crate::decimal_order::DecimalOrderV2Error::CancellationObserved => {
+            map_decimal_cancelled(shared)
+        }
+        _ => CursorEvaluationError::SizeOverflow,
+    }
+}
+
 fn map_decimal_membership_error<E>(
     error: crate::decimal::DecimalV2Error,
+    shared: &RefCell<&mut Cursor<'_>>,
 ) -> CursorEvaluationError<E> {
     match error {
         crate::decimal::DecimalV2Error::Preflight(stopped) => {
@@ -2416,6 +2466,45 @@ fn map_decimal_membership_error<E>(
         crate::decimal::DecimalV2Error::IntegerSeam(
             crate::IntegerSeamV2Error::Admission(stopped),
         ) => CursorEvaluationError::Admission(stopped),
+        crate::decimal::DecimalV2Error::IntegerSeam(
+            crate::IntegerSeamV2Error::CancellationObserved,
+        )
+        | crate::decimal::DecimalV2Error::IntegerPower(
+            crate::IntegerPowV2Error::CancellationObserved,
+        )
+        | crate::decimal::DecimalV2Error::RationalNormalization(
+            crate::RationalV2Error::CancellationObserved,
+        ) => map_decimal_cancelled(shared),
+        crate::decimal::DecimalV2Error::IntegerPower(
+            crate::IntegerPowV2Error::Preflight(stopped),
+        )
+        | crate::decimal::DecimalV2Error::RationalNormalization(
+            crate::RationalV2Error::Preflight(stopped),
+        ) => CursorEvaluationError::Preflight(stopped),
+        crate::decimal::DecimalV2Error::IntegerPower(
+            crate::IntegerPowV2Error::Admission(stopped),
+        )
+        | crate::decimal::DecimalV2Error::RationalNormalization(
+            crate::RationalV2Error::Admission(stopped),
+        ) => CursorEvaluationError::Admission(stopped),
+        crate::decimal::DecimalV2Error::IntegerArithmetic(error) => {
+            map_integer_stop(error, shared)
+        }
+        crate::decimal::DecimalV2Error::IntegerDivision(error) => match error {
+            crate::DivisionV2Error::Preflight(stopped) => {
+                CursorEvaluationError::Preflight(stopped)
+            }
+            crate::DivisionV2Error::Admission(stopped) => {
+                CursorEvaluationError::Admission(stopped)
+            }
+            _ => CursorEvaluationError::SizeOverflow,
+        },
+        crate::decimal::DecimalV2Error::NumericOrdering(error) => match error {
+            crate::OrderNumbersV2Error::Integer(error) => map_integer_stop(error, shared),
+            crate::OrderNumbersV2Error::Rational(error) => map_rational_stop(error, shared),
+            crate::OrderNumbersV2Error::Decimal(error) => map_decimal_order_stop(error, shared),
+            crate::OrderNumbersV2Error::Physical(_) => CursorEvaluationError::SizeOverflow,
+        },
         crate::decimal::DecimalV2Error::Physical(crate::ValueFundingError::Allocation {
             requested,
         }) => CursorEvaluationError::Physical(crate::ValueFundingError::Allocation { requested }),
@@ -2555,9 +2644,248 @@ fn integer_compare_updates(bits: u64, comparisons: usize) -> Option<usize> {
     comparisons.checked_mul(1_usize.checked_add(limbs)?)
 }
 
+fn poll_bound_census<E>(
+    shared: &RefCell<&mut Cursor<'_>>,
+    index: usize,
+) -> Result<(), CursorEvaluationError<E>> {
+    if index % 256 == 0 {
+        if let Some(status) = cursor_cancellation(&mut shared.borrow_mut()) {
+            return Err(CursorEvaluationError::Preflight(PreflightStop::Cancelled(
+                status,
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn unit_comparison_work_bound_on_cursor<E>(
+    unit: &UnitId,
+    shared: &RefCell<&mut Cursor<'_>>,
+) -> Result<Option<(usize, u64)>, CursorEvaluationError<E>> {
+    let Some(terms) = unit.compound_terms() else {
+        return Ok(unit.comparison_work_bound());
+    };
+    let mut work = 1_usize;
+    let mut bits = 0_u64;
+    for (index, (node, exponent)) in terms.iter().enumerate() {
+        poll_bound_census(shared, index)?;
+        let exponent_bits = exponent.magnitude_bits();
+        let exponent_work = match usize::try_from(exponent_bits.div_ceil(32))
+            .ok()
+            .and_then(|limbs| 1_usize.checked_add(limbs))
+        {
+            Some(work) => work,
+            None => return Ok(None),
+        };
+        let Some(next) = work
+            .checked_add(2)
+            .and_then(|work| work.checked_add(node.comparison_work_bound()?))
+            .and_then(|work| work.checked_add(exponent_work))
+        else {
+            return Ok(None);
+        };
+        work = next;
+        bits = bits.max(exponent_bits);
+    }
+    Ok(Some((work, bits)))
+}
+
+fn bounded_quantity_work_bound_on_cursor<E>(
+    bounded: &BoundedQuantityType,
+    shared: &RefCell<&mut Cursor<'_>>,
+) -> Result<Option<(usize, u64)>, CursorEvaluationError<E>> {
+    let Some((mut work, mut bits)) = unit_comparison_work_bound_on_cursor(bounded.unit(), shared)?
+    else {
+        return Ok(None);
+    };
+    for (index, bound) in [bounded.min(), bounded.max()].into_iter().enumerate() {
+        poll_bound_census(shared, index)?;
+        if let Some(bound) = bound {
+            let magnitude_bits = bound.magnitude().max_part_bits();
+            let magnitude_work = integer_compare_updates(magnitude_bits, 2)
+                .ok_or(CursorEvaluationError::SizeOverflow)?;
+            let Some((unit_work, unit_bits)) =
+                unit_comparison_work_bound_on_cursor(bound.unit(), shared)?
+            else {
+                return Ok(None);
+            };
+            let Some(next) = work
+                .checked_add(1)
+                .and_then(|work| work.checked_add(magnitude_work))
+                .and_then(|work| work.checked_add(unit_work))
+            else {
+                return Ok(None);
+            };
+            work = next;
+            bits = bits.max(magnitude_bits).max(unit_bits);
+        }
+    }
+    Ok(Some((work, bits)))
+}
+
+fn shallow_comparison_work_bound_on_cursor<E>(
+    value_type: &ValueType,
+    shared: &RefCell<&mut Cursor<'_>>,
+) -> Result<Option<(usize, u64)>, CursorEvaluationError<E>> {
+    match value_type {
+        ValueType::Quantity(unit) => {
+            Ok(unit_comparison_work_bound_on_cursor(unit, shared)?.and_then(|(work, bits)| {
+                Some((work.checked_add(1)?, bits))
+            }))
+        }
+        ValueType::BoundedQuantity(bounded) => {
+            Ok(bounded_quantity_work_bound_on_cursor(bounded, shared)?.and_then(
+                |(work, bits)| Some((work.checked_add(1)?, bits)),
+            ))
+        }
+        ValueType::CarriedQuantity(carried) => {
+            let Some((unit_work, unit_bits)) =
+                unit_comparison_work_bound_on_cursor(carried.unit(), shared)?
+            else {
+                return Ok(None);
+            };
+            let (carrier_comparisons, carrier_bits) = match carried.carrier() {
+                crate::QuantityCarrier::Decimal(domain) => (
+                    2,
+                    domain.lower().magnitude_bits().max(domain.upper().magnitude_bits()),
+                ),
+                crate::QuantityCarrier::Integer { domain, .. } => (
+                    2,
+                    domain.lower().magnitude_bits().max(domain.upper().magnitude_bits()),
+                ),
+                crate::QuantityCarrier::Rational(domain) => {
+                    let bits = domain
+                        .numerator()
+                        .lower()
+                        .magnitude_bits()
+                        .max(domain.numerator().upper().magnitude_bits())
+                        .max(domain.denominator().lower().magnitude_bits())
+                        .max(domain.denominator().upper().magnitude_bits());
+                    (4, bits)
+                }
+            };
+            let Some(carrier_work) = integer_compare_updates(carrier_bits, carrier_comparisons)
+                .and_then(|work| work.checked_add(1))
+            else {
+                return Ok(None);
+            };
+            Ok(Some((
+                unit_work
+                    .checked_add(carrier_work)
+                    .and_then(|work| work.checked_add(1))
+                    .ok_or(CursorEvaluationError::SizeOverflow)?,
+                unit_bits.max(carrier_bits),
+            )))
+        }
+        ValueType::Enum(shape) => {
+            let Some(mut work) = shape.comparison_census_count().checked_add(2) else {
+                return Ok(None);
+            };
+            for (index, variant) in shape.variants().enumerate() {
+                poll_bound_census(shared, index)?;
+                let Some(variant_work) = variant.comparison_work_bound() else {
+                    return Ok(None);
+                };
+                let Some(next) = work.checked_add(variant_work) else {
+                    return Ok(None);
+                };
+                work = next;
+            }
+            Ok(Some((work, 0)))
+        }
+        _ => Ok(value_type.shallow_comparison_work_bound()),
+    }
+}
+
+fn value_membership_envelope_on_cursor<E>(
+    declared: &ValueType,
+    value: &Value,
+    shared: &RefCell<&mut Cursor<'_>>,
+) -> Result<Option<(usize, u64)>, CursorEvaluationError<E>> {
+    let mut updates = 0_usize;
+    let mut bits = 0_u64;
+    let mut add_unit = |unit: &UnitId| -> Result<bool, CursorEvaluationError<E>> {
+        let Some((work, unit_bits)) = unit_comparison_work_bound_on_cursor(unit, shared)? else {
+            return Ok(false);
+        };
+        let Some(next) = updates.checked_add(work) else {
+            return Ok(false);
+        };
+        updates = next;
+        bits = bits.max(unit_bits);
+        Ok(true)
+    };
+    match (declared, value) {
+        (ValueType::Int(interval), Value::Integer(value)) => {
+            bits = interval
+                .lower()
+                .magnitude_bits()
+                .max(interval.upper().magnitude_bits())
+                .max(value.magnitude_bits());
+            let Some(work) = integer_compare_updates(bits, 2) else {
+                return Ok(None);
+            };
+            updates = work;
+        }
+        (ValueType::Rational(domain), Value::Rational(value)) => {
+            let endpoints = domain
+                .numerator()
+                .lower()
+                .magnitude_bits()
+                .max(domain.numerator().upper().magnitude_bits())
+                .max(domain.denominator().lower().magnitude_bits())
+                .max(domain.denominator().upper().magnitude_bits());
+            bits = endpoints.max(value.max_part_bits());
+            let Some(work) = integer_compare_updates(bits, 4) else {
+                return Ok(None);
+            };
+            updates = work;
+        }
+        (ValueType::Enum(shape), Value::Enum(member)) => {
+            let Some(member_work) = member.variant().comparison_work_bound() else {
+                return Ok(None);
+            };
+            for (index, _) in shape.variants().enumerate() {
+                poll_bound_census(shared, index)?;
+            }
+            let Some(work) = member_work.checked_mul(shape.comparison_census_count()) else {
+                return Ok(None);
+            };
+            updates = work;
+        }
+        (ValueType::Quantity(_), Value::Quantity(value))
+        | (ValueType::BoundedQuantity(_), Value::Quantity(value)) => {
+            if !add_unit(value.unit())? {
+                return Ok(None);
+            }
+        }
+        (ValueType::Composite(_), Value::Composite(value)) => {
+            let Some(work) = value.declaration().comparison_work_bound() else {
+                return Ok(None);
+            };
+            updates = work;
+        }
+        (ValueType::Composite(_), Value::Union(value)) => {
+            let Some(work) = value.declaration().comparison_work_bound() else {
+                return Ok(None);
+            };
+            updates = work;
+        }
+        (ValueType::Reference(_), Value::Reference(value)) => {
+            let Some(work) = value.object_type().comparison_work_bound() else {
+                return Ok(None);
+            };
+            updates = work;
+        }
+        _ => {}
+    }
+    Ok(Some((updates, bits)))
+}
+
 /// Extra work/size read from the returned payload while checking its
 /// declared domain. The declaration-only bound remains in
 /// `shallow_comparison_work_bound`; this covers the value-owned operands.
+#[cfg(test)]
 fn value_membership_envelope(
     declared: &ValueType,
     value: &Value,
@@ -2696,23 +3024,21 @@ fn preflight_type_node<E>(
     }
 
     let actual_envelope = match actual_value {
-        Some(value) => value_membership_envelope(left, value)
+        Some(value) => value_membership_envelope_on_cursor(left, value, shared)?
             .ok_or(CursorEvaluationError::SizeOverflow)?,
         None => (0, 0),
     };
 
     let (left_work, left_bits) = match (left, actual_value) {
-        (ValueType::BoundedQuantity(bounded), Some(Value::Quantity(_))) => bounded
-            .unit()
-            .comparison_work_bound()
-            .ok_or(CursorEvaluationError::SizeOverflow)?,
-        _ => left
-            .shallow_comparison_work_bound()
+        (ValueType::BoundedQuantity(bounded), Some(Value::Quantity(_))) => {
+            unit_comparison_work_bound_on_cursor(bounded.unit(), shared)?
+                .ok_or(CursorEvaluationError::SizeOverflow)?
+        }
+        _ => shallow_comparison_work_bound_on_cursor(left, shared)?
             .ok_or(CursorEvaluationError::SizeOverflow)?,
     };
     let (right_work, right_bits) = match right {
-        Some(right) => right
-            .shallow_comparison_work_bound()
+        Some(right) => shallow_comparison_work_bound_on_cursor(right, shared)?
             .ok_or(CursorEvaluationError::SizeOverflow)?,
         None => (0, 0),
     };
@@ -3071,7 +3397,7 @@ fn admits_on_cursor<E>(
                                 return Err(CursorEvaluationError::Funding(error));
                             }
                             Err(crate::V2Funded::Accounting(error)) => {
-                                return Err(map_decimal_membership_error(error));
+                                return Err(map_decimal_membership_error(error, shared));
                             }
                         }
                     }
@@ -5918,6 +6244,40 @@ mod tests {
             CursorEvaluationError::Preflight(PreflightStop::Denied(record))
                 if record.event.kind == EventKind::ScalarSize
         ), "unexpected Decimal membership stop: {error:?}");
+    }
+
+    #[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[test]
+    fn cursor_record_decimal_nested_integer_stop_keeps_denial_evidence() {
+        let mut account = SelectedAccount::new(
+            cursor_limits(0, u64::MAX, u64::MAX),
+            cursor_record_first_event(1),
+        )
+        .unwrap();
+        let mut cursor = account.cursor();
+        let shared = RefCell::new(&mut cursor);
+        let mut pending = |ordinal| cursor_descriptor(EventKind::Span, ordinal, None);
+        let stopped = cursor_grant::<Infallible>(
+            &mut shared.borrow_mut(),
+            &mut pending,
+            EventKind::BulkCompute(BulkPhase::CompositePrepare),
+            Some(0),
+            1,
+            0,
+            Vec::new(),
+        )
+        .expect_err("zero Work denies the nested integer operation");
+        let CursorEvaluationError::Admission(stop) = stopped else {
+            panic!("unexpected source stop: {stopped:?}");
+        };
+
+        let mapped = map_decimal_membership_error::<Infallible>(
+            crate::decimal::DecimalV2Error::IntegerPower(
+                crate::IntegerPowV2Error::Admission(stop.clone()),
+            ),
+            &shared,
+        );
+        assert_eq!(mapped, CursorEvaluationError::Admission(stop));
     }
 
     /// Bounded quantity value checks use the provider's Rational order phases;
