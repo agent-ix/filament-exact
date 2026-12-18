@@ -788,6 +788,94 @@ pub fn evaluate_integer_add_subtract_v2(
     Ok(result)
 }
 
+/// Compare arbitrary exact integers through the caller's accounting cursor.
+/// The enclosing span pays ordinary work; operands above the reference
+/// threshold receive ordered comparison blocks before traversal.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[doc(hidden)]
+pub fn evaluate_integer_ordering_v2(
+    operator: OrderingOperator,
+    left: &Integer,
+    right: &Integer,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<bool, IntegerV2Error> {
+    let bits = left.magnitude_bits().max(right.magnitude_bits());
+    let limbs = usize::try_from(bits)
+        .map_err(|_| IntegerV2Error::SizeOverflow)?
+        .div_ceil(32)
+        .max(1);
+    let updates = u64::try_from(limbs)
+        .ok()
+        .and_then(|limbs| limbs.checked_add(1))
+        .ok_or(IntegerV2Error::SizeOverflow)?;
+    let bulk = updates > 256;
+    let sizes = alloc::vec![SizeIncrement {
+        kind: LimitKind::IntegerBits,
+        amount: bits,
+    }];
+    if bulk {
+        let blocks = updates.div_ceil(256);
+        for block in 0..blocks {
+            let next = if block + 1 < blocks {
+                (
+                    EventKind::BulkCompute(BulkPhase::IntegerComparison),
+                    Some(block + 1),
+                )
+            } else {
+                (EventKind::ResultRetention, None)
+            };
+            grant_v2_bulk_block(
+                cursor,
+                EventKind::BulkCompute(BulkPhase::IntegerComparison),
+                block,
+                next.0,
+                next.1,
+                if block == 0 { sizes } else { Vec::new() },
+            )?;
+        }
+        if cursor.observe_cancellation().is_some() {
+            return Err(IntegerV2Error::CancellationObserved);
+        }
+        let mut observed = 0_u64;
+        let mut cancelled = false;
+        let mut before = |request| match request {
+            crate::ValueFundingRequest::Work { units } => {
+                let mut remaining = units;
+                while remaining > 0 {
+                    let take = remaining.min(256 - observed);
+                    observed += take;
+                    remaining -= take;
+                    if observed == 256 {
+                        if cursor.observe_cancellation().is_some() {
+                            cancelled = true;
+                            return Err(());
+                        }
+                        observed = 0;
+                    }
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        };
+        let ordering = left.compare_with_funding(right, &mut before);
+        drop(before);
+        if cancelled {
+            return Err(IntegerV2Error::CancellationObserved);
+        }
+        let ordering = ordering.map_err(|_| IntegerV2Error::CancellationObserved)?;
+        commit_v2_result_retention(cursor, next_pending, Vec::new())?;
+        Ok(operator.holds(ordering))
+    } else {
+        let token = preflight_v2_result_retention(cursor, next_pending, sizes)?;
+        let ordering = left.cmp(right);
+        match cursor.commit(token) {
+            AdmissionResult::Granted(_) => Ok(operator.holds(ordering)),
+            stopped => Err(IntegerV2Error::Admission(stopped)),
+        }
+    }
+}
+
 /// Evaluate an integer product under the hidden v2 policy.
 ///
 /// The caller provides the one selected v2 cursor and the checked operator
@@ -1545,6 +1633,21 @@ mod tests {
         .expect("valid integer capacity event")
     }
 
+    fn v2_compare_bulk_cursor(work: u64) -> SelectedAccount {
+        let mut limits = v2_limits(work);
+        limits.result_units = 1;
+        SelectedAccount::new(
+            limits,
+            EventDescriptor {
+                kind: EventKind::BulkCompute(BulkPhase::IntegerComparison),
+                stream_ordinal: 0,
+                phase_block: Some(0),
+                locus: EventLocus::Checked(v2_location()),
+            },
+        )
+        .expect("valid comparison event")
+    }
+
     fn limb_sized_integer(limbs: usize) -> (Integer, num_bigint::BigInt) {
         use num_traits::One;
 
@@ -1711,6 +1814,67 @@ mod tests {
         ));
         assert_eq!(cursor.snapshot().consumed(LimitKind::IntegerBits), Some(0));
         assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn integer_compare_v2_uses_ordinary_and_bulk_boundaries() {
+        let (ordinary_left, ordinary_big) = limb_sized_integer(255);
+        let ordinary_right = Integer::from_big(ordinary_big + 1_u8);
+        let mut account = v2_result_cursor(0, 1);
+        let mut cursor = account.cursor();
+        assert!(
+            evaluate_integer_ordering_v2(
+                OrderingOperator::Less,
+                &ordinary_left,
+                &ordinary_right,
+                &mut cursor,
+                v2_next_result_event(),
+            )
+            .expect("256 updates is ordinary")
+        );
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+
+        let (bulk_left, bulk_big) = limb_sized_integer(256);
+        let bulk_right = Integer::from_big(bulk_big + 1_u8);
+        let mut account = v2_compare_bulk_cursor(2);
+        let mut cursor = account.cursor();
+        assert!(
+            evaluate_integer_ordering_v2(
+                OrderingOperator::Less,
+                &bulk_left,
+                &bulk_right,
+                &mut cursor,
+                EventDescriptor {
+                    kind: EventKind::Span,
+                    stream_ordinal: 3,
+                    phase_block: None,
+                    locus: EventLocus::Settlement(v2_location()),
+                },
+            )
+            .expect("257 updates take two blocks")
+        );
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(2));
+
+        let mut account = v2_compare_bulk_cursor(1);
+        let mut cursor = account.cursor();
+        assert!(matches!(
+            evaluate_integer_ordering_v2(
+                OrderingOperator::Less,
+                &bulk_left,
+                &bulk_right,
+                &mut cursor,
+                EventDescriptor {
+                    kind: EventKind::Span,
+                    stream_ordinal: 3,
+                    phase_block: None,
+                    locus: EventLocus::Settlement(v2_location()),
+                },
+            ),
+            Err(IntegerV2Error::Admission(AdmissionResult::Denied(_)))
+        ));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(1));
+        assert_eq!(cursor.pending().phase_block, Some(1));
     }
 
     #[test]
