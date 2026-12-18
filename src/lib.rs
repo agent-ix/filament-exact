@@ -206,12 +206,13 @@ pub use collection::{
     build_typed_prestate, construct_collection, form, form_collection, form_grouped,
     form_grouped_with_funding, form_with_funding, from_admitted, from_admitted_map,
     from_admitted_map_with_funding, from_admitted_small_ints, from_admitted_with_funding,
-    inspect_typed_poststate, member_equal, member_equal_with_funding, CardinalityBound,
-    CollectionKind, CollectionType, CollectionV2Error, CollectionValue, ElementAdmission,
+    inspect_typed_poststate, member_equal, member_equal_v2, member_equal_with_funding,
+    CardinalityBound, CollectionKind, CollectionType, CollectionV2Error, CollectionValue,
+    ElementAdmission,
     EmptyCardinalityBound, MapType, MapValue, NestedMapKey,
 };
 #[doc(hidden)]
-pub use collection::{form_collection_v2, form_grouped_v2, form_v2, member_equal_v2};
+pub use collection::{form_collection_v2, form_grouped_v2, form_v2};
 pub use comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 pub use decimal::{
     compare_shifted, evaluate_decimal, evaluate_decimal_v2, evaluate_decimal_with_funding,
@@ -225,9 +226,8 @@ pub use division::{
     divide, divide_with_funding, modulo, modulo_with_funding, DivisionMember, DivisionProfile,
 };
 pub use equality::{
-    plan_equality, planned_equality, planned_equality_with_plan,
-    planned_equality_v2, planned_equality_with_plan_v2, planned_equality_with_plan_with_funding,
-    EqualityEvaluation, EqualityPlan, EqualityV2Error,
+    plan_equality, planned_equality, planned_equality_v2, planned_equality_with_plan,
+    planned_equality_with_plan_with_funding, EqualityEvaluation, EqualityPlan, EqualityV2Error,
 };
 pub use identity::{
     EffectiveId, EmptyMemberName, EmptyObjectIdentity, EmptyVariantName, MemberId, MemberOwner,
@@ -329,10 +329,10 @@ pub use rational::{
 pub use reference::ObjectReference;
 pub use reservation::{Reservation, ReservationDenied};
 pub use text::{
-    admit_text, admit_text_reserved, compare_text, compare_text_with_funding,
+    admit_text, admit_text_reserved, admit_text_v2, compare_text, compare_text_with_funding,
     text_from_str_with_funding, EmptyTextBounds, InvalidUtf8, NormalizationForm, Text,
     TextNotAdmittedCause, TextPayload, TextPayloadError, TextProfile, TextProvenance,
-    TextReservationError, TextType, UNICODE_TEXT_DEFINITION, UNICODE_VERSION,
+    TextReservationError, TextType, TextV2Error, UNICODE_TEXT_DEFINITION, UNICODE_VERSION,
 };
 /// The native fallible shared owner used by retained Value payload nodes.
 /// Descriptor links retain their existing standard Arc type. This owner offers

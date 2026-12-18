@@ -65,9 +65,8 @@ pub enum EventKind {
     Dispatch,
     /// A function call occurrence.
     FunctionCall,
-    /// One Exact-owned structural visit, including call, collection, or
-    /// reference work.
-    StructuralVisit,
+    /// One collection, model or structural visit (`evaluation.collection-visit`).
+    CollectionVisit,
     /// A lookup traversal item.
     Lookup,
     /// A dereference traversal item.
@@ -744,7 +743,7 @@ mod tests {
     #[test]
     fn cancellation_uses_fixed_pending_after_resolved_grant_and_during_poll() {
         let first = descriptor(0, EventKind::Span, 0);
-        let continuation = descriptor(1, EventKind::StructuralVisit, 7);
+        let continuation = descriptor(1, EventKind::CollectionVisit, 7);
         let cancel = Cancel::new();
         let mut admission = Admission::new(limits(2, 1, 1), first.clone());
         admission.cancel = Some(cancel.clone());
@@ -762,7 +761,7 @@ mod tests {
 
         // The reached arm has a branch-specific locus but the cancellation
         // descriptor remains the fixed conditional continuation at B.
-        let resolved = descriptor(1, EventKind::StructuralVisit, 8);
+        let resolved = descriptor(1, EventKind::CollectionVisit, 8);
         cancel.cancel(CancelCause::Deadline);
         let first_observation = admission.observe_cancellation().unwrap();
         assert_eq!(first_observation.pending, &continuation);
@@ -794,7 +793,7 @@ mod tests {
     #[test]
     fn resolved_branch_grant_keeps_its_locus_separate_from_pending_continuation() {
         let pending_conditional = descriptor(0, EventKind::Span, 3);
-        let resolved_arm = descriptor(0, EventKind::StructuralVisit, 8);
+        let resolved_arm = descriptor(0, EventKind::CollectionVisit, 8);
         let next = descriptor(1, EventKind::Span, 9);
         let mut admission = Admission::new(limits(0, 1, 1), pending_conditional.clone());
         let AdmissionResult::Denied(record) = commit_request(

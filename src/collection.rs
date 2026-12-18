@@ -6,7 +6,7 @@
 //! unbounded collection's construction never refuses for cardinality: it
 //! still charges `collection.bound`, and stops only when the caller's meter
 //! does. Construction
-//! charges the `filament.value.accounting/v1` collection family: one
+//! Its Meter adapter charges the collection family: one
 //! `collection.element` before each element expression; for a set, bag or
 //! ordered set, one `collection.member-walk` and `collection.member-test`
 //! per membership comparison against the members retained so far, in
@@ -40,9 +40,7 @@ use crate::accounting_v2::{
     AdmissionResult, Cursor, EventDescriptor, EventKind, EventLocus, GrantRequest,
     PreflightOutcome, PreflightStop, SizeIncrement,
 };
-use crate::equality::{
-    grant_visit, plan_pairs_funded, walk_gated_v2, EqualityV2Error, LeafRelation,
-};
+use crate::equality::{plan_pairs_funded, EqualityV2Error, LeafRelation};
 use crate::integer::Integer;
 use crate::key::compare_membership_keys_funded;
 use crate::location::Location;
@@ -1240,6 +1238,23 @@ pub fn member_equal(candidate: &Value, member: &Value, meter: &mut Meter) -> Out
     })
 }
 
+/// Compare a candidate with one retained member through the caller's shared
+/// accounting cursor.
+///
+/// The cursor supplies the checked locus, and the caller provides a fixed
+/// pending descriptor factory keyed by successor stream ordinal. This admits
+/// one structural visit before the member comparison, then one more for each
+/// reached child pair.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+pub fn member_equal_v2(
+    candidate: &Value,
+    member: &Value,
+    cursor: &mut Cursor<'_>,
+    next_pending: impl FnMut(u64) -> crate::accounting::v2::EventDescriptor,
+) -> Result<bool, crate::equality::EqualityV2Error> {
+    crate::equality::member_equality_v2(candidate, member, cursor, next_pending)
+}
+
 /// Compare collection members through the original semantic meter and funding.
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn member_equal_with_funding<E>(
@@ -1311,6 +1326,12 @@ pub enum CollectionV2Error {
     Construction(ConstructionRefusal),
     /// The operands are not comparable; visits paid before stay paid.
     Refused(Refusal),
+    /// A compared pair has undefined semantics.
+    Undefined(crate::Undefined),
+    /// A compared pair exceeded its exact size or value limit.
+    Incomplete(crate::Incomplete),
+    /// A physical workspace allocation or capacity calculation failed.
+    Physical(crate::ValueFundingError<Infallible>),
     /// A checked size envelope does not fit host counters.
     SizeOverflow,
 }
@@ -1321,7 +1342,9 @@ impl From<EqualityV2Error> for CollectionV2Error {
             EqualityV2Error::Preflight(stopped) => Self::Preflight(stopped),
             EqualityV2Error::Admission(stopped) => Self::Admission(stopped),
             EqualityV2Error::Refused(refusal) => Self::Refused(refusal),
-            EqualityV2Error::SizeOverflow => Self::SizeOverflow,
+            EqualityV2Error::Undefined(reason) => Self::Undefined(reason),
+            EqualityV2Error::Incomplete(record) => Self::Incomplete(record),
+            EqualityV2Error::Physical(error) => Self::Physical(error),
         }
     }
 }
@@ -1342,62 +1365,6 @@ fn unmetered<T>(
 #[allow(clippy::result_large_err)]
 fn occurrence_size(value: &Integer) -> Result<u64, CollectionV2Error> {
     value.to_u64().ok_or(CollectionV2Error::SizeOverflow)
-}
-
-/// One admitted membership test through the caller's cursor: a structural
-/// visit for the tested member, gated on the larger operand's occurrence
-/// count, then one structural visit per reached child pair of the
-/// comparison, stopping at the first mismatch. The root and leaf
-/// comparisons add no work and nothing is retained here.
-///
-/// `pending_for(n)` gives the fixed pending descriptor for stream slot `n`,
-/// the slot after the grant now being made; `location` is the checked
-/// comparison site.
-#[doc(hidden)]
-#[allow(clippy::result_large_err)]
-#[implements("FR-418-AC-2", "FR-418-AC-11")]
-pub fn member_equal_v2(
-    candidate: &Value,
-    member: &Value,
-    cursor: &mut Cursor<'_>,
-    location: &Location,
-    mut pending_for: impl FnMut(u64) -> EventDescriptor,
-) -> Result<bool, CollectionV2Error> {
-    let size = occurrence_size(&candidate.occ().max(member.occ()))?;
-    let ordinal = cursor.pending().stream_ordinal;
-    let next_ordinal = ordinal
-        .checked_add(1)
-        .ok_or(CollectionV2Error::SizeOverflow)?;
-    let event = EventDescriptor {
-        kind: EventKind::StructuralVisit,
-        stream_ordinal: ordinal,
-        phase_block: None,
-        locus: EventLocus::Checked(location.clone()),
-    };
-    let next_pending = EventDescriptor {
-        stream_ordinal: next_ordinal,
-        ..pending_for(next_ordinal)
-    };
-    grant_visit(
-        cursor,
-        event,
-        next_pending,
-        Some(alloc::vec![SizeIncrement {
-            kind: LimitKind::ValueOccurrences,
-            amount: size,
-        }]),
-    )?;
-    // The retained member owns the required universe.
-    let walk = walk_gated_v2(
-        member,
-        candidate,
-        LeafRelation::Membership,
-        cursor,
-        location,
-        pending_for,
-        None,
-    )?;
-    Ok(walk.equal)
 }
 
 /// Form caller-admitted occurrences through the caller's cursor. Each tested
@@ -1424,7 +1391,7 @@ pub fn form_v2(
     let elements = if kind == CollectionKind::Sequence {
         occurrences
     } else {
-        match coalesce_v2(kind, occurrences, cursor, location, &mut pending_for) {
+        match coalesce_v2(kind, occurrences, cursor, &mut pending_for) {
             Ok(elements) => elements,
             Err(CollectionV2Error::Refused(refusal)) => return Ok(Outcome::Refused(refusal)),
             Err(error) => return Err(error),
@@ -1496,14 +1463,13 @@ fn coalesce_v2(
     kind: CollectionKind,
     occurrences: Vec<Value>,
     cursor: &mut Cursor<'_>,
-    location: &Location,
     pending_for: &mut impl FnMut(u64) -> EventDescriptor,
 ) -> Result<Vec<Value>, CollectionV2Error> {
     let mut members: Vec<(Value, usize)> = Vec::new();
     for candidate in occurrences {
         let mut equal_member = None;
         for (index, (member, _)) in members.iter().enumerate() {
-            if member_equal_v2(&candidate, member, cursor, location, &mut *pending_for)? {
+            if member_equal_v2(&candidate, member, cursor, &mut *pending_for)? {
                 equal_member = Some(index);
                 break;
             }
@@ -2579,7 +2545,7 @@ mod v2_tests {
     use super::*;
     use crate::accounting::ScalarLimits;
     use crate::accounting_v2::{Counter, DenialRecord};
-    use crate::accounting_v2::{DeniedCounter, EventLocus, SelectedAccount};
+    use crate::accounting_v2::{EventLocus, SelectedAccount};
 
     fn int(value: i64) -> Value {
         Value::Integer(Integer::from(value))
@@ -2618,15 +2584,11 @@ mod v2_tests {
 
     fn visit_slot(ordinal: u64) -> EventDescriptor {
         EventDescriptor {
-            kind: EventKind::StructuralVisit,
+            kind: EventKind::CollectionVisit,
             stream_ordinal: ordinal,
             phase_block: None,
             locus: EventLocus::Checked(checked_location()),
         }
-    }
-
-    fn account_with_work(work: u64, occurrences: u64) -> SelectedAccount {
-        account_all(work, occurrences, 0)
     }
 
     fn account_all(work: u64, occurrences: u64, results: u64) -> SelectedAccount {
@@ -2647,74 +2609,6 @@ mod v2_tests {
             visit_slot(0),
         )
         .expect("valid first event")
-    }
-
-    #[test]
-    #[trace("FR-418-AC-2")]
-    fn member_equal_pays_the_member_visit_and_each_child_pair() {
-        let inner = from_admitted(
-            CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None),
-            ints(&[1, 2, 3]),
-        );
-        let same = inner.clone();
-        let mut account = account_with_work(4, u64::MAX);
-        let mut cursor = account.cursor();
-        let equal =
-            member_equal_v2(&inner, &same, &mut cursor, &checked_location(), visit_slot).unwrap();
-        assert!(equal);
-        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(4));
-        assert_eq!(
-            cursor.snapshot().consumed(LimitKind::ValueOccurrences),
-            Some(4)
-        );
-        assert_eq!(cursor.pending().stream_ordinal, 4);
-    }
-
-    #[test]
-    #[trace("FR-418-AC-2")]
-    fn member_equal_one_short_denies_and_keeps_prior_spend() {
-        let value = from_admitted(
-            CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None),
-            ints(&[1, 2, 3]),
-        );
-        let mut account = account_with_work(u64::MAX, 3);
-        let mut cursor = account.cursor();
-        let before = cursor.snapshot();
-        let error = member_equal_v2(
-            &value,
-            &value.clone(),
-            &mut cursor,
-            &checked_location(),
-            visit_slot,
-        )
-        .unwrap_err();
-        let record = denial(error);
-        assert_eq!(
-            record.denied,
-            DeniedCounter {
-                counter: Counter::Size(LimitKind::ValueOccurrences),
-                limit: 3,
-                consumed: 0,
-                next: 4,
-            }
-        );
-        assert_eq!(cursor.snapshot(), before);
-        assert_eq!(cursor.pending().stream_ordinal, 0);
-
-        let mut account = account_with_work(3, u64::MAX);
-        let mut cursor = account.cursor();
-        let error = member_equal_v2(
-            &value,
-            &value.clone(),
-            &mut cursor,
-            &checked_location(),
-            visit_slot,
-        )
-        .unwrap_err();
-        let record = denial(error);
-        assert_eq!(record.denied.counter, Counter::Work);
-        assert_eq!(record.event.stream_ordinal, 3);
-        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(3));
     }
 
     fn form_set(

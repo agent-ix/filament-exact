@@ -7,14 +7,14 @@
 //! `compare_enum` over two carriers with a loop-free, allocation-free body and
 //! one source for host and Kani builds.
 
-use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
-use crate::accounting_v2::{
-    AdmissionResult, Cursor, EventDescriptor, GrantRequest, PreflightOutcome, PreflightStop,
-    SizeIncrement,
+use crate::accounting::v2::{
+    AdmissionResult, Cursor, GrantRequest, PreflightOutcome, PreflightStop, SizeIncrement,
 };
+use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::outcome::{Outcome, Stop};
 use crate::value::{EnumMember, EnumShape};
+use ix_trace_rs::implements;
 
 /// The refusals of the [`NativeEnum`] constructors (FR-407 Behavior 3, 4).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -25,6 +25,17 @@ pub enum NativeEnumRefusal {
     /// The member is not the shape's member at its claimed rank.
     #[error("enum member is not in the shape at its claimed rank")]
     MemberNotInShape,
+}
+
+/// A logical stop while comparing native enum identities under the shared cursor.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NativeEnumV2Error {
+    /// Semantic-size preflight stopped before the comparison.
+    Preflight(PreflightStop),
+    /// Result admission or cancellation stopped the comparison.
+    Admission(AdmissionResult),
+    /// The next stream ordinal cannot be represented.
+    OrdinalOverflow,
 }
 
 /// A fixed-size enum member: rank, member count, ordered flag and an opaque
@@ -139,6 +150,60 @@ pub fn compare_native_enum(
     Ok(Outcome::from_stop(compare(operator, left, right, meter)))
 }
 
+/// Compare two native enum members through the caller's shared accounting cursor.
+///
+/// Declaration and ordering checks retain their existing ill-typed behavior and
+/// happen before admission. The two enum operands require a ValueOccurrences
+/// high-water mark of two; the Boolean result is then committed with R=1 and W=0.
+/// The caller supplies the fixed continuation descriptor for the next stream slot.
+#[implements("FR-407-AC-7", "FR-418-AC-2", "FR-418-AC-9")]
+pub fn compare_native_enum_v2(
+    operator: ComparisonOperator,
+    left: &NativeEnum,
+    right: &NativeEnum,
+    cursor: &mut Cursor<'_>,
+    mut next_pending: impl FnMut(u64) -> crate::accounting::v2::EventDescriptor,
+) -> Result<Result<bool, IllTyped>, NativeEnumV2Error> {
+    if left.declaration != right.declaration
+        || left.count != right.count
+        || left.ordered != right.ordered
+    {
+        return Ok(Err(IllTyped {
+            cause: IllTypedCause::DistinctEnumDeclarations,
+        }));
+    }
+    if operator.is_ordering() && !left.ordered {
+        return Ok(Err(IllTyped {
+            cause: IllTypedCause::UnorderedEnumOrdering,
+        }));
+    }
+
+    let ordinal = cursor.pending().stream_ordinal;
+    let next_ordinal = ordinal
+        .checked_add(1)
+        .ok_or(NativeEnumV2Error::OrdinalOverflow)?;
+    let request = GrantRequest {
+        event: cursor.pending().clone(),
+        next_pending: next_pending(next_ordinal),
+        work: 0,
+        results: 1,
+        projection: 0,
+        sizes: alloc::vec![SizeIncrement {
+            kind: LimitKind::ValueOccurrences,
+            amount: 2,
+        }],
+    };
+    let token = match cursor.preflight(request) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stop) => return Err(NativeEnumV2Error::Preflight(stop)),
+    };
+    let result = operator.holds(left.rank.cmp(&right.rank));
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(Ok(result)),
+        stopped => Err(NativeEnumV2Error::Admission(stopped)),
+    }
+}
+
 fn compare(
     operator: ComparisonOperator,
     left: &NativeEnum,
@@ -152,193 +217,4 @@ fn compare(
     let holds = operator.holds(left.rank.cmp(&right.rank));
     meter.charge(Charge::new(ChargePoint::EnumResultRetain).results(1))?;
     Ok(holds)
-}
-
-/// A cursor-based enum comparison stopped before retaining its result.
-#[doc(hidden)]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum NativeEnumV2Error {
-    /// The operands cannot be compared; nothing was admitted.
-    IllTyped(IllTyped),
-    /// Pre-route cancellation or semantic-size checks stopped execution.
-    Preflight(PreflightStop),
-    /// Result-retention admission or cancellation stopped execution.
-    Admission(AdmissionResult),
-}
-
-/// Compare two native enum members through the caller's cursor.
-///
-/// Ill-typed operands are refused before any admission. Otherwise one grant
-/// carries the identity-read size (two value occurrences) and retains the
-/// Boolean result (R = 1) at its next-pending slot, as
-/// `evaluate_integer_ordering_native_v2` does for native integers; work stays
-/// with the enclosing span. Composite equality instead leaves retention to
-/// the owning operator.
-#[doc(hidden)]
-#[allow(clippy::result_large_err)]
-pub fn compare_native_enum_v2(
-    operator: ComparisonOperator,
-    left: &NativeEnum,
-    right: &NativeEnum,
-    cursor: &mut Cursor<'_>,
-    next_pending: EventDescriptor,
-) -> Result<Outcome<bool>, NativeEnumV2Error> {
-    if left.declaration != right.declaration
-        || left.count != right.count
-        || left.ordered != right.ordered
-    {
-        return Err(NativeEnumV2Error::IllTyped(IllTyped {
-            cause: IllTypedCause::DistinctEnumDeclarations,
-        }));
-    }
-    if operator.is_ordering() && !left.ordered {
-        return Err(NativeEnumV2Error::IllTyped(IllTyped {
-            cause: IllTypedCause::UnorderedEnumOrdering,
-        }));
-    }
-    let token = match cursor.preflight(GrantRequest {
-        event: cursor.pending().clone(),
-        next_pending,
-        work: 0,
-        results: 1,
-        projection: 0,
-        sizes: alloc::vec![SizeIncrement {
-            kind: LimitKind::ValueOccurrences,
-            amount: 2,
-        }],
-    }) {
-        PreflightOutcome::Ready(token) => token,
-        PreflightOutcome::Stopped(stopped) => return Err(NativeEnumV2Error::Preflight(stopped)),
-    };
-    let holds = operator.holds(left.rank.cmp(&right.rank));
-    match cursor.commit(token) {
-        AdmissionResult::Granted(_) => Ok(Outcome::Completed(holds)),
-        stopped => Err(NativeEnumV2Error::Admission(stopped)),
-    }
-}
-
-#[cfg(test)]
-mod v2_tests {
-    use ix_trace_rs::trace;
-
-    use super::*;
-    use crate::accounting::ScalarLimits;
-    use crate::accounting_v2::{Counter, EventKind, EventLocus, SelectedAccount};
-
-    fn descriptor(ordinal: u64) -> EventDescriptor {
-        EventDescriptor {
-            kind: EventKind::ResultRetention,
-            stream_ordinal: ordinal,
-            phase_block: None,
-            locus: EventLocus::RoutePosition { route: 31, ordinal },
-        }
-    }
-
-    fn account(results: u64, occurrences: u64) -> SelectedAccount {
-        SelectedAccount::new(
-            ScalarLimits {
-                integer_bits: u64::MAX,
-                decimal_digits: u64::MAX,
-                scale_expansion: u64::MAX,
-                text_input_bytes: u64::MAX,
-                text_scalars: u64::MAX,
-                normalized_scalars: u64::MAX,
-                unit_edges: u64::MAX,
-                value_occurrences: occurrences,
-                work_units: 0,
-                result_units: results,
-                projection_bytes: u64::MAX,
-            },
-            descriptor(0),
-        )
-        .expect("valid event")
-    }
-
-    fn member(index: u32, ordered: bool) -> NativeEnum {
-        NativeEnum::from_index(7, ordered, index, 3).expect("in range")
-    }
-
-    /// An enum comparison pays one size grant and one retained result, and no
-    /// work.
-    #[trace("FR-407-AC-1", "FR-418-AC-2")]
-    #[test]
-    fn enum_comparison_retains_one_result_and_no_work() {
-        let mut account = account(1, 2);
-        let result = compare_native_enum_v2(
-            ComparisonOperator::Less,
-            &member(0, true),
-            &member(2, true),
-            &mut account.cursor(),
-            descriptor(1),
-        )
-        .expect("admitted");
-        assert_eq!(result, Outcome::Completed(true));
-        let snapshot = account.cursor().snapshot();
-        assert_eq!(snapshot.consumed(LimitKind::WorkUnits), Some(0));
-        assert_eq!(snapshot.consumed(LimitKind::ResultUnits), Some(1));
-        assert_eq!(snapshot.consumed(LimitKind::ValueOccurrences), Some(2));
-    }
-
-    /// The result is reserved: with R exhausted the denial pays nothing, and
-    /// a size one short denies first.
-    #[trace("FR-407-AC-1", "FR-418-AC-2")]
-    #[test]
-    fn enum_comparison_denials_leave_the_ledger_intact() {
-        let mut account = account(1, 2);
-        let compare = |account: &mut SelectedAccount, ordinal| {
-            compare_native_enum_v2(
-                ComparisonOperator::Equal,
-                &member(1, false),
-                &member(1, false),
-                &mut account.cursor(),
-                descriptor(ordinal),
-            )
-        };
-        assert_eq!(compare(&mut account, 1), Ok(Outcome::Completed(true)));
-        let Err(NativeEnumV2Error::Admission(AdmissionResult::Denied(record))) =
-            compare(&mut account, 2)
-        else {
-            panic!("expected a result denial");
-        };
-        assert_eq!(record.denied.counter, Counter::Results);
-        assert_eq!(
-            account.cursor().snapshot().consumed(LimitKind::ResultUnits),
-            Some(1)
-        );
-
-        let mut short = self::account(1, 1);
-        assert!(matches!(
-            compare(&mut short, 1),
-            Err(NativeEnumV2Error::Preflight(PreflightStop::Denied(_)))
-        ));
-        assert_eq!(
-            short.cursor().snapshot().consumed(LimitKind::ResultUnits),
-            Some(0)
-        );
-    }
-
-    /// Ill-typed operands consume nothing, not even the pending slot.
-    #[trace("FR-407-AC-1")]
-    #[test]
-    fn ill_typed_enum_operands_consume_nothing() {
-        let mut account = account(1, 2);
-        let result = compare_native_enum_v2(
-            ComparisonOperator::Less,
-            &member(0, false),
-            &member(1, false),
-            &mut account.cursor(),
-            descriptor(1),
-        );
-        assert_eq!(
-            result,
-            Err(NativeEnumV2Error::IllTyped(IllTyped {
-                cause: IllTypedCause::UnorderedEnumOrdering
-            }))
-        );
-        assert_eq!(account.cursor().pending().stream_ordinal, 0);
-        assert_eq!(
-            account.cursor().snapshot().consumed(LimitKind::ResultUnits),
-            Some(0)
-        );
-    }
 }

@@ -42,7 +42,7 @@ fn v2_account(work: u64) -> filament_exact::accounting_v2::SelectedAccount {
             ..*meter().limits()
         },
         EventDescriptor {
-            kind: EventKind::StructuralVisit,
+            kind: EventKind::CollectionVisit,
             stream_ordinal: 0,
             phase_block: None,
             locus: EventLocus::Checked(filament_exact::Location::new(
@@ -64,7 +64,7 @@ fn v2_location() -> filament_exact::Location {
 fn v2_pending(location: &filament_exact::Location, ordinal: u64, settlement: bool) -> EventDescriptor {
     use filament_exact::accounting_v2::{EventDescriptor, EventKind, EventLocus};
     EventDescriptor {
-        kind: EventKind::StructuralVisit,
+        kind: EventKind::CollectionVisit,
         stream_ordinal: ordinal,
         phase_block: None,
         locus: if settlement {
@@ -89,6 +89,7 @@ fn v2_node(byte: u8) -> NodeKey {
 }
 
 #[test]
+#[trace("TC-924", "FR-418-AC-2", "FR-418-AC-9")]
 fn v2_composite_equality_admits_reached_child_pairs_and_short_circuits() {
     let left = v2_composite(
         91,
@@ -111,7 +112,6 @@ fn v2_composite_equality_admits_reached_child_pairs_and_short_circuits() {
         &left,
         &equal,
         &mut cursor,
-        &location,
         |ordinal| v2_pending(&location, ordinal, ordinal == 3),
     )
     .expect("nested equality admitted"));
@@ -131,7 +131,6 @@ fn v2_composite_equality_admits_reached_child_pairs_and_short_circuits() {
         &left,
         &mismatch,
         &mut cursor,
-        &location,
         |ordinal| v2_pending(&location, ordinal, ordinal == 1),
     )
     .expect("first child mismatch is a completed comparison"));
@@ -139,6 +138,7 @@ fn v2_composite_equality_admits_reached_child_pairs_and_short_circuits() {
 }
 
 #[test]
+#[trace("TC-924", "FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn v2_repeated_member_comparisons_charge_only_reached_members_and_pairs() {
     let candidate = v2_composite(93, [Value::Integer(Integer::from(7_u64))]);
     let different = v2_composite(93, [Value::Integer(Integer::from(8_u64))]);
@@ -150,7 +150,6 @@ fn v2_repeated_member_comparisons_charge_only_reached_members_and_pairs() {
         &candidate,
         &different,
         &mut cursor,
-        &location,
         |ordinal| v2_pending(&location, ordinal, false),
     )
     .expect("first membership comparison"));
@@ -158,7 +157,6 @@ fn v2_repeated_member_comparisons_charge_only_reached_members_and_pairs() {
         &candidate,
         &same,
         &mut cursor,
-        &location,
         |ordinal| v2_pending(&location, ordinal, ordinal == 4),
     )
     .expect("second membership comparison"));

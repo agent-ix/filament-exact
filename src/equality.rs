@@ -28,19 +28,19 @@
 //! composite against a non-composite, and two composites of one declaration
 //! with different slot counts, still refuse with the checked invariant.
 
-use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
-use crate::accounting_v2::{
-    AdmissionResult, Cursor, EventDescriptor, EventKind, EventLocus, GrantRequest,
-    PreflightOutcome, PreflightStop, SizeIncrement,
+use crate::accounting::v2::{
+    AdmissionResult, Cursor, EventDescriptor, EventKind, GrantRequest, PreflightOutcome,
+    PreflightStop,
 };
+use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
 use crate::integer::Integer;
-use crate::location::Location;
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop};
 use crate::scalar_funding::Failure;
 use crate::value::{FieldValue, Value};
 use crate::value_funding::{permitting, Funding};
 use alloc::vec::Vec;
 use core::cmp::Ordering;
+use core::convert::Infallible;
 use ix_trace_rs::implements;
 
 #[cfg(kani)]
@@ -102,6 +102,30 @@ impl EqualityPlan {
 pub struct EqualityEvaluation {
     equal: bool,
     plan: EqualityPlan,
+}
+
+/// Failure while comparing values through the shared accounting cursor.
+/// Admission stops remain distinct from semantic outcomes and physical errors.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum EqualityV2Error {
+    /// A pre-route stop occurred before the next structural visit.
+    Preflight(PreflightStop),
+    /// A logical denial or cancellation occurred while committing a visit.
+    Admission(AdmissionResult),
+    /// A value pair has undefined semantics.
+    Undefined(crate::Undefined),
+    /// A value pair is malformed under the exact value invariants.
+    Refused(Refusal),
+    /// The exact operation's semantic size or value limit denied the pair.
+    Incomplete(crate::Incomplete),
+    /// A physical workspace allocation or capacity calculation failed.
+    Physical(crate::ValueFundingError<Infallible>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum EqualityAdmissionFailure {
+    Preflight(PreflightStop),
+    Admission(AdmissionResult),
 }
 
 impl EqualityEvaluation {
@@ -185,6 +209,141 @@ pub fn planned_equality_with_plan_with_funding<E>(
         meter,
         &mut Funding::new(before),
     ))
+}
+
+/// Compare two values through the caller's shared accounting cursor.
+///
+/// The caller has already admitted the enclosing span or collection-member
+/// event. The root pair is covered by that event; each subsequently reached
+/// child pair commits one `CollectionVisit` before its comparison. Every
+/// descriptor inherits the checked locus from the cursor's pending event, while
+/// its stream ordinal distinguishes reached pairs. Comparison stops at the
+/// first mismatch, preserving reference order and short-circuit behavior.
+/// The caller supplies the fixed pending descriptor for each successor slot;
+/// this keeps the continuation anchor with the owner that knows what follows
+/// the comparison.
+///
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub fn planned_equality_v2(
+    left: &Value,
+    right: &Value,
+    cursor: &mut Cursor<'_>,
+    mut next_pending: impl FnMut(u64) -> EventDescriptor,
+) -> Result<bool, EqualityV2Error> {
+    let mut no_op_policy = |_| Ok::<(), EqualityAdmissionFailure>(());
+    let mut funding = Funding::new(&mut no_op_policy);
+    let mut admit_child = || admit_structural_visit_v2(cursor, &mut next_pending);
+    match plan_pairs_funded_inner(
+        left,
+        right,
+        LeafRelation::Ordinary,
+        &mut funding,
+        &mut admit_child,
+        true,
+    ) {
+        Ok(plan) => Ok(plan.equal),
+        Err(error) => Err(map_v2_equality_failure(error)),
+    }
+}
+
+/// One Exact-owned collection membership test under v2.
+///
+/// The tested member itself is admitted before comparing the root pair. Any
+/// reached structural child pair is then admitted separately. Float leaves
+/// retain membership's bit-identity relation.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+pub(crate) fn member_equality_v2(
+    candidate: &Value,
+    member: &Value,
+    cursor: &mut Cursor<'_>,
+    mut next_pending: impl FnMut(u64) -> EventDescriptor,
+) -> Result<bool, EqualityV2Error> {
+    admit_structural_visit_v2(cursor, &mut next_pending).map_err(map_v2_equality_funding_error)?;
+    let mut no_op_policy = |_| Ok::<(), EqualityAdmissionFailure>(());
+    let mut funding = Funding::new(&mut no_op_policy);
+    let mut admit_child = || admit_structural_visit_v2(cursor, &mut next_pending);
+    match plan_pairs_funded_inner(
+        member,
+        candidate,
+        LeafRelation::Membership,
+        &mut funding,
+        &mut admit_child,
+        true,
+    ) {
+        Ok(plan) => Ok(plan.equal),
+        Err(error) => Err(map_v2_equality_failure(error)),
+    }
+}
+
+fn map_v2_equality_failure(error: Failure<EqualityAdmissionFailure>) -> EqualityV2Error {
+    match error {
+        Failure::Semantic(Stop::Undefined(reason)) => EqualityV2Error::Undefined(reason),
+        Failure::Semantic(Stop::Refused(reason)) => EqualityV2Error::Refused(reason),
+        Failure::Semantic(Stop::Incomplete(record)) => EqualityV2Error::Incomplete(record),
+        Failure::Funding(error) => map_v2_equality_funding_error(error),
+    }
+}
+
+fn map_v2_equality_funding_error(
+    error: crate::ValueFundingError<EqualityAdmissionFailure>,
+) -> EqualityV2Error {
+    match error {
+        crate::ValueFundingError::Policy(EqualityAdmissionFailure::Preflight(stop)) => {
+            EqualityV2Error::Preflight(stop)
+        }
+        crate::ValueFundingError::Policy(EqualityAdmissionFailure::Admission(result)) => {
+            EqualityV2Error::Admission(result)
+        }
+        crate::ValueFundingError::Allocation { requested } => {
+            EqualityV2Error::Physical(crate::ValueFundingError::Allocation { requested })
+        }
+        crate::ValueFundingError::Capacity { requested } => {
+            EqualityV2Error::Physical(crate::ValueFundingError::Capacity { requested })
+        }
+    }
+}
+
+fn admit_structural_visit_v2(
+    cursor: &mut Cursor<'_>,
+    next_pending: &mut impl FnMut(u64) -> EventDescriptor,
+) -> Result<(), crate::ValueFundingError<EqualityAdmissionFailure>> {
+    let ordinal = cursor.pending().stream_ordinal;
+    let Some(next_ordinal) = ordinal.checked_add(1) else {
+        return Err(crate::ValueFundingError::Policy(
+            EqualityAdmissionFailure::Admission(AdmissionResult::Invalid(
+                crate::accounting::v2::InvalidRequest::OrdinalOverflow,
+            )),
+        ));
+    };
+    let descriptor = EventDescriptor {
+        kind: EventKind::CollectionVisit,
+        stream_ordinal: ordinal,
+        phase_block: None,
+        locus: cursor.pending().locus.clone(),
+    };
+    let next_pending = next_pending(next_ordinal);
+    let request = GrantRequest {
+        event: descriptor,
+        next_pending,
+        work: 1,
+        results: 0,
+        projection: 0,
+        sizes: Vec::new(),
+    };
+    let token = match cursor.preflight(request) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stop) => {
+            return Err(crate::ValueFundingError::Policy(
+                EqualityAdmissionFailure::Preflight(stop),
+            ));
+        }
+    };
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(()),
+        result => Err(crate::ValueFundingError::Policy(
+            EqualityAdmissionFailure::Admission(result),
+        )),
+    }
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -314,6 +473,18 @@ pub(crate) fn plan_pairs_funded<E>(
     relation: LeafRelation,
     funding: &mut Funding<'_, E>,
 ) -> Result<PlannedPairs, Failure<E>> {
+    let mut admit_child = || Ok(());
+    plan_pairs_funded_inner(left, right, relation, funding, &mut admit_child, false)
+}
+
+fn plan_pairs_funded_inner<E>(
+    left: &Value,
+    right: &Value,
+    relation: LeafRelation,
+    funding: &mut Funding<'_, E>,
+    admit_child: &mut impl FnMut() -> Result<(), crate::ValueFundingError<E>>,
+    short_circuit: bool,
+) -> Result<PlannedPairs, Failure<E>> {
     let mut pairs = Integer::zero();
     let mut equal = true;
     let mut pending = Vec::new();
@@ -327,6 +498,9 @@ pub(crate) fn plan_pairs_funded<E>(
         let Some(pair) = pending.pop() else {
             break;
         };
+        if root.is_none() {
+            admit_child()?;
+        }
         let (left, right, relation) = if let Some(root) = root.take() {
             root
         } else {
@@ -346,6 +520,9 @@ pub(crate) fn plan_pairs_funded<E>(
                 ) => {
                     pairs = funding.add(&pairs, &Integer::one())?;
                     equal = false;
+                    if short_circuit {
+                        return Ok(PlannedPairs { pairs, equal });
+                    }
                     continue;
                 }
                 Pair::Values(left, right, relation) | Pair::MapKeys(left, right, relation) => {
@@ -536,6 +713,9 @@ pub(crate) fn plan_pairs_funded<E>(
             }
         };
         equal = fold_equal(equal, leaf);
+        if short_circuit && !equal {
+            return Ok(PlannedPairs { pairs, equal });
+        }
     }
     Ok(PlannedPairs { pairs, equal })
 }
@@ -590,356 +770,6 @@ fn map_entry_matches_funded<'a, E>(
         )?;
     }
     Ok(Some(matches))
-}
-
-/// A cursor-based equality stopped before completing.
-#[doc(hidden)]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum EqualityV2Error {
-    /// Pre-route cancellation or semantic-size checks stopped execution.
-    Preflight(PreflightStop),
-    /// A structural-visit admission, or cancellation, stopped execution.
-    Admission(AdmissionResult),
-    /// The operands are not comparable (a checked invariant or a foreign
-    /// reference); visits paid before the refusal stay paid.
-    Refused(Refusal),
-    /// A checked size or stream ordinal does not fit host counters.
-    SizeOverflow,
-}
-
-/// Evaluate equality through the caller's cursor and return the relation.
-/// See [`planned_equality_with_plan_v2`] for the schedule. No result-retention
-/// (R) grant is issued: the owning operator retains the Boolean through its
-/// own retention event.
-#[doc(hidden)]
-#[allow(clippy::result_large_err)]
-#[implements("FR-418-AC-2")]
-pub fn planned_equality_v2(
-    left: &Value,
-    right: &Value,
-    cursor: &mut Cursor<'_>,
-    location: &Location,
-    pending_for: impl FnMut(u64) -> EventDescriptor,
-) -> Result<bool, EqualityV2Error> {
-    planned_equality_with_plan_v2(left, right, cursor, location, pending_for)
-        .map(|evaluation| evaluation.equal())
-}
-
-/// Evaluate equality through the caller's cursor.
-///
-/// The root pair belongs to the enclosing span. Every further reached pair
-/// (a composite slot, option payload, union payload, collection element or
-/// map key or value) is one admitted `StructuralVisit` of one work unit,
-/// granted when the pair is reached and before it is compared, at the
-/// checked `location`. Leaf comparisons add no work. The walk stops at the
-/// first mismatch, and a mismatch decided by shape (different declaration,
-/// variant, length or map type) never descends. The first visit carries the
-/// equality's size, the smaller operand's occurrence count (S). Map pairs
-/// are visited in key order, so equivalent layouts give the same stop. The
-/// result is not retained here and no result-retention (R) grant is issued:
-/// the owning operator retains the Boolean through its own retention event,
-/// so the last slot named by `pending_for` is the settlement slot.
-///
-/// `pending_for(n)` gives the fixed pending descriptor for stream slot `n`,
-/// the slot after the grant now being made; the last call names the slot at
-/// which the walk settles. The cursor's pending slot at entry is the first
-/// visit's slot.
-///
-/// The returned plan's pair count is the number of pairs tested, root
-/// included; it is smaller than the full plan after a mismatch.
-#[doc(hidden)]
-#[allow(clippy::result_large_err)]
-#[implements("FR-418-AC-2")]
-pub fn planned_equality_with_plan_v2(
-    left: &Value,
-    right: &Value,
-    cursor: &mut Cursor<'_>,
-    location: &Location,
-    pending_for: impl FnMut(u64) -> EventDescriptor,
-) -> Result<EqualityEvaluation, EqualityV2Error> {
-    let occurrences = left.occ().min(right.occ());
-    let occurrences = occurrences.to_u64().ok_or(EqualityV2Error::SizeOverflow)?;
-    let walk = walk_gated_v2(
-        left,
-        right,
-        LeafRelation::Ordinary,
-        cursor,
-        location,
-        pending_for,
-        Some(alloc::vec![SizeIncrement {
-            kind: LimitKind::ValueOccurrences,
-            amount: occurrences,
-        }]),
-    )?;
-    Ok(EqualityEvaluation {
-        equal: walk.equal,
-        plan: EqualityPlan {
-            pair_events: Integer::from(walk.pairs),
-        },
-    })
-}
-
-/// Walk two values, granting one structural visit per reached non-root pair.
-/// `sizes` ride on the first grant.
-#[allow(clippy::result_large_err)]
-pub(crate) fn walk_gated_v2(
-    left: &Value,
-    right: &Value,
-    relation: LeafRelation,
-    cursor: &mut Cursor<'_>,
-    location: &Location,
-    mut pending_for: impl FnMut(u64) -> EventDescriptor,
-    mut sizes: Option<Vec<SizeIncrement>>,
-) -> Result<Walk, EqualityV2Error> {
-    let mut gate = || -> Result<(), EqualityV2Error> {
-        let ordinal = cursor.pending().stream_ordinal;
-        let next_ordinal = ordinal
-            .checked_add(1)
-            .ok_or(EqualityV2Error::SizeOverflow)?;
-        let event = EventDescriptor {
-            kind: EventKind::StructuralVisit,
-            stream_ordinal: ordinal,
-            phase_block: None,
-            locus: EventLocus::Checked(location.clone()),
-        };
-        let next_pending = EventDescriptor {
-            stream_ordinal: next_ordinal,
-            ..pending_for(next_ordinal)
-        };
-        grant_visit(cursor, event, next_pending, sizes.take())
-    };
-    match permitting(|funding| walk_pairs_v2(left, right, relation, funding, &mut gate)) {
-        Ok(walk) => Ok(walk),
-        Err(WalkStop::Gate(error)) => Err(error),
-        Err(WalkStop::Refused(refusal)) => Err(EqualityV2Error::Refused(refusal)),
-    }
-}
-
-#[allow(clippy::result_large_err)]
-pub(crate) fn grant_visit(
-    cursor: &mut Cursor<'_>,
-    event: EventDescriptor,
-    next_pending: EventDescriptor,
-    sizes: Option<Vec<SizeIncrement>>,
-) -> Result<(), EqualityV2Error> {
-    let token = match cursor.preflight(GrantRequest {
-        event,
-        next_pending,
-        work: 1,
-        results: 0,
-        projection: 0,
-        sizes: sizes.unwrap_or_default(),
-    }) {
-        PreflightOutcome::Ready(token) => token,
-        PreflightOutcome::Stopped(stopped) => return Err(EqualityV2Error::Preflight(stopped)),
-    };
-    match cursor.commit(token) {
-        AdmissionResult::Granted(_) => Ok(()),
-        stopped => Err(EqualityV2Error::Admission(stopped)),
-    }
-}
-
-pub(crate) struct Walk {
-    pub(crate) pairs: u64,
-    pub(crate) equal: bool,
-}
-
-enum WalkStop {
-    Gate(EqualityV2Error),
-    Refused(Refusal),
-}
-
-#[cfg(test)]
-std::thread_local! {
-    /// Pairs compared or expanded on this thread, for visit-order tests.
-    static REACHED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-}
-
-/// What reaching one pair decided.
-enum Reached {
-    /// The pair is decided; `true` when its sides are equal.
-    Decided(bool),
-    /// Its children were pushed for later visits.
-    Expanded,
-}
-
-fn walk_pairs_v2(
-    left: &Value,
-    right: &Value,
-    relation: LeafRelation,
-    funding: &mut Funding<'_, core::convert::Infallible>,
-    gate: &mut impl FnMut() -> Result<(), EqualityV2Error>,
-) -> Result<Result<Walk, WalkStop>, crate::ValueFundingError<core::convert::Infallible>> {
-    let mut pending = Vec::new();
-    funding.push(&mut pending, Pair::Values(left, right, relation))?;
-    let mut pairs = 0_u64;
-    let mut equal = true;
-    let mut root = true;
-    while let Some(pair) = pending.pop() {
-        pairs += 1;
-        // The visit is granted before the pair is compared or expanded, so a
-        // denied or cancelled visit leaves no comparison or storage behind.
-        if !root {
-            if let Err(error) = gate() {
-                return Ok(Err(WalkStop::Gate(error)));
-            }
-        }
-        root = false;
-        let reached = match reach_pair_v2(pair, &mut pending, funding) {
-            Ok(reached) => Ok(reached),
-            Err(Failure::Funding(error)) => return Err(error),
-            Err(Failure::Semantic(Stop::Refused(refusal))) => Err(refusal),
-            Err(Failure::Semantic(_)) => unreachable!("pair reaching has no semantic meter"),
-        };
-        match reached {
-            Ok(Reached::Decided(true)) | Ok(Reached::Expanded) => {}
-            Ok(Reached::Decided(false)) => {
-                equal = false;
-                break;
-            }
-            Err(refusal) => return Ok(Err(WalkStop::Refused(refusal))),
-        }
-    }
-    Ok(Ok(Walk { pairs, equal }))
-}
-
-fn reach_pair_v2<'a>(
-    pair: Pair<'a>,
-    pending: &mut Vec<Pair<'a>>,
-    funding: &mut Funding<'_, core::convert::Infallible>,
-) -> Result<Reached, Failure<core::convert::Infallible>> {
-    #[cfg(test)]
-    REACHED.with(|count| count.set(count.get() + 1));
-    let (left, right, relation) = match pair {
-        Pair::Slots(FieldValue::Present(left), FieldValue::Present(right), relation) => {
-            (left, right, relation)
-        }
-        Pair::Slots(FieldValue::Absent, FieldValue::Absent, _)
-        | Pair::Slots(FieldValue::Null, FieldValue::Null, _) => return Ok(Reached::Decided(true)),
-        Pair::Slots(_, _, _) => return Ok(Reached::Decided(false)),
-        Pair::Values(left, right, relation) | Pair::MapKeys(left, right, relation) => {
-            (left, right, relation)
-        }
-    };
-    let invariant = |cause| Failure::Semantic(Stop::Refused(Refusal::CheckedInvariant { cause }));
-    let leaf = match (left, right) {
-        (Value::Float(l), Value::Float(r)) if l.width() == r.width() => match relation {
-            LeafRelation::Ordinary => l.numeric_equal(*r),
-            LeafRelation::Membership => l.bits() == r.bits(),
-        },
-        (Value::Boolean(l), Value::Boolean(r)) => l == r,
-        (Value::Integer(l), Value::Integer(r)) => integer_equal(l, r, funding)?,
-        (Value::Rational(l), Value::Rational(r)) => l.equal_funded(r, funding)?,
-        (Value::Decimal(l), Value::Decimal(r)) => l.numerically_equal_funded(r, funding)?,
-        (Value::Quantity(l), Value::Quantity(r)) if l.unit().equal_funded(r.unit(), funding)? => {
-            l.magnitude().equal_funded(r.magnitude(), funding)?
-        }
-        (Value::Text(l), Value::Text(r)) if l.text_type().profile() == r.text_type().profile() => {
-            retained_text_equal(l.retained(), r.retained(), funding)?
-        }
-        (Value::String(l), Value::String(r)) => funding.bytes(l.as_bytes(), r.as_bytes())?.is_eq(),
-        (Value::Bytes(l), Value::Bytes(r)) => funding.bytes(l, r)?.is_eq(),
-        (Value::JsonObject(l), Value::JsonObject(r)) => funding
-            .bytes(l.canonical_text().as_bytes(), r.canonical_text().as_bytes())?
-            .is_eq(),
-        (Value::Uuid(l), Value::Uuid(r)) => uuid_equal(l, r),
-        (Value::Timestamp(l), Value::Timestamp(r)) => l == r,
-        (Value::Enum(l), Value::Enum(r)) => l.variant().equal_funded(r.variant(), funding)?,
-        (Value::Reference(l), Value::Reference(r)) => {
-            if !l.universe().compare_funded(r.universe(), funding)?.is_eq() {
-                return Err(Failure::Semantic(Stop::Refused(
-                    Refusal::ForeignReference {
-                        required: l.universe().copy_funded(funding)?,
-                        supplied: r.universe().copy_funded(funding)?,
-                    },
-                )));
-            }
-            l.compare_funded(r, funding)?.is_eq()
-        }
-        (Value::ClockReference(l), Value::ClockReference(r)) => funding
-            .bytes(l.text().as_bytes(), r.text().as_bytes())?
-            .is_eq(),
-        (Value::Option(l), Value::Option(r)) => match (l.payload(), r.payload()) {
-            (Some(l), Some(r)) => {
-                funding.push(pending, Pair::Values(l, r, relation))?;
-                return Ok(Reached::Expanded);
-            }
-            (l, r) => l.is_some() == r.is_some(),
-        },
-        (Value::Composite(l), Value::Composite(r))
-            if !l
-                .declaration()
-                .compare_funded(r.declaration(), funding)?
-                .is_eq() =>
-        {
-            false
-        }
-        (Value::Composite(l), Value::Composite(r)) if l.slots().len() == r.slots().len() => {
-            for (l, r) in l.slots().iter().zip(r.slots()).rev() {
-                funding.push(pending, Pair::Slots(l, r, relation))?;
-            }
-            return Ok(Reached::Expanded);
-        }
-        (Value::Union(l), Value::Union(r))
-            if l.declaration()
-                .compare_funded(r.declaration(), funding)?
-                .is_eq() =>
-        {
-            if !l.variant().equal_funded(r.variant(), funding)? {
-                false
-            } else if l.payload().len() != r.payload().len() {
-                return Err(invariant(CheckedInvariantCause::ValueKindMismatch));
-            } else {
-                for (l, r) in l.payload().iter().zip(r.payload()).rev() {
-                    funding.push(pending, Pair::Values(l, r, relation))?;
-                }
-                return Ok(Reached::Expanded);
-            }
-        }
-        (Value::Collection(l), Value::Collection(r)) => {
-            let kind = l.collection_type().kind();
-            if kind != r.collection_type().kind() {
-                return Err(invariant(CheckedInvariantCause::CollectionKindMismatch));
-            }
-            let (l, r) = (l.elements(), r.elements());
-            if l.len() != r.len() {
-                false
-            } else {
-                let element_relation = if kind == crate::collection::CollectionKind::Sequence {
-                    relation
-                } else {
-                    LeafRelation::Membership
-                };
-                for (l, r) in l.iter().zip(r).rev() {
-                    funding.push(pending, Pair::Values(l, r, element_relation))?;
-                }
-                return Ok(Reached::Expanded);
-            }
-        }
-        (Value::Map(l), Value::Map(r)) => {
-            if !l.map_type().equal_funded(r.map_type(), funding)?
-                || l.entries().len() != r.entries().len()
-            {
-                false
-            } else if let Some(matches) =
-                map_entry_matches_funded(l.entries(), r.entries(), relation, funding)?
-            {
-                // Keys are reached before their values.
-                for (left_key, left_value, right_key, right_value) in matches.into_iter().rev() {
-                    funding.push(pending, Pair::Values(left_value, right_value, relation))?;
-                    funding.push(pending, Pair::MapKeys(left_key, right_key, relation))?;
-                }
-                return Ok(Reached::Expanded);
-            } else {
-                false
-            }
-        }
-        (Value::Population(_), Value::Population(_)) => {
-            return Err(invariant(CheckedInvariantCause::PopulationPair));
-        }
-        _ => return Err(invariant(CheckedInvariantCause::ValueKindMismatch)),
-    };
-    Ok(Reached::Decided(leaf))
 }
 
 #[cfg(test)]
@@ -1919,354 +1749,5 @@ mod tests {
                 supplied: right_universe,
             }
         );
-    }
-}
-
-#[cfg(test)]
-mod v2_tests {
-    use alloc::borrow::ToOwned;
-    use ix_trace_rs::trace;
-
-    use super::*;
-    use crate::accounting::ScalarLimits;
-    use crate::accounting_v2::{Counter, DeniedCounter, PreflightStop, SelectedAccount};
-    use crate::collection::{
-        from_admitted, from_admitted_map, CollectionKind, CollectionType, MapType,
-    };
-    use crate::value::ValueType;
-    use crate::{NodeKey, Origin, PathSegment, Role};
-
-    fn location() -> Location {
-        Location::new(
-            NodeKey::new("test", alloc::vec![PathSegment::Text("1".to_owned())], 0).unwrap(),
-            Origin::new(Role::from("equality"), 0),
-        )
-    }
-
-    fn descriptor(ordinal: u64) -> EventDescriptor {
-        EventDescriptor {
-            kind: EventKind::StructuralVisit,
-            stream_ordinal: ordinal,
-            phase_block: None,
-            locus: EventLocus::Checked(location()),
-        }
-    }
-
-    fn account(work: u64, occurrences: u64) -> SelectedAccount {
-        SelectedAccount::new(
-            ScalarLimits {
-                integer_bits: u64::MAX,
-                decimal_digits: u64::MAX,
-                scale_expansion: u64::MAX,
-                text_input_bytes: u64::MAX,
-                text_scalars: u64::MAX,
-                normalized_scalars: u64::MAX,
-                unit_edges: u64::MAX,
-                value_occurrences: occurrences,
-                work_units: work,
-                result_units: u64::MAX,
-                projection_bytes: u64::MAX,
-            },
-            descriptor(0),
-        )
-        .expect("valid first event")
-    }
-
-    fn int(value: i64) -> Value {
-        Value::Integer(value.into())
-    }
-
-    fn seq(items: Vec<Value>) -> Value {
-        from_admitted(
-            CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None),
-            items,
-        )
-    }
-
-    fn nested(rows: &[&[i64]]) -> Value {
-        seq(rows
-            .iter()
-            .map(|row| seq(row.iter().map(|n| int(*n)).collect()))
-            .collect())
-    }
-
-    fn map(entries: &[(&str, i64)]) -> Value {
-        from_admitted_map(
-            MapType::new(ValueType::String, ValueType::Integer, None).unwrap(),
-            entries
-                .iter()
-                .map(|(key, value)| (Value::String((*key).to_owned()), int(*value)))
-                .collect(),
-        )
-        .expect("unique keys")
-    }
-
-    fn run(
-        account: &mut SelectedAccount,
-        left: &Value,
-        right: &Value,
-    ) -> Result<EqualityEvaluation, EqualityV2Error> {
-        planned_equality_with_plan_v2(left, right, &mut account.cursor(), &location(), descriptor)
-    }
-
-    fn work(account: &mut SelectedAccount) -> u64 {
-        account
-            .cursor()
-            .snapshot()
-            .consumed(LimitKind::WorkUnits)
-            .unwrap()
-    }
-
-    fn evaluation(result: Result<EqualityEvaluation, EqualityV2Error>) -> (bool, Integer) {
-        let evaluation = result.expect("admitted");
-        (evaluation.equal(), evaluation.plan().pair_events().clone())
-    }
-
-    /// Nested equal values pay one visit per reached child pair; the root,
-    /// the leaf comparisons and the result add no work.
-    #[trace("FR-418-AC-2")]
-    #[test]
-    fn nested_equal_values_pay_one_visit_per_child_pair() {
-        let value = nested(&[&[1, 2], &[3]]);
-        let mut account = account(5, u64::MAX);
-        let (equal, pairs) = evaluation(run(&mut account, &value, &value.clone()));
-        assert!(equal);
-        assert_eq!(pairs, Integer::from(6_i64));
-        assert_eq!(work(&mut account), 5);
-        assert_eq!(account.cursor().pending().stream_ordinal, 5);
-        assert_eq!(
-            account.cursor().snapshot().consumed(LimitKind::ResultUnits),
-            Some(0)
-        );
-    }
-
-    /// The walk stops at the first mismatch in traversal order.
-    #[trace("FR-418-AC-2")]
-    #[test]
-    fn first_mismatch_stops_the_walk() {
-        let left = nested(&[&[1, 2], &[3]]);
-        let right = nested(&[&[1, 9], &[3]]);
-        let mut account = account(3, u64::MAX);
-        let (equal, pairs) = evaluation(run(&mut account, &left, &right));
-        assert!(!equal);
-        assert_eq!(pairs, Integer::from(4_i64));
-        assert_eq!(work(&mut account), 3);
-    }
-
-    /// A mismatch decided by collection shape descends nowhere.
-    #[trace("FR-418-AC-2")]
-    #[test]
-    fn length_mismatch_is_decided_without_visits() {
-        let mut account = account(0, u64::MAX);
-        let (equal, pairs) = evaluation(run(&mut account, &seq(vec![int(1)]), &seq(vec![])));
-        assert!(!equal);
-        assert_eq!(pairs, Integer::from(1_i64));
-        assert_eq!(work(&mut account), 0);
-        assert_eq!(account.cursor().pending().stream_ordinal, 0);
-    }
-
-    /// A shared sub-structure is visited at every occurrence.
-    #[trace("FR-418-AC-2")]
-    #[test]
-    fn shared_structure_is_paid_per_occurrence() {
-        let shared = seq(vec![int(1), int(2)]);
-        let value = seq(vec![shared.clone(), shared]);
-        let mut account = account(6, u64::MAX);
-        let (equal, _) = evaluation(run(&mut account, &value, &value.clone()));
-        assert!(equal);
-        assert_eq!(work(&mut account), 6);
-    }
-
-    /// One unit short of the visit schedule denies the first unpaid visit and
-    /// keeps the prefix paid.
-    #[trace("FR-418-AC-2")]
-    #[test]
-    fn one_short_visit_denies_and_keeps_prior_spend() {
-        let value = nested(&[&[1, 2], &[3]]);
-        let mut account = account(4, u64::MAX);
-        let denied = run(&mut account, &value, &value.clone()).unwrap_err();
-        let EqualityV2Error::Admission(AdmissionResult::Denied(record)) = denied else {
-            panic!("expected a work denial");
-        };
-        assert_eq!(
-            record.denied,
-            DeniedCounter {
-                counter: Counter::Work,
-                limit: 4,
-                consumed: 4,
-                next: 1,
-            }
-        );
-        assert_eq!(record.event.stream_ordinal, 4);
-        assert_eq!(record.event.kind, EventKind::StructuralVisit);
-        assert_eq!(work(&mut account), 4);
-        assert_eq!(account.cursor().pending().stream_ordinal, 4);
-    }
-
-    /// The smaller operand's occurrence count is the size gate and is checked
-    /// with the first visit, before any work is paid.
-    #[trace("FR-418-AC-2")]
-    #[test]
-    fn occurrence_size_denies_before_work() {
-        let value = nested(&[&[1, 2], &[3]]);
-        let occurrences = value.occ().to_u64().unwrap();
-        let mut account = account(10, occurrences - 1);
-        let denied = run(&mut account, &value, &value.clone()).unwrap_err();
-        assert!(matches!(
-            denied,
-            EqualityV2Error::Preflight(PreflightStop::Denied(_))
-        ));
-        assert_eq!(work(&mut account), 0);
-
-        let mut exact = self::account(10, occurrences);
-        assert!(evaluation(run(&mut exact, &value, &value.clone())).0);
-    }
-
-    /// Operands that differ only in physical entry order stop at the same
-    /// logical event.
-    #[trace("FR-410-AC-1", "FR-418-AC-2")]
-    #[test]
-    fn equivalent_map_layouts_stop_at_the_same_event() {
-        let one = map(&[("a", 1), ("b", 2), ("c", 3)]);
-        let one_shuffled = map(&[("c", 3), ("a", 1), ("b", 2)]);
-        let other = map(&[("a", 1), ("b", 9), ("c", 3)]);
-        let other_shuffled = map(&[("b", 9), ("c", 3), ("a", 1)]);
-        let mut first = account(u64::MAX, u64::MAX);
-        let mut second = self::account(u64::MAX, u64::MAX);
-        let (equal_first, pairs_first) = evaluation(run(&mut first, &one, &other));
-        let (equal_second, pairs_second) =
-            evaluation(run(&mut second, &one_shuffled, &other_shuffled));
-        assert!(!equal_first && !equal_second);
-        assert_eq!(pairs_first, pairs_second);
-        assert_eq!(first.cursor().snapshot(), second.cursor().snapshot());
-        // a-key, a-value, b-key, b-value (mismatch): four visits.
-        assert_eq!(work(&mut first), 4);
-    }
-
-    /// Kind-mismatched operands refuse when reached, after the visit that
-    /// reaches them.
-    #[trace("FR-418-AC-2")]
-    #[test]
-    fn checked_invariant_refuses_after_its_visit() {
-        let left = seq(vec![int(1)]);
-        let right = seq(vec![Value::Boolean(true)]);
-        let mut account = account(1, u64::MAX);
-        let refused = run(&mut account, &left, &right).unwrap_err();
-        assert_eq!(
-            refused,
-            EqualityV2Error::Refused(Refusal::CheckedInvariant {
-                cause: CheckedInvariantCause::ValueKindMismatch
-            })
-        );
-        assert_eq!(work(&mut account), 1);
-    }
-
-    /// The pending descriptor of each next slot comes from the callback.
-    #[trace("FR-418-AC-2")]
-    #[test]
-    fn pending_descriptors_come_from_the_callback() {
-        let value = nested(&[&[1]]);
-        let mut account = account(2, u64::MAX);
-        let mut asked = Vec::new();
-        planned_equality_v2(
-            &value,
-            &value.clone(),
-            &mut account.cursor(),
-            &location(),
-            |ordinal| {
-                asked.push(ordinal);
-                EventDescriptor {
-                    locus: EventLocus::Settlement(location()),
-                    ..descriptor(ordinal)
-                }
-            },
-        )
-        .expect("admitted");
-        assert_eq!(asked, [1, 2]);
-        assert_eq!(
-            account.cursor().pending().locus,
-            EventLocus::Settlement(location())
-        );
-    }
-}
-
-#[cfg(test)]
-mod v2_order_tests {
-    use alloc::borrow::ToOwned;
-    use ix_trace_rs::trace;
-
-    use super::*;
-    use crate::accounting::ScalarLimits;
-    use crate::accounting_v2::{EventLocus, SelectedAccount};
-    use crate::collection::{from_admitted, CollectionKind, CollectionType};
-    use crate::value::ValueType;
-    use crate::{NodeKey, Origin, PathSegment, Role};
-
-    fn location() -> Location {
-        Location::new(
-            NodeKey::new("test", alloc::vec![PathSegment::Text("1".to_owned())], 0).unwrap(),
-            Origin::new(Role::from("equality"), 0),
-        )
-    }
-
-    fn slot(ordinal: u64) -> EventDescriptor {
-        EventDescriptor {
-            kind: EventKind::StructuralVisit,
-            stream_ordinal: ordinal,
-            phase_block: None,
-            locus: EventLocus::Checked(location()),
-        }
-    }
-
-    fn seq(items: Vec<Value>) -> Value {
-        from_admitted(
-            CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None),
-            items,
-        )
-    }
-
-    /// A denied visit has compared and expanded nothing: with W one short,
-    /// only the root and the paid visits' pairs were reached.
-    #[trace("FR-418-AC-2")]
-    #[test]
-    fn denied_visit_leaves_its_pair_uncompared() {
-        let inner = || {
-            seq(vec![
-                Value::Integer(1_i64.into()),
-                Value::Integer(2_i64.into()),
-            ])
-        };
-        let value = seq(vec![inner(), inner()]);
-        let mut account = SelectedAccount::new(
-            ScalarLimits {
-                integer_bits: u64::MAX,
-                decimal_digits: u64::MAX,
-                scale_expansion: u64::MAX,
-                text_input_bytes: u64::MAX,
-                text_scalars: u64::MAX,
-                normalized_scalars: u64::MAX,
-                unit_edges: u64::MAX,
-                value_occurrences: u64::MAX,
-                work_units: 2,
-                result_units: u64::MAX,
-                projection_bytes: u64::MAX,
-            },
-            slot(0),
-        )
-        .unwrap();
-        REACHED.with(|count| count.set(0));
-        let denied = planned_equality_v2(
-            &value,
-            &value.clone(),
-            &mut account.cursor(),
-            &location(),
-            slot,
-        );
-        assert!(matches!(
-            denied,
-            Err(EqualityV2Error::Admission(AdmissionResult::Denied(_)))
-        ));
-        // Root plus the two paid visits; the third visit's pair is not reached.
-        assert_eq!(REACHED.with(core::cell::Cell::get), 3);
     }
 }

@@ -28,6 +28,8 @@ mod normal_form;
 )]
 mod normalize;
 
+pub(crate) use normalize::NormalizedScalar;
+pub(crate) use normalize::MAX_DECOMPOSITION_EXPANSION;
 pub(crate) use normalize::{normalize_funded, NormalizeFailure};
 pub use normalize::{normalize_text, unwind_bound, NormalizeRefusal, NormalizedSize};
 
