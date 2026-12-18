@@ -2474,10 +2474,11 @@ mod tests {
         assert_eq!(cursor.pending(), &next);
 
         let tenth = IeeeValue::binary64(0x3fb9_9999_9999_999a);
+        let two_tenths = IeeeValue::binary64(0x3fc9_9999_9999_999a);
         let mut account = v2_ieee_account(1);
         let mut cursor = account.cursor();
         let refused = evaluate_ieee_v2(
-            IeeeOperation::Add(tenth, tenth),
+            IeeeOperation::Add(tenth, two_tenths),
             RoundingMode::Exact,
             &mut cursor,
             next,
