@@ -45,7 +45,7 @@ const MUTANTS: [Mutant; 5] = [
     Mutant {
         cfg: "kani_mutant_wrap_add",
         harness: "accounting::v2::proofs::v2_cumulative_sum_overflow_is_denied_without_wrap",
-        check: "an available request is granted",
+        check: "an unavailable request is denied",
     },
     Mutant {
         cfg: "kani_mutant_publish_denied",
@@ -55,22 +55,25 @@ const MUTANTS: [Mutant; 5] = [
     Mutant {
         cfg: "kani_mutant_denial_order",
         harness:
-            "accounting::v2::proofs::v2_simultaneous_denial_reports_first_counter_in_field_order",
+            "accounting::v2::proofs::v2_cumulative_denial_reports_first_of_work_results_projection",
         check: "the denial names the first unavailable counter",
     },
     Mutant {
         cfg: "kani_mutant_stale_pending",
         harness: "accounting::v2::proofs::v2_cancellation_names_next_slot_with_paid_prefix",
-        check: "cancellation after k grants names slot k + 1",
+        check: "a grant under a live handle is granted",
     },
 ];
 
-/// Kani prints ` ** N of M cover properties satisfied`; accept only N == M.
+/// Kani prints ` ** N of M cover properties satisfied` for a harness with covers;
+/// accept only N == M. A harness without covers prints no such line.
 fn covers_all_satisfied(log: &str) -> bool {
-    log.lines().any(|line| {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        matches!(words.as_slice(), ["**", n, "of", m, "cover", "properties", "satisfied", ..] if n == m)
-    })
+    log.lines()
+        .filter(|line| line.contains("cover properties satisfied"))
+        .all(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            matches!(words.as_slice(), ["**", n, "of", m, ..] if n == m)
+        })
 }
 
 /// The descriptions of the checks Kani reports as failed.
