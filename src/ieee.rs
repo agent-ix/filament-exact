@@ -825,7 +825,7 @@ pub fn evaluate_ieee_v2<'a, O: Into<IeeeOperand<'a>>>(
     }
     let result = match crate::scalar_funding::split(result) {
         Ok(Ok(result)) => Outcome::Completed(result),
-        Ok(Err(stop)) => Outcome::from_stop(stop),
+        Ok(Err(stop)) => Outcome::from_stop(Err(stop)),
         Err(error) => return Err(IeeeV2Error::Kernel(error)),
     };
     if !matches!(&result, Outcome::Completed(_)) {
