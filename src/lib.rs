@@ -232,8 +232,9 @@ pub use division::{
     divide, divide_with_funding, modulo, modulo_with_funding, DivisionMember, DivisionProfile,
 };
 pub use equality::{
-    plan_equality, planned_equality, planned_equality_v2, planned_equality_with_plan,
-    planned_equality_with_plan_with_funding, EqualityEvaluation, EqualityPlan, EqualityV2Error,
+    plan_equality, planned_equality, planned_equality_v2, planned_equality_v2_with_funding,
+    planned_equality_with_plan, planned_equality_with_plan_with_funding, EqualityEvaluation,
+    EqualityPlan, EqualityV2Error,
 };
 pub use identity::{
     EffectiveId, EmptyMemberName, EmptyObjectIdentity, EmptyVariantName, MemberId, MemberOwner,
@@ -241,8 +242,8 @@ pub use identity::{
 };
 pub use identity_copy::IdentityCopyError;
 pub use ieee::{
-    compare_ieee, compare_ieee_v2, compare_ieee_with_funding, convert_ieee_width,
-    convert_ieee_width_with_funding, evaluate_ieee, evaluate_ieee_v2,
+    compare_ieee, compare_ieee_v2, compare_ieee_v2_with_funding, compare_ieee_with_funding,
+    convert_ieee_width, convert_ieee_width_with_funding, evaluate_ieee, evaluate_ieee_v2,
     evaluate_ieee_with_funding, exact_to_ieee, exact_to_ieee_with_funding,
     ieee_intrinsic_identities, ieee_to_exact, ieee_to_exact_with_funding, ExactScalar, FloatType,
     IeeeComparison, IeeeExact, IeeeExactLoss, IeeeFlag, IeeeFlags, IeeeOperand, IeeeOperation,

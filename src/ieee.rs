@@ -883,6 +883,31 @@ pub fn compare_ieee_v2<'a>(
     cursor: &mut Cursor<'_>,
     next_pending: EventDescriptor,
 ) -> Result<Result<Outcome<bool>, IllTyped>, IeeeV2Error> {
+    compare_ieee_v2_with_funding(comparison, left, right, cursor, next_pending, &mut |_| {
+        Ok::<(), core::convert::Infallible>(())
+    })
+    .map_err(crate::V2Funded::into_accounting)
+}
+
+/// [`compare_ieee_v2`] with the caller's native funding.
+///
+/// `before` sees one `Work { units: 1 }` request on entry, as the Meter route
+/// does before typing the operands, and one more immediately before the
+/// fixed-width comparison, after the pre-route checks. A refusal returns
+/// [`crate::V2Funded::Funding`] with the caller's error unchanged and commits
+/// nothing; the cursor's own stops return [`crate::V2Funded::Accounting`].
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub fn compare_ieee_v2_with_funding<'a, E>(
+    comparison: IeeeComparison,
+    left: impl Into<IeeeOperand<'a>>,
+    right: impl Into<IeeeOperand<'a>>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Result<Outcome<bool>, IllTyped>, crate::V2Funded<E, IeeeV2Error>> {
+    let work = crate::ValueFundingRequest::Work { units: 1 };
+    before(work).map_err(crate::V2Funded::Funding)?;
     let (left, right) = match (ieee_operand(left), ieee_operand(right)) {
         (Ok(left), Ok(right)) => (left, right),
         (Err(error), _) | (_, Err(error)) => return Ok(Err(error)),
@@ -909,8 +934,11 @@ pub fn compare_ieee_v2<'a>(
         ],
     }) {
         PreflightOutcome::Ready(token) => token,
-        PreflightOutcome::Stopped(stopped) => return Err(IeeeV2Error::Preflight(stopped)),
+        PreflightOutcome::Stopped(stopped) => {
+            return Err(crate::V2Funded::Accounting(IeeeV2Error::Preflight(stopped)))
+        }
     };
+    before(work).map_err(crate::V2Funded::Funding)?;
     let value = match comparison {
         IeeeComparison::NumericEqual => match (decode(left), decode(right)) {
             (Class::Nan { .. }, _) | (_, Class::Nan { .. }) => false,
@@ -924,7 +952,7 @@ pub fn compare_ieee_v2<'a>(
     };
     match cursor.commit(token) {
         AdmissionResult::Granted(_) => Ok(Ok(Outcome::Completed(value))),
-        stopped => Err(IeeeV2Error::Admission(stopped)),
+        stopped => Err(crate::V2Funded::Accounting(IeeeV2Error::Admission(stopped))),
     }
 }
 
