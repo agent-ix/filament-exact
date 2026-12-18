@@ -499,7 +499,9 @@ impl<O> IeeeOperation<O> {
 }
 
 /// The IEEE value of a written operand; an exact operand is `ill_typed`.
-fn ieee_operand<'a>(operand: impl Into<IeeeOperand<'a>>) -> Result<IeeeValue, IllTyped> {
+pub(crate) fn ieee_operand<'a>(
+    operand: impl Into<IeeeOperand<'a>>,
+) -> Result<IeeeValue, IllTyped> {
     match operand.into() {
         IeeeOperand::Ieee(value) => Ok(value),
         IeeeOperand::Exact(_) => Err(IllTyped {
@@ -1295,10 +1297,10 @@ impl Format {
 
 /// A finite nonzero operand `(-1)^negative × significand × 2^exponent`.
 #[derive(Clone, Copy, Debug)]
-struct Finite {
-    negative: bool,
-    significand: u64,
-    exponent: i64,
+pub(crate) struct Finite {
+    pub(crate) negative: bool,
+    pub(crate) significand: u64,
+    pub(crate) exponent: i64,
 }
 
 impl Finite {
@@ -1337,14 +1339,14 @@ impl Finite {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Class {
+pub(crate) enum Class {
     Nan { negative: bool, signaling: bool },
     Infinite { negative: bool },
     Zero { negative: bool },
     Finite(Finite),
 }
 
-fn decode(value: IeeeValue) -> Class {
+pub(crate) fn decode(value: IeeeValue) -> Class {
     let format = value.width.format();
     let negative = value.bits & format.sign_mask() != 0;
     // The mask leaves at most eleven bits, so the low two bytes hold the whole
@@ -1393,7 +1395,7 @@ fn same_width(first: IeeeValue, rest: &[IeeeValue]) -> Result<IeeeWidth, IllType
 
 // ---- accounting -------------------------------------------------------------
 
-fn width_bits(width: IeeeWidth) -> u64 {
+pub(crate) fn width_bits(width: IeeeWidth) -> u64 {
     u64::from(width.bits())
 }
 
