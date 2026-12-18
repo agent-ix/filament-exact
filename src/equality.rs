@@ -908,9 +908,10 @@ fn reach_pair_v2<'a>(
             } else if let Some(matches) =
                 map_entry_matches_funded(l.entries(), r.entries(), relation, funding)?
             {
+                // Keys are reached before their values.
                 for (left_key, left_value, right_key, right_value) in matches.into_iter().rev() {
-                    funding.push(pending, Pair::MapKeys(left_key, right_key, relation))?;
                     funding.push(pending, Pair::Values(left_value, right_value, relation))?;
+                    funding.push(pending, Pair::MapKeys(left_key, right_key, relation))?;
                 }
                 return Ok(Reached::Expanded);
             } else {
@@ -1902,5 +1903,280 @@ mod tests {
                 supplied: right_universe,
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod v2_tests {
+    use alloc::borrow::ToOwned;
+    use ix_trace_rs::trace;
+
+    use super::*;
+    use crate::accounting::ScalarLimits;
+    use crate::accounting_v2::{
+        Counter, DeniedCounter, EventLocus, PreflightStop, SelectedAccount,
+    };
+    use crate::collection::{
+        from_admitted, from_admitted_map, CollectionKind, CollectionType, MapType,
+    };
+    use crate::value::ValueType;
+
+    fn limits(work: u64, results: u64, occurrences: u64) -> ScalarLimits {
+        ScalarLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: occurrences,
+            work_units: work,
+            result_units: results,
+            projection_bytes: u64::MAX,
+        }
+    }
+
+    fn descriptor(kind: EventKind, ordinal: u64) -> EventDescriptor {
+        EventDescriptor {
+            kind,
+            stream_ordinal: ordinal,
+            phase_block: None,
+            locus: EventLocus::RoutePosition {
+                route: 21,
+                ordinal: 0,
+            },
+        }
+    }
+
+    fn account(work: u64, results: u64, occurrences: u64) -> SelectedAccount {
+        SelectedAccount::new(
+            limits(work, results, occurrences),
+            descriptor(EventKind::StructuralVisit, 0),
+        )
+        .expect("valid first event")
+    }
+
+    fn after() -> EventDescriptor {
+        descriptor(EventKind::Span, 0)
+    }
+
+    fn int(value: i64) -> Value {
+        Value::Integer(value.into())
+    }
+
+    fn seq(items: Vec<Value>) -> Value {
+        from_admitted(
+            CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None),
+            items,
+        )
+    }
+
+    fn nested(rows: &[&[i64]]) -> Value {
+        seq(rows
+            .iter()
+            .map(|row| seq(row.iter().map(|n| int(*n)).collect()))
+            .collect())
+    }
+
+    fn map(entries: &[(&str, i64)]) -> Value {
+        from_admitted_map(
+            MapType::new(ValueType::String, ValueType::Integer, None).unwrap(),
+            entries
+                .iter()
+                .map(|(key, value)| (Value::String((*key).to_owned()), int(*value)))
+                .collect(),
+        )
+        .expect("unique keys")
+    }
+
+    fn run(
+        account: &mut SelectedAccount,
+        left: &Value,
+        right: &Value,
+    ) -> Result<Outcome<EqualityEvaluation>, EqualityV2Error> {
+        planned_equality_with_plan_v2(left, right, &mut account.cursor(), after())
+    }
+
+    fn consumed(account: &mut SelectedAccount) -> (u64, u64) {
+        let snapshot = account.cursor().snapshot();
+        (
+            snapshot.consumed(LimitKind::WorkUnits).unwrap(),
+            snapshot.consumed(LimitKind::ResultUnits).unwrap(),
+        )
+    }
+
+    fn evaluation(result: Result<Outcome<EqualityEvaluation>, EqualityV2Error>) -> (bool, Integer) {
+        match result.expect("admitted") {
+            Outcome::Completed(evaluation) => {
+                (evaluation.equal(), evaluation.plan().pair_events().clone())
+            }
+            other => panic!("expected completion, got {other:?}"),
+        }
+    }
+
+    /// Nested equal values pay one visit per reached child pair and one
+    /// retained result; the root and leaf comparisons add no work.
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    #[test]
+    fn nested_equal_values_pay_one_visit_per_child_pair() {
+        let value = nested(&[&[1, 2], &[3]]);
+        let mut account = account(5, 1, u64::MAX);
+        let (equal, pairs) = evaluation(run(&mut account, &value, &value.clone()));
+        assert!(equal);
+        assert_eq!(pairs, Integer::from(6_i64));
+        assert_eq!(consumed(&mut account), (5, 1));
+        assert_eq!(
+            account.cursor().pending().kind,
+            EventKind::Span,
+            "the caller's descriptor follows retention"
+        );
+        assert_eq!(account.cursor().pending().stream_ordinal, 6);
+    }
+
+    /// The walk stops at the first mismatch in traversal order.
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    #[test]
+    fn first_mismatch_stops_the_walk() {
+        let left = nested(&[&[1, 2], &[3]]);
+        let right = nested(&[&[1, 9], &[3]]);
+        let mut account = account(3, 1, u64::MAX);
+        let (equal, pairs) = evaluation(run(&mut account, &left, &right));
+        assert!(!equal);
+        assert_eq!(pairs, Integer::from(4_i64));
+        assert_eq!(consumed(&mut account), (3, 1));
+    }
+
+    /// A mismatch decided by collection shape descends nowhere.
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    #[test]
+    fn length_mismatch_is_decided_without_visits() {
+        let mut account = account(0, 1, u64::MAX);
+        let (equal, pairs) = evaluation(run(&mut account, &seq(vec![int(1)]), &seq(vec![])));
+        assert!(!equal);
+        assert_eq!(pairs, Integer::from(1_i64));
+        assert_eq!(consumed(&mut account), (0, 1));
+    }
+
+    /// A shared sub-structure is visited at every occurrence.
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    #[test]
+    fn shared_structure_is_paid_per_occurrence() {
+        let shared = seq(vec![int(1), int(2)]);
+        let value = seq(vec![shared.clone(), shared]);
+        let mut account = account(6, 1, u64::MAX);
+        let (equal, _) = evaluation(run(&mut account, &value, &value.clone()));
+        assert!(equal);
+        assert_eq!(consumed(&mut account), (6, 1));
+    }
+
+    /// One unit short of the visit schedule denies the first unpaid visit and
+    /// keeps the prefix paid.
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    #[test]
+    fn one_short_visit_denies_and_keeps_prior_spend() {
+        let value = nested(&[&[1, 2], &[3]]);
+        let mut account = account(4, 1, u64::MAX);
+        let denied = run(&mut account, &value, &value.clone()).unwrap_err();
+        let EqualityV2Error::Admission(AdmissionResult::Denied(record)) = denied else {
+            panic!("expected a work denial");
+        };
+        assert_eq!(
+            record.denied,
+            DeniedCounter {
+                counter: Counter::Work,
+                limit: 4,
+                consumed: 4,
+                next: 1,
+            }
+        );
+        assert_eq!(record.event.stream_ordinal, 4);
+        assert_eq!(record.event.kind, EventKind::StructuralVisit);
+        assert_eq!(consumed(&mut account), (4, 0));
+    }
+
+    /// Result retention is reserved: when the visits fit but R is exhausted,
+    /// the denial leaves every visit paid and nothing retained.
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    #[test]
+    fn exhausted_result_budget_denies_retention_after_visits() {
+        let value = nested(&[&[1]]);
+        let mut account = account(2, 1, u64::MAX);
+        evaluation(run(&mut account, &value, &value.clone()));
+        let denied = run(&mut account, &value, &value.clone());
+        // Work is exhausted before the second walk's first visit.
+        assert!(matches!(
+            denied,
+            Err(EqualityV2Error::Admission(AdmissionResult::Denied(_)))
+        ));
+        assert_eq!(consumed(&mut account), (2, 1));
+
+        let mut roomy = self::account(10, 0, u64::MAX);
+        let denied = run(&mut roomy, &value, &value.clone()).unwrap_err();
+        let EqualityV2Error::Admission(AdmissionResult::Denied(record)) = denied else {
+            panic!("expected a result denial");
+        };
+        assert_eq!(record.denied.counter, Counter::Results);
+        assert_eq!(record.event.stream_ordinal, 2);
+        assert_eq!(consumed(&mut roomy), (2, 0));
+    }
+
+    /// The smaller operand's occurrence count is the size gate and is checked
+    /// before any work is paid.
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    #[test]
+    fn occurrence_size_denies_before_work() {
+        let value = nested(&[&[1, 2], &[3]]);
+        let occurrences = value.occ().to_u64().unwrap();
+        let mut account = account(10, 1, occurrences - 1);
+        let denied = run(&mut account, &value, &value.clone()).unwrap_err();
+        assert!(matches!(
+            denied,
+            EqualityV2Error::Preflight(PreflightStop::Denied(_))
+        ));
+        assert_eq!(consumed(&mut account), (0, 0));
+
+        let mut exact = self::account(10, 1, occurrences);
+        assert!(evaluation(run(&mut exact, &value, &value.clone())).0);
+    }
+
+    /// Operands that differ only in physical entry order stop at the same
+    /// logical event.
+    #[trace("FR-410-AC-1", "FR-418-AC-2", "FR-418-AC-9")]
+    #[test]
+    fn equivalent_map_layouts_stop_at_the_same_event() {
+        let one = map(&[("a", 1), ("b", 2), ("c", 3)]);
+        let one_shuffled = map(&[("c", 3), ("a", 1), ("b", 2)]);
+        let other = map(&[("a", 1), ("b", 9), ("c", 3)]);
+        let other_shuffled = map(&[("b", 9), ("c", 3), ("a", 1)]);
+        let mut first = account(u64::MAX, 1, u64::MAX);
+        let mut second = self::account(u64::MAX, 1, u64::MAX);
+        let (equal_first, pairs_first) = evaluation(run(&mut first, &one, &other));
+        let (equal_second, pairs_second) =
+            evaluation(run(&mut second, &one_shuffled, &other_shuffled));
+        assert!(!equal_first && !equal_second);
+        assert_eq!(pairs_first, pairs_second);
+        assert_eq!(consumed(&mut first), consumed(&mut second));
+        assert_eq!(first.cursor().snapshot(), second.cursor().snapshot());
+        // a-key, a-value, b-key, b-value (mismatch): four visits.
+        assert_eq!(consumed(&mut first), (4, 1));
+    }
+
+    /// Kind-mismatched operands refuse when reached, after the visit that
+    /// reaches them, and retain nothing.
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    #[test]
+    fn checked_invariant_refuses_after_its_visit() {
+        let left = seq(vec![int(1)]);
+        let right = seq(vec![Value::Boolean(true)]);
+        let mut account = account(1, 1, u64::MAX);
+        let result = run(&mut account, &left, &right).expect("visit admitted");
+        assert!(matches!(
+            result,
+            Outcome::Refused(Refusal::CheckedInvariant {
+                cause: CheckedInvariantCause::ValueKindMismatch
+            })
+        ));
+        assert_eq!(consumed(&mut account), (1, 0));
     }
 }

@@ -212,3 +212,129 @@ pub fn compare_native_enum_v2(
         stopped => Err(NativeEnumV2Error::Admission(stopped)),
     }
 }
+
+#[cfg(test)]
+mod v2_tests {
+    use ix_trace_rs::trace;
+
+    use super::*;
+    use crate::accounting::ScalarLimits;
+    use crate::accounting_v2::{Counter, EventKind, EventLocus, SelectedAccount};
+
+    fn descriptor(ordinal: u64) -> EventDescriptor {
+        EventDescriptor {
+            kind: EventKind::ResultRetention,
+            stream_ordinal: ordinal,
+            phase_block: None,
+            locus: EventLocus::RoutePosition { route: 31, ordinal },
+        }
+    }
+
+    fn account(results: u64, occurrences: u64) -> SelectedAccount {
+        SelectedAccount::new(
+            ScalarLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: occurrences,
+                work_units: 0,
+                result_units: results,
+                projection_bytes: u64::MAX,
+            },
+            descriptor(0),
+        )
+        .expect("valid event")
+    }
+
+    fn member(index: u32, ordered: bool) -> NativeEnum {
+        NativeEnum::from_index(7, ordered, index, 3).expect("in range")
+    }
+
+    /// An enum comparison pays one size grant and one retained result, and no
+    /// work.
+    #[trace("FR-407-AC-1", "FR-418-AC-2", "FR-418-AC-9")]
+    #[test]
+    fn enum_comparison_retains_one_result_and_no_work() {
+        let mut account = account(1, 2);
+        let result = compare_native_enum_v2(
+            ComparisonOperator::Less,
+            &member(0, true),
+            &member(2, true),
+            &mut account.cursor(),
+            descriptor(1),
+        )
+        .expect("admitted");
+        assert_eq!(result, Outcome::Completed(true));
+        let snapshot = account.cursor().snapshot();
+        assert_eq!(snapshot.consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(snapshot.consumed(LimitKind::ResultUnits), Some(1));
+        assert_eq!(snapshot.consumed(LimitKind::ValueOccurrences), Some(2));
+    }
+
+    /// The result is reserved: with R exhausted the denial pays nothing, and
+    /// a size one short denies first.
+    #[trace("FR-407-AC-1", "FR-418-AC-2", "FR-418-AC-9")]
+    #[test]
+    fn enum_comparison_denials_leave_the_ledger_intact() {
+        let mut account = account(1, 2);
+        let compare = |account: &mut SelectedAccount, ordinal| {
+            compare_native_enum_v2(
+                ComparisonOperator::Equal,
+                &member(1, false),
+                &member(1, false),
+                &mut account.cursor(),
+                descriptor(ordinal),
+            )
+        };
+        assert_eq!(compare(&mut account, 1), Ok(Outcome::Completed(true)));
+        let Err(NativeEnumV2Error::Admission(AdmissionResult::Denied(record))) =
+            compare(&mut account, 2)
+        else {
+            panic!("expected a result denial");
+        };
+        assert_eq!(record.denied.counter, Counter::Results);
+        assert_eq!(
+            account.cursor().snapshot().consumed(LimitKind::ResultUnits),
+            Some(1)
+        );
+
+        let mut short = self::account(1, 1);
+        assert!(matches!(
+            compare(&mut short, 1),
+            Err(NativeEnumV2Error::Preflight(PreflightStop::Denied(_)))
+        ));
+        assert_eq!(
+            short.cursor().snapshot().consumed(LimitKind::ResultUnits),
+            Some(0)
+        );
+    }
+
+    /// Ill-typed operands consume nothing, not even the pending slot.
+    #[trace("FR-407-AC-1", "FR-418-AC-9")]
+    #[test]
+    fn ill_typed_enum_operands_consume_nothing() {
+        let mut account = account(1, 2);
+        let result = compare_native_enum_v2(
+            ComparisonOperator::Less,
+            &member(0, false),
+            &member(1, false),
+            &mut account.cursor(),
+            descriptor(1),
+        );
+        assert_eq!(
+            result,
+            Err(NativeEnumV2Error::IllTyped(IllTyped {
+                cause: IllTypedCause::UnorderedEnumOrdering
+            }))
+        );
+        assert_eq!(account.cursor().pending().stream_ordinal, 0);
+        assert_eq!(
+            account.cursor().snapshot().consumed(LimitKind::ResultUnits),
+            Some(0)
+        );
+    }
+}
