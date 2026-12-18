@@ -14,7 +14,7 @@
 //! Reference-identity limits in `crate::value`'s and `crate::key`'s module docs.
 
 use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
-use crate::accounting_v2::{Cursor, EventDescriptor, EventKind};
+use crate::accounting_v2::{Cursor, EventDescriptor};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::decimal::{DecimalType, RoundingMode};
 use crate::identity::UnitId;
@@ -570,37 +570,16 @@ pub fn evaluate_quantity_arithmetic_v2(
     } else {
         RationalArithmetic::Subtract(&left.magnitude, &right.magnitude)
     };
-    let overflow = || QuantityV2Error::Order(RationalV2Error::SizeOverflow);
-    let bits = crate::numeric::rational_arithmetic_bits(arithmetic)
-        .to_u64()
-        .ok_or_else(overflow)?;
-    let grants = Rational::v2_gcd_capacity_bytes(bits)
-        .map(|bytes| bytes.div_ceil(512))
-        .zip(Rational::v2_gcd_work_units(bits))
-        .and_then(|(capacity, work)| capacity.checked_add(work))
-        .ok_or_else(overflow)?;
-    let rational_retention = cursor
-        .pending()
-        .stream_ordinal
-        .checked_add(grants)
-        .and_then(|ordinal| ordinal.checked_add(1))
-        .ok_or_else(overflow)?;
-    let unit_retention = EventDescriptor {
-        kind: EventKind::ResultRetention,
-        stream_ordinal: rational_retention,
-        phase_block: None,
-        locus: cursor.pending().locus.clone(),
-    };
-    let outcome = crate::rational::evaluate_rational_arithmetic_v2(
-        arithmetic,
-        None,
-        cursor,
-        unit_retention,
-        reservation,
-    )?;
+    let outcome =
+        crate::rational::evaluate_quantity_rational_arithmetic_v2(arithmetic, cursor, reservation)?;
     Ok(match outcome {
         Outcome::Completed(magnitude) => {
-            let next_pending = pending_for(rational_retention.checked_add(1).ok_or_else(overflow)?);
+            let next_ordinal = cursor
+                .pending()
+                .stream_ordinal
+                .checked_add(1)
+                .ok_or(QuantityV2Error::Order(RationalV2Error::SizeOverflow))?;
+            let next_pending = pending_for(next_ordinal);
             crate::rational::commit_rational_result_retention(cursor, next_pending)?;
             Outcome::Completed(Quantity::new(magnitude, left.unit.clone()))
         }

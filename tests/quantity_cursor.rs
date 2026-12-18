@@ -337,18 +337,23 @@ fn large_quantity_compare_grants_exact_and_one_short() {
 #[trace("FR-418-AC-2")]
 fn quantity_arithmetic_keeps_both_result_units_and_the_exact_value() {
     let (left, right) = (quantity(small(1, 2), 1), quantity(small(1, 3), 1));
-    let bits = filament_exact::rational_arithmetic_bits(filament_exact::RationalArithmetic::Add(
-        left.magnitude(),
-        right.magnitude(),
-    ))
-    .to_u64()
-    .expect("bounded");
-    let work = Rational::v2_gcd_capacity_bytes(bits)
-        .expect("bounded")
-        .div_ceil(512)
-        + Rational::v2_gcd_work_units(bits).expect("bounded");
+    let b = left
+        .magnitude()
+        .max_part_bits()
+        .max(right.magnitude().max_part_bits());
+    let n = b.div_ceil(32).max(1);
+    let a = 2 * n + 1;
+    let add_limbs = (2 * b).div_ceil(32).max(1);
+    let gcd_bits = 2 * b + 1;
+    let compute = 3 * (a.div_ceil(256) * 2 + (n * n).div_ceil(256))
+        + (5 * add_limbs + 6).div_ceil(256)
+        + Rational::v2_gcd_work_units(gcd_bits).expect("bounded");
+    let capacity = 3 * (4 * a)
+        + 4 * (add_limbs + 1)
+        + Rational::v2_gcd_capacity_bytes(gcd_bits).expect("bounded");
+    let work = capacity.div_ceil(512) + compute;
     let entry = event(
-        EventKind::BulkCapacity(filament_exact::accounting_v2::BulkPhase::RationalGcd),
+        EventKind::BulkCapacity(filament_exact::accounting_v2::BulkPhase::RationalCapacity),
         0,
         Some(0),
     );
@@ -389,6 +394,65 @@ fn quantity_arithmetic_keeps_both_result_units_and_the_exact_value() {
     let (outcome, spent_work, spent_results) = run(0, 0, QuantityArithmetic::Add(&left, &foreign));
     assert!(matches!(outcome, Err(QuantityV2Error::IllTyped(_))));
     assert_eq!((spent_work, spent_results), (Some(0), Some(0)));
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn quantity_arithmetic_minimum_size_has_no_ordinary_schedule() {
+    let magnitude = small(1, 1);
+    let left = quantity(magnitude.clone(), 1);
+    let right = quantity(magnitude, 1);
+    let entry = event(
+        EventKind::BulkCapacity(filament_exact::accounting_v2::BulkPhase::RationalCapacity),
+        0,
+        Some(0),
+    );
+    let mut account = SelectedAccount::new(limits(27, 2), entry).expect("account");
+    let mut cursor = account.cursor();
+    let result = evaluate_quantity_arithmetic_v2(
+        QuantityArithmetic::Add(&left, &right),
+        &mut cursor,
+        after,
+        &mut Permit,
+    )
+    .expect("minimum-size quantity still admits its GCD bulk envelope");
+    assert_eq!(result, Outcome::Completed(quantity(small(2, 1), 1)));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(27));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(2));
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn quantity_arithmetic_denies_the_last_gcd_block_before_kernel_result() {
+    let (left, right) = (quantity(small(1, 2), 1), quantity(small(1, 3), 1));
+    let entry = event(
+        EventKind::BulkCapacity(filament_exact::accounting_v2::BulkPhase::RationalCapacity),
+        0,
+        Some(0),
+    );
+    let mut account = SelectedAccount::new(limits(64, 2), entry).expect("account");
+    let mut cursor = account.cursor();
+    let failure = evaluate_quantity_arithmetic_v2(
+        QuantityArithmetic::Add(&left, &right),
+        &mut cursor,
+        after,
+        &mut Permit,
+    )
+    .expect_err("one short of the aggregate schedule stops before arithmetic");
+    let QuantityV2Error::Arithmetic(filament_exact::RationalArithmeticV2Error::Normalization(
+        RationalV2Error::Admission(AdmissionResult::Denied(denial)),
+    )) = failure
+    else {
+        panic!("the first unavailable grant is the last GCD block");
+    };
+    assert_eq!(
+        denial.event.kind,
+        EventKind::BulkCompute(filament_exact::accounting_v2::BulkPhase::RationalGcd)
+    );
+    assert_eq!(denial.event.phase_block, Some(53));
+    assert_eq!(cursor.pending(), &denial.event);
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(64));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
 }
 
 fn target(min: i64, max: i64, of: u8) -> QuantityResultInterval {

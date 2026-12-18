@@ -25,8 +25,10 @@ pub const POLICY_ID: &str = "filament.value.accounting/v2";
 pub enum BulkPhase {
     /// Additional canonical capacity for the multiply result buffer.
     MultiplyCapacity,
-    /// Additional canonical capacity for rational normalization.
+    /// Aggregate capacity for rational arithmetic intermediates and normalization.
     RationalCapacity,
+    /// Rational addition or subtraction of unreduced cross-products.
+    RationalAddSubtract,
     /// Additional canonical capacity for text normalization.
     TextCapacity,
     /// Initialize A=`n + m + 1` result positions. For canonical u32 digits the
