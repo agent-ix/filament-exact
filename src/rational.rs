@@ -836,16 +836,13 @@ pub fn evaluate_rational_arithmetic_v2(
     if cursor.observe_cancellation().is_some() {
         return Err(RationalV2Error::CancellationObserved.into());
     }
-
-    if cursor.observe_cancellation().is_some() {
-        return Err(RationalV2Error::CancellationObserved.into());
-    }
     // The unreduced parts and the kernel share one guarded reservation, so
     // both poll cancellation and draw on the one granted scratch capacity.
+    let guard_bytes = arithmetic_guard_bytes(operand_bits, capacity_bytes)?;
     let mut guarded = RationalV2Reservation {
         cursor,
         inner: reservation,
-        capacity_bytes,
+        capacity_bytes: guard_bytes,
         requested_bytes: 0,
         since_poll: 0,
         cancelled: false,
@@ -992,11 +989,20 @@ pub(crate) fn commit_rational_result_retention(
     cursor: &mut Cursor<'_>,
     next_pending: EventDescriptor,
 ) -> Result<(), RationalV2Error> {
+    commit_result_retention_units(cursor, next_pending, 1)
+}
+
+#[allow(clippy::result_large_err)]
+fn commit_result_retention_units(
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+    results: u64,
+) -> Result<(), RationalV2Error> {
     let token = match cursor.preflight(GrantRequest {
         event: cursor.pending().clone(),
         next_pending,
         work: 0,
-        results: 1,
+        results,
         projection: 0,
         sizes: alloc::vec::Vec::new(),
     }) {
@@ -1060,7 +1066,9 @@ pub struct RationalOrderV2Schedule {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct OrderStage {
     bulk: bool,
-    capacity_bytes: usize,
+    /// Physical scratch the guarded reservation admits: the reference
+    /// capacity plus the multiply kernel's own scratch. It is not a grant.
+    guard_bytes: usize,
     phases: [(EventKind, u64); 5],
 }
 
@@ -1070,7 +1078,7 @@ enum OrderRetention {
     /// The ordinary schedule's already preflighted retention.
     Token(crate::accounting_v2::PreflightToken),
     /// The bulk schedule's retention, still to be preflighted and committed.
-    Pending(EventDescriptor),
+    Pending(EventDescriptor, u64),
 }
 
 /// Orderings computed under an admitted schedule, before result retention.
@@ -1088,8 +1096,8 @@ impl OrderRun {
                 AdmissionResult::Granted(_) => Ok(()),
                 stopped => Err(RationalV2Error::Admission(stopped)),
             },
-            OrderRetention::Pending(next_pending) => {
-                commit_rational_result_retention(cursor, next_pending)
+            OrderRetention::Pending(next_pending, results) => {
+                commit_result_retention_units(cursor, next_pending, results)
             }
         }
     }
@@ -1122,7 +1130,7 @@ impl Rational {
         pending_for: impl FnOnce(u64) -> EventDescriptor,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Ordering, RationalV2Error> {
-        let run = order_pairs_v2(&[(self, other)], cursor, pending_for, reservation)?;
+        let run = order_pairs_v2(&[(self, other)], cursor, pending_for, reservation, 1)?;
         let ordering = run.orderings[0];
         run.retain(cursor)?;
         Ok(ordering)
@@ -1249,6 +1257,11 @@ impl OrderStage {
             .and_then(|sum| sum.checked_add(updates))
             .ok_or_else(overflow)?;
         let bulk = envelope > 256 || capacity_bytes > 512;
+        let factor_limbs = first.0.max(first.1).max(second.0).max(second.1);
+        let guard_bytes = mul_scratch_bound_bytes(factor_limbs)
+            .and_then(|scratch| scratch.checked_mul(2))
+            .and_then(|scratch| scratch.checked_add(capacity_bytes))
+            .ok_or_else(overflow)?;
         let cross_bits =
             |a: &Integer, b: &Integer| a.magnitude_bits().checked_add(b.magnitude_bits());
         let bits = cross_bits(&left.numerator, &right.denominator)
@@ -1260,7 +1273,7 @@ impl OrderStage {
         Ok((
             Self {
                 bulk,
-                capacity_bytes: usize::try_from(capacity_bytes).map_err(|_| overflow())?,
+                guard_bytes: usize::try_from(guard_bytes).map_err(|_| overflow())?,
                 phases: [
                     (
                         EventKind::BulkCapacity(BulkPhase::MultiplyCapacity),
@@ -1286,14 +1299,40 @@ impl OrderStage {
     }
 }
 
+/// The physical scratch the arithmetic guard admits: the granted gcd capacity
+/// plus the scratch of the (at most three) unreduced cross products.
+fn arithmetic_guard_bytes(
+    operand_bits: u64,
+    capacity_bytes: usize,
+) -> Result<usize, RationalV2Error> {
+    mul_scratch_bound_bytes(operand_bits.div_ceil(32))
+        .and_then(|scratch| scratch.checked_mul(3))
+        .and_then(|scratch| usize::try_from(scratch).ok())
+        .and_then(|scratch| scratch.checked_add(capacity_bytes))
+        .ok_or(RationalV2Error::SizeOverflow)
+}
+
+/// Upper bound on the scratch bytes one `mul_reserved` of factors of at most
+/// `limbs` 32-bit limbs requests. Below the Karatsuba threshold it needs none.
+/// Above it each level needs about four limbs per halved limb and unbalanced
+/// splits need two per factor limb plus the deepest recursion, so eight limbs
+/// per factor limb plus a fixed allowance for the recursion depth bound it.
+fn mul_scratch_bound_bytes(limbs: u64) -> Option<u64> {
+    if limbs < 64 {
+        return Some(0);
+    }
+    limbs.checked_mul(8)?.checked_add(512)?.checked_mul(4)
+}
+
 /// Admit the schedule of `pairs`, then order each pair under it. The result
-/// retention is left for [`OrderRun::retain`], so a caller can refuse first.
+/// retention of `results` units is left for [`OrderRun::retain`], so a caller can refuse first.
 #[allow(clippy::result_large_err)]
 pub(crate) fn order_pairs_v2(
     pairs: &[(&Rational, &Rational)],
     cursor: &mut Cursor<'_>,
     pending_for: impl FnOnce(u64) -> EventDescriptor,
     reservation: &mut (impl Reservation + ?Sized),
+    results: u64,
 ) -> Result<OrderRun, RationalV2Error> {
     let schedule = RationalOrderV2Schedule::for_pairs(pairs)?;
     let bulk = schedule.is_bulk();
@@ -1316,13 +1355,13 @@ pub(crate) fn order_pairs_v2(
             .ok_or(RationalV2Error::SizeOverflow)?,
     );
     let retention = if bulk {
-        OrderRetention::Pending(next_pending)
+        OrderRetention::Pending(next_pending, results)
     } else {
         match cursor.preflight(GrantRequest {
             event: pending,
             next_pending,
             work: 0,
-            results: 1,
+            results,
             projection: 0,
             sizes: schedule.sizes.clone(),
         }) {
@@ -1362,7 +1401,7 @@ fn run_rational_order_kernel(
     let mut guarded = RationalV2Reservation {
         cursor,
         inner: reservation,
-        capacity_bytes: stage.capacity_bytes,
+        capacity_bytes: stage.guard_bytes,
         requested_bytes: 0,
         since_poll: 0,
         cancelled: false,
@@ -1778,6 +1817,14 @@ mod tests {
         }
     }
 
+    struct Permit;
+
+    impl Reservation for Permit {
+        fn reserve(&mut self, _bytes: usize) -> Result<(), ReservationDenied> {
+            Ok(())
+        }
+    }
+
     fn v2_limits() -> crate::ScalarLimits {
         crate::ScalarLimits {
             integer_bits: u64::MAX,
@@ -1862,6 +1909,49 @@ mod tests {
             cursor.snapshot().consumed(crate::LimitKind::ResultUnits),
             Some(0)
         );
+    }
+
+    /// The unreduced cross products of 64- and 128-limb parts, which use the
+    /// multiply kernel's own scratch, fit the arithmetic guard.
+    #[test]
+    #[trace("FR-418-AC-2")]
+    fn v2_arithmetic_guard_admits_karatsuba_cross_products() {
+        for bits in [2047_usize, 2048, 4095, 4096] {
+            let part =
+                |offset: u32| Integer::from_big((num_bigint::BigInt::from(1_u8) << bits) + offset);
+            let left = Rational::new(part(1), part(3)).unwrap();
+            let right = Rational::new(part(5), part(9)).unwrap();
+            let operand_bits = left.max_part_bits().max(right.max_part_bits());
+            let arithmetic_bits = crate::numeric::rational_arithmetic_bits(
+                crate::RationalArithmetic::Add(&left, &right),
+            )
+            .to_u64()
+            .unwrap();
+            let capacity = Rational::v2_gcd_capacity_bytes(arithmetic_bits)
+                .and_then(|bytes| usize::try_from(bytes).ok())
+                .unwrap();
+            let guard = arithmetic_guard_bytes(operand_bits, capacity).unwrap();
+            let mut permit = Permit;
+            let mut account =
+                crate::accounting_v2::SelectedAccount::new(v2_limits(), rational_result_event(0))
+                    .unwrap();
+            let mut cursor = account.cursor();
+            let mut guarded = RationalV2Reservation {
+                cursor: &mut cursor,
+                inner: &mut permit,
+                capacity_bytes: guard,
+                requested_bytes: 0,
+                since_poll: 0,
+                cancelled: false,
+                capacity_exceeded: false,
+            };
+            let parts = rational_arithmetic_parts_reserved(
+                crate::RationalArithmetic::Add(&left, &right),
+                &mut guarded,
+            );
+            assert!(parts.is_ok(), "{bits}: {parts:?}");
+            assert!(!guarded.capacity_exceeded);
+        }
     }
 
     /// `RationalDomain::contains` is exactly the closed

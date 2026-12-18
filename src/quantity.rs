@@ -637,7 +637,8 @@ pub fn admit_quantity_result_v2_schedule(
 /// A quantity in another unit is ill-typed before any grant. Both magnitude
 /// orderings are admitted as one cross-product schedule before either is
 /// computed. A result outside the target is refused with the target before
-/// result retention; an admitted result retains last. `pending_for(n)` names
+/// result retention; an admitted result retains last, as two result units (one
+/// per ordering, as the original charges did). `pending_for(n)` names
 /// the slot `n` after that retention.
 #[doc(hidden)]
 #[implements("FR-418-AC-2", "FR-418-AC-4")]
@@ -662,6 +663,7 @@ pub fn admit_quantity_result_v2(
         cursor,
         pending_for,
         reservation,
+        2,
     )?;
     if run.orderings[0].is_lt() || run.orderings[1].is_gt() {
         return Ok(Outcome::Refused(Refusal::BoundedQuantityOutOfDomain {

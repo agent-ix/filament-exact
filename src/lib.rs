@@ -208,8 +208,7 @@ pub use collection::{
     from_admitted_map_with_funding, from_admitted_small_ints, from_admitted_with_funding,
     inspect_typed_poststate, member_equal, member_equal_v2, member_equal_with_funding,
     CardinalityBound, CollectionKind, CollectionType, CollectionV2Error, CollectionValue,
-    ElementAdmission,
-    EmptyCardinalityBound, MapType, MapValue, NestedMapKey,
+    ElementAdmission, EmptyCardinalityBound, MapType, MapValue, NestedMapKey,
 };
 #[doc(hidden)]
 pub use collection::{form_collection_v2, form_grouped_v2, form_v2};
@@ -317,14 +316,13 @@ pub use quantity::{
     admit_quantity_result, admit_quantity_result_v2, admit_quantity_result_v2_schedule,
     admit_quantity_result_with_funding, compare_quantity, compare_quantity_v2,
     compare_quantity_v2_schedule, evaluate_quantity_arithmetic, evaluate_quantity_arithmetic_v2,
-    QuantityV2Error, BoundedQuantityType, CarriedQuantityType, Quantity,
-    QuantityArithmetic, QuantityCarrier, QuantityResultInterval,
+    BoundedQuantityType, CarriedQuantityType, Quantity, QuantityArithmetic, QuantityCarrier,
+    QuantityResultInterval, QuantityV2Error,
 };
 pub use rational::{
     evaluate_rational_arithmetic_v2, NonPositiveDenominatorBound, Rational,
     RationalArithmeticV2Error, RationalDomain, RationalOrderV2Schedule, RationalReserveError,
-    RationalV2Error,
-    ZeroDenominator,
+    RationalV2Error, ZeroDenominator,
 };
 pub use reference::ObjectReference;
 pub use reservation::{Reservation, ReservationDenied};

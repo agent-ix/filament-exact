@@ -183,8 +183,10 @@ fn large_rational_ordering_grants_exact_and_one_short() {
     let (kind, block) = schedule.first_event();
     assert_ne!(kind, EventKind::ResultRetention);
     assert_eq!(block, Some(0));
-    let work = schedule.grants().expect("bounded") - 1;
-    assert!(work > 2);
+    // Hand-derived for 17- and 16-limb factors: 1 capacity + 1 initialization
+    // + 3 cross-product + 1 finish + 1 comparison block, then the retention.
+    let work = 7;
+    assert_eq!(schedule.grants(), Some(work + 1));
 
     let mut account =
         SelectedAccount::new(limits(work, 1), event(kind, 0, block)).expect("account");
@@ -303,7 +305,8 @@ fn large_quantity_compare_grants_exact_and_one_short() {
     let (left, right) = (quantity(a, 1), quantity(b, 1));
     let schedule = compare_quantity_v2_schedule(&left, &right).expect("schedule");
     let (kind, block) = schedule.first_event();
-    let work = schedule.grants().expect("bounded") - 1;
+    let work = 7;
+    assert_eq!(schedule.grants(), Some(work + 1));
     let expected = oracle(left.magnitude(), right.magnitude()) == Ordering::Less;
     let run = |work: u64| {
         let mut account =
@@ -402,12 +405,29 @@ fn admission_refuses_with_the_target_before_result_retention() {
     let (kind, block) = schedule.first_event();
     assert_eq!(schedule.grants(), Some(1));
 
-    let mut account = SelectedAccount::new(limits(0, 1), event(kind, 0, block)).expect("account");
+    let mut account = SelectedAccount::new(limits(0, 2), event(kind, 0, block)).expect("account");
     let mut cursor = account.cursor();
     let admitted =
         admit_quantity_result_v2(inside, &interval, &mut cursor, after, &mut Permit).expect("ok");
     assert!(matches!(admitted, Outcome::Completed(_)));
-    assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(2));
+
+    // One result unit is one short of the two ordering retentions.
+    let mut account = SelectedAccount::new(limits(0, 1), event(kind, 0, block)).expect("account");
+    let mut cursor = account.cursor();
+    assert!(matches!(
+        admit_quantity_result_v2(
+            quantity(small(5, 1), 1),
+            &interval,
+            &mut cursor,
+            after,
+            &mut Permit
+        ),
+        Err(QuantityV2Error::Order(RationalV2Error::Admission(
+            AdmissionResult::Denied(_)
+        )))
+    ));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
 
     // No result unit is left, yet the refusal still comes: it precedes retention.
     let mut account = SelectedAccount::new(limits(0, 0), event(kind, 0, block)).expect("account");
@@ -424,55 +444,133 @@ fn admission_refuses_with_the_target_before_result_retention() {
 
 #[test]
 #[trace("FR-418-AC-2")]
-fn admission_of_a_large_result_pays_both_orderings_and_denies_one_short() {
-    let (a, _) = large_pair();
+fn admission_of_a_large_result_pays_both_orderings_and_two_result_units() {
+    // Each ordering has the shape of `large_pair`, so costs 7 work blocks.
     let interval = QuantityResultInterval::new(
         unit(1),
-        ratio(&power(512, 0), &power(512, 1)),
-        ratio(&(power(513, 0)), &power(511, 3)),
+        ratio(&power(512, 5), &power(511, 9)),
+        ratio(&power(512, 7), &power(511, 1)),
     );
-    let result = quantity(a, 1);
-    let schedule = admit_quantity_result_v2_schedule(&result, &interval).expect("schedule");
+    let result = || quantity(ratio(&power(512, 1), &power(511, 3)), 1);
+    let schedule = admit_quantity_result_v2_schedule(&result(), &interval).expect("schedule");
     let (kind, block) = schedule.first_event();
-    let work = schedule.grants().expect("bounded") - 1;
-    let single = result
-        .magnitude()
-        .order_v2_schedule(&interval.min().clone())
-        .expect("single")
-        .grants()
-        .expect("bounded")
-        - 1;
-    assert!(work > single);
+    let work = 14;
+    assert_eq!(schedule.grants(), Some(work + 1));
+    let run = |work: u64, results: u64| {
+        let mut account =
+            SelectedAccount::new(limits(work, results), event(kind, 0, block)).expect("account");
+        let mut cursor = account.cursor();
+        let outcome =
+            admit_quantity_result_v2(result(), &interval, &mut cursor, after, &mut Permit);
+        let snapshot = cursor.snapshot();
+        (
+            outcome,
+            snapshot.consumed(LimitKind::WorkUnits),
+            snapshot.consumed(LimitKind::ResultUnits),
+        )
+    };
 
-    let mut account =
-        SelectedAccount::new(limits(work, 1), event(kind, 0, block)).expect("account");
-    let mut cursor = account.cursor();
-    let outcome = admit_quantity_result_v2(
-        quantity(large_pair().0, 1),
-        &interval,
-        &mut cursor,
-        after,
-        &mut Permit,
-    );
+    let (outcome, spent_work, spent_results) = run(work, 2);
+    assert!(matches!(outcome, Ok(Outcome::Completed(_))));
+    assert_eq!((spent_work, spent_results), (Some(work), Some(2)));
+
+    let (outcome, spent_work, spent_results) = run(work, 1);
     assert!(matches!(
         outcome,
-        Ok(Outcome::Completed(_)) | Ok(Outcome::Refused(_))
-    ));
-    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(work));
-
-    let mut account =
-        SelectedAccount::new(limits(work - 1, 1), event(kind, 0, block)).expect("account");
-    let mut cursor = account.cursor();
-    assert!(matches!(
-        admit_quantity_result_v2(result, &interval, &mut cursor, after, &mut Permit),
         Err(QuantityV2Error::Order(RationalV2Error::Admission(
             AdmissionResult::Denied(_)
         )))
     ));
-    assert_eq!(
-        cursor.snapshot().consumed(LimitKind::WorkUnits),
-        Some(work - 1)
-    );
+    assert_eq!((spent_work, spent_results), (Some(work), Some(0)));
+
+    let (outcome, spent_work, spent_results) = run(work - 1, 2);
+    assert!(matches!(
+        outcome,
+        Err(QuantityV2Error::Order(RationalV2Error::Admission(
+            AdmissionResult::Denied(_)
+        )))
+    ));
+    assert_eq!((spent_work, spent_results), (Some(work - 1), Some(0)));
+}
+
+/// `(2^bits + 1) / (2^bits + 3)` against `(2^bits + 5) / (2^bits + 9)`: every
+/// factor is `bits.div_ceil(32)` limbs, past the multiply kernel's Karatsuba
+/// threshold at 64.
+fn limb_pair(bits: usize) -> (Rational, Rational) {
+    (
+        ratio(&power(bits, 1), &power(bits, 3)),
+        ratio(&power(bits, 5), &power(bits, 9)),
+    )
+}
+
+#[test]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
+fn karatsuba_sized_operands_complete_with_exactly_the_reference_grants() {
+    // (bits, hand-derived work blocks for exactly 64 and 128 limbs): capacity + init + cross + finish +
+    // comparison for two products of limbs x limbs.
+    for (bits, work) in [
+        (2047_usize, Some(40_u64)),
+        (2048, None),
+        (4095, Some(141)),
+        (4096, None),
+    ] {
+        let (a, b) = limb_pair(bits);
+        let expected = oracle(&a, &b);
+        let schedule = a.order_v2_schedule(&b).expect("schedule");
+        // 2048 and 4096 bits add a limb to each factor: no hand-derived pin.
+        let work = work.unwrap_or_else(|| schedule.grants().expect("bounded") - 1);
+        assert_eq!(schedule.grants(), Some(work + 1), "{bits} bits");
+        let (kind, block) = schedule.first_event();
+        let run = |work: u64, results: u64| {
+            let mut account = SelectedAccount::new(limits(work, results), event(kind, 0, block))
+                .expect("account");
+            let mut cursor = account.cursor();
+            let rational = a.compare_v2(&b, &mut cursor, after, &mut Permit);
+            let spent = cursor.snapshot().consumed(LimitKind::WorkUnits);
+
+            let mut account = SelectedAccount::new(limits(work, results), event(kind, 0, block))
+                .expect("account");
+            let mut cursor = account.cursor();
+            let compared = compare_quantity_v2(
+                ComparisonOperator::Less,
+                &quantity(ratio(&power(bits, 1), &power(bits, 3)), 1),
+                &quantity(ratio(&power(bits, 5), &power(bits, 9)), 1),
+                &mut cursor,
+                after,
+                &mut Permit,
+            );
+            (rational, spent, compared)
+        };
+        let (rational, spent, compared) = run(work, 1);
+        assert_eq!(rational, Ok(expected), "{bits} bits");
+        assert_eq!(spent, Some(work));
+        assert_eq!(compared, Ok(expected == Ordering::Less));
+        let (rational, spent, _) = run(work - 1, 1);
+        assert!(matches!(
+            rational,
+            Err(RationalV2Error::Admission(AdmissionResult::Denied(_)))
+        ));
+        assert_eq!(spent, Some(work - 1));
+
+        // Admission: the result sits inside an interval of the same shape.
+        let interval = QuantityResultInterval::new(
+            unit(1),
+            ratio(&power(bits, 0), &power(bits, 3)),
+            ratio(&power(bits, 9), &power(bits, 3)),
+        );
+        let result = quantity(ratio(&power(bits, 1), &power(bits, 3)), 1);
+        let schedule = admit_quantity_result_v2_schedule(&result, &interval).expect("schedule");
+        let (kind, block) = schedule.first_event();
+        let grants = schedule.grants().expect("bounded");
+        let mut account =
+            SelectedAccount::new(limits(grants - 1, 2), event(kind, 0, block)).expect("account");
+        let mut cursor = account.cursor();
+        let outcome = admit_quantity_result_v2(result, &interval, &mut cursor, after, &mut Permit);
+        assert!(
+            matches!(outcome, Ok(Outcome::Completed(_))),
+            "{bits} bits: {outcome:?}"
+        );
+    }
 }
 
 #[test]
