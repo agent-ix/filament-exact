@@ -207,9 +207,11 @@ pub use collection::{
     form_grouped_with_funding, form_with_funding, from_admitted, from_admitted_map,
     from_admitted_map_with_funding, from_admitted_small_ints, from_admitted_with_funding,
     inspect_typed_poststate, member_equal, member_equal_with_funding, CardinalityBound,
-    CollectionKind, CollectionType, CollectionValue, ElementAdmission, EmptyCardinalityBound,
-    MapType, MapValue, NestedMapKey,
+    CollectionKind, CollectionType, CollectionV2Error, CollectionValue, ElementAdmission,
+    EmptyCardinalityBound, MapType, MapValue, NestedMapKey,
 };
+#[doc(hidden)]
+pub use collection::{form_collection_v2, form_grouped_v2, form_v2, member_equal_v2};
 pub use comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 pub use decimal::{
     compare_shifted, evaluate_decimal, evaluate_decimal_v2, evaluate_decimal_with_funding,

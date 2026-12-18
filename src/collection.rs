@@ -32,9 +32,14 @@
 
 use alloc::{boxed::Box, vec::Vec};
 use core::cmp::Ordering;
+use core::convert::Infallible;
 use ix_trace_rs::implements;
 
 use crate::accounting::{length_amount, Charge, ChargePoint, LimitKind, Meter, UnitsCharge};
+use crate::accounting_v2::{
+    AdmissionResult, Cursor, EventDescriptor, EventKind, GrantRequest, PreflightOutcome,
+    PreflightStop, PreflightToken, SizeIncrement,
+};
 use crate::equality::{plan_pairs_funded, LeafRelation};
 use crate::integer::Integer;
 use crate::key::compare_membership_keys_funded;
@@ -1289,6 +1294,331 @@ fn member_equal_funded<E>(
         funding,
     )?;
     Ok(plan.equal)
+}
+
+/// A cursor-based collection operation stopped before retaining its result.
+#[doc(hidden)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CollectionV2Error {
+    /// Pre-route cancellation or semantic-size checks stopped execution.
+    Preflight(PreflightStop),
+    /// A visit or result-retention grant was denied, cancelled or invalid.
+    Admission(AdmissionResult),
+    /// A candidate occurrence is outside the declared element type.
+    Construction(ConstructionRefusal),
+    /// A checked size envelope does not fit host counters.
+    SizeOverflow,
+}
+
+/// Run a Meter-free funded step whose only semantic stop is a refusal.
+fn unmetered<T>(
+    operation: impl FnOnce(&mut Funding<'_, Infallible>) -> Result<T, Failure<Infallible>>,
+) -> Result<T, Refusal> {
+    permitting(
+        |funding| match crate::scalar_funding::split(operation(funding))? {
+            Ok(value) => Ok(Ok(value)),
+            Err(Stop::Refused(refusal)) => Ok(Err(refusal)),
+            Err(_) => unreachable!("collection steps without a meter only refuse"),
+        },
+    )
+}
+
+fn visit_event(cursor: &Cursor<'_>, kind: EventKind) -> EventDescriptor {
+    let pending = cursor.pending();
+    EventDescriptor {
+        kind,
+        stream_ordinal: pending.stream_ordinal,
+        phase_block: None,
+        locus: pending.locus.clone(),
+    }
+}
+
+/// The caller's continuation placed directly after the event now pending.
+fn continuation(
+    cursor: &Cursor<'_>,
+    next_pending: &EventDescriptor,
+) -> Result<EventDescriptor, CollectionV2Error> {
+    let ordinal = cursor
+        .pending()
+        .stream_ordinal
+        .checked_add(1)
+        .ok_or(CollectionV2Error::SizeOverflow)?;
+    Ok(EventDescriptor {
+        stream_ordinal: ordinal,
+        ..next_pending.clone()
+    })
+}
+
+/// Internal continuation: another structural visit in the same stream.
+fn next_visit(cursor: &Cursor<'_>) -> Result<EventDescriptor, CollectionV2Error> {
+    continuation(
+        cursor,
+        &EventDescriptor {
+            kind: EventKind::StructuralVisit,
+            stream_ordinal: 0,
+            phase_block: None,
+            locus: cursor.pending().locus.clone(),
+        },
+    )
+}
+
+fn preflight_collection_event(
+    cursor: &mut Cursor<'_>,
+    kind: EventKind,
+    next_pending: EventDescriptor,
+    results: u64,
+    sizes: Vec<SizeIncrement>,
+) -> Result<PreflightToken, CollectionV2Error> {
+    match cursor.preflight(GrantRequest {
+        event: visit_event(cursor, kind),
+        next_pending,
+        work: 0,
+        results,
+        projection: 0,
+        sizes,
+    }) {
+        PreflightOutcome::Ready(token) => Ok(token),
+        PreflightOutcome::Stopped(stopped) => Err(CollectionV2Error::Preflight(stopped)),
+    }
+}
+
+fn commit_collection_event(
+    cursor: &mut Cursor<'_>,
+    token: PreflightToken,
+) -> Result<(), CollectionV2Error> {
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(()),
+        stopped => Err(CollectionV2Error::Admission(stopped)),
+    }
+}
+
+fn occurrence_size(value: &Integer) -> Result<u64, CollectionV2Error> {
+    value.to_u64().ok_or(CollectionV2Error::SizeOverflow)
+}
+
+fn test_member_v2(
+    candidate: &Value,
+    member: &Value,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Result<bool, Refusal>, CollectionV2Error> {
+    let size = occurrence_size(&candidate.occ().max(member.occ()))?;
+    let token = preflight_collection_event(
+        cursor,
+        EventKind::StructuralVisit,
+        next_pending,
+        0,
+        alloc::vec![SizeIncrement {
+            kind: LimitKind::ValueOccurrences,
+            amount: size,
+        }],
+    )?;
+    let equal = unmetered(|funding| {
+        // The retained member owns the required universe.
+        Ok(plan_pairs_funded(member, candidate, LeafRelation::Membership, funding)?.equal)
+    });
+    let Ok(equal) = equal else {
+        return Ok(equal);
+    };
+    commit_collection_event(cursor, token)?;
+    Ok(Ok(equal))
+}
+
+/// One admitted membership test through the caller's cursor: a single
+/// structural visit gated on the larger operand's occurrence count. No
+/// per-leaf operation is charged. `next_pending` supplies the continuation's
+/// kind and locus; its stream ordinal is assigned by this operation.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+pub fn member_equal_v2(
+    candidate: &Value,
+    member: &Value,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Outcome<bool>, CollectionV2Error> {
+    let next = continuation(cursor, &next_pending)?;
+    Ok(match test_member_v2(candidate, member, cursor, next)? {
+        Ok(equal) => Outcome::Completed(equal),
+        Err(refusal) => Outcome::Refused(refusal),
+    })
+}
+
+/// Form caller-admitted occurrences through the caller's cursor. Each tested
+/// member of a set, ordered set or bag is one structural visit, in
+/// retention order with the first equal member short-circuiting the scan;
+/// the bound check and result retention follow as one retention event.
+/// `next_pending` supplies the continuation's kind and locus; its stream
+/// ordinal is assigned after the last event.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+pub fn form_v2(
+    collection_type: &CollectionType,
+    occurrences: Vec<Value>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Outcome<Value>, CollectionV2Error> {
+    let kind = collection_type.kind;
+    let occurrence_count = length_amount(occurrences.len());
+    let elements = if kind == CollectionKind::Sequence {
+        occurrences
+    } else {
+        match coalesce_v2(kind, occurrences, cursor)? {
+            Ok(elements) => elements,
+            Err(refusal) => return Ok(Outcome::Refused(refusal)),
+        }
+    };
+    let count = if kind.is_unique() {
+        length_amount(elements.len())
+    } else {
+        occurrence_count
+    };
+    bound_and_retain_v2(collection_type, elements, count, cursor, next_pending)
+}
+
+/// Form already grouped occurrences through the caller's cursor: no
+/// membership visit, only the bound check and result retention.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+pub fn form_grouped_v2(
+    collection_type: &CollectionType,
+    elements: Vec<Value>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Outcome<Value>, CollectionV2Error> {
+    let count = length_amount(elements.len());
+    bound_and_retain_v2(collection_type, elements, count, cursor, next_pending)
+}
+
+/// Check every occurrence against the exact element type, then [`form_v2`].
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+pub fn form_collection_v2(
+    collection_type: &CollectionType,
+    occurrences: Vec<Value>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Outcome<Value>, CollectionV2Error> {
+    if let Some(index) = occurrences
+        .iter()
+        .position(|value| !admits_element(collection_type, value))
+    {
+        return Err(CollectionV2Error::Construction(ConstructionRefusal {
+            component: Component::Element(index),
+            cause: ConstructionCause::TypeMismatch,
+        }));
+    }
+    form_v2(collection_type, occurrences, cursor, next_pending)
+}
+
+fn coalesce_v2(
+    kind: CollectionKind,
+    occurrences: Vec<Value>,
+    cursor: &mut Cursor<'_>,
+) -> Result<Result<Vec<Value>, Refusal>, CollectionV2Error> {
+    let mut members: Vec<(Value, usize)> = Vec::new();
+    for candidate in occurrences {
+        let mut equal_member = None;
+        for (index, (member, _)) in members.iter().enumerate() {
+            let next = next_visit(cursor)?;
+            match test_member_v2(&candidate, member, cursor, next)? {
+                Ok(true) => {
+                    equal_member = Some(index);
+                    break;
+                }
+                Ok(false) => {}
+                Err(refusal) => return Ok(Err(refusal)),
+            }
+        }
+        match equal_member.and_then(|index| members.get_mut(index)) {
+            Some((_, multiplicity)) => {
+                if kind == CollectionKind::Bag {
+                    *multiplicity = multiplicity.saturating_add(1);
+                }
+            }
+            None => members.push((candidate, 1)),
+        }
+    }
+    let elements = unmetered(|funding| {
+        let mut elements = Vec::new();
+        for (member, multiplicity) in members {
+            for _ in 1..multiplicity {
+                elements.push(member.copy_funded(funding)?);
+            }
+            elements.push(member);
+        }
+        Ok(elements)
+    });
+    Ok(elements)
+}
+
+fn bound_and_retain_v2(
+    collection_type: &CollectionType,
+    mut elements: Vec<Value>,
+    count: u64,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Outcome<Value>, CollectionV2Error> {
+    let kind = collection_type.kind;
+    let next = continuation(cursor, &next_pending)?;
+    // The bound is tested before the retained size or result is requested.
+    drop(preflight_collection_event(
+        cursor,
+        EventKind::ResultRetention,
+        next.clone(),
+        0,
+        alloc::vec![SizeIncrement {
+            kind: LimitKind::ValueOccurrences,
+            amount: count,
+        }],
+    )?);
+    if let Some(bound) = collection_type.bound {
+        if let Some(violation) = bound.violation(count) {
+            return Ok(Outcome::Refused(Refusal::CardinalityOutOfBound {
+                violation,
+                kind,
+                bound,
+                count,
+            }));
+        }
+    }
+    let prepared = unmetered(|funding| {
+        if !kind.is_ordered() {
+            sort_by_key_funded(&mut elements, funding)?;
+        }
+        Ok(elements_occ_funded(&elements, funding)?)
+    });
+    let occ = match prepared {
+        Ok(occ) => occ,
+        Err(refusal) => return Ok(Outcome::Refused(refusal)),
+    };
+    let retained = occurrence_size(&occ)?;
+    let token = preflight_collection_event(
+        cursor,
+        EventKind::ResultRetention,
+        next,
+        retained,
+        alloc::vec![SizeIncrement {
+            kind: LimitKind::ValueOccurrences,
+            amount: retained,
+        }],
+    )?;
+    let collection = unmetered(|funding| {
+        let collection_type = collection_type.copy_funded(funding)?;
+        Ok(Value::Collection(value_arc_funded(
+            CollectionValue {
+                collection_type,
+                elements,
+                occ,
+                drop_frame: None,
+            },
+            funding,
+        )?))
+    });
+    let Ok(value) = collection else {
+        return Ok(Outcome::Refused(collection.err().expect("checked above")));
+    };
+    commit_collection_event(cursor, token)?;
+    Ok(Outcome::Completed(value))
 }
 
 /// Stable ascending canonical order; all index storage is admitted natively.
