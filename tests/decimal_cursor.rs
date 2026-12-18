@@ -684,6 +684,51 @@ fn a_bulk_round_expansion_pays_the_multiply_blocks_once() {
     assert_eq!(denial(&run), (Counter::Work, 28, 28, 1, 32));
 }
 
+/// A scale reduction whose floor division is bulk, with the owner naming only
+/// its own next event: `3^100` (159 bits, 5 limbs, 48 digits) at scale 40
+/// rounded toward zero to scale 38. Five limbs make `D = 3` digits, so a
+/// division is `3 × 10 + 36 × 5 + 64 = 274` updates over `16 × 3 + 8 × 5 + 24 =
+/// 112` bytes: two compute blocks, 2 W, in a pair of `2 + 3 = 5` grants.
+///
+/// Events: census (0, 1), size grant (2), `10^2` (3), the floor pair by 100
+/// (4 to 8, 2 W) with remainder 1, the loss copy (9), the ladder for two over
+/// a limit of 40: a pair that leaves a remainder (10 to 14) and again (15 to
+/// 19), for five the same (20 to 29), the rounded copy (30), the two orders
+/// (31, 32), the census of the quotient (33, 34) and the retention (35). Five
+/// divisions pay 10 W.
+#[test]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
+fn a_bulk_scale_reduction_takes_only_the_ordinal_of_an_opaque_owner_descriptor() {
+    let power = BigInt::from(3).pow(100_u32);
+    let wide = Integer::from_big(BigInt::from(10).pow(50_u32));
+    let ty = DecimalType::new(
+        Integer::zero().sub(&wide),
+        wide,
+        38,
+        38,
+        RoundingMode::TowardZero,
+    )
+    .unwrap();
+    let value = Decimal::new(Integer::from_big(power.clone()), 40);
+    let run = round(&value, &ty, Script::default());
+    assert_eq!(
+        run.paid,
+        Paid {
+            work: 10,
+            results: 1,
+            expansion: 0,
+            pending: 36
+        }
+    );
+    let result = completed(run.result.unwrap());
+    assert_eq!(pair(&result), (Integer::from_big(&power / 100), 38));
+    let loss = result.loss().unwrap();
+    assert_eq!(
+        loss.exact(),
+        Rational::new(Integer::from_big(power), ten_to(40)).unwrap()
+    );
+}
+
 /// Scale reduction of a coefficient shorter than the excess forms no power of
 /// ten: 1 at scale 200000 rounded toward positive to scale zero completes
 /// under a 4096-bit limit, as does the largest scale.

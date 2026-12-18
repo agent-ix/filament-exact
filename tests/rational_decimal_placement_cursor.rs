@@ -1339,6 +1339,46 @@ fn a_huge_denominator_is_denied_before_it_is_factored() {
     ));
 }
 
+/// A multi-limb denominator, with the owner naming only its own next event.
+/// `3^100` is 159 bits in 5 limbs, so each division by it or of it is 274
+/// updates over 112 bytes: two compute blocks, 2 W, in a pair of 5 grants.
+///
+/// 1/3^100 toward zero at two places: the copy of the denominator (0); the
+/// ladder for two divides it once and finds the remainder 1 (1 to 5) and
+/// retries (6 to 10); for five the same (11 to 20); the census of 1 (21, 22);
+/// the size grant (23); `10^2` (24); `1 × 100` (25); the floor pair of 100 by
+/// the denominator (26 to 30); the two copies of the loss (31, 32); the orders
+/// (33, 34); and the retention (35). Five divisions pay 10 W. The quotient is
+/// zero and the whole value is the loss. One work unit short stops on the
+/// second compute block of the last pair, ordinal 28, with 9 W paid.
+#[test]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
+fn a_multi_limb_denominator_takes_only_the_ordinal_of_an_opaque_owner_descriptor() {
+    let denominator = Integer::from_big(BigInt::from(3).pow(100_u32));
+    let value = Rational::new(Integer::one(), denominator).unwrap();
+    let ty = target(-10, 10, 2, 2, RoundingMode::TowardZero);
+    let run = place(&ty, &value, Script::default());
+    assert_eq!(
+        run.paid,
+        Paid {
+            work: 10,
+            results: 1,
+            expansion: 2,
+            pending: 36
+        }
+    );
+    assert_eq!(run.asked.last(), Some(&36));
+    let result = completed(run.result.unwrap());
+    assert_eq!(pair(&result), (int(0), 2));
+    assert_eq!(result.loss().unwrap().exact(), value);
+
+    let run = place(&ty, &value, Script::limits(with(|l| l.work_units = 9)));
+    assert_eq!(denial(&run), (Counter::Work, 9, 9, 1, 28));
+    assert_eq!(run.paid.results, 0);
+    let run = place(&ty, &value, Script::limits(with(|l| l.work_units = 10)));
+    assert!(matches!(run.result, Ok(Outcome::Completed(_))));
+}
+
 // ---------------------------------------------------------------------------
 // One retention, only at the end
 // ---------------------------------------------------------------------------
