@@ -23,7 +23,7 @@ use vstd::prelude::verus_spec;
 use crate::accounting::{Charge, ChargePoint, LimitKind, Meter, UnitsCharge};
 use crate::accounting_v2::{
     AdmissionResult, BulkPhase, Cursor, EventDescriptor, EventKind, EventLocus, GrantRequest,
-    PreflightOutcome, PreflightStop,
+    PreflightOutcome, PreflightStop, SizeIncrement,
 };
 use crate::decimal::Decimal;
 use crate::integer::{Integer, IntegerInterval};
@@ -301,6 +301,19 @@ fn integer_arithmetic_charge(operation: IntegerArithmetic<'_>) -> Charge {
     integer_bit_sum_charge(left, right)
 }
 
+fn integer_arithmetic_size(operation: IntegerArithmetic<'_>) -> Option<u64> {
+    match operation {
+        IntegerArithmetic::Add(left, right) | IntegerArithmetic::Subtract(left, right) => left
+            .magnitude_bits()
+            .max(right.magnitude_bits())
+            .checked_add(1),
+        IntegerArithmetic::Multiply(left, right) => left
+            .magnitude_bits()
+            .checked_add(right.magnitude_bits()),
+        IntegerArithmetic::Negate(operand) => Some(operand.magnitude_bits()),
+    }
+}
+
 // Two u64 bit counts sum to at most 2^65 - 2, exactly representable in i128.
 // Widen before addition; oversized amounts remain exact requests to the Meter.
 fn integer_bit_sum_charge(left: u64, right: u64) -> Charge {
@@ -406,6 +419,105 @@ pub enum IntegerV2Error {
     SizeOverflow,
     /// Physical polling width must be in 1..=256.
     InvalidPhysicalChunkWidth,
+    /// This operation does not fit the checked-native path and requires its
+    /// size-derived arbitrary-precision schedule.
+    NativeFallbackRequired,
+    /// The checked-native result is outside the declared result domain.
+    DomainRefused,
+}
+
+fn commit_v2_result_retention(
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+    sizes: Vec<SizeIncrement>,
+) -> Result<(), IntegerV2Error> {
+    let request = GrantRequest {
+        event: cursor.pending().clone(),
+        next_pending,
+        work: 0,
+        results: 1,
+        projection: 0,
+        sizes,
+    };
+    let token = match cursor.preflight(request) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stopped) => return Err(IntegerV2Error::Preflight(stopped)),
+    };
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(()),
+        stopped => Err(IntegerV2Error::Admission(stopped)),
+    }
+}
+
+/// Apply a Boolean connective under the session accounting cursor.
+/// The enclosing span pays ordinary Boolean work; this commits only result
+/// retention and performs no routine W debit.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub fn evaluate_boolean_v2(
+    connective: BooleanConnective,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<bool, IntegerV2Error> {
+    let result = match connective {
+        BooleanConnective::And(left, right) => left && right,
+        BooleanConnective::Or(left, right) => left || right,
+        BooleanConnective::Implies(left, right) => !left || right,
+        BooleanConnective::Not(operand) => !operand,
+    };
+    commit_v2_result_retention(cursor, next_pending, Vec::new())?;
+    Ok(result)
+}
+
+/// Evaluate a checked-native integer operation under the session accounting
+/// cursor. The caller supplies the fixed continuation descriptor. Unsupported
+/// native widths are handed to the operation's size-derived reference path.
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+pub fn evaluate_integer_arithmetic_native_v2(
+    operation: IntegerArithmetic<'_>,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Integer, IntegerV2Error> {
+    let result = match operation {
+        IntegerArithmetic::Add(left, right) => left
+            .native()
+            .zip(right.native())
+            .and_then(|(left, right)| left.checked_add(right)),
+        IntegerArithmetic::Subtract(left, right) => left
+            .native()
+            .zip(right.native())
+            .and_then(|(left, right)| left.checked_sub(right)),
+        IntegerArithmetic::Multiply(left, right) => left
+            .native()
+            .zip(right.native())
+            .and_then(|(left, right)| left.checked_mul(right)),
+        IntegerArithmetic::Negate(value) => value.native().and_then(i128::checked_neg),
+    }
+    .map(Integer::from)
+    .ok_or(IntegerV2Error::NativeFallbackRequired)?;
+
+    if bound.is_some_and(|domain| !domain.contains(&result)) {
+        return Err(IntegerV2Error::DomainRefused);
+    }
+
+    let input_bits = match operation {
+        IntegerArithmetic::Add(left, right)
+        | IntegerArithmetic::Subtract(left, right)
+        | IntegerArithmetic::Multiply(left, right) => {
+            left.magnitude_bits().max(right.magnitude_bits())
+        }
+        IntegerArithmetic::Negate(value) => value.magnitude_bits(),
+    };
+    let arithmetic_bits = integer_arithmetic_size(operation).ok_or(IntegerV2Error::SizeOverflow)?;
+    commit_v2_result_retention(
+        cursor,
+        next_pending,
+        alloc::vec![SizeIncrement {
+            kind: LimitKind::IntegerBits,
+            amount: input_bits.max(arithmetic_bits),
+        }],
+    )?;
+    Ok(result)
 }
 
 /// Evaluate an integer product under the hidden v2 policy.
@@ -1126,11 +1238,75 @@ mod tests {
         (account, location)
     }
 
+    fn v2_result_cursor(work: u64, results: u64) -> SelectedAccount {
+        let mut limits = v2_limits(work);
+        limits.result_units = results;
+        SelectedAccount::new(
+            limits,
+            EventDescriptor {
+                kind: EventKind::ResultRetention,
+                stream_ordinal: 0,
+                phase_block: None,
+                locus: EventLocus::Checked(v2_location()),
+            },
+        )
+        .expect("valid result-retention event")
+    }
+
+    fn v2_next_result_event() -> EventDescriptor {
+        EventDescriptor {
+            kind: EventKind::Span,
+            stream_ordinal: 1,
+            phase_block: None,
+            locus: EventLocus::Checked(v2_location()),
+        }
+    }
+
     fn limb_sized_integer(limbs: usize) -> (Integer, num_bigint::BigInt) {
         use num_traits::One;
 
         let value = (num_bigint::BigInt::one() << (limbs * 32)) - 1_u32;
         (Integer::from_big(value.clone()), value)
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn checked_native_integer_v2_uses_size_preflight_and_no_work_debit() {
+        let left = Integer::from(2_i64);
+        let right = Integer::from(3_i64);
+        let mut account = v2_result_cursor(0, 1);
+        let mut cursor = account.cursor();
+
+        let result = evaluate_integer_arithmetic_native_v2(
+            IntegerArithmetic::Add(&left, &right),
+            None,
+            &mut cursor,
+            v2_next_result_event(),
+        )
+        .expect("native add admitted");
+
+        assert_eq!(result, Integer::from(5_i64));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::IntegerBits), Some(3));
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn boolean_v2_retains_result_without_work_debit() {
+        let mut account = v2_result_cursor(0, 1);
+        let mut cursor = account.cursor();
+
+        let result = evaluate_boolean_v2(
+            BooleanConnective::Implies(true, false),
+            &mut cursor,
+            v2_next_result_event(),
+        )
+        .expect("Boolean result retained");
+
+        assert!(!result);
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
     }
 
     #[test]
