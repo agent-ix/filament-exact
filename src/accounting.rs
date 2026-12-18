@@ -1576,6 +1576,8 @@ pub struct Meter {
     counters: Counters,
     charge_accounting: Option<ChargeAccounting>,
     charge_capture: Option<ChargeCapture>,
+    #[cfg(feature = "meter-profile")]
+    charge_profile: Option<MeterChargeProfileState>,
     /// The handle every charge polls, when the caller gave one.
     cancel: Option<Cancel>,
     #[cfg(feature = "test-support")]
@@ -1584,6 +1586,91 @@ pub struct Meter {
     pending_admission: Option<AdmittedCharge>,
     #[cfg(feature = "test-support")]
     charge_log_truncated: bool,
+}
+
+/// Scope assigned to subsequent charges in an active meter profile.
+#[cfg(feature = "meter-profile")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MeterProfileScope {
+    /// Charge work outside the native generated-function call.
+    Entry,
+    /// Charge work performed inside a kernel shim.
+    Shim,
+    /// Charge work inside the native call but outside a measured shim.
+    /// This makes the four-bucket profile incomplete unless that call path is
+    /// separately classified by the caller.
+    Native,
+}
+
+/// Fixed-size totals collected by opt-in meter charge profiling.
+#[cfg(feature = "meter-profile")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MeterChargeProfile {
+    /// Elapsed caller-clock ticks attributed to entry scope.
+    pub entry_elapsed_ticks: u64,
+    /// Elapsed caller-clock ticks attributed to shim scope.
+    pub shim_elapsed_ticks: u64,
+    /// Complete charge intervals attributed to entry scope.
+    pub entry_charges: u64,
+    /// Complete charge intervals attributed to shim scope.
+    pub shim_charges: u64,
+    /// Elapsed ticks attributed to native code outside a measured shim.
+    pub native_elapsed_ticks: u64,
+    /// Charge intervals attributed to native code outside a measured shim.
+    pub native_charges: u64,
+    /// Clock readings that moved backwards.
+    pub clock_regressions: u64,
+    /// Elapsed-tick or charge-count accumulation overflows.
+    pub accumulator_overflows: u64,
+    /// False after timing anomalies or an unclassified native-scope charge.
+    pub complete: bool,
+}
+
+#[cfg(feature = "meter-profile")]
+impl Default for MeterChargeProfile {
+    fn default() -> Self {
+        Self {
+            entry_elapsed_ticks: 0,
+            shim_elapsed_ticks: 0,
+            entry_charges: 0,
+            shim_charges: 0,
+            native_elapsed_ticks: 0,
+            native_charges: 0,
+            clock_regressions: 0,
+            accumulator_overflows: 0,
+            complete: true,
+        }
+    }
+}
+
+#[cfg(feature = "meter-profile")]
+#[derive(Clone, Copy, Debug)]
+struct MeterChargeProfileState {
+    clock: fn() -> u64,
+    scope: MeterProfileScope,
+    last_reading: Option<u64>,
+    totals: MeterChargeProfile,
+}
+
+#[cfg(feature = "meter-profile")]
+impl PartialEq for MeterChargeProfileState {
+    fn eq(&self, other: &Self) -> bool {
+        core::ptr::fn_addr_eq(self.clock, other.clock)
+            && self.scope == other.scope
+            && self.last_reading == other.last_reading
+            && self.totals == other.totals
+    }
+}
+
+#[cfg(feature = "meter-profile")]
+impl Eq for MeterChargeProfileState {}
+
+#[cfg(feature = "meter-profile")]
+#[derive(Clone, Copy)]
+struct MeterChargeProfileStart {
+    clock: fn() -> u64,
+    scope: MeterProfileScope,
+    started: u64,
 }
 
 /// The fixed-size state a [`Meter`] charges against.
@@ -1631,6 +1718,8 @@ impl Meter {
             },
             charge_accounting: None,
             charge_capture: None,
+            #[cfg(feature = "meter-profile")]
+            charge_profile: None,
             cancel: None,
             #[cfg(feature = "test-support")]
             admitted: Vec::new(),
@@ -1638,6 +1727,118 @@ impl Meter {
             pending_admission: None,
             #[cfg(feature = "test-support")]
             charge_log_truncated: false,
+        }
+    }
+
+    /// Start or reset charge timing with a caller-supplied `no_std` clock.
+    /// The clock must be monotonic, nonpanicking and use one fixed tick unit.
+    /// It is called twice for each charge from the lowest meter entrypoint,
+    /// after caller request conversion/delegation. The measured interval
+    /// includes funded bookkeeping, accounting, capture and refusal handling.
+    /// Profiling is inactive by default and stores only fixed-size state.
+    #[cfg(feature = "meter-profile")]
+    #[implements("FR-421-AC-1")]
+    pub fn enable_charge_profile(&mut self, clock: fn() -> u64) {
+        self.charge_profile = Some(MeterChargeProfileState {
+            clock,
+            scope: MeterProfileScope::Entry,
+            last_reading: None,
+            totals: MeterChargeProfile::default(),
+        });
+    }
+
+    /// Select the scope for subsequent charges while profiling is active.
+    #[cfg(feature = "meter-profile")]
+    #[implements("FR-421-AC-3")]
+    pub fn set_charge_profile_scope(&mut self, scope: MeterProfileScope) {
+        if let Some(profile) = &mut self.charge_profile {
+            profile.scope = scope;
+        }
+    }
+
+    /// Return and clear the current profile interval, keeping profiling active.
+    #[cfg(feature = "meter-profile")]
+    #[implements("FR-421-AC-3")]
+    pub fn take_charge_profile(&mut self) -> Option<MeterChargeProfile> {
+        self.charge_profile
+            .as_mut()
+            .map(|profile| core::mem::replace(&mut profile.totals, MeterChargeProfile::default()))
+    }
+
+    /// Return the final profile interval and disable profiling.
+    #[cfg(feature = "meter-profile")]
+    #[implements("FR-421-AC-3")]
+    pub fn disable_charge_profile(&mut self) -> Option<MeterChargeProfile> {
+        self.charge_profile.take().map(|profile| profile.totals)
+    }
+
+    #[cfg(feature = "meter-profile")]
+    #[implements("FR-421-AC-1", "FR-421-AC-3")]
+    fn profile_charge_start(&mut self) -> Option<MeterChargeProfileStart> {
+        let clock = self.charge_profile.as_ref()?.clock;
+        let started = clock();
+        let profile = self.charge_profile.as_mut()?;
+        if profile
+            .last_reading
+            .is_some_and(|previous| started < previous)
+        {
+            profile.totals.complete = false;
+            profile.totals.clock_regressions = profile.totals.clock_regressions.saturating_add(1);
+        }
+        profile.last_reading = Some(started);
+        Some(MeterChargeProfileStart {
+            clock,
+            scope: profile.scope,
+            started,
+        })
+    }
+
+    #[cfg(feature = "meter-profile")]
+    #[implements("FR-421-AC-1", "FR-421-AC-3")]
+    fn profile_charge_finish(&mut self, started: Option<MeterChargeProfileStart>) {
+        let Some(started) = started else { return };
+        let finished = (started.clock)();
+        let Some(profile) = &mut self.charge_profile else {
+            return;
+        };
+        if finished < started.started {
+            profile.totals.complete = false;
+            profile.totals.clock_regressions = profile.totals.clock_regressions.saturating_add(1);
+            profile.last_reading = Some(finished);
+            return;
+        }
+        profile.last_reading = Some(finished);
+        let elapsed = finished - started.started;
+        let (elapsed_total, charge_total) = match started.scope {
+            MeterProfileScope::Entry => (
+                &mut profile.totals.entry_elapsed_ticks,
+                &mut profile.totals.entry_charges,
+            ),
+            MeterProfileScope::Shim => (
+                &mut profile.totals.shim_elapsed_ticks,
+                &mut profile.totals.shim_charges,
+            ),
+            MeterProfileScope::Native => {
+                profile.totals.complete = false;
+                (
+                    &mut profile.totals.native_elapsed_ticks,
+                    &mut profile.totals.native_charges,
+                )
+            }
+        };
+        match (
+            elapsed_total.checked_add(elapsed),
+            charge_total.checked_add(1),
+        ) {
+            (Some(elapsed), Some(charges)) => {
+                *elapsed_total = elapsed;
+                *charge_total = charges;
+            }
+            _ => {
+                profile.totals.complete = false;
+                profile.totals.accumulator_overflows =
+                    profile.totals.accumulator_overflows.saturating_add(1);
+            }
         }
     }
 
@@ -1801,10 +2002,10 @@ impl Meter {
     /// path is unnecessary.
     ///
     /// The borrow is exclusive and valid only for its Rust lifetime. The cell
-    /// is unavailable while a scope, capture, cancellation handle or injected
-    /// denial is active, and in `test-support` builds where every admission is
-    /// retained in the diagnostic log.
-    #[implements("FR-359-AC-22")]
+    /// is unavailable while a scope, capture, cancellation handle, injected
+    /// denial or meter profile is active, and in `test-support` builds where
+    /// every admission is retained in the diagnostic log.
+    #[implements("FR-359-AC-22", "FR-421-AC-2")]
     pub fn cell_mut(&mut self) -> Option<&mut MeterCell> {
         #[cfg(feature = "test-support")]
         {
@@ -1813,11 +2014,22 @@ impl Meter {
 
         #[cfg(not(feature = "test-support"))]
         {
+            let profile_active = {
+                #[cfg(feature = "meter-profile")]
+                {
+                    self.charge_profile.is_some()
+                }
+                #[cfg(not(feature = "meter-profile"))]
+                {
+                    false
+                }
+            };
             if self.work_scope.is_some()
                 || self.charge_accounting.is_some()
                 || self.charge_capture.is_some()
                 || self.cancel.is_some()
                 || self.counters.denial.is_some()
+                || profile_active
             {
                 None
             } else {
@@ -1923,25 +2135,38 @@ impl Meter {
     /// **`pub`**, so a caller outside this crate can charge its own `meter`
     /// parameter through this method, its one real
     /// cross-crate caller for that purpose.
-    #[implements("FR-359-AC-21")]
+    #[implements("FR-359-AC-21", "FR-421-AC-2")]
     pub fn charge(&mut self, charge: Charge) -> Result<(), Incomplete> {
         let units = UnitsCharge::from_charge(&charge);
         #[cfg(not(feature = "test-support"))]
-        if self.work_scope.is_none()
-            && self.charge_accounting.is_none()
-            && self.charge_capture.is_none()
-            && self.cancel.is_none()
-            && self.counters.denial.is_none()
         {
-            if let Some(units) = units {
-                if self.counters.cell.try_charge(
-                    units.work,
-                    units.results,
-                    0,
-                    units.first,
-                    units.second,
-                ) {
-                    return Ok(());
+            let profile_inactive = {
+                #[cfg(feature = "meter-profile")]
+                {
+                    self.charge_profile.is_none()
+                }
+                #[cfg(not(feature = "meter-profile"))]
+                {
+                    true
+                }
+            };
+            if self.work_scope.is_none()
+                && self.charge_accounting.is_none()
+                && self.charge_capture.is_none()
+                && self.cancel.is_none()
+                && self.counters.denial.is_none()
+                && profile_inactive
+            {
+                if let Some(units) = units {
+                    if self.counters.cell.try_charge(
+                        units.work,
+                        units.results,
+                        0,
+                        units.first,
+                        units.second,
+                    ) {
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -1966,7 +2191,7 @@ impl Meter {
 
     /// Admit native charge metadata and storage through the original callback,
     /// retaining the original semantic Incomplete separately from funding.
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-421-AC-2")]
     pub fn charge_with_funding<E>(
         &mut self,
         charge: Charge,
@@ -1975,35 +2200,42 @@ impl Meter {
         Self::incomplete_only(self.charge_funded(charge, &mut Funding::new(before)))
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-421-AC-2")]
     pub(crate) fn charge_funded<E>(
         &mut self,
         charge: Charge,
         funding: &mut Funding<'_, E>,
     ) -> Result<(), Failure<E>> {
-        funding.work(1)?;
-        let request = self.capture_request_funded(&charge, funding)?;
-        let result = match UnitsCharge::from_charge(&charge) {
-            Some(units) => self.charge_units_inner(units),
-            None => {
-                let point = charge.point;
-                let general = charge.into_general();
-                if let Some(consumed) = self.injected_denial(point) {
-                    Err(Incomplete {
-                        limit_kind: LimitKind::WorkUnits,
-                        limit: consumed,
-                        consumed,
-                        next_charge: general.work_units.into_integer(),
-                        charge_point: point,
-                    })
-                } else {
-                    self.charge_general_funded(point, general, funding)?
+        #[cfg(feature = "meter-profile")]
+        let profile_started = self.profile_charge_start();
+        let result = (|| {
+            funding.work(1)?;
+            let request = self.capture_request_funded(&charge, funding)?;
+            let result = match UnitsCharge::from_charge(&charge) {
+                Some(units) => self.charge_units_inner(units),
+                None => {
+                    let point = charge.point;
+                    let general = charge.into_general();
+                    if let Some(consumed) = self.injected_denial(point) {
+                        Err(Incomplete {
+                            limit_kind: LimitKind::WorkUnits,
+                            limit: consumed,
+                            consumed,
+                            next_charge: general.work_units.into_integer(),
+                            charge_point: point,
+                        })
+                    } else {
+                        self.charge_general_funded(point, general, funding)?
+                    }
                 }
-            }
-        };
-        self.record_capture(request, result.is_ok());
-        self.flush_log_funded(funding)?;
-        result.map_err(Into::into)
+            };
+            self.record_capture(request, result.is_ok());
+            self.flush_log_funded(funding)?;
+            result.map_err(Into::into)
+        })();
+        #[cfg(feature = "meter-profile")]
+        self.profile_charge_finish(profile_started);
+        result
     }
 
     #[implements(
@@ -2203,7 +2435,7 @@ impl Meter {
 
     /// The QSpec-FR-149 equality.plan charge, retaining its original availability
     /// reservation and ordered semantic result. Native metadata uses the same owner.
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-421-AC-2")]
     pub fn charge_plan(&mut self, pairs: &Integer) -> Result<(), Incomplete> {
         permitting(|funding| Self::incomplete_only(self.charge_plan_funded(pairs, funding)))
     }
@@ -2264,18 +2496,25 @@ impl Meter {
         Ok(())
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-421-AC-2")]
     pub(crate) fn charge_plan_funded<E>(
         &mut self,
         pairs: &Integer,
         funding: &mut Funding<'_, E>,
     ) -> Result<(), Failure<E>> {
-        funding.work(1)?;
-        let request = self.capture_plan_funded(pairs, funding)?;
-        let result = self.charge_plan_inner_funded(pairs, funding)?;
-        self.record_capture(request, result.is_ok());
-        self.flush_log_funded(funding)?;
-        result.map_err(Into::into)
+        #[cfg(feature = "meter-profile")]
+        let profile_started = self.profile_charge_start();
+        let result = (|| {
+            funding.work(1)?;
+            let request = self.capture_plan_funded(pairs, funding)?;
+            let result = self.charge_plan_inner_funded(pairs, funding)?;
+            self.record_capture(request, result.is_ok());
+            self.flush_log_funded(funding)?;
+            result.map_err(Into::into)
+        })();
+        #[cfg(feature = "meter-profile")]
+        self.profile_charge_finish(profile_started);
+        result
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -2355,6 +2594,17 @@ impl Meter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "meter-profile")]
+    use ix_trace_rs::trace;
+
+    #[cfg(feature = "meter-profile")]
+    static PROFILE_OVERFLOW_TICK: core::sync::atomic::AtomicU64 =
+        core::sync::atomic::AtomicU64::new(0);
+
+    #[cfg(feature = "meter-profile")]
+    fn profile_overflow_clock() -> u64 {
+        PROFILE_OVERFLOW_TICK.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+    }
 
     /// Trace: FR-388-AC-1
     #[test]
@@ -3551,5 +3801,29 @@ mod tests {
             .expect_err("both requests exceed five");
         assert_eq!(refused.next_charge, Integer::from(7_u64));
         assert!(tight.admitted_charges().is_empty());
+    }
+
+    #[cfg(feature = "meter-profile")]
+    #[trace("TC-969", "FR-421-AC-3")]
+    #[test]
+    fn meter_profile_reports_elapsed_accumulator_overflow() {
+        PROFILE_OVERFLOW_TICK.store(0, core::sync::atomic::Ordering::Relaxed);
+        let mut meter = Meter::new(unlimited());
+        meter.enable_charge_profile(profile_overflow_clock);
+        meter
+            .charge_profile
+            .as_mut()
+            .expect("profiling is active")
+            .totals
+            .entry_elapsed_ticks = u64::MAX;
+        meter
+            .charge(Charge::new(ChargePoint::FunctionCall))
+            .expect("charge is admitted");
+        let profile = meter
+            .disable_charge_profile()
+            .expect("profiling was active");
+        assert!(!profile.complete);
+        assert_eq!(profile.accumulator_overflows, 1);
+        assert_eq!(profile.entry_charges, 0);
     }
 }

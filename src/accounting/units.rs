@@ -147,16 +147,21 @@ impl UnitsCharge {
 }
 
 impl Meter {
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-421-AC-2")]
     pub(crate) fn charge_units(&mut self, charge: UnitsCharge) -> Result<(), Incomplete> {
         #[cfg(not(feature = "test-support"))]
         if self.charge_capture.is_none() {
-            return self.charge_units_inner(charge);
+            #[cfg(feature = "meter-profile")]
+            let profile_started = self.profile_charge_start();
+            let result = self.charge_units_inner(charge);
+            #[cfg(feature = "meter-profile")]
+            self.profile_charge_finish(profile_started);
+            return result;
         }
         permitting(|funding| Meter::incomplete_only(self.charge_units_funded(charge, funding)))
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-421-AC-2")]
     pub(crate) fn charge_units_funded<E>(
         &mut self,
         charge: UnitsCharge,
@@ -239,22 +244,29 @@ impl Meter {
     /// arithmetic: the same denial, reservation, size and consumption as
     /// [`Meter::charge_plan`] with `pairs = 1`, which needs 3 remaining work
     /// units and 1 remaining result unit and consumes one work unit.
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-421-AC-2")]
     pub(crate) fn charge_plan_one_pair(&mut self) -> Result<(), Incomplete> {
         permitting(|funding| Meter::incomplete_only(self.charge_plan_one_pair_funded(funding)))
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-421-AC-2")]
     pub(crate) fn charge_plan_one_pair_funded<E>(
         &mut self,
         funding: &mut Funding<'_, E>,
     ) -> Result<(), Failure<E>> {
-        funding.work(1)?;
-        let request = self.capture_plan_funded(&Integer::from(PLAN_PAIRS), funding)?;
-        let result = self.charge_plan_one_pair_inner();
-        self.record_capture(request, result.is_ok());
-        self.flush_log_funded(funding)?;
-        result.map_err(Into::into)
+        #[cfg(feature = "meter-profile")]
+        let profile_started = self.profile_charge_start();
+        let result = (|| {
+            funding.work(1)?;
+            let request = self.capture_plan_funded(&Integer::from(PLAN_PAIRS), funding)?;
+            let result = self.charge_plan_one_pair_inner();
+            self.record_capture(request, result.is_ok());
+            self.flush_log_funded(funding)?;
+            result.map_err(Into::into)
+        })();
+        #[cfg(feature = "meter-profile")]
+        self.profile_charge_finish(profile_started);
+        result
     }
 
     fn charge_plan_one_pair_inner(&mut self) -> Result<(), Incomplete> {

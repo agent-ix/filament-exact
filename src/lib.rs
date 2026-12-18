@@ -192,6 +192,8 @@ pub use accounting::{
     WorkScopeTicket, WorkScopeTicketError, WorkScopeTurn, METER_CELL_COUNTER_COUNT,
     METER_CELL_LAYOUT_VERSION,
 };
+#[cfg(feature = "meter-profile")]
+pub use accounting::{MeterChargeProfile, MeterProfileScope};
 pub use cancel::{Cancel, CancelCause, ChargeCount};
 pub use clock_reference::{
     ClockPlaceReference, ClockPlaceReferenceError, ClockPlaceReferenceReserveError,
