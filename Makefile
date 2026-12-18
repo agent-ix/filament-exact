@@ -18,6 +18,7 @@ help:
 	@echo "  make test             - cargo test"
 	@echo "  make test-exhaustive  - Exhaustive FR-401 composition pair sweep (release, ignored tests)"
 	@echo "  make kani-meter-gate  - Run the units Kani proofs (not part of make ci)"
+	@echo "  make kani-accounting-gate - Run the v2 accounting Kani proofs and mutants (not part of make ci)"
 	@echo "  make verus            - Run the Verus proofs (not part of make ci; needs VERUS=<binary>)"
 	@echo "  make verus-mutants    - Check that each recorded mutant fails the Verus proofs"
 	@echo "  make build-no-std     - Build for $(NO_STD_TARGET)"
@@ -106,6 +107,11 @@ ci: fmt-check lint test build-no-std deny docs
 .PHONY: kani-meter-gate
 kani-meter-gate:
 	cargo test --locked --test meter_kani_gate -- --ignored
+
+# v2 admission proofs and their mutants; run one heavy job at a time.
+.PHONY: kani-accounting-gate
+kani-accounting-gate:
+	cargo test --locked --test accounting_v2_kani_gate -- --ignored --test-threads=1 --nocapture
 
 # Verus proof lane (docs/verus-proofs.md); intentionally separate from make ci.
 # VERUS names the Verus binary.

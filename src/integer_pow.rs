@@ -320,6 +320,7 @@ fn preflight(
 fn commit(cursor: &mut Cursor<'_>, token: PreflightToken) -> Result<(), IntegerPowV2Error> {
     match cursor.commit(token) {
         AdmissionResult::Granted(_) => Ok(()),
+        _ if cfg!(kani_mutant_publish_denied) => Ok(()),
         stopped => Err(IntegerPowV2Error::Admission(stopped)),
     }
 }
