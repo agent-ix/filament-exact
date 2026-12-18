@@ -950,26 +950,13 @@ pub fn round_decimal_v2_with_funding<E>(
     let mut loss = None;
     if let Discarded::Fraction { against_half } = discarded {
         if target.rounding == RoundingMode::Exact {
-            let refusal = target
-                .inexact_funded(&mut Funding::new(&mut *before))
-                .map_err(decimal_funding_failure)?;
+            let refusal = decimal_inexact_refusal(target, cursor, before)?;
             return Ok(Outcome::Refused(refusal));
         }
         let negative = input.is_negative();
-        let choose_ceiling = match target.rounding {
-            RoundingMode::Exact => unreachable!("exact rounding returned above"),
-            RoundingMode::TowardZero => negative,
-            RoundingMode::TowardPositive => true,
-            RoundingMode::TowardNegative => false,
-            RoundingMode::NearestEven | RoundingMode::NearestAway => match against_half {
-                Ordering::Less => false,
-                Ordering::Greater => true,
-                Ordering::Equal if target.rounding == RoundingMode::NearestEven => {
-                    !rounded.is_even()
-                }
-                Ordering::Equal => !negative,
-            },
-        };
+        let choose_ceiling = decimal_rounds_up(target.rounding, negative, against_half, || {
+            rounded.is_even()
+        });
         if choose_ceiling {
             rounded = decimal_arithmetic_v2(
                 crate::IntegerArithmetic::Add(&rounded, &Integer::one()),
@@ -993,23 +980,9 @@ pub fn round_decimal_v2_with_funding<E>(
         });
     }
 
-    let lifted =
-        decimal_membership_coefficient(&rounded, target, cursor, &mut pending_for, before)?;
-    let member = lifted.as_ref().unwrap_or(&rounded);
-    let lower = crate::OrderedOperands::Integers(member, target.lower());
-    let lower_order = decimal_order_v2(lower, cursor, &mut pending_for, before)?;
-    if lower_order.is_lt() {
-        let refusal = target
-            .out_of_domain_funded(&mut Funding::new(&mut *before))
-            .map_err(decimal_funding_failure)?;
-        return Ok(Outcome::Refused(refusal));
-    }
-    let upper = crate::OrderedOperands::Integers(member, target.upper());
-    let upper_order = decimal_order_v2(upper, cursor, &mut pending_for, before)?;
-    if upper_order.is_gt() {
-        let refusal = target
-            .out_of_domain_funded(&mut Funding::new(&mut *before))
-            .map_err(decimal_funding_failure)?;
+    if let Some(refusal) =
+        decimal_domain_refusal(&rounded, target, cursor, &mut pending_for, before)?
+    {
         return Ok(Outcome::Refused(refusal));
     }
 
@@ -1022,33 +995,17 @@ pub fn round_decimal_v2_with_funding<E>(
     } else {
         decimal_census(&rounded, cursor, &mut pending_for, before)?
     };
-    decimal_grant(
+    let result = decimal_retain_placed(
+        rounded,
+        loss,
+        target,
+        expansion,
+        digits,
         cursor,
         &mut pending_for,
-        1,
-        alloc::vec![
-            SizeIncrement {
-                kind: LimitKind::ScaleExpansion,
-                amount: expansion,
-            },
-            SizeIncrement {
-                kind: LimitKind::IntegerBits,
-                amount: rounded.magnitude_bits(),
-            },
-            SizeIncrement {
-                kind: LimitKind::DecimalDigits,
-                amount: digits,
-            },
-            SizeIncrement {
-                kind: LimitKind::ValueOccurrences,
-                amount: 1,
-            },
-        ],
+        before,
     )?;
-    let representation = DecimalRepresentation::new(rounded, target_scale);
-    let value = Decimal::from_representation_funded(representation, &mut Funding::new(before))
-        .map_err(decimal_funding_failure)?;
-    Ok(Outcome::Completed(DecimalResult { value, loss }))
+    Ok(Outcome::Completed(result))
 }
 
 /// Whether `value` is a member of `ty`, on the caller's cursor and without
@@ -1113,6 +1070,679 @@ pub fn decimal_type_contains_v2_with_funding<E>(
     }
     let upper = crate::OrderedOperands::Integers(member, ty.upper());
     Ok(!decimal_order_v2(upper, cursor, &mut pending_for, before)?.is_gt())
+}
+
+/// An integer placed by a scale-zero target and admitted by its membership,
+/// with the loss of a rounding step. Nothing is retained: the owner admits the
+/// integer into its own domain and retains it once.
+#[doc(hidden)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IntegerPlacement {
+    coefficient: Integer,
+    loss: Option<DecimalLoss>,
+}
+
+impl IntegerPlacement {
+    /// The placed integer.
+    pub fn coefficient(&self) -> &Integer {
+        &self.coefficient
+    }
+
+    /// The loss record when a rounding step occurred.
+    pub fn loss(&self) -> Option<&DecimalLoss> {
+        self.loss.as_ref()
+    }
+
+    /// The placed integer and loss record, moved out without a copy.
+    pub fn into_parts(self) -> (Integer, Option<DecimalLoss>) {
+        (self.coefficient, self.loss)
+    }
+}
+
+/// Which size gate the first grant of a rational placement makes.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum PlacementGate {
+    /// A Decimal of the target's scale: `ScaleExpansion = T`, `IntegerBits =
+    /// sbits(n, T)`, `DecimalDigits = sdigits(n, T)` and one value occurrence,
+    /// the sizes of `n × 10^T`, after the census of `n`.
+    Decimal,
+    /// A scale-zero integer: `IntegerBits = bits(n)` and one value occurrence.
+    /// There is no scale to expand, and no digit count, because the result is
+    /// not a Decimal.
+    Integer,
+}
+
+/// A coefficient placed at the target's scale and admitted by its membership.
+struct PlacedRational {
+    coefficient: Integer,
+    loss: Option<DecimalLoss>,
+    /// The `DecimalDigits` amount the first grant admitted.
+    digits: u64,
+}
+
+/// Place the rational `value` at the target's scale `T = smax` and admit it by
+/// the target's membership, on the caller's cursor and without retaining.
+///
+/// 1. After a cancellation poll, the grid test of the placement: the
+///    denominator is copied and at most `T + 1` factors of two and, unless
+///    those exceed `T`, of five are divided out, which forms no power of ten.
+///    A value is on the grid when nothing else remains and neither count
+///    exceeds `T`; for `T = 0` only an integer is, and a strict-`exact` target
+///    refuses any other without factoring. A value off the grid under strict
+///    `exact` is refused `InexactDecimal` after that decision alone; a rounding
+///    completes the counts, which its loss needs.
+/// 2. The one size gate of the materialization, on its first grant and before
+///    any power of ten exists ([`PlacementGate`]).
+/// 3. The coefficient: on the grid `n × 2^(k - a) × 5^(k - b)` at the needed
+///    scale `k = max(a, b)` and then `× 10^(T - k)`; off the grid the floor of
+///    `n × 10^T / d` and its remainder, rounded by the target's mode, with the
+///    exact value and the rounded coefficient as the loss.
+/// 4. QSpec-FR-140 membership at `s* = max(s, smin)`, else `DecimalOutOfDomain`.
+#[allow(clippy::result_large_err)]
+fn decimal_place_rational<E>(
+    target: &DecimalType,
+    value: &Rational,
+    gate: PlacementGate,
+    cursor: &mut Cursor<'_>,
+    pending_for: &mut impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Result<PlacedRational, Refusal>, crate::V2Funded<E, DecimalV2Error>> {
+    let numerator = value.numerator();
+    let denominator = value.denominator();
+    let scale = u64::from(target.max_scale);
+    let whole = denominator == &Integer::one();
+    let strict = target.rounding == RoundingMode::Exact;
+
+    decimal_poll(cursor)?;
+    if !whole && strict && scale == 0 {
+        return decimal_inexact_refusal(target, cursor, before).map(Err);
+    }
+    let grid = decimal_grid_factors(denominator, scale, cursor, pending_for, before)?;
+    let on_grid = grid.on_grid(scale).is_some();
+    if !on_grid && strict {
+        return decimal_inexact_refusal(target, cursor, before).map(Err);
+    }
+    let factors = decimal_complete_factors(grid, scale, cursor, pending_for, before)?;
+
+    let sizes = match gate {
+        PlacementGate::Decimal => {
+            let digits = decimal_census(numerator, cursor, pending_for, before)?;
+            decimal_scaled_sizes(numerator, digits, scale, cursor, before)?
+        }
+        PlacementGate::Integer => decimal_integer_sizes(numerator, cursor, before)?,
+    };
+    let admitted_digits = sizes
+        .iter()
+        .find(|size| size.kind == LimitKind::DecimalDigits)
+        .map_or(0, |size| size.amount);
+    decimal_grant(cursor, pending_for, 0, sizes)?;
+
+    let (coefficient, loss) = if on_grid {
+        let coefficient = if numerator.is_zero() {
+            decimal_copy(numerator, cursor, pending_for, before)?
+        } else {
+            let needed = factors.twos.max(factors.fives);
+            let exact = decimal_grid_coefficient(
+                numerator,
+                factors.twos,
+                factors.fives,
+                cursor,
+                pending_for,
+                before,
+            )?;
+            if scale > needed {
+                let exact = exact.as_ref().unwrap_or(numerator);
+                decimal_scale_up(exact, scale - needed, cursor, pending_for, before)?
+            } else if let Some(exact) = exact {
+                exact
+            } else {
+                decimal_copy(numerator, cursor, pending_for, before)?
+            }
+        };
+        (coefficient, None)
+    } else {
+        decimal_round_rational(target, value, factors, cursor, pending_for, before)?
+    };
+
+    if let Some(refusal) =
+        decimal_domain_refusal(&coefficient, target, cursor, pending_for, before)?
+    {
+        return Ok(Err(refusal));
+    }
+    Ok(Ok(PlacedRational {
+        coefficient,
+        loss,
+        digits: admitted_digits,
+    }))
+}
+
+/// The rounded coefficient of a value off the grid and its loss: the floor and
+/// remainder of `n × 10^T / d`, the choice of the target's mode, and the exact
+/// value `n / (rest × 2^a × 5^b)` the placement already factored.
+#[allow(clippy::result_large_err)]
+fn decimal_round_rational<E>(
+    target: &DecimalType,
+    value: &Rational,
+    factors: DenominatorFactors,
+    cursor: &mut Cursor<'_>,
+    pending_for: &mut impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<(Integer, Option<DecimalLoss>), crate::V2Funded<E, DecimalV2Error>> {
+    let numerator = value.numerator();
+    let denominator = value.denominator();
+    let scale = u64::from(target.max_scale);
+
+    let scaled = if scale == 0 {
+        None
+    } else {
+        Some(decimal_scale_up(
+            numerator,
+            scale,
+            cursor,
+            pending_for,
+            before,
+        )?)
+    };
+    let units = scaled.as_ref().unwrap_or(numerator);
+    let (mut rounded, remainder) = decimal_divide_pair(
+        crate::division::DivisionProfile::Floor,
+        units,
+        denominator,
+        cursor,
+        pending_for,
+        before,
+    )?;
+    let against_half = if matches!(
+        target.rounding,
+        RoundingMode::NearestEven | RoundingMode::NearestAway
+    ) {
+        let twice = decimal_arithmetic_v2(
+            crate::IntegerArithmetic::Multiply(&remainder, &Integer::from(2_i64)),
+            cursor,
+            pending_for,
+            before,
+        )?;
+        decimal_order_v2(
+            crate::OrderedOperands::Integers(&twice, denominator),
+            cursor,
+            pending_for,
+            before,
+        )?
+    } else {
+        Ordering::Less
+    };
+    let ceiling = decimal_rounds_up(
+        target.rounding,
+        numerator.is_negative(),
+        against_half,
+        || rounded.is_even(),
+    );
+    if ceiling {
+        rounded = decimal_arithmetic_v2(
+            crate::IntegerArithmetic::Add(&rounded, &Integer::one()),
+            cursor,
+            pending_for,
+            before,
+        )?;
+    }
+    let exact = ExactLossValue {
+        numerator: decimal_copy(numerator, cursor, pending_for, before)?,
+        cofactor: factors.rest,
+        twos: factors.twos,
+        fives: factors.fives,
+    };
+    let rounded_copy = decimal_copy(&rounded, cursor, pending_for, before)?;
+    let loss = DecimalLoss {
+        exact,
+        rounded: DecimalRepresentation::new(rounded_copy, target.max_scale),
+        mode: target.rounding,
+    };
+    Ok((rounded, Some(loss)))
+}
+
+/// The denominator of a rational with its factors of two and five divided out:
+/// `d = rest × 2^twos × 5^fives`.
+struct DenominatorFactors {
+    rest: Integer,
+    twos: u64,
+    fives: u64,
+}
+
+/// The factors of two and five of a denominator, each counted up to `smax + 1`:
+/// enough to decide whether the value is on the grid of a target with scale
+/// `smax`, and no more. The fives are not counted once the twos exceed `smax`.
+struct GridFactors {
+    rest: Integer,
+    twos: u64,
+    fives: Option<u64>,
+}
+
+impl GridFactors {
+    /// The exponents `(a, b)` of a denominator `2^a 5^b` with both at most
+    /// `max_scale`, or `None` when the value is off the grid.
+    fn on_grid(&self, max_scale: u64) -> Option<(u64, u64)> {
+        let fives = self.fives?;
+        (self.twos <= max_scale && fives <= max_scale && self.rest == Integer::one())
+            .then_some((self.twos, fives))
+    }
+}
+
+/// Decide the grid question of a denominator on the cursor with the
+/// provider's own division schedules and no power of ten: copy it, divide out
+/// at most `smax + 1` factors of two and, unless those exceed `smax`, of five.
+/// A denominator of one has none and is not copied. This is the one grid test
+/// of the grid predicate and of placement.
+#[allow(clippy::result_large_err)]
+fn decimal_grid_factors<E>(
+    denominator: &Integer,
+    max_scale: u64,
+    cursor: &mut Cursor<'_>,
+    pending_for: &mut impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<GridFactors, crate::V2Funded<E, DecimalV2Error>> {
+    if denominator == &Integer::one() {
+        return Ok(GridFactors {
+            rest: Integer::one(),
+            twos: 0,
+            fives: Some(0),
+        });
+    }
+    let limit = max_scale + 1;
+    let copy = decimal_copy(denominator, cursor, pending_for, before)?;
+    let (rest, twos) = split_decimal_factor(copy, 2, limit, cursor, pending_for, before)?;
+    if twos > max_scale {
+        return Ok(GridFactors {
+            rest,
+            twos,
+            fives: None,
+        });
+    }
+    let (rest, fives) = split_decimal_factor(rest, 5, limit, cursor, pending_for, before)?;
+    Ok(GridFactors {
+        rest,
+        twos,
+        fives: Some(fives),
+    })
+}
+
+/// The complete factors `d = rest × 2^twos × 5^fives` of a denominator whose
+/// grid test is `grid`, as the loss of a rounding needs them. A count below
+/// `smax + 1` is already complete; one that reached it, or the fives not yet
+/// started, continue from the rest, and a rest of one needs no division.
+#[allow(clippy::result_large_err)]
+fn decimal_complete_factors<E>(
+    grid: GridFactors,
+    max_scale: u64,
+    cursor: &mut Cursor<'_>,
+    pending_for: &mut impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<DenominatorFactors, crate::V2Funded<E, DecimalV2Error>> {
+    let GridFactors {
+        mut rest,
+        mut twos,
+        fives,
+    } = grid;
+    let one = Integer::one();
+    let overflow = || crate::V2Funded::Accounting(DecimalV2Error::SizeOverflow);
+    let fives = match fives {
+        // The twos stopped at the cap, so more may follow and no five was split.
+        None => {
+            if rest != one {
+                let (next, more) =
+                    split_decimal_factor(rest, 2, u64::MAX, cursor, pending_for, before)?;
+                rest = next;
+                twos = twos.checked_add(more).ok_or_else(overflow)?;
+            }
+            if rest == one {
+                0
+            } else {
+                let (next, count) =
+                    split_decimal_factor(rest, 5, u64::MAX, cursor, pending_for, before)?;
+                rest = next;
+                count
+            }
+        }
+        Some(count) if count > max_scale && rest != one => {
+            let (next, more) =
+                split_decimal_factor(rest, 5, u64::MAX, cursor, pending_for, before)?;
+            rest = next;
+            count.checked_add(more).ok_or_else(overflow)?
+        }
+        Some(count) => count,
+    };
+    Ok(DenominatorFactors { rest, twos, fives })
+}
+
+/// The sizes of a scale-zero integer coefficient: `IntegerBits = bits(c)` and
+/// one value occurrence.
+#[allow(clippy::result_large_err)]
+fn decimal_integer_sizes<E>(
+    coefficient: &Integer,
+    cursor: &mut Cursor<'_>,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<alloc::vec::Vec<SizeIncrement>, crate::V2Funded<E, DecimalV2Error>> {
+    decimal_poll(cursor)?;
+    let bits =
+        sbits_funded(coefficient, 0, &mut Funding::new(before)).map_err(decimal_funding_failure)?;
+    Ok(alloc::vec![
+        SizeIncrement {
+            kind: LimitKind::IntegerBits,
+            amount: size_amount(&bits),
+        },
+        SizeIncrement {
+            kind: LimitKind::ValueOccurrences,
+            amount: 1,
+        },
+    ])
+}
+
+/// Convert a Rational into a Decimal of the target's scale `smax`, retained as
+/// `(v × 10^smax, smax)`, with the rounding, loss and membership of the
+/// target, on the caller's cursor: placement, materialization, domain
+/// admission and retention as one chain with exact ordinals.
+///
+/// The value is placed exactly when its denominator is `2^a 5^b` with both
+/// exponents at most `smax`; otherwise it is rounded by the target's mode and
+/// the result carries the loss, and strict `exact` refuses `InexactDecimal`
+/// before anything is sized. A placed coefficient outside the target's
+/// QSpec-FR-140 membership is refused `DecimalOutOfDomain`. Both refusals
+/// carry a copy of the target made on the caller's channel.
+///
+/// Events, in order, each a grant at the pending ordinal and locus (only the
+/// ordinal is checked; the kind and phase come from the provider seam that
+/// makes it): the denominator's copy and factor divisions (none for an integer
+/// value); the census of the numerator; the one size gate of the
+/// materialization, `ScaleExpansion = smax`, `IntegerBits = sbits(n, smax)`,
+/// `DecimalDigits = sdigits(n, smax)` and one value occurrence, before any
+/// power of ten exists; the coefficient's provider events; the loss copies;
+/// the membership events; and the one `ResultRetention` grant, `R = 1`, whose
+/// sizes are the coefficient's own bits and the admitted digits, after which
+/// the Decimal is built on the caller's channel. A refusal or any stop before
+/// that grant retains nothing; a refusal's target copy is shown to `before`
+/// after the last grant.
+///
+/// The first event is at the ordinal the cursor is pending at on entry; the
+/// grants are data dependent, so the owner reads the ordinal it continues from
+/// at the cursor after the call: one past the retention grant of a completed
+/// value, one past the last grant otherwise. `pending_for(n)` is asked for the
+/// owner's event at each ordinal `n` that follows a grant, and the last
+/// answer is the one the cursor is left pending at.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
+#[allow(clippy::result_large_err)]
+pub fn rational_to_decimal_v2_with_funding<E>(
+    ty: &DecimalType,
+    value: &Rational,
+    cursor: &mut Cursor<'_>,
+    mut pending_for: impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<DecimalResult>, crate::V2Funded<E, DecimalV2Error>> {
+    let placed = decimal_place_rational(
+        ty,
+        value,
+        PlacementGate::Decimal,
+        cursor,
+        &mut pending_for,
+        before,
+    )?;
+    let placed = match placed {
+        Ok(placed) => placed,
+        Err(refusal) => return Ok(Outcome::Refused(refusal)),
+    };
+    let result = decimal_retain_placed(
+        placed.coefficient,
+        placed.loss,
+        ty,
+        u64::from(ty.max_scale),
+        placed.digits,
+        cursor,
+        &mut pending_for,
+        before,
+    )?;
+    Ok(Outcome::Completed(result))
+}
+
+/// Place a Rational at the scale-zero target of an integer domain, on the
+/// caller's cursor and without retaining: the rounded or exact integer, its
+/// loss, and the target's membership, which for scale zero is the closed
+/// interval `lo..=hi`.
+///
+/// This is [`rational_to_decimal_v2_with_funding`] for `smax = 0` with the
+/// gate of an integer: the one size grant is `IntegerBits = bits(n)` and one
+/// value occurrence, with no census and no `DecimalDigits`, because the result
+/// is not a Decimal; and the chain ends at the last grant of the membership
+/// with no `ResultRetention`, because the owner admits the integer into its
+/// own domain and retains it once. A target whose `smax` is not zero is
+/// refused `CheckedInvariant { ExpectedIntegerPlacement }` after the
+/// cancellation poll and before any grant. Strict `exact` refuses a
+/// non-integer `InexactDecimal` before factoring or any grant but the poll.
+///
+/// The owner reads the ordinal it continues from at the cursor after the call.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
+#[allow(clippy::result_large_err)]
+pub fn rational_to_integer_v2_with_funding<E>(
+    ty: &DecimalType,
+    value: &Rational,
+    cursor: &mut Cursor<'_>,
+    mut pending_for: impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<IntegerPlacement>, crate::V2Funded<E, DecimalV2Error>> {
+    if ty.max_scale != 0 {
+        decimal_poll(cursor)?;
+        return Ok(Outcome::Refused(Refusal::CheckedInvariant {
+            cause: crate::CheckedInvariantCause::ExpectedIntegerPlacement,
+        }));
+    }
+    let placed = decimal_place_rational(
+        ty,
+        value,
+        PlacementGate::Integer,
+        cursor,
+        &mut pending_for,
+        before,
+    )?;
+    Ok(match placed {
+        Ok(placed) => Outcome::Completed(IntegerPlacement {
+            coefficient: placed.coefficient,
+            loss: placed.loss,
+        }),
+        Err(refusal) => Outcome::Refused(refusal),
+    })
+}
+
+/// The rounding step's choice between the floor and the ceiling of a
+/// discarded fraction. `against_half` orders the fraction against one half and
+/// `floor_is_even` is read only for a nearest-even tie; the exact mode never
+/// reaches a choice.
+fn decimal_rounds_up(
+    rounding: RoundingMode,
+    negative: bool,
+    against_half: Ordering,
+    floor_is_even: impl FnOnce() -> bool,
+) -> bool {
+    match rounding {
+        RoundingMode::Exact => unreachable!("exact rounding refuses before a choice"),
+        RoundingMode::TowardZero => negative,
+        RoundingMode::TowardPositive => true,
+        RoundingMode::TowardNegative => false,
+        RoundingMode::NearestEven | RoundingMode::NearestAway => match against_half {
+            Ordering::Less => false,
+            Ordering::Greater => true,
+            Ordering::Equal if rounding == RoundingMode::NearestEven => !floor_is_even(),
+            Ordering::Equal => !negative,
+        },
+    }
+}
+
+/// A refusal whose target copy runs on the caller's one channel: every native
+/// request of the copy is shown to `before` after a cancellation poll, in
+/// execution order, so a cancellation raised during one request stops before
+/// the next and a caller refusal is returned unchanged.
+#[allow(clippy::result_large_err)]
+fn decimal_refusal<E>(
+    target: &DecimalType,
+    build: for<'a> fn(
+        &DecimalType,
+        &mut Funding<'a, ()>,
+    ) -> Result<Refusal, crate::ValueFundingError<()>>,
+    cursor: &mut Cursor<'_>,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Refusal, crate::V2Funded<E, DecimalV2Error>> {
+    let mut stopped = None;
+    let built = {
+        let mut policy = |request: crate::ValueFundingRequest| {
+            if let Err(error) = decimal_poll::<E>(cursor) {
+                stopped = Some(error);
+                return Err(());
+            }
+            before(request).map_err(|error| {
+                stopped = Some(crate::V2Funded::Funding(error));
+            })
+        };
+        build(target, &mut Funding::new(&mut policy))
+    };
+    built.map_err(|error| match error {
+        crate::ValueFundingError::Policy(()) => {
+            stopped.expect("a refused native request records why")
+        }
+        crate::ValueFundingError::Allocation { requested } => crate::V2Funded::Accounting(
+            DecimalV2Error::Physical(crate::ValueFundingError::Allocation { requested }),
+        ),
+        crate::ValueFundingError::Capacity { requested } => crate::V2Funded::Accounting(
+            DecimalV2Error::Physical(crate::ValueFundingError::Capacity { requested }),
+        ),
+    })
+}
+
+/// The strict-`exact` refusal of `target`, its copy funded as [`decimal_refusal`].
+#[allow(clippy::result_large_err)]
+fn decimal_inexact_refusal<E>(
+    target: &DecimalType,
+    cursor: &mut Cursor<'_>,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Refusal, crate::V2Funded<E, DecimalV2Error>> {
+    decimal_refusal(target, DecimalType::inexact_funded, cursor, before)
+}
+
+/// The out-of-domain refusal of `target`, its copy funded as [`decimal_refusal`].
+#[allow(clippy::result_large_err)]
+fn decimal_outside_refusal<E>(
+    target: &DecimalType,
+    cursor: &mut Cursor<'_>,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Refusal, crate::V2Funded<E, DecimalV2Error>> {
+    decimal_refusal(target, DecimalType::out_of_domain_funded, cursor, before)
+}
+
+/// QSpec-FR-140 membership of `placed`, a coefficient at the target's scale
+/// `smax`: the coefficient is compared at `s* = max(s, smin)` of its
+/// normalized pair, with the lower bound and then, only if that holds, the
+/// upper bound. `Some` is the out-of-domain refusal.
+#[allow(clippy::result_large_err)]
+fn decimal_domain_refusal<E>(
+    placed: &Integer,
+    target: &DecimalType,
+    cursor: &mut Cursor<'_>,
+    pending_for: &mut impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Option<Refusal>, crate::V2Funded<E, DecimalV2Error>> {
+    let lifted = decimal_membership_coefficient(placed, target, cursor, pending_for, before)?;
+    let member = lifted.as_ref().unwrap_or(placed);
+    let lower = crate::OrderedOperands::Integers(member, target.lower());
+    if decimal_order_v2(lower, cursor, pending_for, before)?.is_lt() {
+        return decimal_outside_refusal(target, cursor, before).map(Some);
+    }
+    let upper = crate::OrderedOperands::Integers(member, target.upper());
+    if decimal_order_v2(upper, cursor, pending_for, before)?.is_gt() {
+        return decimal_outside_refusal(target, cursor, before).map(Some);
+    }
+    Ok(None)
+}
+
+/// The one retention of a placed Decimal: a final grant with one result unit
+/// and the sizes of the coefficient, and then the value built on the caller's
+/// channel, after the unit is committed. `expansion` and `digits` are the
+/// amounts the first grant of the route admitted.
+#[allow(clippy::result_large_err)]
+fn decimal_retain_placed<E>(
+    coefficient: Integer,
+    loss: Option<DecimalLoss>,
+    target: &DecimalType,
+    expansion: u64,
+    digits: u64,
+    cursor: &mut Cursor<'_>,
+    pending_for: &mut impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<DecimalResult, crate::V2Funded<E, DecimalV2Error>> {
+    decimal_grant(
+        cursor,
+        pending_for,
+        1,
+        alloc::vec![
+            SizeIncrement {
+                kind: LimitKind::ScaleExpansion,
+                amount: expansion,
+            },
+            SizeIncrement {
+                kind: LimitKind::IntegerBits,
+                amount: coefficient.magnitude_bits(),
+            },
+            SizeIncrement {
+                kind: LimitKind::DecimalDigits,
+                amount: digits,
+            },
+            SizeIncrement {
+                kind: LimitKind::ValueOccurrences,
+                amount: 1,
+            },
+        ],
+    )?;
+    let representation = DecimalRepresentation::new(coefficient, target.max_scale);
+    let value = Decimal::from_representation_funded(representation, &mut Funding::new(before))
+        .map_err(decimal_funding_failure)?;
+    Ok(DecimalResult { value, loss })
+}
+
+/// `n × 2^(k - twos) × 5^(k - fives)` for the numerator `n` of a value on the
+/// decimal grid whose denominator has `twos` factors of two and `fives` of
+/// five, with `k = max(twos, fives)`: the exact coefficient of `n/d` at scale
+/// `k`, since `n/d = n × 2^(k - twos) × 5^(k - fives) × 10^-k` and one exponent
+/// is zero. `None` is `n` itself. The caller admitted the sizes.
+#[allow(clippy::result_large_err)]
+fn decimal_grid_coefficient<E>(
+    numerator: &Integer,
+    twos: u64,
+    fives: u64,
+    cursor: &mut Cursor<'_>,
+    pending_for: &mut impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Option<Integer>, crate::V2Funded<E, DecimalV2Error>> {
+    let scale = twos.max(fives);
+    let (base, exponent) = if twos < scale {
+        (2_i64, scale - twos)
+    } else {
+        (5_i64, scale - fives)
+    };
+    if exponent == 0 {
+        return Ok(None);
+    }
+    let factor = crate::evaluate_integer_pow_unretained_v2_with_funding(
+        &Integer::from(base),
+        &Integer::from(exponent),
+        None,
+        cursor,
+        &mut *pending_for,
+        before,
+    )
+    .map_err(decimal_seam(DecimalV2Error::IntegerPower))?;
+    decimal_arithmetic_v2(
+        crate::IntegerArithmetic::Multiply(numerator, &factor),
+        cursor,
+        pending_for,
+        before,
+    )
+    .map(Some)
 }
 
 /// The part of an exact quotient that a rounding step discards.
@@ -2448,22 +3078,9 @@ impl DecimalType {
         let denominator = value.denominator();
         let max_scale = u64::from(self.max_scale);
 
-        let (twos, fives) = if denominator == &Integer::one() {
-            (0, 0)
-        } else {
-            let limit = max_scale + 1;
-            let copy = decimal_copy(denominator, cursor, &mut pending_for, before)?;
-            let (rest, twos) =
-                split_decimal_factor(copy, 2, limit, cursor, &mut pending_for, before)?;
-            if twos > max_scale {
-                return Ok(false);
-            }
-            let (rest, fives) =
-                split_decimal_factor(rest, 5, limit, cursor, &mut pending_for, before)?;
-            if fives > max_scale || rest != Integer::one() {
-                return Ok(false);
-            }
-            (twos, fives)
+        let grid = decimal_grid_factors(denominator, max_scale, cursor, &mut pending_for, before)?;
+        let Some((twos, fives)) = grid.on_grid(max_scale) else {
+            return Ok(false);
         };
         let scale = twos.max(fives);
 
@@ -2490,31 +3107,14 @@ impl DecimalType {
             ],
         )?;
 
-        // n/d = n × 2^(k - twos) × 5^(k - fives) × 10^-k, and one exponent is zero.
-        let (base, exponent) = if twos < scale {
-            (2_i64, scale - twos)
-        } else {
-            (5_i64, scale - fives)
-        };
-        let scaled = if exponent == 0 {
-            None
-        } else {
-            let factor = crate::evaluate_integer_pow_unretained_v2_with_funding(
-                &Integer::from(base),
-                &Integer::from(exponent),
-                None,
-                cursor,
-                &mut pending_for,
-                before,
-            )
-            .map_err(decimal_seam(DecimalV2Error::IntegerPower))?;
-            Some(decimal_arithmetic_v2(
-                crate::IntegerArithmetic::Multiply(numerator, &factor),
-                cursor,
-                &mut pending_for,
-                before,
-            )?)
-        };
+        let scaled = decimal_grid_coefficient(
+            numerator,
+            twos,
+            fives,
+            &mut *cursor,
+            &mut pending_for,
+            before,
+        )?;
         let coefficient = scaled.as_ref().unwrap_or(numerator);
 
         let shift = u64::from(self.min_scale).saturating_sub(scale);

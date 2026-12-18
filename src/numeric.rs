@@ -860,14 +860,6 @@ fn run_integer_division_unretained_v2(
         capacity_blocks,
         compute_blocks,
     } = division_plan(dividend, divisor)?;
-    let first_next_kind = if bulk && capacity_blocks > 0 {
-        EventKind::BulkCapacity(BulkPhase::IntegerDivisionCapacity)
-    } else if bulk {
-        EventKind::BulkCompute(BulkPhase::IntegerDivision)
-    } else {
-        EventKind::ScalarSize
-    };
-    let first_next_block = if bulk { Some(0) } else { None };
     let ordinal = cursor
         .pending()
         .stream_ordinal
@@ -889,53 +881,23 @@ fn run_integer_division_unretained_v2(
         next_pending(ordinal),
     )?;
     division_commit(cursor, input_token)?;
-
     if bulk {
         for block in 0..capacity_blocks {
-            let next = if block + 1 < capacity_blocks {
-                (
-                    EventKind::BulkCapacity(BulkPhase::IntegerDivisionCapacity),
-                    Some(block + 1),
-                )
-            } else {
-                (EventKind::BulkCompute(BulkPhase::IntegerDivision), Some(0))
-            };
             grant_division_block(
                 cursor,
                 EventKind::BulkCapacity(BulkPhase::IntegerDivisionCapacity),
                 block,
-                |ordinal| {
-                    let descriptor = next_pending(ordinal);
-                    debug_assert_eq!(descriptor.kind, next.0);
-                    debug_assert_eq!(descriptor.phase_block, next.1);
-                    descriptor
-                },
+                &mut *next_pending,
             )?;
         }
         for block in 0..compute_blocks {
-            let next = if block + 1 < compute_blocks {
-                (
-                    EventKind::BulkCompute(BulkPhase::IntegerDivision),
-                    Some(block + 1),
-                )
-            } else {
-                (EventKind::ScalarSize, None)
-            };
             grant_division_block(
                 cursor,
                 EventKind::BulkCompute(BulkPhase::IntegerDivision),
                 block,
-                |ordinal| {
-                    let descriptor = next_pending(ordinal);
-                    debug_assert_eq!(descriptor.kind, next.0);
-                    debug_assert_eq!(descriptor.phase_block, next.1);
-                    descriptor
-                },
+                &mut *next_pending,
             )?;
         }
-    } else {
-        debug_assert_eq!(first_next_kind, EventKind::ScalarSize);
-        debug_assert_eq!(first_next_block, None);
     }
     if cursor.observe_cancellation().is_some() {
         return Err(DivisionV2Error::CancellationObserved);
