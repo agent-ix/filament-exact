@@ -60,12 +60,15 @@ pub fn rational_arithmetic_unretained_v2_grants(
 ///
 /// # Pending-event contract
 ///
-/// The cursor is pending at the first capacity block
-/// (`BulkCapacity(RationalCapacity)`, block 0). The last grant is the last
-/// bulk `RationalGcd` block and it advances the cursor to exactly
-/// `next_pending`, whose stream ordinal must be the cursor's pending ordinal
-/// plus [`rational_arithmetic_unretained_v2_grants`] (otherwise the last
-/// grant stops as an invalid request). A rational operation always has at
+/// Each grant is built at the cursor's pending stream ordinal and locus, with
+/// the kind and phase block of the schedule (it starts at
+/// `BulkCapacity(RationalCapacity)` block 0). The pending descriptor's own
+/// kind and phase block are not compared; only a disagreeing stream ordinal
+/// is an error (`Preflight(Invalid)`). The last grant is the last bulk
+/// `RationalGcd` block and it advances the cursor to exactly `next_pending`,
+/// whose stream ordinal must be the cursor's pending ordinal plus
+/// [`rational_arithmetic_unretained_v2_grants`] (otherwise the last grant
+/// stops as an invalid request). A rational operation always has at
 /// least one capacity block and one compute block, so it is never ordinary.
 /// The owner continues from `next_pending` with its next event, normally its
 /// own result retention. After `Undefined` no grant was made and the cursor
@@ -149,14 +152,16 @@ pub fn compare_unretained_v2_schedule(
 ///
 /// # Pending-event contract
 ///
-/// The cursor is pending at
-/// [`RationalOrderV2Schedule::first_event_unretained`]. When the ordering is
-/// bulk that is the first bulk block and the last grant is the last bulk
-/// block, which advances the cursor to `next_pending`. When it is ordinary
-/// the cursor is at a [`ScalarSize`](crate::accounting_v2::EventKind::ScalarSize)
-/// event, which is the one grant, carrying the sizes with no work and no
-/// result; it commits after the kernels and advances the cursor to
-/// `next_pending`. The stream ordinal of `next_pending` is the pending
+/// Each grant is built at the cursor's pending stream ordinal and locus, with
+/// the kind and phase block of the schedule
+/// ([`RationalOrderV2Schedule::first_event_unretained`] names the first); the
+/// pending descriptor's own kind and phase block are not compared, so the
+/// owner need not know whether the ordering is ordinary or bulk. When it is
+/// bulk the last grant is the last bulk block, which advances the cursor to
+/// `next_pending`. When it is ordinary the one grant is a
+/// [`ScalarSize`](crate::accounting_v2::EventKind::ScalarSize) event
+/// carrying the sizes with no work and no result; it commits after the
+/// kernels and advances the cursor to `next_pending`. The stream ordinal of `next_pending` is the pending
 /// ordinal plus [`RationalOrderV2Schedule::grants_unretained`].
 #[doc(hidden)]
 #[implements("FR-418-AC-2", "FR-418-AC-4")]

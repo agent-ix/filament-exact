@@ -13,8 +13,8 @@
 use std::cell::RefCell;
 
 use filament_exact::accounting_v2::{
-    AdmissionResult, BulkPhase, Counter, EventDescriptor, EventKind, EventLocus, PreflightStop,
-    SelectedAccount,
+    AdmissionResult, BulkPhase, Counter, EventDescriptor, EventKind, EventLocus, InvalidRequest,
+    PreflightStop, SelectedAccount,
 };
 use filament_exact::{
     admit_text, compare_text, compare_text_v2, compare_text_v2_schedule,
@@ -642,32 +642,76 @@ fn texts_of_other_profiles_are_ill_typed_and_consume_nothing() {
     );
 }
 
+/// The pending descriptor's kind and phase block are the owner's fixed
+/// cancellation descriptor, not a rule: the grants are built at the pending
+/// stream ordinal with the schedule's own kinds, so W, R, S and ordinals do
+/// not depend on what the owner named as pending.
 #[test]
 #[trace("FR-418-AC-2")]
-fn the_cursor_must_be_at_the_schedules_first_event() {
-    let value = repeated("a", 300);
+fn the_pending_kind_is_not_compared_only_the_ordinal() {
+    for (count, grants) in [(3_usize, 0_u64), (300, 2)] {
+        let value = repeated("a", count);
+        let (left, right) = (
+            text(&value, TextProfile::UnicodeScalars),
+            text(&value, TextProfile::UnicodeScalars),
+        );
+        for kind in [
+            EventKind::ScalarSize,
+            EventKind::ResultRetention,
+            EventKind::Span,
+            EventKind::Dispatch,
+        ] {
+            let mut account =
+                SelectedAccount::new(limits(), event(kind, 0, None)).expect("account");
+            let mut cursor = account.cursor();
+            let result = compare_text_v2(
+                ComparisonOperator::Equal,
+                &left,
+                &right,
+                &mut cursor,
+                after(grants + 1),
+            );
+            assert_eq!(result, Ok(Outcome::Completed(true)), "{kind:?}");
+            let snapshot = cursor.snapshot();
+            assert_eq!(snapshot.consumed(LimitKind::WorkUnits), Some(grants));
+            assert_eq!(snapshot.consumed(LimitKind::ResultUnits), Some(1));
+            // The sizes of two retained texts: bytes, scalars, occurrences.
+            let scalars = u64::try_from(2 * count).expect("small");
+            assert_eq!(snapshot.consumed(LimitKind::TextInputBytes), Some(scalars));
+            assert_eq!(snapshot.consumed(LimitKind::TextScalars), Some(scalars));
+            assert_eq!(snapshot.consumed(LimitKind::ValueOccurrences), Some(2));
+            assert_eq!(cursor.pending(), &after(grants + 1));
+        }
+    }
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn a_disagreeing_stream_ordinal_is_the_only_cursor_error() {
     let (left, right) = (
-        text(&value, TextProfile::UnicodeScalars),
-        text(&value, TextProfile::UnicodeScalars),
+        text("abc", TextProfile::UnicodeScalars),
+        text("abc", TextProfile::UnicodeScalars),
     );
-    let mut account = SelectedAccount::new(limits(), event(EventKind::ResultRetention, 0, None))
-        .expect("account");
+    let mut account =
+        SelectedAccount::new(limits(), event(EventKind::Span, 0, None)).expect("account");
     let mut cursor = account.cursor();
-    assert_eq!(
-        compare_text_v2(
-            ComparisonOperator::Equal,
-            &left,
-            &right,
-            &mut cursor,
-            after(3)
-        ),
-        Err(TextCompareV2Error::CursorMismatch {
-            expected: EventKind::BulkCompute(BulkPhase::TextNormalize),
-            expected_phase_block: Some(0),
-            actual: EventKind::ResultRetention,
-            actual_phase_block: None,
-        })
+    let result = compare_text_v2(
+        ComparisonOperator::Equal,
+        &left,
+        &right,
+        &mut cursor,
+        after(7),
     );
+    assert!(matches!(
+        result,
+        Err(TextCompareV2Error::Preflight(PreflightStop::Invalid(
+            InvalidRequest::NextOrdinal {
+                current: 0,
+                next: 7
+            }
+        )))
+    ));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
 }
 
 #[test]

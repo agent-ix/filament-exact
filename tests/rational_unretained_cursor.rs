@@ -18,7 +18,7 @@ use std::cmp::Ordering;
 
 use filament_exact::accounting_v2::{
     AdmissionResult, BulkPhase, Counter, Cursor, EventDescriptor, EventKind, EventLocus,
-    GrantRequest, PreflightOutcome, PreflightStop, SelectedAccount,
+    GrantRequest, InvalidRequest, PreflightOutcome, PreflightStop, SelectedAccount,
 };
 use filament_exact::{
     compare_unretained_v2, compare_unretained_v2_schedule, compare_unretained_v2_with_funding,
@@ -63,6 +63,10 @@ fn event(kind: EventKind, ordinal: u64, block: Option<u64>) -> EventDescriptor {
 }
 
 /// The owner's next event: its own result retention at `ordinal`.
+fn after(ordinal: u64) -> EventDescriptor {
+    event(EventKind::Span, ordinal, None)
+}
+
 fn owner(ordinal: u64) -> EventDescriptor {
     event(EventKind::ResultRetention, ordinal, None)
 }
@@ -616,21 +620,119 @@ fn an_ordinary_ordering_is_one_size_grant_with_no_work_and_no_result() {
     );
 }
 
+/// The pending descriptor's kind and phase block are the owner's fixed
+/// cancellation descriptor, not a rule: every entry grants at the pending
+/// stream ordinal with the schedule's own kinds, so its W, R, S and ordinals
+/// do not depend on what the owner named as pending.
 #[test]
 #[trace("FR-418-AC-2")]
-fn an_ordinary_ordering_requires_a_size_event() {
+fn the_pending_kind_is_not_compared_only_the_ordinal() {
     let (half, third) = (ratio(1, 2), ratio(1, 3));
-    let mut account = SelectedAccount::new(limits(), owner(0)).expect("account");
+    let power = BigInt::one() << 1000;
+    let left = Rational::new(big(&(&power + 7)), big(&(&power + 1))).unwrap();
+    let right = Rational::new(big(&(&power + 5)), big(&(&power + 3))).unwrap();
+    let kinds = [
+        EventKind::ScalarSize,
+        EventKind::ResultRetention,
+        EventKind::Span,
+        EventKind::Dispatch,
+    ];
+    let totals = |cursor: &Cursor<'_>| {
+        (
+            consumed(cursor, LimitKind::WorkUnits),
+            consumed(cursor, LimitKind::ResultUnits),
+            consumed(cursor, LimitKind::IntegerBits),
+        )
+    };
+    for kind in kinds {
+        let start = event(kind, 0, None);
+
+        // Arithmetic, which is always bulk: 65 W, no result.
+        let mut account = SelectedAccount::new(limits(), start.clone()).expect("account");
+        let mut cursor = account.cursor();
+        let sum = evaluate_rational_arithmetic_unretained_v2(
+            RationalArithmetic::Add(&half, &third),
+            None,
+            &mut cursor,
+            owner(65),
+            &mut Permit,
+        )
+        .expect("unretained arithmetic");
+        assert_eq!(completed(sum), ratio(5, 6), "{kind:?}");
+        assert_eq!(totals(&cursor), (65, 0, 4), "{kind:?}");
+        assert_eq!(cursor.pending(), &owner(65));
+
+        // The retaining arithmetic pays the same work and one result.
+        let mut account = SelectedAccount::new(limits(), start.clone()).expect("account");
+        let mut cursor = account.cursor();
+        let sum = evaluate_rational_arithmetic_v2(
+            RationalArithmetic::Add(&half, &third),
+            None,
+            &mut cursor,
+            after(66),
+            &mut Permit,
+        )
+        .expect("retained arithmetic");
+        assert_eq!(completed(sum), ratio(5, 6), "{kind:?}");
+        assert_eq!(totals(&cursor), (65, 1, 4), "{kind:?}");
+        assert_eq!(cursor.pending(), &after(66));
+
+        // Ordinary orderings: one size grant, with and without a result.
+        let mut account = SelectedAccount::new(limits(), start.clone()).expect("account");
+        let mut cursor = account.cursor();
+        let ordering = compare_unretained_v2(&half, &third, &mut cursor, owner(1), &mut Permit)
+            .expect("order");
+        assert_eq!(ordering, Ordering::Greater, "{kind:?}");
+        assert_eq!(totals(&cursor), (0, 0, 3), "{kind:?}");
+        assert_eq!(cursor.pending(), &owner(1));
+
+        let mut account = SelectedAccount::new(limits(), start.clone()).expect("account");
+        let mut cursor = account.cursor();
+        let ordering = half
+            .compare_v2(&third, &mut cursor, after, &mut Permit)
+            .expect("order");
+        assert_eq!(ordering, Ordering::Greater, "{kind:?}");
+        assert_eq!(totals(&cursor), (0, 1, 3), "{kind:?}");
+        assert_eq!(cursor.pending(), &after(1));
+
+        // Bulk orderings: 13 work grants, with and without a result.
+        let mut account = SelectedAccount::new(limits(), start.clone()).expect("account");
+        let mut cursor = account.cursor();
+        let ordering = compare_unretained_v2(&left, &right, &mut cursor, owner(13), &mut Permit)
+            .expect("order");
+        assert_eq!(ordering, Ordering::Greater, "{kind:?}");
+        assert_eq!(totals(&cursor), (13, 0, 2002), "{kind:?}");
+        assert_eq!(cursor.pending(), &owner(13));
+
+        let mut account = SelectedAccount::new(limits(), start).expect("account");
+        let mut cursor = account.cursor();
+        let ordering = left
+            .compare_v2(&right, &mut cursor, after, &mut Permit)
+            .expect("order");
+        assert_eq!(ordering, Ordering::Greater, "{kind:?}");
+        assert_eq!(totals(&cursor), (13, 1, 2002), "{kind:?}");
+        assert_eq!(cursor.pending(), &after(14));
+    }
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn a_disagreeing_stream_ordinal_is_the_only_cursor_error() {
+    let (half, third) = (ratio(1, 2), ratio(1, 3));
+    let mut account =
+        SelectedAccount::new(limits(), event(EventKind::Span, 0, None)).expect("account");
     let mut cursor = account.cursor();
-    assert_eq!(
-        compare_unretained_v2(&half, &third, &mut cursor, owner(1), &mut Permit),
-        Err(RationalV2Error::CursorMismatch {
-            expected: EventKind::ScalarSize,
-            expected_phase_block: None,
-            actual: EventKind::ResultRetention,
-            actual_phase_block: None,
-        })
-    );
+    let result = compare_unretained_v2(&half, &third, &mut cursor, owner(5), &mut Permit);
+    assert!(matches!(
+        result,
+        Err(RationalV2Error::Preflight(PreflightStop::Invalid(
+            InvalidRequest::NextOrdinal {
+                current: 0,
+                next: 5
+            }
+        )))
+    ));
+    assert_eq!(consumed(&cursor, LimitKind::WorkUnits), 0);
 }
 
 /// 1001-bit coprime parts: each cross product has 32 x 32 limbs. Both

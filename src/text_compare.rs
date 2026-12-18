@@ -23,6 +23,7 @@ use crate::accounting_v2::{
 };
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::outcome::Outcome;
+use crate::rational::event_at_pending;
 use crate::text::{Text, TextProfile};
 use crate::v2_funded::V2Funded;
 use crate::ValueFundingRequest;
@@ -45,17 +46,6 @@ pub enum TextCompareV2Error {
     CancellationObserved,
     /// The size-derived schedule does not fit its exact integer representation.
     SizeOverflow,
-    /// The cursor is not pending at the schedule's next event.
-    CursorMismatch {
-        /// The event the schedule expects.
-        expected: EventKind,
-        /// The phase block the schedule expects.
-        expected_phase_block: Option<u64>,
-        /// The cursor's pending event.
-        actual: EventKind,
-        /// The cursor's pending phase block.
-        actual_phase_block: Option<u64>,
-    },
 }
 
 /// The size-derived grants of comparing two texts.
@@ -91,9 +81,10 @@ impl TextCompareV2Schedule {
         }
     }
 
-    /// The event the cursor must be pending at before the comparison:
+    /// The kind and phase block of the first grant:
     /// `BulkCompute(TextNormalize)` block 0 when bulk, `ResultRetention`
-    /// when ordinary.
+    /// when ordinary. Informational: each grant is built at the cursor's
+    /// pending stream ordinal whatever kind its pending descriptor has.
     pub fn first_event(&self) -> (EventKind, Option<u64>) {
         if self.work_grants() > 0 {
             (EventKind::BulkCompute(BulkPhase::TextNormalize), Some(0))
@@ -193,8 +184,13 @@ pub fn compare_text_v2(
 ///
 /// # Event stream
 ///
-/// The cursor is pending at [`TextCompareV2Schedule::first_event`]. An
-/// ordinary comparison makes one grant, its result retention (`R = 1`,
+/// Each grant is built at the cursor's pending stream ordinal and locus, with
+/// the kind and phase block of the schedule
+/// ([`TextCompareV2Schedule::first_event`] names the first). The pending
+/// descriptor's own kind and phase block are not compared, so the owner need
+/// not know whether the comparison is ordinary or bulk when it names its
+/// pending event; only a stream ordinal that disagrees is an error
+/// (`Preflight(Invalid)`). An ordinary comparison makes one grant, its result retention (`R = 1`,
 /// `W = 0`), after the comparison ran. A bulk comparison makes one work grant
 /// per block (`W = 1` each) before the comparison runs, then the result
 /// retention. The last grant advances the cursor to `next_pending`, whose
@@ -220,17 +216,6 @@ pub fn compare_text_v2_with_funding<E>(
 ) -> Result<Outcome<bool>, V2Funded<E, TextCompareV2Error>> {
     let accounting = V2Funded::Accounting;
     let schedule = compare_text_v2_schedule(left, right).map_err(accounting)?;
-    let (expected, expected_block) = schedule.first_event();
-    let pending = cursor.pending();
-    if pending.kind != expected || pending.phase_block != expected_block {
-        return Err(accounting(TextCompareV2Error::CursorMismatch {
-            expected,
-            expected_phase_block: expected_block,
-            actual: pending.kind,
-            actual_phase_block: pending.phase_block,
-        }));
-    }
-
     let blocks = schedule.work_grants();
     let mut sizes = schedule.sizes.clone();
     for block in 0..blocks {
@@ -244,7 +229,12 @@ pub fn compare_text_v2_with_funding<E>(
             successor(cursor, EventKind::ResultRetention, None)
         }
         .map_err(accounting)?;
-        grant(cursor, next, 1, 0, core::mem::take(&mut sizes)).map_err(accounting)?;
+        let event = event_at_pending(
+            cursor,
+            EventKind::BulkCompute(BulkPhase::TextNormalize),
+            Some(block),
+        );
+        grant(cursor, event, next, 1, 0, core::mem::take(&mut sizes)).map_err(accounting)?;
     }
 
     // An ordinary comparison preflights its size gate before the kernel and
@@ -252,8 +242,15 @@ pub fn compare_text_v2_with_funding<E>(
     let retention_sizes = core::mem::take(&mut sizes);
     let ordinary = if blocks == 0 {
         Some(
-            preflight(cursor, next_pending.clone(), 0, 1, retention_sizes.clone())
-                .map_err(accounting)?,
+            preflight(
+                cursor,
+                event_at_pending(cursor, EventKind::ResultRetention, None),
+                next_pending.clone(),
+                0,
+                1,
+                retention_sizes.clone(),
+            )
+            .map_err(accounting)?,
         )
     } else {
         None
@@ -274,7 +271,10 @@ pub fn compare_text_v2_with_funding<E>(
             AdmissionResult::Granted(_) => {}
             stopped => return Err(accounting(TextCompareV2Error::Admission(stopped))),
         },
-        None => grant(cursor, next_pending, 0, 1, retention_sizes).map_err(accounting)?,
+        None => {
+            let event = event_at_pending(cursor, EventKind::ResultRetention, None);
+            grant(cursor, event, next_pending, 0, 1, retention_sizes).map_err(accounting)?;
+        }
     }
     Ok(Outcome::Completed(operator.holds(ordering)))
 }
@@ -298,13 +298,14 @@ fn successor(
 
 fn preflight(
     cursor: &mut Cursor<'_>,
+    event: EventDescriptor,
     next_pending: EventDescriptor,
     work: u64,
     results: u64,
     sizes: Vec<SizeIncrement>,
 ) -> Result<crate::accounting_v2::PreflightToken, TextCompareV2Error> {
     match cursor.preflight(GrantRequest {
-        event: cursor.pending().clone(),
+        event,
         next_pending,
         work,
         results,
@@ -318,12 +319,13 @@ fn preflight(
 
 fn grant(
     cursor: &mut Cursor<'_>,
+    event: EventDescriptor,
     next_pending: EventDescriptor,
     work: u64,
     results: u64,
     sizes: Vec<SizeIncrement>,
 ) -> Result<(), TextCompareV2Error> {
-    let token = preflight(cursor, next_pending, work, results, sizes)?;
+    let token = preflight(cursor, event, next_pending, work, results, sizes)?;
     match cursor.commit(token) {
         AdmissionResult::Granted(_) => Ok(()),
         stopped => Err(TextCompareV2Error::Admission(stopped)),

@@ -67,13 +67,6 @@ pub enum RationalV2Error {
     Preflight(PreflightStop),
     /// Cancellation was observed during a bounded physical chunk.
     CancellationObserved,
-    /// The cursor is not positioned at the expected rational bulk event.
-    CursorMismatch {
-        expected: EventKind,
-        expected_phase_block: Option<u64>,
-        actual: EventKind,
-        actual_phase_block: Option<u64>,
-    },
     /// The checked reference envelope cannot be represented by host counters.
     SizeOverflow,
     /// The reserved mathematical kernel or physical allocator failed.
@@ -1344,6 +1337,25 @@ fn rational_successor(
     })
 }
 
+/// The event the cursor reaches in its pending slot: the schedule's kind and
+/// phase block at the pending stream ordinal and locus. The pending
+/// descriptor's own kind and phase block are the fixed cancellation
+/// descriptor of the owner's schedule and are not compared; only the stream
+/// ordinal must agree, which preflight checks.
+pub(crate) fn event_at_pending(
+    cursor: &Cursor<'_>,
+    kind: EventKind,
+    phase_block: Option<u64>,
+) -> EventDescriptor {
+    let pending = cursor.pending();
+    EventDescriptor {
+        kind,
+        stream_ordinal: pending.stream_ordinal,
+        phase_block,
+        locus: pending.locus.clone(),
+    }
+}
+
 #[allow(clippy::result_large_err)]
 fn grant_rational_bulk_block(
     cursor: &mut Cursor<'_>,
@@ -1365,17 +1377,8 @@ pub(crate) fn grant_rational_bulk_block_to(
     next_pending: EventDescriptor,
     sizes: alloc::vec::Vec<SizeIncrement>,
 ) -> Result<(), RationalV2Error> {
-    let pending = cursor.pending();
-    if pending.kind != expected || pending.phase_block != Some(block) {
-        return Err(RationalV2Error::CursorMismatch {
-            expected,
-            expected_phase_block: Some(block),
-            actual: pending.kind,
-            actual_phase_block: pending.phase_block,
-        });
-    }
     let token = match cursor.preflight(GrantRequest {
-        event: pending.clone(),
+        event: event_at_pending(cursor, expected, Some(block)),
         next_pending,
         work: 1,
         results: 0,
@@ -1406,7 +1409,7 @@ fn commit_result_retention_units(
     results: u64,
 ) -> Result<(), RationalV2Error> {
     let token = match cursor.preflight(GrantRequest {
-        event: cursor.pending().clone(),
+        event: event_at_pending(cursor, EventKind::ResultRetention, None),
         next_pending,
         work: 0,
         results,
@@ -1522,8 +1525,8 @@ impl Rational {
     }
 
     /// Order `self` against `other` through the caller's one accounting
-    /// cursor. The cursor is pending at [`RationalOrderV2Schedule::first_event`]
-    /// and the retention of the one result follows the work grants.
+    /// cursor. The grants are those of [`RationalOrderV2Schedule::first_event`]
+    /// onward and the retention of the one result follows the work grants.
     /// `pending_for(n)` names the slot `n` after that retention. Both cross
     /// products are admitted before any is computed; a denial leaves earlier
     /// grants paid and no ordering.
@@ -1570,7 +1573,9 @@ impl RationalOrderV2Schedule {
         Ok(Self { stages, sizes })
     }
 
-    /// The event the cursor must be pending at before the first grant.
+    /// The kind and phase block of the first grant: informational. The grant
+    /// is built at the cursor's pending stream ordinal whatever kind the
+    /// pending descriptor has.
     #[doc(hidden)]
     pub fn first_event(&self) -> (EventKind, Option<u64>) {
         self.bulk_phases()
@@ -1587,9 +1592,9 @@ impl RationalOrderV2Schedule {
             .try_fold(1_u64, |total, (_, blocks)| total.checked_add(blocks))
     }
 
-    /// The event the cursor must be pending at before an ordering that
+    /// The kind and phase block of the first grant of an ordering that
     /// retains no result: [`EventKind::ScalarSize`] when ordinary, the first
-    /// bulk block otherwise.
+    /// bulk block otherwise. Informational, as for [`Self::first_event`].
     #[doc(hidden)]
     pub fn first_event_unretained(&self) -> (EventKind, Option<u64>) {
         self.bulk_phases()
@@ -1789,17 +1794,9 @@ pub(crate) fn order_pairs_v2(
     if bulk {
         schedule.grant_bulk(cursor, None)?;
     }
-    let pending = cursor.pending().clone();
-    if pending.kind != EventKind::ResultRetention {
-        return Err(RationalV2Error::CursorMismatch {
-            expected: EventKind::ResultRetention,
-            expected_phase_block: None,
-            actual: pending.kind,
-            actual_phase_block: pending.phase_block,
-        });
-    }
     let next_pending = pending_for(
-        pending
+        cursor
+            .pending()
             .stream_ordinal
             .checked_add(1)
             .ok_or(RationalV2Error::SizeOverflow)?,
@@ -1808,7 +1805,7 @@ pub(crate) fn order_pairs_v2(
         OrderRetention::Pending(next_pending, results)
     } else {
         match cursor.preflight(GrantRequest {
-            event: pending,
+            event: event_at_pending(cursor, EventKind::ResultRetention, None),
             next_pending,
             work: 0,
             results,
@@ -1862,17 +1859,8 @@ pub(crate) fn order_pairs_unretained_v2(
         schedule.grant_bulk(cursor, Some(&next_pending))?;
         return run_order_stages(pairs, &schedule, cursor, reservation);
     }
-    let pending = cursor.pending().clone();
-    if pending.kind != EventKind::ScalarSize || pending.phase_block.is_some() {
-        return Err(RationalV2Error::CursorMismatch {
-            expected: EventKind::ScalarSize,
-            expected_phase_block: None,
-            actual: pending.kind,
-            actual_phase_block: pending.phase_block,
-        });
-    }
     let token = match cursor.preflight(GrantRequest {
-        event: pending,
+        event: event_at_pending(cursor, EventKind::ScalarSize, None),
         next_pending,
         work: 0,
         results: 0,
