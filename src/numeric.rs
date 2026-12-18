@@ -1277,6 +1277,12 @@ pub fn evaluate_integer_negate_v2(
 /// result-retention grant, and ends at `next_pending`. The pending event is
 /// the caller's for ordinary operands and the first capacity block of the
 /// path's own schedule for bulk operands.
+///
+/// No span W is paid here: the dispatcher runs inside the enclosing
+/// `evaluation.span` (STD-794: scalar arithmetic adds no routine
+/// per-operation W). [`evaluate_integer_multiply_v2`] instead consumes the
+/// `Span` event itself and pays its one W, as the QSL-4874 vectors count it;
+/// the difference is by design.
 #[implements("FR-418-AC-2", "FR-418-AC-4")]
 #[doc(hidden)]
 pub fn evaluate_integer_arithmetic_v2(
@@ -1533,6 +1539,12 @@ pub fn evaluate_integer_ordering_v2(
 ///
 /// The caller provides the shared cursor and checked operator location. The
 /// Meter entrypoint remains temporarily available to unmigrated consumers.
+///
+/// This entry consumes the `Span` event itself and pays its one W, because the
+/// QSL-4874 vectors count it (13x16 limbs = 5 W, 1000x1000 limbs = 3,940 W).
+/// [`evaluate_integer_arithmetic_v2`] is entered inside the enclosing span and
+/// pays no span W (STD-794 `evaluation.span`: no routine per-operation W);
+/// the difference is by design.
 #[doc(hidden)]
 pub fn evaluate_integer_multiply_v2(
     left: &Integer,

@@ -60,7 +60,16 @@ codegen-units = 1
 [lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(verus_keep_ghost)'] }
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(kani)',
+    'cfg(kani_mutant_denial_order)',
+    'cfg(kani_mutant_omit_grant)',
+    'cfg(kani_mutant_paid_before)',
+    'cfg(kani_mutant_publish_denied)',
+    'cfg(kani_mutant_stale_pending)',
+    'cfg(kani_mutant_wrap_add)',
+    'cfg(verus_keep_ghost)',
+] }
 
 [lints.clippy]
 all = "deny"
