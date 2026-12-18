@@ -355,8 +355,28 @@ impl MapType {
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<bool, crate::ValueFundingError<E>> {
-        Ok(self.same_outer_funded(other, funding)?
-            && self.values.equal_funded(&other.values, funding)?)
+        self.equal_funded_with_visit(other, funding, &mut |_, _| Ok(()))
+    }
+
+    /// Compare the map's nested key and value type nodes through the caller's
+    /// structural visit callback, retaining the original comparison order.
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
+    pub(crate) fn equal_funded_with_visit<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+        visit: &mut impl FnMut(&ValueType, &ValueType) -> Result<(), crate::ValueFundingError<E>>,
+    ) -> Result<bool, crate::ValueFundingError<E>> {
+        funding.work(1)?;
+        if !self
+            .key
+            .equal_funded_with_visit(&other.key, funding, visit)?
+            || self.bound != other.bound
+        {
+            return Ok(false);
+        }
+        self.values
+            .equal_funded_with_visit(&other.values, funding, visit)
     }
 
     /// `Map<key, values>[bound]`, or the unbounded `Map<key, values>` for

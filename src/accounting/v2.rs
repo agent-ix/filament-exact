@@ -56,6 +56,8 @@ pub enum BulkPhase {
     /// Additional temporary and retained workspace for deferred composite
     /// evaluation, including one bounded ValueType map walk.
     CompositeCapacity,
+    /// Size-derived identity-comparison work in deferred composite preparation.
+    CompositePrepare,
     /// Size-derived integer division/remainder reference work.
     IntegerDivision,
     /// Size-derived integer comparison reference work.

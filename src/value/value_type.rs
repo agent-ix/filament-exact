@@ -16,15 +16,15 @@
 //! cursor then follows their child types without re-entering full descriptor
 //! equality, keeping the native call stack bounded.
 
-use crate::value_funding::{permitting, Funding};
 use crate::ValueFundingError;
+use crate::value_funding::{Funding, permitting};
 use alloc::{sync::Arc, vec::Vec};
 use core::fmt;
 use core::hash::{Hash, Hasher};
 use ix_trace_rs::implements;
 
 use super::{
-    schedule, tuple_steps, Bracket, CollectionType, DebugWriter, MapType, Step, ValueType,
+    Bracket, CollectionType, DebugWriter, MapType, Step, ValueType, schedule, tuple_steps,
 };
 
 impl ValueType {
@@ -290,8 +290,21 @@ impl ValueType {
         other: &Self,
         funding: &mut Funding<'_, E>,
     ) -> Result<bool, ValueFundingError<E>> {
+        self.equal_funded_with_visit(other, funding, &mut |_, _| Ok(()))
+    }
+
+    /// Compare a map's nested value-type chain while admitting each reached
+    /// structural type node through `visit` before its funded comparison.
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
+    pub(crate) fn equal_funded_with_visit<E>(
+        &self,
+        other: &Self,
+        funding: &mut Funding<'_, E>,
+        visit: &mut impl FnMut(&ValueType, &ValueType) -> Result<(), ValueFundingError<E>>,
+    ) -> Result<bool, ValueFundingError<E>> {
         let (mut left, mut right) = (self, other);
         loop {
+            visit(left, right)?;
             if !left.shallow_eq(right, funding)? {
                 return Ok(false);
             }
@@ -302,6 +315,133 @@ impl ValueType {
                 _ => return Ok(true),
             }
         }
+    }
+
+    /// A conservative funded-work bound for this link's descriptor payload.
+    /// Integer endpoints use their stored magnitude widths, so planning does
+    /// not materialize or compare arbitrary-size values.
+    #[implements("FR-418-AC-2")]
+    pub(crate) fn shallow_comparison_work_bound(&self) -> Option<(usize, u64)> {
+        fn integer_bound(value: &crate::Integer) -> Option<(usize, u64)> {
+            let bits = value.magnitude_bits();
+            Some((
+                1_usize.checked_add(usize::try_from(bits.div_ceil(32)).ok()?)?,
+                bits,
+            ))
+        }
+        fn interval_bound(interval: &crate::IntegerInterval) -> Option<(usize, u64)> {
+            let (lower_work, lower_bits) = integer_bound(interval.lower())?;
+            let (upper_work, upper_bits) = integer_bound(interval.upper())?;
+            (
+                lower_work.checked_add(upper_work)?,
+                lower_bits.max(upper_bits),
+            )
+                .into()
+        }
+        fn rational_bound(value: &crate::Rational) -> Option<(usize, u64)> {
+            let numerator = integer_bound(value.numerator())?;
+            let denominator = integer_bound(value.denominator())?;
+            Some((
+                numerator.0.checked_add(denominator.0)?,
+                numerator.1.max(denominator.1),
+            ))
+        }
+        fn rational_domain_bound(domain: &crate::RationalDomain) -> Option<(usize, u64)> {
+            let numerator = interval_bound(domain.numerator())?;
+            let denominator = interval_bound(domain.denominator())?;
+            Some((
+                numerator.0.checked_add(denominator.0)?,
+                numerator.1.max(denominator.1),
+            ))
+        }
+        fn decimal_bound(domain: &crate::DecimalType) -> Option<(usize, u64)> {
+            let lower = integer_bound(domain.lower())?;
+            let upper = integer_bound(domain.upper())?;
+            Some((lower.0.checked_add(upper.0)?, lower.1.max(upper.1)))
+        }
+        fn unit_bound(unit: &crate::UnitId) -> Option<(usize, u64)> {
+            unit.comparison_work_bound()
+        }
+        fn quantity_bound(value: &crate::Quantity) -> Option<(usize, u64)> {
+            let magnitude = rational_bound(value.magnitude())?;
+            let unit = unit_bound(value.unit())?;
+            Some((magnitude.0.checked_add(unit.0)?, magnitude.1.max(unit.1)))
+        }
+        fn carrier_bound(carrier: &crate::QuantityCarrier) -> Option<(usize, u64)> {
+            let (work, bits) = match carrier {
+                crate::QuantityCarrier::Decimal(domain) => decimal_bound(domain)?,
+                crate::QuantityCarrier::Integer { domain, .. } => interval_bound(domain)?,
+                crate::QuantityCarrier::Rational(domain) => rational_domain_bound(domain)?,
+            };
+            Some((work.checked_add(1)?, bits))
+        }
+
+        let (payload, bits) = match self {
+            Self::Int(interval) => interval_bound(interval)?,
+            Self::Rational(domain) => rational_domain_bound(domain)?,
+            Self::Decimal(declared) => decimal_bound(declared)?,
+            Self::Quantity(unit) => unit_bound(unit)?,
+            Self::CarriedQuantity(carried) => {
+                let unit = unit_bound(carried.unit())?;
+                let carrier = carrier_bound(carried.carrier())?;
+                (unit.0.checked_add(carrier.0)?, unit.1.max(carrier.1))
+            }
+            Self::BoundedQuantity(bounded) => {
+                let unit = unit_bound(bounded.unit())?;
+                let mut work = unit.0;
+                let mut bits = unit.1;
+                for bound in [bounded.min(), bounded.max()].into_iter().flatten() {
+                    let quantity = quantity_bound(bound)?;
+                    work = work.checked_add(1)?.checked_add(quantity.0)?;
+                    bits = bits.max(quantity.1);
+                }
+                (work, bits)
+            }
+            Self::Composite(node) => (node.comparison_work_bound()?, 0),
+            Self::Reference(identity) => (identity.comparison_work_bound()?, 0),
+            Self::Enum(shape) => (shape.comparison_work_bound()?, 0),
+            Self::Boolean
+            | Self::Integer
+            | Self::Float(_)
+            | Self::Text(_)
+            | Self::String
+            | Self::Bytes
+            | Self::JsonObject
+            | Self::ClockReference
+            | Self::Uuid
+            | Self::Timestamp
+            | Self::Option(_)
+            | Self::Collection(_)
+            | Self::Map(_)
+            | Self::Population(_) => (0, 0),
+        };
+        Some((1_usize.checked_add(payload)?, bits))
+    }
+
+    #[implements("FR-418-AC-2")]
+    pub(crate) fn comparison_census_counts(&self) -> Option<(u64, u64)> {
+        let mut occurrences = 0_u64;
+        let mut unit_edges = 0_u64;
+        let mut add_unit = |unit: &crate::UnitId| -> Option<()> {
+            let count = u64::try_from(unit.comparison_census_count()).ok()?;
+            unit_edges = unit_edges.checked_add(count)?;
+            Some(())
+        };
+        match self {
+            Self::Enum(shape) => {
+                occurrences = u64::try_from(shape.comparison_census_count()).ok()?;
+            }
+            Self::Quantity(unit) => add_unit(unit)?,
+            Self::CarriedQuantity(carried) => add_unit(carried.unit())?,
+            Self::BoundedQuantity(bounded) => {
+                add_unit(bounded.unit())?;
+                for quantity in [bounded.min(), bounded.max()].into_iter().flatten() {
+                    add_unit(quantity.unit())?;
+                }
+            }
+            _ => {}
+        }
+        Some((occurrences, unit_edges))
     }
 }
 
@@ -622,10 +762,14 @@ mod tests {
         assert!(int.contains("lower: Integer(-2), upper: Integer(7)"));
         let rational = format!("{:?}", samples[3]);
         assert!(rational.starts_with("Rational(RationalDomain {"));
-        assert!(rational
-            .contains("numerator: IntegerInterval { lower: Integer(0), upper: Integer(4) }"));
-        assert!(rational
-            .contains("denominator: IntegerInterval { lower: Integer(1), upper: Integer(8) }"));
+        assert!(
+            rational
+                .contains("numerator: IntegerInterval { lower: Integer(0), upper: Integer(4) }")
+        );
+        assert!(
+            rational
+                .contains("denominator: IntegerInterval { lower: Integer(1), upper: Integer(8) }")
+        );
         let decimal = format!("{:?}", samples[4]);
         assert!(decimal.starts_with("Decimal(DecimalType {"));
         assert!(decimal.contains("lower: Integer(0), upper: Integer(100)"));
@@ -658,8 +802,10 @@ mod tests {
 
         let nested = samples.last().expect("samples");
         let compact = format!("{nested:?}");
-        assert!(compact
-            .starts_with("Option(Collection(CollectionType { kind: Set, element: Option(Int("));
+        assert!(
+            compact
+                .starts_with("Option(Collection(CollectionType { kind: Set, element: Option(Int(")
+        );
         assert!(compact.contains("lower: Integer(0), upper: Integer(9)"));
         assert!(compact.ends_with("bound: Some(CardinalityBound { minimum: 1, maximum: 3 }) }))"));
 
