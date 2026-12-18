@@ -883,14 +883,56 @@ pub fn compare_ieee_v2<'a>(
     cursor: &mut Cursor<'_>,
     next_pending: EventDescriptor,
 ) -> Result<Result<Outcome<bool>, IllTyped>, IeeeV2Error> {
-    let (left, right) = match (ieee_operand(left), ieee_operand(right)) {
-        (Ok(left), Ok(right)) => (left, right),
-        (Err(error), _) | (_, Err(error)) => return Ok(Err(error)),
+    compare_ieee_v2_with_funding(comparison, left, right, cursor, next_pending, &mut |_| {
+        Ok::<(), core::convert::Infallible>(())
+    })
+    .map_err(crate::V2Funded::into_accounting)
+}
+
+/// [`compare_ieee_v2`] with the caller's native funding.
+///
+/// `before` sees one `Work { units: 1 }` request on entry and one more
+/// immediately before the fixed-width comparison, after the size gate.
+/// Ill-typed operands (a non-IEEE operand or a width mismatch) are decided
+/// without the cursor: they return the ill-typed outcome after the entry
+/// request whatever the cursor's state, including a cursor that is already
+/// cancelled, so the outcome of a cancelled ill-typed pair is unchanged.
+/// For well-typed operands the cursor's cancellation is polled before the
+/// entry request (cancellation observed on entry is
+/// [`IeeeV2Error::Preflight`] with `PreflightStop::Cancelled` and no request
+/// is made) and again before the second request (observed there it is
+/// [`IeeeV2Error::CancellationObserved`] with no further request); neither
+/// poll adds an event or a debit. A refusal returns
+/// [`crate::V2Funded::Funding`] with the caller's error unchanged and commits
+/// nothing; the cursor's own stops return [`crate::V2Funded::Accounting`].
+#[doc(hidden)]
+#[implements("FR-418-AC-2")]
+pub fn compare_ieee_v2_with_funding<'a, E>(
+    comparison: IeeeComparison,
+    left: impl Into<IeeeOperand<'a>>,
+    right: impl Into<IeeeOperand<'a>>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Result<Outcome<bool>, IllTyped>, crate::V2Funded<E, IeeeV2Error>> {
+    let work = crate::ValueFundingRequest::Work { units: 1 };
+    let typed = match (ieee_operand(left), ieee_operand(right)) {
+        (Ok(left), Ok(right)) => same_width(left, &[right]).map(|width| (left, right, width)),
+        (Err(error), _) | (_, Err(error)) => Err(error),
     };
-    let width = match same_width(left, &[right]) {
-        Ok(width) => width,
-        Err(error) => return Ok(Err(error)),
+    let (left, right, width) = match typed {
+        Ok(typed) => typed,
+        Err(error) => {
+            before(work).map_err(crate::V2Funded::Funding)?;
+            return Ok(Err(error));
+        }
     };
+    if let Some(status) = crate::integer_seams::cancellation_status(cursor) {
+        return Err(crate::V2Funded::Accounting(IeeeV2Error::Preflight(
+            PreflightStop::Cancelled(status),
+        )));
+    }
+    before(work).map_err(crate::V2Funded::Funding)?;
     let token = match cursor.preflight(GrantRequest {
         event: cursor.pending().clone(),
         next_pending,
@@ -909,8 +951,14 @@ pub fn compare_ieee_v2<'a>(
         ],
     }) {
         PreflightOutcome::Ready(token) => token,
-        PreflightOutcome::Stopped(stopped) => return Err(IeeeV2Error::Preflight(stopped)),
+        PreflightOutcome::Stopped(stopped) => {
+            return Err(crate::V2Funded::Accounting(IeeeV2Error::Preflight(stopped)))
+        }
     };
+    if cursor.observe_cancellation().is_some() {
+        return Err(crate::V2Funded::Accounting(IeeeV2Error::CancellationObserved));
+    }
+    before(work).map_err(crate::V2Funded::Funding)?;
     let value = match comparison {
         IeeeComparison::NumericEqual => match (decode(left), decode(right)) {
             (Class::Nan { .. }, _) | (_, Class::Nan { .. }) => false,
@@ -924,7 +972,7 @@ pub fn compare_ieee_v2<'a>(
     };
     match cursor.commit(token) {
         AdmissionResult::Granted(_) => Ok(Ok(Outcome::Completed(value))),
-        stopped => Err(IeeeV2Error::Admission(stopped)),
+        stopped => Err(crate::V2Funded::Accounting(IeeeV2Error::Admission(stopped))),
     }
 }
 

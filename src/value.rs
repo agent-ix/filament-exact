@@ -42,24 +42,30 @@
 //!   for a caller that has independently checked a value against its own
 //!   registry, mirroring [`OptionValue::from_admitted`]'s identical role.
 
-use crate::clock_reference::ClockPlaceReference;
 use crate::JsonObject;
 use crate::ValueArc;
+use crate::clock_reference::ClockPlaceReference;
 use alloc::sync::Arc;
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::alloc::Layout;
+use core::cell::RefCell;
+use core::convert::Infallible;
 use core::fmt;
 use core::sync::atomic::AtomicUsize;
 use ix_trace_rs::implements;
 
 use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
+use crate::accounting_v2::{
+    AdmissionResult, BulkPhase, CancellationStatus, Cursor, EventDescriptor, EventKind,
+    GrantRequest, PreflightOutcome, PreflightStop, SizeIncrement,
+};
 use crate::collection::{CollectionType, CollectionValue, MapType, MapValue};
 use crate::decimal::{Decimal, DecimalType};
 use crate::identity::{EffectiveId, EmptyVariantName, MemberId, PopulationId, UnitId, VariantId};
 use crate::ieee::{FloatType, IeeeValue};
 use crate::integer::{Integer, IntegerInterval};
 use crate::node::NodeKey;
-use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop};
+use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop, Undefined};
 use crate::quantity::{BoundedQuantityType, CarriedQuantityType, Quantity, QuantityCarrier};
 use crate::rational::{Rational, RationalDomain};
 use crate::reference::ObjectReference;
@@ -965,8 +971,7 @@ impl Value {
             )?),
             Self::Bytes(value) => {
                 let mut copied = funding.vector(crate::ValueRetention::Kept, value.len())?;
-                funding.work(crate::length_amount(value.len()))?;
-                copied.extend_from_slice(value);
+                funding.extend_bytes(&mut copied, value)?;
                 Self::Bytes(copied)
             }
             Self::JsonObject(value) => Self::JsonObject(value.copy_funded(funding)?),
@@ -1229,6 +1234,36 @@ impl Value {
     #[implements("FSpec-FR-144-AC-29")]
     pub fn occ(&self) -> Integer {
         crate::value_funding::permitting(|funding| self.occ_funded(funding))
+    }
+
+    /// `occ(v)` read from the stored node metadata, without a copy or a walk;
+    /// `None` when it does not fit `u64`.
+    #[implements("FR-418-AC-2")]
+    pub(crate) fn stored_occurrences(&self) -> Option<u64> {
+        match self {
+            Self::Option(option) => option.occ.to_u64(),
+            Self::Composite(composite) => composite.occ.to_u64(),
+            Self::Union(union) => union.occ.to_u64(),
+            Self::Collection(collection) => collection.occ().to_u64(),
+            Self::Map(map) => map.occ().to_u64(),
+            Self::Boolean(_)
+            | Self::Integer(_)
+            | Self::Rational(_)
+            | Self::Decimal(_)
+            | Self::Float(_)
+            | Self::Quantity(_)
+            | Self::Text(_)
+            | Self::String(_)
+            | Self::Bytes(_)
+            | Self::JsonObject(_)
+            | Self::ClockReference(_)
+            | Self::Uuid(_)
+            | Self::Timestamp(_)
+            | Self::Enum(_)
+            | Self::Population(_)
+            | Self::Reference(_) => Some(1),
+            Self::UnavailableSequenceOccurrence => Some(0),
+        }
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
@@ -2104,10 +2139,10 @@ pub fn evaluate_record(
         let component = || Component::Field(field.member.clone());
         match (&expression, field.presence) {
             (None, Presence::Required) => {
-                return refuse(component(), ConstructionCause::MissingField)
+                return refuse(component(), ConstructionCause::MissingField);
             }
             (Some(FieldExpression::Null), Presence::Required) => {
-                return refuse(component(), ConstructionCause::NullForRequiredField)
+                return refuse(component(), ConstructionCause::NullForRequiredField);
             }
             (None | Some(FieldExpression::Null | FieldExpression::Evaluate(_)), _) => {}
         }
@@ -2168,6 +2203,58 @@ pub fn evaluate_tuple(
 /// A deferred expression: it runs only when construction reaches it.
 pub type Deferred<'a> = Box<dyn FnOnce(&mut Meter) -> Outcome<Value> + 'a>;
 
+/// A completed, undefined or refused result from one Cursor-routed callback.
+/// Admission failures are errors and never use Meter's `Incomplete` variant.
+#[doc(hidden)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CursorValueOutcome<T> {
+    /// The callback produced a value.
+    Completed(T),
+    /// The callback's expression has no mathematical value.
+    Undefined(Undefined),
+    /// The callback's value is defined but refused by its checked operation.
+    Refused(Refusal),
+}
+
+/// A typed stop from Cursor-routed composite evaluation.
+#[doc(hidden)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CursorEvaluationError<E> {
+    /// A preflight denial or cancellation before a grant committed.
+    Preflight(PreflightStop),
+    /// A denial or cancellation while committing a grant.
+    Admission(AdmissionResult),
+    /// Caller-owned allocation or capacity policy refused a native request.
+    Funding(E),
+    /// A native allocation or representable-capacity request failed.
+    Physical(crate::ValueFundingError<Infallible>),
+    /// Construction data was inconsistent with the declared shape.
+    Construction(ConstructionRefusal),
+    /// A size, capacity or stream ordinal did not fit its counter type.
+    SizeOverflow,
+}
+
+/// A deferred expression that shares the caller's one Cursor and native
+/// funding callback. The callback reports Completed/Undefined/Refused without
+/// carrying Meter-era `Incomplete` evidence.
+#[doc(hidden)]
+pub type CursorDeferred<'a, E> = Box<
+    dyn FnOnce(
+            &mut Cursor<'_>,
+            &mut dyn FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+        ) -> Result<CursorValueOutcome<Value>, CursorEvaluationError<E>>
+        + 'a,
+>;
+
+/// A deferred record field in the Cursor accounting schedule.
+#[doc(hidden)]
+pub enum CursorFieldExpression<'a, E> {
+    /// Evaluate this field only when declaration-order construction reaches it.
+    Evaluate(CursorDeferred<'a, E>),
+    /// Construct explicit `null`.
+    Null,
+}
+
 /// A record field in a record value expression. Omitting a `?` field
 /// constructs `absent`.
 pub enum FieldExpression<'a> {
@@ -2197,6 +2284,505 @@ fn admitted(value_type: &ValueType, outcome: Outcome<Value>) -> Result<Value, St
             cause: CheckedInvariantCause::DeferredResultNotAdmitted,
         }))
     }
+}
+
+enum CursorFundingPolicy<E> {
+    Caller(E),
+    Cancelled(CancellationStatus),
+}
+
+fn cursor_cancellation(cursor: &mut Cursor<'_>) -> Option<CancellationStatus> {
+    cursor
+        .observe_cancellation()
+        .map(|record| CancellationStatus {
+            policy: record.policy,
+            cause: record.cause,
+            paid: record.paid,
+        })
+}
+
+fn map_cursor_funding_error<E>(
+    error: crate::ValueFundingError<CursorFundingPolicy<E>>,
+) -> CursorEvaluationError<E> {
+    match error {
+        crate::ValueFundingError::Policy(CursorFundingPolicy::Caller(error)) => {
+            CursorEvaluationError::Funding(error)
+        }
+        crate::ValueFundingError::Policy(CursorFundingPolicy::Cancelled(status)) => {
+            CursorEvaluationError::Preflight(PreflightStop::Cancelled(status))
+        }
+        crate::ValueFundingError::Allocation { requested } => {
+            CursorEvaluationError::Physical(crate::ValueFundingError::Allocation { requested })
+        }
+        crate::ValueFundingError::Capacity { requested } => {
+            CursorEvaluationError::Physical(crate::ValueFundingError::Capacity { requested })
+        }
+    }
+}
+
+fn cursor_grant<E>(
+    cursor: &mut Cursor<'_>,
+    next_pending: &mut impl FnMut(u64) -> EventDescriptor,
+    kind: EventKind,
+    phase_block: Option<u64>,
+    work: u64,
+    results: u64,
+    sizes: Vec<SizeIncrement>,
+) -> Result<(), CursorEvaluationError<E>> {
+    let pending = cursor.pending().clone();
+    let next_ordinal = pending
+        .stream_ordinal
+        .checked_add(1)
+        .ok_or(CursorEvaluationError::SizeOverflow)?;
+    let event = EventDescriptor {
+        kind,
+        stream_ordinal: pending.stream_ordinal,
+        phase_block,
+        locus: pending.locus,
+    };
+    let next = next_pending(next_ordinal);
+    let token = match cursor.preflight(GrantRequest {
+        event,
+        next_pending: next,
+        work,
+        results,
+        projection: 0,
+        sizes,
+    }) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stop) => return Err(CursorEvaluationError::Preflight(stop)),
+    };
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(()),
+        stopped => Err(CursorEvaluationError::Admission(stopped)),
+    }
+}
+
+fn pregrant_composite_capacity<E>(
+    cursor: &mut Cursor<'_>,
+    next_pending: &mut impl FnMut(u64) -> EventDescriptor,
+    next_block: &mut u64,
+    bytes: usize,
+) -> Result<(), CursorEvaluationError<E>> {
+    const CAPACITY_BLOCK_BYTES: usize = 512;
+    if bytes <= CAPACITY_BLOCK_BYTES {
+        return Ok(());
+    }
+    let blocks = bytes.div_ceil(CAPACITY_BLOCK_BYTES);
+    for _ in 0..blocks {
+        let block = *next_block;
+        *next_block = next_block
+            .checked_add(1)
+            .ok_or(CursorEvaluationError::SizeOverflow)?;
+        cursor_grant(
+            cursor,
+            next_pending,
+            EventKind::BulkCapacity(BulkPhase::CompositeCapacity),
+            Some(block),
+            1,
+            0,
+            Vec::new(),
+        )?;
+    }
+    Ok(())
+}
+
+enum ValueAdmissionTask<'a> {
+    Value(&'a ValueType, &'a Value),
+    Entries(&'a MapType, &'a [(Value, Value)], usize, bool),
+}
+
+/// Admit a returned field value against its type. Map task capacity is bounded
+/// by twice the cached occurrence count: one value task per occurrence and at
+/// most one additional map task per map root and per key/value occurrence.
+/// Each task pop is the canonical
+/// structural visit and commits before the task is inspected.
+fn admits_on_cursor<E>(
+    value_type: &ValueType,
+    value: &Value,
+    shared: &RefCell<&mut Cursor<'_>>,
+    next_pending: &mut impl FnMut(u64) -> EventDescriptor,
+    next_capacity_block: &mut u64,
+    funding: &mut crate::value_funding::Funding<'_, CursorFundingPolicy<E>>,
+) -> Result<bool, CursorEvaluationError<E>> {
+    if let Some(status) = cursor_cancellation(&mut shared.borrow_mut()) {
+        return Err(CursorEvaluationError::Preflight(PreflightStop::Cancelled(
+            status,
+        )));
+    }
+    let occurrences = value
+        .stored_occurrences()
+        .ok_or(CursorEvaluationError::SizeOverflow)?;
+    let task_count = if matches!((value_type, value), (ValueType::Map(_), Value::Map(_))) {
+        occurrences
+            .checked_mul(2)
+            .ok_or(CursorEvaluationError::SizeOverflow)?
+    } else {
+        1
+    };
+    let task_count =
+        usize::try_from(task_count).map_err(|_| CursorEvaluationError::SizeOverflow)?;
+    let task_bytes = task_count
+        .checked_mul(core::mem::size_of::<ValueAdmissionTask<'_>>())
+        .ok_or(CursorEvaluationError::SizeOverflow)?;
+    pregrant_composite_capacity(
+        &mut shared.borrow_mut(),
+        next_pending,
+        next_capacity_block,
+        task_bytes,
+    )?;
+    let mut tasks = funding
+        .vector::<ValueAdmissionTask<'_>>(crate::ValueRetention::Temporary, task_count)
+        .map_err(map_cursor_funding_error)?;
+    tasks.push(ValueAdmissionTask::Value(value_type, value));
+
+    while let Some(task) = tasks.pop() {
+        cursor_grant(
+            &mut shared.borrow_mut(),
+            next_pending,
+            EventKind::CollectionVisit,
+            None,
+            1,
+            0,
+            Vec::new(),
+        )?;
+        funding.work(1).map_err(map_cursor_funding_error)?;
+        match task {
+            ValueAdmissionTask::Value(ValueType::Map(declared), Value::Map(map)) => {
+                if !map
+                    .map_type()
+                    .equal_funded(declared, funding)
+                    .map_err(map_cursor_funding_error)?
+                    || !u64::try_from(map.entries().len())
+                        .ok()
+                        .is_some_and(|count| {
+                            declared
+                                .bound()
+                                .is_none_or(|bound| bound.violation(count).is_none())
+                        })
+                {
+                    return Ok(false);
+                }
+                funding
+                    .push(
+                        &mut tasks,
+                        ValueAdmissionTask::Entries(declared, map.entries(), 0, false),
+                    )
+                    .map_err(map_cursor_funding_error)?;
+            }
+            ValueAdmissionTask::Value(declared, value) => {
+                if !declared
+                    .admits_leaf_funded(value, funding)
+                    .map_err(map_cursor_funding_error)?
+                {
+                    return Ok(false);
+                }
+            }
+            ValueAdmissionTask::Entries(declared, entries, at, mapped) => {
+                if let Some((key, value)) = entries.get(at) {
+                    funding
+                        .push(
+                            &mut tasks,
+                            ValueAdmissionTask::Entries(
+                                declared,
+                                entries,
+                                if mapped { at + 1 } else { at },
+                                !mapped,
+                            ),
+                        )
+                        .map_err(map_cursor_funding_error)?;
+                    funding
+                        .push(
+                            &mut tasks,
+                            ValueAdmissionTask::Value(
+                                if mapped {
+                                    declared.values()
+                                } else {
+                                    declared.key()
+                                },
+                                if mapped { value } else { key },
+                            ),
+                        )
+                        .map_err(map_cursor_funding_error)?;
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Evaluate a record through the caller's shared accounting cursor.
+///
+/// Matching is streamed over the owned input vector, so the route does not
+/// build a second member-index or declaration plan. Deferred callbacks run in
+/// declaration order and stop at the first undefined, refused or failed
+/// callback. The checked field type is admitted immediately after its callback.
+/// A completed record commits one `ResultRetention` event with S and R equal
+/// to its occurrence count, before allocating the retained result slots or
+/// composite Arc.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+pub fn evaluate_record_v2_with_funding<'a, E>(
+    shape: &[FieldDeclaration],
+    declaration: NodeKey,
+    mut fields: Vec<(MemberId, CursorFieldExpression<'a, E>)>,
+    cursor: &mut Cursor<'_>,
+    mut next_pending: impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<CursorValueOutcome<Value>, CursorEvaluationError<E>> {
+    let shared = RefCell::new(&mut *cursor);
+    if let Some(status) = cursor_cancellation(&mut shared.borrow_mut()) {
+        return Err(CursorEvaluationError::Preflight(PreflightStop::Cancelled(
+            status,
+        )));
+    }
+
+    let slot_bytes = shape
+        .len()
+        .checked_mul(core::mem::size_of::<FieldValue>())
+        .and_then(|bytes| bytes.checked_mul(2))
+        .ok_or(CursorEvaluationError::SizeOverflow)?;
+    let capacity_bytes = slot_bytes
+        .checked_add(retained_value_arc_bytes::<CompositeValue>())
+        .ok_or(CursorEvaluationError::SizeOverflow)?;
+    let mut next_capacity_block = 0_u64;
+    pregrant_composite_capacity(
+        &mut shared.borrow_mut(),
+        &mut next_pending,
+        &mut next_capacity_block,
+        capacity_bytes,
+    )?;
+
+    let before_cell = RefCell::new(before);
+    let mut policy = |request| {
+        if let Some(status) = cursor_cancellation(&mut shared.borrow_mut()) {
+            return Err(CursorFundingPolicy::Cancelled(status));
+        }
+        (**before_cell.borrow_mut())(request).map_err(CursorFundingPolicy::Caller)
+    };
+    let mut temporary_slots = crate::value_funding::Funding::new(&mut policy)
+        .vector::<FieldValue>(crate::ValueRetention::Temporary, shape.len())
+        .map_err(map_cursor_funding_error)?;
+
+    // Preserve match_members' source-order refusal precedence without an
+    // allocated by-member worklist: undeclared and duplicate inputs are
+    // checked in supplied order, then required/null fields in declaration
+    // order. Every actual structural identity comparison is one visit.
+    {
+        let mut funding = crate::value_funding::Funding::new(&mut policy);
+        for supplied_index in 0..fields.len() {
+            let member = &fields[supplied_index].0;
+            let mut declared = false;
+            for field in shape {
+                cursor_grant(
+                    &mut shared.borrow_mut(),
+                    &mut next_pending,
+                    EventKind::CollectionVisit,
+                    None,
+                    1,
+                    0,
+                    Vec::new(),
+                )?;
+                if field
+                    .member
+                    .same_funded(member, &mut funding)
+                    .map_err(map_cursor_funding_error)?
+                {
+                    declared = true;
+                    break;
+                }
+            }
+            if !declared {
+                let member = fields.swap_remove(supplied_index).0;
+                return Err(CursorEvaluationError::Construction(ConstructionRefusal {
+                    component: Component::Field(member),
+                    cause: ConstructionCause::UndeclaredField,
+                }));
+            }
+            for previous in &fields[..supplied_index] {
+                cursor_grant(
+                    &mut shared.borrow_mut(),
+                    &mut next_pending,
+                    EventKind::CollectionVisit,
+                    None,
+                    1,
+                    0,
+                    Vec::new(),
+                )?;
+                if previous
+                    .0
+                    .same_funded(member, &mut funding)
+                    .map_err(map_cursor_funding_error)?
+                {
+                    let member = fields.swap_remove(supplied_index).0;
+                    return Err(CursorEvaluationError::Construction(ConstructionRefusal {
+                        component: Component::Field(member),
+                        cause: ConstructionCause::DuplicateField,
+                    }));
+                }
+            }
+        }
+        for field in shape {
+            if let Some(status) = cursor_cancellation(&mut shared.borrow_mut()) {
+                return Err(CursorEvaluationError::Preflight(PreflightStop::Cancelled(
+                    status,
+                )));
+            }
+            let mut expression = None;
+            for (member, candidate) in &fields {
+                cursor_grant(
+                    &mut shared.borrow_mut(),
+                    &mut next_pending,
+                    EventKind::CollectionVisit,
+                    None,
+                    1,
+                    0,
+                    Vec::new(),
+                )?;
+                if field
+                    .member
+                    .same_funded(member, &mut funding)
+                    .map_err(map_cursor_funding_error)?
+                {
+                    expression = Some(matches!(candidate, CursorFieldExpression::Null));
+                    break;
+                }
+            }
+            match (expression, field.presence) {
+                (None, Presence::Required) => {
+                    return Err(CursorEvaluationError::Construction(ConstructionRefusal {
+                        component: Component::Field(field.member.clone()),
+                        cause: ConstructionCause::MissingField,
+                    }));
+                }
+                (Some(true), Presence::Required) => {
+                    return Err(CursorEvaluationError::Construction(ConstructionRefusal {
+                        component: Component::Field(field.member.clone()),
+                        cause: ConstructionCause::NullForRequiredField,
+                    }));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut occurrences = 1_u64;
+    for field in shape {
+        let mut selected = None;
+        {
+            let mut funding = crate::value_funding::Funding::new(&mut policy);
+            for (index, (member, _)) in fields.iter().enumerate() {
+                cursor_grant(
+                    &mut shared.borrow_mut(),
+                    &mut next_pending,
+                    EventKind::CollectionVisit,
+                    None,
+                    1,
+                    0,
+                    Vec::new(),
+                )?;
+                if field
+                    .member
+                    .same_funded(member, &mut funding)
+                    .map_err(map_cursor_funding_error)?
+                {
+                    selected = Some(index);
+                    break;
+                }
+            }
+        }
+        let slot = match selected {
+            None => FieldValue::Absent,
+            Some(index) => {
+                let (_, expression) = fields.swap_remove(index);
+                match expression {
+                    CursorFieldExpression::Null => FieldValue::Null,
+                    CursorFieldExpression::Evaluate(expression) => {
+                        let outcome =
+                            expression(&mut shared.borrow_mut(), &mut **before_cell.borrow_mut())?;
+                        if let Some(status) = cursor_cancellation(&mut shared.borrow_mut()) {
+                            return Err(CursorEvaluationError::Preflight(
+                                PreflightStop::Cancelled(status),
+                            ));
+                        }
+                        let value = match outcome {
+                            CursorValueOutcome::Completed(value) => value,
+                            CursorValueOutcome::Undefined(reason) => {
+                                return Ok(CursorValueOutcome::Undefined(reason));
+                            }
+                            CursorValueOutcome::Refused(reason) => {
+                                return Ok(CursorValueOutcome::Refused(reason));
+                            }
+                        };
+                        let admitted = {
+                            let mut funding = crate::value_funding::Funding::new(&mut policy);
+                            admits_on_cursor(
+                                &field.value_type,
+                                &value,
+                                &shared,
+                                &mut next_pending,
+                                &mut next_capacity_block,
+                                &mut funding,
+                            )?
+                        };
+                        if !admitted {
+                            return Ok(CursorValueOutcome::Refused(Refusal::CheckedInvariant {
+                                cause: CheckedInvariantCause::DeferredResultNotAdmitted,
+                            }));
+                        }
+                        occurrences = occurrences
+                            .checked_add(
+                                value
+                                    .stored_occurrences()
+                                    .ok_or(CursorEvaluationError::SizeOverflow)?,
+                            )
+                            .ok_or(CursorEvaluationError::SizeOverflow)?;
+                        FieldValue::Present(value)
+                    }
+                }
+            }
+        };
+        let mut funding = crate::value_funding::Funding::new(&mut policy);
+        funding.work(1).map_err(map_cursor_funding_error)?;
+        temporary_slots.push(slot);
+        funding.wrote();
+    }
+
+    cursor_grant(
+        &mut shared.borrow_mut(),
+        &mut next_pending,
+        EventKind::ResultRetention,
+        None,
+        0,
+        occurrences,
+        vec![SizeIncrement {
+            kind: LimitKind::ValueOccurrences,
+            amount: occurrences,
+        }],
+    )?;
+
+    let mut funding = crate::value_funding::Funding::new(&mut policy);
+    let mut slots = funding
+        .vector::<FieldValue>(crate::ValueRetention::Kept, shape.len())
+        .map_err(map_cursor_funding_error)?;
+    for slot in temporary_slots {
+        funding.work(1).map_err(map_cursor_funding_error)?;
+        slots.push(slot);
+        funding.wrote();
+    }
+    let occ = funding
+        .integer_units(occurrences)
+        .map_err(map_cursor_funding_error)?;
+    let composite = CompositeValue {
+        declaration,
+        slots,
+        occ,
+        drop_frame: None,
+    };
+    value_arc_funded(composite, &mut funding)
+        .map(Value::Composite)
+        .map(CursorValueOutcome::Completed)
+        .map_err(map_cursor_funding_error)
 }
 
 /// Charge `composite.result-retain` with `occ(result)`, then expose it.
@@ -2569,6 +3155,8 @@ mod tests {
 
     use super::*;
     use crate::accounting::ScalarLimits;
+    use crate::accounting_v2::{Counter, EventLocus, SelectedAccount};
+    use crate::location::{Location, Origin, Role};
 
     fn uuid(text: &str) -> Value {
         Value::Uuid(Uuid::from_canonical_text(text).expect("canonical UUID"))
@@ -2576,6 +3164,52 @@ mod tests {
 
     fn timestamp(text: &str) -> Value {
         Value::Timestamp(Timestamp::from_canonical_text(text).expect("canonical Timestamp"))
+    }
+
+    fn cursor_descriptor(
+        kind: EventKind,
+        ordinal: u64,
+        phase_block: Option<u64>,
+    ) -> EventDescriptor {
+        EventDescriptor {
+            kind,
+            stream_ordinal: ordinal,
+            phase_block,
+            locus: EventLocus::Checked(Location::new(
+                NodeKey::fixture(1),
+                Origin::new(Role::from("expression"), 0),
+            )),
+        }
+    }
+
+    fn cursor_limits(work: u64, results: u64, occurrences: u64) -> ScalarLimits {
+        ScalarLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: occurrences,
+            work_units: work,
+            result_units: results,
+            projection_bytes: u64::MAX,
+        }
+    }
+
+    fn cursor_record_first_event(fields: usize) -> EventDescriptor {
+        let bytes = fields * core::mem::size_of::<FieldValue>() * 2
+            + retained_value_arc_bytes::<CompositeValue>();
+        if bytes > 512 {
+            cursor_descriptor(
+                EventKind::BulkCapacity(BulkPhase::CompositeCapacity),
+                0,
+                Some(0),
+            )
+        } else {
+            cursor_descriptor(EventKind::CollectionVisit, 0, None)
+        }
     }
 
     #[trace("TC-927", "FR-379-AC-8")]
@@ -2913,13 +3547,15 @@ mod tests {
             }
         }
         let mut boolean_meter = generous_meter();
-        assert!(crate::equality::planned_equality(
-            &Value::Boolean(true),
-            &Value::Boolean(true),
-            &mut boolean_meter,
-        )
-        .completed()
-        .expect("charged Boolean control"));
+        assert!(
+            crate::equality::planned_equality(
+                &Value::Boolean(true),
+                &Value::Boolean(true),
+                &mut boolean_meter,
+            )
+            .completed()
+            .expect("charged Boolean control")
+        );
         let equal_boolean_charges = equality_counters(&boolean_meter);
         assert_eq!(equal_boolean_charges, (4, 1, 5, 1));
         for value in [uuid("00000000-0000-0000-0000-000000000000"), timestamp("0")] {
@@ -3227,7 +3863,7 @@ mod tests {
     /// variants' ranks, in visiting order.
     fn set_visiting_ranks(shape: &EnumShape, members: &[VariantId]) -> Vec<u32> {
         use crate::accounting::ScalarLimits;
-        use crate::collection::{form_collection, CollectionKind, CollectionType};
+        use crate::collection::{CollectionKind, CollectionType, form_collection};
 
         let mut meter = Meter::new(ScalarLimits {
             integer_bits: u64::MAX,
@@ -3440,6 +4076,314 @@ mod tests {
         assert_eq!(value.occ(), Integer::one().add(&Integer::one()));
     }
 
+    /// Cursor record callbacks share one stream, preserve declaration order,
+    /// and retain only after the callback and type check have completed.
+    #[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[test]
+    fn cursor_record_runs_deferred_field_and_retains_once() {
+        let member = MemberId::fixture(1);
+        let shape = [FieldDeclaration::new(
+            member.clone(),
+            "flag",
+            ValueType::Boolean,
+            Presence::Required,
+        )];
+        let mut account = SelectedAccount::new(
+            cursor_limits(u64::MAX, u64::MAX, u64::MAX),
+            cursor_record_first_event(shape.len()),
+        )
+        .expect("valid cursor");
+        let mut cursor = account.cursor();
+        let mut requests = Vec::new();
+        let mut before = |request| {
+            requests.push(request);
+            Ok::<(), Infallible>(())
+        };
+        let fields = vec![(
+            member,
+            CursorFieldExpression::Evaluate(Box::new(|_cursor, _before| {
+                Ok(CursorValueOutcome::Completed(Value::Boolean(true)))
+            })),
+        )];
+        let outcome = evaluate_record_v2_with_funding(
+            &shape,
+            NodeKey::fixture(2),
+            fields,
+            &mut cursor,
+            |ordinal| cursor_descriptor(EventKind::Span, ordinal, None),
+            &mut before,
+        )
+        .expect("cursor evaluation succeeds");
+        let CursorValueOutcome::Completed(Value::Composite(value)) = outcome else {
+            panic!("record callback should complete");
+        };
+        assert!(matches!(
+            value.slots(),
+            [FieldValue::Present(Value::Boolean(true))]
+        ));
+        assert_eq!(value.occ, Integer::from(2_u64));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(2));
+        let capacity_bytes = shape.len() * core::mem::size_of::<FieldValue>() * 2
+            + retained_value_arc_bytes::<CompositeValue>();
+        let capacity_blocks = if capacity_bytes > 512 {
+            capacity_bytes.div_ceil(512) as u64
+        } else {
+            0
+        };
+        assert_eq!(
+            cursor.snapshot().consumed(LimitKind::WorkUnits),
+            Some(capacity_blocks + 4)
+        );
+        assert_eq!(cursor.pending().stream_ordinal, capacity_blocks + 5);
+        assert!(requests.iter().any(|request| matches!(
+            request,
+            crate::ValueFundingRequest::InitializePayload {
+                retention: crate::ValueRetention::Temporary,
+                ..
+            }
+        )));
+    }
+
+    /// Result admission denies before the record allocates any retained slots,
+    /// drop frame or Arc block; only temporary callback workspace precedes R.
+    #[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[test]
+    fn cursor_record_result_denial_precedes_retained_allocations() {
+        let member = MemberId::fixture(1);
+        let shape = [FieldDeclaration::new(
+            member.clone(),
+            "flag",
+            ValueType::Boolean,
+            Presence::Required,
+        )];
+        let mut account = SelectedAccount::new(
+            cursor_limits(u64::MAX, 1, u64::MAX),
+            cursor_record_first_event(shape.len()),
+        )
+        .expect("valid cursor");
+        let mut cursor = account.cursor();
+        let mut requests = Vec::new();
+        let mut before = |request| {
+            requests.push(request);
+            Ok::<(), Infallible>(())
+        };
+        let fields = vec![(
+            member,
+            CursorFieldExpression::Evaluate(Box::new(|_cursor, _before| {
+                Ok(CursorValueOutcome::Completed(Value::Boolean(true)))
+            })),
+        )];
+        let error = evaluate_record_v2_with_funding(
+            &shape,
+            NodeKey::fixture(2),
+            fields,
+            &mut cursor,
+            |ordinal| cursor_descriptor(EventKind::Span, ordinal, None),
+            &mut before,
+        )
+        .expect_err("R=2 exceeds the configured R=1");
+        assert!(matches!(
+            error,
+            CursorEvaluationError::Admission(AdmissionResult::Denied(record))
+                if record.denied.counter == Counter::Results
+        ));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+        assert!(!requests.iter().any(|request| matches!(
+            request,
+            crate::ValueFundingRequest::InitializePayload {
+                retention: crate::ValueRetention::Kept,
+                ..
+            }
+        )));
+    }
+
+    /// A wide shape pregrants all top-level capacity blocks before asking the
+    /// native allocator for temporary slots or invoking a callback.
+    #[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[test]
+    fn cursor_record_capacity_denial_precedes_workspace_allocation() {
+        let shape = (0..32)
+            .map(|index| {
+                FieldDeclaration::new(
+                    MemberId::fixture(index),
+                    "optional",
+                    ValueType::Boolean,
+                    Presence::Optional,
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut account = SelectedAccount::new(
+            cursor_limits(0, u64::MAX, u64::MAX),
+            cursor_descriptor(
+                EventKind::BulkCapacity(BulkPhase::CompositeCapacity),
+                0,
+                Some(0),
+            ),
+        )
+        .expect("valid cursor");
+        let mut cursor = account.cursor();
+        let mut requests = Vec::new();
+        let mut before = |request| {
+            requests.push(request);
+            Ok::<(), Infallible>(())
+        };
+        let error = evaluate_record_v2_with_funding(
+            &shape,
+            NodeKey::fixture(2),
+            Vec::new(),
+            &mut cursor,
+            |ordinal| cursor_descriptor(EventKind::Span, ordinal, None),
+            &mut before,
+        )
+        .expect_err("the first capacity grant is denied");
+        assert!(matches!(
+            error,
+            CursorEvaluationError::Admission(AdmissionResult::Denied(record))
+                if record.event.kind == EventKind::BulkCapacity(BulkPhase::CompositeCapacity)
+                    && record.event.phase_block == Some(0)
+        ));
+        assert!(
+            requests.is_empty(),
+            "allocation requests follow all capacity grants"
+        );
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+    }
+
+    /// Callback stops preserve declaration order and prevent every later
+    /// callback and the final result-retention grant.
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    #[test]
+    fn cursor_record_stops_before_later_field_callbacks() {
+        let first = MemberId::fixture(1);
+        let second = MemberId::fixture(2);
+        let shape = [
+            FieldDeclaration::new(
+                first.clone(),
+                "first",
+                ValueType::Boolean,
+                Presence::Required,
+            ),
+            FieldDeclaration::new(
+                second.clone(),
+                "second",
+                ValueType::Boolean,
+                Presence::Required,
+            ),
+        ];
+        let later_called = core::cell::Cell::new(false);
+        let mut account = SelectedAccount::new(
+            cursor_limits(u64::MAX, u64::MAX, u64::MAX),
+            cursor_record_first_event(shape.len()),
+        )
+        .expect("valid cursor");
+        let mut cursor = account.cursor();
+        let mut before = |_| Ok::<(), Infallible>(());
+        let fields = vec![
+            (
+                second,
+                CursorFieldExpression::Evaluate(Box::new(|_cursor, _before| {
+                    later_called.set(true);
+                    Ok(CursorValueOutcome::Completed(Value::Boolean(true)))
+                })),
+            ),
+            (
+                first,
+                CursorFieldExpression::Evaluate(Box::new(|_cursor, _before| {
+                    Ok(CursorValueOutcome::Undefined(Undefined::DivisionByZero))
+                })),
+            ),
+        ];
+        let outcome = evaluate_record_v2_with_funding(
+            &shape,
+            NodeKey::fixture(2),
+            fields,
+            &mut cursor,
+            |ordinal| cursor_descriptor(EventKind::Span, ordinal, None),
+            &mut before,
+        )
+        .expect("undefined is an evaluation outcome");
+        assert!(matches!(
+            outcome,
+            CursorValueOutcome::Undefined(Undefined::DivisionByZero)
+        ));
+        assert!(!later_called.get());
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+    }
+
+    /// A map result's stored occurrence count bounds the task vector before
+    /// allocation; capacity blocks precede one CollectionVisit per
+    /// popped value or map-entry task.
+    #[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[test]
+    fn cursor_record_admits_map_tasks_with_bounded_workspace() {
+        let member = MemberId::fixture(1);
+        let map_type =
+            MapType::new(ValueType::String, ValueType::Boolean, None).expect("leaf map key type");
+        let entries = (0..10)
+            .map(|index| {
+                (
+                    Value::String(alloc::format!("key-{index}")),
+                    Value::Boolean(true),
+                )
+            })
+            .collect::<Vec<_>>();
+        let map = crate::collection::from_admitted_map(map_type.clone(), entries)
+            .expect("valid map value");
+        let occurrences = map.stored_occurrences().expect("small occurrence count");
+        let shape = [FieldDeclaration::new(
+            member.clone(),
+            "map",
+            ValueType::map(map_type),
+            Presence::Required,
+        )];
+        let mut account = SelectedAccount::new(
+            cursor_limits(u64::MAX, u64::MAX, u64::MAX),
+            cursor_record_first_event(shape.len()),
+        )
+        .expect("valid cursor");
+        let mut cursor = account.cursor();
+        let mut before = |_| Ok::<(), Infallible>(());
+        let fields = vec![(
+            member,
+            CursorFieldExpression::Evaluate(Box::new(move |_cursor, _before| {
+                Ok(CursorValueOutcome::Completed(map))
+            })),
+        )];
+        let task_capacity = usize::try_from(occurrences * 2).expect("task count fits");
+        let task_bytes = task_capacity * core::mem::size_of::<ValueAdmissionTask<'_>>();
+        let capacity_blocks = task_bytes.div_ceil(512) as u64;
+        let task_visits = occurrences * 2;
+        let top_capacity_bytes = shape.len() * core::mem::size_of::<FieldValue>() * 2
+            + retained_value_arc_bytes::<CompositeValue>();
+        let top_capacity_blocks = if top_capacity_bytes > 512 {
+            top_capacity_bytes.div_ceil(512) as u64
+        } else {
+            0
+        };
+        let expected_work = top_capacity_blocks + 3 + task_visits + capacity_blocks;
+        let outcome = evaluate_record_v2_with_funding(
+            &shape,
+            NodeKey::fixture(2),
+            fields,
+            &mut cursor,
+            |ordinal| cursor_descriptor(EventKind::Span, ordinal, None),
+            &mut before,
+        )
+        .expect("map task walk is admitted");
+        assert!(matches!(
+            outcome,
+            CursorValueOutcome::Completed(Value::Composite(_))
+        ));
+        assert_eq!(
+            cursor.snapshot().consumed(LimitKind::WorkUnits),
+            Some(expected_work)
+        );
+        assert_eq!(
+            cursor.snapshot().consumed(LimitKind::ResultUnits),
+            Some(occurrences + 1)
+        );
+    }
+
     /// `evaluate_tuple` runs deferred positional
     /// expressions in position order and completes (`evaluate_tuple` had no
     /// test before this).
@@ -3545,11 +4489,15 @@ mod tests {
         assert!(compact.ends_with("occ: Integer(20) })"));
 
         let alternate = format!("{composite:#?}");
-        assert!(alternate
-            .starts_with("Composite(\n    CompositeValue {\n        declaration: NodeKey("));
+        assert!(
+            alternate
+                .starts_with("Composite(\n    CompositeValue {\n        declaration: NodeKey(")
+        );
         assert!(alternate.contains("            Absent,\n            Null,"));
-        assert!(alternate
-            .contains("                Collection(\n                    CollectionValue {"));
+        assert!(
+            alternate
+                .contains("                Collection(\n                    CollectionValue {")
+        );
         assert!(
             alternate.ends_with("        occ: Integer(\n            20,\n        ),\n    },\n)")
         );
@@ -3561,8 +4509,10 @@ mod tests {
         let alternate_option = format!("{option:#?}");
         assert!(alternate_option.starts_with("Option(\n    OptionValue {"));
         assert!(alternate_option.contains("payload: Some(\n            Collection("));
-        assert!(alternate_option
-            .ends_with("        occ: Integer(\n            4,\n        ),\n    },\n)"));
+        assert!(
+            alternate_option
+                .ends_with("        occ: Integer(\n            4,\n        ),\n    },\n)")
+        );
     }
 
     /// Levels of nesting in [`deep_value`]. A recursive walk spends at least

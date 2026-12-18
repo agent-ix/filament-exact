@@ -492,6 +492,37 @@ impl Integer {
         }
     }
 
+    /// An exact copy written in steps of at most `slice` limbs: the full
+    /// block is requested once, then each step asks its own `Work` and
+    /// `InitializeInteger` before it writes. An inline integer has no block
+    /// and copies whole.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-11")]
+    pub(crate) fn copy_sliced<E>(
+        &self,
+        slice: usize,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::ValueFundingError<E>> {
+        let IntegerRepr::LargeDigits { sign, limbs, .. } = &self.0 else {
+            return funding.copy_integer_whole(self);
+        };
+        let requested = reservation_bytes::<u32>(0, limbs.len());
+        if requested == usize::MAX {
+            return Err(crate::IdentityCopyError::Allocation { requested });
+        }
+        funding.block(requested)?;
+        let mut copy = Vec::new();
+        copy.try_reserve_exact(limbs.len())
+            .map_err(|_| crate::IdentityCopyError::Allocation { requested })?;
+        for chunk in limbs.chunks(slice) {
+            funding.work(crate::length_amount(chunk.len()))?;
+            funding.initialize_integer(copy.len(), chunk.len())?;
+            copy.extend_from_slice(chunk);
+            funding.wrote();
+        }
+        Self::from_scheduled_multiply(*sign == Sign::Minus, copy)
+            .map_err(|_| crate::IdentityCopyError::Allocation { requested })
+    }
+
     fn try_clone_with(
         &self,
         before_reserve: &mut impl FnMut(usize) -> Result<(), IntegerCopyError>,

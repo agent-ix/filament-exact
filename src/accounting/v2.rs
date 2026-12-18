@@ -29,6 +29,8 @@ pub enum BulkPhase {
     RationalCapacity,
     /// Rational addition or subtraction of unreduced cross-products.
     RationalAddSubtract,
+    /// Copy an already-admitted rational part into the output.
+    RationalCopy,
     /// Additional canonical capacity for text normalization.
     TextCapacity,
     /// Initialize A=`n + m + 1` result positions. For canonical u32 digits the
@@ -51,10 +53,25 @@ pub enum BulkPhase {
     IntegerArithmeticCompute,
     /// Additional workspace capacity for integer division and remainder.
     IntegerDivisionCapacity,
+    /// Additional temporary and retained workspace for deferred composite
+    /// evaluation, including one bounded ValueType map walk.
+    CompositeCapacity,
     /// Size-derived integer division/remainder reference work.
     IntegerDivision,
     /// Size-derived integer comparison reference work.
     IntegerComparison,
+    /// Radix-chunk storage for the decimal digit census of an integer.
+    IntegerDecimalCapacity,
+    /// Size-derived reference work of the decimal digit census of an integer.
+    IntegerDecimal,
+    /// Exact-capacity storage of an integer copy, one unit per 512 bytes.
+    IntegerCopyCapacity,
+    /// Size-derived native updates of an integer copy, one unit per 256 updates.
+    IntegerCopy,
+    /// Exact-capacity storage of a value copy, one unit per 512 bytes.
+    ValueCopyCapacity,
+    /// Size-derived native updates of a value copy, one unit per 256 updates.
+    ValueCopy,
     /// Pinned Unicode text-normalization envelope.
     TextNormalize,
 }

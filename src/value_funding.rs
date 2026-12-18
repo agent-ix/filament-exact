@@ -70,6 +70,10 @@ pub fn compare_bytes_with_funding<E>(
 pub(crate) struct Funding<'a, E> {
     policy: &'a mut dyn FnMut(ValueFundingRequest) -> Result<(), E>,
     pub(crate) native: fn(usize) -> bool,
+    /// Units one native copy step may write before the next `Work` request:
+    /// `None` copies each payload in one step (the `Clone` path), `Some(n)`
+    /// copies it in steps of at most `n` units, each shown to the policy.
+    pub(crate) slice: Option<usize>,
 }
 
 impl<'a, E> Funding<'a, E> {
@@ -77,6 +81,7 @@ impl<'a, E> Funding<'a, E> {
         Self {
             policy,
             native: |_| true,
+            slice: None,
         }
     }
 
@@ -197,6 +202,12 @@ impl<'a, E> Funding<'a, E> {
         &mut self,
         value: &crate::Rational,
     ) -> Result<crate::Rational, ValueFundingError<E>> {
+        if self.slice.is_some() {
+            self.work(1)?;
+            let numerator = self.copy_integer(value.numerator())?;
+            let denominator = self.copy_integer(value.denominator())?;
+            return Ok(crate::Rational::from_copied_parts(numerator, denominator));
+        }
         let mut adapter = NumericReservation {
             funding: self,
             failure: None,
@@ -210,6 +221,9 @@ impl<'a, E> Funding<'a, E> {
         &mut self,
         value: &crate::UnitId,
     ) -> Result<crate::UnitId, ValueFundingError<E>> {
+        if self.slice.is_some() {
+            return self.copy_unit_sliced(value);
+        }
         let mut adapter = NumericReservation {
             funding: self,
             failure: None,
@@ -218,11 +232,56 @@ impl<'a, E> Funding<'a, E> {
         adapter.finish(result)
     }
 
+    /// A unit identity whose compound exponents are copied in slices. A
+    /// declared node is shared by reference count, as `Clone` shares it.
+    #[implements("FR-418-AC-2", "FR-418-AC-4")]
+    fn copy_unit_sliced(
+        &mut self,
+        value: &crate::UnitId,
+    ) -> Result<crate::UnitId, ValueFundingError<E>> {
+        self.work(1)?;
+        let terms = match value {
+            crate::UnitId::Declared(node) => return Ok(crate::UnitId::Declared(node.clone())),
+            crate::UnitId::Compound(terms) => terms,
+        };
+        let requested =
+            array_bytes::<(crate::NodeKey, crate::Integer)>(terms.len()).map_err(retype)?;
+        self.initialize_payload(ValueRetention::Kept, requested)?;
+        if requested > 0 {
+            self.block(requested)?;
+        }
+        let mut copied = Vec::new();
+        copied
+            .try_reserve_exact(terms.len())
+            .map_err(|_| IdentityCopyError::Allocation { requested })?;
+        for (node, exponent) in terms.iter() {
+            self.work(1)?;
+            copied.push((node.clone(), self.copy_integer(exponent)?));
+        }
+        Ok(crate::UnitId::Compound(copied.into_boxed_slice()))
+    }
+
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub(crate) fn copy_decimal(
         &mut self,
         value: &crate::Decimal,
     ) -> Result<crate::Decimal, ValueFundingError<E>> {
+        if self.slice.is_some() {
+            self.work(1)?;
+            let (representation, normalized) = (value.representation(), value.normalized());
+            let representation = crate::DecimalRepresentation::new(
+                self.copy_integer(representation.coefficient())?,
+                representation.scale(),
+            );
+            let normalized = crate::DecimalRepresentation::new(
+                self.copy_integer(normalized.coefficient())?,
+                normalized.scale(),
+            );
+            return Ok(crate::Decimal::from_copied_parts(
+                representation,
+                normalized,
+            ));
+        }
         let mut adapter = NumericReservation {
             funding: self,
             failure: None,
@@ -235,6 +294,12 @@ impl<'a, E> Funding<'a, E> {
         &mut self,
         value: &crate::Quantity,
     ) -> Result<crate::Quantity, ValueFundingError<E>> {
+        if self.slice.is_some() {
+            self.work(1)?;
+            let magnitude = self.copy_rational(value.magnitude())?;
+            let unit = self.copy_unit(value.unit())?;
+            return Ok(crate::Quantity::new(magnitude, unit));
+        }
         let mut adapter = NumericReservation {
             funding: self,
             failure: None,
@@ -248,12 +313,51 @@ impl<'a, E> Funding<'a, E> {
         &mut self,
         value: &crate::Integer,
     ) -> Result<crate::Integer, ValueFundingError<E>> {
+        if let Some(slice) = self.slice {
+            if value.copy_footprint().limbs > 0 {
+                return value.copy_sliced(slice, self);
+            }
+        }
+        self.copy_integer_whole(value)
+    }
+
+    /// The whole-payload copy of `value`, in the one step `Clone` takes.
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    pub(crate) fn copy_integer_whole(
+        &mut self,
+        value: &crate::Integer,
+    ) -> Result<crate::Integer, ValueFundingError<E>> {
         let mut adapter = NumericReservation {
             funding: self,
             failure: None,
         };
         let result = value.try_clone_with_budget(&mut adapter);
         adapter.finish(result)
+    }
+
+    /// Append `source` to `copied`, in steps of at most the slice size when
+    /// one is set, each step asking one `Work` request for its own units
+    /// before it writes.
+    #[implements("FR-418-AC-2", "FR-418-AC-11")]
+    pub(crate) fn extend_bytes(
+        &mut self,
+        copied: &mut Vec<u8>,
+        source: &[u8],
+    ) -> Result<(), ValueFundingError<E>> {
+        let Some(slice) = self.slice else {
+            self.work(crate::length_amount(source.len()))?;
+            copied.extend_from_slice(source);
+            return Ok(());
+        };
+        if source.is_empty() {
+            return self.work(0);
+        }
+        for chunk in source.chunks(slice) {
+            self.work(crate::length_amount(chunk.len()))?;
+            copied.extend_from_slice(chunk);
+            self.wrote();
+        }
+        Ok(())
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]

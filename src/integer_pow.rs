@@ -15,11 +15,16 @@ use ix_trace_rs::implements;
 
 use crate::accounting::LimitKind;
 use crate::accounting_v2::{
-    AdmissionResult, BulkPhase, Cursor, EventDescriptor, EventKind, GrantRequest, PreflightOutcome,
-    PreflightStop, PreflightToken, SizeIncrement,
+    AdmissionResult, BulkPhase, CancellationStatus, Cursor, EventDescriptor, EventKind,
+    GrantRequest, PreflightOutcome, PreflightStop, PreflightToken, SizeIncrement,
 };
+use crate::identity_copy::IdentityCopyError;
 use crate::integer::{Integer, IntegerInterval, IntegerReserveError};
-use crate::reservation::{Reservation, ReservationDenied};
+use crate::rational_unretained::FundedReservation;
+use crate::reservation::{forward_funding_request, Reservation, ReservationDenied, Unlimited};
+use crate::v2_funded::V2Funded;
+use crate::value_funding::Funding;
+use crate::ValueFundingRequest;
 
 /// Bounded physical primitives between two cancellation polls.
 const POLL_INTERVAL: u64 = 256;
@@ -42,13 +47,6 @@ pub enum IntegerPowV2Error {
     Preflight(PreflightStop),
     /// A logical grant was denied or cancelled while committing.
     Admission(AdmissionResult),
-    /// The cursor was not positioned at the operation's first event.
-    CursorMismatch {
-        expected: EventKind,
-        expected_phase_block: Option<u64>,
-        actual: EventKind,
-        actual_phase_block: Option<u64>,
-    },
     /// Cancellation was observed between grants and the kernel, or inside a
     /// bounded physical chunk of the kernel. The unspent slot is the cursor's
     /// pending descriptor.
@@ -63,10 +61,64 @@ pub enum IntegerPowV2Error {
 
 /// `base ^ |exponent|` through the caller's accounting cursor.
 ///
+/// This is [`evaluate_integer_pow_unretained_v2`] followed by one
+/// `ResultRetention` (R) grant for the kernel-created integer, so the two
+/// entries share one accounting and differ only by that last event.
+///
 /// # Event stream
 ///
-/// The cursor's pending event must be a `ScalarSize` event (S). The operation
-/// then consumes, in order:
+/// The cursor may be pending at any event kind; each grant is recorded at its
+/// schedule's own kind and phase block at the pending ordinal. The operation
+/// consumes, in order, the events of [`evaluate_integer_pow_unretained_v2`]
+/// (its items 1 to 4: S, the bulk grants, the kernel, the optional domain S),
+/// then:
+///
+/// 5. `ResultRetention` (R): results 1, W 0, P 0, for the kernel-created
+///    integer, as division does. A denied R returns the stop with no value
+///    and leaves every earlier grant paid. Trivial results pay it too.
+///
+/// `pending_for(n)` is called once, for the descriptor of stream
+/// ordinal `n` that follows the R event; every event inside the
+/// operation uses a descriptor the operation builds itself, with the locus of
+/// the pending event it started from.
+///
+/// The reference envelope and the size gate are documented on
+/// [`evaluate_integer_pow_unretained_v2`].
+#[implements("FR-418-AC-2")]
+#[doc(hidden)]
+pub fn evaluate_integer_pow_v2(
+    base: &Integer,
+    exponent: &Integer,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    mut pending_for: impl FnMut(u64) -> EventDescriptor,
+) -> Result<Integer, IntegerPowV2Error> {
+    evaluate_with_kernel(
+        base,
+        exponent,
+        bound,
+        cursor,
+        &mut pending_for,
+        || {},
+        |reservation, exponent| square_and_multiply(base, exponent, reservation),
+    )
+}
+
+/// `base ^ |exponent|` through the caller's accounting cursor, without
+/// retaining the result.
+///
+/// A composed operation (a decimal rescale, a power-of-ten multiply) admits
+/// several integer intermediates on one cursor and retains only its own final
+/// value, once. This entry makes every grant of [`evaluate_integer_pow_v2`]
+/// except the final `ResultRetention`, so the intermediate consumes no result
+/// unit.
+///
+/// # Pending-event contract
+///
+/// The cursor may be pending at any event kind: the operation records each
+/// grant at the kind and phase block of its own schedule, at the cursor's
+/// pending ordinal and locus, and only an ordinal mismatch is an error. The
+/// operation consumes, in order:
 ///
 /// 1. `ScalarSize` (S): `IntegerBits` high-water `bits(|base|^|exponent|)`
 ///    from [`Integer::power_product_bits`], saturated at `u64::MAX`, and
@@ -76,14 +128,18 @@ pub enum IntegerPowV2Error {
 /// 4. With `bound`: `ScalarSize` (S) `ValueOccurrences` 3, checked after the
 ///    value exists. A result outside `bound` returns
 ///    [`IntegerPowV2Error::DomainRefused`] without committing this event.
-/// 5. `ResultRetention` (R): results 1, W 0, P 0, for the kernel-created
-///    integer, as division does. A denied R returns the stop with no value
-///    and leaves every earlier grant paid. Trivial results pay it too.
 ///
-/// `pending_for(n)` is called once, for the descriptor of stream
-/// ordinal `n` that follows the R event; every event inside the
-/// operation uses a descriptor the operation builds itself, with the locus of
-/// the pending event it started from.
+/// The last grant is the last bulk block of item 2 when the power is bulk and
+/// has no `bound`, the domain S of item 4 when there is a `bound`, and
+/// otherwise the first S of item 1 (an ordinary power has no W). That grant
+/// advances the cursor to `pending_for(n)`, called once, where `n` is the
+/// stream ordinal after the last grant. The owner continues from that event:
+/// its next operation's S, or its own result retention. Every earlier event
+/// inside the operation uses a descriptor the operation builds itself, with
+/// the locus of the pending event it started from. After a
+/// [`IntegerPowV2Error::DomainRefused`] or a failed or cancelled kernel the
+/// cursor is at the event the failed step was to leave, as in
+/// [`evaluate_integer_pow_v2`].
 ///
 /// # Reference envelope
 ///
@@ -116,6 +172,9 @@ pub enum IntegerPowV2Error {
 /// when total updates are at most 256 and total capacity at most 512 bytes;
 /// otherwise it is bulk and pays the whole schedule before the kernel runs.
 /// All arithmetic is checked and failure is `SizeOverflow` after the first S.
+/// An overflowed envelope has no bulk blocks: the first S is the only grant
+/// and it ends at `pending_for(p + 1)`, the caller's slot for the ordinal
+/// after it, so the cursor is left at the caller's own event.
 ///
 /// Trivial cases (`exponent == 0`, `base == 0`, `|base| == 1`) have no steps,
 /// are ordinary and run no kernel.
@@ -125,21 +184,112 @@ pub enum IntegerPowV2Error {
 /// sizes and a bracketing precision, never the power itself.
 #[implements("FR-418-AC-2")]
 #[doc(hidden)]
-pub fn evaluate_integer_pow_v2(
+pub fn evaluate_integer_pow_unretained_v2(
+    base: &Integer,
+    exponent: &Integer,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    pending_for: impl FnMut(u64) -> EventDescriptor,
+) -> Result<Integer, IntegerPowV2Error> {
+    evaluate_pow_reserved(base, exponent, bound, cursor, pending_for, &mut Unlimited)
+}
+
+/// [`evaluate_integer_pow_unretained_v2`] with the caller's native funding.
+///
+/// Every native request of the operation reaches `before` exactly once, in
+/// execution order and before it takes effect: the size planning's limb work,
+/// then each `Reserve`, `Work` and `InitializeInteger` of the guarded
+/// multiplies. A refusal by `before` is [`V2Funded::Funding`] carrying the
+/// caller's error unchanged; grants already made stay paid and no value is
+/// returned. Every other stop is [`V2Funded::Accounting`] with its existing
+/// precedence. The event stream, the pending-event contract and the
+/// cancellation points are those of [`evaluate_integer_pow_unretained_v2`].
+#[implements("FR-418-AC-2")]
+#[doc(hidden)]
+pub fn evaluate_integer_pow_unretained_v2_with_funding<E>(
+    base: &Integer,
+    exponent: &Integer,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    pending_for: impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>,
+) -> Result<Integer, V2Funded<E, IntegerPowV2Error>> {
+    let mut funded = FundedReservation {
+        before,
+        refusal: None,
+    };
+    let result = evaluate_pow_reserved(base, exponent, bound, cursor, pending_for, &mut funded);
+    funded.finish(result)
+}
+
+fn evaluate_pow_reserved(
     base: &Integer,
     exponent: &Integer,
     bound: Option<&IntegerInterval>,
     cursor: &mut Cursor<'_>,
     mut pending_for: impl FnMut(u64) -> EventDescriptor,
+    reservation: &mut dyn Reservation,
 ) -> Result<Integer, IntegerPowV2Error> {
-    evaluate_with_kernel(
+    evaluate_unretained_with_kernel(
         base,
         exponent,
         bound,
         cursor,
         &mut pending_for,
+        reservation,
         || {},
         |reservation, exponent| square_and_multiply(base, exponent, reservation),
+    )
+}
+
+/// `10 ^ exponent` through the caller's accounting cursor, without retaining
+/// the result: [`evaluate_integer_pow_unretained_v2`] with base ten and the
+/// decimal scale as the exponent, with the same pending-event contract and
+/// error.
+///
+/// The first S carries `bits(10^exponent)`, which equals
+/// [`crate::power_of_ten_bits`]`(exponent)`, the `SB` term of a decimal
+/// `sbits` size, so the caller's size model and this admission agree.
+///
+/// The grants are at stream ordinals `p ..= p + g - 1` for the pending
+/// ordinal `p` and `g` grants (the size gate, the bulk blocks and a domain S
+/// when `bound` is given); `pending_for` is called once, for the ordinal
+/// `p + g` of the owner's continuation.
+#[implements("FR-418-AC-2")]
+#[doc(hidden)]
+pub fn evaluate_integer_pow10_unretained_v2(
+    exponent: u64,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    pending_for: impl FnMut(u64) -> EventDescriptor,
+) -> Result<Integer, IntegerPowV2Error> {
+    evaluate_integer_pow_unretained_v2(
+        &Integer::from(10_i64),
+        &Integer::from(exponent),
+        bound,
+        cursor,
+        pending_for,
+    )
+}
+
+/// [`evaluate_integer_pow10_unretained_v2`] with the caller's native funding,
+/// with the contract of [`evaluate_integer_pow_unretained_v2_with_funding`].
+#[implements("FR-418-AC-2")]
+#[doc(hidden)]
+pub fn evaluate_integer_pow10_unretained_v2_with_funding<E>(
+    exponent: u64,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    pending_for: impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>,
+) -> Result<Integer, V2Funded<E, IntegerPowV2Error>> {
+    evaluate_integer_pow_unretained_v2_with_funding(
+        &Integer::from(10_i64),
+        &Integer::from(exponent),
+        bound,
+        cursor,
+        pending_for,
+        before,
     )
 }
 
@@ -154,14 +304,14 @@ struct MultiplyStep {
 
 /// The size-derived grants of one power, in algorithm order.
 #[derive(Debug, Default)]
-struct Envelope {
+pub(crate) struct Envelope {
     steps: Vec<MultiplyStep>,
-    updates: u64,
-    capacity_bytes: u64,
+    pub(crate) updates: u64,
+    pub(crate) capacity_bytes: u64,
 }
 
 impl Envelope {
-    fn of(base_bits: u64, exponent: u64) -> Option<Self> {
+    pub(crate) fn of(base_bits: u64, exponent: u64) -> Option<Self> {
         let limbs = |power: u64| {
             power
                 .checked_mul(base_bits)
@@ -206,9 +356,43 @@ impl Envelope {
         self.updates > COMPUTE_BLOCK_UPDATES || self.capacity_bytes > CAPACITY_BLOCK_BYTES
     }
 
+    /// The number of events of every step, without walking them.
+    pub(crate) fn event_count(&self) -> Option<u64> {
+        self.steps.iter().try_fold(0_u64, |total, step| {
+            total
+                .checked_add(step.capacity)?
+                .checked_add(step.initialization)?
+                .checked_add(step.cross_product)?
+                .checked_add(step.finish)
+        })
+    }
+
+    /// Whether two powers scheduled together exceed the ordinary limits, by
+    /// their summed updates and capacity. A sum that overflows is bulk.
+    pub(crate) fn is_bulk_with(&self, other: &Self) -> bool {
+        let updates = self.updates.checked_add(other.updates);
+        let capacity = self.capacity_bytes.checked_add(other.capacity_bytes);
+        match (updates, capacity) {
+            (Some(updates), Some(capacity)) => {
+                updates > COMPUTE_BLOCK_UPDATES || capacity > CAPACITY_BLOCK_BYTES
+            }
+            _ => true,
+        }
+    }
+
     /// The bulk events in stream order; none when the power is ordinary.
     fn bulk_events(&self) -> impl Iterator<Item = (EventKind, u64)> + '_ {
         let steps: &[MultiplyStep] = if self.is_bulk() { &self.steps } else { &[] };
+        Self::step_events(steps)
+    }
+
+    /// The events of every step in stream order, whether or not this power is
+    /// bulk on its own: a composite schedule decides bulk for its parts.
+    pub(crate) fn events(&self) -> impl Iterator<Item = (EventKind, u64)> + '_ {
+        Self::step_events(&self.steps)
+    }
+
+    fn step_events(steps: &[MultiplyStep]) -> impl Iterator<Item = (EventKind, u64)> + '_ {
         steps.iter().flat_map(|step| {
             let phase = |kind: EventKind, blocks: u64| (0..blocks).map(move |block| (kind, block));
             phase(
@@ -245,7 +429,7 @@ fn karatsuba_scratch_bytes(n: u64, m: u64) -> Option<u64> {
 }
 
 /// The result when no multiply is needed.
-fn trivial_power(base: &Integer, exponent: &Integer) -> Option<Integer> {
+pub(crate) fn trivial_power(base: &Integer, exponent: &Integer) -> Option<Integer> {
     if exponent.is_zero() {
         return Some(Integer::one());
     }
@@ -262,7 +446,7 @@ fn trivial_power(base: &Integer, exponent: &Integer) -> Option<Integer> {
     None
 }
 
-fn exponent_magnitude(exponent: &Integer) -> Option<u64> {
+pub(crate) fn exponent_magnitude(exponent: &Integer) -> Option<u64> {
     let magnitude = exponent.magnitude();
     match magnitude.as_slice() {
         [] => Some(0),
@@ -297,15 +481,31 @@ fn next_pending(
     })
 }
 
+/// The event a grant is recorded at: the schedule's kind and phase block at
+/// the cursor's pending ordinal and locus. The pending event's own kind is not
+/// compared; only its ordinal must be the grant's.
+pub(crate) fn event_at(
+    cursor: &Cursor<'_>,
+    (kind, phase_block): (EventKind, Option<u64>),
+) -> EventDescriptor {
+    EventDescriptor {
+        kind,
+        stream_ordinal: cursor.pending().stream_ordinal,
+        phase_block,
+        locus: cursor.pending().locus.clone(),
+    }
+}
+
 fn preflight(
     cursor: &mut Cursor<'_>,
+    event: (EventKind, Option<u64>),
     work: u64,
     results: u64,
     sizes: Vec<SizeIncrement>,
     next_pending: EventDescriptor,
 ) -> Result<PreflightToken, IntegerPowV2Error> {
     match cursor.preflight(GrantRequest {
-        event: cursor.pending().clone(),
+        event: event_at(cursor, event),
         next_pending,
         work,
         results,
@@ -328,15 +528,72 @@ fn commit(cursor: &mut Cursor<'_>, token: PreflightToken) -> Result<(), IntegerP
 
 fn grant(
     cursor: &mut Cursor<'_>,
+    event: (EventKind, Option<u64>),
     work: u64,
     results: u64,
     sizes: Vec<SizeIncrement>,
     next_pending: EventDescriptor,
 ) -> Result<(), IntegerPowV2Error> {
-    let token = preflight(cursor, work, results, sizes, next_pending)?;
+    let token = preflight(cursor, event, work, results, sizes, next_pending)?;
     commit(cursor, token)
 }
 
+/// `bits(|base|^|exponent|)`, saturated at `u64::MAX`, for the size gate.
+///
+/// This planning runs before the first grant, so it is bounded and polls the
+/// caller's cancellation: once before it starts and at every funded request
+/// it makes (one per limb of the base and per precision step, never an
+/// allocation of the power). A cancellation stops with the same
+/// [`PreflightStop::Cancelled`] a first grant would report, with nothing
+/// consumed.
+pub(crate) fn planned_result_bits(
+    base: &Integer,
+    exponent: &Integer,
+    cursor: &mut Cursor<'_>,
+    reservation: &mut dyn Reservation,
+) -> Result<u64, IntegerPowV2Error> {
+    /// Why the planning stopped: the cursor's cancellation or the caller's
+    /// reservation.
+    enum Stop {
+        Cancelled(CancellationStatus),
+        Denied,
+    }
+    fn cancelled(cursor: &mut Cursor<'_>) -> Option<CancellationStatus> {
+        cursor
+            .observe_cancellation()
+            .map(|record| CancellationStatus {
+                policy: record.policy,
+                cause: record.cause,
+                paid: record.paid,
+            })
+    }
+    if let Some(status) = cancelled(cursor) {
+        return Err(IntegerPowV2Error::Preflight(PreflightStop::Cancelled(
+            status,
+        )));
+    }
+    let mut poll = |request| {
+        if let Some(status) = cancelled(cursor) {
+            return Err(Stop::Cancelled(status));
+        }
+        forward_funding_request(reservation, request).map_err(|ReservationDenied| Stop::Denied)
+    };
+    let mut funding = Funding::new(&mut poll);
+    match Integer::power_product_bits_funded(&Integer::one(), base, exponent, &mut funding) {
+        Ok(bits) => Ok(bits.to_u64().unwrap_or(u64::MAX)),
+        Err(IdentityCopyError::Policy(Stop::Cancelled(status))) => Err(
+            IntegerPowV2Error::Preflight(PreflightStop::Cancelled(status)),
+        ),
+        Err(IdentityCopyError::Policy(Stop::Denied)) => {
+            Err(IntegerPowV2Error::Kernel(IntegerReserveError::Denied))
+        }
+        Err(IdentityCopyError::Allocation { .. } | IdentityCopyError::Capacity { .. }) => {
+            Err(IntegerPowV2Error::SizeOverflow)
+        }
+    }
+}
+
+/// The retaining power: the unretained core, then one `ResultRetention`.
 fn evaluate_with_kernel<F: FnMut(u64) -> EventDescriptor>(
     base: &Integer,
     exponent: &Integer,
@@ -346,34 +603,47 @@ fn evaluate_with_kernel<F: FnMut(u64) -> EventDescriptor>(
     before_kernel: impl FnOnce(),
     kernel: impl FnOnce(&mut PhysicalReservation<'_, '_>, u64) -> Result<Integer, IntegerReserveError>,
 ) -> Result<Integer, IntegerPowV2Error> {
-    let pending = cursor.pending();
-    if pending.kind != EventKind::ScalarSize || pending.phase_block.is_some() {
-        return Err(IntegerPowV2Error::CursorMismatch {
-            expected: EventKind::ScalarSize,
-            expected_phase_block: None,
-            actual: pending.kind,
-            actual_phase_block: pending.phase_block,
-        });
-    }
+    let locus = cursor.pending().locus.clone();
+    let mut retention_pending = |stream_ordinal| EventDescriptor {
+        kind: EventKind::ResultRetention,
+        stream_ordinal,
+        phase_block: None,
+        locus: locus.clone(),
+    };
+    let result = evaluate_unretained_with_kernel(
+        base,
+        exponent,
+        bound,
+        cursor,
+        &mut retention_pending,
+        &mut Unlimited,
+        before_kernel,
+        kernel,
+    )?;
+    retain_result(cursor, pending_for, result)
+}
 
-    let result_bits = Integer::power_product_bits(&Integer::one(), base, exponent)
-        .to_u64()
-        .unwrap_or(u64::MAX);
+/// The power up to its last grant; `pending_for` names the event after it.
+fn evaluate_unretained_with_kernel<F: FnMut(u64) -> EventDescriptor>(
+    base: &Integer,
+    exponent: &Integer,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    pending_for: &mut F,
+    reservation: &mut dyn Reservation,
+    before_kernel: impl FnOnce(),
+    kernel: impl FnOnce(&mut PhysicalReservation<'_, '_>, u64) -> Result<Integer, IntegerReserveError>,
+) -> Result<Integer, IntegerPowV2Error> {
+    let result_bits = planned_result_bits(base, exponent, cursor, reservation)?;
     let trivial = trivial_power(base, exponent);
     let exponent_value = exponent_magnitude(exponent);
     let envelope = match &trivial {
         Some(_) => Some(Envelope::default()),
         None => exponent_value.and_then(|value| Envelope::of(base.magnitude_bits(), value)),
     };
-    let after_kernel: Upcoming = Some(match bound {
-        Some(_) => (EventKind::ScalarSize, None),
-        None => (EventKind::ResultRetention, None),
-    });
-    // An overflowed envelope is bulk by size, so the first S names its start.
-    let overflow_start: Upcoming = Some((
-        EventKind::BulkCapacity(BulkPhase::MultiplyCapacity),
-        Some(0),
-    ));
+    // Past the kernel only the domain S is the operation's own event; the
+    // event after the last grant is the caller's.
+    let after_kernel: Upcoming = bound.map(|_| (EventKind::ScalarSize, None));
     let bulk_start = |envelope: &Envelope| {
         envelope
             .bulk_events()
@@ -381,10 +651,13 @@ fn evaluate_with_kernel<F: FnMut(u64) -> EventDescriptor>(
             .map(|(kind, block)| (kind, Some(block)))
             .or(after_kernel)
     };
-    let first_upcoming = envelope.as_ref().map_or(overflow_start, bulk_start);
+    // An overflowed envelope has no schedule: the first S is its only grant and
+    // ends at the caller's slot for the ordinal after it.
+    let first_upcoming = envelope.as_ref().and_then(bulk_start);
     let first_next = next_pending(cursor, first_upcoming, pending_for)?;
     grant(
         cursor,
+        (EventKind::ScalarSize, None),
         0,
         0,
         alloc::vec![
@@ -402,13 +675,13 @@ fn evaluate_with_kernel<F: FnMut(u64) -> EventDescriptor>(
     let envelope = envelope.ok_or(IntegerPowV2Error::SizeOverflow)?;
 
     let mut events = envelope.bulk_events().peekable();
-    while events.next().is_some() {
+    while let Some((kind, block)) = events.next() {
         let upcoming = events
             .peek()
             .map(|(kind, block)| (*kind, Some(*block)))
             .or(after_kernel);
         let following = next_pending(cursor, upcoming, pending_for)?;
-        grant(cursor, 1, 0, Vec::new(), following)?;
+        grant(cursor, (kind, Some(block)), 1, 0, Vec::new(), following)?;
     }
 
     let result = match trivial {
@@ -419,13 +692,7 @@ fn evaluate_with_kernel<F: FnMut(u64) -> EventDescriptor>(
                 return Err(IntegerPowV2Error::CancellationObserved);
             }
             let exponent_value = exponent_value.ok_or(IntegerPowV2Error::SizeOverflow)?;
-            let mut reservation = PhysicalReservation {
-                cursor,
-                since_poll: 0,
-                cancelled: false,
-                #[cfg(test)]
-                reserved_bytes: 0,
-            };
+            let mut reservation = PhysicalReservation::new(cursor, reservation);
             match kernel(&mut reservation, exponent_value) {
                 Ok(result) => result,
                 Err(IntegerReserveError::Denied) if reservation.cancelled => {
@@ -437,13 +704,10 @@ fn evaluate_with_kernel<F: FnMut(u64) -> EventDescriptor>(
     };
 
     if let Some(interval) = bound {
-        let following = next_pending(
-            cursor,
-            Some((EventKind::ResultRetention, None)),
-            pending_for,
-        )?;
+        let following = next_pending(cursor, None, pending_for)?;
         let token = preflight(
             cursor,
+            (EventKind::ScalarSize, None),
             0,
             0,
             alloc::vec![SizeIncrement {
@@ -457,7 +721,7 @@ fn evaluate_with_kernel<F: FnMut(u64) -> EventDescriptor>(
         }
         commit(cursor, token)?;
     }
-    retain_result(cursor, pending_for, result)
+    Ok(result)
 }
 
 /// The final result retention (R): the value is handed back only when that
@@ -468,13 +732,20 @@ fn retain_result<F: FnMut(u64) -> EventDescriptor>(
     result: Integer,
 ) -> Result<Integer, IntegerPowV2Error> {
     let following = next_pending(cursor, None, pending_for)?;
-    grant(cursor, 0, 1, Vec::new(), following)?;
+    grant(
+        cursor,
+        (EventKind::ResultRetention, None),
+        0,
+        1,
+        Vec::new(),
+        following,
+    )?;
     Ok(result)
 }
 
 /// Left-to-right binary exponentiation of a nontrivial power through the
 /// reserved multiply; `exponent` is at least 2 or the base has two bits.
-fn square_and_multiply(
+pub(crate) fn square_and_multiply(
     base: &Integer,
     exponent: u64,
     reservation: &mut PhysicalReservation<'_, '_>,
@@ -495,13 +766,34 @@ fn square_and_multiply(
 
 /// Polls the caller's cancellation every [`POLL_INTERVAL`] announced
 /// primitives and never denies storage: the logical grants already paid for it.
-struct PhysicalReservation<'a, 'b> {
+pub(crate) struct PhysicalReservation<'a, 'b> {
     cursor: &'a mut Cursor<'b>,
+    /// The caller's reservation, shown every request before it takes effect.
+    inner: &'a mut dyn Reservation,
     since_poll: u64,
     cancelled: bool,
     /// Bytes the kernel asked for, to compare with the granted capacity.
     #[cfg(test)]
     reserved_bytes: u64,
+}
+
+impl<'a, 'b> PhysicalReservation<'a, 'b> {
+    pub(crate) fn new(cursor: &'a mut Cursor<'b>, inner: &'a mut dyn Reservation) -> Self {
+        Self {
+            cursor,
+            inner,
+            since_poll: 0,
+            cancelled: false,
+            #[cfg(test)]
+            reserved_bytes: 0,
+        }
+    }
+
+    /// Whether a denial came from the cursor's cancellation, not the caller's
+    /// reservation.
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancelled
+    }
 }
 
 impl Reservation for PhysicalReservation<'_, '_> {
@@ -512,12 +804,28 @@ impl Reservation for PhysicalReservation<'_, '_> {
                 .reserved_bytes
                 .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
         }
-        #[cfg(not(test))]
-        let _ = bytes;
-        Ok(())
+        self.inner.reserve(bytes)
+    }
+
+    fn initialize_integer(
+        &mut self,
+        previous_limbs32: usize,
+        initialized_limbs32: usize,
+    ) -> Result<(), ReservationDenied> {
+        self.inner
+            .initialize_integer(previous_limbs32, initialized_limbs32)
+    }
+
+    fn initialize_payload(
+        &mut self,
+        retention: crate::ValueRetention,
+        initialized_bytes: usize,
+    ) -> Result<(), ReservationDenied> {
+        self.inner.initialize_payload(retention, initialized_bytes)
     }
 
     fn mechanical_work(&mut self, units: u64) -> Result<(), ReservationDenied> {
+        self.inner.mechanical_work(units)?;
         let mut remaining = units;
         while remaining > 0 {
             let consumed = remaining.min(POLL_INTERVAL - self.since_poll);
@@ -920,6 +1228,24 @@ mod tests {
         let (result, mut account) = pow(&integer(3), &exponent, None, unbounded);
         assert_eq!(result, Err(IntegerPowV2Error::SizeOverflow));
         assert_eq!(work(&account.cursor()), 0);
+
+        // The only grant is the size gate; the unretained operation leaves the
+        // cursor at the caller's slot for the ordinal after it.
+        let mut account = self::account(unbounded);
+        let mut asked = Vec::new();
+        let result = evaluate_integer_pow_unretained_v2(
+            &integer(3),
+            &exponent,
+            None,
+            &mut account.cursor(),
+            |n| {
+                asked.push(n);
+                span(n)
+            },
+        );
+        assert_eq!(result, Err(IntegerPowV2Error::SizeOverflow));
+        assert_eq!(asked, [1]);
+        assert_eq!(account.cursor().pending(), &span(1));
     }
 
     #[test]
@@ -1052,19 +1378,30 @@ mod tests {
 
     #[test]
     #[trace("FR-418-AC-2")]
-    fn a_cursor_not_at_a_size_event_is_a_mismatch() {
-        let mut account = SelectedAccount::new(limits(0), span(0)).unwrap();
-        let failure =
-            evaluate_integer_pow_v2(&integer(2), &integer(3), None, &mut account.cursor(), span);
-        assert_eq!(
-            failure,
-            Err(IntegerPowV2Error::CursorMismatch {
-                expected: EventKind::ScalarSize,
-                expected_phase_block: None,
-                actual: EventKind::Span,
-                actual_phase_block: None,
-            })
+    fn the_pending_event_kind_is_not_compared_and_only_the_ordinal_is() {
+        let base = integer(FULL_LIMB);
+        for first in [span(0), retention(0)] {
+            let mut account = SelectedAccount::new(limits(24), first).unwrap();
+            let result =
+                evaluate_integer_pow_v2(&base, &integer(19), None, &mut account.cursor(), span);
+            assert_eq!(result.unwrap(), base.pow(&integer(19)));
+            assert_eq!(work(&account.cursor()), 24);
+        }
+
+        let mut account = account(limits(0));
+        let failure = evaluate_integer_pow_v2(
+            &integer(2),
+            &integer(3),
+            None,
+            &mut account.cursor(),
+            |_| span(9),
         );
+        assert!(matches!(
+            failure,
+            Err(IntegerPowV2Error::Preflight(PreflightStop::Invalid(_)))
+        ));
+        // The size gate was paid; the retention's wrong next ordinal stopped it.
+        assert_eq!(account.cursor().pending().stream_ordinal, 1);
     }
 
     /// Blocks per phase of each step of `(2^32-1)^128`, worked by hand from

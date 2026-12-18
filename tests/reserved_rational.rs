@@ -324,6 +324,18 @@ fn rational_gcd_event(block: u64) -> EventDescriptor {
     }
 }
 
+fn rational_capacity_event(block: u64) -> EventDescriptor {
+    EventDescriptor {
+        kind: EventKind::BulkCapacity(BulkPhase::RationalCapacity),
+        stream_ordinal: block,
+        phase_block: Some(block),
+        locus: EventLocus::RoutePosition {
+            route: 9,
+            ordinal: block,
+        },
+    }
+}
+
 fn rational_limits(work: u64, results: u64) -> ScalarLimits {
     ScalarLimits {
         integer_bits: u64::MAX,
@@ -482,13 +494,63 @@ impl Reservation for CancelOnReserve {
 
 /// The continuation after the result event, which follows `grants` bulk grants.
 fn arithmetic_next(operation: RationalArithmetic<'_>) -> EventDescriptor {
-    let bits = rational_arithmetic_bits(operation)
-        .to_u64()
-        .expect("bounded fixture");
-    let grants = Rational::v2_gcd_capacity_bytes(bits)
-        .expect("bounded")
-        .div_ceil(512)
-        + Rational::v2_gcd_work_units(bits).expect("bounded");
+    let (bits, products, add_limbs, copy_limbs) = match operation {
+        RationalArithmetic::Add(left, right) | RationalArithmetic::Subtract(left, right) => (
+            left.max_part_bits().max(right.max_part_bits()),
+            3_u64,
+            left.max_part_bits()
+                .max(right.max_part_bits())
+                .checked_mul(2)
+                .unwrap()
+                .div_ceil(32)
+                .max(1),
+            0,
+        ),
+        RationalArithmetic::Multiply(left, right) | RationalArithmetic::Divide(left, right) => {
+            (left.max_part_bits().max(right.max_part_bits()), 2, 0, 0)
+        }
+        RationalArithmetic::Negate(value) => (
+            value.max_part_bits(),
+            0,
+            value.max_part_bits().div_ceil(32).max(1),
+            value.max_part_bits().div_ceil(32).max(1),
+        ),
+    };
+    let b = bits.max(1);
+    let n = b.div_ceil(32).max(1);
+    let a = 2 * n + 1;
+    let scratch = if n < 64 { 0 } else { 4 * (8 * n + 512) };
+    let multiply_capacity = 4 * a + scratch;
+    let add_capacity = if matches!(
+        operation,
+        RationalArithmetic::Add(..) | RationalArithmetic::Subtract(..)
+    ) {
+        4 * (add_limbs + 1)
+    } else {
+        0
+    };
+    let gcd_bits = match operation {
+        RationalArithmetic::Add(..) | RationalArithmetic::Subtract(..) => 2 * b + 1,
+        RationalArithmetic::Multiply(..) | RationalArithmetic::Divide(..) => 2 * b,
+        RationalArithmetic::Negate(..) => b,
+    };
+    let capacity = products * multiply_capacity
+        + add_capacity
+        + if matches!(operation, RationalArithmetic::Negate(..)) {
+            4 * (n + 1) + operation_denominator_copy_capacity(operation)
+        } else {
+            0
+        }
+        + Rational::v2_gcd_capacity_bytes(gcd_bits).expect("bounded");
+    let capacity_grants = capacity.div_ceil(512);
+    let product_grants = products * ((a + 255) / 256 + (n * n + 255) / 256 + (a + 255) / 256);
+    let add_work = if add_limbs == 0 { 0 } else { 5 * add_limbs + 6 };
+    let copy_work = copy_limbs;
+    let grants = capacity_grants
+        + product_grants
+        + (add_work + 255) / 256
+        + (copy_work + 255) / 256
+        + Rational::v2_gcd_work_units(gcd_bits).expect("bounded");
     EventDescriptor {
         kind: EventKind::Span,
         stream_ordinal: grants + 1,
@@ -500,12 +562,22 @@ fn arithmetic_next(operation: RationalArithmetic<'_>) -> EventDescriptor {
     }
 }
 
-fn rational(numerator: &BigInt, denominator: &BigInt) -> Rational {
-    Rational::new(integer(numerator), integer(denominator)).expect("nonzero denominator")
+fn operation_denominator_copy_capacity(operation: RationalArithmetic<'_>) -> u64 {
+    match operation {
+        RationalArithmetic::Negate(value) => {
+            let bits = value.max_part_bits();
+            if bits <= 127 {
+                0
+            } else {
+                4 * bits.div_ceil(32).max(1)
+            }
+        }
+        _ => 0,
+    }
 }
 
-fn bits(value: &BigInt) -> u64 {
-    value.bits()
+fn rational(numerator: &BigInt, denominator: &BigInt) -> Rational {
+    Rational::new(integer(numerator), integer(denominator)).expect("nonzero denominator")
 }
 
 /// Bulk grants for a product of two coprime 33-bit-part rationals.
@@ -516,22 +588,19 @@ fn product_fixture() -> (Rational, Rational, BigInt, BigInt, u64) {
     let d = (BigInt::one() << 33_usize) + BigInt::from(9);
     let left = rational(&a, &b);
     let right = rational(&c, &d);
-    let unreduced_bits = (bits(&a) + bits(&c)).max(bits(&b) + bits(&d));
-    let grants = Rational::v2_gcd_capacity_bytes(unreduced_bits)
-        .expect("bounded")
-        .div_ceil(512)
-        + Rational::v2_gcd_work_units(unreduced_bits).expect("bounded");
+    let operation = RationalArithmetic::Multiply(&left, &right);
+    let grants = arithmetic_next(operation).stream_ordinal - 1;
     (left, right, &a * &c, &b * &d, grants)
 }
 
 #[test]
 #[trace("FR-416-AC-2", "FR-418-AC-2")]
-fn v2_rational_arithmetic_bulk_gcd_grants_exact_and_one_short() {
+fn v2_rational_arithmetic_bulk_grants_exact_and_one_short() {
     let (left, right, numerator, denominator, grants) = product_fixture();
     let operation = RationalArithmetic::Multiply(&left, &right);
 
-    let mut account = SelectedAccount::new(rational_limits(grants, 1), rational_gcd_event(0))
-        .expect("valid GCD cursor");
+    let mut account = SelectedAccount::new(rational_limits(grants, 1), rational_capacity_event(0))
+        .expect("valid rational arithmetic cursor");
     let mut cursor = account.cursor();
     let outcome = evaluate_rational_arithmetic_v2(
         operation,
@@ -555,8 +624,9 @@ fn v2_rational_arithmetic_bulk_gcd_grants_exact_and_one_short() {
         Some(2)
     );
 
-    let mut account = SelectedAccount::new(rational_limits(grants - 1, 1), rational_gcd_event(0))
-        .expect("valid GCD cursor");
+    let mut account =
+        SelectedAccount::new(rational_limits(grants - 1, 1), rational_capacity_event(0))
+            .expect("valid rational arithmetic cursor");
     let mut cursor = account.cursor();
     assert!(matches!(
         evaluate_rational_arithmetic_v2(
@@ -583,7 +653,7 @@ fn v2_rational_arithmetic_bulk_gcd_grants_exact_and_one_short() {
 fn v2_rational_arithmetic_zero_divisor_is_undefined_before_any_grant() {
     let one = rational(&BigInt::from(1), &BigInt::from(2));
     let zero = Rational::from_integer(Integer::zero());
-    let mut account = SelectedAccount::new(rational_limits(0, 0), rational_gcd_event(0))
+    let mut account = SelectedAccount::new(rational_limits(0, 0), rational_capacity_event(0))
         .expect("valid GCD cursor");
     let mut cursor = account.cursor();
     let mut reservation = Provision::new(usize::MAX);
@@ -600,7 +670,7 @@ fn v2_rational_arithmetic_zero_divisor_is_undefined_before_any_grant() {
         Outcome::Undefined(Undefined::DivisionByZero)
     ));
     assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
-    assert_eq!(cursor.pending(), &rational_gcd_event(0));
+    assert_eq!(cursor.pending(), &rational_capacity_event(0));
     assert_eq!(reservation.attempts, 0);
 }
 
@@ -612,9 +682,11 @@ fn v2_rational_arithmetic_equivalent_fractions_give_equal_values() {
     let five = rational(&BigInt::from(5), &BigInt::from(1));
     let six = rational(&BigInt::from(6), &BigInt::from(1));
     let run = |operation: RationalArithmetic<'_>| {
-        let mut account =
-            SelectedAccount::new(rational_limits(u64::MAX, u64::MAX), rational_gcd_event(0))
-                .expect("valid GCD cursor");
+        let mut account = SelectedAccount::new(
+            rational_limits(u64::MAX, u64::MAX),
+            rational_capacity_event(0),
+        )
+        .expect("valid GCD cursor");
         let mut cursor = account.cursor();
         match evaluate_rational_arithmetic_v2(
             operation,
@@ -640,6 +712,64 @@ fn v2_rational_arithmetic_equivalent_fractions_give_equal_values() {
 }
 
 #[test]
+#[trace("FR-416-AC-2", "FR-418-AC-2")]
+fn v2_rational_arithmetic_variants_pregrant_the_aggregate_schedule() {
+    let half = rational(&BigInt::from(1), &BigInt::from(2));
+    let third = rational(&BigInt::from(1), &BigInt::from(3));
+    let operations = [
+        RationalArithmetic::Add(&half, &third),
+        RationalArithmetic::Subtract(&half, &third),
+        RationalArithmetic::Multiply(&half, &third),
+        RationalArithmetic::Divide(&half, &third),
+        RationalArithmetic::Negate(&half),
+    ];
+    for operation in operations {
+        let grants = arithmetic_next(operation).stream_ordinal - 1;
+        let mut account =
+            SelectedAccount::new(rational_limits(grants, 1), rational_capacity_event(0))
+                .expect("valid exact schedule cursor");
+        let mut cursor = account.cursor();
+        assert!(matches!(
+            evaluate_rational_arithmetic_v2(
+                operation,
+                None,
+                &mut cursor,
+                arithmetic_next(operation),
+                &mut Provision::new(usize::MAX),
+            ),
+            Ok(Outcome::Completed(_))
+        ));
+        assert_eq!(
+            cursor.snapshot().consumed(LimitKind::WorkUnits),
+            Some(grants)
+        );
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+
+        let mut account =
+            SelectedAccount::new(rational_limits(grants - 1, 1), rational_capacity_event(0))
+                .expect("valid one-short schedule cursor");
+        let mut cursor = account.cursor();
+        assert!(matches!(
+            evaluate_rational_arithmetic_v2(
+                operation,
+                None,
+                &mut cursor,
+                arithmetic_next(operation),
+                &mut Provision::new(usize::MAX),
+            ),
+            Err(RationalArithmeticV2Error::Normalization(
+                RationalV2Error::Admission(AdmissionResult::Denied(_))
+            ))
+        ));
+        assert_eq!(
+            cursor.snapshot().consumed(LimitKind::WorkUnits),
+            Some(grants - 1)
+        );
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+    }
+}
+
+#[test]
 #[trace("FR-416-AC-4")]
 fn v2_rational_arithmetic_observes_cancellation_during_normalization() {
     // 65-bit parts make the unreduced product exceed the native range, so the
@@ -647,26 +777,19 @@ fn v2_rational_arithmetic_observes_cancellation_during_normalization() {
     let part = |offset: u32| (BigInt::one() << 65_usize) + BigInt::from(offset);
     let left = rational(&part(1), &part(3));
     let right = rational(&part(5), &part(9));
-    let grants = {
-        let bits = rational_arithmetic_bits(RationalArithmetic::Multiply(&left, &right))
-            .to_u64()
-            .expect("bounded fixture");
-        Rational::v2_gcd_capacity_bytes(bits)
-            .expect("bounded")
-            .div_ceil(512)
-            + Rational::v2_gcd_work_units(bits).expect("bounded")
-    };
+    let operation = RationalArithmetic::Multiply(&left, &right);
+    let grants = arithmetic_next(operation).stream_ordinal - 1;
     let cancel = Cancel::new();
-    let mut account = SelectedAccount::new(rational_limits(grants, 1), rational_gcd_event(0))
+    let mut account = SelectedAccount::new(rational_limits(grants, 1), rational_capacity_event(0))
         .expect("valid GCD cursor")
         .with_cancel(cancel.clone());
     let mut cursor = account.cursor();
     assert!(matches!(
         evaluate_rational_arithmetic_v2(
-            RationalArithmetic::Multiply(&left, &right),
+            operation,
             None,
             &mut cursor,
-            arithmetic_next(RationalArithmetic::Multiply(&left, &right)),
+            arithmetic_next(operation),
             &mut CancelOnReserve(cancel),
         ),
         Err(RationalArithmeticV2Error::Normalization(
@@ -685,9 +808,11 @@ fn v2_rational_arithmetic_domain_refusal_precedes_result_retention() {
         IntegerInterval::new(Integer::from(1_u64), Integer::from(1_u64)).expect("interval"),
     )
     .expect("domain");
-    let mut account =
-        SelectedAccount::new(rational_limits(u64::MAX, u64::MAX), rational_gcd_event(0))
-            .expect("valid GCD cursor");
+    let mut account = SelectedAccount::new(
+        rational_limits(u64::MAX, u64::MAX),
+        rational_capacity_event(0),
+    )
+    .expect("valid GCD cursor");
     let mut cursor = account.cursor();
     let outcome = evaluate_rational_arithmetic_v2(
         RationalArithmetic::Add(&half, &half),
@@ -744,7 +869,7 @@ fn v2_rational_arithmetic_large_parts_grant_exact_and_one_short() {
         .expect("bounded");
     assert!(bits > 128);
 
-    let mut account = SelectedAccount::new(rational_limits(grants, 1), rational_gcd_event(0))
+    let mut account = SelectedAccount::new(rational_limits(grants, 1), rational_capacity_event(0))
         .expect("valid GCD cursor");
     let mut cursor = account.cursor();
     let mut reservation = Provision::new(usize::MAX);
@@ -768,10 +893,14 @@ fn v2_rational_arithmetic_large_parts_grant_exact_and_one_short() {
         (&numerator / &divisor, &denominator / &divisor)
     );
     assert!(reservation.admitted > 16);
-    assert!(reservation.admitted as u64 <= Rational::v2_gcd_capacity_bytes(bits).expect("bounded"));
+    let n = bits.div_ceil(32).max(1);
+    let total_capacity = 2 * (4 * (2 * n + 1) + 4 * (8 * n + 512))
+        + Rational::v2_gcd_capacity_bytes(bits).expect("bounded");
+    assert!(reservation.admitted as u64 <= total_capacity);
 
-    let mut account = SelectedAccount::new(rational_limits(grants - 1, 1), rational_gcd_event(0))
-        .expect("valid GCD cursor");
+    let mut account =
+        SelectedAccount::new(rational_limits(grants - 1, 1), rational_capacity_event(0))
+            .expect("valid GCD cursor");
     let mut cursor = account.cursor();
     assert!(matches!(
         evaluate_rational_arithmetic_v2(
@@ -801,11 +930,11 @@ fn v2_rational_arithmetic_cancellation_inside_the_gcd_loop_is_observed() {
 
     // Count the storage requests of an uncancelled run, then cancel halfway:
     // far past the cross products, inside the Euclidean loop.
-    let mut account =
-        SelectedAccount::new(rational_limits(grants, 1), rational_gcd_event(0)).expect("cursor");
+    let mut account = SelectedAccount::new(rational_limits(grants, 1), rational_capacity_event(0))
+        .expect("cursor");
     let mut cursor = account.cursor();
     let mut counting = Provision::new(usize::MAX);
-    evaluate_rational_arithmetic_v2(
+    let _ = evaluate_rational_arithmetic_v2(
         operation,
         None,
         &mut cursor,
@@ -816,7 +945,7 @@ fn v2_rational_arithmetic_cancellation_inside_the_gcd_loop_is_observed() {
     assert!(counting.attempts > 20, "attempts {}", counting.attempts);
 
     let cancel = Cancel::new();
-    let mut account = SelectedAccount::new(rational_limits(grants, 1), rational_gcd_event(0))
+    let mut account = SelectedAccount::new(rational_limits(grants, 1), rational_capacity_event(0))
         .expect("cursor")
         .with_cancel(cancel.clone());
     let mut cursor = account.cursor();

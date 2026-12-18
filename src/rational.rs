@@ -4,7 +4,8 @@
 //! `Rational`'s arithmetic (`add`/`sub`/`neg`/`mul`/`div`/`pow`,
 //! `divided_by_power_of_ten`/`divided_by_power_of_two`) is unmetered and
 //! exact, the same discipline [`crate::integer::Integer`]'s own arithmetic
-//! carries: a caller charges `filament.value.accounting/v1` before calling it.
+//! carries: a caller admits the operation through the shared accounting
+//! schedule before calling it.
 //! `divided_by_power_of_ten`/`divided_by_power_of_two` take a
 //! caller-supplied exponent with no bound of their own, so an uncharged call
 //! can build an arbitrarily large `BigInt`; callers bound or charge the
@@ -66,13 +67,6 @@ pub enum RationalV2Error {
     Preflight(PreflightStop),
     /// Cancellation was observed during a bounded physical chunk.
     CancellationObserved,
-    /// The cursor is not positioned at the expected rational bulk event.
-    CursorMismatch {
-        expected: EventKind,
-        expected_phase_block: Option<u64>,
-        actual: EventKind,
-        actual_phase_block: Option<u64>,
-    },
     /// The checked reference envelope cannot be represented by host counters.
     SizeOverflow,
     /// The reserved mathematical kernel or physical allocator failed.
@@ -265,7 +259,7 @@ impl Rational {
             kind: crate::accounting::LimitKind::IntegerBits,
             amount: bits,
         }];
-        let capacity_bytes = grant_rational_gcd_schedule(bits, sizes, cursor)?;
+        let capacity_bytes = grant_rational_gcd_schedule(bits, sizes, cursor, None)?;
 
         let value =
             run_rational_v2_kernel(numerator, denominator, cursor, reservation, capacity_bytes)?;
@@ -371,6 +365,15 @@ impl Rational {
         })
     }
 
+    /// A rational from the parts of an existing one, kept as they are: the
+    /// caller copied them from a normalized rational, so nothing is reduced.
+    pub(crate) fn from_copied_parts(numerator: Integer, denominator: Integer) -> Self {
+        Self {
+            numerator,
+            denominator,
+        }
+    }
+
     /// Reduce a fraction whose denominator is known to be nonzero.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn reduce(numerator: Integer, denominator: Integer) -> Self {
@@ -458,7 +461,7 @@ impl Rational {
         Self::reduce(self.numerator.clone(), self.denominator.mul(&power))
     }
 
-    /// `maxparts(r)` from `filament.value.accounting/v1`.
+    /// `maxparts(r)` from the shared accounting schedule.
     pub fn max_part_bits(&self) -> u64 {
         self.numerator
             .magnitude_bits()
@@ -708,14 +711,29 @@ impl Rational {
     }
 }
 
+/// The work grants of the `RationalGcd` envelope for operands of at most
+/// `bits` bits: its capacity blocks then its compute blocks.
+pub(crate) fn rational_gcd_schedule_grants(bits: u64) -> Result<u64, RationalV2Error> {
+    let work_blocks = Rational::v2_gcd_work_units(bits).ok_or(RationalV2Error::SizeOverflow)?;
+    let capacity_blocks = Rational::v2_gcd_capacity_bytes(bits)
+        .ok_or(RationalV2Error::SizeOverflow)?
+        .div_ceil(512);
+    capacity_blocks
+        .checked_add(work_blocks)
+        .ok_or(RationalV2Error::SizeOverflow)
+}
+
 /// Grant the capacity and compute blocks of the `RationalGcd` envelope for
 /// operands of at most `bits` bits, carrying `sizes` on the first grant.
-/// Returns the canonical scratch capacity the kernel may request.
+/// The last grant names `terminal` as the next pending event, or the result
+/// retention when there is none. Returns the canonical scratch capacity the
+/// kernel may request.
 #[allow(clippy::result_large_err)]
-fn grant_rational_gcd_schedule(
+pub(crate) fn grant_rational_gcd_schedule(
     bits: u64,
     sizes: alloc::vec::Vec<SizeIncrement>,
     cursor: &mut Cursor<'_>,
+    terminal: Option<&EventDescriptor>,
 ) -> Result<usize, RationalV2Error> {
     let work_blocks = Rational::v2_gcd_work_units(bits).ok_or(RationalV2Error::SizeOverflow)?;
     let capacity_bytes =
@@ -748,6 +766,16 @@ fn grant_rational_gcd_schedule(
     }
 
     for block in 0..work_blocks {
+        if let (true, Some(next)) = (block + 1 == work_blocks, terminal) {
+            grant_rational_bulk_block_to(
+                cursor,
+                EventKind::BulkCompute(BulkPhase::RationalGcd),
+                block,
+                next.clone(),
+                alloc::vec::Vec::new(),
+            )?;
+            continue;
+        }
         let (next_kind, next_block) = if block + 1 < work_blocks {
             (
                 EventKind::BulkCompute(BulkPhase::RationalGcd),
@@ -774,47 +802,137 @@ struct RationalComputePhase {
     blocks: u64,
 }
 
-/// Admit the fixed aggregate used by Quantity addition and subtraction.
-/// All cumulative canonical capacity is granted first, followed by the three
-/// cross-products, their sum/difference, and the rational GCD envelope.
+/// Add one ordered compute phase to the fixed-size rational schedule.
+#[implements("FR-418-AC-2")]
+fn push_rational_compute_phase(
+    phases: &mut [RationalComputePhase; 11],
+    phase_count: &mut usize,
+    kind: BulkPhase,
+    blocks: u64,
+) {
+    phases[*phase_count] = RationalComputePhase { kind, blocks };
+    *phase_count += 1;
+}
+
+/// The size-derived grants of one rational arithmetic operation, before any
+/// grant is made.
+pub(crate) struct RationalArithmeticPlan {
+    capacity_bytes: usize,
+    capacity_blocks: u64,
+    phases: [RationalComputePhase; 11],
+    phase_count: usize,
+    sizes: alloc::vec::Vec<SizeIncrement>,
+}
+
+impl RationalArithmeticPlan {
+    /// The number of work grants: capacity blocks, then every compute block.
+    pub(crate) fn work_grants(&self) -> Option<u64> {
+        self.phases[..self.phase_count]
+            .iter()
+            .try_fold(self.capacity_blocks, |total, phase| {
+                total.checked_add(phase.blocks)
+            })
+    }
+}
+
+/// Admit all result/workspace capacity and compute phases for one rational
+/// arithmetic operation before entering its value-dependent kernels.
 #[implements("FR-418-AC-2")]
 #[allow(clippy::result_large_err)]
-fn grant_quantity_arithmetic_schedule(
-    input_bits: u64,
-    sizes: alloc::vec::Vec<SizeIncrement>,
+fn grant_rational_arithmetic_schedule(
+    operation: crate::RationalArithmetic<'_>,
     cursor: &mut Cursor<'_>,
 ) -> Result<usize, RationalV2Error> {
-    let n = input_bits.div_ceil(32).max(1);
+    let plan = plan_rational_arithmetic_schedule(operation)?;
+    grant_rational_arithmetic_plan(&plan, cursor, None)
+}
+
+/// Derive the grants of `operation` from its operand sizes.
+#[implements("FR-418-AC-2")]
+#[allow(clippy::result_large_err)]
+pub(crate) fn plan_rational_arithmetic_schedule(
+    operation: crate::RationalArithmetic<'_>,
+) -> Result<RationalArithmeticPlan, RationalV2Error> {
+    use crate::RationalArithmetic;
+
+    let (operand_bits, count) = match operation {
+        RationalArithmetic::Add(left, right)
+        | RationalArithmetic::Subtract(left, right)
+        | RationalArithmetic::Multiply(left, right)
+        | RationalArithmetic::Divide(left, right) => {
+            (left.max_part_bits().max(right.max_part_bits()), 2)
+        }
+        RationalArithmetic::Negate(operand) => (operand.max_part_bits(), 1),
+    };
+    let n = operand_bits.div_ceil(32).max(1);
     let a = n
         .checked_mul(2)
         .and_then(|value| value.checked_add(1))
         .ok_or(RationalV2Error::SizeOverflow)?;
     let cross = n.checked_mul(n).ok_or(RationalV2Error::SizeOverflow)?;
-    let twice_bits = input_bits
-        .checked_mul(2)
-        .ok_or(RationalV2Error::SizeOverflow)?;
-    let add_limbs = twice_bits.div_ceil(32).max(1);
-    let add_work = add_limbs
-        .checked_mul(5)
-        .and_then(|value| value.checked_add(6))
-        .ok_or(RationalV2Error::SizeOverflow)?;
-    let gcd_bits = twice_bits
-        .checked_add(1)
-        .ok_or(RationalV2Error::SizeOverflow)?;
+    let (gcd_bits, product_count, additive_limbs, copy_work, copy_capacity) = match operation {
+        RationalArithmetic::Add(..) | RationalArithmetic::Subtract(..) => (
+            operand_bits
+                .checked_mul(2)
+                .and_then(|value| value.checked_add(1))
+                .ok_or(RationalV2Error::SizeOverflow)?,
+            3_u64,
+            operand_bits
+                .checked_mul(2)
+                .ok_or(RationalV2Error::SizeOverflow)?
+                .div_ceil(32)
+                .max(1),
+            0_u64,
+            0_u64,
+        ),
+        RationalArithmetic::Multiply(..) | RationalArithmetic::Divide(..) => (
+            operand_bits
+                .checked_mul(2)
+                .ok_or(RationalV2Error::SizeOverflow)?,
+            2,
+            0,
+            0,
+            0,
+        ),
+        RationalArithmetic::Negate(_) => (
+            operand_bits,
+            0,
+            n,
+            n,
+            if operand_bits <= 127 {
+                0
+            } else {
+                n.checked_mul(4).ok_or(RationalV2Error::SizeOverflow)?
+            },
+        ),
+    };
+    let additive_work = if additive_limbs == 0 {
+        0
+    } else {
+        additive_limbs
+            .checked_mul(5)
+            .and_then(|value| value.checked_add(6))
+            .ok_or(RationalV2Error::SizeOverflow)?
+    };
     let scratch = mul_scratch_bound_bytes(n).ok_or(RationalV2Error::SizeOverflow)?;
     let multiply_capacity = a
         .checked_mul(4)
         .and_then(|value| value.checked_add(scratch))
         .ok_or(RationalV2Error::SizeOverflow)?;
-    let add_capacity = add_limbs
-        .checked_add(1)
-        .and_then(|value| value.checked_mul(4))
-        .ok_or(RationalV2Error::SizeOverflow)?;
+    let add_capacity = if additive_limbs == 0 {
+        0
+    } else {
+        additive_limbs
+            .checked_add(1)
+            .and_then(|value| value.checked_mul(4))
+            .ok_or(RationalV2Error::SizeOverflow)?
+    };
     let gcd_capacity =
         Rational::v2_gcd_capacity_bytes(gcd_bits).ok_or(RationalV2Error::SizeOverflow)?;
     let total_capacity = multiply_capacity
-        .checked_mul(3)
+        .checked_mul(product_count)
         .and_then(|value| value.checked_add(add_capacity))
+        .and_then(|value| value.checked_add(copy_capacity))
         .and_then(|value| value.checked_add(gcd_capacity))
         .ok_or(RationalV2Error::SizeOverflow)?;
     let capacity_blocks = total_capacity.div_ceil(512);
@@ -824,54 +942,96 @@ fn grant_quantity_arithmetic_schedule(
     let init_blocks = a.div_ceil(256);
     let cross_blocks = cross.div_ceil(256);
     let finish_blocks = a.div_ceil(256);
-    let add_blocks = add_work.div_ceil(256);
     let gcd_blocks = Rational::v2_gcd_work_units(gcd_bits).ok_or(RationalV2Error::SizeOverflow)?;
-    let phases = [
-        RationalComputePhase {
-            kind: BulkPhase::MultiplyInitialization,
-            blocks: init_blocks,
+    let mut phases = [RationalComputePhase {
+        kind: BulkPhase::RationalGcd,
+        blocks: 0,
+    }; 11];
+    let mut phase_count = 0;
+    for _ in 0..product_count {
+        push_rational_compute_phase(
+            &mut phases,
+            &mut phase_count,
+            BulkPhase::MultiplyInitialization,
+            init_blocks,
+        );
+        push_rational_compute_phase(
+            &mut phases,
+            &mut phase_count,
+            BulkPhase::MultiplyCrossProduct,
+            cross_blocks,
+        );
+        push_rational_compute_phase(
+            &mut phases,
+            &mut phase_count,
+            BulkPhase::MultiplyFinish,
+            finish_blocks,
+        );
+    }
+    if additive_work > 0 {
+        push_rational_compute_phase(
+            &mut phases,
+            &mut phase_count,
+            BulkPhase::RationalAddSubtract,
+            additive_work.div_ceil(256),
+        );
+    }
+    if copy_work > 0 {
+        push_rational_compute_phase(
+            &mut phases,
+            &mut phase_count,
+            BulkPhase::RationalCopy,
+            copy_work.div_ceil(256),
+        );
+    }
+    push_rational_compute_phase(
+        &mut phases,
+        &mut phase_count,
+        BulkPhase::RationalGcd,
+        gcd_blocks,
+    );
+    let arithmetic_bits = crate::numeric::rational_arithmetic_bits(operation)
+        .to_u64()
+        .ok_or(RationalV2Error::SizeOverflow)?;
+    let size_amount = operand_bits.max(arithmetic_bits);
+    let sizes = alloc::vec![
+        SizeIncrement {
+            kind: crate::accounting::LimitKind::IntegerBits,
+            amount: size_amount,
         },
-        RationalComputePhase {
-            kind: BulkPhase::MultiplyCrossProduct,
-            blocks: cross_blocks,
-        },
-        RationalComputePhase {
-            kind: BulkPhase::MultiplyFinish,
-            blocks: finish_blocks,
-        },
-        RationalComputePhase {
-            kind: BulkPhase::MultiplyInitialization,
-            blocks: init_blocks,
-        },
-        RationalComputePhase {
-            kind: BulkPhase::MultiplyCrossProduct,
-            blocks: cross_blocks,
-        },
-        RationalComputePhase {
-            kind: BulkPhase::MultiplyFinish,
-            blocks: finish_blocks,
-        },
-        RationalComputePhase {
-            kind: BulkPhase::RationalAddSubtract,
-            blocks: add_blocks,
-        },
-        RationalComputePhase {
-            kind: BulkPhase::MultiplyInitialization,
-            blocks: init_blocks,
-        },
-        RationalComputePhase {
-            kind: BulkPhase::MultiplyCrossProduct,
-            blocks: cross_blocks,
-        },
-        RationalComputePhase {
-            kind: BulkPhase::MultiplyFinish,
-            blocks: finish_blocks,
-        },
-        RationalComputePhase {
-            kind: BulkPhase::RationalGcd,
-            blocks: gcd_blocks,
+        SizeIncrement {
+            kind: crate::accounting::LimitKind::ValueOccurrences,
+            amount: count,
         },
     ];
+    Ok(RationalArithmeticPlan {
+        capacity_bytes,
+        capacity_blocks,
+        phases,
+        phase_count,
+        sizes,
+    })
+}
+
+/// Make the grants of `plan`. The last grant names `terminal` as the next
+/// pending event, or the result retention when there is none. Returns the
+/// canonical scratch capacity the kernel may request.
+#[implements("FR-418-AC-2")]
+#[allow(clippy::result_large_err)]
+pub(crate) fn grant_rational_arithmetic_plan(
+    plan: &RationalArithmeticPlan,
+    cursor: &mut Cursor<'_>,
+    terminal: Option<&EventDescriptor>,
+) -> Result<usize, RationalV2Error> {
+    let RationalArithmeticPlan {
+        capacity_bytes,
+        capacity_blocks,
+        phases,
+        phase_count,
+        sizes,
+    } = plan;
+    let (capacity_bytes, capacity_blocks, phase_count) =
+        (*capacity_bytes, *capacity_blocks, *phase_count);
 
     for block in 0..capacity_blocks {
         let (next_kind, next_block) = if block + 1 < capacity_blocks {
@@ -896,18 +1056,32 @@ fn grant_quantity_arithmetic_schedule(
         )?;
     }
 
-    for (index, phase) in phases.iter().enumerate() {
+    for (index, phase) in phases[..phase_count].iter().enumerate() {
         for block in 0..phase.blocks {
+            let kind = EventKind::BulkCompute(phase.kind);
+            if let (true, Some(next)) = (
+                block + 1 == phase.blocks && index + 1 == phase_count,
+                terminal,
+            ) {
+                grant_rational_bulk_block_to(
+                    cursor,
+                    kind,
+                    block,
+                    next.clone(),
+                    alloc::vec::Vec::new(),
+                )?;
+                continue;
+            }
             let (next_kind, next_block) = if block + 1 < phase.blocks {
-                (EventKind::BulkCompute(phase.kind), Some(block + 1))
-            } else if let Some(next) = phases.get(index + 1) {
+                (kind, Some(block + 1))
+            } else if let Some(next) = phases[index + 1..phase_count].first() {
                 (EventKind::BulkCompute(next.kind), Some(0))
             } else {
                 (EventKind::ResultRetention, None)
             };
             grant_rational_bulk_block(
                 cursor,
-                EventKind::BulkCompute(phase.kind),
+                kind,
                 block,
                 next_kind,
                 next_block,
@@ -960,37 +1134,14 @@ pub fn evaluate_rational_arithmetic_v2(
             return Ok(crate::Outcome::Undefined(crate::Undefined::DivisionByZero));
         }
     }
-    let (operand_bits, count) = match operation {
-        RationalArithmetic::Add(left, right)
-        | RationalArithmetic::Subtract(left, right)
-        | RationalArithmetic::Multiply(left, right)
-        | RationalArithmetic::Divide(left, right) => {
-            (left.max_part_bits().max(right.max_part_bits()), 2)
-        }
-        RationalArithmetic::Negate(operand) => (operand.max_part_bits(), 1),
-    };
-    let arithmetic_bits = crate::numeric::rational_arithmetic_bits(operation)
-        .to_u64()
-        .ok_or(RationalV2Error::SizeOverflow)?;
-    let sizes = alloc::vec![
-        SizeIncrement {
-            kind: crate::accounting::LimitKind::IntegerBits,
-            amount: operand_bits.max(arithmetic_bits),
-        },
-        SizeIncrement {
-            kind: crate::accounting::LimitKind::ValueOccurrences,
-            amount: count,
-        },
-    ];
-    let capacity_bytes = grant_rational_gcd_schedule(arithmetic_bits, sizes, cursor)?;
-    let guard_bytes = arithmetic_guard_bytes(operand_bits, capacity_bytes)?;
+    let capacity_bytes = grant_rational_arithmetic_schedule(operation, cursor)?;
     evaluate_rational_arithmetic_v2_admitted(
         operation,
         domain,
         cursor,
         next_pending,
         reservation,
-        guard_bytes,
+        capacity_bytes,
     )
 }
 
@@ -1006,26 +1157,13 @@ pub(crate) fn evaluate_quantity_rational_arithmetic_v2(
 ) -> Result<crate::Outcome<Rational>, RationalArithmeticV2Error> {
     use crate::RationalArithmetic;
 
-    let (operand_bits, count) = match operation {
-        RationalArithmetic::Add(left, right) | RationalArithmetic::Subtract(left, right) => {
-            (left.max_part_bits().max(right.max_part_bits()), 2)
-        }
-        _ => return Err(RationalV2Error::SizeOverflow.into()),
-    };
-    let arithmetic_bits = crate::numeric::rational_arithmetic_bits(operation)
-        .to_u64()
-        .ok_or(RationalV2Error::SizeOverflow)?;
-    let sizes = alloc::vec![
-        SizeIncrement {
-            kind: crate::accounting::LimitKind::IntegerBits,
-            amount: operand_bits.max(arithmetic_bits),
-        },
-        SizeIncrement {
-            kind: crate::accounting::LimitKind::ValueOccurrences,
-            amount: count,
-        },
-    ];
-    let capacity_bytes = grant_quantity_arithmetic_schedule(operand_bits, sizes, cursor)?;
+    if !matches!(
+        operation,
+        RationalArithmetic::Add(..) | RationalArithmetic::Subtract(..)
+    ) {
+        return Err(RationalV2Error::SizeOverflow.into());
+    }
+    let capacity_bytes = grant_rational_arithmetic_schedule(operation, cursor)?;
     let next_pending = pending_for(
         cursor
             .pending()
@@ -1050,6 +1188,30 @@ fn evaluate_rational_arithmetic_v2_admitted(
     domain: Option<&RationalDomain>,
     cursor: &mut Cursor<'_>,
     next_pending: EventDescriptor,
+    reservation: &mut (impl Reservation + ?Sized),
+    guard_bytes: usize,
+) -> Result<crate::Outcome<Rational>, RationalArithmeticV2Error> {
+    let outcome = run_rational_arithmetic_v2_admitted(
+        operation,
+        domain,
+        cursor,
+        reservation,
+        guard_bytes,
+    )?;
+    if matches!(outcome, crate::Outcome::Completed(_)) {
+        commit_rational_result_retention(cursor, next_pending)?;
+    }
+    Ok(outcome)
+}
+
+/// Run an admitted rational arithmetic operation to its value or domain
+/// refusal, without retaining a result.
+#[implements("FR-418-AC-2")]
+#[allow(clippy::result_large_err)]
+pub(crate) fn run_rational_arithmetic_v2_admitted(
+    operation: crate::RationalArithmetic<'_>,
+    domain: Option<&RationalDomain>,
+    cursor: &mut Cursor<'_>,
     reservation: &mut (impl Reservation + ?Sized),
     guard_bytes: usize,
 ) -> Result<crate::Outcome<Rational>, RationalArithmeticV2Error> {
@@ -1100,10 +1262,10 @@ fn evaluate_rational_arithmetic_v2_admitted(
             ));
         }
     }
-    commit_rational_result_retention(cursor, next_pending)?;
     Ok(crate::Outcome::Completed(value))
 }
 
+#[implements("FR-418-AC-2")]
 fn rational_arithmetic_parts_reserved(
     operation: crate::RationalArithmetic<'_>,
     reservation: &mut (impl Reservation + ?Sized),
@@ -1143,9 +1305,51 @@ fn rational_arithmetic_parts_reserved(
         ),
         RationalArithmetic::Negate(operand) => (
             Integer::zero().sub_reserved(operand.numerator(), reservation)?,
-            operand.denominator().clone(),
+            operand
+                .denominator()
+                .try_clone_with_budget(&mut ReservationDecimalBudget(reservation))?,
         ),
     })
+}
+
+struct ReservationDecimalBudget<'a, R: Reservation + ?Sized>(&'a mut R);
+
+impl<R: Reservation + ?Sized> Reservation for ReservationDecimalBudget<'_, R> {
+    #[implements("FR-418-AC-2")]
+    fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
+        self.0.reserve(bytes)
+    }
+
+    #[implements("FR-418-AC-2")]
+    fn mechanical_work(&mut self, units: u64) -> Result<(), ReservationDenied> {
+        self.0.mechanical_work(units)
+    }
+
+    #[implements("FR-418-AC-2")]
+    fn initialize_integer(
+        &mut self,
+        previous_limbs32: usize,
+        initialized_limbs32: usize,
+    ) -> Result<(), ReservationDenied> {
+        self.0
+            .initialize_integer(previous_limbs32, initialized_limbs32)
+    }
+
+    #[implements("FR-418-AC-2")]
+    fn initialize_payload(
+        &mut self,
+        retention: crate::ValueRetention,
+        initialized_bytes: usize,
+    ) -> Result<(), ReservationDenied> {
+        self.0.initialize_payload(retention, initialized_bytes)
+    }
+}
+
+impl<R: Reservation + ?Sized> IntegerDecimalBudget for ReservationDecimalBudget<'_, R> {
+    #[implements("FR-418-AC-2")]
+    fn work(&mut self, units: u64) -> Result<(), ReservationDenied> {
+        self.0.mechanical_work(units)
+    }
 }
 
 #[allow(clippy::result_large_err)]
@@ -1167,6 +1371,25 @@ fn rational_successor(
     })
 }
 
+/// The event the cursor reaches in its pending slot: the schedule's kind and
+/// phase block at the pending stream ordinal and locus. The pending
+/// descriptor's own kind and phase block are the fixed cancellation
+/// descriptor of the owner's schedule and are not compared; only the stream
+/// ordinal must agree, which preflight checks.
+pub(crate) fn event_at_pending(
+    cursor: &Cursor<'_>,
+    kind: EventKind,
+    phase_block: Option<u64>,
+) -> EventDescriptor {
+    let pending = cursor.pending();
+    EventDescriptor {
+        kind,
+        stream_ordinal: pending.stream_ordinal,
+        phase_block,
+        locus: pending.locus.clone(),
+    }
+}
+
 #[allow(clippy::result_large_err)]
 fn grant_rational_bulk_block(
     cursor: &mut Cursor<'_>,
@@ -1176,18 +1399,20 @@ fn grant_rational_bulk_block(
     next_block: Option<u64>,
     sizes: alloc::vec::Vec<SizeIncrement>,
 ) -> Result<(), RationalV2Error> {
-    let pending = cursor.pending();
-    if pending.kind != expected || pending.phase_block != Some(block) {
-        return Err(RationalV2Error::CursorMismatch {
-            expected,
-            expected_phase_block: Some(block),
-            actual: pending.kind,
-            actual_phase_block: pending.phase_block,
-        });
-    }
     let next_pending = rational_successor(cursor, next_kind, next_block)?;
+    grant_rational_bulk_block_to(cursor, expected, block, next_pending, sizes)
+}
+
+#[allow(clippy::result_large_err)]
+pub(crate) fn grant_rational_bulk_block_to(
+    cursor: &mut Cursor<'_>,
+    expected: EventKind,
+    block: u64,
+    next_pending: EventDescriptor,
+    sizes: alloc::vec::Vec<SizeIncrement>,
+) -> Result<(), RationalV2Error> {
     let token = match cursor.preflight(GrantRequest {
-        event: pending.clone(),
+        event: event_at_pending(cursor, expected, Some(block)),
         next_pending,
         work: 1,
         results: 0,
@@ -1218,7 +1443,7 @@ fn commit_result_retention_units(
     results: u64,
 ) -> Result<(), RationalV2Error> {
     let token = match cursor.preflight(GrantRequest {
-        event: cursor.pending().clone(),
+        event: event_at_pending(cursor, EventKind::ResultRetention, None),
         next_pending,
         work: 0,
         results,
@@ -1235,7 +1460,7 @@ fn commit_result_retention_units(
 }
 
 #[allow(clippy::result_large_err)]
-fn run_rational_v2_kernel(
+pub(crate) fn run_rational_v2_kernel(
     numerator: &Integer,
     denominator: &Integer,
     cursor: &mut Cursor<'_>,
@@ -1334,8 +1559,8 @@ impl Rational {
     }
 
     /// Order `self` against `other` through the caller's one accounting
-    /// cursor. The cursor is pending at [`RationalOrderV2Schedule::first_event`]
-    /// and the retention of the one result follows the work grants.
+    /// cursor. The grants are those of [`RationalOrderV2Schedule::first_event`]
+    /// onward and the retention of the one result follows the work grants.
     /// `pending_for(n)` names the slot `n` after that retention. Both cross
     /// products are admitted before any is computed; a denial leaves earlier
     /// grants paid and no ordering.
@@ -1382,7 +1607,9 @@ impl RationalOrderV2Schedule {
         Ok(Self { stages, sizes })
     }
 
-    /// The event the cursor must be pending at before the first grant.
+    /// The kind and phase block of the first grant: informational. The grant
+    /// is built at the cursor's pending stream ordinal whatever kind the
+    /// pending descriptor has.
     #[doc(hidden)]
     pub fn first_event(&self) -> (EventKind, Option<u64>) {
         self.bulk_phases()
@@ -1399,6 +1626,30 @@ impl RationalOrderV2Schedule {
             .try_fold(1_u64, |total, (_, blocks)| total.checked_add(blocks))
     }
 
+    /// The kind and phase block of the first grant of an ordering that
+    /// retains no result: [`EventKind::ScalarSize`] when ordinary, the first
+    /// bulk block otherwise. Informational, as for [`Self::first_event`].
+    #[doc(hidden)]
+    pub fn first_event_unretained(&self) -> (EventKind, Option<u64>) {
+        self.bulk_phases()
+            .next()
+            .map_or((EventKind::ScalarSize, None), |(kind, _)| {
+                (kind, Some(0))
+            })
+    }
+
+    /// The number of grants of an ordering that retains no result: one
+    /// size-only grant when ordinary, one per bulk block otherwise.
+    #[doc(hidden)]
+    pub fn grants_unretained(&self) -> Option<u64> {
+        if self.is_bulk() {
+            self.bulk_phases()
+                .try_fold(0_u64, |total, (_, blocks)| total.checked_add(blocks))
+        } else {
+            Some(1)
+        }
+    }
+
     fn bulk_phases(&self) -> impl Iterator<Item = (EventKind, u64)> + '_ {
         self.stages
             .iter()
@@ -1412,11 +1663,31 @@ impl RationalOrderV2Schedule {
     }
 
     #[allow(clippy::result_large_err)]
-    fn grant_bulk(&self, cursor: &mut Cursor<'_>) -> Result<(), RationalV2Error> {
+    fn grant_bulk(
+        &self,
+        cursor: &mut Cursor<'_>,
+        terminal: Option<&EventDescriptor>,
+    ) -> Result<(), RationalV2Error> {
         let phases: alloc::vec::Vec<(EventKind, u64)> = self.bulk_phases().collect();
         let mut first = true;
         for (index, &(kind, blocks)) in phases.iter().enumerate() {
             for block in 0..blocks {
+                if let (true, Some(next)) =
+                    (block + 1 == blocks && index + 1 == phases.len(), terminal)
+                {
+                    grant_rational_bulk_block_to(
+                        cursor,
+                        kind,
+                        block,
+                        next.clone(),
+                        if core::mem::take(&mut first) {
+                            self.sizes.clone()
+                        } else {
+                            alloc::vec::Vec::new()
+                        },
+                    )?;
+                    continue;
+                }
                 let (next_kind, next_block) = if block + 1 < blocks {
                     (kind, Some(block + 1))
                 } else if let Some(&(next, _)) = phases.get(index + 1) {
@@ -1518,20 +1789,6 @@ impl OrderStage {
     }
 }
 
-/// The physical scratch the arithmetic guard admits: the granted gcd capacity
-/// plus the scratch of the (at most three) unreduced cross products.
-#[allow(clippy::result_large_err)]
-fn arithmetic_guard_bytes(
-    operand_bits: u64,
-    capacity_bytes: usize,
-) -> Result<usize, RationalV2Error> {
-    mul_scratch_bound_bytes(operand_bits.div_ceil(32))
-        .and_then(|scratch| scratch.checked_mul(3))
-        .and_then(|scratch| usize::try_from(scratch).ok())
-        .and_then(|scratch| scratch.checked_add(capacity_bytes))
-        .ok_or(RationalV2Error::SizeOverflow)
-}
-
 /// Upper bound on the scratch bytes one `mul_reserved` of factors of at most
 /// `limbs` 32-bit limbs requests. Below the Karatsuba threshold it needs none.
 /// Above it each level needs about four limbs per halved limb and unbalanced
@@ -1542,6 +1799,18 @@ fn mul_scratch_bound_bytes(limbs: u64) -> Option<u64> {
         return Some(0);
     }
     limbs.checked_mul(8)?.checked_add(512)?.checked_mul(4)
+}
+
+#[cfg(test)]
+fn arithmetic_guard_bytes(
+    operand_bits: u64,
+    capacity_bytes: usize,
+) -> Result<usize, RationalV2Error> {
+    mul_scratch_bound_bytes(operand_bits.div_ceil(32))
+        .and_then(|scratch| scratch.checked_mul(3))
+        .and_then(|scratch| usize::try_from(scratch).ok())
+        .and_then(|scratch| scratch.checked_add(capacity_bytes))
+        .ok_or(RationalV2Error::SizeOverflow)
 }
 
 /// Admit the schedule of `pairs`, then order each pair under it. The result
@@ -1557,19 +1826,11 @@ pub(crate) fn order_pairs_v2(
     let schedule = RationalOrderV2Schedule::for_pairs(pairs)?;
     let bulk = schedule.is_bulk();
     if bulk {
-        schedule.grant_bulk(cursor)?;
-    }
-    let pending = cursor.pending().clone();
-    if pending.kind != EventKind::ResultRetention {
-        return Err(RationalV2Error::CursorMismatch {
-            expected: EventKind::ResultRetention,
-            expected_phase_block: None,
-            actual: pending.kind,
-            actual_phase_block: pending.phase_block,
-        });
+        schedule.grant_bulk(cursor, None)?;
     }
     let next_pending = pending_for(
-        pending
+        cursor
+            .pending()
             .stream_ordinal
             .checked_add(1)
             .ok_or(RationalV2Error::SizeOverflow)?,
@@ -1578,7 +1839,7 @@ pub(crate) fn order_pairs_v2(
         OrderRetention::Pending(next_pending, results)
     } else {
         match cursor.preflight(GrantRequest {
-            event: pending,
+            event: event_at_pending(cursor, EventKind::ResultRetention, None),
             next_pending,
             work: 0,
             results,
@@ -1589,6 +1850,20 @@ pub(crate) fn order_pairs_v2(
             PreflightOutcome::Stopped(stopped) => return Err(RationalV2Error::Preflight(stopped)),
         }
     };
+    let orderings = run_order_stages(pairs, &schedule, cursor, reservation)?;
+    Ok(OrderRun {
+        orderings,
+        retention,
+    })
+}
+
+#[allow(clippy::result_large_err)]
+fn run_order_stages(
+    pairs: &[(&Rational, &Rational)],
+    schedule: &RationalOrderV2Schedule,
+    cursor: &mut Cursor<'_>,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<alloc::vec::Vec<Ordering>, RationalV2Error> {
     let mut orderings = alloc::vec::Vec::with_capacity(pairs.len());
     for ((left, right), stage) in pairs.iter().zip(&schedule.stages) {
         orderings.push(run_rational_order_kernel(
@@ -1599,10 +1874,41 @@ pub(crate) fn order_pairs_v2(
             stage,
         )?);
     }
-    Ok(OrderRun {
-        orderings,
-        retention,
-    })
+    Ok(orderings)
+}
+
+/// Admit the schedule of `pairs` and order each pair under it, retaining no
+/// result. The last grant names `next_pending`: the last bulk block, or, when
+/// ordinary, one size-only grant (no work, no result) that commits after the
+/// kernels, as the ordinary retention does.
+#[allow(clippy::result_large_err)]
+pub(crate) fn order_pairs_unretained_v2(
+    pairs: &[(&Rational, &Rational)],
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<alloc::vec::Vec<Ordering>, RationalV2Error> {
+    let schedule = RationalOrderV2Schedule::for_pairs(pairs)?;
+    if schedule.is_bulk() {
+        schedule.grant_bulk(cursor, Some(&next_pending))?;
+        return run_order_stages(pairs, &schedule, cursor, reservation);
+    }
+    let token = match cursor.preflight(GrantRequest {
+        event: event_at_pending(cursor, EventKind::ScalarSize, None),
+        next_pending,
+        work: 0,
+        results: 0,
+        projection: 0,
+        sizes: schedule.sizes.clone(),
+    }) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stopped) => return Err(RationalV2Error::Preflight(stopped)),
+    };
+    let orderings = run_order_stages(pairs, &schedule, cursor, reservation)?;
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(orderings),
+        stopped => Err(RationalV2Error::Admission(stopped)),
+    }
 }
 
 /// Run one admitted ordering: both cross products through the reservation,
@@ -1699,6 +2005,7 @@ impl<R: Reservation + ?Sized> RationalV2Reservation<'_, '_, R> {
 }
 
 impl<R: Reservation + ?Sized> Reservation for RationalV2Reservation<'_, '_, R> {
+    #[implements("FR-418-AC-2")]
     fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
         let Some(requested) = self.requested_bytes.checked_add(bytes) else {
             self.capacity_exceeded = true;
@@ -1709,6 +2016,7 @@ impl<R: Reservation + ?Sized> Reservation for RationalV2Reservation<'_, '_, R> {
             return Err(ReservationDenied);
         }
         self.inner.reserve(bytes)?;
+        self.poll()?;
         self.requested_bytes = requested;
         Ok(())
     }
@@ -1717,6 +2025,7 @@ impl<R: Reservation + ?Sized> Reservation for RationalV2Reservation<'_, '_, R> {
         let mut remaining = units;
         while remaining > 0 {
             let take = remaining.min(256 - self.since_poll);
+            self.inner.mechanical_work(take)?;
             self.since_poll += take;
             remaining -= take;
             if self.since_poll == 256 {

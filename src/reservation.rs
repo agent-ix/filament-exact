@@ -3,7 +3,7 @@
 
 use ix_trace_rs::implements;
 
-use crate::ValueRetention;
+use crate::{ValueFundingRequest, ValueRetention};
 /// A caller's decision on heap growth, asked before each request.
 ///
 /// A reserved integer operation calls [`Reservation::reserve`] once for every
@@ -97,5 +97,25 @@ pub(crate) struct Unlimited;
 impl Reservation for Unlimited {
     fn reserve(&mut self, _bytes: usize) -> Result<(), ReservationDenied> {
         Ok(())
+    }
+}
+
+/// Show one native funding request to `reservation`, as the matching
+/// reservation hook.
+pub(crate) fn forward_funding_request(
+    reservation: &mut (impl Reservation + ?Sized),
+    request: ValueFundingRequest,
+) -> Result<(), ReservationDenied> {
+    match request {
+        ValueFundingRequest::Reserve { bytes } => reservation.reserve(bytes),
+        ValueFundingRequest::Work { units } => reservation.mechanical_work(units),
+        ValueFundingRequest::InitializeInteger {
+            previous_limbs32,
+            initialized_limbs32,
+        } => reservation.initialize_integer(previous_limbs32, initialized_limbs32),
+        ValueFundingRequest::InitializePayload {
+            retention,
+            initialized_bytes,
+        } => reservation.initialize_payload(retention, initialized_bytes),
     }
 }

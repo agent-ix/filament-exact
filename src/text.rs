@@ -500,6 +500,8 @@ pub struct Text {
     text_type: TextType,
     payload: TextPayload,
     retained: Option<String>,
+    /// Scalars of the retained sequence, counted once when it is built.
+    scalar_count: u64,
 }
 
 impl Text {
@@ -510,6 +512,7 @@ impl Text {
             text_type: TextType::new(1, 1, TextProfile::UnicodeScalars).unwrap(),
             payload: TextPayload::from_source_literal(value, value),
             retained: None,
+            scalar_count: 1,
         }
     }
 
@@ -537,6 +540,11 @@ impl Text {
     #[implements("FR-418-AC-11")]
     pub fn retained_storage(&self) -> Option<&str> {
         self.retained.as_deref()
+    }
+
+    /// Scalars of the retained sequence, from the count taken at admission.
+    pub(crate) fn retained_scalar_count(&self) -> u64 {
+        self.scalar_count
     }
 
     /// Profile length of the retained sequence.
@@ -571,8 +579,7 @@ pub fn admit_text_v2(
     let profile = text_type.profile;
     let input = payload.as_str();
     let input_bytes = u64::try_from(input.len()).map_err(|_| TextV2Error::SizeOverflow)?;
-    let input_scalars =
-        u64::try_from(input.chars().count()).map_err(|_| TextV2Error::SizeOverflow)?;
+    let input_scalars = text_scalar_census(input, cursor)?;
     let normalization = profile.normalization();
     let normalized_bound = if normalization.is_some() {
         input_bytes
@@ -604,10 +611,7 @@ pub fn admit_text_v2(
             .checked_add(normalized_bound)
             .and_then(|sum| sum.checked_add(1))
             .ok_or(TextV2Error::SizeOverflow)?;
-        let compute = 32_u64
-            .checked_mul(length)
-            .and_then(|value| value.checked_mul(length))
-            .ok_or(TextV2Error::SizeOverflow)?;
+        let compute = text_compute_envelope(length)?;
         (capacity, compute)
     } else {
         (0, 0)
@@ -720,6 +724,7 @@ pub fn admit_text_v2(
             text_type: *text_type,
             payload,
             retained: None,
+            scalar_count: input_scalars,
         }));
     };
 
@@ -802,12 +807,7 @@ pub fn admit_text_v2(
             target: *text_type,
         }));
     }
-    let output_bytes = normalized.iter().try_fold(0_u64, |bytes, scalar| {
-        let scalar = char::from_u32(scalar.scalar).ok_or(TextV2Error::EnvelopeExceeded)?;
-        bytes
-            .checked_add(u64::try_from(scalar.len_utf8()).map_err(|_| TextV2Error::SizeOverflow)?)
-            .ok_or(TextV2Error::SizeOverflow)
-    })?;
+    let output_bytes = text_output_byte_census(&normalized, cursor)?;
     let token = match cursor.preflight(GrantRequest {
         event: cursor.pending().clone(),
         next_pending,
@@ -843,7 +843,66 @@ pub fn admit_text_v2(
         text_type: *text_type,
         payload,
         retained: Some(retained),
+        scalar_count: output_scalars,
     }))
+}
+
+/// Count validated input scalars with cancellation polls at entry and after
+/// each bounded batch. Polls are physical checks and do not debit W.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
+fn text_scalar_census(input: &str, cursor: &mut Cursor<'_>) -> Result<u64, TextV2Error> {
+    if cursor.observe_cancellation().is_some() {
+        return Err(TextV2Error::CancellationObserved);
+    }
+    let mut count = 0_u64;
+    let mut since_poll = 0_u16;
+    for _scalar in input.chars() {
+        count = count.checked_add(1).ok_or(TextV2Error::SizeOverflow)?;
+        since_poll += 1;
+        if since_poll == 256 {
+            if cursor.observe_cancellation().is_some() {
+                return Err(TextV2Error::CancellationObserved);
+            }
+            since_poll = 0;
+        }
+    }
+    Ok(count)
+}
+
+/// Count normalized UTF-8 bytes with cancellation polls at entry and after
+/// each bounded batch, before result projection is admitted.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
+fn text_output_byte_census(
+    normalized: &[crate::native_text::NormalizedScalar],
+    cursor: &mut Cursor<'_>,
+) -> Result<u64, TextV2Error> {
+    if cursor.observe_cancellation().is_some() {
+        return Err(TextV2Error::CancellationObserved);
+    }
+    let mut bytes = 0_u64;
+    let mut since_poll = 0_u16;
+    for scalar in normalized {
+        let scalar = char::from_u32(scalar.scalar).ok_or(TextV2Error::EnvelopeExceeded)?;
+        bytes = bytes
+            .checked_add(u64::try_from(scalar.len_utf8()).map_err(|_| TextV2Error::SizeOverflow)?)
+            .ok_or(TextV2Error::SizeOverflow)?;
+        since_poll += 1;
+        if since_poll == 256 {
+            if cursor.observe_cancellation().is_some() {
+                return Err(TextV2Error::CancellationObserved);
+            }
+            since_poll = 0;
+        }
+    }
+    Ok(bytes)
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
+fn text_compute_envelope(length: u64) -> Result<u64, TextV2Error> {
+    32_u64
+        .checked_mul(length)
+        .and_then(|value| value.checked_mul(length))
+        .ok_or(TextV2Error::SizeOverflow)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
@@ -964,7 +1023,7 @@ fn construct_text_funded<E>(
         )?,
         provenance: TextProvenance::Runtime,
     };
-    let [retained] = prepare_selected_funded(
+    let ([retained], scalar_count) = prepare_selected_funded(
         text_type.profile,
         [&payload],
         Some(text_type),
@@ -977,6 +1036,7 @@ fn construct_text_funded<E>(
         text_type: *text_type,
         payload,
         retained,
+        scalar_count,
     })
 }
 
@@ -991,7 +1051,7 @@ pub fn admit_text_reserved(
     meter: &mut Meter,
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<Outcome<Text>, TextReservationError> {
-    let retained = match prepare_admission_reserved(
+    let (retained, scalar_count) = match prepare_admission_reserved(
         text_type.profile,
         &payload,
         Some(text_type),
@@ -1018,6 +1078,7 @@ pub fn admit_text_reserved(
         text_type: *text_type,
         payload,
         retained,
+        scalar_count,
     }))
 }
 
@@ -1231,9 +1292,9 @@ fn prepare_admission_reserved(
     bound: Option<&TextType>,
     meter: &mut Meter,
     reservation: &mut (impl Reservation + ?Sized),
-) -> Result<Option<String>, ReservedTextFailure> {
+) -> Result<(Option<String>, u64), ReservedTextFailure> {
     with_text_reservation(reservation, |funding| {
-        let [retained] = prepare_selected_funded(
+        let ([retained], scalar_count) = prepare_selected_funded(
             profile,
             [payload],
             bound,
@@ -1241,7 +1302,7 @@ fn prepare_admission_reserved(
             funding,
             TextPreparation::BorrowNonnormal,
         )?;
-        Ok(retained)
+        Ok((retained, scalar_count))
     })
 }
 
@@ -1307,10 +1368,12 @@ fn compare_text_funded<E>(
 fn admit(payload: &TextPayload, text_type: &TextType, meter: &mut Meter) -> Result<Text, Stop> {
     let [retained] = prepare(text_type.profile, [payload], Some(text_type), meter)?;
     meter.charge(Charge::new(ChargePoint::TextResultRetain).results(1))?;
+    let scalar_count = length_amount(retained.chars().count());
     Ok(Text {
         text_type: *text_type,
         payload: payload.clone(),
         retained: Some(retained),
+        scalar_count,
     })
 }
 
@@ -1359,7 +1422,7 @@ fn prepare_funded<const N: usize, E>(
     meter: &mut Meter,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<[String; N], crate::scalar_funding::Failure<E>> {
-    let sequences = prepare_selected_funded(
+    let (sequences, _) = prepare_selected_funded(
         profile,
         payloads,
         bound,
@@ -1392,7 +1455,7 @@ fn prepare_selected_funded<const N: usize, E>(
     mut meter: Option<&mut Meter>,
     funding: &mut crate::value_funding::Funding<'_, E>,
     preparation: TextPreparation,
-) -> Result<[Option<String>; N], crate::scalar_funding::Failure<E>> {
+) -> Result<([Option<String>; N], u64), crate::scalar_funding::Failure<E>> {
     funding.work(1)?;
     let inputs = payloads.map(TextPayload::as_str);
     let mut input_bytes = 0_u64;
@@ -1445,7 +1508,7 @@ fn prepare_selected_funded<const N: usize, E>(
                 )?);
             }
         }
-        return Ok(sequences);
+        return Ok((sequences, scalar_count));
     };
     if let Some(meter) = meter.as_deref_mut() {
         Meter::charge_funded(meter, Charge::new(ChargePoint::TextNormalizeInput), funding)?;
@@ -1512,7 +1575,7 @@ fn prepare_selected_funded<const N: usize, E>(
             .map(|sequence| sequence.as_deref().expect("normalization owns its output")),
         funding,
     )?;
-    Ok(sequences)
+    Ok((sequences, emitted))
 }
 
 /// Refuse a retained sequence outside an admission's declared length bounds.
@@ -1611,6 +1674,7 @@ impl Text {
             text_type,
             payload,
             retained,
+            scalar_count: self.scalar_count,
         })
     }
 }
@@ -1667,6 +1731,41 @@ mod tests {
             phase_block: None,
             locus: crate::accounting_v2::EventLocus::RoutePosition { route: 42, ordinal },
         }
+    }
+
+    #[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
+    #[test]
+    fn text_v2_normalization_envelope_boundaries_round_to_fixed_blocks() {
+        assert_eq!(text_compute_envelope(2).unwrap(), 128);
+        assert_eq!(text_compute_envelope(2).unwrap().div_ceil(256), 1);
+        assert_eq!(text_compute_envelope(3).unwrap(), 288);
+        assert_eq!(text_compute_envelope(3).unwrap().div_ceil(256), 2);
+
+        assert_eq!(text_capacity_bound(16).unwrap().div_ceil(512), 1);
+        assert_eq!(text_capacity_bound(17).unwrap().div_ceil(512), 2);
+    }
+
+    #[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
+    #[test]
+    fn text_v2_cancellation_is_polled_before_input_and_output_censuses() {
+        let input = TextPayload::from_utf8(&alloc::vec![b'a'; 1024]).expect("valid UTF-8");
+        let target = TextType::new(0, 1024, TextProfile::UnicodeScalars).unwrap();
+        let cancel = crate::Cancel::new();
+        cancel.cancel(crate::CancelCause::Requested);
+        let mut account = v2_text_account(0, 1, 0, 1024, 1024, 1024).with_cancel(cancel);
+        let mut cursor = account.cursor();
+
+        assert!(matches!(
+            admit_text_v2(input, &target, &mut cursor, v2_text_next(1)),
+            Err(TextV2Error::CancellationObserved)
+        ));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+        assert_eq!(cursor.pending().stream_ordinal, 0);
+        assert!(matches!(
+            text_output_byte_census(&[], &mut cursor),
+            Err(TextV2Error::CancellationObserved)
+        ));
     }
 
     #[derive(Default)]
@@ -2342,6 +2441,7 @@ mod tests {
         let result = result.completed().expect("text length is in bounds");
         assert_eq!(result.payload().as_str(), "e\u{301}");
         assert_eq!(result.retained(), "é");
+        assert_eq!(result.retained_scalar_count(), 1);
         assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(work));
         assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
         assert_eq!(
