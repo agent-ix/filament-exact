@@ -10,6 +10,8 @@
 //! free, 256 are 257 updates and two grants, 511 are 512 updates and two
 //! grants, 512 are 513 updates and three grants.
 
+use core::cmp::Ordering;
+use core::convert::Infallible;
 use std::cell::RefCell;
 
 use filament_exact::accounting_v2::{
@@ -17,10 +19,10 @@ use filament_exact::accounting_v2::{
     PreflightStop, SelectedAccount,
 };
 use filament_exact::{
-    admit_text, compare_text, compare_text_v2, compare_text_v2_schedule,
-    compare_text_v2_with_funding, Cancel, ComparisonOperator, IllTyped, IllTypedCause, LimitKind,
-    Meter, Outcome, ScalarLimits, Text, TextCompareV2Error, TextPayload, TextProfile, TextType,
-    V2Funded, ValueFundingRequest,
+    compare_text_v2, compare_text_v2_schedule, compare_text_v2_with_funding,
+    text_from_str_with_funding, Cancel, ComparisonOperator, IllTyped, IllTypedCause, LimitKind,
+    Outcome, ScalarLimits, Text, TextCompareV2Error, TextProfile, TextType, V2Funded,
+    ValueFundingRequest,
 };
 use ix_trace_rs::trace;
 
@@ -67,14 +69,10 @@ fn after(ordinal: u64) -> EventDescriptor {
 
 fn text(value: &str, profile: TextProfile) -> Text {
     let text_type = TextType::new(0, 100_000, profile).expect("bounds");
-    let mut meter = Meter::new(limits());
-    admit_text(
-        &TextPayload::from_source_literal(value, value),
-        &text_type,
-        &mut meter,
-    )
-    .completed()
-    .expect("admitted text")
+    text_from_str_with_funding(value, &text_type, &mut |_| Ok::<(), Infallible>(()))
+        .expect("the funded constructor accepts every request")
+        .completed()
+        .expect("admitted text")
 }
 
 fn repeated(unit: &str, count: usize) -> String {
@@ -153,11 +151,6 @@ fn run_with(
 
 fn run(operator: ComparisonOperator, left: &Text, right: &Text) -> Run {
     run_with(operator, left, right, limits(), |_| false, None, None)
-}
-
-fn meter_result(operator: ComparisonOperator, left: &Text, right: &Text) -> Outcome<bool> {
-    let mut meter = Meter::new(limits());
-    compare_text(operator, left, right, &mut meter).expect("same profile")
 }
 
 #[test]
@@ -714,34 +707,71 @@ fn a_disagreeing_stream_ordinal_is_the_only_cursor_error() {
     assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
 }
 
+/// Whether `operator` holds of a pair that orders as `ordering`, written out
+/// by hand so that it is independent of the operator's own implementation.
+fn holds(operator: ComparisonOperator, ordering: Ordering) -> bool {
+    match (operator, ordering) {
+        (ComparisonOperator::Equal, Ordering::Equal)
+        | (ComparisonOperator::NotEqual, Ordering::Less | Ordering::Greater)
+        | (ComparisonOperator::Less, Ordering::Less)
+        | (ComparisonOperator::LessOrEqual, Ordering::Less | Ordering::Equal)
+        | (ComparisonOperator::Greater, Ordering::Greater)
+        | (ComparisonOperator::GreaterOrEqual, Ordering::Greater | Ordering::Equal) => true,
+        _ => false,
+    }
+}
+
 #[test]
 #[trace("FR-418-AC-2")]
-fn every_operator_agrees_with_the_meter_comparison() {
+fn every_operator_follows_the_hand_stated_order_of_each_pair() {
     let long_a = repeated("a", 300);
     let long_b = format!("{}b", repeated("a", 299));
-    let cases: [(TextProfile, &str, &str); 14] = [
-        (TextProfile::UnicodeScalars, "", ""),
-        (TextProfile::UnicodeScalars, "", "a"),
-        (TextProfile::UnicodeScalars, "ab", "a"),
-        (TextProfile::UnicodeScalars, "\u{10000}", "\u{ffff}"),
-        (TextProfile::BinaryUtf8, "\u{10000}", "\u{ffff}"),
-        (TextProfile::BinaryUtf8, "abc", "abd"),
-        (TextProfile::BinaryUtf8, "", "z"),
-        (TextProfile::Nfc, "e\u{301}", "\u{e9}"),
-        (TextProfile::Nfd, "\u{e9}", "e\u{301}"),
-        (TextProfile::Nfkc, "\u{fb01}", "fi"),
-        (TextProfile::Nfkd, "\u{2460}", "1"),
-        (TextProfile::UnicodeScalars, &long_a, &long_b),
-        (TextProfile::BinaryUtf8, &long_b, &long_a),
-        (TextProfile::UnicodeScalars, &long_a, &long_a),
+    // Each pair with the order its profile gives it, stated by hand: scalar
+    // value order for the scalar profile, byte order for the binary one, and
+    // the normalized forms compared for the normalizing profiles.
+    let cases: [(TextProfile, &str, &str, Ordering); 14] = [
+        (TextProfile::UnicodeScalars, "", "", Ordering::Equal),
+        (TextProfile::UnicodeScalars, "", "a", Ordering::Less),
+        (TextProfile::UnicodeScalars, "ab", "a", Ordering::Greater),
+        (
+            TextProfile::UnicodeScalars,
+            "\u{10000}",
+            "\u{ffff}",
+            Ordering::Greater,
+        ),
+        (
+            TextProfile::BinaryUtf8,
+            "\u{10000}",
+            "\u{ffff}",
+            Ordering::Greater,
+        ),
+        (TextProfile::BinaryUtf8, "abc", "abd", Ordering::Less),
+        (TextProfile::BinaryUtf8, "", "z", Ordering::Less),
+        (TextProfile::Nfc, "e\u{301}", "\u{e9}", Ordering::Equal),
+        (TextProfile::Nfd, "\u{e9}", "e\u{301}", Ordering::Equal),
+        (TextProfile::Nfkc, "\u{fb01}", "fi", Ordering::Equal),
+        (TextProfile::Nfkd, "\u{2460}", "1", Ordering::Equal),
+        (
+            TextProfile::UnicodeScalars,
+            &long_a,
+            &long_b,
+            Ordering::Less,
+        ),
+        (TextProfile::BinaryUtf8, &long_b, &long_a, Ordering::Greater),
+        (
+            TextProfile::UnicodeScalars,
+            &long_a,
+            &long_a,
+            Ordering::Equal,
+        ),
     ];
-    for (profile, left, right) in cases {
+    for (profile, left, right, ordering) in cases {
         let (left, right) = (text(left, profile), text(right, profile));
         for operator in OPERATORS {
             let run = run(operator, &left, &right);
             assert_eq!(
                 run.result,
-                Ok(meter_result(operator, &left, &right)),
+                Ok(Outcome::Completed(holds(operator, ordering))),
                 "{profile:?} {operator:?}"
             );
         }
