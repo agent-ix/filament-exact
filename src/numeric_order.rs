@@ -27,7 +27,7 @@ use crate::decimal_order::{order_decimals, DecimalOrderV2Error, DecimalOrderV2Sc
 use crate::integer::Integer;
 use crate::numeric::{IntegerV2Error, OrderedOperands, OrderingOperator};
 use crate::rational::RationalV2Error;
-use crate::reservation::{Reservation, ReservationDenied};
+use crate::reservation::{Reservation, ReservationDenied, Unlimited};
 use crate::v2_funded::V2Funded;
 use crate::value_funding::Funding;
 use crate::{ValueFundingError, ValueFundingRequest};
@@ -362,6 +362,66 @@ pub(crate) fn close_grants(cursor: &mut Cursor<'_>, ending: Ending) -> Result<()
     }
 }
 
+/// Why the comparison of two integers stopped.
+pub(crate) enum CompareStop {
+    /// Cancellation was observed between updates, or the caller's funding
+    /// callback refused (its refusal is kept in the sink).
+    Cancelled,
+    /// The caller's reservation refused the comparison's work.
+    ReservationDenied,
+}
+
+/// Compare two integers, showing each native `Work` request once to the
+/// channel: the caller's funding callback, then the caller's reservation. When
+/// `bulk`, cancellation is polled every 256 updates.
+pub(crate) fn compare_integers<F, E>(
+    left: &Integer,
+    right: &Integer,
+    bulk: bool,
+    cursor: &mut Cursor<'_>,
+    sink: &mut Sink<'_, F, E>,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<Ordering, CompareStop>
+where
+    F: FnMut(ValueFundingRequest) -> Result<(), E>,
+{
+    let mut observed = 0_u64;
+    let mut denied = false;
+    let mut before = |request| {
+        sink.request(request)?;
+        if let ValueFundingRequest::Work { units } = request {
+            if reservation.mechanical_work(units).is_err() {
+                denied = true;
+                return Err(());
+            }
+            if bulk {
+                let mut remaining = units;
+                while remaining > 0 {
+                    let take = remaining.min(256 - observed);
+                    observed += take;
+                    remaining -= take;
+                    if observed == 256 {
+                        if cursor.observe_cancellation().is_some() {
+                            return Err(());
+                        }
+                        observed = 0;
+                    }
+                }
+            }
+        }
+        Ok(())
+    };
+    let ordering = left.compare_with_funding(right, &mut before);
+    drop(before);
+    ordering.map_err(|_| {
+        if denied {
+            CompareStop::ReservationDenied
+        } else {
+            CompareStop::Cancelled
+        }
+    })
+}
+
 /// The comparison pass of two integers: `limbs(bits) + 1` updates, in blocks
 /// of 256 when above one block.
 struct IntegerPlan {
@@ -404,6 +464,7 @@ fn order_integers<F, E>(
     retain: bool,
     cursor: &mut Cursor<'_>,
     pending_for: &mut dyn FnMut(u64) -> EventDescriptor,
+    reservation: &mut (impl Reservation + ?Sized),
     sink: &mut Sink<'_, F, E>,
 ) -> Result<Ordering, IntegerV2Error>
 where
@@ -424,28 +485,15 @@ where
     if plan.bulk && cursor.observe_cancellation().is_some() {
         return Err(IntegerV2Error::CancellationObserved);
     }
-    let mut observed = 0_u64;
-    let mut before = |request| {
-        sink.request(request)?;
-        if let (true, ValueFundingRequest::Work { units }) = (plan.bulk, request) {
-            let mut remaining = units;
-            while remaining > 0 {
-                let take = remaining.min(256 - observed);
-                observed += take;
-                remaining -= take;
-                if observed == 256 {
-                    if cursor.observe_cancellation().is_some() {
-                        return Err(());
-                    }
-                    observed = 0;
+    let ordering =
+        compare_integers(left, right, plan.bulk, cursor, sink, reservation).map_err(|stop| {
+            match stop {
+                CompareStop::Cancelled => IntegerV2Error::CancellationObserved,
+                CompareStop::ReservationDenied => {
+                    IntegerV2Error::Kernel(crate::integer::IntegerReserveError::Denied)
                 }
             }
-        }
-        Ok(())
-    };
-    let ordering = left.compare_with_funding(right, &mut before);
-    drop(before);
-    let ordering = ordering.map_err(|_| IntegerV2Error::CancellationObserved)?;
+        })?;
     close_grants(cursor, ending)?;
     Ok(ordering)
 }
@@ -464,7 +512,7 @@ where
     let accounting = V2Funded::Accounting;
     match operands {
         OrderedOperands::Integers(left, right) => {
-            order_integers(left, right, retain, cursor, pending_for, sink)
+            order_integers(left, right, retain, cursor, pending_for, reservation, sink)
                 .map_err(|error| accounting(error.into()))
         }
         OrderedOperands::Rationals(left, right) => {
@@ -634,8 +682,12 @@ pub fn order_numbers_unretained_v2_grants(
 ///   [`crate::DecimalOrderV2Schedule`]. Sizes: `integer_bits`,
 ///   `decimal_digits`, `scale_expansion` and `value_occurrences`.
 ///
-/// `reservation` admits the physical blocks of the rational and decimal
-/// kernels; the integer kernel admits none and ignores it.
+/// `reservation` is the single native channel of this entry: it admits the
+/// physical blocks and work of the rational and decimal kernels and the work
+/// of the integer comparison. A no-op `Reservation` (a type whose `reserve`,
+/// `initialize_integer` and `mechanical_work` return `Ok`) is valid for
+/// allocation-free comparisons; the no-op does not weaken accounting, because
+/// W, S and R come from the cursor, not from the reservation.
 #[doc(hidden)]
 #[implements("FR-418-AC-2", "FR-418-AC-4")]
 pub fn order_numbers_v2(
@@ -645,64 +697,88 @@ pub fn order_numbers_v2(
     pending_for: impl FnMut(u64) -> EventDescriptor,
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<bool, OrderNumbersV2Error> {
-    order_numbers_v2_with_funding(
-        operator,
+    order_with_channel(
         operands,
+        true,
         cursor,
         pending_for,
         reservation,
         &mut |_| Ok::<(), Infallible>(()),
     )
+    .map(|ordering| operator.holds(ordering))
     .map_err(V2Funded::into_accounting)
 }
 
-/// [`order_numbers_v2`] with the caller's native funding.
+/// The shared run of every entry: `reservation` and `before` are the two
+/// ends of one native channel. The plain entries pass their reservation and a
+/// no-op `before`; the funded entries pass a permitting reservation and the
+/// caller's `before`, so each request reaches exactly one caller-owned sink.
+fn order_with_channel<E>(
+    operands: OrderedOperands<'_>,
+    retain: bool,
+    cursor: &mut Cursor<'_>,
+    mut pending_for: impl FnMut(u64) -> EventDescriptor,
+    reservation: &mut (impl Reservation + ?Sized),
+    before: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>,
+) -> Result<Ordering, V2Funded<E, OrderNumbersV2Error>> {
+    let mut sink = Sink::new(before);
+    let result = order(
+        operands,
+        retain,
+        cursor,
+        &mut pending_for,
+        reservation,
+        &mut sink,
+    );
+    sink.finish(result)
+}
+
+/// [`order_numbers_v2`] with the caller's native funding as the only native
+/// channel; it takes no `Reservation`.
 ///
-/// `before` sees the native requests the operation issues, in order and
-/// before each executes:
+/// `before` is shown each native request exactly once, in order and before it
+/// executes:
 ///
-/// - `Decimals`: the size measurements of the Meter route, `sbits` then
-///   `sdigits` of each operand (each includes its digit count), before the
-///   first grant; then, from the guarded kernel, the `Work`,
-///   `InitializeInteger` and `Reserve` requests of the power of ten, the
-///   product and the comparison.
-/// - `Rationals`: the cross-product size measurement of the Meter route
-///   before the first grant; then the `InitializeInteger` and `Reserve`
-///   requests of the two cross products. The rational guard does not forward
-///   mechanical `Work` to its reservation, and the comparison pass of the
-///   products issues no request, so neither reaches `before`.
+/// - `Decimals`: the `sbits` then `sdigits` size measurements of each operand
+///   (each includes its digit count), before the first grant; then the
+///   `Work`, `InitializeInteger` and `Reserve` requests of the power of ten,
+///   the product and the comparison.
+/// - `Rationals`: the cross-product size measurement before the first grant;
+///   then the `InitializeInteger`, `Reserve` and `Work` requests of the two
+///   cross products. The comparison pass of the products issues no request.
 /// - `Integers`: the `Work` requests of the comparison.
 ///
-/// Not issued: the Meter route's per-charge amount construction, the charge
-/// log and the separate operand and arithmetic charge points, which the
-/// cursor's grants replace; and the Meter's separate operand-level digit
-/// count, which each `sdigits` measurement already includes.
+/// Not issued: the Meter route's per-charge amount construction, charge log
+/// and separate operand and arithmetic charge points, which the cursor's
+/// grants replace, and the Meter's separate operand-level digit count, which
+/// each `sdigits` measurement already includes.
 ///
-/// A refusal by `before` returns [`V2Funded::Funding`] with the caller's error
-/// unchanged. Grants already made stay paid, no retention is attempted and no
-/// value is returned. Cursor stops return [`V2Funded::Accounting`] with
-/// their existing precedence. `reservation` sees the physical requests after
-/// `before` accepts them.
+/// # Errors
+///
+/// - A refusal by `before`, in a measurement or in a kernel request, is
+///   [`V2Funded::Funding`] carrying the caller's error unchanged. It is never
+///   mapped to a storage or capacity error.
+/// - Cursor denial, cancellation and request-shape stops are
+///   [`V2Funded::Accounting`] as `Preflight`, `Admission` or
+///   `CancellationObserved` of the kind's error.
+/// - A native storage or capacity refusal inside a size measurement is
+///   `Accounting(OrderNumbersV2Error::Physical)` (decimal and rational
+///   measurements); an allocation failure of an admitted block inside a kernel
+///   is `Accounting(Decimal(Kernel(..)))` or the rational counterpart.
+///
+/// Grants already made stay paid, no retention is attempted after a stop and
+/// no value is returned.
 #[doc(hidden)]
 #[implements("FR-418-AC-2", "FR-418-AC-4")]
 pub fn order_numbers_v2_with_funding<E>(
     operator: OrderingOperator,
     operands: OrderedOperands<'_>,
     cursor: &mut Cursor<'_>,
-    mut pending_for: impl FnMut(u64) -> EventDescriptor,
-    reservation: &mut (impl Reservation + ?Sized),
+    pending_for: impl FnMut(u64) -> EventDescriptor,
     before: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>,
 ) -> Result<bool, V2Funded<E, OrderNumbersV2Error>> {
-    let mut sink = Sink::new(before);
-    let result = order(
-        operands,
-        true,
-        cursor,
-        &mut pending_for,
-        reservation,
-        &mut sink,
-    );
-    sink.finish(result.map(|ordering| operator.holds(ordering)))
+    order_with_channel(operands, true, cursor, pending_for, &mut Unlimited, before)
+        .map(|ordering| operator.holds(ordering))
 }
 
 /// Order two exact numbers without retaining the result.
@@ -716,15 +792,20 @@ pub fn order_numbers_v2_with_funding<E>(
 ///
 /// The cursor's pending stream ordinal is the first grant's; its kind and
 /// phase block are not checked. The schedule's first event is
-/// [`order_numbers_unretained_v2_first_event`]. When bulk, that is the first
-/// bulk block, and the last grant is the last bulk block, which advances the cursor to `next_pending`. When ordinary, it
-/// is a [`EventKind::ScalarSize`] event with no phase block, which is the one
-/// grant, carrying the sizes with `W = 0` and `R = 0`; it commits after the
+/// [`order_numbers_unretained_v2_first_event`]. When bulk, the last grant is
+/// the last bulk block, which advances the cursor to `next_pending`. When
+/// ordinary, the one grant is a [`EventKind::ScalarSize`] event with no phase
+/// block, carrying the sizes with `W = 0` and `R = 0`; it commits after the
 /// kernel and advances the cursor to `next_pending`. The stream ordinal of
 /// `next_pending` is the pending ordinal plus
 /// [`order_numbers_unretained_v2_grants`]; any other ordinal stops the last
 /// grant as an invalid request. After a denial every earlier grant stays
-/// paid and the cursor stays at the denied event.
+/// paid.
+///
+/// `reservation` is the single native channel of this entry, as for
+/// [`order_numbers_v2`]; a no-op `Reservation` is valid for allocation-free
+/// comparisons and does not weaken accounting, because W, S and R come from
+/// the cursor.
 #[doc(hidden)]
 #[implements("FR-418-AC-2", "FR-418-AC-4")]
 pub fn order_numbers_unretained_v2(
@@ -733,36 +814,37 @@ pub fn order_numbers_unretained_v2(
     next_pending: EventDescriptor,
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<Ordering, OrderNumbersV2Error> {
-    order_numbers_unretained_v2_with_funding(
+    let mut next = Some(next_pending);
+    order_with_channel(
         operands,
+        false,
         cursor,
-        next_pending,
+        |_| next.take().expect("the next pending slot is named once"),
         reservation,
         &mut |_| Ok::<(), Infallible>(()),
     )
     .map_err(V2Funded::into_accounting)
 }
 
-/// [`order_numbers_unretained_v2`] with the caller's native funding, with the
-/// requests and error shape of [`order_numbers_v2_with_funding`].
+/// [`order_numbers_unretained_v2`] with the caller's native funding as the
+/// only native channel; it takes no `Reservation`. The requests it shows
+/// `before`, once each, and its error mapping are those of
+/// [`order_numbers_v2_with_funding`].
 #[doc(hidden)]
 #[implements("FR-418-AC-2", "FR-418-AC-4")]
 pub fn order_numbers_unretained_v2_with_funding<E>(
     operands: OrderedOperands<'_>,
     cursor: &mut Cursor<'_>,
     next_pending: EventDescriptor,
-    reservation: &mut (impl Reservation + ?Sized),
     before: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Ordering, V2Funded<E, OrderNumbersV2Error>> {
-    let mut sink = Sink::new(before);
     let mut next = Some(next_pending);
-    let result = order(
+    order_with_channel(
         operands,
         false,
         cursor,
-        &mut |_| next.take().expect("the next pending slot is named once"),
-        reservation,
-        &mut sink,
-    );
-    sink.finish(result)
+        |_| next.take().expect("the next pending slot is named once"),
+        &mut Unlimited,
+        before,
+    )
 }

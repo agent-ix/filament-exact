@@ -19,13 +19,43 @@ use ix_trace_rs::trace;
 use num_bigint::BigInt;
 use num_traits::One;
 
-/// A reservation that records the blocks it admits.
+/// A reservation that records every request it is asked, in the vocabulary of
+/// the native funding callback.
 #[derive(Default)]
-struct Recording(Vec<usize>);
+struct Recording(Vec<ValueFundingRequest>);
 
 impl Reservation for Recording {
     fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
-        self.0.push(bytes);
+        self.0.push(ValueFundingRequest::Reserve { bytes });
+        Ok(())
+    }
+
+    fn mechanical_work(&mut self, units: u64) -> Result<(), ReservationDenied> {
+        self.0.push(ValueFundingRequest::Work { units });
+        Ok(())
+    }
+
+    fn initialize_integer(
+        &mut self,
+        previous_limbs32: usize,
+        initialized_limbs32: usize,
+    ) -> Result<(), ReservationDenied> {
+        self.0.push(ValueFundingRequest::InitializeInteger {
+            previous_limbs32,
+            initialized_limbs32,
+        });
+        Ok(())
+    }
+
+    fn initialize_payload(
+        &mut self,
+        retention: filament_exact::ValueRetention,
+        initialized_bytes: usize,
+    ) -> Result<(), ReservationDenied> {
+        self.0.push(ValueFundingRequest::InitializePayload {
+            retention,
+            initialized_bytes,
+        });
         Ok(())
     }
 }
@@ -190,7 +220,6 @@ fn run_retained(
         operands,
         &mut cursor,
         after,
-        &mut Recording::default(),
         &mut before,
     );
     let work = cursor.snapshot().consumed(LimitKind::WorkUnits).expect("W");
@@ -321,7 +350,6 @@ fn a_refusal_before_the_first_grant_leaves_the_cursor_at_its_first_event() {
         operands,
         &mut cursor,
         after,
-        &mut Recording::default(),
         &mut |_| Err::<(), _>("measurement refused"),
     );
     assert_eq!(result, Err(V2Funded::Funding("measurement refused")));
@@ -344,7 +372,6 @@ fn cursor_stops_stay_accounting_stops_next_to_a_funding_callback() {
         operands,
         &mut cursor,
         after,
-        &mut Recording::default(),
         &mut |_| Ok::<(), &str>(()),
     );
     assert!(matches!(
@@ -381,13 +408,8 @@ fn run_unretained(
             Ok(())
         }
     };
-    let result = order_numbers_unretained_v2_with_funding(
-        operands,
-        &mut cursor,
-        after(grants),
-        &mut Recording::default(),
-        &mut before,
-    );
+    let result =
+        order_numbers_unretained_v2_with_funding(operands, &mut cursor, after(grants), &mut before);
     let work = cursor.snapshot().consumed(LimitKind::WorkUnits).expect("W");
     let results = cursor
         .snapshot()
@@ -438,7 +460,6 @@ fn unretained_funded_chains_retain_once_through_the_owner() {
         first,
         &mut cursor,
         event(kind, 1, block),
-        &mut Recording::default(),
         &mut before,
     )
     .expect("first");
@@ -446,7 +467,6 @@ fn unretained_funded_chains_retain_once_through_the_owner() {
         second,
         &mut cursor,
         event(EventKind::ResultRetention, 24, None),
-        &mut Recording::default(),
         &mut before,
     )
     .expect("second");
@@ -454,4 +474,48 @@ fn unretained_funded_chains_retain_once_through_the_owner() {
     assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
     assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(23));
     assert_eq!(cursor.pending().kind, EventKind::ResultRetention);
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn one_callback_is_the_single_channel_and_sees_each_request_once() {
+    let pairs = Pairs::new();
+    for (name, operands, _) in pairs.all() {
+        // The plain entry's reservation is its native channel: the kernel's
+        // requests, in order.
+        let kernel = {
+            let (kind, block) = order_numbers_v2_first_event(operands).expect("schedule");
+            let mut account =
+                SelectedAccount::new(limits(u64::MAX, u64::MAX), event(kind, 0, block))
+                    .expect("account");
+            let mut cursor = account.cursor();
+            let mut channel = Recording::default();
+            filament_exact::order_numbers_v2(
+                OrderingOperator::Less,
+                operands,
+                &mut cursor,
+                after,
+                &mut channel,
+            )
+            .expect("plain");
+            channel.0
+        };
+        // The funded entry's callback is its only channel. It sees the size
+        // measurements first and then the same kernel requests, each once: a
+        // second copy would lengthen the suffix.
+        let (_, seen, ..) = run_retained(operands, None);
+        let measurement = seen.len() - kernel.len();
+        assert_eq!(seen[measurement..], kernel[..], "{name}");
+        // Every kind's kernel asks the channel for at least its comparison's
+        // work.
+        assert!(!kernel.is_empty(), "{name}");
+        // A refusal of any kernel request is the caller's error, not a
+        // storage or capacity stop.
+        for index in measurement..seen.len() {
+            if matches!(seen[index], ValueFundingRequest::Reserve { .. }) {
+                let (result, ..) = run_retained(operands, Some(index));
+                assert_eq!(result, Err(V2Funded::Funding(index)), "{name} at {index}");
+            }
+        }
+    }
 }

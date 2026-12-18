@@ -24,7 +24,8 @@ use crate::accounting_v2::{
 use crate::decimal::Decimal;
 use crate::integer::{Integer, IntegerReserveError};
 use crate::numeric_order::{
-    close_grants, grant_block, open_grants, successor, FundedReservation, Sink,
+    close_grants, compare_integers, grant_block, open_grants, successor, CompareStop,
+    FundedReservation, Sink,
 };
 use crate::reservation::{Reservation, ReservationDenied};
 use crate::v2_funded::V2Funded;
@@ -429,24 +430,43 @@ pub fn compare_decimals_v2(
     pending_for: impl FnOnce(u64) -> EventDescriptor,
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<Ordering, DecimalOrderV2Error> {
-    compare_decimals_v2_with_funding(left, right, cursor, pending_for, reservation, &mut |_| {
+    compare_decimals_with_channel(left, right, cursor, pending_for, reservation, &mut |_| {
         Ok::<(), Infallible>(())
     })
     .map_err(V2Funded::into_accounting)
 }
 
-/// [`compare_decimals_v2`] with the caller's native funding.
+/// [`compare_decimals_v2`] with the caller's native funding as the only native
+/// channel; it takes no `Reservation`.
 ///
-/// `before` sees the `sbits` and `sdigits` size measurements of both
-/// operands, in that order and before the first grant, then every `Work`,
-/// `InitializeInteger` and `Reserve` request of the kernel's power of ten,
-/// product and comparison, in execution order and before each executes. A
-/// refusal returns [`V2Funded::Funding`] with the caller's error unchanged,
-/// leaving earlier grants paid and retaining nothing. `reservation` sees the
-/// physical requests after `before` accepts them.
+/// `before` is shown, once each, the `sbits` and `sdigits` size measurements
+/// of both operands before the first grant, then every `Work`,
+/// `InitializeInteger` and `Reserve` request of the power of ten, the product
+/// and the comparison, in execution order and before each executes. A refusal
+/// returns [`V2Funded::Funding`] with the caller's error unchanged (never a
+/// storage or capacity error), leaving earlier grants paid and retaining
+/// nothing. Cursor stops are `Accounting` with their existing precedence; an
+/// allocation failure of an admitted block is `Accounting(Kernel)`.
 #[doc(hidden)]
 #[implements("FR-418-AC-2", "FR-418-AC-4")]
 pub fn compare_decimals_v2_with_funding<E>(
+    left: &Decimal,
+    right: &Decimal,
+    cursor: &mut Cursor<'_>,
+    pending_for: impl FnOnce(u64) -> EventDescriptor,
+    before: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>,
+) -> Result<Ordering, V2Funded<E, DecimalOrderV2Error>> {
+    compare_decimals_with_channel(
+        left,
+        right,
+        cursor,
+        pending_for,
+        &mut crate::reservation::Unlimited,
+        before,
+    )
+}
+
+fn compare_decimals_with_channel<E>(
     left: &Decimal,
     right: &Decimal,
     cursor: &mut Cursor<'_>,
@@ -575,7 +595,7 @@ where
         right.representation().coefficient(),
     );
     let (x, shift, y, digits, flipped) = match schedule.shifts {
-        (0, 0) => return compare(left, right, bulk, cursor, sink),
+        (0, 0) => return compare(left, right, bulk, cursor, sink, reservation),
         (shift, _) if shift > 0 => (left, shift, right, schedule.digits, false),
         (_, shift) => (
             right,
@@ -587,7 +607,7 @@ where
     };
     let mut funded = FundedReservation {
         sink: &mut *sink,
-        inner: reservation,
+        inner: &mut *reservation,
     };
     let mut guarded = GuardedReservation {
         cursor: &mut *cursor,
@@ -602,7 +622,7 @@ where
     let (cancelled, capacity_exceeded) = (guarded.cancelled, guarded.capacity_exceeded);
     let ordering = match aligned {
         Ok(Aligned::Decided(ordering)) => ordering,
-        Ok(Aligned::Product(product)) => compare(&product, y, bulk, cursor, sink)?,
+        Ok(Aligned::Product(product)) => compare(&product, y, bulk, cursor, sink, reservation)?,
         Err(_) if cancelled => return Err(DecimalOrderV2Error::CancellationObserved),
         Err(_) if capacity_exceeded => return Err(DecimalOrderV2Error::CapacityBoundExceeded),
         Err(error) => return Err(DecimalOrderV2Error::Kernel(error)),
@@ -614,40 +634,21 @@ where
     })
 }
 
-/// Compare two integers, showing the native work to the caller's funding and
-/// polling cancellation every 256 updates when bulk.
 fn compare<F, E>(
     left: &Integer,
     right: &Integer,
     bulk: bool,
     cursor: &mut Cursor<'_>,
     sink: &mut Sink<'_, F, E>,
+    reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<Ordering, DecimalOrderV2Error>
 where
     F: FnMut(ValueFundingRequest) -> Result<(), E>,
 {
-    let mut observed = 0_u64;
-    let mut before = |request| {
-        sink.request(request)?;
-        if let (true, ValueFundingRequest::Work { units }) = (bulk, request) {
-            let mut remaining = units;
-            while remaining > 0 {
-                let take = remaining.min(COMPUTE_BLOCK_UPDATES - observed);
-                observed += take;
-                remaining -= take;
-                if observed == COMPUTE_BLOCK_UPDATES {
-                    if cursor.observe_cancellation().is_some() {
-                        return Err(());
-                    }
-                    observed = 0;
-                }
-            }
-        }
-        Ok(())
-    };
-    let ordering = left.compare_with_funding(right, &mut before);
-    drop(before);
-    ordering.map_err(|_| DecimalOrderV2Error::CancellationObserved)
+    compare_integers(left, right, bulk, cursor, sink, reservation).map_err(|stop| match stop {
+        CompareStop::Cancelled => DecimalOrderV2Error::CancellationObserved,
+        CompareStop::ReservationDenied => DecimalOrderV2Error::Kernel(IntegerReserveError::Denied),
+    })
 }
 
 /// Admits the kernel's physical requests against the granted capacity and
