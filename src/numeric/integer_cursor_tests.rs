@@ -1,6 +1,6 @@
 //! Integer arithmetic, ordering and division on the accounting cursor:
 //! extremal signed values, promotion boundaries, zero divisors, one-short
-//! size grants and the no-routine-W and no-Boolean-R rules. Expected values
+//! size grants, the no-routine-W rule and one result grant per stored value. Expected values
 //! and W/R/S counts are counted by hand from the schedules, not read back
 //! from the planner under test.
 
@@ -128,27 +128,80 @@ fn dispatcher_promotes_past_the_native_boundary_without_routine_work() {
 
 #[test]
 #[trace("FR-418-AC-2", "FR-418-AC-4")]
-fn dispatcher_multiplies_min_by_minus_one_through_the_span_schedule() {
-    // -2^127 * -1 overflows i128: n=4, m=1 digits, A=6, cross=4,
-    // envelope 2*6+4 = 16 (ordinary), 24 bytes. The span grant is one W; the
-    // value is not stored here, so R stays 0.
+fn multiply_has_one_cursor_contract_for_native_and_promoted_operands() {
+    // Same pending kind (result retention) for 2 * -1 (native) and
+    // i128::MIN * -1 (n=4, m=1 digits: A=6, cross=4, envelope 16 and 24 bytes
+    // are ordinary). Neither pays W; each issues one R and ends at next().
+    let two = Integer::from(2_i64);
     let min = Integer::from(i128::MIN);
     let minus_one = Integer::from(-1_i64);
-    let mut account = open_account(EventKind::Span, None, limits(1, 0, u64::MAX));
-    let mut cursor = account.cursor();
-    let product = evaluate_integer_arithmetic_v2(
-        IntegerArithmetic::Multiply(&min, &minus_one),
-        None,
-        &mut cursor,
-        next(),
-    )
-    .expect("one span grant admits the ordinary envelope");
-    assert_eq!(product, Integer::from_big(pow2(127)));
-    assert_eq!(paid(&cursor, LimitKind::WorkUnits), Some(1));
-    assert_eq!(paid(&cursor, LimitKind::ResultUnits), Some(0));
-    assert_eq!(cursor.pending().stream_ordinal, 1);
+    // (left, expected product, hand-counted S): native size is
+    // max(bits)+... = bits(a)+bits(b) = 2 + 1 = 3; promoted is 128 + 1 = 129.
+    let cases = [
+        (&two, Integer::from(-2_i64), 3_u64),
+        (&min, Integer::from_big(pow2(127)), 129),
+    ];
+    for (left, expected, bits) in cases {
+        let mut account = open_account(EventKind::ResultRetention, None, limits(0, 1, u64::MAX));
+        let mut cursor = account.cursor();
+        let product = evaluate_integer_arithmetic_v2(
+            IntegerArithmetic::Multiply(left, &minus_one),
+            None,
+            &mut cursor,
+            next(),
+        )
+        .expect("ordinary multiply under the enclosing span");
+        assert_eq!(product, expected);
+        assert_eq!(paid(&cursor, LimitKind::WorkUnits), Some(0));
+        assert_eq!(paid(&cursor, LimitKind::ResultUnits), Some(1));
+        assert_eq!(paid(&cursor, LimitKind::IntegerBits), Some(bits));
+        assert_eq!(cursor.pending(), &next());
+    }
+}
 
-    let mut account = account_zero_work();
+#[test]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
+fn multiply_size_gate_precedes_work_and_exact_limit_passes() {
+    // 2^200 * 2^200: 201 bits each, so S = 402; 7 digits each, A=15,
+    // envelope 30 + 49 = 79 is ordinary: W=0.
+    let operand = Integer::from_big(pow2(200));
+    let product = Integer::from_big(pow2(400));
+    let mut account = open_account(EventKind::ResultRetention, None, limits(0, 1, 401));
+    let mut cursor = account.cursor();
+    assert!(matches!(
+        evaluate_integer_arithmetic_v2(
+            IntegerArithmetic::Multiply(&operand, &operand),
+            None,
+            &mut cursor,
+            next(),
+        ),
+        Err(IntegerV2Error::Preflight(PreflightStop::Denied(_)))
+    ));
+    assert_eq!(paid(&cursor, LimitKind::IntegerBits), Some(0));
+    assert_eq!(paid(&cursor, LimitKind::ResultUnits), Some(0));
+    assert_eq!(cursor.pending().stream_ordinal, 0);
+
+    let mut account = open_account(EventKind::ResultRetention, None, limits(0, 1, 402));
+    let mut cursor = account.cursor();
+    assert_eq!(
+        evaluate_integer_arithmetic_v2(
+            IntegerArithmetic::Multiply(&operand, &operand),
+            None,
+            &mut cursor,
+            next(),
+        ),
+        Ok(product)
+    );
+    assert_eq!(paid(&cursor, LimitKind::WorkUnits), Some(0));
+    assert_eq!(paid(&cursor, LimitKind::ResultUnits), Some(1));
+}
+
+#[test]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
+fn ordinary_multiply_denies_the_result_grant_after_no_work() {
+    let min = Integer::from(i128::MIN);
+    let minus_one = Integer::from(-1_i64);
+    let mut account = open_account(EventKind::ResultRetention, None, limits(0, 0, u64::MAX));
     let mut cursor = account.cursor();
     assert!(matches!(
         evaluate_integer_arithmetic_v2(
@@ -159,11 +212,73 @@ fn dispatcher_multiplies_min_by_minus_one_through_the_span_schedule() {
         ),
         Err(IntegerV2Error::Admission(AdmissionResult::Denied(_)))
     ));
+    assert_eq!(paid(&cursor, LimitKind::ResultUnits), Some(0));
     assert_eq!(cursor.pending().stream_ordinal, 0);
 }
 
-fn account_zero_work() -> SelectedAccount {
-    open_account(EventKind::Span, None, limits(0, 0, u64::MAX))
+#[test]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
+fn bulk_multiply_pays_the_phase_blocks_then_one_result() {
+    // 13 x 16 digits: A=30, cross=208, envelope 60 + 208 = 268 (bulk) and 120
+    // bytes. One capacity, one initialization, one cross-product and one
+    // finish block: W=4 with no span grant. S = 416 + 512 = 928, carried by
+    // the first grant. Then one R event ends at next().
+    let (left, right) = (limb_sized(13), limb_sized(16));
+    let expected = Integer::from_big(
+        (pow2(13 * 32) - BigInt::from(1_u8)) * (pow2(16 * 32) - BigInt::from(1_u8)),
+    );
+    let first = || {
+        (
+            EventKind::BulkCapacity(BulkPhase::MultiplyCapacity),
+            Some(0),
+        )
+    };
+    let run = |work: u64, results: u64, bits: u64| {
+        let (kind, block) = first();
+        let mut account = open_account(kind, block, limits(work, results, bits));
+        let mut cursor = account.cursor();
+        let outcome = evaluate_integer_arithmetic_v2(
+            IntegerArithmetic::Multiply(&left, &right),
+            None,
+            &mut cursor,
+            descriptor(EventKind::Span, 5, None),
+        );
+        (
+            outcome,
+            paid(&cursor, LimitKind::WorkUnits),
+            paid(&cursor, LimitKind::ResultUnits),
+            cursor.pending().clone(),
+        )
+    };
+    let (outcome, work, results, pending) = run(4, 1, 928);
+    assert_eq!(outcome, Ok(expected));
+    assert_eq!((work, results), (Some(4), Some(1)));
+    assert_eq!(pending, descriptor(EventKind::Span, 5, None));
+
+    // One short of W denies the finish block; the value is not returned.
+    let (outcome, work, results, _) = run(3, 1, 928);
+    assert!(matches!(
+        outcome,
+        Err(IntegerV2Error::Admission(AdmissionResult::Denied(_)))
+    ));
+    assert_eq!((work, results), (Some(3), Some(0)));
+
+    // R denied after all four W blocks were paid.
+    let (outcome, work, results, pending) = run(4, 0, 928);
+    assert!(matches!(
+        outcome,
+        Err(IntegerV2Error::Admission(AdmissionResult::Denied(_)))
+    ));
+    assert_eq!((work, results), (Some(4), Some(0)));
+    assert_eq!(pending.kind, EventKind::ResultRetention);
+
+    // One-short S denies the first grant before any W.
+    let (outcome, work, _, _) = run(4, 1, 927);
+    assert!(matches!(
+        outcome,
+        Err(IntegerV2Error::Preflight(PreflightStop::Denied(_)))
+    ));
+    assert_eq!(work, Some(0));
 }
 
 #[test]
@@ -225,7 +340,7 @@ fn account_for_result() -> SelectedAccount {
 }
 
 #[test]
-#[trace("FR-396-AC-2", "FR-396-AC-9")]
+#[trace("FR-418-AC-2")]
 fn large_negate_has_ordinary_and_bulk_boundaries_with_one_short_grants() {
     // 50 limbs: envelope 5*50+6 = 256 and 204 bytes are ordinary: W=0.
     let ordinary = limb_sized(50);
