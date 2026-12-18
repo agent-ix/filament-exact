@@ -128,6 +128,7 @@ mod identity;
 mod identity_copy;
 mod identity_render;
 mod ieee;
+mod ieee_rational;
 mod integer;
 mod integer_pow;
 mod integer_seams;
@@ -256,6 +257,12 @@ pub use ieee::{
     IeeeComparison, IeeeExact, IeeeExactLoss, IeeeFlag, IeeeFlags, IeeeOperand, IeeeOperation,
     IeeeOperationKind, IeeeProvenance, IeeeResult, IeeeV2Error, IeeeValue, IeeeWidth,
     IEEE_DEFINITION,
+};
+pub use ieee_rational::{
+    ieee_to_rational_unretained_v2, ieee_to_rational_unretained_v2_grants,
+    ieee_to_rational_unretained_v2_with_funding, ieee_to_rational_v2,
+    ieee_to_rational_v2_grants, ieee_to_rational_v2_with_funding, IeeeRationalV2Error,
+    IeeeRationalV2Schedule,
 };
 pub use integer::{
     BoundedInteger, EmptyInterval, Integer, IntegerCopyError, IntegerCopyFootprint,
