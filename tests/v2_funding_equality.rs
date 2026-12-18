@@ -5,10 +5,9 @@ use filament_exact::accounting_v2::{
     AdmissionResult, EventDescriptor, EventKind, EventLocus, PreflightStop, SelectedAccount,
 };
 use filament_exact::{
-    from_admitted_slots, planned_equality_v2, planned_equality_v2_with_funding,
-    planned_equality_with_plan_with_funding, Cancel, CancelCause, EqualityV2Error, Integer,
-    LimitKind, Location, Meter, NodeKey, Origin, PathSegment, Role, ScalarLimits, V2Funded, Value,
-    ValueFundingRequest,
+    from_admitted_slots, planned_equality_v2, planned_equality_v2_with_funding, Cancel,
+    CancelCause, EqualityV2Error, Integer, LimitKind, Location, NodeKey, Origin, PathSegment, Role,
+    ScalarLimits, V2Funded, Value, ValueFundingRequest, ValueRetention,
 };
 use ix_trace_rs::trace;
 
@@ -115,31 +114,62 @@ fn funded(
     (result, seen)
 }
 
+/// The requests of a pair walk as `(count, request)` runs, in order.
+fn runs(seen: &[ValueFundingRequest]) -> Vec<(usize, ValueFundingRequest)> {
+    let mut runs: Vec<(usize, ValueFundingRequest)> = Vec::new();
+    for request in seen {
+        match runs.last_mut() {
+            Some((count, last)) if last == request => *count += 1,
+            _ => runs.push((1, request.clone())),
+        }
+    }
+    runs
+}
+
 #[test]
 #[trace("FR-418-AC-2")]
-fn callback_sees_the_meter_routes_pair_walk_requests() {
+fn the_callback_sees_the_pair_walks_requests_in_their_pinned_order() {
+    let work = ValueFundingRequest::Work { units: 1 };
+    let payload = ValueFundingRequest::InitializePayload {
+        retention: ValueRetention::Temporary,
+        initialized_bytes: 24,
+    };
+    let limb = ValueFundingRequest::InitializeInteger {
+        previous_limbs32: 0,
+        initialized_limbs32: 1,
+    };
     let (left, right) = (nested(1), nested(1));
-    let (result, v2_seen) = funded(&mut account(3, 1), &left, &right, None);
+    let (result, seen) = funded(&mut account(3, 1), &left, &right, None);
     assert!(result.expect("equality completes"));
-    assert!(v2_seen
-        .iter()
-        .any(|request| matches!(request, ValueFundingRequest::Reserve { .. })));
-
-    let mut meter = Meter::new(limits(u64::MAX, u64::MAX));
-    let mut meter_seen = Recorded::new();
-    let evaluation =
-        planned_equality_with_plan_with_funding::<()>(&left, &right, &mut meter, &mut |request| {
-            meter_seen.push(request);
-            Ok(())
-        })
-        .expect("meter route funded");
-    assert_eq!(evaluation.completed().map(|e| e.equal()), Some(true));
-    assert!(
-        meter_seen
-            .windows(v2_seen.len())
-            .any(|window| window == v2_seen.as_slice()),
-        "v2 requests {v2_seen:?} are not a window of the meter route {meter_seen:?}"
+    // Hand-pinned, run by run: the one 96-byte `Reserve` comes before the
+    // first one-limb `InitializeInteger`, and the 24-byte temporary payloads
+    // and the unit `Work` requests fill the runs between them. The walk
+    // issues 110 requests in all, each shown to the callback once.
+    assert_eq!(
+        runs(&seen),
+        [
+            (1, work.clone()),
+            (1, payload.clone()),
+            (1, ValueFundingRequest::Work { units: 0 }),
+            (1, ValueFundingRequest::Reserve { bytes: 96 }),
+            (2, work.clone()),
+            (1, limb.clone()),
+            (42, work.clone()),
+            (1, payload.clone()),
+            (1, work.clone()),
+            (1, payload.clone()),
+            (2, work.clone()),
+            (1, limb.clone()),
+            (42, work.clone()),
+            (1, payload),
+            (2, work.clone()),
+            (1, limb.clone()),
+            (5, work.clone()),
+            (1, limb),
+            (3, work),
+        ]
     );
+    assert_eq!(seen.len(), 110);
 }
 
 #[test]

@@ -521,6 +521,36 @@ fn multiply_is_ordinary_at_fourteen_limbs_and_bulk_at_fifteen() {
 
 #[test]
 #[trace("FR-418-AC-2")]
+fn multiply_is_ordinary_at_exactly_256_updates_and_bulk_at_257() {
+    // n x m limbs: A = n + m + 1, X = n m, envelope 2A + X = (n + 2)(m + 2) - 2.
+    // 1 x 84: 3 * 86 - 2 = 256 updates, 344 bytes: ordinary.
+    // 5 x 35: 7 * 37 - 2 = 257 updates, 164 bytes: one block per phase, 4 W.
+    // 1 x 85: 3 * 87 - 2 = 259 updates, 4 W.
+    let cases = [(31, 2_687, 0_u64), (159, 1_119, 4), (31, 2_719, 4)];
+    for (left, right, work) in cases {
+        let (left, right) = (power_of_two(left), power_of_two(right));
+        let operation = IntegerArithmetic::Multiply(&left, &right);
+        let schedule = integer_arithmetic_unretained_v2_schedule(operation).unwrap();
+        assert_eq!(
+            schedule.work_grants,
+            work,
+            "{} x {}",
+            left.magnitude_bits(),
+            right.magnitude_bits()
+        );
+        let (result, mut account) = arithmetic_unretained(
+            operation,
+            None,
+            arithmetic_limits(work),
+            after_arithmetic(work),
+        );
+        assert_eq!(result.unwrap(), left.mul(&right));
+        assert_eq!(consumed(&account.cursor(), LimitKind::WorkUnits), work);
+    }
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
 fn arithmetic_values_equal_integer_reference_arithmetic() {
     let big = Integer::from_big((BigInt::one() << 700) - 12_345);
     let negative = Integer::from_big(-(BigInt::one() << 650usize) - 99);

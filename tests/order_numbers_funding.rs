@@ -153,7 +153,8 @@ impl Pairs {
     }
 
     /// Every pair with its name and, hand-derived, its work units: the bulk
-    /// grants (the retention adds none).
+    /// grants (the retention adds none). The wide decimals pay the digit
+    /// census of both coefficients (211 + 212) before the alignment (23).
     fn all(&self) -> [(&'static str, OrderedOperands<'_>, u64); 6] {
         [
             (
@@ -184,7 +185,7 @@ impl Pairs {
             (
                 "wide decimals",
                 OrderedOperands::Decimals(&self.wide_decimals.0, &self.wide_decimals.1),
-                23,
+                446,
             ),
         ]
     }
@@ -315,8 +316,11 @@ fn a_refusal_at_sampled_requests_returns_the_callers_error_with_grants_paid() {
             assert_eq!(result, Err(V2Funded::Funding(index)), "{name} at {index}");
             assert_eq!(requests.len(), index + 1, "{name} at {index}");
             assert_eq!(results, 0, "{name} at {index}");
+            // The wide decimals pay their census (423 W) before the census
+            // runs and the alignment (23 W more) before the kernel.
+            let census = (name == "wide decimals").then_some(423);
             assert!(
-                consumed == 0 || consumed == work,
+                consumed == 0 || consumed == work || Some(consumed) == census,
                 "{name} at {index}: {consumed}"
             );
             if consumed == 0 {
@@ -364,8 +368,8 @@ fn cursor_stops_stay_accounting_stops_next_to_a_funding_callback() {
     let pairs = Pairs::new();
     let operands = OrderedOperands::Decimals(&pairs.wide_decimals.0, &pairs.wide_decimals.1);
     let (kind, block) = order_numbers_v2_first_event(operands).expect("schedule");
-    // One short of the 23 work units.
-    let mut account = SelectedAccount::new(limits(22, 1), event(kind, 0, block)).expect("account");
+    // One short of the 446 work units.
+    let mut account = SelectedAccount::new(limits(445, 1), event(kind, 0, block)).expect("account");
     let mut cursor = account.cursor();
     let result = order_numbers_v2_with_funding(
         OrderingOperator::Less,
@@ -380,8 +384,80 @@ fn cursor_stops_stay_accounting_stops_next_to_a_funding_callback() {
             filament_exact::DecimalOrderV2Error::Admission(AdmissionResult::Denied(_))
         )))
     ));
-    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(22));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(445));
     assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+}
+
+/// The native requests of the census of one coefficient, by the census entry.
+fn census_requests(value: &Integer) -> usize {
+    let mut account = SelectedAccount::new(
+        limits(u64::MAX, u64::MAX),
+        event(EventKind::ScalarSize, 0, None),
+    )
+    .expect("account");
+    let mut seen = 0;
+    filament_exact::integer_decimal_digits_v2_with_funding::<()>(
+        value,
+        &mut account.cursor(),
+        after,
+        &mut |_| {
+            seen += 1;
+            Ok(())
+        },
+    )
+    .expect("census");
+    seen
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn the_digit_census_is_paid_before_its_first_request_and_the_alignment_after_it() {
+    // The funded entry shows the size measurements, then every census request
+    // of both coefficients, then the alignment's. The census blocks (211 +
+    // 212 W) are granted before the first census request, and the alignment
+    // blocks (23 W) before the first alignment request.
+    let pairs = Pairs::new();
+    let operands = OrderedOperands::Decimals(&pairs.wide_decimals.0, &pairs.wide_decimals.1);
+    let (_, seen, ..) = run_retained(operands, None);
+    let census = census_requests(pairs.wide_decimals.0.representation().coefficient())
+        + census_requests(pairs.wide_decimals.1.representation().coefficient());
+    let kernel = {
+        let (kind, block) = order_numbers_v2_first_event(operands).expect("schedule");
+        let mut account = SelectedAccount::new(limits(u64::MAX, u64::MAX), event(kind, 0, block))
+            .expect("account");
+        let mut channel = Recording::default();
+        filament_exact::order_numbers_v2(
+            OrderingOperator::Less,
+            operands,
+            &mut account.cursor(),
+            after,
+            &mut channel,
+        )
+        .expect("plain");
+        channel.0.len()
+    };
+    let measurement = seen.len() - kernel;
+    assert!(measurement > 0 && kernel > census);
+
+    // The last size measurement is refused before any grant.
+    let (result, _, work, _) = run_retained(operands, Some(measurement - 1));
+    assert_eq!(result, Err(V2Funded::Funding(measurement - 1)));
+    assert_eq!(work, 0);
+    // The first census request: the 423 census W are already paid.
+    let (result, requests, work, _) = run_retained(operands, Some(measurement));
+    assert_eq!(result, Err(V2Funded::Funding(measurement)));
+    assert_eq!(
+        requests[measurement],
+        ValueFundingRequest::Work { units: 1 }
+    );
+    assert_eq!(work, 423);
+    // The last census request: still 423.
+    let (_, _, work, _) = run_retained(operands, Some(measurement + census - 1));
+    assert_eq!(work, 423);
+    // The first alignment request: the alignment's 23 W are paid too.
+    let (result, _, work, results) = run_retained(operands, Some(measurement + census));
+    assert_eq!(result, Err(V2Funded::Funding(measurement + census)));
+    assert_eq!((work, results), (446, 0));
 }
 
 fn run_unretained(
@@ -448,7 +524,7 @@ fn unretained_funded_chains_retain_once_through_the_owner() {
     let first = OrderedOperands::Integers(&pairs.small_integers.0, &pairs.small_integers.1);
     let second = OrderedOperands::Decimals(&pairs.wide_decimals.0, &pairs.wide_decimals.1);
     let (kind, block) = order_numbers_unretained_v2_first_event(first).expect("schedule");
-    let mut account = SelectedAccount::new(limits(23, 1), event(kind, 0, block)).expect("account");
+    let mut account = SelectedAccount::new(limits(446, 1), event(kind, 0, block)).expect("account");
     let mut cursor = account.cursor();
     let mut requests = 0;
     let mut before = |_| {
@@ -466,13 +542,13 @@ fn unretained_funded_chains_retain_once_through_the_owner() {
     order_numbers_unretained_v2_with_funding(
         second,
         &mut cursor,
-        event(EventKind::ResultRetention, 24, None),
+        event(EventKind::ResultRetention, 447, None),
         &mut before,
     )
     .expect("second");
     assert!(requests > 0);
     assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
-    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(23));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(446));
     assert_eq!(cursor.pending().kind, EventKind::ResultRetention);
 }
 

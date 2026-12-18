@@ -165,6 +165,23 @@ impl EffectiveId {
         self.try_clone_with(&mut |_| Ok(()))
     }
 
+    /// Heap bytes the funded copy of this identity writes: the chain vector and
+    /// the package and node text of each component. Structural nodes are not
+    /// part of an `EffectiveId`; the plan reads only the stored component
+    /// lengths, one step per chain component, and visits no node.
+    #[implements("FR-418-AC-2")]
+    pub(crate) fn copy_written_bytes(&self) -> usize {
+        self.chain
+            .len()
+            .saturating_mul(core::mem::size_of::<OriginalDeclarationKey>())
+            .saturating_add(
+                self.chain
+                    .iter()
+                    .map(|key| key.package.len().saturating_add(key.node.len()))
+                    .fold(0, usize::saturating_add),
+            )
+    }
+
     #[implements("FR-379-AC-8")]
     pub(crate) fn retained_bytes(&self) -> usize {
         self.chain
@@ -317,6 +334,13 @@ impl UniverseId {
     /// The least root type declaration node.
     pub fn root_type(&self) -> &NodeKey {
         &self.0
+    }
+
+    /// Heap bytes the funded copy writes: the new box of the root node key. The
+    /// node data behind it is shared by reference count and is not copied.
+    #[implements("FR-418-AC-2")]
+    pub(crate) const fn copy_written_bytes() -> usize {
+        core::mem::size_of::<NodeKey>()
     }
 
     #[implements("FR-379-AC-8")]
@@ -497,6 +521,27 @@ impl UnitId {
         }
     }
 
+    /// Heap bytes the funded copy of this unit writes. A declared unit is one
+    /// shared node and writes none. A compound unit writes its term array and
+    /// the limb storage of each exponent; the plan reads the stored term count
+    /// and the exponents' own footprints, one step per term, and visits no
+    /// node.
+    #[implements("FR-418-AC-2")]
+    pub(crate) fn copy_written_bytes(&self) -> usize {
+        match self {
+            Self::Declared(_) => 0,
+            Self::Compound(terms) => terms
+                .len()
+                .saturating_mul(core::mem::size_of::<(NodeKey, Integer)>())
+                .saturating_add(
+                    terms
+                        .iter()
+                        .map(|(_, exponent)| exponent.copy_footprint().bytes)
+                        .fold(0, usize::saturating_add),
+                ),
+        }
+    }
+
     #[implements("FR-379-AC-8")]
     pub(crate) fn retained_bytes(&self) -> usize {
         match self {
@@ -606,6 +651,13 @@ impl VariantId {
     /// The exact UTF-8 case name.
     pub fn case(&self) -> &str {
         &self.case
+    }
+
+    /// Heap bytes the funded copy writes: the case name. The owner node is
+    /// shared by reference count.
+    #[implements("FR-418-AC-2")]
+    pub(crate) fn copy_written_bytes(&self) -> usize {
+        self.case.len()
     }
 
     #[implements("FR-379-AC-8")]

@@ -63,6 +63,8 @@ pub enum BulkPhase {
     IntegerDecimal,
     /// Exact-capacity storage of an integer copy, one unit per 512 bytes.
     IntegerCopyCapacity,
+    /// Size-derived native updates of an integer copy, one unit per 256 updates.
+    IntegerCopy,
     /// Exact-capacity storage of a value copy, one unit per 512 bytes.
     ValueCopyCapacity,
     /// Size-derived native updates of a value copy, one unit per 256 updates.

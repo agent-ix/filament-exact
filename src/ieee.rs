@@ -893,17 +893,22 @@ pub fn compare_ieee_v2<'a>(
 
 /// [`compare_ieee_v2`] with the caller's native funding.
 ///
-/// `before` sees one `Work { units: 1 }` request on entry, as the Meter route
-/// does before typing the operands, and one more immediately before the
-/// fixed-width comparison, after the pre-route checks. The cursor's
-/// cancellation is polled once more before that second request (the pre-route
-/// check covers the first, and the commit covers the last), adding no event
-/// and no debit; observed there it returns
-/// [`IeeeV2Error::CancellationObserved`] with no further request. A refusal returns
+/// `before` sees one `Work { units: 1 }` request on entry and one more
+/// immediately before the fixed-width comparison, after the size gate.
+/// Ill-typed operands (a non-IEEE operand or a width mismatch) are decided
+/// without the cursor: they return the ill-typed outcome after the entry
+/// request whatever the cursor's state, including a cursor that is already
+/// cancelled, so the outcome of a cancelled ill-typed pair is unchanged.
+/// For well-typed operands the cursor's cancellation is polled before the
+/// entry request (cancellation observed on entry is
+/// [`IeeeV2Error::Preflight`] with `PreflightStop::Cancelled` and no request
+/// is made) and again before the second request (observed there it is
+/// [`IeeeV2Error::CancellationObserved`] with no further request); neither
+/// poll adds an event or a debit. A refusal returns
 /// [`crate::V2Funded::Funding`] with the caller's error unchanged and commits
 /// nothing; the cursor's own stops return [`crate::V2Funded::Accounting`].
 #[doc(hidden)]
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[implements("FR-418-AC-2")]
 pub fn compare_ieee_v2_with_funding<'a, E>(
     comparison: IeeeComparison,
     left: impl Into<IeeeOperand<'a>>,
@@ -913,15 +918,23 @@ pub fn compare_ieee_v2_with_funding<'a, E>(
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Result<Outcome<bool>, IllTyped>, crate::V2Funded<E, IeeeV2Error>> {
     let work = crate::ValueFundingRequest::Work { units: 1 };
+    let typed = match (ieee_operand(left), ieee_operand(right)) {
+        (Ok(left), Ok(right)) => same_width(left, &[right]).map(|width| (left, right, width)),
+        (Err(error), _) | (_, Err(error)) => Err(error),
+    };
+    let (left, right, width) = match typed {
+        Ok(typed) => typed,
+        Err(error) => {
+            before(work).map_err(crate::V2Funded::Funding)?;
+            return Ok(Err(error));
+        }
+    };
+    if let Some(status) = crate::integer_seams::cancellation_status(cursor) {
+        return Err(crate::V2Funded::Accounting(IeeeV2Error::Preflight(
+            PreflightStop::Cancelled(status),
+        )));
+    }
     before(work).map_err(crate::V2Funded::Funding)?;
-    let (left, right) = match (ieee_operand(left), ieee_operand(right)) {
-        (Ok(left), Ok(right)) => (left, right),
-        (Err(error), _) | (_, Err(error)) => return Ok(Err(error)),
-    };
-    let width = match same_width(left, &[right]) {
-        Ok(width) => width,
-        Err(error) => return Ok(Err(error)),
-    };
     let token = match cursor.preflight(GrantRequest {
         event: cursor.pending().clone(),
         next_pending,
