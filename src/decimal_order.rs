@@ -52,13 +52,6 @@ pub enum DecimalOrderV2Error {
     Preflight(PreflightStop),
     /// A logical grant was denied or cancelled while committing.
     Admission(AdmissionResult),
-    /// The cursor was not positioned at the operation's first event.
-    CursorMismatch {
-        expected: EventKind,
-        expected_phase_block: Option<u64>,
-        actual: EventKind,
-        actual_phase_block: Option<u64>,
-    },
     /// Cancellation was observed between grants and the kernel, or inside a
     /// bounded physical chunk of the kernel.
     CancellationObserved,
@@ -408,9 +401,11 @@ pub fn decimal_order_v2_schedule(left: &Decimal, right: &Decimal) -> DecimalOrde
 ///
 /// # Event stream
 ///
-/// The cursor is pending at [`DecimalOrderV2Schedule::first_event`]: a
-/// `ResultRetention` event when the schedule is ordinary, otherwise the first
-/// bulk event of the schedule. The operation consumes, in order:
+/// The cursor's pending stream ordinal is the first grant's; its kind and
+/// phase block are not checked. Each grant names its kind and phase block from
+/// the schedule ([`DecimalOrderV2Schedule::first_event`]: `ResultRetention`
+/// when ordinary, else the first bulk block) and takes the pending locus. The
+/// operation consumes, in order:
 ///
 /// 1. The first grant, which also carries the S gates `integer_bits`,
 ///    `decimal_digits`, `scale_expansion` and `value_occurrences = 2`. A

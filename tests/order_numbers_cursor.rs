@@ -924,3 +924,125 @@ fn integer_ordering_matches_the_integer_evaluator_grant_for_grant() {
         }
     }
 }
+
+/// The grants of one ordering started from a cursor pending at `start`, which
+/// need not be the schedule's first event, with the paid counters and the
+/// pending descriptor after it.
+#[allow(clippy::type_complexity)]
+fn run_from(
+    operands: OrderedOperands<'_>,
+    retain: bool,
+    start: (EventKind, Option<u64>),
+    limits: ScalarLimits,
+) -> (
+    Result<Ordering, OrderNumbersV2Error>,
+    Vec<Option<u64>>,
+    EventDescriptor,
+) {
+    let mut account = SelectedAccount::new(limits, event(start.0, 0, start.1)).expect("account");
+    let mut cursor = account.cursor();
+    let result = if retain {
+        let grants = order_numbers_v2_grants(operands).expect("grants");
+        order_numbers_v2(
+            OrderingOperator::Less,
+            operands,
+            &mut cursor,
+            |ordinal| {
+                assert_eq!(ordinal, grants);
+                after(ordinal)
+            },
+            &mut Permit,
+        )
+        .map(|less| {
+            if less {
+                Ordering::Less
+            } else {
+                Ordering::Equal
+            }
+        })
+    } else {
+        let grants = order_numbers_unretained_v2_grants(operands).expect("grants");
+        order_numbers_unretained_v2(operands, &mut cursor, after(grants), &mut Permit)
+    };
+    let paid = [
+        LimitKind::WorkUnits,
+        LimitKind::ResultUnits,
+        LimitKind::IntegerBits,
+        LimitKind::DecimalDigits,
+        LimitKind::ScaleExpansion,
+        LimitKind::ValueOccurrences,
+    ]
+    .map(|kind| cursor.snapshot().consumed(kind))
+    .to_vec();
+    (result, paid, cursor.pending().clone())
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn grants_do_not_depend_on_the_kind_the_cursor_is_pending_at() {
+    let c = wide();
+    let (small_left, small_right) = (integer(2), integer(5));
+    let (wide_left, wide_right) = (big(&c), big(&(&c + 1)));
+    let (half, third) = (ratio(1, 2), ratio(1, 3));
+    let (decimal_left, decimal_right) = (decimal(110, 2), decimal(11, 1));
+    let (aligned_left, aligned_right) = (big_decimal(&c, 0), big_decimal(&(&c * ten_to(8) + 1), 8));
+    let pairs = [
+        OrderedOperands::Integers(&small_left, &small_right),
+        OrderedOperands::Integers(&wide_left, &wide_right),
+        OrderedOperands::Rationals(&half, &third),
+        OrderedOperands::Decimals(&decimal_left, &decimal_right),
+        OrderedOperands::Decimals(&aligned_left, &aligned_right),
+    ];
+    // Other kinds with a well-formed phase block, none of them the schedule's
+    // first event for these pairs.
+    let starts = [
+        (EventKind::Span, None),
+        (EventKind::ScalarSize, None),
+        (EventKind::ResultRetention, None),
+        (
+            EventKind::BulkCompute(filament_exact::accounting_v2::BulkPhase::MultiplyFinish),
+            Some(3),
+        ),
+        (
+            EventKind::BulkCapacity(filament_exact::accounting_v2::BulkPhase::TextCapacity),
+            Some(9),
+        ),
+    ];
+    for operands in pairs {
+        for retain in [true, false] {
+            let first = if retain {
+                order_numbers_v2_first_event(operands)
+            } else {
+                order_numbers_unretained_v2_first_event(operands)
+            }
+            .expect("schedule");
+            // Open limits, exact work, one work unit short and one size short.
+            let mut short_bits = open_limits();
+            short_bits.integer_bits = 2;
+            for limited in [
+                open_limits(),
+                limits(23, 1),
+                limits(1, 1),
+                limits(0, 0),
+                short_bits,
+            ] {
+                let baseline = run_from(operands, retain, first, limited);
+                for start in starts {
+                    let from = run_from(operands, retain, start, limited);
+                    let context = format!("{operands:?} retain {retain} from {start:?}");
+                    // The stop and the paid counters match. After a stop the
+                    // cursor still holds the descriptor it started with.
+                    assert_eq!(from.0, baseline.0, "{context}");
+                    assert_eq!(from.1, baseline.1, "{context}");
+                    if baseline.0.is_ok() {
+                        assert_eq!(from.2, baseline.2, "{context}");
+                    }
+                }
+            }
+            // The ordering itself came out.
+            let (result, paid, _) = run_from(operands, retain, starts[0], open_limits());
+            assert!(result.is_ok());
+            assert_eq!(paid[1], Some(u64::from(retain)));
+        }
+    }
+}

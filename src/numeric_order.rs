@@ -185,12 +185,6 @@ where
 pub(crate) enum GrantStop {
     Preflight(PreflightStop),
     Admission(AdmissionResult),
-    CursorMismatch {
-        expected: EventKind,
-        expected_phase_block: Option<u64>,
-        actual: EventKind,
-        actual_phase_block: Option<u64>,
-    },
     SizeOverflow,
 }
 
@@ -199,17 +193,6 @@ impl From<GrantStop> for IntegerV2Error {
         match stop {
             GrantStop::Preflight(stop) => Self::Preflight(stop),
             GrantStop::Admission(stop) => Self::Admission(stop),
-            GrantStop::CursorMismatch {
-                expected,
-                expected_phase_block,
-                actual,
-                actual_phase_block,
-            } => Self::CursorMismatch {
-                expected,
-                expected_phase_block,
-                actual,
-                actual_phase_block,
-            },
             GrantStop::SizeOverflow => Self::SizeOverflow,
         }
     }
@@ -220,17 +203,6 @@ impl From<GrantStop> for DecimalOrderV2Error {
         match stop {
             GrantStop::Preflight(stop) => Self::Preflight(stop),
             GrantStop::Admission(stop) => Self::Admission(stop),
-            GrantStop::CursorMismatch {
-                expected,
-                expected_phase_block,
-                actual,
-                actual_phase_block,
-            } => Self::CursorMismatch {
-                expected,
-                expected_phase_block,
-                actual,
-                actual_phase_block,
-            },
             GrantStop::SizeOverflow => Self::SizeOverflow,
         }
     }
@@ -254,22 +226,23 @@ pub(crate) fn successor(
     })
 }
 
-/// The pending event, if it is the expected kind and phase block.
-pub(crate) fn expect_pending(
+/// The event of the schedule at the cursor's pending stream slot.
+///
+/// The grant is identified by its stream ordinal alone, so the kind and phase
+/// block come from the schedule and the locus from the pending event. A caller
+/// that learns the ordinary or bulk shape only after earlier work may hold a
+/// cursor pending at any kind.
+pub(crate) fn event_at_pending(
     cursor: &Cursor<'_>,
-    expected: EventKind,
-    block: Option<u64>,
-) -> Result<EventDescriptor, GrantStop> {
-    let pending = cursor.pending();
-    if pending.kind != expected || pending.phase_block != block {
-        return Err(GrantStop::CursorMismatch {
-            expected,
-            expected_phase_block: block,
-            actual: pending.kind,
-            actual_phase_block: pending.phase_block,
-        });
+    kind: EventKind,
+    phase_block: Option<u64>,
+) -> EventDescriptor {
+    EventDescriptor {
+        kind,
+        stream_ordinal: cursor.pending().stream_ordinal,
+        phase_block,
+        locus: cursor.pending().locus.clone(),
     }
-    Ok(pending.clone())
 }
 
 /// One bulk work grant at the expected block, advancing to `next_pending`.
@@ -280,9 +253,8 @@ pub(crate) fn grant_block(
     next_pending: EventDescriptor,
     sizes: Vec<SizeIncrement>,
 ) -> Result<(), GrantStop> {
-    let pending = expect_pending(cursor, expected, Some(block))?;
     let token = match cursor.preflight(GrantRequest {
-        event: pending,
+        event: event_at_pending(cursor, expected, Some(block)),
         next_pending,
         work: 1,
         results: 0,
@@ -347,7 +319,6 @@ pub(crate) fn open_grants(
         if !retain {
             return Ok(Ending::Done);
         }
-        expect_pending(cursor, EventKind::ResultRetention, None)?;
         return Ok(Ending::Retention(after_next(cursor, pending_for)?));
     }
     let expected = if retain {
@@ -355,10 +326,9 @@ pub(crate) fn open_grants(
     } else {
         EventKind::ScalarSize
     };
-    let pending = expect_pending(cursor, expected, None)?;
     let next_pending = after_next(cursor, pending_for)?;
     match cursor.preflight(GrantRequest {
-        event: pending,
+        event: event_at_pending(cursor, expected, None),
         next_pending,
         work: 0,
         results: u64::from(retain),
@@ -377,7 +347,7 @@ pub(crate) fn close_grants(cursor: &mut Cursor<'_>, ending: Ending) -> Result<()
         Ending::Token(token) => commit(cursor, token),
         Ending::Retention(next_pending) => {
             let token = match cursor.preflight(GrantRequest {
-                event: cursor.pending().clone(),
+                event: event_at_pending(cursor, EventKind::ResultRetention, None),
                 next_pending,
                 work: 0,
                 results: 1,
@@ -539,8 +509,10 @@ where
     }
 }
 
-/// The event the cursor must be pending at before [`order_numbers_v2`]
-/// orders `operands`.
+/// The first event of the schedule of [`order_numbers_v2`] over `operands`:
+/// `ResultRetention` when ordinary, else the first bulk block. It is
+/// informational; the entries name each grant's kind and phase block from the
+/// schedule and check only the stream ordinal.
 #[doc(hidden)]
 #[implements("FR-418-AC-2")]
 pub fn order_numbers_v2_first_event(
@@ -640,20 +612,25 @@ pub fn order_numbers_unretained_v2_grants(
 ///
 /// # Event stream
 ///
-/// The cursor is pending at [`order_numbers_v2_first_event`] of `operands`.
+/// The cursor's pending stream ordinal is the first grant's. Its pending kind
+/// and phase block are not checked: a consumer that learns whether the
+/// ordering is ordinary or bulk only after earlier work may hold any kind. Each
+/// grant is built from the schedule ([`order_numbers_v2_first_event`] names the
+/// first) with the locus of the pending event.
+///
 /// Every kind pays its semantic sizes on its first grant, then work only in a
 /// bulk schedule, then one result unit with no work (`R = 1`, `W = 0`).
 /// Ordering adds no routine work of its own. `pending_for(n)` is called once,
 /// for the descriptor of stream ordinal `n` that follows the retention.
 ///
-/// - `Integers`: ordinary, the pending event is `ResultRetention`; bulk
+/// - `Integers`: ordinary, the first event is `ResultRetention`; bulk
 ///   (more than 256 comparison updates), it is
 ///   `BulkCompute(IntegerComparison)` block 0, followed by one grant per
 ///   block and the retention. Sizes: `integer_bits`.
-/// - `Rationals`: the pending event is the first event of
+/// - `Rationals`: the first event is that of
 ///   [`crate::Rational::order_v2_schedule`]. Sizes: `integer_bits` and
 ///   `value_occurrences`.
-/// - `Decimals`: the pending event is the first event of
+/// - `Decimals`: the first event is that of
 ///   [`crate::DecimalOrderV2Schedule`]. Sizes: `integer_bits`,
 ///   `decimal_digits`, `scale_expansion` and `value_occurrences`.
 ///
@@ -737,9 +714,10 @@ pub fn order_numbers_v2_with_funding<E>(
 ///
 /// # Pending-event contract
 ///
-/// The cursor is pending at [`order_numbers_unretained_v2_first_event`].
-/// When bulk, that is the first bulk block, and the last grant is the last
-/// bulk block, which advances the cursor to `next_pending`. When ordinary, it
+/// The cursor's pending stream ordinal is the first grant's; its kind and
+/// phase block are not checked. The schedule's first event is
+/// [`order_numbers_unretained_v2_first_event`]. When bulk, that is the first
+/// bulk block, and the last grant is the last bulk block, which advances the cursor to `next_pending`. When ordinary, it
 /// is a [`EventKind::ScalarSize`] event with no phase block, which is the one
 /// grant, carrying the sizes with `W = 0` and `R = 0`; it commits after the
 /// kernel and advances the cursor to `next_pending`. The stream ordinal of
