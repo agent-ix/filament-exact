@@ -2580,3 +2580,271 @@ impl core::fmt::Debug for CollectionValue {
             .finish()
     }
 }
+
+#[cfg(test)]
+mod v2_tests {
+    use alloc::sync::Arc;
+    use ix_trace_rs::trace;
+
+    use super::*;
+    use crate::accounting::ScalarLimits;
+    use crate::accounting_v2::{DeniedCounter, EventLocus, SelectedAccount};
+    use crate::accounting_v2::{Counter, DenialRecord};
+
+    fn descriptor(ordinal: u64, kind: EventKind) -> EventDescriptor {
+        EventDescriptor {
+            kind,
+            stream_ordinal: ordinal,
+            phase_block: None,
+            locus: EventLocus::RoutePosition { route: 3, ordinal },
+        }
+    }
+
+    fn account(occurrences: u64, results: u64) -> SelectedAccount {
+        SelectedAccount::new(
+            ScalarLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: occurrences,
+                work_units: 0,
+                result_units: results,
+                projection_bytes: u64::MAX,
+            },
+            descriptor(0, EventKind::StructuralVisit),
+        )
+        .expect("valid first event")
+    }
+
+    fn int(value: i64) -> Value {
+        Value::Integer(Integer::from(value))
+    }
+
+    fn collection_of(kind: CollectionKind, members: &[i64]) -> CollectionType {
+        let _ = members;
+        CollectionType::new(kind, ValueType::Integer, None)
+    }
+
+    fn ints(values: &[i64]) -> Vec<Value> {
+        values.iter().map(|value| int(*value)).collect()
+    }
+
+    fn denial(error: CollectionV2Error) -> DenialRecord {
+        match error {
+            CollectionV2Error::Preflight(crate::accounting_v2::PreflightStop::Denied(record)) => {
+                record
+            }
+            CollectionV2Error::Admission(AdmissionResult::Denied(record)) => record,
+            other => panic!("expected a denial: {other:?}"),
+        }
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn member_equal_is_one_visit_with_no_leaf_work() {
+        let inner = from_admitted(
+            CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None),
+            ints(&[1, 2, 3]),
+        );
+        let same = inner.clone();
+        let mut account = account(u64::MAX, 0);
+        let mut cursor = account.cursor();
+        let next = descriptor(9, EventKind::Span);
+        let outcome = member_equal_v2(&inner, &same, &mut cursor, next.clone()).unwrap();
+        assert_eq!(outcome, Outcome::Completed(true));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(
+            cursor.snapshot().consumed(LimitKind::ValueOccurrences),
+            Some(4)
+        );
+        assert_eq!(cursor.pending().stream_ordinal, 1);
+        assert_eq!(cursor.pending().kind, next.kind);
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn member_equal_one_short_denies_and_keeps_prior_spend() {
+        let value = from_admitted(
+            CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None),
+            ints(&[1, 2, 3]),
+        );
+        let mut account = account(3, 0);
+        let mut cursor = account.cursor();
+        let before = cursor.snapshot();
+        let error = member_equal_v2(
+            &value,
+            &value.clone(),
+            &mut cursor,
+            descriptor(1, EventKind::Span),
+        )
+        .unwrap_err();
+        let record = denial(error);
+        assert_eq!(
+            record.denied,
+            DeniedCounter {
+                counter: Counter::Size(LimitKind::ValueOccurrences),
+                limit: 3,
+                consumed: 0,
+                next: 4,
+            }
+        );
+        assert_eq!(cursor.snapshot(), before);
+        assert_eq!(cursor.pending().stream_ordinal, 0);
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn set_repeated_membership_visits_each_tested_member_once() {
+        let set = collection_of(CollectionKind::Set, &[]);
+        let mut account = account(u64::MAX, u64::MAX);
+        let mut cursor = account.cursor();
+        let outcome = form_v2(
+            &set,
+            ints(&[1, 2, 1, 3]),
+            &mut cursor,
+            descriptor(0, EventKind::Span),
+        )
+        .unwrap();
+        let value = outcome.completed().expect("set formed");
+        assert_eq!(value.occ(), Integer::from(4_i64));
+        // Tests: 2 vs [1]; 1 vs [1]; 3 vs [1, 2]; then one retention event.
+        assert_eq!(cursor.pending().stream_ordinal, 5);
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(4));
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn first_equal_member_short_circuits_the_scan() {
+        let bag = collection_of(CollectionKind::Bag, &[]);
+        let mut account = account(u64::MAX, u64::MAX);
+        let mut cursor = account.cursor();
+        let value = form_v2(
+            &bag,
+            ints(&[1, 1, 1, 2]),
+            &mut cursor,
+            descriptor(0, EventKind::Span),
+        )
+        .unwrap()
+        .completed()
+        .expect("bag formed");
+        // 1 vs [1]; 1 vs [1]; 2 vs [1] then retention: four events.
+        assert_eq!(cursor.pending().stream_ordinal, 4);
+        assert_eq!(value.occ(), Integer::from(5_i64));
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn retained_size_one_short_denies_after_earlier_visits() {
+        let set = collection_of(CollectionKind::Set, &[]);
+        let mut account = account(3, u64::MAX);
+        let mut cursor = account.cursor();
+        let error = form_v2(
+            &set,
+            ints(&[1, 2, 3]),
+            &mut cursor,
+            descriptor(0, EventKind::Span),
+        )
+        .unwrap_err();
+        let record = denial(error);
+        assert_eq!(record.denied.counter, Counter::Size(LimitKind::ValueOccurrences));
+        assert_eq!(record.denied.next, 4);
+        // The membership visits already committed stay paid; no result paid.
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+        assert_eq!(
+            cursor.snapshot().consumed(LimitKind::ValueOccurrences),
+            Some(1)
+        );
+        assert_eq!(cursor.pending().stream_ordinal, 3);
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn result_space_is_reserved_exactly() {
+        let sequence = collection_of(CollectionKind::Sequence, &[]);
+        let mut short = account(u64::MAX, 3);
+        let mut cursor = short.cursor();
+        let error = form_v2(
+            &sequence,
+            ints(&[1, 2, 3]),
+            &mut cursor,
+            descriptor(1, EventKind::Span),
+        )
+        .unwrap_err();
+        let record = denial(error);
+        assert_eq!(record.denied.counter, Counter::Results);
+        assert_eq!(record.denied.next, 4);
+        assert_eq!(cursor.pending().stream_ordinal, 0);
+
+        let mut exact = account(u64::MAX, 4);
+        let mut cursor = exact.cursor();
+        form_v2(
+            &sequence,
+            ints(&[1, 2, 3]),
+            &mut cursor,
+            descriptor(1, EventKind::Span),
+        )
+        .unwrap()
+        .completed()
+        .expect("exact reserve admits the sequence");
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(4));
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn bound_refusal_precedes_result_retention() {
+        let bound = CardinalityBound::new(0, 1).unwrap();
+        let sequence = CollectionType::new(CollectionKind::Sequence, ValueType::Integer, Some(bound));
+        let mut account = account(u64::MAX, u64::MAX);
+        let mut cursor = account.cursor();
+        let outcome = form_v2(
+            &sequence,
+            ints(&[1, 2]),
+            &mut cursor,
+            descriptor(1, EventKind::Span),
+        )
+        .unwrap();
+        assert!(matches!(
+            outcome,
+            Outcome::Refused(Refusal::CardinalityOutOfBound { count: 2, .. })
+        ));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+        assert_eq!(cursor.pending().stream_ordinal, 0);
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn shared_members_are_compared_once_per_test() {
+        let shared = from_admitted(
+            CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None),
+            ints(&[7, 8]),
+        );
+        let element = ValueType::Collection(Arc::new(CollectionType::new(
+            CollectionKind::Sequence,
+            ValueType::Integer,
+            None,
+        )));
+        let set = CollectionType::new(CollectionKind::Set, element, None);
+        let mut account = account(u64::MAX, u64::MAX);
+        let mut cursor = account.cursor();
+        let value = form_v2(
+            &set,
+            alloc::vec![shared.clone(), shared.clone(), shared],
+            &mut cursor,
+            descriptor(0, EventKind::Span),
+        )
+        .unwrap()
+        .completed()
+        .expect("duplicates of one shared member coalesce");
+        let Value::Collection(collection) = &value else {
+            panic!("collection value");
+        };
+        assert_eq!(collection.elements().len(), 1);
+        // Two membership visits then retention.
+        assert_eq!(cursor.pending().stream_ordinal, 3);
+    }
+}
