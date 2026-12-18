@@ -19,6 +19,8 @@ path = "src/lib.rs"
 # this through a dev-dependency, which resolver 2 turns on only for test
 # builds. A normal or build dependency must never enable it.
 test-support = []
+# Local-only empty-meter performance experiment. Never enable in a release.
+empty-meter-experiment = []
 # Generic replay helpers for step-order tests (FR-419). Does not imply
 # `test-support`, which removes the Meter fast path.
 funding-replay = []

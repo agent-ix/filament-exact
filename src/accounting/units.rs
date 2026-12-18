@@ -149,6 +149,11 @@ impl UnitsCharge {
 impl Meter {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn charge_units(&mut self, charge: UnitsCharge) -> Result<(), Incomplete> {
+        #[cfg(feature = "empty-meter-experiment")]
+        {
+            let _ = charge;
+            return Ok(());
+        }
         #[cfg(not(feature = "test-support"))]
         if self.charge_capture.is_none() {
             return self.charge_units_inner(charge);
@@ -162,6 +167,11 @@ impl Meter {
         charge: UnitsCharge,
         funding: &mut Funding<'_, E>,
     ) -> Result<(), Failure<E>> {
+        #[cfg(feature = "empty-meter-experiment")]
+        {
+            let _ = (charge, funding);
+            return Ok(());
+        }
         let native = Charge {
             point: charge.point,
             storage: ChargeStorage::Common(CommonCharge {
@@ -241,6 +251,10 @@ impl Meter {
     /// units and 1 remaining result unit and consumes one work unit.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn charge_plan_one_pair(&mut self) -> Result<(), Incomplete> {
+        #[cfg(feature = "empty-meter-experiment")]
+        {
+            return Ok(());
+        }
         permitting(|funding| Meter::incomplete_only(self.charge_plan_one_pair_funded(funding)))
     }
 
@@ -249,6 +263,11 @@ impl Meter {
         &mut self,
         funding: &mut Funding<'_, E>,
     ) -> Result<(), Failure<E>> {
+        #[cfg(feature = "empty-meter-experiment")]
+        {
+            let _ = funding;
+            return Ok(());
+        }
         funding.work(1)?;
         let request = self.capture_plan_funded(&Integer::from(PLAN_PAIRS), funding)?;
         let result = self.charge_plan_one_pair_inner();

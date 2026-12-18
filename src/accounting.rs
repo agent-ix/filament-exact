@@ -1925,6 +1925,11 @@ impl Meter {
     /// cross-crate caller for that purpose.
     #[implements("FR-359-AC-21")]
     pub fn charge(&mut self, charge: Charge) -> Result<(), Incomplete> {
+        #[cfg(feature = "empty-meter-experiment")]
+        {
+            let _ = charge;
+            return Ok(());
+        }
         let units = UnitsCharge::from_charge(&charge);
         #[cfg(not(feature = "test-support"))]
         if self.work_scope.is_none()
@@ -1981,6 +1986,11 @@ impl Meter {
         charge: Charge,
         funding: &mut Funding<'_, E>,
     ) -> Result<(), Failure<E>> {
+        #[cfg(feature = "empty-meter-experiment")]
+        {
+            let _ = (charge, funding);
+            return Ok(());
+        }
         funding.work(1)?;
         let request = self.capture_request_funded(&charge, funding)?;
         let result = match UnitsCharge::from_charge(&charge) {
@@ -2205,6 +2215,11 @@ impl Meter {
     /// reservation and ordered semantic result. Native metadata uses the same owner.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn charge_plan(&mut self, pairs: &Integer) -> Result<(), Incomplete> {
+        #[cfg(feature = "empty-meter-experiment")]
+        {
+            let _ = pairs;
+            return Ok(());
+        }
         permitting(|funding| Self::incomplete_only(self.charge_plan_funded(pairs, funding)))
     }
 
@@ -2270,6 +2285,11 @@ impl Meter {
         pairs: &Integer,
         funding: &mut Funding<'_, E>,
     ) -> Result<(), Failure<E>> {
+        #[cfg(feature = "empty-meter-experiment")]
+        {
+            let _ = (pairs, funding);
+            return Ok(());
+        }
         funding.work(1)?;
         let request = self.capture_plan_funded(pairs, funding)?;
         let result = self.charge_plan_inner_funded(pairs, funding)?;
