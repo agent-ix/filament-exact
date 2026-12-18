@@ -2,8 +2,8 @@
 //! Kani proofs that a power is published only after its result retention
 //! committed, independent of the power arithmetic.
 //!
-//! `retain_result` is the final grant every `evaluate_integer_pow_v2` outcome
-//! passes through; the proofs hand it a fixed value and vary only the
+//! `retain_result` is the final grant of `evaluate_integer_pow_v2` after its
+//! unretained core; the proofs hand it a fixed value and vary only the
 //! accounting state around it. Results are held in `ManuallyDrop` for the
 //! reason given in `accounting::v2::proofs`.
 use core::mem::ManuallyDrop;
@@ -147,7 +147,15 @@ fn publish_after_commit(
 }
 
 fn retention_token(cursor: &mut Cursor<'_>) -> PreflightToken {
-    let Ok(token) = preflight(cursor, 0, 1, Vec::new(), descriptor(EventKind::Span, 2)) else {
+    let retention = (EventKind::ResultRetention, None);
+    let Ok(token) = preflight(
+        cursor,
+        retention,
+        0,
+        1,
+        Vec::new(),
+        descriptor(EventKind::Span, 2),
+    ) else {
         unreachable!("an open account preflights its retention");
     };
     token
