@@ -449,10 +449,29 @@ fn commit_v2_result_retention(
     }
 }
 
+fn preflight_v2_result_retention(
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+    sizes: Vec<SizeIncrement>,
+) -> Result<crate::accounting_v2::PreflightToken, IntegerV2Error> {
+    match cursor.preflight(GrantRequest {
+        event: cursor.pending().clone(),
+        next_pending,
+        work: 0,
+        results: 1,
+        projection: 0,
+        sizes,
+    }) {
+        PreflightOutcome::Ready(token) => Ok(token),
+        PreflightOutcome::Stopped(stopped) => Err(IntegerV2Error::Preflight(stopped)),
+    }
+}
+
 /// Apply a Boolean connective under the session accounting cursor.
 /// The enclosing span pays ordinary Boolean work; this commits only result
 /// retention and performs no routine W debit.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[doc(hidden)]
 pub fn evaluate_boolean_v2(
     connective: BooleanConnective,
     cursor: &mut Cursor<'_>,
@@ -472,34 +491,20 @@ pub fn evaluate_boolean_v2(
 /// cursor. The caller supplies the fixed continuation descriptor. Unsupported
 /// native widths are handed to the operation's size-derived reference path.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[doc(hidden)]
 pub fn evaluate_integer_arithmetic_native_v2(
     operation: IntegerArithmetic<'_>,
     bound: Option<&IntegerInterval>,
     cursor: &mut Cursor<'_>,
     next_pending: EventDescriptor,
 ) -> Result<Integer, IntegerV2Error> {
-    let result = match operation {
-        IntegerArithmetic::Add(left, right) => left
-            .native()
-            .zip(right.native())
-            .and_then(|(left, right)| left.checked_add(right)),
-        IntegerArithmetic::Subtract(left, right) => left
-            .native()
-            .zip(right.native())
-            .and_then(|(left, right)| left.checked_sub(right)),
-        IntegerArithmetic::Multiply(left, right) => left
-            .native()
-            .zip(right.native())
-            .and_then(|(left, right)| left.checked_mul(right)),
-        IntegerArithmetic::Negate(value) => value.native().and_then(i128::checked_neg),
+    let native_inputs = match operation {
+        IntegerArithmetic::Add(left, right)
+        | IntegerArithmetic::Subtract(left, right)
+        | IntegerArithmetic::Multiply(left, right) => left.native().zip(right.native()),
+        IntegerArithmetic::Negate(value) => value.native().map(|value| (value, 0)),
     }
-    .map(Integer::from)
     .ok_or(IntegerV2Error::NativeFallbackRequired)?;
-
-    if bound.is_some_and(|domain| !domain.contains(&result)) {
-        return Err(IntegerV2Error::DomainRefused);
-    }
-
     let input_bits = match operation {
         IntegerArithmetic::Add(left, right)
         | IntegerArithmetic::Subtract(left, right)
@@ -509,7 +514,7 @@ pub fn evaluate_integer_arithmetic_native_v2(
         IntegerArithmetic::Negate(value) => value.magnitude_bits(),
     };
     let arithmetic_bits = integer_arithmetic_size(operation).ok_or(IntegerV2Error::SizeOverflow)?;
-    commit_v2_result_retention(
+    let token = preflight_v2_result_retention(
         cursor,
         next_pending,
         alloc::vec![SizeIncrement {
@@ -517,6 +522,55 @@ pub fn evaluate_integer_arithmetic_native_v2(
             amount: input_bits.max(arithmetic_bits),
         }],
     )?;
+    let result = match operation {
+        IntegerArithmetic::Add(_, _) => native_inputs.0.checked_add(native_inputs.1),
+        IntegerArithmetic::Subtract(_, _) => native_inputs.0.checked_sub(native_inputs.1),
+        IntegerArithmetic::Multiply(_, _) => native_inputs.0.checked_mul(native_inputs.1),
+        IntegerArithmetic::Negate(_) => native_inputs.0.checked_neg(),
+    }
+    .map(Integer::from)
+    .ok_or(IntegerV2Error::NativeFallbackRequired)?;
+    if bound.is_some_and(|domain| !domain.contains(&result)) {
+        return Err(IntegerV2Error::DomainRefused);
+    }
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => {}
+        stopped => return Err(IntegerV2Error::Admission(stopped)),
+    }
+    Ok(result)
+}
+
+/// Compare checked-native integer operands under the session accounting
+/// cursor. The enclosing span pays ordinary comparison work; this commits
+/// input size and result retention without a routine W debit.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[doc(hidden)]
+pub fn evaluate_integer_ordering_native_v2(
+    operator: OrderingOperator,
+    left: &Integer,
+    right: &Integer,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<bool, IntegerV2Error> {
+    let left_native = left
+        .native()
+        .ok_or(IntegerV2Error::NativeFallbackRequired)?;
+    let right_native = right
+        .native()
+        .ok_or(IntegerV2Error::NativeFallbackRequired)?;
+    let token = preflight_v2_result_retention(
+        cursor,
+        next_pending,
+        alloc::vec![SizeIncrement {
+            kind: LimitKind::IntegerBits,
+            amount: left.magnitude_bits().max(right.magnitude_bits()),
+        }],
+    )?;
+    let result = operator.holds(left_native.cmp(&right_native));
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => {}
+        stopped => return Err(IntegerV2Error::Admission(stopped)),
+    }
     Ok(result)
 }
 
@@ -1307,6 +1361,29 @@ mod tests {
         assert!(!result);
         assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
         assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn checked_native_integer_ordering_v2_uses_size_gate_and_no_work_debit() {
+        let left = Integer::from(2_i64);
+        let right = Integer::from(3_i64);
+        let mut account = v2_result_cursor(0, 1);
+        let mut cursor = account.cursor();
+
+        let result = evaluate_integer_ordering_native_v2(
+            OrderingOperator::Less,
+            &left,
+            &right,
+            &mut cursor,
+            v2_next_result_event(),
+        )
+        .expect("native comparison admitted");
+
+        assert!(result);
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::IntegerBits), Some(2));
     }
 
     #[test]
