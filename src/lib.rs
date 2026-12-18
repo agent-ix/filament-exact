@@ -207,9 +207,11 @@ pub use collection::{
     form_grouped_with_funding, form_with_funding, from_admitted, from_admitted_map,
     from_admitted_map_with_funding, from_admitted_small_ints, from_admitted_with_funding,
     inspect_typed_poststate, member_equal, member_equal_v2, member_equal_with_funding,
-    CardinalityBound, CollectionKind, CollectionType, CollectionValue, ElementAdmission,
-    EmptyCardinalityBound, MapType, MapValue, NestedMapKey,
+    CardinalityBound, CollectionKind, CollectionType, CollectionV2Error, CollectionValue,
+    ElementAdmission, EmptyCardinalityBound, MapType, MapValue, NestedMapKey,
 };
+#[doc(hidden)]
+pub use collection::{form_collection_v2, form_grouped_v2, form_v2};
 pub use comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 pub use decimal::{
     compare_shifted, evaluate_decimal, evaluate_decimal_v2, evaluate_decimal_with_funding,
@@ -311,13 +313,16 @@ pub use outcome::{
     BoundViolation, CheckedInvariantCause, InexactTarget, Outcome, Refusal, Undefined,
 };
 pub use quantity::{
-    admit_quantity_result, admit_quantity_result_with_funding, compare_quantity,
-    evaluate_quantity_arithmetic, BoundedQuantityType, CarriedQuantityType, Quantity,
-    QuantityArithmetic, QuantityCarrier, QuantityResultInterval,
+    admit_quantity_result, admit_quantity_result_v2, admit_quantity_result_v2_schedule,
+    admit_quantity_result_with_funding, compare_quantity, compare_quantity_v2,
+    compare_quantity_v2_schedule, evaluate_quantity_arithmetic, evaluate_quantity_arithmetic_v2,
+    BoundedQuantityType, CarriedQuantityType, Quantity, QuantityArithmetic, QuantityCarrier,
+    QuantityResultInterval, QuantityV2Error,
 };
 pub use rational::{
-    NonPositiveDenominatorBound, Rational, RationalDomain, RationalReserveError, RationalV2Error,
-    ZeroDenominator,
+    evaluate_rational_arithmetic_v2, NonPositiveDenominatorBound, Rational,
+    RationalArithmeticV2Error, RationalDomain, RationalOrderV2Schedule, RationalReserveError,
+    RationalV2Error, ZeroDenominator,
 };
 pub use reference::ObjectReference;
 pub use reservation::{Reservation, ReservationDenied};

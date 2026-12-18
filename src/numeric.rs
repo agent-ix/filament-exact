@@ -2263,3 +2263,7 @@ mod tests {
         assert_eq!(outcome.completed(), Some(true));
     }
 }
+
+#[cfg(test)]
+#[path = "numeric/multiply_seam_tests.rs"]
+mod multiply_seam_tests;
