@@ -148,10 +148,12 @@ impl ArithmeticPlan {
 pub struct IntegerArithmeticUnretainedV2Schedule {
     /// One W per capacity and compute block; zero for an ordinary operation.
     pub work_grants: u64,
-    /// The pending event the operation must start at: the first capacity
-    /// block (block 0) for a bulk operation, and `None` for an ordinary one,
-    /// which starts at whatever event the owner holds (its size gate rides on
-    /// that grant).
+    /// The kind the first grant is recorded at: the first capacity block
+    /// (block 0) for a bulk operation, and `None` for an ordinary one, whose
+    /// one grant is a `ScalarSize`. This is informational: the cursor's
+    /// pending event kind is never compared with it, so a caller that learns
+    /// whether the operation is bulk only after its predecessor ran need not
+    /// have named it.
     pub first_event: Option<EventKind>,
 }
 
@@ -185,19 +187,21 @@ pub fn integer_arithmetic_unretained_v2_schedule(
 ///
 /// # Pending-event contract
 ///
-/// *Ordinary* operands make one grant (size gate only: W 0, R 0) at whatever
-/// event the cursor holds, ending at `next_pending`. *Bulk* operands (see
-/// [`integer_arithmetic_unretained_v2_schedule`]) start at the pending
-/// `BulkCapacity` event, block 0, of the operation's own schedule
-/// (`MultiplyCapacity` for multiply, `IntegerArithmeticCapacity` otherwise);
-/// the size gate rides on that first grant; every inner event is built by the
-/// operation with the pending event's locus; the last grant, the last compute
-/// block, ends at `next_pending`, whose stream ordinal must be the pending
-/// ordinal plus the work grants (the ordinary case: plus one). `next_pending`
-/// is the owner's next event: its next operation's size gate or its own result
-/// retention. With `bound`, a result outside it returns
-/// [`IntegerV2Error::DomainRefused`] after the bulk grants and before the
-/// ordinary grant is committed; the cursor is then at `next_pending` for a
+/// The cursor may be pending at any event kind. Each grant is recorded at the
+/// kind and phase block of the operation's own schedule, at the pending
+/// ordinal and locus, so only an ordinal mismatch is an error. *Ordinary*
+/// operands make one `ScalarSize` grant (size gate only: W 0, R 0), ending at
+/// `next_pending`. *Bulk* operands (see
+/// [`integer_arithmetic_unretained_v2_schedule`]) make one W grant per
+/// `BulkCapacity` block then `BulkCompute` block (`MultiplyCapacity` for
+/// multiply, `IntegerArithmeticCapacity` otherwise); the size gate rides on
+/// the first; every inner next event is built by the operation with the
+/// pending locus; the last grant ends at `next_pending`, whose stream ordinal
+/// must be the pending ordinal plus the work grants (the ordinary case: plus
+/// one). `next_pending` is the owner's next event: its next operation's size
+/// gate or its own result retention. With `bound`, a result outside it
+/// returns [`IntegerV2Error::DomainRefused`] after the bulk grants and before
+/// the ordinary grant is committed; the cursor is then at `next_pending` for a
 /// bulk operation and unmoved for an ordinary one.
 #[doc(hidden)]
 #[implements("FR-418-AC-2", "FR-418-AC-4")]
@@ -219,7 +223,7 @@ pub fn evaluate_integer_arithmetic_unretained_v2(
         None
     } else {
         match cursor.preflight(GrantRequest {
-            event: cursor.pending().clone(),
+            event: event_at(cursor.pending(), EventKind::ScalarSize, None),
             next_pending,
             work: 0,
             results: 0,
@@ -249,6 +253,22 @@ pub fn evaluate_integer_arithmetic_unretained_v2(
     Ok(result)
 }
 
+/// The event a grant is recorded at: the schedule's kind and phase block at
+/// the pending ordinal and locus. The pending event's own kind is not
+/// compared; only its ordinal must be the grant's.
+fn event_at(
+    pending: &EventDescriptor,
+    kind: EventKind,
+    phase_block: Option<u64>,
+) -> EventDescriptor {
+    EventDescriptor {
+        kind,
+        stream_ordinal: pending.stream_ordinal,
+        phase_block,
+        locus: pending.locus.clone(),
+    }
+}
+
 fn grant_bulk(
     cursor: &mut Cursor<'_>,
     plan: &ArithmeticPlan,
@@ -259,14 +279,6 @@ fn grant_bulk(
     let mut events = plan.events().peekable();
     while let Some((kind, block)) = events.next() {
         let pending = cursor.pending().clone();
-        if pending.kind != kind || pending.phase_block != Some(block) {
-            return Err(IntegerV2Error::CursorMismatch {
-                expected: kind,
-                expected_phase_block: Some(block),
-                actual: pending.kind,
-                actual_phase_block: pending.phase_block,
-            });
-        }
         let following = match events.peek() {
             Some((next_kind, next_block)) => EventDescriptor {
                 kind: *next_kind,
@@ -280,7 +292,7 @@ fn grant_bulk(
             None => next_pending.clone(),
         };
         let token = match cursor.preflight(GrantRequest {
-            event: pending,
+            event: event_at(&pending, kind, Some(block)),
             next_pending: following,
             work: 1,
             results: 0,
@@ -432,7 +444,9 @@ pub fn integer_division_unretained_v2_schedule(
 ///
 /// # Pending-event contract
 ///
-/// The cursor is pending at a `ScalarSize` event. `next_pending(n)` returns
+/// The cursor may be pending at any event kind; each grant is recorded at
+/// its schedule's own kind and phase block at the pending ordinal and locus,
+/// and only an ordinal mismatch is an error. `next_pending(n)` returns
 /// the descriptor of stream ordinal `n` and is called once before each grant
 /// for the event that follows it: with the pending ordinal `p`, the ordinary
 /// division calls `next_pending(p + 1)` (the domain S, kind `ScalarSize`);

@@ -42,13 +42,6 @@ pub enum IntegerPowV2Error {
     Preflight(PreflightStop),
     /// A logical grant was denied or cancelled while committing.
     Admission(AdmissionResult),
-    /// The cursor was not positioned at the operation's first event.
-    CursorMismatch {
-        expected: EventKind,
-        expected_phase_block: Option<u64>,
-        actual: EventKind,
-        actual_phase_block: Option<u64>,
-    },
     /// Cancellation was observed between grants and the kernel, or inside a
     /// bounded physical chunk of the kernel. The unspent slot is the cursor's
     /// pending descriptor.
@@ -69,7 +62,8 @@ pub enum IntegerPowV2Error {
 ///
 /// # Event stream
 ///
-/// The cursor's pending event must be a `ScalarSize` event (S). The operation
+/// The cursor may be pending at any event kind; each grant is recorded at its
+/// schedule's own kind and phase block at the pending ordinal. The operation
 /// consumes, in order, the events of [`evaluate_integer_pow_unretained_v2`]
 /// (its items 1 to 4: S, the bulk grants, the kernel, the optional domain S),
 /// then:
@@ -116,10 +110,10 @@ pub fn evaluate_integer_pow_v2(
 ///
 /// # Pending-event contract
 ///
-/// The cursor's pending event must be a `ScalarSize` event (S), the
-/// operation's first event. Otherwise the call is
-/// [`IntegerPowV2Error::CursorMismatch`] and nothing is granted. The
-/// operation then consumes, in order:
+/// The cursor may be pending at any event kind: the operation records each
+/// grant at the kind and phase block of its own schedule, at the cursor's
+/// pending ordinal and locus, and only an ordinal mismatch is an error. The
+/// operation consumes, in order:
 ///
 /// 1. `ScalarSize` (S): `IntegerBits` high-water `bits(|base|^|exponent|)`
 ///    from [`Integer::power_product_bits`], saturated at `u64::MAX`, and
@@ -379,15 +373,28 @@ fn next_pending(
     })
 }
 
+/// The event a grant is recorded at: the schedule's kind and phase block at
+/// the cursor's pending ordinal and locus. The pending event's own kind is not
+/// compared; only its ordinal must be the grant's.
+fn event_at(cursor: &Cursor<'_>, (kind, phase_block): (EventKind, Option<u64>)) -> EventDescriptor {
+    EventDescriptor {
+        kind,
+        stream_ordinal: cursor.pending().stream_ordinal,
+        phase_block,
+        locus: cursor.pending().locus.clone(),
+    }
+}
+
 fn preflight(
     cursor: &mut Cursor<'_>,
+    event: (EventKind, Option<u64>),
     work: u64,
     results: u64,
     sizes: Vec<SizeIncrement>,
     next_pending: EventDescriptor,
 ) -> Result<PreflightToken, IntegerPowV2Error> {
     match cursor.preflight(GrantRequest {
-        event: cursor.pending().clone(),
+        event: event_at(cursor, event),
         next_pending,
         work,
         results,
@@ -408,12 +415,13 @@ fn commit(cursor: &mut Cursor<'_>, token: PreflightToken) -> Result<(), IntegerP
 
 fn grant(
     cursor: &mut Cursor<'_>,
+    event: (EventKind, Option<u64>),
     work: u64,
     results: u64,
     sizes: Vec<SizeIncrement>,
     next_pending: EventDescriptor,
 ) -> Result<(), IntegerPowV2Error> {
-    let token = preflight(cursor, work, results, sizes, next_pending)?;
+    let token = preflight(cursor, event, work, results, sizes, next_pending)?;
     commit(cursor, token)
 }
 
@@ -444,7 +452,14 @@ fn evaluate_with_kernel<F: FnMut(u64) -> EventDescriptor>(
         kernel,
     )?;
     let following = next_pending(cursor, None, pending_for)?;
-    grant(cursor, 0, 1, Vec::new(), following)?;
+    grant(
+        cursor,
+        (EventKind::ResultRetention, None),
+        0,
+        1,
+        Vec::new(),
+        following,
+    )?;
     Ok(result)
 }
 
@@ -458,16 +473,6 @@ fn evaluate_unretained_with_kernel<F: FnMut(u64) -> EventDescriptor>(
     before_kernel: impl FnOnce(),
     kernel: impl FnOnce(&mut PhysicalReservation<'_, '_>, u64) -> Result<Integer, IntegerReserveError>,
 ) -> Result<Integer, IntegerPowV2Error> {
-    let pending = cursor.pending();
-    if pending.kind != EventKind::ScalarSize || pending.phase_block.is_some() {
-        return Err(IntegerPowV2Error::CursorMismatch {
-            expected: EventKind::ScalarSize,
-            expected_phase_block: None,
-            actual: pending.kind,
-            actual_phase_block: pending.phase_block,
-        });
-    }
-
     let result_bits = Integer::power_product_bits(&Integer::one(), base, exponent)
         .to_u64()
         .unwrap_or(u64::MAX);
@@ -496,6 +501,7 @@ fn evaluate_unretained_with_kernel<F: FnMut(u64) -> EventDescriptor>(
     let first_next = next_pending(cursor, first_upcoming, pending_for)?;
     grant(
         cursor,
+        (EventKind::ScalarSize, None),
         0,
         0,
         alloc::vec![
@@ -513,13 +519,13 @@ fn evaluate_unretained_with_kernel<F: FnMut(u64) -> EventDescriptor>(
     let envelope = envelope.ok_or(IntegerPowV2Error::SizeOverflow)?;
 
     let mut events = envelope.bulk_events().peekable();
-    while events.next().is_some() {
+    while let Some((kind, block)) = events.next() {
         let upcoming = events
             .peek()
             .map(|(kind, block)| (*kind, Some(*block)))
             .or(after_kernel);
         let following = next_pending(cursor, upcoming, pending_for)?;
-        grant(cursor, 1, 0, Vec::new(), following)?;
+        grant(cursor, (kind, Some(block)), 1, 0, Vec::new(), following)?;
     }
 
     let result = match trivial {
@@ -551,6 +557,7 @@ fn evaluate_unretained_with_kernel<F: FnMut(u64) -> EventDescriptor>(
         let following = next_pending(cursor, None, pending_for)?;
         let token = preflight(
             cursor,
+            (EventKind::ScalarSize, None),
             0,
             0,
             alloc::vec![SizeIncrement {
@@ -1142,19 +1149,30 @@ mod tests {
 
     #[test]
     #[trace("FR-418-AC-2")]
-    fn a_cursor_not_at_a_size_event_is_a_mismatch() {
-        let mut account = SelectedAccount::new(limits(0), span(0)).unwrap();
-        let failure =
-            evaluate_integer_pow_v2(&integer(2), &integer(3), None, &mut account.cursor(), span);
-        assert_eq!(
-            failure,
-            Err(IntegerPowV2Error::CursorMismatch {
-                expected: EventKind::ScalarSize,
-                expected_phase_block: None,
-                actual: EventKind::Span,
-                actual_phase_block: None,
-            })
+    fn the_pending_event_kind_is_not_compared_and_only_the_ordinal_is() {
+        let base = integer(FULL_LIMB);
+        for first in [span(0), retention(0)] {
+            let mut account = SelectedAccount::new(limits(24), first).unwrap();
+            let result =
+                evaluate_integer_pow_v2(&base, &integer(19), None, &mut account.cursor(), span);
+            assert_eq!(result.unwrap(), base.pow(&integer(19)));
+            assert_eq!(work(&account.cursor()), 24);
+        }
+
+        let mut account = account(limits(0));
+        let failure = evaluate_integer_pow_v2(
+            &integer(2),
+            &integer(3),
+            None,
+            &mut account.cursor(),
+            |_| span(9),
         );
+        assert!(matches!(
+            failure,
+            Err(IntegerPowV2Error::Preflight(PreflightStop::Invalid(_)))
+        ));
+        // The size gate was paid; the retention's wrong next ordinal stopped it.
+        assert_eq!(account.cursor().pending().stream_ordinal, 1);
     }
 
     /// Blocks per phase of each step of `(2^32-1)^128`, worked by hand from

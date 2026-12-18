@@ -436,13 +436,6 @@ pub enum DivisionV2Error {
     Preflight(PreflightStop),
     /// A logical grant was denied or cancelled.
     Admission(AdmissionResult),
-    /// The next cursor event did not match this operation's schedule.
-    CursorMismatch {
-        expected: EventKind,
-        expected_phase_block: Option<u64>,
-        actual: EventKind,
-        actual_phase_block: Option<u64>,
-    },
     /// The divisor is zero.
     Undefined(Undefined),
     /// The exposed quotient or remainder violates its checked domain.
@@ -557,27 +550,35 @@ fn grant_v2_bulk_block(
     }
 }
 
+/// The event a division grant is recorded at: the schedule's kind and phase
+/// block at the cursor's pending ordinal and locus. The pending event's own
+/// kind is not compared; only its ordinal must be the grant's.
+fn division_event_at(
+    cursor: &Cursor<'_>,
+    kind: EventKind,
+    phase_block: Option<u64>,
+) -> EventDescriptor {
+    EventDescriptor {
+        kind,
+        stream_ordinal: cursor.pending().stream_ordinal,
+        phase_block,
+        locus: cursor.pending().locus.clone(),
+    }
+}
+
 fn grant_division_block(
     cursor: &mut Cursor<'_>,
     expected: EventKind,
     block: u64,
     mut next_pending: impl FnMut(u64) -> EventDescriptor,
 ) -> Result<(), DivisionV2Error> {
-    let pending = cursor.pending();
-    if pending.kind != expected || pending.phase_block != Some(block) {
-        return Err(DivisionV2Error::CursorMismatch {
-            expected,
-            expected_phase_block: Some(block),
-            actual: pending.kind,
-            actual_phase_block: pending.phase_block,
-        });
-    }
-    let next_ordinal = pending
+    let next_ordinal = cursor
+        .pending()
         .stream_ordinal
         .checked_add(1)
         .ok_or(DivisionV2Error::SizeOverflow)?;
     let token = match cursor.preflight(GrantRequest {
-        event: pending.clone(),
+        event: division_event_at(cursor, expected, Some(block)),
         next_pending: next_pending(next_ordinal),
         work: 1,
         results: 0,
@@ -599,16 +600,8 @@ fn division_sizes_token(
     sizes: Vec<SizeIncrement>,
     next_pending: EventDescriptor,
 ) -> Result<crate::accounting_v2::PreflightToken, DivisionV2Error> {
-    if cursor.pending().kind != expected || cursor.pending().phase_block.is_some() {
-        return Err(DivisionV2Error::CursorMismatch {
-            expected,
-            expected_phase_block: None,
-            actual: cursor.pending().kind,
-            actual_phase_block: cursor.pending().phase_block,
-        });
-    }
     match cursor.preflight(GrantRequest {
-        event: cursor.pending().clone(),
+        event: division_event_at(cursor, expected, None),
         next_pending,
         work: 0,
         results: 0,
@@ -759,17 +752,8 @@ fn evaluate_integer_division_member_v2(
         .stream_ordinal
         .checked_add(1)
         .ok_or(DivisionV2Error::SizeOverflow)?;
-    if cursor.pending().kind != EventKind::ResultRetention || cursor.pending().phase_block.is_some()
-    {
-        return Err(DivisionV2Error::CursorMismatch {
-            expected: EventKind::ResultRetention,
-            expected_phase_block: None,
-            actual: cursor.pending().kind,
-            actual_phase_block: cursor.pending().phase_block,
-        });
-    }
     let result_token = match cursor.preflight(GrantRequest {
-        event: cursor.pending().clone(),
+        event: division_event_at(cursor, EventKind::ResultRetention, None),
         next_pending: next_pending(result_ordinal),
         work: 0,
         results: 1,

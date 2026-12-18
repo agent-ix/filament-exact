@@ -641,22 +641,59 @@ fn the_arithmetic_size_gate_is_exact_and_a_bound_refuses_after_the_grants() {
 
 #[test]
 #[trace("FR-418-AC-2")]
-fn bulk_arithmetic_names_its_first_event_and_cancels_cleanly() {
+fn the_pending_event_kind_is_never_compared_only_the_ordinal() {
+    // A caller learns that an operation is bulk only after its predecessor
+    // ran, so the pending event may be of any kind at the right ordinal.
     let wide = power_of_two(450);
     let operation = IntegerArithmetic::Multiply(&wide, &wide);
-    let mut wrong = SelectedAccount::new(limits(4), size_event(0)).unwrap();
-    let failure =
-        evaluate_integer_arithmetic_unretained_v2(operation, None, &mut wrong.cursor(), owner(5));
-    assert_eq!(
-        failure,
-        Err(IntegerV2Error::CursorMismatch {
-            expected: EventKind::BulkCapacity(BulkPhase::MultiplyCapacity),
-            expected_phase_block: Some(0),
-            actual: EventKind::ScalarSize,
-            actual_phase_block: None,
-        })
-    );
+    for pending in [
+        size_event(0),
+        owner(0),
+        event(EventKind::Span, 0, None),
+        event(
+            EventKind::BulkCompute(BulkPhase::IntegerDivision),
+            0,
+            Some(3),
+        ),
+    ] {
+        let mut account = SelectedAccount::new(limits(4), pending).unwrap();
+        let value = evaluate_integer_arithmetic_unretained_v2(
+            operation,
+            None,
+            &mut account.cursor(),
+            owner(4),
+        )
+        .unwrap();
+        assert_eq!(value, power_of_two(900));
+        let cursor = account.cursor();
+        assert_eq!(consumed(&cursor, LimitKind::WorkUnits), 4);
+        assert_eq!(cursor.pending(), &owner(4));
+    }
 
+    // An ordinary operation records its one grant as a size event wherever the
+    // cursor is.
+    let (six, seven) = (integer(6), integer(7));
+    let ordinary = IntegerArithmetic::Multiply(&six, &seven);
+    let mut account = SelectedAccount::new(limits(0), owner(0)).unwrap();
+    evaluate_integer_arithmetic_unretained_v2(ordinary, None, &mut account.cursor(), owner(1))
+        .unwrap();
+    assert_eq!(account.cursor().pending(), &owner(1));
+
+    // Only the ordinal is checked: a next event at the wrong ordinal is invalid.
+    let mut account = SelectedAccount::new(limits(0), owner(0)).unwrap();
+    let failure =
+        evaluate_integer_arithmetic_unretained_v2(ordinary, None, &mut account.cursor(), owner(5));
+    assert!(matches!(
+        failure,
+        Err(IntegerV2Error::Preflight(PreflightStop::Invalid(_)))
+    ));
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn bulk_arithmetic_cancels_cleanly() {
+    let wide = power_of_two(450);
+    let operation = IntegerArithmetic::Multiply(&wide, &wide);
     let cancel = Cancel::new();
     cancel.cancel(CancelCause::Requested);
     let mut account = SelectedAccount::new(limits(4), arithmetic_start(operation))
@@ -1182,4 +1219,37 @@ fn a_division_pair_refuses_the_member_outside_the_domain() {
     let cursor = account.cursor();
     assert_eq!(cursor.pending().stream_ordinal, 2);
     assert_eq!(consumed(&cursor, LimitKind::ValueOccurrences), 3);
+}
+
+#[test]
+#[trace("FR-418-AC-2", "FR-396-AC-11")]
+fn power_and_division_accept_any_pending_event_kind() {
+    // 2^970 / 3 and (2^32-1)^19 (24 W) from a cursor pending at a Span event.
+    let mut account = SelectedAccount::new(limits(24), event(EventKind::Span, 0, None)).unwrap();
+    let value = evaluate_integer_pow_unretained_v2(
+        &integer(FULL_LIMB),
+        &integer(19),
+        None,
+        &mut account.cursor(),
+        owner_at(25),
+    )
+    .unwrap();
+    assert_eq!(value, integer(FULL_LIMB).pow(&integer(19)));
+    assert_eq!(consumed(&account.cursor(), LimitKind::WorkUnits), 24);
+
+    let mut account = SelectedAccount::new(limits(9), owner(0)).unwrap();
+    let quotient = evaluate_integer_division_unretained_v2(
+        DivisionProfile::Floor,
+        DivisionMember::Quotient,
+        &power_of_two(970),
+        &integer(3),
+        &IntegerDomain::Mathematical,
+        &mut account.cursor(),
+        division_stream(1, 2, 7, DOMAIN_THEN_OWNER),
+    )
+    .unwrap();
+    assert_eq!(quotient, Integer::from_big((BigInt::one() << 970usize) / 3));
+    let cursor = account.cursor();
+    assert_eq!(consumed(&cursor, LimitKind::WorkUnits), 9);
+    assert_eq!(cursor.pending(), &owner(11));
 }
