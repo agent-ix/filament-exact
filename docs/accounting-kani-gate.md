@@ -104,6 +104,12 @@ running into the memory cap and narrowing, never by raising it:
   over a denied R grant itself did not terminate within 8 GB (CBMC cannot
   commit a denial built from a merged `preflight` result) and is not claimed.
 
+## Non-claims
+
+- Symbolic S-counter denial followed by a commit is not proved. The S-side denial order is proved only over the concrete patterns of `v2_simultaneous_denial_reports_first_counter_in_field_order`; a symbolic S comparison before `commit` exhausts memory.
+- A denied R grant through `retain_result` is not proved at the wrapper level (see Narrowings); it is covered at the admission level.
+- Value arithmetic and the unretained power core are out of scope for these proofs.
+
 ## Mutants
 
 A mutant is a source switch compiled in with `RUSTFLAGS="--cfg <name>"`
@@ -142,7 +148,7 @@ included); time is Kani's reported verification time.
 | retention_cancelled_before_commit_publishes_nothing | 14.0 s | 0.48 GB | - |
 | retention_foreign_token_publishes_nothing | 14.2 s | 0.47 GB | - |
 
-All 13 report `VERIFICATION:- SUCCESSFUL`, and `make kani-accounting-gate` passed both tests end to end (387 s, 2 passed). Mutants (all `VERIFICATION:- FAILED`
+All 13 report `VERIFICATION:- SUCCESSFUL`, and `make kani-accounting-gate` passed both tests end to end (387 s, 2 passed). After merging provider PR #246 (the retaining power is the unretained core plus one `ResultRetention` grant, proved through `retain_result`) the gate passed again: 430 s, 2 passed, 13 proofs and 5 mutants as specified, whole-gate peak 4.2 GB. Per-harness times moved by at most about 40 percent (host load; the table above is the first run). Mutants (all `VERIFICATION:- FAILED`
 on exactly the named check; verification time and peak memory):
 
 | Mutant | Time | Peak memory |
