@@ -1659,7 +1659,7 @@ mod tests {
                     locus: EventLocus::Settlement(v2_location()),
                 },
             ),
-            Err(IntegerV2Error::Preflight(PreflightStop::Denied(_)))
+            Err(IntegerV2Error::Admission(AdmissionResult::Denied(_)))
         ));
         assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(2));
         assert_eq!(cursor.pending().phase_block, Some(1));
