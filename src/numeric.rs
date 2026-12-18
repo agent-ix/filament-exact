@@ -467,6 +467,100 @@ fn preflight_v2_result_retention(
     }
 }
 
+fn v2_successor(
+    cursor: &Cursor<'_>,
+    kind: EventKind,
+    phase_block: Option<u64>,
+) -> Result<EventDescriptor, IntegerV2Error> {
+    let ordinal = cursor
+        .pending()
+        .stream_ordinal
+        .checked_add(1)
+        .ok_or(IntegerV2Error::SizeOverflow)?;
+    Ok(EventDescriptor {
+        kind,
+        stream_ordinal: ordinal,
+        phase_block,
+        locus: cursor.pending().locus.clone(),
+    })
+}
+
+fn grant_v2_bulk_block(
+    cursor: &mut Cursor<'_>,
+    expected: EventKind,
+    block: u64,
+    next_kind: EventKind,
+    next_block: Option<u64>,
+    sizes: Vec<SizeIncrement>,
+) -> Result<(), IntegerV2Error> {
+    let pending = cursor.pending();
+    if pending.kind != expected || pending.phase_block != Some(block) {
+        return Err(IntegerV2Error::CursorMismatch {
+            expected,
+            expected_phase_block: Some(block),
+            actual: pending.kind,
+            actual_phase_block: pending.phase_block,
+        });
+    }
+    let next_pending = v2_successor(cursor, next_kind, next_block)?;
+    let token = match cursor.preflight(GrantRequest {
+        event: pending.clone(),
+        next_pending,
+        work: 1,
+        results: 0,
+        projection: 0,
+        sizes,
+    }) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stopped) => return Err(IntegerV2Error::Preflight(stopped)),
+    };
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(()),
+        stopped => Err(IntegerV2Error::Admission(stopped)),
+    }
+}
+
+struct V2PhysicalReservation<'a, 'b> {
+    cursor: &'a mut Cursor<'b>,
+    since_poll: u64,
+    cancelled: bool,
+}
+
+impl V2PhysicalReservation<'_, '_> {
+    fn poll(&mut self) -> Result<(), crate::reservation::ReservationDenied> {
+        if self.cursor.observe_cancellation().is_some() {
+            self.cancelled = true;
+            Err(crate::reservation::ReservationDenied)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl crate::reservation::Reservation for V2PhysicalReservation<'_, '_> {
+    fn reserve(&mut self, _bytes: usize) -> Result<(), crate::reservation::ReservationDenied> {
+        Ok(())
+    }
+
+    fn mechanical_work(
+        &mut self,
+        units: u64,
+    ) -> Result<(), crate::reservation::ReservationDenied> {
+        let mut remaining = units;
+        while remaining > 0 {
+            let until_poll = 256 - self.since_poll;
+            let consumed = remaining.min(until_poll);
+            self.since_poll += consumed;
+            remaining -= consumed;
+            if self.since_poll == 256 {
+                self.poll()?;
+                self.since_poll = 0;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Apply a Boolean connective under the session accounting cursor.
 /// The enclosing span pays ordinary Boolean work; this commits only result
 /// retention and performs no routine W debit.
@@ -570,6 +664,127 @@ pub fn evaluate_integer_ordering_native_v2(
     match cursor.commit(token) {
         AdmissionResult::Granted(_) => {}
         stopped => return Err(IntegerV2Error::Admission(stopped)),
+    }
+    Ok(result)
+}
+
+/// Add or subtract exact integers through the caller's accounting cursor.
+/// Ordinary inputs use the enclosing span only; oversized inputs receive
+/// capacity and compute grants from the shared STD-794 schedule before the
+/// reserved reference kernel starts.
+#[implements("FR-396-AC-2", "FR-396-AC-9", "FR-418-AC-2", "FR-418-AC-9")]
+#[doc(hidden)]
+pub fn evaluate_integer_add_subtract_v2(
+    left: &Integer,
+    right: &Integer,
+    subtract: bool,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Integer, IntegerV2Error> {
+    let bits = left.magnitude_bits().max(right.magnitude_bits());
+    let size = bits.checked_add(1).ok_or(IntegerV2Error::SizeOverflow)?;
+    let limbs = usize::try_from(bits)
+        .map_err(|_| IntegerV2Error::SizeOverflow)?
+        .div_ceil(32)
+        .max(1);
+    let capacity_limbs = limbs
+        .checked_add(1)
+        .ok_or(IntegerV2Error::SizeOverflow)?;
+    let capacity_bytes = capacity_limbs
+        .checked_mul(core::mem::size_of::<u32>())
+        .ok_or(IntegerV2Error::SizeOverflow)?;
+    let envelope = u64::try_from(limbs)
+        .ok()
+        .and_then(|limbs| limbs.checked_mul(5))
+        .and_then(|work| work.checked_add(6))
+        .ok_or(IntegerV2Error::SizeOverflow)?;
+    let bulk = envelope > 256 || capacity_bytes > 512;
+
+    let sizes = alloc::vec![SizeIncrement {
+        kind: LimitKind::IntegerBits,
+        amount: size,
+    }];
+    let result_token = if bulk {
+        let capacity_blocks = u64::try_from(capacity_bytes)
+            .map_err(|_| IntegerV2Error::SizeOverflow)?
+            .div_ceil(512);
+        let compute_blocks = envelope.div_ceil(256);
+        for block in 0..capacity_blocks {
+            let (next_kind, next_block) = if block + 1 < capacity_blocks {
+                (
+                    EventKind::BulkCapacity(BulkPhase::IntegerArithmeticCapacity),
+                    Some(block + 1),
+                )
+            } else {
+                (
+                    EventKind::BulkCompute(BulkPhase::IntegerArithmeticCompute),
+                    Some(0),
+                )
+            };
+            grant_v2_bulk_block(
+                cursor,
+                EventKind::BulkCapacity(BulkPhase::IntegerArithmeticCapacity),
+                block,
+                next_kind,
+                next_block,
+                if block == 0 { sizes.clone() } else { Vec::new() },
+            )?;
+        }
+        for block in 0..compute_blocks {
+            let (next_kind, next_block) = if block + 1 < compute_blocks {
+                (
+                    EventKind::BulkCompute(BulkPhase::IntegerArithmeticCompute),
+                    Some(block + 1),
+                )
+            } else {
+                (EventKind::ResultRetention, None)
+            };
+            grant_v2_bulk_block(
+                cursor,
+                EventKind::BulkCompute(BulkPhase::IntegerArithmeticCompute),
+                block,
+                next_kind,
+                next_block,
+                Vec::new(),
+            )?;
+        }
+        None
+    } else {
+        Some(preflight_v2_result_retention(
+            cursor,
+            next_pending.clone(),
+            sizes,
+        )?)
+    };
+
+    if cursor.observe_cancellation().is_some() {
+        return Err(IntegerV2Error::CancellationObserved);
+    }
+    let mut reservation = V2PhysicalReservation {
+        cursor,
+        since_poll: 0,
+        cancelled: false,
+    };
+    let result = if subtract {
+        left.sub_reserved(right, &mut reservation)
+    } else {
+        left.add_reserved(right, &mut reservation)
+    };
+    if reservation.cancelled {
+        return Err(IntegerV2Error::CancellationObserved);
+    }
+    let result = result.map_err(IntegerV2Error::Kernel)?;
+    if bound.is_some_and(|domain| !domain.contains(&result)) {
+        return Err(IntegerV2Error::DomainRefused);
+    }
+    if let Some(token) = result_token {
+        match reservation.cursor.commit(token) {
+            AdmissionResult::Granted(_) => {}
+            stopped => return Err(IntegerV2Error::Admission(stopped)),
+        }
+    } else {
+        commit_v2_result_retention(reservation.cursor, next_pending, Vec::new())?;
     }
     Ok(result)
 }
@@ -1316,6 +1531,21 @@ mod tests {
         }
     }
 
+    fn v2_add_bulk_cursor(work: u64) -> SelectedAccount {
+        let mut limits = v2_limits(work);
+        limits.result_units = 1;
+        SelectedAccount::new(
+            limits,
+            EventDescriptor {
+                kind: EventKind::BulkCapacity(BulkPhase::IntegerArithmeticCapacity),
+                stream_ordinal: 0,
+                phase_block: Some(0),
+                locus: EventLocus::Checked(v2_location()),
+            },
+        )
+        .expect("valid integer capacity event")
+    }
+
     fn limb_sized_integer(limbs: usize) -> (Integer, num_bigint::BigInt) {
         use num_traits::One;
 
@@ -1384,6 +1614,55 @@ mod tests {
         assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
         assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
         assert_eq!(cursor.snapshot().consumed(LimitKind::IntegerBits), Some(2));
+    }
+
+    #[test]
+    #[trace("FR-396-AC-2", "FR-396-AC-9", "FR-418-AC-9")]
+    fn integer_add_v2_bulk_boundary_and_one_short_grant() {
+        let (left, left_big) = limb_sized_integer(51);
+        let right = Integer::from(1_i64);
+        let expected = Integer::from_big(left_big + 1_u8);
+        let mut account = v2_add_bulk_cursor(3);
+        let mut cursor = account.cursor();
+
+        let result = evaluate_integer_add_subtract_v2(
+            &left,
+            &right,
+            false,
+            None,
+            &mut cursor,
+            EventDescriptor {
+                kind: EventKind::Span,
+                stream_ordinal: 4,
+                phase_block: None,
+                locus: EventLocus::Settlement(v2_location()),
+            },
+        )
+        .expect("all capacity and compute blocks admitted");
+        assert_eq!(result, expected);
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(3));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+
+        let mut account = v2_add_bulk_cursor(2);
+        let mut cursor = account.cursor();
+        assert!(matches!(
+            evaluate_integer_add_subtract_v2(
+                &left,
+                &right,
+                false,
+                None,
+                &mut cursor,
+                EventDescriptor {
+                    kind: EventKind::Span,
+                    stream_ordinal: 4,
+                    phase_block: None,
+                    locus: EventLocus::Settlement(v2_location()),
+                },
+            ),
+            Err(IntegerV2Error::Preflight(PreflightStop::Denied(_)))
+        ));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(2));
+        assert_eq!(cursor.pending().phase_block, Some(1));
     }
 
     #[test]

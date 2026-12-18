@@ -43,6 +43,12 @@ pub enum BulkPhase {
     MultiplyFinish,
     /// Rational greatest-common-divisor envelope.
     RationalGcd,
+    /// Additional result capacity for integer addition or subtraction.
+    IntegerArithmeticCapacity,
+    /// Size-derived integer addition/subtraction reference work.
+    IntegerArithmeticCompute,
+    /// Size-derived integer comparison reference work.
+    IntegerComparison,
     /// Pinned Unicode text-normalization envelope.
     TextNormalize,
 }
