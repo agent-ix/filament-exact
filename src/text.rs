@@ -579,8 +579,7 @@ pub fn admit_text_v2(
     let profile = text_type.profile;
     let input = payload.as_str();
     let input_bytes = u64::try_from(input.len()).map_err(|_| TextV2Error::SizeOverflow)?;
-    let input_scalars =
-        u64::try_from(input.chars().count()).map_err(|_| TextV2Error::SizeOverflow)?;
+    let input_scalars = text_scalar_census(input, cursor)?;
     let normalization = profile.normalization();
     let normalized_bound = if normalization.is_some() {
         input_bytes
@@ -612,10 +611,7 @@ pub fn admit_text_v2(
             .checked_add(normalized_bound)
             .and_then(|sum| sum.checked_add(1))
             .ok_or(TextV2Error::SizeOverflow)?;
-        let compute = 32_u64
-            .checked_mul(length)
-            .and_then(|value| value.checked_mul(length))
-            .ok_or(TextV2Error::SizeOverflow)?;
+        let compute = text_compute_envelope(length)?;
         (capacity, compute)
     } else {
         (0, 0)
@@ -811,12 +807,7 @@ pub fn admit_text_v2(
             target: *text_type,
         }));
     }
-    let output_bytes = normalized.iter().try_fold(0_u64, |bytes, scalar| {
-        let scalar = char::from_u32(scalar.scalar).ok_or(TextV2Error::EnvelopeExceeded)?;
-        bytes
-            .checked_add(u64::try_from(scalar.len_utf8()).map_err(|_| TextV2Error::SizeOverflow)?)
-            .ok_or(TextV2Error::SizeOverflow)
-    })?;
+    let output_bytes = text_output_byte_census(&normalized, cursor)?;
     let token = match cursor.preflight(GrantRequest {
         event: cursor.pending().clone(),
         next_pending,
@@ -854,6 +845,64 @@ pub fn admit_text_v2(
         retained: Some(retained),
         scalar_count: output_scalars,
     }))
+}
+
+/// Count validated input scalars with cancellation polls at entry and after
+/// each bounded batch. Polls are physical checks and do not debit W.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
+fn text_scalar_census(input: &str, cursor: &mut Cursor<'_>) -> Result<u64, TextV2Error> {
+    if cursor.observe_cancellation().is_some() {
+        return Err(TextV2Error::CancellationObserved);
+    }
+    let mut count = 0_u64;
+    let mut since_poll = 0_u16;
+    for _scalar in input.chars() {
+        count = count.checked_add(1).ok_or(TextV2Error::SizeOverflow)?;
+        since_poll += 1;
+        if since_poll == 256 {
+            if cursor.observe_cancellation().is_some() {
+                return Err(TextV2Error::CancellationObserved);
+            }
+            since_poll = 0;
+        }
+    }
+    Ok(count)
+}
+
+/// Count normalized UTF-8 bytes with cancellation polls at entry and after
+/// each bounded batch, before result projection is admitted.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
+fn text_output_byte_census(
+    normalized: &[crate::native_text::NormalizedScalar],
+    cursor: &mut Cursor<'_>,
+) -> Result<u64, TextV2Error> {
+    if cursor.observe_cancellation().is_some() {
+        return Err(TextV2Error::CancellationObserved);
+    }
+    let mut bytes = 0_u64;
+    let mut since_poll = 0_u16;
+    for scalar in normalized {
+        let scalar = char::from_u32(scalar.scalar).ok_or(TextV2Error::EnvelopeExceeded)?;
+        bytes = bytes
+            .checked_add(u64::try_from(scalar.len_utf8()).map_err(|_| TextV2Error::SizeOverflow)?)
+            .ok_or(TextV2Error::SizeOverflow)?;
+        since_poll += 1;
+        if since_poll == 256 {
+            if cursor.observe_cancellation().is_some() {
+                return Err(TextV2Error::CancellationObserved);
+            }
+            since_poll = 0;
+        }
+    }
+    Ok(bytes)
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
+fn text_compute_envelope(length: u64) -> Result<u64, TextV2Error> {
+    32_u64
+        .checked_mul(length)
+        .and_then(|value| value.checked_mul(length))
+        .ok_or(TextV2Error::SizeOverflow)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
@@ -1682,6 +1731,41 @@ mod tests {
             phase_block: None,
             locus: crate::accounting_v2::EventLocus::RoutePosition { route: 42, ordinal },
         }
+    }
+
+    #[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
+    #[test]
+    fn text_v2_normalization_envelope_boundaries_round_to_fixed_blocks() {
+        assert_eq!(text_compute_envelope(2).unwrap(), 128);
+        assert_eq!(text_compute_envelope(2).unwrap().div_ceil(256), 1);
+        assert_eq!(text_compute_envelope(3).unwrap(), 288);
+        assert_eq!(text_compute_envelope(3).unwrap().div_ceil(256), 2);
+
+        assert_eq!(text_capacity_bound(16).unwrap().div_ceil(512), 1);
+        assert_eq!(text_capacity_bound(17).unwrap().div_ceil(512), 2);
+    }
+
+    #[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
+    #[test]
+    fn text_v2_cancellation_is_polled_before_input_and_output_censuses() {
+        let input = TextPayload::from_utf8(&alloc::vec![b'a'; 1024]).expect("valid UTF-8");
+        let target = TextType::new(0, 1024, TextProfile::UnicodeScalars).unwrap();
+        let cancel = crate::Cancel::new();
+        cancel.cancel(crate::CancelCause::Requested);
+        let mut account = v2_text_account(0, 1, 0, 1024, 1024, 1024).with_cancel(cancel);
+        let mut cursor = account.cursor();
+
+        assert!(matches!(
+            admit_text_v2(input, &target, &mut cursor, v2_text_next(1)),
+            Err(TextV2Error::CancellationObserved)
+        ));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+        assert_eq!(cursor.pending().stream_ordinal, 0);
+        assert!(matches!(
+            text_output_byte_census(&[], &mut cursor),
+            Err(TextV2Error::CancellationObserved)
+        ));
     }
 
     #[derive(Default)]
