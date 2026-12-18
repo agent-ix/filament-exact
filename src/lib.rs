@@ -316,7 +316,10 @@ pub use numeric::{
     retain_boolean_with_funding, ArithmeticOperator, BooleanConnective, DivisionV2Error,
     IntegerArithmetic, IntegerV2Error, OrderedOperands, OrderingOperator, RationalArithmetic,
 };
-pub use integer_pow::{evaluate_integer_pow_v2, IntegerPowV2Error};
+pub use integer_pow::{
+    evaluate_integer_pow10_unretained_v2, evaluate_integer_pow_unretained_v2,
+    evaluate_integer_pow_v2, IntegerPowV2Error,
+};
 pub use numeric_order::{order_numbers_v2, order_numbers_v2_first_event, OrderNumbersV2Error};
 pub use numeric_membership::{NumericMembershipFailure, NumericMembershipOperand};
 pub use numeric_type_equality::{NumericTypeEndpoint, NumericTypeEqualityFailure};

@@ -63,10 +63,63 @@ pub enum IntegerPowV2Error {
 
 /// `base ^ |exponent|` through the caller's accounting cursor.
 ///
+/// This is [`evaluate_integer_pow_unretained_v2`] followed by one
+/// `ResultRetention` (R) grant for the kernel-created integer, so the two
+/// entries share one accounting and differ only by that last event.
+///
 /// # Event stream
 ///
 /// The cursor's pending event must be a `ScalarSize` event (S). The operation
-/// then consumes, in order:
+/// consumes, in order, the events of [`evaluate_integer_pow_unretained_v2`]
+/// (its items 1 to 4: S, the bulk grants, the kernel, the optional domain S),
+/// then:
+///
+/// 5. `ResultRetention` (R): results 1, W 0, P 0, for the kernel-created
+///    integer, as division does. A denied R returns the stop with no value
+///    and leaves every earlier grant paid. Trivial results pay it too.
+///
+/// `pending_for(n)` is called once, for the descriptor of stream
+/// ordinal `n` that follows the R event; every event inside the
+/// operation uses a descriptor the operation builds itself, with the locus of
+/// the pending event it started from.
+///
+/// The reference envelope and the size gate are documented on
+/// [`evaluate_integer_pow_unretained_v2`].
+#[implements("FR-418-AC-2")]
+#[doc(hidden)]
+pub fn evaluate_integer_pow_v2(
+    base: &Integer,
+    exponent: &Integer,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    mut pending_for: impl FnMut(u64) -> EventDescriptor,
+) -> Result<Integer, IntegerPowV2Error> {
+    evaluate_with_kernel(
+        base,
+        exponent,
+        bound,
+        cursor,
+        &mut pending_for,
+        || {},
+        |reservation, exponent| square_and_multiply(base, exponent, reservation),
+    )
+}
+
+/// `base ^ |exponent|` through the caller's accounting cursor, without
+/// retaining the result.
+///
+/// A composed operation (a decimal rescale, a power-of-ten multiply) admits
+/// several integer intermediates on one cursor and retains only its own final
+/// value, once. This entry makes every grant of [`evaluate_integer_pow_v2`]
+/// except the final `ResultRetention`, so the intermediate consumes no result
+/// unit.
+///
+/// # Pending-event contract
+///
+/// The cursor's pending event must be a `ScalarSize` event (S), the
+/// operation's first event. Otherwise the call is
+/// [`IntegerPowV2Error::CursorMismatch`] and nothing is granted. The
+/// operation then consumes, in order:
 ///
 /// 1. `ScalarSize` (S): `IntegerBits` high-water `bits(|base|^|exponent|)`
 ///    from [`Integer::power_product_bits`], saturated at `u64::MAX`, and
@@ -76,14 +129,18 @@ pub enum IntegerPowV2Error {
 /// 4. With `bound`: `ScalarSize` (S) `ValueOccurrences` 3, checked after the
 ///    value exists. A result outside `bound` returns
 ///    [`IntegerPowV2Error::DomainRefused`] without committing this event.
-/// 5. `ResultRetention` (R): results 1, W 0, P 0, for the kernel-created
-///    integer, as division does. A denied R returns the stop with no value
-///    and leaves every earlier grant paid. Trivial results pay it too.
 ///
-/// `pending_for(n)` is called once, for the descriptor of stream
-/// ordinal `n` that follows the R event; every event inside the
-/// operation uses a descriptor the operation builds itself, with the locus of
-/// the pending event it started from.
+/// The last grant is the last bulk block of item 2 when the power is bulk and
+/// has no `bound`, the domain S of item 4 when there is a `bound`, and
+/// otherwise the first S of item 1 (an ordinary power has no W). That grant
+/// advances the cursor to `pending_for(n)`, called once, where `n` is the
+/// stream ordinal after the last grant. The owner continues from that event:
+/// its next operation's S, or its own result retention. Every earlier event
+/// inside the operation uses a descriptor the operation builds itself, with
+/// the locus of the pending event it started from. After a
+/// [`IntegerPowV2Error::DomainRefused`] or a failed or cancelled kernel the
+/// cursor is at the event the failed step was to leave, as in
+/// [`evaluate_integer_pow_v2`].
 ///
 /// # Reference envelope
 ///
@@ -125,14 +182,14 @@ pub enum IntegerPowV2Error {
 /// sizes and a bracketing precision, never the power itself.
 #[implements("FR-418-AC-2")]
 #[doc(hidden)]
-pub fn evaluate_integer_pow_v2(
+pub fn evaluate_integer_pow_unretained_v2(
     base: &Integer,
     exponent: &Integer,
     bound: Option<&IntegerInterval>,
     cursor: &mut Cursor<'_>,
     mut pending_for: impl FnMut(u64) -> EventDescriptor,
 ) -> Result<Integer, IntegerPowV2Error> {
-    evaluate_with_kernel(
+    evaluate_unretained_with_kernel(
         base,
         exponent,
         bound,
@@ -140,6 +197,31 @@ pub fn evaluate_integer_pow_v2(
         &mut pending_for,
         || {},
         |reservation, exponent| square_and_multiply(base, exponent, reservation),
+    )
+}
+
+/// `10 ^ exponent` through the caller's accounting cursor, without retaining
+/// the result: [`evaluate_integer_pow_unretained_v2`] with base ten and the
+/// decimal scale as the exponent, with the same pending-event contract and
+/// error.
+///
+/// The first S carries `bits(10^exponent)`, which equals
+/// [`crate::power_of_ten_bits`]`(exponent)`, the `SB` term of a decimal
+/// `sbits` size, so the caller's size model and this admission agree.
+#[implements("FR-418-AC-2")]
+#[doc(hidden)]
+pub fn evaluate_integer_pow10_unretained_v2(
+    exponent: u64,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    pending_for: impl FnMut(u64) -> EventDescriptor,
+) -> Result<Integer, IntegerPowV2Error> {
+    evaluate_integer_pow_unretained_v2(
+        &Integer::from(10_i64),
+        &Integer::from(exponent),
+        bound,
+        cursor,
+        pending_for,
     )
 }
 
@@ -335,7 +417,39 @@ fn grant(
     commit(cursor, token)
 }
 
+/// The retaining power: the unretained core, then one `ResultRetention`.
 fn evaluate_with_kernel<F: FnMut(u64) -> EventDescriptor>(
+    base: &Integer,
+    exponent: &Integer,
+    bound: Option<&IntegerInterval>,
+    cursor: &mut Cursor<'_>,
+    pending_for: &mut F,
+    before_kernel: impl FnOnce(),
+    kernel: impl FnOnce(&mut PhysicalReservation<'_, '_>, u64) -> Result<Integer, IntegerReserveError>,
+) -> Result<Integer, IntegerPowV2Error> {
+    let locus = cursor.pending().locus.clone();
+    let mut retention_pending = |stream_ordinal| EventDescriptor {
+        kind: EventKind::ResultRetention,
+        stream_ordinal,
+        phase_block: None,
+        locus: locus.clone(),
+    };
+    let result = evaluate_unretained_with_kernel(
+        base,
+        exponent,
+        bound,
+        cursor,
+        &mut retention_pending,
+        before_kernel,
+        kernel,
+    )?;
+    let following = next_pending(cursor, None, pending_for)?;
+    grant(cursor, 0, 1, Vec::new(), following)?;
+    Ok(result)
+}
+
+/// The power up to its last grant; `pending_for` names the event after it.
+fn evaluate_unretained_with_kernel<F: FnMut(u64) -> EventDescriptor>(
     base: &Integer,
     exponent: &Integer,
     bound: Option<&IntegerInterval>,
@@ -363,10 +477,9 @@ fn evaluate_with_kernel<F: FnMut(u64) -> EventDescriptor>(
         Some(_) => Some(Envelope::default()),
         None => exponent_value.and_then(|value| Envelope::of(base.magnitude_bits(), value)),
     };
-    let after_kernel: Upcoming = Some(match bound {
-        Some(_) => (EventKind::ScalarSize, None),
-        None => (EventKind::ResultRetention, None),
-    });
+    // Past the kernel only the domain S is the operation's own event; the
+    // event after the last grant is the caller's.
+    let after_kernel: Upcoming = bound.map(|_| (EventKind::ScalarSize, None));
     // An overflowed envelope is bulk by size, so the first S names its start.
     let overflow_start: Upcoming = Some((
         EventKind::BulkCapacity(BulkPhase::MultiplyCapacity),
@@ -435,11 +548,7 @@ fn evaluate_with_kernel<F: FnMut(u64) -> EventDescriptor>(
     };
 
     if let Some(interval) = bound {
-        let following = next_pending(
-            cursor,
-            Some((EventKind::ResultRetention, None)),
-            pending_for,
-        )?;
+        let following = next_pending(cursor, None, pending_for)?;
         let token = preflight(
             cursor,
             0,
@@ -455,8 +564,6 @@ fn evaluate_with_kernel<F: FnMut(u64) -> EventDescriptor>(
         }
         commit(cursor, token)?;
     }
-    let following = next_pending(cursor, None, pending_for)?;
-    grant(cursor, 0, 1, Vec::new(), following)?;
     Ok(result)
 }
 
