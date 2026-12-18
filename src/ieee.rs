@@ -823,8 +823,9 @@ pub fn evaluate_ieee_v2<'a, O: Into<IeeeOperand<'a>>>(
     if cancelled {
         return Err(IeeeV2Error::CancellationObserved);
     }
-    let result = match result {
-        Ok(result) => crate::scalar_funding::finish(result),
+    let result = match crate::scalar_funding::split(result) {
+        Ok(Ok(result)) => Outcome::Completed(result),
+        Ok(Err(stop)) => Outcome::from_stop(stop),
         Err(error) => return Err(IeeeV2Error::Kernel(error)),
     };
     if !matches!(&result, Outcome::Completed(_)) {
