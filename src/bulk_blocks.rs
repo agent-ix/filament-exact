@@ -7,6 +7,12 @@
 //! inclusive for the ordinary treatment. A bulk envelope is charged one W per
 //! started 512 bytes of its full capacity and one W per started block of 256
 //! updates; an ordinary envelope is charged none.
+//!
+//! The byte bound decides alone only where the capacity is smaller than the
+//! update count: a copy (`4 * limbs` bytes for `limbs` updates) is ordinary at
+//! exactly 512 bytes and bulk at 516. For the digit census, the multiply, the
+//! linear arithmetic and the power pair, every envelope of 512 bytes already
+//! exceeds 256 updates, so their byte bound never changes a schedule.
 
 /// Updates one compute block grants.
 pub(crate) const COMPUTE_BLOCK_UPDATES: u64 = 256;
