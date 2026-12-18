@@ -22,6 +22,10 @@ use core::cmp::Ordering;
 use ix_trace_rs::implements;
 
 use crate::accounting::{Charge, ChargePoint, LimitKind, Meter, UnitsCharge};
+use crate::accounting_v2::{
+    AdmissionResult, Cursor, EventDescriptor, GrantRequest, PreflightOutcome, PreflightStop,
+    SizeIncrement,
+};
 use crate::comparison::{IllTyped, IllTypedCause};
 use crate::decimal::{Decimal, RoundingMode};
 use crate::integer::{Integer, NonZeroInteger};
@@ -35,6 +39,16 @@ use vstd::prelude::*;
 
 /// The IEEE profile definition identity.
 pub const IEEE_DEFINITION: &str = "filament.value.ieee754-2019-default/v1";
+
+/// A caller-cursor IEEE operation stopped before producing its result.
+#[doc(hidden)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum IeeeV2Error {
+    /// Pre-route cancellation or semantic-size checks stopped execution.
+    Preflight(PreflightStop),
+    /// Result-retention admission or cancellation stopped execution.
+    Admission(AdmissionResult),
+}
 
 /// A declared `Float32[mode]`/`Float64[mode]` type: the interchange width and
 /// the rounding spelling that is part of the type (QSpec FR-322 pins
@@ -772,6 +786,62 @@ pub fn compare_ieee<'a>(
     })
 }
 
+/// Compare same-width IEEE values through the caller's coarse accounting
+/// cursor. Comparison is fixed-width and adds no work debit.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub fn compare_ieee_v2<'a>(
+    comparison: IeeeComparison,
+    left: impl Into<IeeeOperand<'a>>,
+    right: impl Into<IeeeOperand<'a>>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+) -> Result<Result<Outcome<bool>, IllTyped>, IeeeV2Error> {
+    let (left, right) = match (ieee_operand(left), ieee_operand(right)) {
+        (Ok(left), Ok(right)) => (left, right),
+        (Err(error), _) | (_, Err(error)) => return Ok(Err(error)),
+    };
+    let width = match same_width(left, &[right]) {
+        Ok(width) => width,
+        Err(error) => return Ok(Err(error)),
+    };
+    let token = match cursor.preflight(GrantRequest {
+        event: cursor.pending().clone(),
+        next_pending,
+        work: 0,
+        results: 1,
+        projection: 0,
+        sizes: alloc::vec![
+            SizeIncrement {
+                kind: LimitKind::IntegerBits,
+                amount: width_bits(width),
+            },
+            SizeIncrement {
+                kind: LimitKind::ValueOccurrences,
+                amount: 2,
+            },
+        ],
+    }) {
+        PreflightOutcome::Ready(token) => token,
+        PreflightOutcome::Stopped(stopped) => return Err(IeeeV2Error::Preflight(stopped)),
+    };
+    let value = match comparison {
+        IeeeComparison::NumericEqual => match (decode(left), decode(right)) {
+            (Class::Nan { .. }, _) | (_, Class::Nan { .. }) => false,
+            (Class::Zero { .. }, Class::Zero { .. }) => true,
+            (Class::Infinite { .. } | Class::Zero { .. } | Class::Finite(_), _) => {
+                left.bits == right.bits
+            }
+        },
+        IeeeComparison::TotalOrder => left.total_order_key() <= right.total_order_key(),
+        IeeeComparison::BitIdentical => left.bits == right.bits,
+    };
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => Ok(Ok(Outcome::Completed(value))),
+        stopped => Err(IeeeV2Error::Admission(stopped)),
+    }
+}
+
 /// Compare IEEE values using original Meter and caller funding, preserving
 /// the existing ill-typed result independently from caller refusal.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -896,7 +966,7 @@ fn to_exact<E>(
     funding.work(1)?;
     let exact = match decode(value) {
         Class::Nan { .. } | Class::Infinite { .. } => {
-            return Err(Stop::Undefined(Undefined::IeeeNotFinite).into())
+            return Err(Stop::Undefined(Undefined::IeeeNotFinite).into());
         }
         Class::Zero { negative } => {
             charge_exact_result(meter, 1, funding)?;
@@ -1067,11 +1137,7 @@ impl Format {
     }
 
     fn sign(self, negative: bool) -> u64 {
-        if negative {
-            self.sign_mask()
-        } else {
-            0
-        }
+        if negative { self.sign_mask() } else { 0 }
     }
 
     fn infinity(self, negative: bool) -> u64 {
@@ -1544,7 +1610,7 @@ fn plan_fma(format: Format, a: Operand, b: Operand, c: Operand) -> Plan {
     let product_infinite = match (a, b) {
         (Operand::Infinite { .. }, Operand::Zero { .. })
         | (Operand::Zero { .. }, Operand::Infinite { .. }) => {
-            return Plan::Classified(Classified::invalid(format))
+            return Plan::Classified(Classified::invalid(format));
         }
         (Operand::Infinite { .. }, _) | (_, Operand::Infinite { .. }) => true,
         _ => false,
@@ -2071,6 +2137,35 @@ mod tests {
     use super::*;
     use crate::accounting::ScalarLimits;
     use crate::integer::Integer;
+    use ix_trace_rs::trace;
+
+    fn v2_ieee_account(results: u64) -> crate::accounting_v2::SelectedAccount {
+        crate::accounting_v2::SelectedAccount::new(
+            ScalarLimits {
+                integer_bits: 64,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: 2,
+                work_units: 0,
+                result_units: results,
+                projection_bytes: u64::MAX,
+            },
+            EventDescriptor {
+                kind: crate::accounting_v2::EventKind::ResultRetention,
+                stream_ordinal: 0,
+                phase_block: None,
+                locus: crate::accounting_v2::EventLocus::RoutePosition {
+                    route: 7,
+                    ordinal: 0,
+                },
+            },
+        )
+        .expect("valid IEEE result event")
+    }
 
     fn generous_meter() -> Meter {
         Meter::new(ScalarLimits {
@@ -2130,6 +2225,59 @@ mod tests {
 
         let one32 = IeeeValue::binary32(0x3f80_0000);
         assert!(compare_ieee(IeeeComparison::NumericEqual, one64, one32, &mut meter).is_err());
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn compare_ieee_v2_uses_only_size_and_result_admission() {
+        let one = IeeeValue::binary64(0x3ff0_0000_0000_0000);
+        let mut account = v2_ieee_account(1);
+        let mut cursor = account.cursor();
+        let result = compare_ieee_v2(
+            IeeeComparison::NumericEqual,
+            one,
+            one,
+            &mut cursor,
+            EventDescriptor {
+                kind: crate::accounting_v2::EventKind::Span,
+                stream_ordinal: 1,
+                phase_block: None,
+                locus: crate::accounting_v2::EventLocus::RoutePosition {
+                    route: 7,
+                    ordinal: 1,
+                },
+            },
+        )
+        .expect("same-width comparison");
+        assert_eq!(result.unwrap().completed(), Some(true));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::IntegerBits), Some(64));
+        assert_eq!(
+            cursor.snapshot().consumed(LimitKind::ValueOccurrences),
+            Some(2)
+        );
+
+        let mut account = v2_ieee_account(0);
+        let mut cursor = account.cursor();
+        assert!(matches!(
+            compare_ieee_v2(
+                IeeeComparison::BitIdentical,
+                one,
+                one,
+                &mut cursor,
+                EventDescriptor {
+                    kind: crate::accounting_v2::EventKind::Span,
+                    stream_ordinal: 1,
+                    phase_block: None,
+                    locus: crate::accounting_v2::EventLocus::RoutePosition {
+                        route: 7,
+                        ordinal: 1,
+                    },
+                },
+            ),
+            Err(IeeeV2Error::Admission(AdmissionResult::Denied(_)))
+        ));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
     }
 
     /// Explicitly converting binary64 `1.0` to binary32
@@ -2209,9 +2357,9 @@ mod rational_target_ieee {
     use std::sync::Mutex;
 
     use crate::{
-        ieee_to_exact, Cancel, CancelCause, Charge, ChargePoint, IeeeExact, IeeeExactLoss,
-        IeeeValue, Incomplete, InjectedDenial, Integer, IntegerInterval, LimitKind, Meter, Outcome,
-        Rational, RationalDomain, Refusal, ScalarLimits, Undefined,
+        Cancel, CancelCause, Charge, ChargePoint, IeeeExact, IeeeExactLoss, IeeeValue, Incomplete,
+        InjectedDenial, Integer, IntegerInterval, LimitKind, Meter, Outcome, Rational,
+        RationalDomain, Refusal, ScalarLimits, Undefined, ieee_to_exact,
     };
 
     const POINTS: [ChargePoint; 3] = [
