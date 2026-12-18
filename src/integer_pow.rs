@@ -463,3 +463,479 @@ impl Reservation for PhysicalReservation<'_, '_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use core::cell::Cell;
+
+    use ix_trace_rs::trace;
+
+    use super::*;
+    use crate::accounting::ScalarLimits;
+    use crate::accounting_v2::{Counter, EventLocus, PreflightStop, SelectedAccount};
+    use crate::cancel::{Cancel, CancelCause};
+    use crate::location::{Location, Origin, Role};
+    use crate::node::NodeKey;
+
+    /// `2^32 - 1`: one full limb, so `limbs(k) = k` in the envelope.
+    const FULL_LIMB: i64 = 4_294_967_295;
+
+    fn limits(work: u64) -> ScalarLimits {
+        ScalarLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+            work_units: work,
+            result_units: u64::MAX,
+            projection_bytes: u64::MAX,
+        }
+    }
+
+    fn location() -> Location {
+        Location::new(
+            NodeKey::fixture(1),
+            Origin::new(Role::from("expression"), 0),
+        )
+    }
+
+    fn account(limits: ScalarLimits) -> SelectedAccount {
+        SelectedAccount::new(
+            limits,
+            EventDescriptor {
+                kind: EventKind::ScalarSize,
+                stream_ordinal: 0,
+                phase_block: None,
+                locus: EventLocus::Checked(location()),
+            },
+        )
+        .expect("a ScalarSize event has no phase block")
+    }
+
+    fn span(ordinal: u64) -> EventDescriptor {
+        EventDescriptor {
+            kind: EventKind::Span,
+            stream_ordinal: ordinal,
+            phase_block: None,
+            locus: EventLocus::Checked(location()),
+        }
+    }
+
+    fn integer(value: i64) -> Integer {
+        Integer::from(value)
+    }
+
+    fn work(cursor: &Cursor<'_>) -> u64 {
+        cursor.snapshot().consumed(LimitKind::WorkUnits).unwrap()
+    }
+
+    /// Blocks per phase (capacity, initialization, cross-product, finish) of
+    /// each multiply step of `(2^32-1)^45`, worked by hand from the
+    /// left-to-right chain k = 1, 2, 4, 5, 10, 11, 22, 44, 45 with
+    /// `limbs(k) = k`: operands (1,1) (2,2) (4,1) (5,5) (10,1) (11,11)
+    /// (22,22) (44,1). Only (22,22) has A = 45 and X = 484 > 256.
+    const POWER_45_STEPS: [[u64; 4]; 8] = [
+        [1, 1, 1, 1],
+        [1, 1, 1, 1],
+        [1, 1, 1, 1],
+        [1, 1, 1, 1],
+        [1, 1, 1, 1],
+        [1, 1, 1, 1],
+        [1, 1, 2, 1],
+        [1, 1, 1, 1],
+    ];
+    /// 7 steps of four blocks and one of five.
+    const POWER_45_WORK: u64 = 33;
+    /// `bits((2^32-1)^45)`: `45 * 32`, since `(1 - 2^-32)^45` stays above one half.
+    const POWER_45_BITS: u64 = 1_440;
+
+    fn power_45_events() -> Vec<(EventKind, u64)> {
+        let phases = [
+            EventKind::BulkCapacity(BulkPhase::MultiplyCapacity),
+            EventKind::BulkCompute(BulkPhase::MultiplyInitialization),
+            EventKind::BulkCompute(BulkPhase::MultiplyCrossProduct),
+            EventKind::BulkCompute(BulkPhase::MultiplyFinish),
+        ];
+        let mut events = Vec::new();
+        for step in POWER_45_STEPS {
+            for (kind, blocks) in phases.into_iter().zip(step) {
+                events.extend((0..blocks).map(|block| (kind, block)));
+            }
+        }
+        events
+    }
+
+    fn pow(
+        base: &Integer,
+        exponent: &Integer,
+        bound: Option<&IntegerInterval>,
+        limits: ScalarLimits,
+    ) -> (Result<Integer, IntegerPowV2Error>, SelectedAccount) {
+        let mut account = account(limits);
+        let result = evaluate_integer_pow_v2(base, exponent, bound, &mut account.cursor(), span);
+        (result, account)
+    }
+
+    #[test]
+    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    fn small_pow_is_ordinary_and_pays_no_work() {
+        let (result, mut account) = pow(&integer(3), &integer(5), None, limits(0));
+        let cursor = account.cursor();
+        assert_eq!(result.unwrap(), integer(243));
+        assert_eq!(work(&cursor), 0);
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::IntegerBits), Some(8));
+        assert_eq!(
+            cursor.snapshot().consumed(LimitKind::ValueOccurrences),
+            Some(2)
+        );
+        assert_eq!(cursor.pending(), &span(1));
+    }
+
+    #[test]
+    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    fn trivial_exponents_and_bases_cost_like_ordinary_operations() {
+        let huge = Integer::from(10_i128.pow(30) + 1);
+        let huge_even = Integer::from(10_i128.pow(30));
+        let cases = [
+            (integer(7), integer(0), integer(1)),
+            (integer(0), integer(0), integer(1)),
+            (integer(-7), integer(0), integer(1)),
+            (integer(0), integer(5), integer(0)),
+            (integer(0), huge.clone(), integer(0)),
+            (integer(1), huge.clone(), integer(1)),
+            (integer(-1), huge, integer(-1)),
+            (integer(-1), huge_even, integer(1)),
+            (integer(-1), integer(-3), integer(-1)),
+            (integer(-1), integer(4), integer(1)),
+        ];
+        for (base, exponent, expected) in cases {
+            let (result, mut account) = pow(&base, &exponent, None, limits(0));
+            let cursor = account.cursor();
+            assert_eq!(result.unwrap(), expected);
+            assert_eq!(work(&cursor), 0);
+            assert_eq!(cursor.snapshot().consumed(LimitKind::IntegerBits), Some(1));
+            assert_eq!(cursor.pending(), &span(1));
+        }
+    }
+
+    #[test]
+    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    fn negative_base_takes_the_sign_of_the_exponent_parity() {
+        for (base, exponent, expected) in [
+            (-3, 5, -243),
+            (-3, 4, 81),
+            (-3, -5, -243),
+            (-2, 1, -2),
+            (5, 1, 5),
+        ] {
+            let (result, _) = pow(&integer(base), &integer(exponent), None, limits(0));
+            assert_eq!(result.unwrap(), integer(expected));
+        }
+    }
+
+    #[test]
+    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    fn values_equal_the_unmetered_reference() {
+        let wide = Integer::from(-(10_i128.pow(30)) - 7);
+        let cases = [
+            (integer(FULL_LIMB), integer(45)),
+            (integer(FULL_LIMB), integer(-45)),
+            (integer(-FULL_LIMB), integer(46)),
+            (integer(-FULL_LIMB), integer(47)),
+            (wide, integer(37)),
+            (integer(2), integer(1000)),
+            (integer(-3), integer(200)),
+            (integer(10), integer(64)),
+            (integer(i64::MIN), integer(3)),
+            (integer(7), integer(1)),
+        ];
+        for (base, exponent) in cases {
+            let (result, _) = pow(&base, &exponent, None, limits(u64::MAX));
+            assert_eq!(result.unwrap(), base.pow(&exponent));
+        }
+    }
+
+    #[test]
+    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    fn last_ordinary_and_first_bulk_powers_pay_zero_and_hand_counted_work() {
+        // e = 18: operands (1,1) (2,2) (4,4) (8,1) (9,9) total 202 updates,
+        // 184 bytes: ordinary. e = 19 adds (18,1): 202 + 58 = 260 updates:
+        // bulk, six steps of one block per phase = 24 W.
+        let base = integer(FULL_LIMB);
+        let (last_ordinary, mut account) = pow(&base, &integer(18), None, limits(0));
+        assert_eq!(last_ordinary.unwrap(), base.pow(&integer(18)));
+        assert_eq!(work(&account.cursor()), 0);
+        assert_eq!(account.cursor().pending(), &span(1));
+
+        let (first_bulk, mut account) = pow(&base, &integer(19), None, limits(24));
+        assert_eq!(first_bulk.unwrap(), base.pow(&integer(19)));
+        assert_eq!(work(&account.cursor()), 24);
+        assert_eq!(account.cursor().pending(), &span(25));
+
+        let (short, mut account) = pow(&base, &integer(19), None, limits(23));
+        assert!(matches!(
+            short,
+            Err(IntegerPowV2Error::Admission(AdmissionResult::Denied(_)))
+        ));
+        assert_eq!(work(&account.cursor()), 23);
+    }
+
+    #[test]
+    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    fn bulk_power_is_exact_and_one_short_at_every_phase() {
+        let base = integer(FULL_LIMB);
+        let exponent = integer(45);
+        let events = power_45_events();
+        assert_eq!(events.len() as u64, POWER_45_WORK);
+
+        let mut calls = Vec::new();
+        let mut exact = account(limits(POWER_45_WORK));
+        let result = evaluate_integer_pow_v2(&base, &exponent, None, &mut exact.cursor(), |n| {
+            calls.push(n);
+            span(n)
+        })
+        .unwrap();
+        assert_eq!(result, base.pow(&exponent));
+        assert_eq!(result.magnitude_bits(), POWER_45_BITS);
+        assert_eq!(work(&exact.cursor()), POWER_45_WORK);
+        assert_eq!(
+            exact.cursor().snapshot().consumed(LimitKind::IntegerBits),
+            Some(POWER_45_BITS)
+        );
+        assert_eq!(calls, [POWER_45_WORK + 1]);
+
+        // A limit of w denies the (w+1)-th W grant: stream ordinal w + 1, with
+        // exactly w paid and the denied slot still pending.
+        for (paid, (kind, block)) in events.iter().enumerate() {
+            let paid = paid as u64;
+            let (failure, mut account) = pow(&base, &exponent, None, limits(paid));
+            let Err(IntegerPowV2Error::Admission(AdmissionResult::Denied(denial))) = failure else {
+                panic!("limit {paid} must deny the grant");
+            };
+            assert_eq!(denial.event.kind, *kind, "limit {paid}");
+            assert_eq!(denial.event.phase_block, Some(*block), "limit {paid}");
+            assert_eq!(denial.event.stream_ordinal, paid + 1, "limit {paid}");
+            assert_eq!(denial.denied.counter, Counter::Work);
+            assert_eq!(denial.denied.limit, paid);
+            assert_eq!(denial.denied.consumed, paid);
+            assert_eq!(denial.denied.next, 1);
+            let cursor = account.cursor();
+            assert_eq!(work(&cursor), paid);
+            assert_eq!(cursor.pending().stream_ordinal, paid + 1);
+            assert_eq!(
+                cursor.snapshot().consumed(LimitKind::IntegerBits),
+                Some(POWER_45_BITS)
+            );
+        }
+    }
+
+    #[test]
+    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    fn oversized_result_is_denied_by_size_before_any_work() {
+        let base = integer(FULL_LIMB);
+        let exponent = integer(45);
+        let kernel_ran = Cell::new(false);
+        let mut short = limits(u64::MAX);
+        short.integer_bits = POWER_45_BITS - 1;
+        let mut denied = account(short);
+        let failure = evaluate_with_kernel(
+            &base,
+            &exponent,
+            None,
+            &mut denied.cursor(),
+            &mut span,
+            || kernel_ran.set(true),
+            |_, _| {
+                kernel_ran.set(true);
+                Ok(Integer::zero())
+            },
+        );
+        let Err(IntegerPowV2Error::Preflight(PreflightStop::Denied(denial))) = failure else {
+            panic!("an oversized result must be denied by the S check");
+        };
+        assert_eq!(denial.event.kind, EventKind::ScalarSize);
+        assert_eq!(denial.event.stream_ordinal, 0);
+        assert_eq!(denial.denied.counter, Counter::Size(LimitKind::IntegerBits));
+        assert_eq!(denial.denied.next, POWER_45_BITS);
+        assert!(!kernel_ran.get());
+        let cursor = denied.cursor();
+        assert_eq!(work(&cursor), 0);
+        assert_eq!(cursor.snapshot().consumed(LimitKind::IntegerBits), Some(0));
+        assert_eq!(cursor.pending().stream_ordinal, 0);
+
+        let mut exact = limits(POWER_45_WORK);
+        exact.integer_bits = POWER_45_BITS;
+        let (result, _) = pow(&base, &exponent, None, exact);
+        assert_eq!(result.unwrap(), base.pow(&exponent));
+    }
+
+    #[test]
+    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    fn a_result_beyond_any_host_size_is_denied_without_work() {
+        let mut bounded = limits(u64::MAX);
+        bounded.integer_bits = 1 << 30;
+        let exponent = Integer::from(10_i128.pow(30));
+        let (result, mut account) = pow(&integer(3), &exponent, None, bounded);
+        assert!(matches!(
+            result,
+            Err(IntegerPowV2Error::Preflight(PreflightStop::Denied(_)))
+        ));
+        assert_eq!(work(&account.cursor()), 0);
+
+        let mut unbounded = limits(u64::MAX);
+        unbounded.integer_bits = u64::MAX;
+        let (result, mut account) = pow(&integer(3), &exponent, None, unbounded);
+        assert_eq!(result, Err(IntegerPowV2Error::SizeOverflow));
+        assert_eq!(work(&account.cursor()), 0);
+    }
+
+    #[test]
+    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    fn cancellation_reports_the_pending_slot_at_every_stage() {
+        let base = integer(FULL_LIMB);
+        let exponent = integer(45);
+
+        // Before the first event.
+        let cancel = Cancel::new();
+        cancel.cancel(CancelCause::Requested);
+        let mut early = account(limits(POWER_45_WORK)).with_cancel(cancel);
+        let failure = evaluate_integer_pow_v2(&base, &exponent, None, &mut early.cursor(), span);
+        assert!(matches!(
+            failure,
+            Err(IntegerPowV2Error::Preflight(PreflightStop::Cancelled(_)))
+        ));
+        assert_eq!(work(&early.cursor()), 0);
+        assert_eq!(early.cursor().pending().stream_ordinal, 0);
+
+        // After the whole envelope is paid, before the kernel.
+        let cancel = Cancel::new();
+        let mut gate = account(limits(POWER_45_WORK)).with_cancel(cancel.clone());
+        let failure = evaluate_with_kernel(
+            &base,
+            &exponent,
+            None,
+            &mut gate.cursor(),
+            &mut span,
+            || cancel.cancel(CancelCause::Deadline),
+            |_, _| panic!("a cancelled operation must not start its kernel"),
+        );
+        assert_eq!(failure, Err(IntegerPowV2Error::CancellationObserved));
+        assert_eq!(work(&gate.cursor()), POWER_45_WORK);
+        assert_eq!(gate.cursor().pending(), &span(POWER_45_WORK + 1));
+
+        // Inside the kernel, observed at a bounded poll.
+        let cancel = Cancel::new();
+        let mut inside = account(limits(POWER_45_WORK)).with_cancel(cancel.clone());
+        let failure = evaluate_with_kernel(
+            &base,
+            &exponent,
+            None,
+            &mut inside.cursor(),
+            &mut span,
+            || {},
+            |reservation, exponent| {
+                cancel.cancel(CancelCause::Requested);
+                square_and_multiply(&base, exponent, reservation)
+            },
+        );
+        assert_eq!(failure, Err(IntegerPowV2Error::CancellationObserved));
+        assert_eq!(work(&inside.cursor()), POWER_45_WORK);
+        assert_eq!(inside.cursor().pending(), &span(POWER_45_WORK + 1));
+    }
+
+    #[test]
+    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    fn allocation_failure_is_typed_and_keeps_the_paid_grants() {
+        let mut account = account(limits(POWER_45_WORK));
+        let failure = evaluate_with_kernel(
+            &integer(FULL_LIMB),
+            &integer(45),
+            None,
+            &mut account.cursor(),
+            &mut span,
+            || {},
+            |_, _| Err(IntegerReserveError::Allocation { requested: 180 }),
+        );
+        assert_eq!(
+            failure,
+            Err(IntegerPowV2Error::Kernel(IntegerReserveError::Allocation {
+                requested: 180
+            }))
+        );
+        assert_eq!(work(&account.cursor()), POWER_45_WORK);
+        assert_eq!(account.cursor().pending(), &span(POWER_45_WORK + 1));
+    }
+
+    #[test]
+    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    fn bound_is_checked_by_size_and_a_returned_result_issues_no_retention() {
+        let bound = IntegerInterval::new(integer(0), integer(1_000)).unwrap();
+        let (inside, mut account) = pow(&integer(3), &integer(5), Some(&bound), limits(0));
+        assert_eq!(inside.unwrap(), integer(243));
+        let cursor = account.cursor();
+        assert_eq!(
+            cursor.snapshot().consumed(LimitKind::ValueOccurrences),
+            Some(3)
+        );
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+        assert_eq!(cursor.pending(), &span(2));
+
+        let (outside, mut account) = pow(&integer(3), &integer(7), Some(&bound), limits(0));
+        assert_eq!(outside, Err(IntegerPowV2Error::DomainRefused));
+        let cursor = account.cursor();
+        assert_eq!(
+            cursor.snapshot().consumed(LimitKind::ValueOccurrences),
+            Some(2)
+        );
+        assert_eq!(cursor.pending().stream_ordinal, 1);
+
+        let mut tight = limits(0);
+        tight.value_occurrences = 2;
+        let (denied, mut account) = pow(&integer(3), &integer(5), Some(&bound), tight);
+        let Err(IntegerPowV2Error::Preflight(PreflightStop::Denied(denial))) = denied else {
+            panic!("the domain S check must be denied by the occurrence limit");
+        };
+        assert_eq!(denial.event.kind, EventKind::ScalarSize);
+        assert_eq!(denial.event.stream_ordinal, 1);
+        assert_eq!(account.cursor().pending().stream_ordinal, 1);
+    }
+
+    #[test]
+    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    fn bulk_power_with_a_bound_pays_the_domain_check_after_the_kernel() {
+        let bound = IntegerInterval::new(integer(0), Integer::from(10_i128.pow(30))).unwrap();
+        let (outside, mut account) = pow(
+            &integer(FULL_LIMB),
+            &integer(45),
+            Some(&bound),
+            limits(POWER_45_WORK),
+        );
+        assert_eq!(outside, Err(IntegerPowV2Error::DomainRefused));
+        let cursor = account.cursor();
+        assert_eq!(work(&cursor), POWER_45_WORK);
+        assert_eq!(cursor.pending().kind, EventKind::ScalarSize);
+        assert_eq!(cursor.pending().stream_ordinal, POWER_45_WORK + 1);
+    }
+
+    #[test]
+    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    fn a_cursor_not_at_a_size_event_is_a_mismatch() {
+        let mut account = SelectedAccount::new(limits(0), span(0)).unwrap();
+        let failure =
+            evaluate_integer_pow_v2(&integer(2), &integer(3), None, &mut account.cursor(), span);
+        assert_eq!(
+            failure,
+            Err(IntegerPowV2Error::CursorMismatch {
+                expected: EventKind::ScalarSize,
+                expected_phase_block: None,
+                actual: EventKind::Span,
+                actual_phase_block: None,
+            })
+        );
+    }
+}
