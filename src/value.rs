@@ -48,7 +48,7 @@ use crate::clock_reference::ClockPlaceReference;
 use alloc::sync::Arc;
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::alloc::Layout;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::convert::Infallible;
 use core::fmt;
 use core::sync::atomic::AtomicUsize;
@@ -2321,6 +2321,7 @@ fn cursor_cancellation(cursor: &mut Cursor<'_>) -> Option<CancellationStatus> {
 fn order_rational_pairs_on_cursor<E>(
     pairs: &[(&Rational, &Rational)],
     shared: &RefCell<&mut Cursor<'_>>,
+    provider_owns_cursor: &Cell<bool>,
     next_pending: &mut impl FnMut(u64) -> EventDescriptor,
     funding: &mut crate::value_funding::Funding<'_, CursorFundingPolicy<E>>,
 ) -> Result<alloc::vec::Vec<core::cmp::Ordering>, CursorEvaluationError<E>> {
@@ -2339,12 +2340,15 @@ fn order_rational_pairs_on_cursor<E>(
         funding,
         failure: None,
     };
-    match crate::rational::order_pairs_unretained_v2(
+    let previous = provider_owns_cursor.replace(true);
+    let result = crate::rational::order_pairs_unretained_v2(
         pairs,
         &mut shared.borrow_mut(),
         terminal_pending,
         &mut reservation,
-    ) {
+    );
+    provider_owns_cursor.set(previous);
+    match result {
         Ok(orderings) => Ok(orderings),
         Err(crate::RationalV2Error::Kernel(crate::RationalReserveError::Reserve(error))) => {
             let funding_error = reservation
@@ -2393,6 +2397,35 @@ fn map_cursor_funding_error<E>(
         crate::ValueFundingError::Capacity { requested } => {
             CursorEvaluationError::Physical(crate::ValueFundingError::Capacity { requested })
         }
+    }
+}
+
+fn map_decimal_membership_error<E>(
+    error: crate::decimal::DecimalV2Error,
+) -> CursorEvaluationError<E> {
+    match error {
+        crate::decimal::DecimalV2Error::Preflight(stopped) => {
+            CursorEvaluationError::Preflight(stopped)
+        }
+        crate::decimal::DecimalV2Error::Admission(stopped) => {
+            CursorEvaluationError::Admission(stopped)
+        }
+        crate::decimal::DecimalV2Error::IntegerSeam(
+            crate::IntegerSeamV2Error::Preflight(stopped),
+        ) => CursorEvaluationError::Preflight(stopped),
+        crate::decimal::DecimalV2Error::IntegerSeam(
+            crate::IntegerSeamV2Error::Admission(stopped),
+        ) => CursorEvaluationError::Admission(stopped),
+        crate::decimal::DecimalV2Error::Physical(crate::ValueFundingError::Allocation {
+            requested,
+        }) => CursorEvaluationError::Physical(crate::ValueFundingError::Allocation { requested }),
+        crate::decimal::DecimalV2Error::Physical(crate::ValueFundingError::Capacity {
+            requested,
+        }) => CursorEvaluationError::Physical(crate::ValueFundingError::Capacity { requested }),
+        crate::decimal::DecimalV2Error::Physical(crate::ValueFundingError::Policy(never)) => {
+            match never {}
+        }
+        _ => CursorEvaluationError::SizeOverflow,
     }
 }
 
@@ -2528,15 +2561,13 @@ fn integer_compare_updates(bits: u64, comparisons: usize) -> Option<usize> {
 fn value_membership_envelope(
     declared: &ValueType,
     value: &Value,
-) -> Option<(usize, u64, u64)> {
+) -> Option<(usize, u64)> {
     let mut updates = 0_usize;
     let mut bits = 0_u64;
-    let mut unit_edges = 0_u64;
     let mut add_unit = |unit: &UnitId| -> Option<()> {
         let (work, unit_bits) = unit.comparison_work_bound()?;
         updates = updates.checked_add(work)?;
         bits = bits.max(unit_bits);
-        unit_edges = unit_edges.checked_add(u64::try_from(unit.comparison_census_count()).ok()?)?;
         Some(())
     };
     match (declared, value) {
@@ -2578,7 +2609,19 @@ fn value_membership_envelope(
         }
         _ => {}
     }
-    Some((updates, bits, unit_edges))
+    Some((updates, bits))
+}
+
+/// Census compound-unit edge counts without walking their cached term bounds.
+/// The S grant for these counts must precede `comparison_work_bound` scans.
+fn value_membership_unit_edges(declared: &ValueType, value: &Value) -> Option<u64> {
+    match (declared, value) {
+        (ValueType::Quantity(_), Value::Quantity(value))
+        | (ValueType::BoundedQuantity(_), Value::Quantity(value)) => {
+            u64::try_from(value.unit().comparison_census_count()).ok()
+        }
+        _ => Some(0),
+    }
 }
 
 fn preflight_type_node<E>(
@@ -2599,18 +2642,17 @@ fn preflight_type_node<E>(
             .ok_or(CursorEvaluationError::SizeOverflow)?,
         None => (0, 0),
     };
-    let actual_envelope = match actual_value {
-        Some(value) => {
-            value_membership_envelope(left, value).ok_or(CursorEvaluationError::SizeOverflow)?
-        }
-        None => (0, 0, 0),
+    let actual_unit_edges = match actual_value {
+        Some(value) => value_membership_unit_edges(left, value)
+            .ok_or(CursorEvaluationError::SizeOverflow)?,
+        None => 0,
     };
     let census_occurrences = left_occurrences
         .checked_add(right_occurrences)
         .ok_or(CursorEvaluationError::SizeOverflow)?;
     let census_edges = left_edges
         .checked_add(right_edges)
-        .and_then(|edges| edges.checked_add(actual_envelope.2))
+        .and_then(|edges| edges.checked_add(actual_unit_edges))
         .ok_or(CursorEvaluationError::SizeOverflow)?;
     let census_size = usize::try_from(census_occurrences)
         .ok()
@@ -2652,6 +2694,12 @@ fn preflight_type_node<E>(
             census_size,
         )?;
     }
+
+    let actual_envelope = match actual_value {
+        Some(value) => value_membership_envelope(left, value)
+            .ok_or(CursorEvaluationError::SizeOverflow)?,
+        None => (0, 0),
+    };
 
     let (left_work, left_bits) = match (left, actual_value) {
         (ValueType::BoundedQuantity(bounded), Some(Value::Quantity(_))) => bounded
@@ -2734,6 +2782,17 @@ fn member_copy_capacity_bound(member: &MemberId) -> Option<usize> {
     }
 }
 
+fn copy_member_sliced<E>(
+    member: &MemberId,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<MemberId, crate::ValueFundingError<E>> {
+    let prior_slice = funding.slice;
+    funding.slice = Some(256);
+    let copied = member.copy_funded(funding);
+    funding.slice = prior_slice;
+    copied
+}
+
 /// Admit a returned field value against its type. Map task capacity is bounded
 /// by twice the cached occurrence count: one value task per occurrence and at
 /// most one additional map task per map root and per key/value occurrence.
@@ -2743,10 +2802,12 @@ fn admits_on_cursor<E>(
     value_type: &ValueType,
     value: &Value,
     shared: &RefCell<&mut Cursor<'_>>,
+    provider_owns_cursor: &Cell<bool>,
     next_pending: &mut impl FnMut(u64) -> EventDescriptor,
     next_capacity_block: &mut u64,
     next_prepare_block: &mut u64,
     funding: &mut crate::value_funding::Funding<'_, CursorFundingPolicy<E>>,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<bool, CursorEvaluationError<E>> {
     if let Some(status) = cursor_cancellation(&mut shared.borrow_mut()) {
         return Err(CursorEvaluationError::Preflight(PreflightStop::Cancelled(
@@ -2789,18 +2850,18 @@ fn admits_on_cursor<E>(
     tasks.push(ValueAdmissionTask::Value(value_type, value));
 
     while let Some(task) = tasks.pop() {
-        funding.work(1).map_err(map_cursor_funding_error)?;
         match task {
             ValueAdmissionTask::Value(ValueType::Map(declared), Value::Map(map)) => {
-                cursor_grant(
-                    &mut shared.borrow_mut(),
-                    next_pending,
-                    EventKind::CollectionVisit,
+                preflight_type_node(
+                    &ValueType::Map(declared.clone()),
                     None,
-                    1,
-                    0,
-                    Vec::new(),
+                    Some(value),
+                    shared,
+                    next_pending,
+                    next_capacity_block,
+                    next_prepare_block,
                 )?;
+                funding.work(1).map_err(map_cursor_funding_error)?;
                 let mut visit = |left: &ValueType, right: &ValueType| {
                     preflight_type_node(
                         left,
@@ -2847,6 +2908,7 @@ fn admits_on_cursor<E>(
                     next_capacity_block,
                     next_prepare_block,
                 )?;
+                funding.work(1).map_err(map_cursor_funding_error)?;
                 let admitted = match (declared, value) {
                     (ValueType::Option(payload), Value::Option(option)) => {
                         let mut visit = |left: &ValueType, right: &ValueType| {
@@ -2897,10 +2959,62 @@ fn admits_on_cursor<E>(
                                 .element()
                                 .equal_funded_with_visit(declared.element(), funding, &mut visit)
                                 .map_err(map_cursor_funding_error)?;
-                            same && (declared.kind() == crate::collection::CollectionKind::Sequence
-                                || !collection.elements().iter().any(|element| {
-                                    matches!(element, Value::UnavailableSequenceOccurrence)
-                                }))
+                            if !same
+                                || declared.kind()
+                                    == crate::collection::CollectionKind::Sequence
+                            {
+                                same
+                            } else {
+                                let count = u64::try_from(collection.elements().len())
+                                    .map_err(|_| CursorEvaluationError::SizeOverflow)?;
+                                cursor_grant(
+                                    &mut shared.borrow_mut(),
+                                    next_pending,
+                                    EventKind::ScalarSize,
+                                    None,
+                                    0,
+                                    0,
+                                    vec![SizeIncrement {
+                                        kind: LimitKind::ValueOccurrences,
+                                        amount: count,
+                                    }],
+                                )?;
+                                if count > 256 {
+                                    pregrant_composite_compute(
+                                        &mut shared.borrow_mut(),
+                                        next_pending,
+                                        next_prepare_block,
+                                        usize::try_from(count)
+                                            .map_err(|_| CursorEvaluationError::SizeOverflow)?,
+                                    )?;
+                                }
+                                let mut valid = true;
+                                for (index, element) in collection.elements().iter().enumerate() {
+                                    if index % 256 == 0 {
+                                        if let Some(status) =
+                                            cursor_cancellation(&mut shared.borrow_mut())
+                                        {
+                                            return Err(CursorEvaluationError::Preflight(
+                                                PreflightStop::Cancelled(status),
+                                            ));
+                                        }
+                                    }
+                                    cursor_grant(
+                                        &mut shared.borrow_mut(),
+                                        next_pending,
+                                        EventKind::CollectionVisit,
+                                        None,
+                                        1,
+                                        0,
+                                        Vec::new(),
+                                    )?;
+                                    if matches!(element, Value::UnavailableSequenceOccurrence) {
+                                        valid = false;
+                                        break;
+                                    }
+                                }
+                                valid
+                            }
                         }
                     }
                     (ValueType::BoundedQuantity(bounded), Value::Quantity(quantity)) => {
@@ -2924,6 +3038,7 @@ fn admits_on_cursor<E>(
                                 let orderings = order_rational_pairs_on_cursor(
                                     &pairs[..pair_count],
                                     shared,
+                                    provider_owns_cursor,
                                     next_pending,
                                     funding,
                                 )?;
@@ -2937,6 +3052,26 @@ fn admits_on_cursor<E>(
                                     admitted &= orderings[at].is_le();
                                 }
                                 admitted
+                            }
+                        }
+                    }
+                    (ValueType::Decimal(declared), Value::Decimal(decimal)) => {
+                        let previous = provider_owns_cursor.replace(true);
+                        let result = crate::decimal::decimal_type_contains_v2_with_funding(
+                            declared,
+                            decimal,
+                            &mut shared.borrow_mut(),
+                            &mut *next_pending,
+                            before,
+                        );
+                        provider_owns_cursor.set(previous);
+                        match result {
+                            Ok(admitted) => admitted,
+                            Err(crate::V2Funded::Funding(error)) => {
+                                return Err(CursorEvaluationError::Funding(error));
+                            }
+                            Err(crate::V2Funded::Accounting(error)) => {
+                                return Err(map_decimal_membership_error(error));
                             }
                         }
                     }
@@ -3183,9 +3318,12 @@ pub fn evaluate_record_v2_with_funding<'a, E>(
         )?;
     }
     let before_cell = RefCell::new(before);
+    let provider_owns_cursor = Cell::new(false);
     let mut policy = |request| {
-        if let Some(status) = cursor_cancellation(&mut shared.borrow_mut()) {
-            return Err(CursorFundingPolicy::Cancelled(status));
+        if !provider_owns_cursor.get() {
+            if let Some(status) = cursor_cancellation(&mut shared.borrow_mut()) {
+                return Err(CursorFundingPolicy::Cancelled(status));
+            }
         }
         (**before_cell.borrow_mut())(request).map_err(CursorFundingPolicy::Caller)
     };
@@ -3264,9 +3402,7 @@ pub fn evaluate_record_v2_with_funding<'a, E>(
             }
             match (expression, field.presence) {
                 (None, Presence::Required) => {
-                    let member = field
-                        .member
-                        .copy_funded(&mut funding)
+                    let member = copy_member_sliced(&field.member, &mut funding)
                         .map_err(map_cursor_funding_error)?;
                     return Err(CursorEvaluationError::Construction(ConstructionRefusal {
                         component: Component::Field(member),
@@ -3274,9 +3410,7 @@ pub fn evaluate_record_v2_with_funding<'a, E>(
                     }));
                 }
                 (Some(true), Presence::Required) => {
-                    let member = field
-                        .member
-                        .copy_funded(&mut funding)
+                    let member = copy_member_sliced(&field.member, &mut funding)
                         .map_err(map_cursor_funding_error)?;
                     return Err(CursorEvaluationError::Construction(ConstructionRefusal {
                         component: Component::Field(member),
@@ -3329,14 +3463,19 @@ pub fn evaluate_record_v2_with_funding<'a, E>(
                         };
                         let admitted = {
                             let mut funding = crate::value_funding::Funding::new(&mut policy);
+                            let mut forwarded_before = |request| {
+                                (**before_cell.borrow_mut())(request)
+                            };
                             admits_on_cursor(
                                 &field.value_type,
                                 &value,
                                 &shared,
+                                &provider_owns_cursor,
                                 &mut next_pending,
                                 &mut next_capacity_block,
                                 &mut next_prepare_block,
                                 &mut funding,
+                                &mut forwarded_before,
                             )?
                         };
                         if !admitted {
@@ -5010,6 +5149,57 @@ mod tests {
         assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
     }
 
+    /// Long diagnostic names are copied in at most 256-byte funding slices;
+    /// cancellation after the first slice is observed before the next.
+    #[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[test]
+    fn cursor_record_required_identity_copy_polls_between_slices() {
+        let member = MemberId::new(
+            MemberOwner::Node(NodeKey::fixture(0)),
+            alloc::format!("{}", "x".repeat(600)),
+        )
+        .unwrap();
+        let shape = [FieldDeclaration::new(
+            member,
+            "required",
+            ValueType::Boolean,
+            Presence::Required,
+        )];
+        let cancel = crate::Cancel::new();
+        let mut account = SelectedAccount::new(
+            cursor_limits(u64::MAX, u64::MAX, u64::MAX),
+            cursor_record_first_event(shape.len()),
+        )
+        .unwrap()
+        .with_cancel(cancel.clone());
+        let mut cursor = account.cursor();
+        let chunks = RefCell::new(Vec::new());
+        let mut before = |request| {
+            if let crate::ValueFundingRequest::Work { units } = request {
+                chunks.borrow_mut().push(units);
+                if units == 256 {
+                    cancel.cancel(crate::CancelCause::Deadline);
+                }
+            }
+            Ok::<(), Infallible>(())
+        };
+
+        let error = evaluate_record_v2_with_funding(
+            &shape,
+            NodeKey::fixture(2),
+            Vec::new(),
+            &mut cursor,
+            |ordinal| cursor_descriptor(EventKind::Span, ordinal, None),
+            &mut before,
+        )
+        .expect_err("cancellation stops the required-name copy between slices");
+        assert!(matches!(
+            error,
+            CursorEvaluationError::Preflight(PreflightStop::Cancelled(_))
+        ));
+        assert_eq!(chunks.borrow().iter().filter(|&&units| units == 256).count(), 1);
+    }
+
     /// Missing-field refusal preflights identity capacity and work when there
     /// are no supplied fields, before copying the diagnostic identity.
     #[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
@@ -5418,6 +5608,61 @@ mod tests {
         ));
     }
 
+    /// A non-Sequence marker census is gated by occurrence size before any
+    /// element is inspected.
+    #[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[test]
+    fn cursor_record_collection_marker_census_size_gate_precedes_scan() {
+        let collection_type = CollectionType::new(
+            crate::collection::CollectionKind::Set,
+            ValueType::Boolean,
+            None,
+        );
+        let elements = (0..257)
+            .map(|index| {
+                if index == 256 {
+                    Value::UnavailableSequenceOccurrence
+                } else {
+                    Value::Boolean(true)
+                }
+            })
+            .collect();
+        let value = crate::collection::from_admitted(collection_type.clone(), elements);
+        let member = MemberId::fixture(1);
+        let shape = [FieldDeclaration::new(
+            member.clone(),
+            "set",
+            ValueType::collection(collection_type),
+            Presence::Required,
+        )];
+        let mut limits = cursor_limits(u64::MAX, u64::MAX, u64::MAX);
+        limits.value_occurrences = 256;
+        let mut account = SelectedAccount::new(limits, cursor_record_first_event(1)).unwrap();
+        let mut cursor = account.cursor();
+        let mut before = |_| Ok::<(), Infallible>(());
+        let fields = vec![(
+            member,
+            CursorFieldExpression::Evaluate(Box::new(move |_cursor, _before| {
+                Ok(CursorValueOutcome::Completed(value))
+            })),
+        )];
+
+        let error = evaluate_record_v2_with_funding(
+            &shape,
+            NodeKey::fixture(2),
+            fields,
+            &mut cursor,
+            |ordinal| cursor_descriptor(EventKind::Span, ordinal, None),
+            &mut before,
+        )
+        .expect_err("the 257-slot collection census exceeds the size limit");
+        assert!(matches!(
+            error,
+            CursorEvaluationError::Preflight(PreflightStop::Denied(ref record))
+                if record.event.kind == EventKind::ScalarSize
+        ), "unexpected Decimal membership stop: {error:?}");
+    }
+
     /// Empty maps still compare every node in the nested declared value type.
     /// Each node gets one CollectionVisit, and denial at the leaf stops before
     /// an entry task or result retention can occur.
@@ -5574,10 +5819,10 @@ mod tests {
         )
         .expect_err("one-short integer endpoint size gate denies");
         assert!(matches!(
-            error,
+            &error,
             CursorEvaluationError::Preflight(PreflightStop::Denied(record))
                 if record.event.kind == EventKind::ScalarSize
-        ));
+        ), "unexpected Decimal membership stop: {error:?}");
         assert_eq!(
             cursor.snapshot().consumed(LimitKind::WorkUnits),
             Some(cursor_one_field_prepare_work(&shape[0].member) + 3)
@@ -5628,6 +5873,53 @@ mod tests {
         assert_eq!(cursor.snapshot().consumed(LimitKind::IntegerBits), Some(0));
     }
 
+    #[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[test]
+    fn cursor_record_decimal_membership_uses_decimal_cursor_size_gate() {
+        let decimal = Decimal::new(Integer::from(123_i64), 0);
+        let decimal_type = DecimalType::new(
+            Integer::from(0_i64),
+            Integer::from(200_i64),
+            0,
+            0,
+            crate::RoundingMode::Exact,
+        )
+        .unwrap();
+        let member = MemberId::fixture(1);
+        let shape = [FieldDeclaration::new(
+            member.clone(),
+            "decimal",
+            ValueType::Decimal(decimal_type),
+            Presence::Required,
+        )];
+        let mut limits = cursor_limits(u64::MAX, u64::MAX, u64::MAX);
+        limits.decimal_digits = 2;
+        let mut account = SelectedAccount::new(limits, cursor_record_first_event(1)).unwrap();
+        let mut cursor = account.cursor();
+        let mut before = |_| Ok::<(), Infallible>(());
+        let fields = vec![(
+            member,
+            CursorFieldExpression::Evaluate(Box::new(move |_cursor, _before| {
+                Ok(CursorValueOutcome::Completed(Value::Decimal(decimal)))
+            })),
+        )];
+
+        let error = evaluate_record_v2_with_funding(
+            &shape,
+            NodeKey::fixture(2),
+            fields,
+            &mut cursor,
+            |ordinal| cursor_descriptor(EventKind::Span, ordinal, None),
+            &mut before,
+        )
+        .expect_err("the Decimal cursor digit-size gate rejects a three-digit value");
+        assert!(matches!(
+            &error,
+            CursorEvaluationError::Preflight(PreflightStop::Denied(record))
+                if record.event.kind == EventKind::ScalarSize
+        ), "unexpected Decimal membership stop: {error:?}");
+    }
+
     /// Bounded quantity value checks use the provider's Rational order phases;
     /// a one-short first phase stops before an unretained cross product runs.
     #[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
@@ -5664,7 +5956,9 @@ mod tests {
             .expect("bounded quantity census fits");
         let actual_envelope = value_membership_envelope(&bounded, &returned)
             .expect("bounded quantity actual-value envelope fits");
-        let census_size = usize::try_from(census_occurrences + census_edges + actual_envelope.2)
+        let actual_unit_edges = value_membership_unit_edges(&bounded, &returned)
+            .expect("bounded quantity edge census fits");
+        let census_size = usize::try_from(census_occurrences + census_edges + actual_unit_edges)
             .expect("bounded quantity census size fits");
         let census_compute_blocks = if census_size > 256 {
             census_size.div_ceil(256)
@@ -5755,6 +6049,7 @@ mod tests {
         .unwrap();
         let mut cursor = account.cursor();
         let shared = RefCell::new(&mut cursor);
+        let provider_owns_cursor = Cell::new(false);
         let mut pending_for = |ordinal| cursor_descriptor(EventKind::Span, ordinal, None);
         let mut policy = |_| Ok::<(), CursorFundingPolicy<Infallible>>(());
         let mut funding = crate::value_funding::Funding::new(&mut policy);
@@ -5762,6 +6057,7 @@ mod tests {
         let orderings = order_rational_pairs_on_cursor(
             &pairs,
             &shared,
+            &provider_owns_cursor,
             &mut pending_for,
             &mut funding,
         )
@@ -5770,6 +6066,103 @@ mod tests {
         drop(funding);
         drop(shared);
         assert_eq!(cursor.pending().stream_ordinal, grants);
+    }
+
+    #[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[test]
+    fn cursor_record_bounded_quantity_success_funds_native_work_and_continues_exactly() {
+        let unit = UnitId::declared(NodeKey::fixture(3));
+        let min = Quantity::new(Rational::from_integer(Integer::from(0_i64)), unit.clone());
+        let magnitude = Rational::from_integer(Integer::from_big(
+            num_bigint::BigInt::from(1_u8) << 4096_u32,
+        ));
+        let max = Quantity::new(magnitude.clone(), unit.clone());
+        let bounded = ValueType::bounded_quantity(
+            BoundedQuantityType::new(unit.clone(), Some(min.clone()), Some(max.clone())).unwrap(),
+        );
+        let returned = Value::Quantity(Quantity::new(magnitude.clone(), unit.clone()));
+        let member = MemberId::fixture(1);
+        let top_capacity = COMPOSITE_SLOT_CAPACITY_BYTES
+            + COMPOSITE_HEADER_CAPACITY_BYTES
+            + member_copy_capacity_bound(&member).unwrap();
+        let top_capacity_blocks = top_capacity.div_ceil(512);
+        let top_updates = member.comparison_work_bound().unwrap() * 7;
+        let top_compute_blocks = if top_updates > 256 {
+            top_updates.div_ceil(256)
+        } else {
+            0
+        };
+        let actual = value_membership_envelope(&bounded, &returned).unwrap();
+        let unit_work = match &bounded {
+            ValueType::BoundedQuantity(bounded) => {
+                bounded.unit().comparison_work_bound().unwrap().0
+            }
+            _ => unreachable!(),
+        };
+        let type_updates = unit_work + actual.0;
+        let type_compute_blocks = if type_updates > 256 {
+            type_updates.div_ceil(256)
+        } else {
+            0
+        };
+        let schedule = crate::rational::RationalOrderV2Schedule::for_pairs(&[
+            (&magnitude, min.magnitude()),
+            (&magnitude, max.magnitude()),
+        ])
+        .expect("bounded quantity order schedule fits");
+        let rational_grants = usize::try_from(schedule.grants_unretained().unwrap())
+            .expect("Rational grant count fits");
+        let expected_ordinal = 1
+            + top_capacity_blocks
+            + top_compute_blocks
+            + 1 // input slot visit
+            + type_compute_blocks
+            + 1 // type-node visit
+            + rational_grants
+            + 1; // result retention
+
+        let shape = [FieldDeclaration::new(
+            member.clone(),
+            "bounded",
+            bounded,
+            Presence::Required,
+        )];
+        let mut account = SelectedAccount::new(
+            cursor_limits(u64::MAX, u64::MAX, u64::MAX),
+            cursor_record_first_event(1),
+        )
+        .unwrap();
+        let mut cursor = account.cursor();
+        let mut native_requests = Vec::new();
+        let mut before = |request| {
+            native_requests.push(request);
+            Ok::<(), Infallible>(())
+        };
+        let fields = vec![(
+            member,
+            CursorFieldExpression::Evaluate(Box::new(move |_cursor, _before| {
+                Ok(CursorValueOutcome::Completed(returned))
+            })),
+        )];
+
+        let outcome = evaluate_record_v2_with_funding(
+            &shape,
+            NodeKey::fixture(2),
+            fields,
+            &mut cursor,
+            |ordinal| cursor_descriptor(EventKind::Span, ordinal, None),
+            &mut before,
+        )
+        .expect("bounded quantity callback succeeds");
+        assert!(matches!(outcome, CursorValueOutcome::Completed(Value::Composite(_))));
+        assert!(native_requests.iter().any(|request| {
+            matches!(
+                request,
+                crate::ValueFundingRequest::Reserve { .. }
+                    | crate::ValueFundingRequest::InitializeInteger { .. }
+            )
+        }));
+        assert_eq!(cursor.pending().stream_ordinal, expected_ordinal as u64);
     }
 
     /// Returned Option descriptors are visited recursively; a large numeric
