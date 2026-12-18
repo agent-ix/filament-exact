@@ -357,7 +357,8 @@ pub use rational::{
 pub use rational_unretained::{
     compare_unretained_v2, compare_unretained_v2_schedule, compare_unretained_v2_with_funding,
     evaluate_rational_arithmetic_unretained_v2,
-    evaluate_rational_arithmetic_unretained_v2_with_funding,
+    evaluate_rational_arithmetic_unretained_v2_with_funding, normalize_rational_unretained_v2,
+    normalize_rational_unretained_v2_grants, normalize_rational_unretained_v2_with_funding,
     rational_arithmetic_unretained_v2_grants,
 };
 pub use reference::ObjectReference;

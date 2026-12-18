@@ -259,7 +259,7 @@ impl Rational {
             kind: crate::accounting::LimitKind::IntegerBits,
             amount: bits,
         }];
-        let capacity_bytes = grant_rational_gcd_schedule(bits, sizes, cursor)?;
+        let capacity_bytes = grant_rational_gcd_schedule(bits, sizes, cursor, None)?;
 
         let value =
             run_rational_v2_kernel(numerator, denominator, cursor, reservation, capacity_bytes)?;
@@ -702,14 +702,29 @@ impl Rational {
     }
 }
 
+/// The work grants of the `RationalGcd` envelope for operands of at most
+/// `bits` bits: its capacity blocks then its compute blocks.
+pub(crate) fn rational_gcd_schedule_grants(bits: u64) -> Result<u64, RationalV2Error> {
+    let work_blocks = Rational::v2_gcd_work_units(bits).ok_or(RationalV2Error::SizeOverflow)?;
+    let capacity_blocks = Rational::v2_gcd_capacity_bytes(bits)
+        .ok_or(RationalV2Error::SizeOverflow)?
+        .div_ceil(512);
+    capacity_blocks
+        .checked_add(work_blocks)
+        .ok_or(RationalV2Error::SizeOverflow)
+}
+
 /// Grant the capacity and compute blocks of the `RationalGcd` envelope for
 /// operands of at most `bits` bits, carrying `sizes` on the first grant.
-/// Returns the canonical scratch capacity the kernel may request.
+/// The last grant names `terminal` as the next pending event, or the result
+/// retention when there is none. Returns the canonical scratch capacity the
+/// kernel may request.
 #[allow(clippy::result_large_err)]
-fn grant_rational_gcd_schedule(
+pub(crate) fn grant_rational_gcd_schedule(
     bits: u64,
     sizes: alloc::vec::Vec<SizeIncrement>,
     cursor: &mut Cursor<'_>,
+    terminal: Option<&EventDescriptor>,
 ) -> Result<usize, RationalV2Error> {
     let work_blocks = Rational::v2_gcd_work_units(bits).ok_or(RationalV2Error::SizeOverflow)?;
     let capacity_bytes =
@@ -742,6 +757,16 @@ fn grant_rational_gcd_schedule(
     }
 
     for block in 0..work_blocks {
+        if let (true, Some(next)) = (block + 1 == work_blocks, terminal) {
+            grant_rational_bulk_block_to(
+                cursor,
+                EventKind::BulkCompute(BulkPhase::RationalGcd),
+                block,
+                next.clone(),
+                alloc::vec::Vec::new(),
+            )?;
+            continue;
+        }
         let (next_kind, next_block) = if block + 1 < work_blocks {
             (
                 EventKind::BulkCompute(BulkPhase::RationalGcd),
@@ -1426,7 +1451,7 @@ fn commit_result_retention_units(
 }
 
 #[allow(clippy::result_large_err)]
-fn run_rational_v2_kernel(
+pub(crate) fn run_rational_v2_kernel(
     numerator: &Integer,
     denominator: &Integer,
     cursor: &mut Cursor<'_>,

@@ -16,15 +16,17 @@ use core::cmp::Ordering;
 
 use ix_trace_rs::implements;
 
-use crate::accounting_v2::{Cursor, EventDescriptor};
+use crate::accounting::LimitKind;
+use crate::accounting_v2::{Cursor, EventDescriptor, SizeIncrement};
 use crate::rational::{
-    grant_rational_arithmetic_plan, order_pairs_unretained_v2, plan_rational_arithmetic_schedule,
-    run_rational_arithmetic_v2_admitted, Rational, RationalArithmeticV2Error, RationalDomain,
-    RationalOrderV2Schedule, RationalV2Error,
+    grant_rational_arithmetic_plan, grant_rational_gcd_schedule, order_pairs_unretained_v2,
+    plan_rational_arithmetic_schedule, rational_gcd_schedule_grants,
+    run_rational_arithmetic_v2_admitted, run_rational_v2_kernel, Rational,
+    RationalArithmeticV2Error, RationalDomain, RationalOrderV2Schedule, RationalV2Error,
 };
 use crate::reservation::{Reservation, ReservationDenied};
 use crate::v2_funded::V2Funded;
-use crate::{Outcome, RationalArithmetic, Undefined, ValueFundingRequest};
+use crate::{Integer, Outcome, RationalArithmetic, Refusal, Undefined, ValueFundingRequest};
 
 /// The work grants of [`evaluate_rational_arithmetic_unretained_v2`]: one per
 /// capacity block, then one per compute block of every phase. A division by a
@@ -117,6 +119,118 @@ pub fn evaluate_rational_arithmetic_unretained_v2_with_funding<E>(
     };
     let result = evaluate_rational_arithmetic_unretained_v2(
         operation,
+        domain,
+        cursor,
+        next_pending,
+        &mut funded,
+    );
+    match (funded.refusal, result) {
+        (Some(error), _) => Err(V2Funded::Funding(error)),
+        (None, Ok(outcome)) => Ok(outcome),
+        (None, Err(error)) => Err(V2Funded::Accounting(error)),
+    }
+}
+
+/// The size gate of normalizing `numerator / denominator`: the larger part's
+/// bit length, which sizes the `RationalGcd` envelope.
+fn normalize_bits(numerator: &Integer, denominator: &Integer) -> u64 {
+    numerator.magnitude_bits().max(denominator.magnitude_bits())
+}
+
+/// The work grants of [`normalize_rational_unretained_v2`]: one per
+/// `RationalGcd` capacity block (`ceil(capacity / 512)` bytes, the first
+/// carrying the `IntegerBits` size gate) then one per compute block
+/// (`ceil(64 * (b + 1)^3 / 256)` for `b` the larger part's bits, zero read as
+/// one). A normalization is always bulk. A zero denominator is `Undefined`
+/// before any grant and has none.
+///
+/// The `next_pending` descriptor of that operation has the stream ordinal of
+/// the cursor's pending event plus this count.
+#[doc(hidden)]
+#[implements("FR-418-AC-2")]
+pub fn normalize_rational_unretained_v2_grants(
+    numerator: &Integer,
+    denominator: &Integer,
+) -> Result<u64, RationalV2Error> {
+    if denominator.is_zero() {
+        return Ok(0);
+    }
+    rational_gcd_schedule_grants(normalize_bits(numerator, denominator))
+}
+
+/// Normalize `numerator / denominator` through the caller's cursor without
+/// retaining the result.
+///
+/// The grants are those of [`Rational::new_v2`]: the `IntegerBits` size gate
+/// (the larger part's bit length) rides on the first `RationalGcd` capacity
+/// block, the capacity and compute blocks are granted before the guarded
+/// Euclidean kernel runs, and no `ResultRetention` is granted, so the
+/// operation consumes no result unit; the owner retains its own value once. A
+/// zero denominator is `Undefined::DivisionByZero` before any grant. A result
+/// outside `domain` is `Outcome::Refused`, after all grants.
+///
+/// # Pending-event contract
+///
+/// The cursor may be pending at any event kind; each grant is recorded at the
+/// schedule's own `BulkCapacity(RationalGcd)` or `BulkCompute(RationalGcd)`
+/// kind and block at the pending ordinal and locus, and only an ordinal
+/// mismatch is an error. The first grant is at ordinal `p` and the last, the
+/// last compute block, at `p + grants - 1` (grants from
+/// [`normalize_rational_unretained_v2_grants`]); it advances the cursor to
+/// `next_pending`, whose stream ordinal must be `p + grants`, the owner's next
+/// event. After `Undefined` no grant was made and the cursor is unmoved;
+/// after `Refused` all grants were made and the cursor is at `next_pending`.
+#[doc(hidden)]
+#[implements("FR-416-AC-2", "FR-418-AC-2", "FR-418-AC-4")]
+pub fn normalize_rational_unretained_v2(
+    numerator: &Integer,
+    denominator: &Integer,
+    domain: Option<&RationalDomain>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<Outcome<Rational>, RationalV2Error> {
+    if denominator.is_zero() {
+        return Ok(Outcome::Undefined(Undefined::DivisionByZero));
+    }
+    let bits = normalize_bits(numerator, denominator);
+    let sizes = alloc::vec![SizeIncrement {
+        kind: LimitKind::IntegerBits,
+        amount: bits,
+    }];
+    let capacity_bytes = grant_rational_gcd_schedule(bits, sizes, cursor, Some(&next_pending))?;
+    let value =
+        run_rational_v2_kernel(numerator, denominator, cursor, reservation, capacity_bytes)?;
+    if let Some(domain) = domain {
+        if !domain.contains(&value) {
+            return Ok(Outcome::Refused(Refusal::RationalOutOfDomain {
+                target: alloc::boxed::Box::new(domain.clone()),
+            }));
+        }
+    }
+    Ok(Outcome::Completed(value))
+}
+
+/// [`normalize_rational_unretained_v2`] with the caller's native funding, with
+/// the error shape of
+/// [`evaluate_rational_arithmetic_unretained_v2_with_funding`].
+#[doc(hidden)]
+#[implements("FR-416-AC-2", "FR-418-AC-2", "FR-418-AC-4")]
+pub fn normalize_rational_unretained_v2_with_funding<E>(
+    numerator: &Integer,
+    denominator: &Integer,
+    domain: Option<&RationalDomain>,
+    cursor: &mut Cursor<'_>,
+    next_pending: EventDescriptor,
+    before: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<Rational>, V2Funded<E, RationalV2Error>> {
+    let mut funded = FundedReservation {
+        before,
+        refusal: None,
+    };
+    let result = normalize_rational_unretained_v2(
+        numerator,
+        denominator,
         domain,
         cursor,
         next_pending,
