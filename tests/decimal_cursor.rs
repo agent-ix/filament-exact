@@ -189,11 +189,7 @@ fn round(value: &Decimal, target: &DecimalType, script: Script) -> Run<Outcome<D
     })
 }
 
-fn widen(
-    value: &Integer,
-    target: &DecimalType,
-    script: Script,
-) -> Run<Outcome<DecimalResult>> {
+fn widen(value: &Integer, target: &DecimalType, script: Script) -> Run<Outcome<DecimalResult>> {
     run(script, |cursor, before| {
         integer_to_decimal_v2_with_funding(value, target, cursor, owner, &mut |r| before(r))
     })
@@ -622,10 +618,7 @@ fn a_bulk_scale_growth_names_the_providers_continuation() {
     );
     let result = completed(run.result.unwrap());
     assert_eq!(result.value().representation().scale(), 2);
-    assert_eq!(
-        result.value().representation().coefficient(),
-        &ten_to(3002)
-    );
+    assert_eq!(result.value().representation().coefficient(), &ten_to(3002));
 }
 
 /// The one-short work limit stops on the last multiply block, ordinal 221,
@@ -783,7 +776,11 @@ fn round_expansion_admits_each_size_before_a_power_of_ten_exists() {
         denial(&run),
         (Counter::Size(LimitKind::DecimalDigits), 101, 2, 102, 2)
     );
-    let run = round(&value, &grid, Script::limits(with(|l| l.integer_bits = 336)));
+    let run = round(
+        &value,
+        &grid,
+        Script::limits(with(|l| l.integer_bits = 336)),
+    );
     assert_eq!(
         denial(&run),
         (Counter::Size(LimitKind::IntegerBits), 336, 4, 337, 2)
@@ -814,39 +811,21 @@ fn the_largest_scale_is_denied_before_anything_is_allocated() {
     let run = widen(&int(1), &grid, Script::limits(digits));
     assert_eq!(
         denial(&run),
-        (
-            Counter::Size(LimitKind::DecimalDigits),
-            64,
-            1,
-            1 + huge,
-            2
-        )
+        (Counter::Size(LimitKind::DecimalDigits), 64, 1, 1 + huge, 2)
     );
     assert!(run.largest_reserve < 256);
 
     let run = round(&decimal(1, 0), &grid, Script::limits(digits));
     assert_eq!(
         denial(&run),
-        (
-            Counter::Size(LimitKind::DecimalDigits),
-            64,
-            1,
-            1 + huge,
-            2
-        )
+        (Counter::Size(LimitKind::DecimalDigits), 64, 1, 1 + huge, 2)
     );
     assert!(run.largest_reserve < 256);
 
     let run = to_rational(&decimal(1, u32::MAX), Script::limits(digits));
     assert_eq!(
         denial(&run),
-        (
-            Counter::Size(LimitKind::DecimalDigits),
-            64,
-            1,
-            1 + huge,
-            2
-        )
+        (Counter::Size(LimitKind::DecimalDigits), 64, 1, 1 + huge, 2)
     );
     assert!(run.largest_reserve < 256);
 
@@ -883,10 +862,7 @@ fn decimal_to_rational_pays_its_normalization_and_one_result() {
             pending: 439
         }
     );
-    assert_eq!(
-        run.result.unwrap(),
-        Outcome::Completed(rational(12, 1))
-    );
+    assert_eq!(run.result.unwrap(), Outcome::Completed(rational(12, 1)));
 
     let run = to_rational(&value, Script::limits(with(|l| l.work_units = 433)));
     assert_eq!(denial(&run), (Counter::Work, 433, 433, 1, 437));
@@ -991,7 +967,13 @@ fn grid_membership_factors_the_denominator_before_it_charges_a_scale() {
 #[trace("FR-418-AC-2", "FR-418-AC-7")]
 fn grid_membership_lifts_the_coefficient_to_the_minimum_scale() {
     let three = rational(3, 1);
-    for (upper, answer) in [(10, false), (200, false), (299, false), (300, true), (900, true)] {
+    for (upper, answer) in [
+        (10, false),
+        (200, false),
+        (299, false),
+        (300, true),
+        (900, true),
+    ] {
         let grid = target(0, upper, 2, 3, RoundingMode::Exact);
         let run = contains(&grid, &three, Script::default());
         assert_eq!(run.result, Ok(answer), "0..={upper}");
@@ -1032,7 +1014,9 @@ fn round_agrees_with_the_unmetered_route_over_a_grid() {
         (-5, 5, 2, 3),
         (0, 1000, 1, 3),
     ];
-    let coefficients = [-1250, -105, -15, -5, -1, 0, 1, 5, 15, 25, 99, 100, 125, 1250];
+    let coefficients = [
+        -1250, -105, -15, -5, -1, 0, 1, 5, 15, 25, 99, 100, 125, 1250,
+    ];
     for (lower, upper, min_scale, max_scale) in types {
         for mode in MODES {
             let grid = target(lower, upper, min_scale, max_scale, mode);
@@ -1167,7 +1151,10 @@ fn a_cancellation_during_the_work_stops_without_a_result() {
     assert_cancelled(&run);
     assert_eq!(run.paid.results, 0);
     assert!(run.paid.pending > 1 && run.paid.pending < 28);
-    assert!(run.requests < full.requests, "the stopped run makes fewer requests");
+    assert!(
+        run.requests < full.requests,
+        "the stopped run makes fewer requests"
+    );
 }
 
 /// A refusal by the caller's callback is `Funding` with the caller's value

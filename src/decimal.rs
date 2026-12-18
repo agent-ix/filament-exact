@@ -993,7 +993,8 @@ pub fn round_decimal_v2_with_funding<E>(
         });
     }
 
-    let lifted = decimal_membership_coefficient(&rounded, target, cursor, &mut pending_for, before)?;
+    let lifted =
+        decimal_membership_coefficient(&rounded, target, cursor, &mut pending_for, before)?;
     let member = lifted.as_ref().unwrap_or(&rounded);
     let lower = crate::OrderedOperands::Integers(member, target.lower());
     let lower_order = decimal_order_v2(lower, cursor, &mut pending_for, before)?;
@@ -1584,13 +1585,14 @@ fn decimal_loss_exact_v2<E>(
             fives: 0,
         });
     }
-    let copy = crate::reserve_integer_copy_v2_with_funding(coefficient, cursor, &mut *pending_for, before)
-        .map_err(|error| match error {
-            crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
-            crate::V2Funded::Accounting(error) => {
-                crate::V2Funded::Accounting(DecimalV2Error::IntegerSeam(error))
-            }
-        })?;
+    let copy =
+        crate::reserve_integer_copy_v2_with_funding(coefficient, cursor, &mut *pending_for, before)
+            .map_err(|error| match error {
+                crate::V2Funded::Funding(error) => crate::V2Funded::Funding(error),
+                crate::V2Funded::Accounting(error) => {
+                    crate::V2Funded::Accounting(DecimalV2Error::IntegerSeam(error))
+                }
+            })?;
     let (numerator, cancelled_twos) =
         split_decimal_factor(copy, 2, scale, cursor, pending_for, before)?;
     let (numerator, cancelled_fives) =
@@ -2377,7 +2379,8 @@ impl DecimalType {
         } else {
             let limit = max_scale + 1;
             let copy = decimal_copy(denominator, cursor, &mut pending_for, before)?;
-            let (rest, twos) = split_decimal_factor(copy, 2, limit, cursor, &mut pending_for, before)?;
+            let (rest, twos) =
+                split_decimal_factor(copy, 2, limit, cursor, &mut pending_for, before)?;
             if twos > max_scale {
                 return Ok(false);
             }
