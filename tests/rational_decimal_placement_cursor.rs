@@ -28,11 +28,12 @@ use filament_exact::accounting_v2::{
     PreflightStop, SelectedAccount,
 };
 use filament_exact::{
-    integer_to_decimal_v2_with_funding, rational_to_decimal_v2_with_funding,
-    rational_to_integer_v2_with_funding, Cancel, CancelCause, CheckedInvariantCause, DecimalResult,
-    DecimalType, DecimalV2Error, DivisionV2Error, InexactTarget, Integer, IntegerPlacement,
-    IntegerPowV2Error, IntegerSeamV2Error, IntegerV2Error, LimitKind, OrderNumbersV2Error, Outcome,
-    Rational, Refusal, RoundingMode, ScalarLimits, V2Funded, ValueFundingRequest,
+    integer_to_decimal_v2_with_funding, rational_to_decimal_unretained_v2_with_funding,
+    rational_to_decimal_v2_with_funding, rational_to_integer_v2_with_funding, Cancel, CancelCause,
+    CheckedInvariantCause, DecimalResult, DecimalType, DecimalV2Error, DivisionV2Error,
+    InexactTarget, Integer, IntegerPlacement, IntegerPowV2Error, IntegerSeamV2Error,
+    IntegerV2Error, LimitKind, OrderNumbersV2Error, Outcome, Rational, Refusal, RoundingMode,
+    ScalarLimits, V2Funded, ValueFundingRequest,
 };
 use ix_trace_rs::trace;
 use num_bigint::BigInt;
@@ -226,6 +227,28 @@ fn place(ty: &DecimalType, value: &Rational, script: Script) -> Run<Outcome<Deci
     let asked = RefCell::new(Vec::new());
     let mut finished = run(script, |cursor, before| {
         rational_to_decimal_v2_with_funding(
+            ty,
+            value,
+            cursor,
+            |ordinal| {
+                asked.borrow_mut().push(ordinal);
+                owner(ordinal)
+            },
+            &mut |request| before(request),
+        )
+    });
+    finished.asked = asked.into_inner();
+    finished
+}
+
+fn place_unretained(
+    ty: &DecimalType,
+    value: &Rational,
+    script: Script,
+) -> Run<Outcome<DecimalResult>> {
+    let asked = RefCell::new(Vec::new());
+    let mut finished = run(script, |cursor, before| {
+        rational_to_decimal_unretained_v2_with_funding(
             ty,
             value,
             cursor,
@@ -1645,5 +1668,246 @@ fn a_cancelled_cursor_consumes_nothing_on_both_entries() {
         assert_cancelled(&run);
         assert_eq!(run.requests(), 0);
         assert_eq!(run.paid.pending, 0);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The unretained Decimal entry
+// ---------------------------------------------------------------------------
+
+/// The unretained entry is the retaining one without its retention grant: the
+/// same value, loss and refusal for every value, mode and target, no result
+/// unit on any outcome, the same work, the same expansion, and the chain ends
+/// one ordinal before where the retaining one does (the ordinal of its
+/// retention grant) on a completed value and at the same ordinal on a refusal.
+#[test]
+#[trace("FR-418-AC-2", "FR-418-AC-7")]
+fn the_unretained_entry_equals_the_retaining_one_without_its_grant() {
+    let types: [(i64, i64, u64, u64); 5] = [
+        (-100_000, 100_000, 0, 2),
+        (0, 10, 0, 1),
+        (-10, 10, 1, 1),
+        (-1000, 1000, 0, 0),
+        (-5, 5, 2, 3),
+    ];
+    for (lower, upper, min_scale, max_scale) in types {
+        for mode in MODES {
+            let ty = target(lower, upper, min_scale, max_scale, mode);
+            for denominator in DENOMINATORS {
+                for numerator in -12..=12_i128 {
+                    let what = format!(
+                        "{numerator}/{denominator} into {lower}..={upper} scales \
+                         {min_scale}..={max_scale} {mode:?}"
+                    );
+                    let value = ratio(numerator, denominator);
+                    let retaining = place(&ty, &value, Script::default());
+                    let plain = place_unretained(&ty, &value, Script::default());
+                    assert_eq!(plain.paid.results, 0, "{what}");
+                    assert_eq!(plain.paid.work, retaining.paid.work, "{what}");
+                    assert_eq!(plain.paid.expansion, retaining.paid.expansion, "{what}");
+                    let (plain_result, retained_result) = (
+                        plain.result.as_ref().unwrap(),
+                        retaining.result.as_ref().unwrap(),
+                    );
+                    assert_eq!(plain_result, retained_result, "{what}");
+                    let dropped = u64::from(matches!(plain_result, Outcome::Completed(_)));
+                    assert_eq!(
+                        plain.paid.pending + dropped,
+                        retaining.paid.pending,
+                        "{what}"
+                    );
+                    if dropped == 1 {
+                        assert_eq!(plain.asked.last(), Some(&plain.paid.pending), "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Hand-pinned ordinals of the unretained chain, each the retaining count less
+/// the retention grant. 3/4 at scale two: the grants 0 to 26 of the retaining
+/// route (ladder 0 to 19, census 20, 21, size grant 22, `5^2` 23, `3 × 25`
+/// 24, orders 25, 26), so the owner continues at 27 with no result unit even
+/// when none is allowed. 1/3 toward zero: 0 to 24, the owner at 25. 12 at one
+/// place: census 0, 1, grant 2, `10^1` 3, `12 × 10` 4, orders 5, 6: 7. 5/2
+/// nearest-even at scale zero ends at 16. A refusal ends where it did.
+#[test]
+#[trace("FR-418-AC-2", "FR-418-AC-7")]
+fn the_unretained_chain_ends_at_the_last_grant_of_the_membership() {
+    let none = || Script::limits(with(|l| l.result_units = 0));
+    let cases: [(DecimalType, Rational, u64, u64, i64); 4] = [
+        (
+            target(-1000, 1000, 2, 2, RoundingMode::Exact),
+            rational(3, 4),
+            27,
+            2,
+            75,
+        ),
+        (
+            target(-1000, 1000, 2, 2, RoundingMode::TowardZero),
+            rational(1, 3),
+            25,
+            2,
+            33,
+        ),
+        (
+            target(-1000, 1000, 1, 1, RoundingMode::Exact),
+            rational(12, 1),
+            7,
+            1,
+            120,
+        ),
+        (
+            target(-10, 10, 0, 0, RoundingMode::NearestEven),
+            rational(5, 2),
+            16,
+            0,
+            2,
+        ),
+    ];
+    for (ty, value, pending, expansion, coefficient) in cases {
+        let run = place_unretained(&ty, &value, none());
+        assert_eq!(
+            run.paid,
+            Paid {
+                work: 0,
+                results: 0,
+                expansion,
+                pending
+            },
+            "{value:?}"
+        );
+        assert_eq!(run.asked.last(), Some(&pending), "{value:?}");
+        let result = completed(run.result.unwrap());
+        assert_eq!(
+            pair(&result),
+            (int(coefficient), ty.max_scale()),
+            "{value:?}"
+        );
+    }
+    // A refusal: 1/3 under strict exact ends after the ladder (0 to 12), and a
+    // value outside the bounds after its two orders.
+    let strict = target(-1000, 1000, 2, 2, RoundingMode::Exact);
+    let run = place_unretained(&strict, &rational(1, 3), none());
+    assert_eq!(run.paid.pending, 13);
+    assert!(matches!(
+        run.result,
+        Ok(Outcome::Refused(Refusal::InexactDecimal { .. }))
+    ));
+    let narrow = target(-30, 30, 1, 1, RoundingMode::Exact);
+    let run = place_unretained(&narrow, &rational(7, 2), none());
+    assert_eq!(run.paid.pending, 20);
+    assert!(matches!(
+        run.result,
+        Ok(Outcome::Refused(Refusal::DecimalOutOfDomain { .. }))
+    ));
+}
+
+/// The first gate is the only size gate and is the retaining route's: 1/3
+/// toward zero at two places is denied one short at ordinal 15 on each of its
+/// amounts, and 12 at one place on its value occurrence at 2, and a bulk scale
+/// growth pays the same blocks less the retention: `10^1000` into
+/// `Decimal[-10^1003, 10^1003; 2, 2]` is 29 W and the owner continues at 35,
+/// one short of the work stops on the last multiply block at 32.
+#[test]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
+fn the_unretained_route_has_the_same_first_gate_and_blocks() {
+    let ty = target(-1000, 1000, 2, 2, RoundingMode::TowardZero);
+    let value = rational(1, 3);
+    let cases: [(LimitKind, u64, LimitSetter); 3] = [
+        (LimitKind::ScaleExpansion, 2, |l, v| l.scale_expansion = v),
+        (LimitKind::IntegerBits, 8, |l, v| l.integer_bits = v),
+        (LimitKind::DecimalDigits, 3, |l, v| l.decimal_digits = v),
+    ];
+    for (kind, needed, set) in cases {
+        let run = place_unretained(&ty, &value, Script::limits(with(|l| set(l, needed - 1))));
+        assert_eq!(
+            gate(&run),
+            (Counter::Size(kind), needed - 1, needed, 15),
+            "{kind:?}"
+        );
+        assert_eq!(run.paid.pending, 15);
+        let run = place_unretained(&ty, &value, Script::limits(with(|l| set(l, needed))));
+        assert!(run.paid.pending > 15, "{kind:?}: {:?}", run.result);
+    }
+    let one_place = target(-1000, 1000, 1, 1, RoundingMode::Exact);
+    let run = place_unretained(
+        &one_place,
+        &rational(12, 1),
+        Script::limits(with(|l| l.value_occurrences = 0)),
+    );
+    assert_eq!(
+        gate(&run),
+        (Counter::Size(LimitKind::ValueOccurrences), 0, 1, 2)
+    );
+
+    let wide = DecimalType::new(
+        Integer::zero().sub(&ten_to(1003)),
+        ten_to(1003),
+        2,
+        2,
+        RoundingMode::Exact,
+    )
+    .unwrap();
+    let value = Rational::new(ten_to(1000), Integer::one()).unwrap();
+    let run = place_unretained(&wide, &value, Script::limits(with(|l| l.work_units = 29)));
+    assert_eq!(
+        run.paid,
+        Paid {
+            work: 29,
+            results: 0,
+            expansion: 2,
+            pending: 35
+        }
+    );
+    assert_eq!(
+        completed(run.result.unwrap())
+            .value()
+            .representation()
+            .coefficient(),
+        &ten_to(1002)
+    );
+    let run = place_unretained(&wide, &value, Script::limits(with(|l| l.work_units = 28)));
+    assert_eq!(denial(&run), (Counter::Work, 28, 28, 1, 32));
+}
+
+/// The requests after the last grant: the build of the Decimal, found as the
+/// requests a refusal leaves with every grant already paid.
+fn after_last_grant(route: impl Fn(Script) -> Run<Outcome<DecimalResult>>) -> usize {
+    let full = route(Script::default());
+    let total = full.requests();
+    (0..total)
+        .find(|&index| route(Script::refusing(index)).paid.pending == full.paid.pending)
+        .map_or(0, |first| total - first)
+}
+
+/// Every request of the unretained route, the allocation of the built Decimal
+/// included, can be refused (the caller's error, unchanged, grants kept) or
+/// cancelled, and none is a result unit.
+#[test]
+#[trace("FR-418-AC-2", "FR-418-AC-4")]
+fn every_request_of_an_unretained_placement_can_be_refused_or_cancelled() {
+    for (ty, value) in [
+        (
+            target(-1000, 1000, 2, 2, RoundingMode::NearestEven),
+            rational(2, 3),
+        ),
+        (
+            target(-100_000, 100_000, 4, 4, RoundingMode::Exact),
+            rational(3, 4),
+        ),
+        (target(-30, 30, 1, 1, RoundingMode::Exact), rational(7, 2)),
+    ] {
+        let route = |script| place_unretained(&ty, &value, script);
+        let refused = matches!(route(Script::default()).result, Ok(Outcome::Refused(_)));
+        let tail = if refused {
+            1
+        } else {
+            let tail = after_last_grant(route);
+            assert!(tail > 0, "the Decimal is built after the last grant");
+            tail
+        };
+        every_request_stops_as_scripted(route, tail, false);
     }
 }

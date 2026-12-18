@@ -1474,6 +1474,48 @@ pub fn rational_to_decimal_v2_with_funding<E>(
     ty: &DecimalType,
     value: &Rational,
     cursor: &mut Cursor<'_>,
+    pending_for: impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<DecimalResult>, crate::V2Funded<E, DecimalV2Error>> {
+    rational_to_decimal_with(ty, value, true, cursor, pending_for, before)
+}
+
+/// [`rational_to_decimal_v2_with_funding`] without its retention, for an owner
+/// that retains once for a larger value: the same placement, refusals,
+/// ordinals and first size gate, and then the end of the chain at the last
+/// grant of the membership with no `ResultRetention` and no result unit, `R =
+/// 0`. The Decimal is built after that grant on the caller's channel, its
+/// allocation shown to `before`, and a stop there leaves every grant paid.
+///
+/// The retaining route's final grant re-gates the coefficient's actual bits
+/// beside the digits and scale the first grant admitted; those amounts never
+/// exceed the first gate's (`sbits(n, smax)`, `sdigits(n, smax)`), which stays
+/// the one bound on every coefficient this route forms and builds, so nothing
+/// is charged in its place. The owner reads the ordinal it continues from at
+/// the cursor after the call: one past the last grant of the membership (the
+/// retaining route's retention grant ordinal), and for a refusal one past the
+/// last grant, as there.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
+#[allow(clippy::result_large_err)]
+pub fn rational_to_decimal_unretained_v2_with_funding<E>(
+    ty: &DecimalType,
+    value: &Rational,
+    cursor: &mut Cursor<'_>,
+    pending_for: impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<DecimalResult>, crate::V2Funded<E, DecimalV2Error>> {
+    rational_to_decimal_with(ty, value, false, cursor, pending_for, before)
+}
+
+/// The chain of both Decimal entries: placement, refusals and membership, then
+/// the one retention grant when `retain`, then the build.
+#[allow(clippy::result_large_err)]
+fn rational_to_decimal_with<E>(
+    ty: &DecimalType,
+    value: &Rational,
+    retain: bool,
+    cursor: &mut Cursor<'_>,
     mut pending_for: impl FnMut(u64) -> EventDescriptor,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<DecimalResult>, crate::V2Funded<E, DecimalV2Error>> {
@@ -1489,16 +1531,20 @@ pub fn rational_to_decimal_v2_with_funding<E>(
         Ok(placed) => placed,
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
     };
-    let result = decimal_retain_placed(
-        placed.coefficient,
-        placed.loss,
-        ty,
-        u64::from(ty.max_scale),
-        placed.digits,
-        cursor,
-        &mut pending_for,
-        before,
-    )?;
+    let result = if retain {
+        decimal_retain_placed(
+            placed.coefficient,
+            placed.loss,
+            ty,
+            u64::from(ty.max_scale),
+            placed.digits,
+            cursor,
+            &mut pending_for,
+            before,
+        )?
+    } else {
+        decimal_build_placed(placed.coefficient, placed.loss, ty, before)?
+    };
     Ok(Outcome::Completed(result))
 }
 
@@ -1698,6 +1744,18 @@ fn decimal_retain_placed<E>(
             },
         ],
     )?;
+    decimal_build_placed(coefficient, loss, target, before)
+}
+
+/// The Decimal `(c, smax)` of a placed coefficient, built on the caller's
+/// channel: its allocation is shown to `before` and nothing is granted.
+#[allow(clippy::result_large_err)]
+fn decimal_build_placed<E>(
+    coefficient: Integer,
+    loss: Option<DecimalLoss>,
+    target: &DecimalType,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<DecimalResult, crate::V2Funded<E, DecimalV2Error>> {
     let representation = DecimalRepresentation::new(coefficient, target.max_scale);
     let value = Decimal::from_representation_funded(representation, &mut Funding::new(before))
         .map_err(decimal_funding_failure)?;
