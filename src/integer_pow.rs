@@ -29,6 +29,9 @@ const CAPACITY_BLOCK_BYTES: u64 = 512;
 /// Limbs hold 32 bits.
 const LIMB_BITS: u64 = 32;
 const LIMB_BYTES: u64 = 4;
+/// The shorter factor length, in limbs, from which `mul_reserved` splits
+/// (`KARATSUBA_LIMBS` in `integer/reserved.rs`) and asks for scratch.
+const KARATSUBA_LIMBS: u64 = 64;
 
 /// Failure while evaluating an integer power through the shared cursor.
 #[doc(hidden)]
@@ -91,12 +94,17 @@ pub enum IntegerPowV2Error {
 /// to low, square (`k -> 2k`, operands `limbs(k) x limbs(k)`) and, if the bit
 /// is set, multiply by the base (`k -> k+1`, operands `limbs(2k) x limbs(1)`).
 ///
-/// One multiply step with operand limbs `n x m` has `A = n + m + 1` and
-/// `X = n*m`, and pays one W for each block of:
+/// One multiply step with operand limbs `n x m` has `A = n + m + 1`,
+/// `X = n*m` and capacity `C = 4A + T` bytes, where the Karatsuba scratch
+/// bound `T` is `0` when `min(n, m) < 64` and `4 * (8*max(n, m) + 512)`
+/// otherwise. `T` bounds the scratch block `mul_reserved` requests
+/// (`mul_scratch` in `integer/reserved.rs`) from sizes alone, with the same
+/// bound `rational.rs` uses for its guard. The step pays one W for each block
+/// of:
 ///
 /// | phase (`BulkPhase`) | blocks |
 /// |---|---|
-/// | `MultiplyCapacity` (`BulkCapacity`) | `ceil(4A / 512)` |
+/// | `MultiplyCapacity` (`BulkCapacity`) | `ceil(C / 512)` |
 /// | `MultiplyInitialization` | `ceil(A / 256)` |
 /// | `MultiplyCrossProduct` | `ceil(X / 256)` |
 /// | `MultiplyFinish` | `ceil(A / 256)` |
@@ -104,14 +112,18 @@ pub enum IntegerPowV2Error {
 /// emitted in that phase order with block ordinals from 0, per step, steps in
 /// algorithm order. Total W is the sum over steps; unused credit is never
 /// refunded. The envelope's total updates are `sum(2A + X)` and its total
-/// capacity is `sum(4A)` bytes. The operation is ordinary, with no W at all,
+/// capacity is `sum(C)` bytes. The operation is ordinary, with no W at all,
 /// when total updates are at most 256 and total capacity at most 512 bytes;
 /// otherwise it is bulk and pays the whole schedule before the kernel runs.
 /// All arithmetic is checked and failure is `SizeOverflow` after the first S.
 ///
 /// Trivial cases (`exponent == 0`, `base == 0`, `|base| == 1`) have no steps,
 /// are ordinary and run no kernel.
-#[implements("FR-396-AC-10", "FR-418-AC-2")]
+///
+/// The result size for the first S comes from [`Integer::power_product_bits`],
+/// which is unmetered; this is accepted because it reads only the operands'
+/// sizes and a bracketing precision, never the power itself.
+#[implements("FR-418-AC-2")]
 #[doc(hidden)]
 pub fn evaluate_integer_pow_v2(
     base: &Integer,
@@ -174,7 +186,9 @@ impl Envelope {
     fn push(&mut self, n: u64, m: u64) -> Option<()> {
         let a = n.checked_add(m)?.checked_add(1)?;
         let cross = n.checked_mul(m)?;
-        let bytes = a.checked_mul(LIMB_BYTES)?;
+        let bytes = a
+            .checked_mul(LIMB_BYTES)?
+            .checked_add(karatsuba_scratch_bytes(n, m)?)?;
         self.updates = self
             .updates
             .checked_add(a.checked_mul(2)?.checked_add(cross)?)?;
@@ -215,6 +229,19 @@ impl Envelope {
             ))
         })
     }
+}
+
+/// Upper bound on the scratch bytes one `mul_reserved` of `n x m` limbs
+/// requests: none below the Karatsuba threshold, otherwise eight limbs per
+/// limb of the longer factor plus a fixed allowance for the recursion depth.
+fn karatsuba_scratch_bytes(n: u64, m: u64) -> Option<u64> {
+    if n.min(m) < KARATSUBA_LIMBS {
+        return Some(0);
+    }
+    n.max(m)
+        .checked_mul(8)?
+        .checked_add(512)?
+        .checked_mul(LIMB_BYTES)
 }
 
 /// The result when no multiply is needed.
@@ -394,6 +421,8 @@ fn evaluate_with_kernel<F: FnMut(u64) -> EventDescriptor>(
                 cursor,
                 since_poll: 0,
                 cancelled: false,
+                #[cfg(test)]
+                reserved_bytes: 0,
             };
             match kernel(&mut reservation, exponent_value) {
                 Ok(result) => result,
@@ -458,10 +487,21 @@ struct PhysicalReservation<'a, 'b> {
     cursor: &'a mut Cursor<'b>,
     since_poll: u64,
     cancelled: bool,
+    /// Bytes the kernel asked for, to compare with the granted capacity.
+    #[cfg(test)]
+    reserved_bytes: u64,
 }
 
 impl Reservation for PhysicalReservation<'_, '_> {
-    fn reserve(&mut self, _bytes: usize) -> Result<(), ReservationDenied> {
+    fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
+        #[cfg(test)]
+        {
+            self.reserved_bytes = self
+                .reserved_bytes
+                .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
+        }
+        #[cfg(not(test))]
+        let _ = bytes;
         Ok(())
     }
 
@@ -580,6 +620,10 @@ mod tests {
     const POWER_45_BITS: u64 = 1_440;
 
     fn power_45_events() -> Vec<(EventKind, u64)> {
+        events_of(&POWER_45_STEPS)
+    }
+
+    fn events_of(steps: &[[u64; 4]]) -> Vec<(EventKind, u64)> {
         let phases = [
             EventKind::BulkCapacity(BulkPhase::MultiplyCapacity),
             EventKind::BulkCompute(BulkPhase::MultiplyInitialization),
@@ -587,8 +631,8 @@ mod tests {
             EventKind::BulkCompute(BulkPhase::MultiplyFinish),
         ];
         let mut events = Vec::new();
-        for step in POWER_45_STEPS {
-            for (kind, blocks) in phases.into_iter().zip(step) {
+        for step in steps {
+            for (kind, blocks) in phases.into_iter().zip(*step) {
                 events.extend((0..blocks).map(|block| (kind, block)));
             }
         }
@@ -607,7 +651,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    #[trace("FR-418-AC-2")]
     fn small_pow_is_ordinary_and_pays_no_work() {
         let (result, mut account) = pow(&integer(3), &integer(5), None, limits(0));
         let cursor = account.cursor();
@@ -623,7 +667,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    #[trace("FR-418-AC-2")]
     fn trivial_exponents_and_bases_cost_like_ordinary_operations() {
         let huge = Integer::from(10_i128.pow(30) + 1);
         let huge_even = Integer::from(10_i128.pow(30));
@@ -651,7 +695,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    #[trace("FR-418-AC-2")]
     fn negative_base_takes_the_sign_of_the_exponent_parity() {
         for (base, exponent, expected) in [
             (-3, 5, -243),
@@ -666,7 +710,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    #[trace("FR-418-AC-2")]
     fn values_equal_the_unmetered_reference() {
         let wide = Integer::from(-(10_i128.pow(30)) - 7);
         let cases = [
@@ -688,7 +732,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    #[trace("FR-418-AC-2")]
     fn last_ordinary_and_first_bulk_powers_pay_zero_and_hand_counted_work() {
         // e = 18: operands (1,1) (2,2) (4,4) (8,1) (9,9) total 202 updates,
         // 184 bytes: ordinary. e = 19 adds (18,1): 202 + 58 = 260 updates:
@@ -713,7 +757,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    #[trace("FR-418-AC-2")]
     fn bulk_power_is_exact_and_one_short_at_every_phase() {
         let base = integer(FULL_LIMB);
         let exponent = integer(45);
@@ -766,7 +810,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    #[trace("FR-418-AC-2")]
     fn a_denied_result_retention_leaves_every_earlier_grant_paid() {
         let mut none = limits(POWER_45_WORK);
         none.result_units = 0;
@@ -802,7 +846,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    #[trace("FR-418-AC-2")]
     fn oversized_result_is_denied_by_size_before_any_work() {
         let base = integer(FULL_LIMB);
         let exponent = integer(45);
@@ -842,7 +886,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    #[trace("FR-418-AC-2")]
     fn a_result_beyond_any_host_size_is_denied_without_work() {
         let mut bounded = limits(u64::MAX);
         bounded.integer_bits = 1 << 30;
@@ -862,7 +906,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    #[trace("FR-418-AC-2")]
     fn cancellation_reports_the_pending_slot_at_every_stage() {
         let base = integer(FULL_LIMB);
         let exponent = integer(45);
@@ -916,7 +960,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    #[trace("FR-418-AC-2")]
     fn allocation_failure_is_typed_and_keeps_the_paid_grants() {
         let mut account = account(limits(POWER_45_WORK));
         let failure = evaluate_with_kernel(
@@ -939,7 +983,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    #[trace("FR-418-AC-2")]
     fn bound_is_checked_by_size_before_the_result_is_retained() {
         let bound = IntegerInterval::new(integer(0), integer(1_000)).unwrap();
         let (inside, mut account) = pow(&integer(3), &integer(5), Some(&bound), limits(0));
@@ -973,7 +1017,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    #[trace("FR-418-AC-2")]
     fn bulk_power_with_a_bound_pays_the_domain_check_after_the_kernel() {
         let bound = IntegerInterval::new(integer(0), Integer::from(10_i128.pow(30))).unwrap();
         let (outside, mut account) = pow(
@@ -990,7 +1034,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-396-AC-10", "FR-418-AC-2")]
+    #[trace("FR-418-AC-2")]
     fn a_cursor_not_at_a_size_event_is_a_mismatch() {
         let mut account = SelectedAccount::new(limits(0), span(0)).unwrap();
         let failure =
@@ -1004,5 +1048,118 @@ mod tests {
                 actual_phase_block: None,
             })
         );
+    }
+
+    /// Blocks per phase of each step of `(2^32-1)^128`, worked by hand from
+    /// seven squarings (k, k) for k = 1, 2, 4, 8, 16, 32, 64 with
+    /// `limbs(k) = k`. A = 2k + 1, so C = 4A is 12, 20, 36, 68, 132, 260 bytes
+    /// (one block each); (16,16) has X = 256 (one cross block), (32,32) has
+    /// X = 1024 (four). (64,64) has A = 129 and X = 4096 (16 blocks), and its
+    /// shorter factor reaches 64 limbs, so the Karatsuba bound adds
+    /// 4 * (8*64 + 512) = 4096 bytes: C = 516 + 4096 = 4612, ten blocks.
+    const POWER_128_STEPS: [[u64; 4]; 7] = [
+        [1, 1, 1, 1],
+        [1, 1, 1, 1],
+        [1, 1, 1, 1],
+        [1, 1, 1, 1],
+        [1, 1, 1, 1],
+        [1, 1, 4, 1],
+        [10, 1, 16, 1],
+    ];
+    /// 5 steps of four blocks, one of seven and one of twenty-eight.
+    const POWER_128_WORK: u64 = 55;
+
+    #[test]
+    #[trace("FR-418-AC-2")]
+    fn karatsuba_scratch_is_part_of_the_granted_capacity() {
+        let base = integer(FULL_LIMB);
+        let exponent = integer(128);
+        let events = events_of(&POWER_128_STEPS);
+        assert_eq!(events.len() as u64, POWER_128_WORK);
+
+        let reserved = Cell::new(0_u64);
+        let mut exact = account(limits(POWER_128_WORK));
+        let result = evaluate_with_kernel(
+            &base,
+            &exponent,
+            None,
+            &mut exact.cursor(),
+            &mut span,
+            || {},
+            |reservation, exponent| {
+                let power = square_and_multiply(&base, exponent, reservation);
+                reserved.set(reservation.reserved_bytes);
+                power
+            },
+        )
+        .unwrap();
+        assert_eq!(result, base.pow(&exponent));
+        assert_eq!(work(&exact.cursor()), POWER_128_WORK);
+        assert_eq!(exact.cursor().pending(), &span(POWER_128_WORK + 2));
+
+        // The product blocks of the seven squarings are at most
+        // 8 * (1+2+4+8+16+32+64) = 1,016 bytes, and the product-only
+        // envelope 12+20+36+68+132+260+516 = 1,044 bytes; the kernel asked
+        // for more because the 64-limb squaring also requests scratch. The
+        // granted capacity is sixteen 512-byte blocks.
+        let granted = 16 * CAPACITY_BLOCK_BYTES;
+        assert!(reserved.get() > 1_044, "the scratch request is real");
+        assert!(reserved.get() <= granted);
+
+        for (paid, (kind, block)) in events.iter().enumerate() {
+            let paid = paid as u64;
+            let (failure, mut account) = pow(&base, &exponent, None, limits(paid));
+            let Err(IntegerPowV2Error::Admission(AdmissionResult::Denied(denial))) = failure else {
+                panic!("limit {paid} must deny the grant");
+            };
+            assert_eq!(denial.event.kind, *kind, "limit {paid}");
+            assert_eq!(denial.event.phase_block, Some(*block), "limit {paid}");
+            assert_eq!(denial.event.stream_ordinal, paid + 1, "limit {paid}");
+            assert_eq!(work(&account.cursor()), paid);
+        }
+        // The scratch-bearing step's ten capacity blocks are ordinals 28..=37.
+        assert_eq!(
+            events[27],
+            (EventKind::BulkCapacity(BulkPhase::MultiplyCapacity), 0)
+        );
+        assert_eq!(
+            events[36],
+            (EventKind::BulkCapacity(BulkPhase::MultiplyCapacity), 9)
+        );
+        assert_eq!(
+            events[37],
+            (EventKind::BulkCompute(BulkPhase::MultiplyInitialization), 0)
+        );
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2")]
+    fn the_update_threshold_is_inclusive_at_256() {
+        use num_traits::One;
+
+        // 2^192 - 1 has six limbs; e = 4 squares (6,6) then (12,12):
+        // (2*13 + 36) + (2*25 + 144) = 62 + 194 = 256 updates, 152 bytes.
+        let six_limbs = Integer::from_big((num_bigint::BigInt::one() << 192) - 1_u32);
+        assert_eq!(six_limbs.magnitude_bits(), 192);
+        let (at_threshold, mut account) = pow(&six_limbs, &integer(4), None, limits(0));
+        assert_eq!(at_threshold.unwrap(), six_limbs.pow(&integer(4)));
+        assert_eq!(work(&account.cursor()), 0);
+        assert_eq!(account.cursor().pending(), &span(2));
+
+        // 2^30 - 1 with e = 19 has limbs(k) = ceil(30k/32): operands (1,1)
+        // (2,2) (4,4) (8,1) (9,9) (17,1) give 7 + 14 + 34 + 28 + 119 + 55 =
+        // 257 updates: bulk, six steps of four blocks.
+        let base = integer((1 << 30) - 1);
+        let (zero, _) = pow(&base, &integer(19), None, limits(0));
+        let Err(IntegerPowV2Error::Admission(AdmissionResult::Denied(denial))) = zero else {
+            panic!("257 updates is bulk and needs W");
+        };
+        assert_eq!(
+            denial.event.kind,
+            EventKind::BulkCapacity(BulkPhase::MultiplyCapacity)
+        );
+        let (above, mut account) = pow(&base, &integer(19), None, limits(24));
+        assert_eq!(above.unwrap(), base.pow(&integer(19)));
+        assert_eq!(work(&account.cursor()), 24);
     }
 }
