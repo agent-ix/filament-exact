@@ -831,7 +831,7 @@ pub fn evaluate_integer_ordering_v2(
                 block,
                 next.0,
                 next.1,
-                if block == 0 { sizes } else { Vec::new() },
+                if block == 0 { sizes.clone() } else { Vec::new() },
             )?;
         }
         if cursor.observe_cancellation().is_some() {
