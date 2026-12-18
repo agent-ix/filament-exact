@@ -14,16 +14,22 @@
 
 use alloc::vec::Vec;
 use core::cmp::Ordering;
+use core::convert::Infallible;
 use ix_trace_rs::implements;
 
 use crate::accounting::LimitKind;
 use crate::accounting_v2::{
-    AdmissionResult, BulkPhase, Cursor, EventDescriptor, EventKind, GrantRequest, PreflightOutcome,
-    PreflightStop, PreflightToken, SizeIncrement,
+    AdmissionResult, BulkPhase, Cursor, EventDescriptor, EventKind, PreflightStop, SizeIncrement,
 };
 use crate::decimal::Decimal;
 use crate::integer::{Integer, IntegerReserveError};
+use crate::numeric_order::{
+    close_grants, grant_block, open_grants, successor, FundedReservation, Sink,
+};
 use crate::reservation::{Reservation, ReservationDenied};
+use crate::v2_funded::V2Funded;
+use crate::value_funding::Funding;
+use crate::{ValueFundingError, ValueFundingRequest};
 
 /// Updates in one compute block and bytes in one capacity block.
 const COMPUTE_BLOCK_UPDATES: u64 = 256;
@@ -62,6 +68,8 @@ pub enum DecimalOrderV2Error {
     CapacityBoundExceeded,
     /// The size-derived reference envelope or a counter amount overflowed.
     SizeOverflow,
+    /// Native storage or capacity refused a size measurement.
+    Physical(ValueFundingError<Infallible>),
 }
 
 /// One multiply step of the reference algorithm, in blocks per phase.
@@ -199,7 +207,7 @@ fn amount(value: &Integer) -> u64 {
 /// phase in this order: capacity (512 bytes per block), initialization
 /// (`ceil(A/256)`), cross products (`ceil(X/256)`), finish (`ceil(A/256)`),
 /// then the comparison (`ceil(updates/256)`). Result retention follows in both
-/// cases and adds no work.
+/// cases and adds no work; an unretained ordering makes no retention grant.
 #[doc(hidden)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DecimalOrderV2Schedule {
@@ -208,6 +216,9 @@ pub struct DecimalOrderV2Schedule {
     /// size.
     envelope: Option<Envelope>,
     shifts: (u64, u64),
+    /// The decimal digit counts of the two coefficients, read once when the
+    /// sizes were measured.
+    digits: (u64, u64),
 }
 
 impl DecimalOrderV2Schedule {
@@ -216,6 +227,16 @@ impl DecimalOrderV2Schedule {
     #[doc(hidden)]
     #[implements("FR-418-AC-2")]
     pub fn of(left: &Decimal, right: &Decimal) -> Self {
+        crate::value_funding::permitting(|funding| Self::measure(left, right, funding))
+    }
+
+    /// The schedule, measuring sizes under `funding`: `sbits` then `sdigits`
+    /// of the left and right coefficients.
+    fn measure<E>(
+        left: &Decimal,
+        right: &Decimal,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Self, ValueFundingError<E>> {
         let (left_repr, right_repr) = (left.representation(), right.representation());
         let (left_coefficient, right_coefficient) =
             (left_repr.coefficient(), right_repr.coefficient());
@@ -224,11 +245,27 @@ impl DecimalOrderV2Schedule {
             u64::from(aligned - left_repr.scale()),
             u64::from(aligned - right_repr.scale()),
         );
-        let bits = amount(&crate::decimal::sbits(left_coefficient, shifts.0))
-            .max(amount(&crate::decimal::sbits(right_coefficient, shifts.1)));
-        let digits = amount(&crate::decimal::sdigits(left_coefficient, shifts.0)).max(amount(
-            &crate::decimal::sdigits(right_coefficient, shifts.1),
-        ));
+        let left_bits = amount(&crate::decimal::sbits_funded(
+            left_coefficient,
+            shifts.0,
+            funding,
+        )?);
+        let right_bits = amount(&crate::decimal::sbits_funded(
+            right_coefficient,
+            shifts.1,
+            funding,
+        )?);
+        let left_digits = amount(&crate::decimal::sdigits_funded(
+            left_coefficient,
+            shifts.0,
+            funding,
+        )?);
+        let right_digits = amount(&crate::decimal::sdigits_funded(
+            right_coefficient,
+            shifts.1,
+            funding,
+        )?);
+        let (bits, digits) = (left_bits.max(right_bits), left_digits.max(right_digits));
         let sizes = alloc::vec![
             SizeIncrement {
                 kind: LimitKind::IntegerBits,
@@ -247,16 +284,24 @@ impl DecimalOrderV2Schedule {
                 amount: 2,
             },
         ];
+        // The shifted side's `sbits` is `bits(c) + bits(10^k)`.
         let shifted = match shifts {
             (0, 0) => None,
-            (shift, _) if shift > 0 => Some((left_coefficient, shift)),
-            (_, shift) => Some((right_coefficient, shift)),
+            (shift, _) if shift > 0 => Some((
+                left_coefficient,
+                shift,
+                left_bits.saturating_sub(left_coefficient.magnitude_bits()),
+            )),
+            (_, shift) => Some((
+                right_coefficient,
+                shift,
+                right_bits.saturating_sub(right_coefficient.magnitude_bits()),
+            )),
         };
         let envelope = (|| {
             let mut envelope = Envelope::default();
-            if let Some((coefficient, shift)) = shifted {
+            if let Some((coefficient, shift, power_bits)) = shifted {
                 envelope.push_power_of_ten(shift)?;
-                let power_bits = amount(&crate::decimal::power_of_ten_bits(shift));
                 envelope.push(limbs(coefficient.magnitude_bits()), limbs(power_bits))?;
             }
             let updates = limbs(bits).checked_add(1)?;
@@ -264,28 +309,44 @@ impl DecimalOrderV2Schedule {
             envelope.comparison_blocks = updates.div_ceil(COMPUTE_BLOCK_UPDATES);
             Some(envelope)
         })();
-        Self {
+        Ok(Self {
             sizes,
             envelope,
             shifts,
-        }
+            digits: (
+                left_digits.saturating_sub(shifts.0),
+                right_digits.saturating_sub(shifts.1),
+            ),
+        })
     }
 
     fn is_bulk(&self) -> bool {
         self.envelope.as_ref().is_none_or(Envelope::is_bulk)
     }
 
-    fn bulk_events(&self) -> impl Iterator<Item = (EventKind, u64)> + '_ {
+    fn bulk_events(&self) -> Option<impl Iterator<Item = (EventKind, u64)> + '_> {
         self.envelope
             .as_ref()
             .filter(|envelope| envelope.is_bulk())
-            .into_iter()
-            .flat_map(Envelope::events)
+            .map(Envelope::events)
     }
 
-    /// The event the cursor must be pending at before the first grant.
+    /// The event the cursor must be pending at before the first grant of a
+    /// retaining ordering: `ResultRetention` when ordinary.
     #[doc(hidden)]
     pub fn first_event(&self) -> (EventKind, Option<u64>) {
+        self.first_event_or(EventKind::ResultRetention)
+    }
+
+    /// The event the cursor must be pending at before the first grant of an
+    /// ordering that retains no result: [`EventKind::ScalarSize`] when
+    /// ordinary.
+    #[doc(hidden)]
+    pub fn first_event_unretained(&self) -> (EventKind, Option<u64>) {
+        self.first_event_or(EventKind::ScalarSize)
+    }
+
+    fn first_event_or(&self, ordinary: EventKind) -> (EventKind, Option<u64>) {
         if self.envelope.is_none() {
             return (
                 EventKind::BulkCapacity(BulkPhase::MultiplyCapacity),
@@ -293,16 +354,27 @@ impl DecimalOrderV2Schedule {
             );
         }
         self.bulk_events()
-            .next()
-            .map_or((EventKind::ResultRetention, None), |(kind, _)| {
-                (kind, Some(0))
-            })
+            .and_then(|mut events| events.next())
+            .map_or((ordinary, None), |(kind, _)| (kind, Some(0)))
     }
 
     /// The number of grants, including the final result retention. `None`
     /// when the envelope overflows.
     #[doc(hidden)]
     pub fn grants(&self) -> Option<u64> {
+        let bulk = self.grants_unretained()?;
+        if self.is_bulk() {
+            bulk.checked_add(1)
+        } else {
+            Some(1)
+        }
+    }
+
+    /// The number of grants of an ordering that retains no result: one
+    /// size-only grant when ordinary, one per bulk block otherwise. `None`
+    /// when the envelope overflows.
+    #[doc(hidden)]
+    pub fn grants_unretained(&self) -> Option<u64> {
         let envelope = self.envelope.as_ref()?;
         if !envelope.is_bulk() {
             return Some(1);
@@ -310,7 +382,7 @@ impl DecimalOrderV2Schedule {
         envelope
             .steps
             .iter()
-            .try_fold(envelope.comparison_blocks.checked_add(1)?, |total, step| {
+            .try_fold(envelope.comparison_blocks, |total, step| {
                 total
                     .checked_add(step.capacity)?
                     .checked_add(step.initialization)?
@@ -324,110 +396,12 @@ impl DecimalOrderV2Schedule {
             usize::try_from(envelope.capacity_bytes).unwrap_or(usize::MAX)
         })
     }
-
-    fn grant_bulk(&self, cursor: &mut Cursor<'_>) -> Result<(), DecimalOrderV2Error> {
-        let mut sizes = Some(self.sizes.clone());
-        let Some(envelope) = self.envelope.as_ref() else {
-            // An overflowed envelope is bulk by size: the first grant carries
-            // the semantic sizes, so their denial still comes first.
-            grant_block(
-                cursor,
-                EventKind::BulkCapacity(BulkPhase::MultiplyCapacity),
-                0,
-                (
-                    EventKind::BulkCapacity(BulkPhase::MultiplyCapacity),
-                    Some(1),
-                ),
-                sizes.take().unwrap_or_default(),
-            )?;
-            return Err(DecimalOrderV2Error::SizeOverflow);
-        };
-        let mut events = envelope.events().peekable();
-        while let Some((kind, block)) = events.next() {
-            let next = events.peek().map_or(
-                (EventKind::ResultRetention, None),
-                |&(next_kind, next_block)| (next_kind, Some(next_block)),
-            );
-            grant_block(cursor, kind, block, next, sizes.take().unwrap_or_default())?;
-        }
-        Ok(())
-    }
 }
 
-fn successor(
-    cursor: &Cursor<'_>,
-    kind: EventKind,
-    phase_block: Option<u64>,
-) -> Result<EventDescriptor, DecimalOrderV2Error> {
-    let ordinal = cursor
-        .pending()
-        .stream_ordinal
-        .checked_add(1)
-        .ok_or(DecimalOrderV2Error::SizeOverflow)?;
-    Ok(EventDescriptor {
-        kind,
-        stream_ordinal: ordinal,
-        phase_block,
-        locus: cursor.pending().locus.clone(),
-    })
-}
-
-fn grant_block(
-    cursor: &mut Cursor<'_>,
-    expected: EventKind,
-    block: u64,
-    next: (EventKind, Option<u64>),
-    sizes: Vec<SizeIncrement>,
-) -> Result<(), DecimalOrderV2Error> {
-    let pending = cursor.pending();
-    if pending.kind != expected || pending.phase_block != Some(block) {
-        return Err(DecimalOrderV2Error::CursorMismatch {
-            expected,
-            expected_phase_block: Some(block),
-            actual: pending.kind,
-            actual_phase_block: pending.phase_block,
-        });
-    }
-    let next_pending = successor(cursor, next.0, next.1)?;
-    let token = match cursor.preflight(GrantRequest {
-        event: pending.clone(),
-        next_pending,
-        work: 1,
-        results: 0,
-        projection: 0,
-        sizes,
-    }) {
-        PreflightOutcome::Ready(token) => token,
-        PreflightOutcome::Stopped(stopped) => return Err(DecimalOrderV2Error::Preflight(stopped)),
-    };
-    match cursor.commit(token) {
-        AdmissionResult::Granted(_) => Ok(()),
-        stopped => Err(DecimalOrderV2Error::Admission(stopped)),
-    }
-}
-
-/// How an admitted ordering retains its result.
-#[allow(clippy::large_enum_variant)]
-enum Retention {
-    /// The ordinary schedule's already preflighted retention.
-    Token(PreflightToken),
-    /// The bulk schedule's retention, still to be preflighted and committed.
-    Pending(EventDescriptor),
-}
-
-fn retention_request(
-    cursor: &Cursor<'_>,
-    next_pending: EventDescriptor,
-    sizes: Vec<SizeIncrement>,
-) -> GrantRequest {
-    GrantRequest {
-        event: cursor.pending().clone(),
-        next_pending,
-        work: 0,
-        results: 1,
-        projection: 0,
-        sizes,
-    }
+/// The schedule of ordering `left` against `right`.
+#[doc(hidden)]
+pub fn decimal_order_v2_schedule(left: &Decimal, right: &Decimal) -> DecimalOrderV2Schedule {
+    DecimalOrderV2Schedule::of(left, right)
 }
 
 /// Order `left` against `right` through the caller's one accounting cursor.
@@ -460,67 +434,85 @@ pub fn compare_decimals_v2(
     pending_for: impl FnOnce(u64) -> EventDescriptor,
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<Ordering, DecimalOrderV2Error> {
-    let schedule = DecimalOrderV2Schedule::of(left, right);
-    let bulk = schedule.is_bulk();
-    if bulk {
-        schedule.grant_bulk(cursor)?;
-    }
-    let pending = cursor.pending().clone();
-    if pending.kind != EventKind::ResultRetention {
-        return Err(DecimalOrderV2Error::CursorMismatch {
-            expected: EventKind::ResultRetention,
-            expected_phase_block: None,
-            actual: pending.kind,
-            actual_phase_block: pending.phase_block,
-        });
-    }
-    let next_pending = pending_for(
-        pending
-            .stream_ordinal
-            .checked_add(1)
-            .ok_or(DecimalOrderV2Error::SizeOverflow)?,
-    );
-    let retention = if bulk {
-        Retention::Pending(next_pending)
-    } else {
-        match cursor.preflight(retention_request(
-            cursor,
-            next_pending,
-            schedule.sizes.clone(),
-        )) {
-            PreflightOutcome::Ready(token) => Retention::Token(token),
-            PreflightOutcome::Stopped(stopped) => {
-                return Err(DecimalOrderV2Error::Preflight(stopped))
-            }
-        }
-    };
-    let ordering = run_kernel(left, right, &schedule, bulk, cursor, reservation)?;
-    match retention {
-        Retention::Token(token) => match cursor.commit(token) {
-            AdmissionResult::Granted(_) => {}
-            stopped => return Err(DecimalOrderV2Error::Admission(stopped)),
-        },
-        Retention::Pending(next_pending) => {
-            let token = match cursor.preflight(retention_request(cursor, next_pending, Vec::new()))
-            {
-                PreflightOutcome::Ready(token) => token,
-                PreflightOutcome::Stopped(stopped) => {
-                    return Err(DecimalOrderV2Error::Preflight(stopped))
-                }
-            };
-            match cursor.commit(token) {
-                AdmissionResult::Granted(_) => {}
-                stopped => return Err(DecimalOrderV2Error::Admission(stopped)),
-            }
-        }
-    }
-    Ok(ordering)
+    compare_decimals_v2_with_funding(left, right, cursor, pending_for, reservation, &mut |_| {
+        Ok::<(), Infallible>(())
+    })
+    .map_err(V2Funded::into_accounting)
 }
 
-/// The schedule of ordering `left` against `right`.
+/// [`compare_decimals_v2`] with the caller's native funding.
+///
+/// `before` sees the `sbits` and `sdigits` size measurements of both
+/// operands, in that order and before the first grant, then every `Work`,
+/// `InitializeInteger` and `Reserve` request of the kernel's power of ten,
+/// product and comparison, in execution order and before each executes. A
+/// refusal returns [`V2Funded::Funding`] with the caller's error unchanged,
+/// leaving earlier grants paid and retaining nothing. `reservation` sees the
+/// physical requests after `before` accepts them.
 #[doc(hidden)]
-pub fn decimal_order_v2_schedule(left: &Decimal, right: &Decimal) -> DecimalOrderV2Schedule {
-    DecimalOrderV2Schedule::of(left, right)
+#[implements("FR-418-AC-2", "FR-418-AC-4")]
+pub fn compare_decimals_v2_with_funding<E>(
+    left: &Decimal,
+    right: &Decimal,
+    cursor: &mut Cursor<'_>,
+    pending_for: impl FnOnce(u64) -> EventDescriptor,
+    reservation: &mut (impl Reservation + ?Sized),
+    before: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>,
+) -> Result<Ordering, V2Funded<E, DecimalOrderV2Error>> {
+    let mut sink = Sink::new(before);
+    let mut pending_for = Some(pending_for);
+    let result = order_decimals(
+        left,
+        right,
+        true,
+        cursor,
+        &mut |ordinal| (pending_for.take().expect("named once"))(ordinal),
+        reservation,
+        &mut sink,
+    );
+    sink.finish(result)
+}
+
+/// The shared decimal ordering. `retain` selects the retaining or the
+/// unretained schedule; see [`DecimalOrderV2Schedule`].
+pub(crate) fn order_decimals<F, E>(
+    left: &Decimal,
+    right: &Decimal,
+    retain: bool,
+    cursor: &mut Cursor<'_>,
+    pending_for: &mut dyn FnMut(u64) -> EventDescriptor,
+    reservation: &mut (impl Reservation + ?Sized),
+    sink: &mut Sink<'_, F, E>,
+) -> Result<Ordering, V2Funded<(), DecimalOrderV2Error>>
+where
+    F: FnMut(ValueFundingRequest) -> Result<(), E>,
+{
+    let accounting = V2Funded::Accounting;
+    let schedule = sink.measure(DecimalOrderV2Error::Physical, |funding| {
+        DecimalOrderV2Schedule::measure(left, right, funding)
+    })?;
+    let bulk = schedule.is_bulk();
+    if schedule.envelope.is_none() {
+        // An overflowed envelope is bulk by size: the first grant carries the
+        // semantic sizes, so their denial still comes first.
+        let first = EventKind::BulkCapacity(BulkPhase::MultiplyCapacity);
+        let next = successor(cursor, first, Some(1)).map_err(|stop| accounting(stop.into()))?;
+        grant_block(cursor, first, 0, next, schedule.sizes.clone())
+            .map_err(|stop| accounting(stop.into()))?;
+        return Err(accounting(DecimalOrderV2Error::SizeOverflow));
+    }
+    let ending = open_grants(
+        cursor,
+        schedule.bulk_events(),
+        schedule.sizes.clone(),
+        retain,
+        pending_for,
+    )
+    .map_err(|stop| accounting(stop.into()))?;
+    let ordering =
+        run_kernel(left, right, &schedule, bulk, cursor, reservation, sink).map_err(accounting)?;
+    close_grants(cursor, ending).map_err(|stop| accounting(stop.into()))?;
+    Ok(ordering)
 }
 
 /// What aligning the shifted coefficient decided.
@@ -534,11 +526,12 @@ enum Aligned {
 
 /// Order `x * 10^shift` against `y`. The product is formed only when the
 /// magnitudes have the same decimal length, so the power of ten is never
-/// longer than `y`.
+/// longer than `y`. `digits` are the decimal digit counts of `x` and `y`.
 fn align(
     x: &Integer,
     shift: u64,
     y: &Integer,
+    digits: (u64, u64),
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<Aligned, IntegerReserveError> {
     if x.is_zero() {
@@ -547,10 +540,7 @@ fn align(
     if y.is_zero() || x.is_negative() != y.is_negative() {
         return Ok(Aligned::Decided(x.cmp(y)));
     }
-    let by_length = x
-        .decimal_digits()
-        .saturating_add(shift)
-        .cmp(&y.decimal_digits());
+    let by_length = digits.0.saturating_add(shift).cmp(&digits.1);
     if by_length != Ordering::Equal {
         return Ok(Aligned::Decided(if x.is_negative() {
             by_length.reverse()
@@ -570,14 +560,18 @@ fn align(
     Ok(Aligned::Product(x.mul_reserved(&power, reservation)?))
 }
 
-fn run_kernel(
+fn run_kernel<F, E>(
     left: &Decimal,
     right: &Decimal,
     schedule: &DecimalOrderV2Schedule,
     bulk: bool,
     cursor: &mut Cursor<'_>,
     reservation: &mut (impl Reservation + ?Sized),
-) -> Result<Ordering, DecimalOrderV2Error> {
+    sink: &mut Sink<'_, F, E>,
+) -> Result<Ordering, DecimalOrderV2Error>
+where
+    F: FnMut(ValueFundingRequest) -> Result<(), E>,
+{
     if bulk && cursor.observe_cancellation().is_some() {
         return Err(DecimalOrderV2Error::CancellationObserved);
     }
@@ -585,25 +579,35 @@ fn run_kernel(
         left.representation().coefficient(),
         right.representation().coefficient(),
     );
-    let (x, shift, y, flipped) = match schedule.shifts {
-        (0, 0) => return compare(left, right, bulk, cursor),
-        (shift, _) if shift > 0 => (left, shift, right, false),
-        (_, shift) => (right, shift, left, true),
+    let (x, shift, y, digits, flipped) = match schedule.shifts {
+        (0, 0) => return compare(left, right, bulk, cursor, sink),
+        (shift, _) if shift > 0 => (left, shift, right, schedule.digits, false),
+        (_, shift) => (
+            right,
+            shift,
+            left,
+            (schedule.digits.1, schedule.digits.0),
+            true,
+        ),
+    };
+    let mut funded = FundedReservation {
+        sink: &mut *sink,
+        inner: reservation,
     };
     let mut guarded = GuardedReservation {
-        cursor,
-        inner: reservation,
+        cursor: &mut *cursor,
+        inner: &mut funded,
         capacity_bytes: schedule.guard_bytes(),
         requested_bytes: 0,
         since_poll: 0,
         cancelled: false,
         capacity_exceeded: false,
     };
-    let aligned = align(x, shift, y, &mut guarded);
+    let aligned = align(x, shift, y, digits, &mut guarded);
     let (cancelled, capacity_exceeded) = (guarded.cancelled, guarded.capacity_exceeded);
     let ordering = match aligned {
         Ok(Aligned::Decided(ordering)) => ordering,
-        Ok(Aligned::Product(product)) => compare(&product, y, bulk, cursor)?,
+        Ok(Aligned::Product(product)) => compare(&product, y, bulk, cursor, sink)?,
         Err(_) if cancelled => return Err(DecimalOrderV2Error::CancellationObserved),
         Err(_) if capacity_exceeded => return Err(DecimalOrderV2Error::CapacityBoundExceeded),
         Err(error) => return Err(DecimalOrderV2Error::Kernel(error)),
@@ -615,20 +619,22 @@ fn run_kernel(
     })
 }
 
-/// Compare two integers, polling cancellation every 256 updates when bulk.
-fn compare(
+/// Compare two integers, showing the native work to the caller's funding and
+/// polling cancellation every 256 updates when bulk.
+fn compare<F, E>(
     left: &Integer,
     right: &Integer,
     bulk: bool,
     cursor: &mut Cursor<'_>,
-) -> Result<Ordering, DecimalOrderV2Error> {
-    if !bulk {
-        return Ok(left.cmp(right));
-    }
+    sink: &mut Sink<'_, F, E>,
+) -> Result<Ordering, DecimalOrderV2Error>
+where
+    F: FnMut(ValueFundingRequest) -> Result<(), E>,
+{
     let mut observed = 0_u64;
-    let mut cancelled = false;
-    let mut before = |request| match request {
-        crate::ValueFundingRequest::Work { units } => {
+    let mut before = |request| {
+        sink.request(request)?;
+        if let (true, ValueFundingRequest::Work { units }) = (bulk, request) {
             let mut remaining = units;
             while remaining > 0 {
                 let take = remaining.min(COMPUTE_BLOCK_UPDATES - observed);
@@ -636,21 +642,16 @@ fn compare(
                 remaining -= take;
                 if observed == COMPUTE_BLOCK_UPDATES {
                     if cursor.observe_cancellation().is_some() {
-                        cancelled = true;
                         return Err(());
                     }
                     observed = 0;
                 }
             }
-            Ok(())
         }
-        _ => Ok(()),
+        Ok(())
     };
     let ordering = left.compare_with_funding(right, &mut before);
     drop(before);
-    if cancelled {
-        return Err(DecimalOrderV2Error::CancellationObserved);
-    }
     ordering.map_err(|_| DecimalOrderV2Error::CancellationObserved)
 }
 
@@ -695,6 +696,7 @@ impl<R: Reservation + ?Sized> Reservation for GuardedReservation<'_, '_, R> {
     }
 
     fn mechanical_work(&mut self, units: u64) -> Result<(), ReservationDenied> {
+        self.inner.mechanical_work(units)?;
         let mut remaining = units;
         while remaining > 0 {
             let take = remaining.min(COMPUTE_BLOCK_UPDATES - self.since_poll);

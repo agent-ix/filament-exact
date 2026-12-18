@@ -226,7 +226,8 @@ pub use decimal::{
 };
 pub use decimal_membership::DecimalMembershipFailure;
 pub use decimal_order::{
-    compare_decimals_v2, decimal_order_v2_schedule, DecimalOrderV2Error, DecimalOrderV2Schedule,
+    compare_decimals_v2, compare_decimals_v2_with_funding, decimal_order_v2_schedule,
+    DecimalOrderV2Error, DecimalOrderV2Schedule,
 };
 pub use division::{
     divide, divide_with_funding, modulo, modulo_with_funding, DivisionMember, DivisionProfile,
@@ -320,7 +321,12 @@ pub use integer_pow::{
     evaluate_integer_pow10_unretained_v2, evaluate_integer_pow_unretained_v2,
     evaluate_integer_pow_v2, IntegerPowV2Error,
 };
-pub use numeric_order::{order_numbers_v2, order_numbers_v2_first_event, OrderNumbersV2Error};
+pub use numeric_order::{
+    order_numbers_unretained_v2, order_numbers_unretained_v2_first_event,
+    order_numbers_unretained_v2_grants, order_numbers_unretained_v2_with_funding,
+    order_numbers_v2, order_numbers_v2_first_event, order_numbers_v2_grants,
+    order_numbers_v2_with_funding, OrderNumbersV2Error,
+};
 pub use numeric_membership::{NumericMembershipFailure, NumericMembershipOperand};
 pub use numeric_type_equality::{NumericTypeEndpoint, NumericTypeEqualityFailure};
 pub use outcome::{

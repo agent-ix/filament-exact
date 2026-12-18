@@ -14,10 +14,11 @@ use filament_exact::accounting_v2::{
     SelectedAccount,
 };
 use filament_exact::{
-    decimal_order_v2_schedule, order_numbers_v2, order_numbers_v2_first_event, Cancel, CancelCause,
-    Decimal, DecimalOrderV2Error, Integer, IntegerV2Error, LimitKind, OrderNumbersV2Error,
-    OrderedOperands, OrderingOperator, Rational, RationalV2Error, Reservation, ReservationDenied,
-    ScalarLimits,
+    decimal_order_v2_schedule, order_numbers_unretained_v2,
+    order_numbers_unretained_v2_first_event, order_numbers_unretained_v2_grants, order_numbers_v2,
+    order_numbers_v2_first_event, order_numbers_v2_grants, Cancel, CancelCause, Decimal,
+    DecimalOrderV2Error, Integer, IntegerV2Error, LimitKind, OrderNumbersV2Error, OrderedOperands,
+    OrderingOperator, Rational, RationalV2Error, Reservation, ReservationDenied, ScalarLimits,
 };
 use ix_trace_rs::trace;
 use num_bigint::BigInt;
@@ -632,4 +633,294 @@ fn bulk_integer_and_rational_ordering_pin_their_work() {
     let (result, work, results, _) = run_with(OrderingOperator::Less, operands, limits(6, 1));
     assert!(result.is_err());
     assert_eq!((work, results), (6, 0));
+}
+
+/// Order without retaining at a fresh account positioned at the unretained
+/// first event, naming the slot the owner continues from. Returns the result,
+/// W, R and the pending descriptor.
+fn run_unretained(
+    operands: OrderedOperands<'_>,
+    limits: ScalarLimits,
+) -> (
+    Result<Ordering, OrderNumbersV2Error>,
+    u64,
+    u64,
+    EventDescriptor,
+) {
+    let (kind, block) = order_numbers_unretained_v2_first_event(operands).expect("schedule");
+    let grants = order_numbers_unretained_v2_grants(operands).expect("grants");
+    let mut account = SelectedAccount::new(limits, event(kind, 0, block)).expect("account");
+    let mut cursor = account.cursor();
+    let result = order_numbers_unretained_v2(operands, &mut cursor, after(grants), &mut Permit);
+    let work = cursor.snapshot().consumed(LimitKind::WorkUnits).expect("W");
+    let results = cursor
+        .snapshot()
+        .consumed(LimitKind::ResultUnits)
+        .expect("R");
+    (result, work, results, cursor.pending().clone())
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn unretained_ordering_matches_the_oracle_and_consumes_no_result() {
+    let wide_integers = (big(&wide()), big(&(wide() + 1)));
+    let wide_decimals = (
+        big_decimal(&wide(), 0),
+        big_decimal(&(wide() * ten_to(8) + 1), 8),
+    );
+    let (small_left, small_right) = (integer(-4), integer(9));
+    let (half, third) = (ratio(1, 2), ratio(1, 3));
+    let (equal_left, equal_right) = (decimal(150, 2), decimal(15, 1));
+    let cases: [(OrderedOperands<'_>, Ordering, u64); 7] = [
+        (
+            OrderedOperands::Integers(&small_left, &small_right),
+            Ordering::Less,
+            0,
+        ),
+        (
+            OrderedOperands::Rationals(&half, &third),
+            Ordering::Greater,
+            0,
+        ),
+        (
+            OrderedOperands::Decimals(&equal_left, &equal_right),
+            Ordering::Equal,
+            0,
+        ),
+        (
+            OrderedOperands::Decimals(&equal_right, &equal_left),
+            Ordering::Equal,
+            0,
+        ),
+        // Bulk: the integer comparison is 2 blocks, the decimal alignment 23.
+        (
+            OrderedOperands::Integers(&wide_integers.0, &wide_integers.1),
+            Ordering::Less,
+            2,
+        ),
+        (
+            OrderedOperands::Decimals(&wide_decimals.0, &wide_decimals.1),
+            Ordering::Less,
+            23,
+        ),
+        (
+            OrderedOperands::Decimals(&wide_decimals.1, &wide_decimals.0),
+            Ordering::Greater,
+            23,
+        ),
+    ];
+    for (operands, expected, work) in cases {
+        let (result, consumed, results, pending) = run_unretained(operands, limits(work, 0));
+        assert_eq!(result, Ok(expected));
+        assert_eq!((consumed, results), (work, 0));
+        // The last grant is the last bulk block or the one size-only grant.
+        assert_eq!(pending, after(work.max(1)));
+    }
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn unretained_rational_bulk_pays_the_block_grants_only() {
+    let rational = |n: BigInt, d: BigInt| Rational::new(big(&n), big(&d)).expect("nonzero");
+    let left = rational(power_of_two(512) + 1, power_of_two(511) + 3);
+    let right = rational(power_of_two(512) + 5, power_of_two(511) + 9);
+    let operands = OrderedOperands::Rationals(&left, &right);
+    let (result, work, results, pending) = run_unretained(operands, limits(6, 0));
+    assert!(result.is_err());
+    assert_eq!((work, results), (6, 0));
+    assert_ne!(pending.kind, EventKind::ResultRetention);
+    let (result, work, results, pending) = run_unretained(operands, limits(7, 0));
+    assert!(result.is_ok());
+    assert_eq!((work, results, pending), (7, 0, after(7)));
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn unretained_sizes_deny_at_the_size_only_grant_and_consume_nothing() {
+    // (110, 2) against (11, 1) is 8 bits, 3 digits, 1 expansion, 2 occurrences.
+    let (left, right) = (decimal(110, 2), decimal(11, 1));
+    let operands = OrderedOperands::Decimals(&left, &right);
+    assert_eq!(
+        order_numbers_unretained_v2_first_event(operands).expect("schedule"),
+        (EventKind::ScalarSize, None)
+    );
+    let mut exact = limits(0, 0);
+    exact.integer_bits = 8;
+    exact.decimal_digits = 3;
+    exact.scale_expansion = 1;
+    exact.value_occurrences = 2;
+    let (result, work, results, pending) = run_unretained(operands, exact);
+    assert_eq!(result, Ok(Ordering::Equal));
+    assert_eq!((work, results, pending), (0, 0, after(1)));
+    for kind in [
+        LimitKind::IntegerBits,
+        LimitKind::DecimalDigits,
+        LimitKind::ScaleExpansion,
+        LimitKind::ValueOccurrences,
+    ] {
+        let mut short = exact;
+        match kind {
+            LimitKind::IntegerBits => short.integer_bits -= 1,
+            LimitKind::DecimalDigits => short.decimal_digits -= 1,
+            LimitKind::ScaleExpansion => short.scale_expansion -= 1,
+            _ => short.value_occurrences -= 1,
+        }
+        let (result, work, results, pending) = run_unretained(operands, short);
+        assert!(
+            matches!(
+                result,
+                Err(OrderNumbersV2Error::Decimal(
+                    DecimalOrderV2Error::Preflight(PreflightStop::Denied(_))
+                ))
+            ),
+            "{kind:?}: {result:?}"
+        );
+        assert_eq!((work, results), (0, 0));
+        assert_eq!(pending.kind, EventKind::ScalarSize);
+    }
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn unretained_ordering_rejects_a_next_slot_with_the_wrong_ordinal() {
+    let (left, right) = (integer(1), integer(2));
+    let operands = OrderedOperands::Integers(&left, &right);
+    let (kind, block) = order_numbers_unretained_v2_first_event(operands).expect("schedule");
+    let mut account = SelectedAccount::new(limits(0, 0), event(kind, 0, block)).expect("account");
+    let mut cursor = account.cursor();
+    let result = order_numbers_unretained_v2(operands, &mut cursor, after(5), &mut Permit);
+    assert!(matches!(
+        result,
+        Err(OrderNumbersV2Error::Integer(IntegerV2Error::Preflight(
+            PreflightStop::Invalid(_)
+        )))
+    ));
+    assert_eq!(cursor.pending().kind, EventKind::ScalarSize);
+}
+
+/// Retain the owner's own value once at the cursor's pending event.
+fn retain_once(cursor: &mut filament_exact::accounting_v2::Cursor<'_>, next: EventDescriptor) {
+    let pending = cursor.pending().clone();
+    assert_eq!(pending.kind, EventKind::ResultRetention);
+    let outcome = cursor.preflight(filament_exact::accounting_v2::GrantRequest {
+        event: pending,
+        next_pending: next,
+        work: 0,
+        results: 1,
+        projection: 0,
+        sizes: Vec::new(),
+    });
+    let filament_exact::accounting_v2::PreflightOutcome::Ready(token) = outcome else {
+        panic!("retention preflight stopped");
+    };
+    assert!(matches!(cursor.commit(token), AdmissionResult::Granted(_)));
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn two_chained_unretained_predicates_retain_one_result_in_total() {
+    // A bulk comparison of two equal-scale decimals (2 W), an ordinary integer
+    // and rational (no W), then a bulk alignment (23 W), then the owner's single
+    // retention.
+    let c = wide();
+    let (low, value) = (decimal(1, 0), big_decimal(&c, 0));
+    let (cap_low, cap_high) = (integer(3), integer(7));
+    let (third, half) = (ratio(1, 3), ratio(1, 2));
+    let (bulk_left, bulk_right) = (big_decimal(&c, 0), big_decimal(&(&c * ten_to(8) + 1), 8));
+    let predicates: [OrderedOperands<'_>; 4] = [
+        OrderedOperands::Decimals(&low, &value),
+        OrderedOperands::Integers(&cap_low, &cap_high),
+        OrderedOperands::Rationals(&third, &half),
+        OrderedOperands::Decimals(&bulk_left, &bulk_right),
+    ];
+    let mut account = SelectedAccount::new(limits(25, 1), {
+        let (kind, block) =
+            order_numbers_unretained_v2_first_event(predicates[0]).expect("schedule");
+        event(kind, 0, block)
+    })
+    .expect("account");
+    let mut cursor = account.cursor();
+    let mut ordinal = 0;
+    for (index, operands) in predicates.iter().enumerate() {
+        assert_eq!(
+            cursor.pending().kind,
+            order_numbers_unretained_v2_first_event(*operands)
+                .expect("schedule")
+                .0
+        );
+        ordinal += order_numbers_unretained_v2_grants(*operands).expect("grants");
+        let next = match predicates.get(index + 1) {
+            Some(next) => {
+                let (kind, block) =
+                    order_numbers_unretained_v2_first_event(*next).expect("schedule");
+                event(kind, ordinal, block)
+            }
+            None => event(EventKind::ResultRetention, ordinal, None),
+        };
+        let ordering =
+            order_numbers_unretained_v2(*operands, &mut cursor, next, &mut Permit).expect("order");
+        assert_eq!(ordering, Ordering::Less, "{index}");
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+    }
+    // 2 + 1 + 1 + 23 grants of the predicates, then the owner's retention.
+    assert_eq!(ordinal, 27);
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(25));
+    retain_once(&mut cursor, after(28));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(25));
+}
+
+#[test]
+#[trace("FR-418-AC-2")]
+fn integer_ordering_matches_the_integer_evaluator_grant_for_grant() {
+    let pairs = [
+        (integer(2), integer(5)),
+        (integer(-9), integer(-9)),
+        (big(&wide()), big(&(wide() - 1))),
+        (big(&-wide()), big(&wide())),
+    ];
+    for (left, right) in &pairs {
+        for operator in OPERATORS {
+            for (work, results, bits) in [(u64::MAX, u64::MAX, u64::MAX), (1, 1, 5), (0, 0, 3)] {
+                let mut limited = limits(work, results);
+                limited.integer_bits = bits;
+                let operands = OrderedOperands::Integers(left, right);
+                let (kind, block) = order_numbers_v2_first_event(operands).expect("schedule");
+                let grants = order_numbers_v2_grants(operands).expect("grants");
+                let mut account =
+                    SelectedAccount::new(limited, event(kind, 0, block)).expect("account");
+                let mut cursor = account.cursor();
+                let ours = order_numbers_v2(operator, operands, &mut cursor, after, &mut Permit);
+                let mut reference_account =
+                    SelectedAccount::new(limited, event(kind, 0, block)).expect("account");
+                let mut reference = reference_account.cursor();
+                let theirs = filament_exact::evaluate_integer_ordering_v2(
+                    operator,
+                    left,
+                    right,
+                    &mut reference,
+                    after(grants),
+                );
+                assert_eq!(
+                    ours.map_err(|error| match error {
+                        OrderNumbersV2Error::Integer(error) => error,
+                        other => panic!("{other:?}"),
+                    }),
+                    theirs
+                );
+                for counter in [
+                    LimitKind::WorkUnits,
+                    LimitKind::ResultUnits,
+                    LimitKind::IntegerBits,
+                ] {
+                    assert_eq!(
+                        cursor.snapshot().consumed(counter),
+                        reference.snapshot().consumed(counter),
+                        "{counter:?}"
+                    );
+                }
+                assert_eq!(cursor.pending(), reference.pending());
+            }
+        }
+    }
 }
