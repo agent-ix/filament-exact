@@ -1301,6 +1301,7 @@ impl OrderStage {
 
 /// The physical scratch the arithmetic guard admits: the granted gcd capacity
 /// plus the scratch of the (at most three) unreduced cross products.
+#[allow(clippy::result_large_err)]
 fn arithmetic_guard_bytes(
     operand_bits: u64,
     capacity_bytes: usize,
