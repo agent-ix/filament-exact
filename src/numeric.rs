@@ -831,7 +831,11 @@ pub fn evaluate_integer_ordering_v2(
                 block,
                 next.0,
                 next.1,
-                if block == 0 { sizes.clone() } else { Vec::new() },
+                if block == 0 {
+                    sizes.clone()
+                } else {
+                    Vec::new()
+                },
             )?;
         }
         if cursor.observe_cancellation().is_some() {
@@ -1820,12 +1824,12 @@ mod tests {
     #[trace("FR-418-AC-2", "FR-418-AC-9")]
     fn integer_compare_v2_uses_ordinary_and_bulk_boundaries() {
         let (ordinary_left, ordinary_big) = limb_sized_integer(255);
-        let ordinary_right = Integer::from_big(ordinary_big + 1_u8);
+        let ordinary_right = Integer::from_big(ordinary_big - 1_u8);
         let mut account = v2_result_cursor(0, 1);
         let mut cursor = account.cursor();
         assert!(
             evaluate_integer_ordering_v2(
-                OrderingOperator::Less,
+                OrderingOperator::Greater,
                 &ordinary_left,
                 &ordinary_right,
                 &mut cursor,
@@ -1836,12 +1840,12 @@ mod tests {
         assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
 
         let (bulk_left, bulk_big) = limb_sized_integer(256);
-        let bulk_right = Integer::from_big(bulk_big + 1_u8);
+        let bulk_right = Integer::from_big(bulk_big - 1_u8);
         let mut account = v2_compare_bulk_cursor(2);
         let mut cursor = account.cursor();
         assert!(
             evaluate_integer_ordering_v2(
-                OrderingOperator::Less,
+                OrderingOperator::Greater,
                 &bulk_left,
                 &bulk_right,
                 &mut cursor,
@@ -1860,7 +1864,7 @@ mod tests {
         let mut cursor = account.cursor();
         assert!(matches!(
             evaluate_integer_ordering_v2(
-                OrderingOperator::Less,
+                OrderingOperator::Greater,
                 &bulk_left,
                 &bulk_right,
                 &mut cursor,
