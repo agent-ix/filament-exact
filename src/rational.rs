@@ -1208,6 +1208,7 @@ impl Clone for Rational {
 mod tests {
 
     use super::*;
+    use ix_trace_rs::trace;
 
     struct CancelOnReserve(crate::Cancel);
 
