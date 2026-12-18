@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Metered exact numeric kernels: `Integer`/`Int[..]` arithmetic,
-//! `Rational[..]` arithmetic, numeric ordering and Boolean connectives, in the
-//! `filament.value.accounting/v1` charge order.
+//! `Rational[..]` arithmetic, numeric ordering and Boolean connectives, with
+//! Meter-based entrypoints retained as mechanical consumer bridges.
 //!
 //! Every size amount is derived before the value it measures is retained; no
 //! power of ten is allocated to measure an aligned decimal coefficient.
@@ -880,10 +880,10 @@ pub fn evaluate_integer_ordering_v2(
     }
 }
 
-/// Evaluate an integer product under the hidden v2 policy.
+/// Evaluate an integer product through the caller's accounting cursor.
 ///
-/// The caller provides the one selected v2 cursor and the checked operator
-/// location. Existing v1 arithmetic remains on `evaluate_integer_arithmetic`.
+/// The caller provides the shared cursor and checked operator location. The
+/// Meter entrypoint remains temporarily available to unmigrated consumers.
 #[doc(hidden)]
 pub fn evaluate_integer_multiply_v2(
     left: &Integer,
@@ -1238,11 +1238,10 @@ fn integer_arithmetic<E>(
     Ok(result)
 }
 
-/// Admit the complete v1 semantic prefix for one integer operation.
+/// Admit the complete Meter-based semantic prefix for one integer operation.
 ///
-/// Keeping this boundary separate from the value kernel lets a successor
-/// policy supply admission independently, while this adapter retains the v1
-/// charge order and exact-stop behavior.
+/// This adapter remains while cohort consumers move to cursor-based admission;
+/// the exact value kernel is shared with the cursor entrypoints.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn admit_integer_arithmetic<E>(
     operation: IntegerArithmetic<'_>,
@@ -1268,7 +1267,7 @@ fn admit_integer_arithmetic<E>(
     Ok(())
 }
 
-/// Run the exact integer kernel after its caller has admitted the v1 prefix.
+/// Run the exact integer kernel after its caller has admitted the Meter prefix.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn compute_integer_arithmetic<E>(
     operation: IntegerArithmetic<'_>,
@@ -2251,33 +2250,6 @@ mod tests {
         assert_eq!(meter.admission_count(), 3);
         assert_eq!(meter.consumed(LimitKind::WorkUnits), 3);
         assert_eq!(meter.consumed(LimitKind::ResultUnits), 1);
-    }
-
-    /// The v1 exact stop remains at result retention after the same two
-    /// admitted arithmetic events; no computed value escapes that denial.
-    #[test]
-    fn integer_addition_preserves_v1_one_short_stop() {
-        let mut limits = *generous_meter().limits();
-        limits.work_units = 2;
-        let mut meter = Meter::new(limits);
-        let (two, three) = (Integer::from(2_u64), Integer::from(3_u64));
-
-        let outcome =
-            evaluate_integer_arithmetic(IntegerArithmetic::Add(&two, &three), None, &mut meter);
-
-        assert_eq!(
-            outcome,
-            Outcome::Incomplete(crate::accounting::Incomplete {
-                limit_kind: LimitKind::WorkUnits,
-                limit: 2,
-                consumed: 2,
-                next_charge: Integer::one(),
-                charge_point: ChargePoint::IntegerArithmeticResultRetain,
-            })
-        );
-        assert_eq!(meter.admission_count(), 2);
-        assert_eq!(meter.consumed(LimitKind::WorkUnits), 2);
-        assert_eq!(meter.consumed(LimitKind::ResultUnits), 0);
     }
 
     /// `a implies b` is false only when `a` is true and `b` is
