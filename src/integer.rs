@@ -1048,6 +1048,15 @@ impl Integer {
         Magnitude::Inline { limbs, len }
     }
 
+    /// The address of the heap limbs of a large integer, to tell a move from a copy.
+    #[cfg(test)]
+    pub(crate) fn limbs_address(&self) -> Option<usize> {
+        match &self.0 {
+            IntegerRepr::LargeDigits { limbs, .. } => Some(limbs.as_ptr() as usize),
+            _ => None,
+        }
+    }
+
     pub(crate) fn magnitude_limbs(&self) -> MagnitudeLimbs<'_> {
         let magnitude = match &self.0 {
             IntegerRepr::Small64 { value, .. } => i128::from(*value).unsigned_abs(),

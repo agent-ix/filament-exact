@@ -1051,6 +1051,70 @@ pub fn round_decimal_v2_with_funding<E>(
     Ok(Outcome::Completed(DecimalResult { value, loss }))
 }
 
+/// Whether `value` is a member of `ty`, on the caller's cursor and without
+/// retaining anything: no intermediate and no result consumes a result unit,
+/// because the owner retains its own value.
+///
+/// Membership is QSpec-FR-140's, over the normalized pair `(c, s)`: with
+/// `s* = max(s, smin)`, the value is a member exactly when `s* <= smax` and
+/// `lo <= c × 10^(s* - s) <= hi`. A scale above `smax` answers `false` after
+/// the cancellation poll and before any grant. Otherwise the first grant
+/// admits the lift's sizes, `ScaleExpansion = s* - s`, `IntegerBits =
+/// sbits(c, s* - s)`, `DecimalDigits = sdigits(c, s* - s)` and one value
+/// occurrence, before any power of ten exists; a lift of zero or by no shift
+/// forms none. The coefficient's own digit census precedes that gate and
+/// forms no power. The comparison with the lower bound then the upper bound
+/// follows, and a value below the lower bound does not reach the upper one.
+///
+/// The cursor may be pending at any event kind. Every grant of the provider
+/// seams used here (census, power of ten, multiply, order) is recorded at the
+/// pending ordinal and locus, and `pending_for(n)` names the owner's event at
+/// ordinal `n` that follows each grant; only its ordinal is checked. The
+/// grants are data dependent, so the owner reads the ordinal it continues
+/// from at the cursor after the call.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
+#[allow(clippy::result_large_err)]
+pub fn decimal_type_contains_v2_with_funding<E>(
+    ty: &DecimalType,
+    value: &Decimal,
+    cursor: &mut Cursor<'_>,
+    mut pending_for: impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<bool, crate::V2Funded<E, DecimalV2Error>> {
+    decimal_poll(cursor)?;
+    let normalized = value.normalized();
+    let coefficient = normalized.coefficient();
+    let scale = normalized.scale().max(ty.min_scale);
+    if scale > ty.max_scale {
+        return Ok(false);
+    }
+    let shift = u64::from(scale - normalized.scale());
+
+    let digits = decimal_census(coefficient, cursor, &mut pending_for, before)?;
+    let sizes = decimal_scaled_sizes(coefficient, digits, shift, cursor, before)?;
+    decimal_grant(cursor, &mut pending_for, 0, sizes)?;
+    let lifted = if shift == 0 || coefficient.is_zero() {
+        None
+    } else {
+        Some(decimal_scale_up(
+            coefficient,
+            shift,
+            cursor,
+            &mut pending_for,
+            before,
+        )?)
+    };
+    let member = lifted.as_ref().unwrap_or(coefficient);
+
+    let lower = crate::OrderedOperands::Integers(member, ty.lower());
+    if decimal_order_v2(lower, cursor, &mut pending_for, before)?.is_lt() {
+        return Ok(false);
+    }
+    let upper = crate::OrderedOperands::Integers(member, ty.upper());
+    Ok(!decimal_order_v2(upper, cursor, &mut pending_for, before)?.is_gt())
+}
+
 /// The part of an exact quotient that a rounding step discards.
 enum Discarded {
     /// The quotient is an integer.
@@ -1646,6 +1710,16 @@ impl DecimalResult {
     /// The loss record when a rounding step occurred.
     pub fn loss(&self) -> Option<&DecimalLoss> {
         self.loss.as_ref()
+    }
+
+    /// The result's value, moved out without a copy.
+    pub fn into_value(self) -> Decimal {
+        self.value
+    }
+
+    /// The result's value and loss record, moved out without a copy.
+    pub fn into_parts(self) -> (Decimal, Option<DecimalLoss>) {
+        (self.value, self.loss)
     }
 }
 
@@ -3734,5 +3808,43 @@ mod tests {
             exact,
             Rational::new(Integer::one(), Integer::from(3_u64)).unwrap()
         );
+    }
+
+    /// The consuming accessors move the retained coefficient: its heap limbs keep
+    /// their address, so nothing was copied.
+    #[test]
+    #[trace("FR-418-AC-2")]
+    fn consuming_accessors_move_the_value() {
+        let large = || {
+            let result = DecimalResult::from_parts(
+                Decimal::new(Integer::from(10_u64).pow(&Integer::from(400_u64)), 0),
+                None,
+            );
+            let address = result
+                .value()
+                .representation()
+                .coefficient()
+                .limbs_address();
+            let normalized = result.value().normalized().coefficient().limbs_address();
+            assert!(address.is_some() && normalized.is_some());
+            (result, address, normalized)
+        };
+
+        let (result, address, normalized) = large();
+        let value = result.into_value();
+        assert_eq!(
+            value.representation().coefficient().limbs_address(),
+            address
+        );
+        assert_eq!(value.normalized().coefficient().limbs_address(), normalized);
+
+        let (result, address, normalized) = large();
+        let (value, loss) = result.into_parts();
+        assert!(loss.is_none());
+        assert_eq!(
+            value.representation().coefficient().limbs_address(),
+            address
+        );
+        assert_eq!(value.normalized().coefficient().limbs_address(), normalized);
     }
 }
