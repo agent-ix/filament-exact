@@ -24,8 +24,10 @@ use crate::accounting_v2::{
 use crate::division::{DivisionMember, DivisionProfile};
 use crate::integer::{Integer, IntegerDomain, IntegerInterval, IntegerReserveError};
 use crate::numeric::{
-    division_plan, evaluate_integer_division_member_unretained_v2, integer_arithmetic_size,
-    DivisionV2Error, IntegerArithmetic, IntegerV2Error, V2PhysicalReservation,
+    division_plan, evaluate_integer_division_member_unretained_v2,
+    evaluate_integer_division_pair_unretained_v2 as evaluate_division_pair,
+    integer_arithmetic_size, DivisionV2Error, IntegerArithmetic, IntegerV2Error,
+    V2PhysicalReservation,
 };
 
 /// Updates in one compute block and bytes in one capacity block.
@@ -485,6 +487,47 @@ pub fn evaluate_integer_modulo_unretained_v2(
         divisor,
         domain,
         true,
+        cursor,
+        &mut next_pending,
+    )
+}
+
+/// Evaluate one division exposing both the quotient and the remainder through
+/// the caller's cursor without retaining either.
+///
+/// One size gate, one set of bulk blocks and one run of the exact kernel serve
+/// both members, as in [`evaluate_integer_division_unretained_v2`]; the domain
+/// size (`ValueOccurrences` 3) is then admitted once per member, quotient
+/// first and remainder second, and each member is checked against `domain`
+/// after its own size grant. A violation is `DivisionV2Error::Refused` with
+/// that member (`Refusal::DivisionOutOfDomain { member, .. }`) and that grant
+/// uncommitted, so the cursor is at the refused member's domain S. No
+/// `ResultRetention` is granted; the owner retains whichever members it keeps.
+///
+/// # Pending-event contract
+///
+/// As [`evaluate_integer_division_unretained_v2`] with a second domain S:
+/// after the bulk blocks (their count is
+/// [`IntegerDivisionUnretainedV2Schedule::work_grants`]) `next_pending(n)`
+/// is called for the quotient's domain S (`ScalarSize`), then for the
+/// remainder's domain S (`ScalarSize`), then for the owner's continuation at
+/// the ordinal after the remainder's domain S, where the last grant ends. With
+/// the size gate at ordinal `p` the owner's event is `p + work_grants + 3`.
+#[doc(hidden)]
+#[implements("FR-396-AC-11", "FR-418-AC-2")]
+pub fn evaluate_integer_division_pair_unretained_v2(
+    profile: DivisionProfile,
+    dividend: &Integer,
+    divisor: &Integer,
+    domain: &IntegerDomain,
+    cursor: &mut Cursor<'_>,
+    mut next_pending: impl FnMut(u64) -> EventDescriptor,
+) -> Result<(Integer, Integer), DivisionV2Error> {
+    evaluate_division_pair(
+        profile,
+        dividend,
+        divisor,
+        domain,
         cursor,
         &mut next_pending,
     )

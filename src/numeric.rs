@@ -783,7 +783,7 @@ fn evaluate_integer_division_member_v2(
     Ok(exposed)
 }
 
-/// Every grant of one division member up to and including the domain S, with
+/// Every grant of one division member up to and including its domain S, with
 /// no result retention. `next_pending(n)` names the event of stream ordinal
 /// `n` after each grant; the last call, for the ordinal after the domain S,
 /// names the owner's continuation.
@@ -797,6 +797,47 @@ pub(crate) fn evaluate_integer_division_member_unretained_v2(
     cursor: &mut Cursor<'_>,
     next_pending: &mut impl FnMut(u64) -> EventDescriptor,
 ) -> Result<Integer, DivisionV2Error> {
+    let (quotient, remainder) =
+        run_integer_division_unretained_v2(profile, dividend, divisor, cursor, next_pending)?;
+    let exposed = if member == DivisionMember::Quotient {
+        quotient
+    } else {
+        remainder
+    };
+    admit_division_member_domain(member, &exposed, domain, modulo, cursor, next_pending)?;
+    Ok(exposed)
+}
+
+/// Every grant of one division exposing both members: the grants of one
+/// member's division, then a second domain S for the remainder.
+pub(crate) fn evaluate_integer_division_pair_unretained_v2(
+    profile: DivisionProfile,
+    dividend: &Integer,
+    divisor: &Integer,
+    domain: &IntegerDomain,
+    cursor: &mut Cursor<'_>,
+    next_pending: &mut impl FnMut(u64) -> EventDescriptor,
+) -> Result<(Integer, Integer), DivisionV2Error> {
+    let (quotient, remainder) =
+        run_integer_division_unretained_v2(profile, dividend, divisor, cursor, next_pending)?;
+    for (member, exposed) in [
+        (DivisionMember::Quotient, &quotient),
+        (DivisionMember::Remainder, &remainder),
+    ] {
+        admit_division_member_domain(member, exposed, domain, false, cursor, next_pending)?;
+    }
+    Ok((quotient, remainder))
+}
+
+/// The size gate, the bulk grants and the exact kernel of one division, with
+/// the quotient and remainder both produced and no domain check.
+fn run_integer_division_unretained_v2(
+    profile: DivisionProfile,
+    dividend: &Integer,
+    divisor: &Integer,
+    cursor: &mut Cursor<'_>,
+    next_pending: &mut impl FnMut(u64) -> EventDescriptor,
+) -> Result<(Integer, Integer), DivisionV2Error> {
     let DivisionPlan {
         bits,
         bulk,
@@ -929,12 +970,19 @@ pub(crate) fn evaluate_integer_division_member_unretained_v2(
                 })?;
     }
     drop(reservation);
-    let exposed = if member == DivisionMember::Quotient {
-        quotient
-    } else {
-        remainder
-    };
+    Ok((quotient, remainder))
+}
 
+/// Admit the domain S of one exposed member and check it against `domain`.
+/// A violation is refused with the grant uncommitted.
+fn admit_division_member_domain(
+    member: DivisionMember,
+    exposed: &Integer,
+    domain: &IntegerDomain,
+    modulo: bool,
+    cursor: &mut Cursor<'_>,
+    next_pending: &mut impl FnMut(u64) -> EventDescriptor,
+) -> Result<(), DivisionV2Error> {
     let domain_ordinal = cursor
         .pending()
         .stream_ordinal
@@ -949,7 +997,7 @@ pub(crate) fn evaluate_integer_division_member_unretained_v2(
         }],
         next_pending(domain_ordinal),
     )?;
-    if !domain.contains(&exposed) {
+    if !domain.contains(exposed) {
         let refusal = match domain {
             IntegerDomain::Bounded(interval) => {
                 let mut allow_physical = |_| Ok::<(), core::convert::Infallible>(());
@@ -972,7 +1020,7 @@ pub(crate) fn evaluate_integer_division_member_unretained_v2(
         return Err(DivisionV2Error::Refused(refusal));
     }
     division_commit(cursor, domain_token)?;
-    Ok(exposed)
+    Ok(())
 }
 
 pub(crate) struct V2PhysicalReservation<'a, 'b> {

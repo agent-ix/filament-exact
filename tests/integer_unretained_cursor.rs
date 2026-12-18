@@ -11,13 +11,14 @@ use filament_exact::accounting_v2::{
 };
 use filament_exact::{
     evaluate_integer_arithmetic_unretained_v2, evaluate_integer_arithmetic_v2,
-    evaluate_integer_division_unretained_v2, evaluate_integer_division_v2,
-    evaluate_integer_modulo_unretained_v2, evaluate_integer_modulo_v2,
-    evaluate_integer_pow10_unretained_v2, evaluate_integer_pow_unretained_v2,
-    evaluate_integer_pow_v2, integer_arithmetic_unretained_v2_schedule,
-    integer_division_unretained_v2_schedule, Cancel, CancelCause, DivisionMember, DivisionProfile,
-    DivisionV2Error, Integer, IntegerArithmetic, IntegerDomain, IntegerInterval, IntegerPowV2Error,
-    IntegerV2Error, LimitKind, NonZeroInteger, Refusal, ScalarLimits,
+    evaluate_integer_division_pair_unretained_v2, evaluate_integer_division_unretained_v2,
+    evaluate_integer_division_v2, evaluate_integer_modulo_unretained_v2,
+    evaluate_integer_modulo_v2, evaluate_integer_pow10_unretained_v2,
+    evaluate_integer_pow_unretained_v2, evaluate_integer_pow_v2,
+    integer_arithmetic_unretained_v2_schedule, integer_division_unretained_v2_schedule, Cancel,
+    CancelCause, DivisionMember, DivisionProfile, DivisionV2Error, Integer, IntegerArithmetic,
+    IntegerDomain, IntegerInterval, IntegerPowV2Error, IntegerV2Error, LimitKind, NonZeroInteger,
+    Refusal, ScalarLimits,
 };
 use ix_trace_rs::trace;
 use num_bigint::BigInt;
@@ -1066,4 +1067,119 @@ fn size_event_at(expected: u64) -> impl FnMut(u64) -> EventDescriptor {
         assert_eq!(ordinal, expected);
         size_event(ordinal)
     }
+}
+
+fn divide_pair(
+    dividend: &Integer,
+    divisor: &Integer,
+    domain: &IntegerDomain,
+    limits: ScalarLimits,
+    capacity: u64,
+    compute: u64,
+) -> (Result<(Integer, Integer), DivisionV2Error>, SelectedAccount) {
+    const TAIL: &[EventKind] = &[
+        EventKind::ScalarSize,
+        EventKind::ScalarSize,
+        EventKind::ResultRetention,
+    ];
+    let mut account = account(limits);
+    let result = evaluate_integer_division_pair_unretained_v2(
+        DivisionProfile::Floor,
+        dividend,
+        divisor,
+        domain,
+        &mut account.cursor(),
+        division_stream(1, capacity, compute, TAIL),
+    );
+    (result, account)
+}
+
+#[test]
+#[trace("FR-396-AC-11", "FR-418-AC-2")]
+fn a_division_pair_pays_one_schedule_and_a_domain_size_per_member() {
+    // 2^970 / 3: 9 W once (not 18), the size gate once, then two domain S.
+    // S at 0, grants 1..=9, domain S at 10 and 11, the owner's event at 12.
+    let dividend = power_of_two(970);
+    let divisor = integer(3);
+    let (result, mut account) = divide_pair(
+        &dividend,
+        &divisor,
+        &IntegerDomain::Mathematical,
+        limits(9),
+        2,
+        7,
+    );
+    let (quotient, remainder) = result.unwrap();
+    let nonzero = NonZeroInteger::try_from(&divisor).unwrap();
+    assert_eq!((quotient, remainder), dividend.div_mod_floor(nonzero));
+    let cursor = account.cursor();
+    assert_eq!(consumed(&cursor, LimitKind::WorkUnits), 9);
+    assert_eq!(consumed(&cursor, LimitKind::ResultUnits), 0);
+    assert_eq!(consumed(&cursor, LimitKind::IntegerBits), 971);
+    assert_eq!(consumed(&cursor, LimitKind::ValueOccurrences), 3);
+    assert_eq!(cursor.pending(), &owner(12));
+
+    let (short, mut account) = divide_pair(
+        &dividend,
+        &divisor,
+        &IntegerDomain::Mathematical,
+        limits(8),
+        2,
+        7,
+    );
+    let Err(DivisionV2Error::Admission(AdmissionResult::Denied(denial))) = short else {
+        panic!("8 W cannot pay 9 grants");
+    };
+    assert_eq!(denial.event.stream_ordinal, 9);
+    assert_eq!(consumed(&account.cursor(), LimitKind::WorkUnits), 8);
+
+    // Two single-member divisions pay the schedule twice.
+    let (quotient_only, mut first) = divide_unretained(
+        &dividend,
+        &divisor,
+        &IntegerDomain::Mathematical,
+        limits(9),
+        2,
+        7,
+    );
+    assert!(quotient_only.is_ok());
+    assert_eq!(consumed(&first.cursor(), LimitKind::WorkUnits), 9);
+}
+
+#[test]
+#[trace("FR-396-AC-11", "FR-418-AC-2")]
+fn a_division_pair_refuses_the_member_outside_the_domain() {
+    let (hundred, seven) = (integer(100), integer(7));
+    // 100 / 7 = 14 remainder 2: S at 0, quotient domain S at 1, remainder
+    // domain S at 2, owner at 3.
+    let domain = |low: i64, high: i64| {
+        IntegerDomain::Bounded(IntegerInterval::new(integer(low), integer(high)).unwrap())
+    };
+    let (result, mut account) = divide_pair(&hundred, &seven, &domain(0, 20), limits(0), 0, 0);
+    assert_eq!(result.unwrap(), (integer(14), integer(2)));
+    let cursor = account.cursor();
+    assert_eq!(consumed(&cursor, LimitKind::ResultUnits), 0);
+    assert_eq!(cursor.pending(), &owner(3));
+
+    let (result, mut account) = divide_pair(&hundred, &seven, &domain(0, 10), limits(0), 0, 0);
+    assert!(matches!(
+        result,
+        Err(DivisionV2Error::Refused(Refusal::DivisionOutOfDomain {
+            member: DivisionMember::Quotient,
+            ..
+        }))
+    ));
+    assert_eq!(account.cursor().pending().stream_ordinal, 1);
+
+    let (result, mut account) = divide_pair(&hundred, &seven, &domain(3, 20), limits(0), 0, 0);
+    assert!(matches!(
+        result,
+        Err(DivisionV2Error::Refused(Refusal::DivisionOutOfDomain {
+            member: DivisionMember::Remainder,
+            ..
+        }))
+    ));
+    let cursor = account.cursor();
+    assert_eq!(cursor.pending().stream_ordinal, 2);
+    assert_eq!(consumed(&cursor, LimitKind::ValueOccurrences), 3);
 }

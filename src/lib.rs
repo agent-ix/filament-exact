@@ -326,7 +326,8 @@ pub use integer_pow::{
 };
 pub use integer_unretained::{
     evaluate_integer_arithmetic_unretained_v2, evaluate_integer_division_unretained_v2,
-    evaluate_integer_modulo_unretained_v2, integer_arithmetic_unretained_v2_schedule,
+    evaluate_integer_division_pair_unretained_v2, evaluate_integer_modulo_unretained_v2,
+    integer_arithmetic_unretained_v2_schedule,
     integer_division_unretained_v2_schedule, IntegerArithmeticUnretainedV2Schedule,
     IntegerDivisionUnretainedV2Schedule,
 };
