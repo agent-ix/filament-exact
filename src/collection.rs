@@ -1829,12 +1829,6 @@ mod tests {
         ));
     }
 
-    /// TC-441: an unbounded collection still charges
-    /// `collection.bound`, and stops with `Incomplete` naming that charge
-    /// point only when the caller's meter runs out, never with a
-    /// cardinality refusal.
-    #[trace("TC-441", "FR-097-AC-7")]
-    
 }
 
 #[cfg(test)]

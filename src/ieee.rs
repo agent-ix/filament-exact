@@ -2518,6 +2518,4 @@ mod rational_target_ieee {
         }
     }
 
-    /// Trace: FR-373-AC-7
-    
 }
