@@ -318,18 +318,21 @@ fn planned_equality_walk_v2<E>(
         before(request).map_err(V2Policy::Caller)
     };
     let mut funding = Funding::new(&mut policy);
-    let mut admit_child = || {
-        admit_structural_visit_v2(&mut shared.borrow_mut(), &mut *next_pending).map_err(|error| {
-            match error {
-                crate::ValueFundingError::Policy(failure) => {
-                    crate::ValueFundingError::Policy(V2Policy::Admission(failure))
-                }
-                crate::ValueFundingError::Allocation { requested } => {
-                    crate::ValueFundingError::Allocation { requested }
-                }
-                crate::ValueFundingError::Capacity { requested } => {
-                    crate::ValueFundingError::Capacity { requested }
-                }
+    let mut admit_child = |capacity_bytes: Option<usize>| {
+        if let Some(bytes) = capacity_bytes {
+            pregrant_map_capacity_v2(&mut shared.borrow_mut(), &mut *next_pending, bytes)
+        } else {
+            admit_structural_visit_v2(&mut shared.borrow_mut(), &mut *next_pending)
+        }
+        .map_err(|error| match error {
+            crate::ValueFundingError::Policy(failure) => {
+                crate::ValueFundingError::Policy(V2Policy::Admission(failure))
+            }
+            crate::ValueFundingError::Allocation { requested } => {
+                crate::ValueFundingError::Allocation { requested }
+            }
+            crate::ValueFundingError::Capacity { requested } => {
+                crate::ValueFundingError::Capacity { requested }
             }
         })
     };
@@ -373,7 +376,7 @@ pub(crate) fn member_equality_v2(
     admit_structural_visit_v2(cursor, &mut next_pending).map_err(map_v2_equality_funding_error)?;
     let mut no_op_policy = |_| Ok::<(), EqualityAdmissionFailure>(());
     let mut funding = Funding::new(&mut no_op_policy);
-    let mut admit_child = || admit_structural_visit_v2(cursor, &mut next_pending);
+    let mut admit_child = |_| admit_structural_visit_v2(cursor, &mut next_pending);
     match plan_pairs_funded_inner(
         member,
         candidate,
@@ -584,7 +587,10 @@ enum Pair<'a> {
     ValueFrame(&'a [Value], &'a [Value], usize, LeafRelation),
 }
 
-type MapEntryMatch<'a> = (&'a Value, &'a Value, &'a Value, &'a Value);
+type MapEntryMatch<'a> = (&'a Value, &'a Value);
+
+const MAP_TASK_CAPACITY_BYTES: usize = 64;
+const MAP_CAPACITY_BLOCK_BYTES: usize = 512;
 
 /// Walk the occurrence-pair tree of two values of one static type. Two
 /// composites of different declarations are one pair and unequal: a caller
@@ -626,7 +632,7 @@ pub(crate) fn plan_pairs_funded<E>(
     relation: LeafRelation,
     funding: &mut Funding<'_, E>,
 ) -> Result<PlannedPairs, Failure<E>> {
-    let mut admit_child = || Ok(());
+    let mut admit_child = |_| Ok(());
     plan_pairs_funded_inner(left, right, relation, funding, &mut admit_child, false)
 }
 
@@ -635,7 +641,7 @@ fn plan_pairs_funded_inner<E>(
     right: &Value,
     relation: LeafRelation,
     funding: &mut Funding<'_, E>,
-    admit_child: &mut impl FnMut() -> Result<(), crate::ValueFundingError<E>>,
+    admit_child: &mut impl FnMut(Option<usize>) -> Result<(), crate::ValueFundingError<E>>,
     short_circuit: bool,
 ) -> Result<PlannedPairs, Failure<E>> {
     let mut pairs = Integer::zero();
@@ -681,7 +687,7 @@ fn plan_pairs_funded_inner<E>(
             _ => {}
         }
         if root.is_none() {
-            admit_child()?;
+            admit_child(None)?;
         }
         let (left, right, relation) = if let Some(root) = root.take() {
             root
@@ -835,23 +841,35 @@ fn plan_pairs_funded_inner<E>(
                 {
                     false
                 } else {
-                    // Admit before allocating the sort workspace, then admit
-                    // each key comparison before it executes. This keeps a
-                    // zero-visit cursor from sorting either entire map.
-                    admit_child()?;
-                    let matches = map_entry_matches_funded(
-                        l.entries(),
-                        r.entries(),
-                        relation,
-                        funding,
-                        admit_child,
-                    )?;
+                    // The canonical task bound is two 64-byte tasks per map
+                    // entry. Pregrant it before either index vector grows;
+                    // key sorting/matching itself is not a child visit.
+                    let occurrences = l
+                        .occ()
+                        .to_u64()
+                        .zip(r.occ().to_u64())
+                        .map(|(left, right)| left.max(right))
+                        .and_then(|count| usize::try_from(count).ok())
+                        .ok_or_else(|| {
+                            Failure::Funding(crate::ValueFundingError::Capacity {
+                                requested: usize::MAX,
+                            })
+                        })?;
+                    let task_bytes = occurrences
+                        .checked_mul(2)
+                        .and_then(|tasks| tasks.checked_mul(MAP_TASK_CAPACITY_BYTES))
+                        .ok_or_else(|| {
+                            Failure::Funding(crate::ValueFundingError::Capacity {
+                                requested: usize::MAX,
+                            })
+                        })?;
+                    admit_child(Some(task_bytes))?;
+                    let matches =
+                        map_entry_matches_funded(l.entries(), r.entries(), relation, funding)?;
                     if let Some(matches) = matches {
-                        for (left_key, left_value, right_key, right_value) in
-                            matches.into_iter().rev()
-                        {
-                            funding
-                                .push(&mut pending, Pair::Values(left_key, right_key, relation))?;
+                        for (left_value, right_value) in matches.into_iter().rev() {
+                            // Map key comparison establishes correspondence;
+                            // only the matched value pair is a child visit.
                             funding.push(
                                 &mut pending,
                                 Pair::Values(left_value, right_value, relation),
@@ -916,16 +934,14 @@ fn map_entry_matches_funded<'a, E>(
     right: &'a [(Value, Value)],
     relation: LeafRelation,
     funding: &mut Funding<'_, E>,
-    admit_child: &mut impl FnMut() -> Result<(), crate::ValueFundingError<E>>,
 ) -> Result<Option<Vec<MapEntryMatch<'a>>>, Failure<E>> {
     let invariant = || {
         Failure::Semantic(Stop::Refused(Refusal::CheckedInvariant {
             cause: CheckedInvariantCause::ValueKindMismatch,
         }))
     };
-    let mut sort = |entries: &[(Value, Value)], funding: &mut Funding<'_, E>| {
+    let sort = |entries: &[(Value, Value)], funding: &mut Funding<'_, E>| {
         funding.sorted_indices::<Failure<E>>(entries.len(), |l, r, funding| {
-            admit_child()?;
             crate::key::compare_membership_keys_funded(&entries[l].0, &entries[r].0, funding)?
                 .ok_or_else(invariant)
         })
@@ -941,7 +957,6 @@ fn map_entry_matches_funded<'a, E>(
             (Value::Float(l), Value::Float(r), LeafRelation::Ordinary)
                 if l.width() == r.width() =>
             {
-                admit_child()?;
                 funding.work(1)?;
                 Some(if l.numeric_equal(*r) {
                     Ordering::Equal
@@ -950,7 +965,6 @@ fn map_entry_matches_funded<'a, E>(
                 })
             }
             _ => {
-                admit_child()?;
                 crate::key::compare_membership_keys_funded(&left_entry.0, &right_entry.0, funding)?
             }
         }
@@ -958,12 +972,60 @@ fn map_entry_matches_funded<'a, E>(
         if order != Ordering::Equal {
             return Ok(None);
         }
-        funding.push(
-            &mut matches,
-            (&left_entry.0, &left_entry.1, &right_entry.0, &right_entry.1),
-        )?;
+        funding.push(&mut matches, (&left_entry.1, &right_entry.1))?;
     }
     Ok(Some(matches))
+}
+
+fn pregrant_map_capacity_v2(
+    cursor: &mut Cursor<'_>,
+    next_pending: &mut impl FnMut(u64) -> EventDescriptor,
+    bytes: usize,
+) -> Result<(), crate::ValueFundingError<EqualityAdmissionFailure>> {
+    if bytes <= MAP_CAPACITY_BLOCK_BYTES {
+        return Ok(());
+    }
+    let blocks = bytes.div_ceil(MAP_CAPACITY_BLOCK_BYTES);
+    for block in 0..blocks {
+        let ordinal = cursor.pending().stream_ordinal;
+        let Some(next_ordinal) = ordinal.checked_add(1) else {
+            return Err(crate::ValueFundingError::Policy(
+                EqualityAdmissionFailure::Admission(AdmissionResult::Invalid(
+                    crate::accounting::v2::InvalidRequest::OrdinalOverflow,
+                )),
+            ));
+        };
+        let request = GrantRequest {
+            event: EventDescriptor {
+                kind: EventKind::BulkCapacity(crate::accounting_v2::BulkPhase::CompositeCapacity),
+                stream_ordinal: ordinal,
+                phase_block: Some(block as u64),
+                locus: cursor.pending().locus.clone(),
+            },
+            next_pending: next_pending(next_ordinal),
+            work: 1,
+            results: 0,
+            projection: 0,
+            sizes: Vec::new(),
+        };
+        let token = match cursor.preflight(request) {
+            PreflightOutcome::Ready(token) => token,
+            PreflightOutcome::Stopped(stop) => {
+                return Err(crate::ValueFundingError::Policy(
+                    EqualityAdmissionFailure::Preflight(stop),
+                ));
+            }
+        };
+        match cursor.commit(token) {
+            AdmissionResult::Granted(_) => {}
+            stopped => {
+                return Err(crate::ValueFundingError::Policy(
+                    EqualityAdmissionFailure::Admission(stopped),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1016,7 +1078,7 @@ mod tests {
 
         assert_eq!(
             plan_equality(&first, &reordered).unwrap().pair_events(),
-            &Integer::from(5_i64)
+            &Integer::from(3_i64)
         );
         assert!(plan_pairs(&first, &reordered).unwrap().equal);
         assert!(!plan_pairs(&first, &changed).unwrap().equal);
