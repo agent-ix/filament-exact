@@ -75,7 +75,7 @@ fn retained_arc_bytes<T>() -> usize {
 mod fold;
 mod native;
 mod value_type;
-pub use native::{Timestamp, Uuid};
+pub use native::{NativeBytes, NativeString, Timestamp, Uuid};
 
 /// The admitted identity of one union member, retaining its case name
 /// alongside the FR-441 structural pair. This is a
@@ -1033,9 +1033,9 @@ pub enum Value {
     /// A text value of its declared type.
     Text(Text),
     /// An unbounded native Unicode scalar sequence.
-    String(String),
+    String(NativeString),
     /// A native byte sequence.
-    Bytes(Vec<u8>),
+    Bytes(NativeBytes),
     /// The canonical RFC 8785 (JCS) serialization of a JSON value.
     JsonObject(JsonObject),
     /// A clock-place reference value, compared and keyed by its place identity.
@@ -1083,34 +1083,60 @@ std::thread_local! {
 }
 
 impl Value {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-13")]
-    /// Owned leaf payloads whose native copy does not carry its own lease.
-    pub(crate) fn unleased_copy_bytes(&self) -> usize {
-        match self {
-            Self::String(value) => value.len(),
-            Self::Bytes(value) => value.len(),
-            _ => 0,
-        }
+    /// Construct a native String, retaining its original, non-normalized UTF-8 bytes.
+    #[implements("FR-418-AC-2", "FR-418-AC-15", "FR-418-AC-23")]
+    pub fn string(
+        text: &str,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        NativeString::admit(text, bounds)?;
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split(
+                NativeString::copy_funded(text, funding)
+                    .map(Self::String)
+                    .map_err(Into::into),
+            )
+        })
     }
 
-    /// Copy the admitted value, retaining both its leaf storage and shared frame.
+    /// Construct a native Bytes value from arbitrary octets under the raw byte limit.
+    #[implements("FR-418-AC-2", "FR-418-AC-15", "FR-418-AC-23")]
+    pub fn bytes(
+        bytes: &[u8],
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        NativeBytes::admit(bytes, bounds)?;
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split(
+                NativeBytes::copy_funded(bytes, funding)
+                    .map(Self::Bytes)
+                    .map_err(Into::into),
+            )
+        })
+    }
+
+    /// Copy the value under the caller's bounds, returning an owned value
+    /// that carries its retained allocation leases into subsequent constructors.
+    /// Existing shared nodes retain their original storage owners.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-15", "FR-418-AC-23")]
     pub fn checked_copy(
         &self,
         bounds: &Bounds,
         storage: &crate::StorageBudget,
-    ) -> Result<crate::StorageBox<Self>, Stop> {
+    ) -> Result<Self, Stop> {
         crate::value_funding::bounded(bounds, storage, |funding| {
             crate::scalar_funding::split((|| {
-                let (_, _payload) = self.retained_bytes_funded(Some(bounds), funding)?;
+                bounds.poll()?;
                 let count = self.occ_funded(funding)?.to_u64().ok_or(Stop::ValueLimit {
                     limit: LimitKind::ValueOccurrences,
                     bound: bounds.limits().value_occurrences,
                     needed: crate::Needed::Unrepresentable,
                 })?;
                 bounds.check(LimitKind::ValueOccurrences, count)?;
-                let lease = funding.workspace(self.unleased_copy_bytes(), 1)?;
-                let value = self.copy_funded(funding)?;
-                Ok(funding.boxed_with_storage(value, lease)?)
+                let (_, _payload) = self.retained_bytes_funded(Some(bounds), funding)?;
+                Ok(self.copy_funded(funding)?)
             })())
         })
     }
@@ -1129,21 +1155,8 @@ impl Value {
             Self::Float(value) => Self::Float(*value),
             Self::Quantity(value) => Self::Quantity(funding.copy_quantity(value)?),
             Self::Text(value) => Self::Text(value.copy_funded(funding)?),
-            Self::String(value) => Self::String(crate::identity_copy::copy_text_controlled(
-                value,
-                funding,
-                crate::ValueRetention::Kept,
-            )?),
-            Self::Bytes(value) => {
-                let mut copied = funding.vector(crate::ValueRetention::Kept, value.len())?;
-                for chunk in value.chunks(256) {
-                    funding.poll()?;
-                    copied.extend_from_slice(chunk);
-                    #[cfg(test)]
-                    BYTES_COPY_CHUNKS.with(|count| count.set(count.get() + 1));
-                }
-                Self::Bytes(copied)
-            }
+            Self::String(value) => Self::String(NativeString::copy_funded(value, funding)?),
+            Self::Bytes(value) => Self::Bytes(NativeBytes::copy_funded(value, funding)?),
             Self::JsonObject(value) => Self::JsonObject(value.copy_funded(funding)?),
             Self::ClockReference(value) => Self::ClockReference(value.copy_funded(funding)?),
             Self::Uuid(value) => Self::Uuid(*value),
@@ -1273,6 +1286,9 @@ impl Value {
             let mut previous_bytes = bytes;
             if matches!(task, Task::Type(_)) {
                 funding.grow_workspace(&mut payload, core::mem::size_of::<ValueType>())?;
+            }
+            if let (Some(bounds), Task::Type(value_type)) = (bounds, &task) {
+                value_type.admit_node(bounds, funding)?;
             }
             match task {
                 Task::Value(value) => {
@@ -1475,7 +1491,8 @@ impl Value {
             Self::Integer(value) => bounds.check(LimitKind::IntegerBits, value.magnitude_bits())?,
             Self::Rational(value) => bounds.check(LimitKind::IntegerBits, value.max_part_bits())?,
             Self::Quantity(value) => {
-                bounds.check(LimitKind::IntegerBits, value.magnitude().max_part_bits())?
+                bounds.check(LimitKind::IntegerBits, value.magnitude().max_part_bits())?;
+                value.unit().admit_bounds(bounds)?;
             }
             Self::Decimal(value) => {
                 let coefficient = value.representation().coefficient();
@@ -1488,6 +1505,8 @@ impl Value {
             Self::Float(value) => {
                 bounds.check(LimitKind::IntegerBits, u64::from(value.width().bits()))?
             }
+            Self::String(text) => NativeString::admit(text, bounds)?,
+            Self::Bytes(bytes) => NativeBytes::admit(bytes, bounds)?,
             Self::Text(text) => {
                 let input = text.payload().as_str();
                 bounds.check(LimitKind::TextInputBytes, crate::length_amount(input.len()))?;
@@ -3177,7 +3196,7 @@ mod tests {
         string.push_str("leaf");
         let string_capacity = string.capacity();
         assert_eq!(
-            Value::String(string).retained_bytes(),
+            Value::String(string.into()).retained_bytes(),
             core::mem::size_of::<Value>().saturating_add(string_capacity)
         );
 
@@ -3185,7 +3204,7 @@ mod tests {
         bytes.extend_from_slice(b"payload");
         let byte_capacity = bytes.capacity();
         assert_eq!(
-            Value::Bytes(bytes).retained_bytes(),
+            Value::Bytes(bytes.into()).retained_bytes(),
             core::mem::size_of::<Value>().saturating_add(byte_capacity)
         );
 
@@ -3217,7 +3236,7 @@ mod tests {
         );
         let strings = crate::collection::from_admitted(
             inner_type,
-            vec![Value::String(String::from("shared"))],
+            vec![Value::String(String::from("shared").into())],
         );
         let member =
             UnionMember::from_admitted(declaration.clone(), "Case").expect("nonempty union member");
@@ -3249,7 +3268,7 @@ mod tests {
             "a shared Arc child is conservatively counted at each occurrence"
         );
 
-        let mut shallow = Value::String(String::from("leaf"));
+        let mut shallow = Value::String(String::from("leaf").into());
         for _ in 0..5_000 {
             shallow = OptionValue::from_admitted(ValueType::String, Some(shallow));
         }
@@ -3311,7 +3330,7 @@ mod tests {
     #[test]
     #[cfg(feature = "json-object")]
     fn bytes_and_json_object_admission_is_kind_specific() {
-        let bytes = Value::Bytes(vec![0x00, 0xff]);
+        let bytes = Value::Bytes(vec![0x00, 0xff].into());
         let json_object = Value::JsonObject(
             JsonObject::from_json_text(
                 "{\"a\":1}",
@@ -3338,7 +3357,7 @@ mod tests {
         assert!(!ValueType::Bytes.admits_fixture(&json_object));
         assert!(!ValueType::JsonObject.admits_fixture(&bytes));
         assert!(!ValueType::String.admits_fixture(&bytes));
-        assert!(!ValueType::Bytes.admits_fixture(&Value::String("00ff".to_owned())));
+        assert!(!ValueType::Bytes.admits_fixture(&Value::String("00ff".to_owned().into())));
         assert_eq!(ValueType::Bytes, ValueType::Bytes.clone());
         assert_ne!(ValueType::Bytes, ValueType::JsonObject);
         assert_eq!(bytes.occ_fixture(), Integer::one());
@@ -3350,7 +3369,7 @@ mod tests {
     #[trace("TC-992", "FR-056-AC-23")]
     #[test]
     fn native_string_admission_and_display_are_distinct_from_text() {
-        let value = Value::String("e\u{301}".to_owned());
+        let value = Value::String("e\u{301}".to_owned().into());
         let text_type =
             TextType::new(0, 8, crate::text::TextProfile::Nfc).expect("valid text bounds");
         let text = crate::text::admit_text(
@@ -3376,7 +3395,10 @@ mod tests {
     fn nested_native_string_debug_matches_the_derived_format() {
         let value = from_admitted_slots_fixture(
             NodeKey::fixture(9),
-            vec![FieldValue::Present(Value::String("e\u{301}".to_owned()))].into_boxed_slice(),
+            vec![FieldValue::Present(Value::String(
+                "e\u{301}".to_owned().into(),
+            ))]
+            .into_boxed_slice(),
         );
 
         let compact = format!("{value:?}");

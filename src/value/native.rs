@@ -1,10 +1,176 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Canonical native UUID and POSIX-epoch nanosecond values.
+//! Native String, Bytes, UUID and POSIX-epoch nanosecond values.
 
+use alloc::{string::String, vec::Vec};
 use core::fmt::{self, Write};
+use core::ops::Deref;
 use ix_trace_rs::implements;
 
+use crate::value_funding::{Funding, ValueRetention};
+use crate::{Bounds, LimitKind, OperationError, Stop, StorageLease};
+
 use super::{Component, ConstructionCause, ConstructionRefusal};
+
+/// An immutable native Unicode string with its own retained allocation.
+pub struct NativeString {
+    text: String,
+    _storage: Option<StorageLease>,
+}
+
+impl NativeString {
+    /// Borrow the original UTF-8 spelling without normalization.
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    pub(super) fn capacity(&self) -> usize {
+        self.text.capacity()
+    }
+
+    #[implements("FR-418-AC-23")]
+    pub(super) fn admit(text: &str, bounds: &Bounds) -> Result<(), Stop> {
+        bounds.poll()?;
+        bounds.check(LimitKind::TextInputBytes, crate::length_amount(text.len()))?;
+        let mut scalars = 0;
+        for _ in text.chars() {
+            bounds.poll()?;
+            scalars += 1;
+            bounds.check(LimitKind::TextScalars, scalars)?;
+        }
+        bounds.check(LimitKind::ValueOccurrences, 1)
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-15", "FR-418-AC-23")]
+    pub(super) fn copy_funded<E>(
+        text: &str,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Self, OperationError<E>> {
+        funding.poll()?;
+        let lease = funding.workspace(text.len(), 1)?;
+        let text = crate::identity_copy::copy_text_controlled(text, funding, ValueRetention::Kept)?;
+        Ok(Self {
+            text,
+            _storage: lease,
+        })
+    }
+}
+
+impl Deref for NativeString {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for NativeString {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Debug for NativeString {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.text, formatter)
+    }
+}
+
+impl fmt::Display for NativeString {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.text, formatter)
+    }
+}
+
+#[cfg(any(test, kani))]
+impl From<String> for NativeString {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            _storage: None,
+        }
+    }
+}
+
+#[cfg(any(test, kani))]
+impl From<&str> for NativeString {
+    fn from(text: &str) -> Self {
+        String::from(text).into()
+    }
+}
+
+/// An immutable native byte sequence with its own retained allocation.
+pub struct NativeBytes {
+    bytes: Vec<u8>,
+    _storage: Option<StorageLease>,
+}
+
+impl NativeBytes {
+    /// Borrow the stored octets without UTF-8 decoding.
+    pub fn as_slice(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub(super) fn capacity(&self) -> usize {
+        self.bytes.capacity()
+    }
+
+    #[implements("FR-418-AC-23")]
+    pub(super) fn admit(bytes: &[u8], bounds: &Bounds) -> Result<(), Stop> {
+        bounds.poll()?;
+        bounds.check(LimitKind::TextInputBytes, crate::length_amount(bytes.len()))?;
+        bounds.check(LimitKind::ValueOccurrences, 1)
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-15", "FR-418-AC-23")]
+    pub(super) fn copy_funded<E>(
+        bytes: &[u8],
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Self, OperationError<E>> {
+        funding.poll()?;
+        let lease = funding.workspace(bytes.len(), 1)?;
+        let mut copied = funding.vector(ValueRetention::Kept, bytes.len())?;
+        for chunk in bytes.chunks(256) {
+            funding.poll()?;
+            copied.extend_from_slice(chunk);
+            #[cfg(test)]
+            super::BYTES_COPY_CHUNKS.with(|count| count.set(count.get() + 1));
+        }
+        Ok(Self {
+            bytes: copied,
+            _storage: lease,
+        })
+    }
+}
+
+impl Deref for NativeBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl AsRef<[u8]> for NativeBytes {
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl fmt::Debug for NativeBytes {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.bytes, formatter)
+    }
+}
+
+#[cfg(any(test, kani))]
+impl From<Vec<u8>> for NativeBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            _storage: None,
+        }
+    }
+}
 
 /// An opaque UUID represented by its 16 network-order octets.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

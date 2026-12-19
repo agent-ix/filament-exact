@@ -342,7 +342,7 @@ mod tests {
             Value::Union(_) => format!("union({})", children.join(",")),
             Value::Composite(_) => format!("composite({})", children.join(",")),
             Value::Collection(_) => format!("collection({})", children.join(",")),
-            Value::String(text) => text.clone(),
+            Value::String(text) => alloc::string::String::from(text.as_str()),
             other => format!("other({other:?})"),
         });
         assert_eq!(

@@ -492,7 +492,7 @@ mod tests {
                     .iter()
                     .map(|(key, value)| {
                         (
-                            Value::String((*key).to_owned()),
+                            Value::String((*key).to_owned().into()),
                             Value::Integer((*value).into()),
                         )
                     })
@@ -555,7 +555,7 @@ mod tests {
                 .iter()
                 .map(|(key, value)| {
                     (
-                        Value::String((*key).to_owned()),
+                        Value::String((*key).to_owned().into()),
                         Value::Integer((*value).into()),
                     )
                 })
@@ -591,7 +591,7 @@ mod tests {
             panic!("map constructor returns Value::Map");
         };
         assert_eq!(first_map.entries().len(), 2);
-        assert!(matches!(&first_map.entries()[0].0, Value::String(key) if key == "b"));
+        assert!(matches!(&first_map.entries()[0].0, Value::String(key) if key.as_str() == "b"));
     }
 
     /// A repeated admitted key is refused at the later source entry.
@@ -603,15 +603,15 @@ mod tests {
             map_type,
             vec![
                 (
-                    Value::String("same".to_owned()),
+                    Value::String("same".to_owned().into()),
                     Value::Integer(1_i64.into()),
                 ),
                 (
-                    Value::String("other".to_owned()),
+                    Value::String("other".to_owned().into()),
                     Value::Integer(2_i64.into()),
                 ),
                 (
-                    Value::String("same".to_owned()),
+                    Value::String("same".to_owned().into()),
                     Value::Integer(3_i64.into()),
                 ),
             ],
@@ -646,7 +646,7 @@ mod tests {
                 .iter()
                 .map(|(key, value)| {
                     (
-                        Value::String((*key).to_owned()),
+                        Value::String((*key).to_owned().into()),
                         Value::Integer((*value).into()),
                     )
                 })
@@ -804,7 +804,10 @@ mod tests {
         let refusal = from_admitted_map(
             MapType::new(ValueType::String, ValueType::Integer, None).unwrap(),
             vec![
-                (Value::String("a".to_owned()), Value::Integer(1_i64.into())),
+                (
+                    Value::String("a".to_owned().into()),
+                    Value::Integer(1_i64.into()),
+                ),
                 (Value::Integer(7_i64.into()), Value::Integer(2_i64.into())),
             ],
             &crate::Bounds::new(
@@ -843,7 +846,10 @@ mod tests {
         let declared = ValueType::map_fixture(bounded_type.clone());
         let one = from_admitted_map(
             bounded_type.clone(),
-            vec![(Value::String("a".to_owned()), Value::Integer(1_i64.into()))],
+            vec![(
+                Value::String("a".to_owned().into()),
+                Value::Integer(1_i64.into()),
+            )],
             &crate::Bounds::new(
                 crate::ValueLimits {
                     integer_bits: u64::MAX,
@@ -869,7 +875,7 @@ mod tests {
                 .enumerate()
                 .map(|(index, key)| {
                     (
-                        Value::String(key.to_owned()),
+                        Value::String(key.to_owned().into()),
                         Value::Integer((index as i64).into()),
                     )
                 })
@@ -894,7 +900,10 @@ mod tests {
 
         let unbounded = from_admitted_map(
             MapType::new(ValueType::String, ValueType::Integer, None).unwrap(),
-            vec![(Value::String("a".to_owned()), Value::Integer(1_i64.into()))],
+            vec![(
+                Value::String("a".to_owned().into()),
+                Value::Integer(1_i64.into()),
+            )],
             &crate::Bounds::new(
                 crate::ValueLimits {
                     integer_bits: u64::MAX,
@@ -915,7 +924,7 @@ mod tests {
 
         let wrong_values = from_admitted_map(
             bounded_type.clone(),
-            vec![(Value::String("a".to_owned()), Value::Boolean(true))],
+            vec![(Value::String("a".to_owned().into()), Value::Boolean(true))],
             &crate::Bounds::new(
                 crate::ValueLimits {
                     integer_bits: u64::MAX,
@@ -946,7 +955,7 @@ mod tests {
                 Some(CardinalityBound::at_most(1)),
             )
             .unwrap(),
-            vec![(Value::String("a".to_owned()), Value::Boolean(true))],
+            vec![(Value::String("a".to_owned().into()), Value::Boolean(true))],
             &crate::Bounds::new(
                 crate::ValueLimits {
                     integer_bits: u64::MAX,
@@ -966,7 +975,10 @@ mod tests {
         assert!(!declared.admits_fixture(&wrong_map_type));
         let map = from_admitted_map(
             bounded_type,
-            vec![(Value::String("a".to_owned()), Value::Integer(1_i64.into()))],
+            vec![(
+                Value::String("a".to_owned().into()),
+                Value::Integer(1_i64.into()),
+            )],
             &crate::Bounds::new(
                 crate::ValueLimits {
                     integer_bits: u64::MAX,
@@ -1005,7 +1017,7 @@ mod tests {
                     .iter()
                     .map(|(key, value)| {
                         (
-                            Value::String((*key).to_owned()),
+                            Value::String((*key).to_owned().into()),
                             Value::Integer((*value).into()),
                         )
                     })
@@ -1053,7 +1065,7 @@ mod tests {
         assert!(matches!(
             smallest.entries(),
             [(Value::String(key), Value::Integer(value))]
-                if key == "a" && value == &Integer::zero()
+                if key.as_str() == "a" && value == &Integer::zero()
         ));
 
         let outer_type = MapType::new(
@@ -1064,7 +1076,7 @@ mod tests {
         .unwrap();
         let outer_left = from_admitted_map(
             outer_type.clone(),
-            vec![(Value::String("nested".to_owned()), first)],
+            vec![(Value::String("nested".to_owned().into()), first)],
             &crate::Bounds::new(
                 crate::ValueLimits {
                     integer_bits: u64::MAX,
@@ -1084,7 +1096,7 @@ mod tests {
         let outer_right = from_admitted_map(
             outer_type,
             vec![(
-                Value::String("nested".to_owned()),
+                Value::String("nested".to_owned().into()),
                 make_inner(&[("a", 1), ("b", 2)]),
             )],
             &crate::Bounds::new(
@@ -1365,9 +1377,9 @@ mod tests {
     #[trace("TC-992", "FR-056-AC-23")]
     #[test]
     fn native_string_equality_does_not_normalize_like_text() {
-        let composed = Value::String("é".to_owned());
-        let decomposed = Value::String("e\u{301}".to_owned());
-        let equal_copy = Value::String("e\u{301}".to_owned());
+        let composed = Value::String("é".to_owned().into());
+        let decomposed = Value::String("e\u{301}".to_owned().into());
+        let equal_copy = Value::String("e\u{301}".to_owned().into());
         let compare = |left: &Value, right: &Value| {
             let mut meter = generous_meter();
             planned_equality(
@@ -1405,12 +1417,12 @@ mod tests {
     #[test]
     #[cfg(feature = "json-object")]
     fn native_bytes_equality_compares_octet_sequences() {
-        let empty = Value::Bytes(Vec::new());
-        let zero = Value::Bytes(vec![0x00]);
-        let bytes = Value::Bytes(vec![0x00, 0xff]);
-        let equal = Value::Bytes(vec![0x00, 0xff]);
-        let changed = Value::Bytes(vec![0x00, 0xfe]);
-        let extended = Value::Bytes(vec![0x00, 0xff, 0x00]);
+        let empty = Value::Bytes(Vec::new().into());
+        let zero = Value::Bytes(vec![0x00].into());
+        let bytes = Value::Bytes(vec![0x00, 0xff].into());
+        let equal = Value::Bytes(vec![0x00, 0xff].into());
+        let changed = Value::Bytes(vec![0x00, 0xfe].into());
+        let extended = Value::Bytes(vec![0x00, 0xff, 0x00].into());
         let compare = |left: &Value, right: &Value| {
             let mut meter = generous_meter();
             planned_equality(
@@ -1565,7 +1577,7 @@ mod tests {
         assert!(matches!(
             plan_equality(
                 &object,
-                &Value::Bytes(vec![]),
+                &Value::Bytes(vec![].into()),
                 &crate::Bounds::new(
                     crate::ValueLimits {
                         integer_bits: u64::MAX,

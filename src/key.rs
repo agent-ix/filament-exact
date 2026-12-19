@@ -553,7 +553,7 @@ mod tests {
                     .iter()
                     .map(|(key, value)| {
                         (
-                            Value::String((*key).to_owned()),
+                            Value::String((*key).to_owned().into()),
                             Value::Integer(Integer::from(*value)),
                         )
                     })
@@ -598,7 +598,7 @@ mod tests {
                 crate::value::ValueType::String,
                 None,
             ),
-            vec![Value::String("a".to_owned())],
+            vec![Value::String("a".to_owned().into())],
         );
         assert_eq!(compare_keys_fixture(&first, &sequence), None);
     }
@@ -608,9 +608,9 @@ mod tests {
     #[trace("TC-992", "FR-056-AC-23")]
     #[test]
     fn native_string_keys_preserve_scalar_sequence_identity() {
-        let composed = Value::String("é".to_owned());
-        let decomposed = Value::String("e\u{301}".to_owned());
-        let decomposed_copy = Value::String("e\u{301}".to_owned());
+        let composed = Value::String("é".to_owned().into());
+        let decomposed = Value::String("e\u{301}".to_owned().into());
+        let decomposed_copy = Value::String("e\u{301}".to_owned().into());
 
         assert_eq!(
             compare_keys_fixture(&decomposed, &decomposed_copy),
@@ -632,11 +632,11 @@ mod tests {
     #[test]
     #[cfg(feature = "json-object")]
     fn bytes_and_json_object_keys_follow_canonical_payload_order() {
-        let empty_bytes = Value::Bytes(Vec::new());
-        let one_zero = Value::Bytes(vec![0x00]);
-        let two_zeros = Value::Bytes(vec![0x00, 0x00]);
-        let ten = Value::Bytes(vec![0x10]);
-        let two_thousand = Value::Bytes(vec![0x20, 0x00]);
+        let empty_bytes = Value::Bytes(Vec::new().into());
+        let one_zero = Value::Bytes(vec![0x00].into());
+        let two_zeros = Value::Bytes(vec![0x00, 0x00].into());
+        let ten = Value::Bytes(vec![0x10].into());
+        let two_thousand = Value::Bytes(vec![0x20, 0x00].into());
         assert_eq!(
             compare_keys_fixture(&empty_bytes, &one_zero),
             Some(Ordering::Less)
@@ -835,8 +835,8 @@ mod tests {
                 Ordering::Less,
             ),
             (
-                Value::Bytes(vec![0, 255]),
-                Value::Bytes(vec![1]),
+                Value::Bytes(vec![0, 255].into()),
+                Value::Bytes(vec![1].into()),
                 Ordering::Less,
             ),
         ] {

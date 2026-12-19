@@ -286,7 +286,8 @@ pub use triomphe::Arc as ValueArc;
 pub use value::{
     evaluate_record, evaluate_tuple, evaluate_union, Component, CompositeValue, ConstructionCause,
     ConstructionRefusal, Deferred, EnumMember, EnumShape, FieldDeclaration, FieldExpression,
-    FieldValue, OptionValue, Presence, Timestamp, UnionMember, UnionValue, Uuid, Value, ValueType,
+    FieldValue, NativeBytes, NativeString, OptionValue, Presence, Timestamp, UnionMember,
+    UnionValue, Uuid, Value, ValueType,
 };
 pub(crate) use value_funding::{OperationError, ValueRetention};
 

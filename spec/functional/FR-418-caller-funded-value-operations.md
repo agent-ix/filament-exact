@@ -23,6 +23,7 @@ The kernel SHALL admit size-dependent allocation and traversal from checked oper
 7. Text operations SHALL enforce per-operand input-byte and scalar maxima during decoding, bound combined normalization scratch separately, check normalized length before retention, and return capacity failure for fixed storage exceeded during decomposition.
 8. Equality SHALL admit payload bytes, type graph nodes and pending comparison pairs before traversal or growth. Its traversal SHALL be iterative and bounded by that admission, independently of the Boolean result's size.
 9. Public size-dependent copy and descriptor construction SHALL use the same bounds, cancellation and live ownership. Infallible retained identity copies may share an already admitted owner in constant work. Canonical identity rendering SHALL attach its output lease and admit iterative traversal storage. Native carrier read-outs use immutable Bounds and a live owner when materializing kernel values. A native integer or decimal semantic refusal admits the actual retained target payload before allocating it.
+10. `Value::checked_copy` and `ValueType::checked_copy` SHALL return owned values and descriptors for use in kernel constructors. Before copying or sharing a retained input, they SHALL apply the caller's current applicable value limits, including nested values and descriptors. Each newly allocated payload SHALL retain its own live storage lease, including native String and Bytes leaves. Moving an owned copy into a collection, map, option or composite transfers that ownership, and sharing an already retained node preserves its original owner until the last handle drops. A failed copy or refusable construction SHALL release every unretained allocation and lease.
 
 ## Acceptance Criteria
 
@@ -49,6 +50,7 @@ The kernel SHALL admit size-dependent allocation and traversal from checked oper
 | FR-418-AC-20 | Collections admit sources and indices before growth with exact-fit and over-limit controls; duplicate-heavy sources count only distinct results. | Test |
 | FR-418-AC-21 | Text input, scalar, normalization and scratch boundaries admit exact fit and refuse over-limit growth; oversized decomposition refuses instead of truncating. | Test |
 | FR-418-AC-22 | Equality limits payload bytes, graph nodes and pending pairs with exact-fit and over-limit controls even when both operands occupy one value occurrence. | Test |
+| FR-418-AC-23 | A downstream caller copies borrowed values and descriptors under its current bounds into owned constructor inputs. Copied String and Bytes leaves retain their own allocation leases through collection and composite construction, including duplicate bag members. Independently shared source nodes keep their original owner until final drop. Narrower bounds refuse wider admitted scalar and nested input values or descriptors before publication. Storage denial, cancellation and constructor refusal leave no unretained copy or lease. | Test |
 
 The former FR-418-AC-3 cumulative work-scope obligation is retired. Criteria 15–22 cover the bounded-execution revision; the existing surviving criterion identifiers retain their semantic and storage meaning.
 

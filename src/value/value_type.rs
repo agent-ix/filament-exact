@@ -28,7 +28,9 @@ use super::{
 };
 
 impl ValueType {
-    /// Copy the admitted payload under the caller's live owner and cancellation.
+    /// Copy an admitted descriptor under the caller's current value limits,
+    /// live storage owner and cancellation, retaining owners of shared nodes.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-15", "FR-418-AC-23")]
     pub fn checked_copy(
         &self,
         bounds: &crate::Bounds,
@@ -37,10 +39,107 @@ impl ValueType {
         crate::value_funding::bounded(bounds, storage, |context| {
             crate::scalar_funding::split((|| {
                 bounds.poll()?;
-
+                // Only a map has two children, and its key is necessarily a leaf.
+                // The remaining descriptor graph is a chain, walked without allocation.
+                let mut next = Some(self);
+                while let Some(node) = next {
+                    node.admit_node(bounds, context)?;
+                    if let Self::Map(map) = node {
+                        map.key().admit_node(bounds, context)?;
+                    }
+                    next = node.child();
+                }
                 Ok(self.copy_funded(context)?)
             })())
         })
+    }
+
+    /// Check the scalar components of one descriptor; callers walk its child links.
+    #[implements("FR-418-AC-23")]
+    pub(super) fn admit_node<E>(
+        &self,
+        bounds: &crate::Bounds,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<(), crate::scalar_funding::Failure<E>> {
+        use crate::{LimitKind, QuantityCarrier};
+
+        fn interval(
+            bounds: &crate::Bounds,
+            domain: &crate::IntegerInterval,
+        ) -> Result<(), crate::Stop> {
+            for endpoint in [domain.lower(), domain.upper()] {
+                bounds.poll()?;
+                bounds.check(LimitKind::IntegerBits, endpoint.magnitude_bits())?;
+            }
+            Ok(())
+        }
+
+        fn rational(
+            bounds: &crate::Bounds,
+            domain: &crate::RationalDomain,
+        ) -> Result<(), crate::Stop> {
+            interval(bounds, domain.numerator())?;
+            interval(bounds, domain.denominator())
+        }
+
+        fn decimal<E>(
+            bounds: &crate::Bounds,
+            domain: &crate::DecimalType,
+            funding: &mut Funding<'_, E>,
+        ) -> Result<(), crate::scalar_funding::Failure<E>> {
+            for endpoint in [domain.lower(), domain.upper()] {
+                bounds.poll()?;
+                bounds.check(LimitKind::IntegerBits, endpoint.magnitude_bits())?;
+                bounds.check(
+                    LimitKind::DecimalDigits,
+                    endpoint.decimal_digits_funded(funding)?,
+                )?;
+            }
+            Ok(())
+        }
+
+        bounds.poll()?;
+        match self {
+            Self::Int(domain) => interval(bounds, domain)?,
+            Self::Rational(domain) => rational(bounds, domain)?,
+            Self::Decimal(domain) => decimal(bounds, domain, funding)?,
+            Self::Float(domain) => {
+                bounds.check(LimitKind::IntegerBits, u64::from(domain.width().bits()))?
+            }
+            Self::Quantity(unit) => unit.admit_bounds(bounds)?,
+            Self::CarriedQuantity(quantity) => {
+                quantity.unit().admit_bounds(bounds)?;
+                match quantity.carrier() {
+                    QuantityCarrier::Decimal(domain) => decimal(bounds, domain, funding)?,
+                    QuantityCarrier::Integer { domain, .. } => interval(bounds, domain)?,
+                    QuantityCarrier::Rational(domain) => rational(bounds, domain)?,
+                }
+            }
+            Self::BoundedQuantity(quantity) => {
+                quantity.unit().admit_bounds(bounds)?;
+                for endpoint in [quantity.min(), quantity.max()].into_iter().flatten() {
+                    endpoint.unit().admit_bounds(bounds)?;
+                    bounds.check(LimitKind::IntegerBits, endpoint.magnitude().max_part_bits())?;
+                }
+            }
+            Self::Boolean
+            | Self::Integer
+            | Self::Text(_)
+            | Self::String
+            | Self::Bytes
+            | Self::JsonObject
+            | Self::ClockReference
+            | Self::Uuid
+            | Self::Timestamp
+            | Self::Enum(_)
+            | Self::Option(_)
+            | Self::Composite(_)
+            | Self::Collection(_)
+            | Self::Map(_)
+            | Self::Reference(_)
+            | Self::Population(_) => {}
+        }
+        Ok(())
     }
 }
 

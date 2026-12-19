@@ -177,7 +177,7 @@ pub struct ValueLimits {
     pub decimal_digits: u64,
     /// Decimal-place expansion distance.
     pub scale_expansion: u64,
-    /// Raw UTF-8 input bytes.
+    /// Raw UTF-8 input bytes or native byte-sequence octets.
     pub text_input_bytes: u64,
     /// Decoded scalar count.
     pub text_scalars: u64,

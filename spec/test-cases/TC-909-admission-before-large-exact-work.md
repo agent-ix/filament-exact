@@ -24,6 +24,7 @@ Verify the operation-specific storage and result bounds of FR-361 and FR-418.
 6. Admit per-operand text bytes, decoded scalars and normalized scalars at the exact limit and refuse one over. Check combining-run workspace and oversized decomposition capacity.
 7. Verify equality of nested operands at the exact count and one over. Use a large scalar payload, nested type graph and pending comparison stack to exercise their separately admitted storage.
 8. Record the decision order for simultaneous operand, workspace, semantic and actual-result failures. Assert cancellation propagates its direct cause without partial retention.
+9. From a downstream crate, copy borrowed native String, Bytes and numeric values into owned collection and composite inputs. Use independent owners for source, copy and container, and check leases while each owner is live and after drop. Exercise duplicate bag members and a shared nested source after dropping its original handle. Use wider-source/narrower-copy limits for native payloads and direct and nested numeric descriptors, including map keys. Verify storage denial, cancellation and construction refusal release unretained copies and workspace.
 
 ## Expected Results
 

@@ -293,7 +293,10 @@ fn cancellation_during_duplicate_bag_bytes_copy_releases_storage() {
         slot.set(cancel.clone()).unwrap();
         let owner = storage();
         let ty = CollectionType::new(CollectionKind::Bag, ValueType::Bytes, None);
-        let source = vec![Value::Bytes(vec![7; 2048]), Value::Bytes(vec![7; 2048])];
+        let source = vec![
+            Value::Bytes(vec![7; 2048].into()),
+            Value::Bytes(vec![7; 2048].into()),
+        ];
         assert!(
             matches!(crate::form(&ty,source,&Bounds::new(limits(),cancel),&owner),Outcome::Stopped(Stop::Cancelled{cause:actual}) if actual==cause)
         );
