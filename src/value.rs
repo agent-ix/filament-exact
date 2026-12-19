@@ -52,7 +52,7 @@ use core::fmt;
 use core::sync::atomic::AtomicUsize;
 use ix_trace_rs::implements;
 
-use crate::bounds::{SizeChecks, LimitKind, Bounds};
+use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::collection::{CollectionType, CollectionValue, MapType, MapValue};
 use crate::decimal::{Decimal, DecimalType};
 use crate::identity::{EffectiveId, EmptyVariantName, MemberId, PopulationId, UnitId, VariantId};
@@ -999,7 +999,9 @@ impl Value {
     /// values and saturates on arithmetic overflow.
     #[implements("FR-379-AC-8")]
     pub fn retained_bytes(&self) -> usize {
-        crate::value_funding::permitting(|funding| self.retained_bytes_funded(funding).map(|(bytes, _)| bytes))
+        crate::value_funding::permitting(|funding| {
+            self.retained_bytes_funded(funding).map(|(bytes, _)| bytes)
+        })
     }
 
     pub(crate) fn retained_bytes_funded<E>(
@@ -1143,7 +1145,10 @@ impl Value {
                             .saturating_add(retained_capacity_bytes::<Value>(
                                 collection.elements_capacity(),
                             ));
-                        funding.push_pending(&mut pending, Task::Type(collection.collection_type().element()))?;
+                        funding.push_pending(
+                            &mut pending,
+                            Task::Type(collection.collection_type().element()),
+                        )?;
                         for value in collection.elements() {
                             funding.push_pending(&mut pending, Task::Value(value))?;
                         }
@@ -1191,7 +1196,8 @@ impl Value {
                         bytes = bytes.saturating_add(retained_capacity_bytes::<VariantId>(
                             shape.variants.capacity(),
                         ));
-                        let variant_bytes = retained_capacity_bytes::<VariantId>(shape.variants.capacity());
+                        let variant_bytes =
+                            retained_capacity_bytes::<VariantId>(shape.variants.capacity());
                         funding.grow_workspace(&mut payload, variant_bytes)?;
                         previous_bytes = previous_bytes.saturating_add(variant_bytes);
                         for variant in shape.variants() {
@@ -2212,9 +2218,11 @@ fn admitted(value_type: &ValueType, outcome: Outcome<Value>) -> Result<Value, St
     if value_type.admits(&value) {
         Ok(value)
     } else {
-        Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
-            cause: CheckedInvariantCause::DeferredResultNotAdmitted,
-        })))
+        Err(Stop::Semantic(crate::SemanticStop::Refused(
+            Refusal::CheckedInvariant {
+                cause: CheckedInvariantCause::DeferredResultNotAdmitted,
+            },
+        )))
     }
 }
 
@@ -2256,9 +2264,7 @@ fn retain_composite_funded<E>(
     let size = funding.copy_integer(&occ)?;
     Bounds::admit_funded(
         bounds,
-        SizeChecks::new()
-            .exact_size(LimitKind::ValueOccurrences, size)
-            ,
+        SizeChecks::new().exact_size(LimitKind::ValueOccurrences, size),
         funding,
     )?;
     Ok(value)

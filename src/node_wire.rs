@@ -403,9 +403,7 @@ pub fn node_key_from_text_with_budget(
         }
         *at = end + 1;
         let raw = text.get(start + 1..end).ok_or(NodeWireError::Shape)?;
-        budget
-            .poll()
-            .map_err(|_| NodeWireError::Denied)?;
+        budget.poll().map_err(|_| NodeWireError::Denied)?;
         budget
             .reserve(raw.len())
             .map_err(|_| NodeWireError::Denied)?;
@@ -465,9 +463,7 @@ pub fn node_key_from_text_with_budget(
         Ok(decoded)
     }
     let bytes = text.as_bytes();
-    budget
-        .poll()
-        .map_err(|_| NodeWireError::Denied)?;
+    budget.poll().map_err(|_| NodeWireError::Denied)?;
     let mut at = 0;
     expect(bytes, &mut at, b'{')?;
     let mut stack = Vec::new();
@@ -494,15 +490,7 @@ pub fn node_key_from_text_with_budget(
                 }
                 let package = done.package.ok_or(NodeWireError::Shape)?;
                 let ordinal = done.ordinal.ok_or(NodeWireError::Shape)?;
-                let work = done.segments.iter().fold(package.len(), |work, segment| {
-                    work.saturating_add(match segment {
-                        PathSegment::Text(text) => text.len(),
-                        PathSegment::Node(_) => 1,
-                    })
-                });
-                budget
-                    .poll()
-                    .map_err(|_| NodeWireError::Denied)?;
+                budget.poll().map_err(|_| NodeWireError::Denied)?;
                 let key = NodeKey::try_new_with(package, done.segments, ordinal, &mut |bytes| {
                     budget.reserve(bytes)
                 })

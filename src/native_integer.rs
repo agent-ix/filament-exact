@@ -6,7 +6,7 @@ use alloc::boxed::Box;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::{int, SpecNeg};
 
-use crate::bounds::{LimitKind, Bounds, SizeChecks};
+use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::division::{self, DivisionMember, DivisionProfile, DivisionSchedule};
 use crate::integer::{Integer, IntegerInterval};
 use crate::numeric::OrderingOperator;
@@ -518,9 +518,11 @@ fn plan_division(
             if operation.plan.capacity.contains(value) {
                 Ok(value)
             } else {
-                Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
-                    cause: CheckedInvariantCause::NativeIntegerCapacityBreach,
-                })))
+                Err(Stop::Semantic(crate::SemanticStop::Refused(
+                    Refusal::CheckedInvariant {
+                        cause: CheckedInvariantCause::NativeIntegerCapacityBreach,
+                    },
+                )))
             }
         }),
     )
@@ -538,7 +540,10 @@ fn admit_arithmetic_prefix(
         NativeIntegerOperands::Binary { left, right } => left.bits().max(right.bits()),
         NativeIntegerOperands::Unary { operand } => operand.bits(),
     };
-    bounds.admit(SizeChecks::two((LimitKind::IntegerBits, bits), (LimitKind::ValueOccurrences, 1)))
+    bounds.admit(SizeChecks::two(
+        (LimitKind::IntegerBits, bits),
+        (LimitKind::ValueOccurrences, 1),
+    ))
 }
 
 fn admit_arithmetic_retain(bounds: &Bounds) -> Result<(), Stop> {
@@ -555,14 +560,18 @@ fn finish_arithmetic(
 ) -> Result<NativeInteger, Stop> {
     let result = calculated
         .filter(|value| capacity.contains(*value))
-        .ok_or(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
-            cause: CheckedInvariantCause::NativeIntegerCapacityBreach,
-        })))?;
+        .ok_or(Stop::Semantic(crate::SemanticStop::Refused(
+            Refusal::CheckedInvariant {
+                cause: CheckedInvariantCause::NativeIntegerCapacityBreach,
+            },
+        )))?;
     bounds.check(LimitKind::IntegerBits, result.bits())?;
     if let Some(domain) = result_domain.filter(|domain| !domain.contains(result)) {
-        return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::IntegerOutOfDomain {
-            target: Box::new(domain.to_integer_interval()),
-        })));
+        return Err(Stop::Semantic(crate::SemanticStop::Refused(
+            Refusal::IntegerOutOfDomain {
+                target: Box::new(domain.to_integer_interval()),
+            },
+        )));
     }
     admit_arithmetic_retain(bounds)?;
     Ok(result)
@@ -766,7 +775,9 @@ fn native_division(
     let bits = native_division_bits(dividend, divisor);
     division::admit_operands(schedule, bits, bounds)?;
     if divisor.0 == 0 {
-        return Err(Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)));
+        return Err(Stop::Semantic(crate::SemanticStop::Undefined(
+            Undefined::DivisionByZero,
+        )));
     }
     division::admit_arithmetic(schedule, bits, bounds)?;
     let (quotient, remainder) = native_div_rem(profile, dividend.0, divisor.0);
@@ -781,18 +792,22 @@ fn native_division(
             NativeInteger(value)
         }
         (None, None) => {
-            return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
-                cause: CheckedInvariantCause::NativeIntegerCapacityBreach,
-            })))
+            return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::CheckedInvariant {
+                    cause: CheckedInvariantCause::NativeIntegerCapacityBreach,
+                },
+            )))
         }
         // A bounded domain excludes the member, including the quotient
         // outside i128, which no native interval contains.
         (_, Some(domain)) => {
             let domain = Box::new(domain.to_integer_interval());
-            return Err(Stop::Semantic(crate::SemanticStop::Refused(match schedule {
-                DivisionSchedule::Division => Refusal::DivisionOutOfDomain { domain, member },
-                DivisionSchedule::Modulus => Refusal::ModuloOutOfDomain { domain },
-            })));
+            return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                match schedule {
+                    DivisionSchedule::Division => Refusal::DivisionOutOfDomain { domain, member },
+                    DivisionSchedule::Modulus => Refusal::ModuloOutOfDomain { domain },
+                },
+            )));
         }
     };
     division::admit_result_retain(schedule, bounds)?;
@@ -820,11 +835,7 @@ pub fn evaluate_native_integer_equality(
 /// charges as [`evaluate_native_integer_equality`] because a `Boolean` is one
 /// value occurrence, and not the one `boolean.result-retain` admission of
 /// [`crate::retain_boolean`].
-pub fn evaluate_native_boolean_equality(
-    left: bool,
-    right: bool,
-    bounds: &Bounds,
-) -> Outcome<bool> {
+pub fn evaluate_native_boolean_equality(left: bool, right: bool, bounds: &Bounds) -> Outcome<bool> {
     Outcome::from_stop(
         admit_equality_schedule(bounds)
             .map(|()| left == right)
@@ -839,14 +850,16 @@ fn admit_equality_schedule(bounds: &Bounds) -> Result<(), Stop> {
     bounds.admit(SizeChecks::one(LimitKind::ValueOccurrences, 1))
 }
 
-
 fn admit_ordering_schedule(
     left: NativeInteger,
     right: NativeInteger,
     bounds: &Bounds,
 ) -> Result<(), Stop> {
     let bits = left.bits().max(right.bits());
-    bounds.admit(SizeChecks::two((LimitKind::IntegerBits, bits), (LimitKind::ValueOccurrences, 1)))?;
+    bounds.admit(SizeChecks::two(
+        (LimitKind::IntegerBits, bits),
+        (LimitKind::ValueOccurrences, 1),
+    ))?;
     bounds.poll()
 }
 

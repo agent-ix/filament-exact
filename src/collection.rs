@@ -34,7 +34,7 @@ use alloc::{boxed::Box, vec::Vec};
 use core::cmp::Ordering;
 use ix_trace_rs::implements;
 
-use crate::bounds::{length_amount, SizeChecks, LimitKind, Bounds};
+use crate::bounds::{length_amount, Bounds, LimitKind, SizeChecks};
 use crate::equality::{plan_pairs_funded, LeafRelation};
 use crate::integer::Integer;
 use crate::key::compare_membership_keys_funded;
@@ -668,10 +668,7 @@ pub fn from_admitted_small_ints(
 
 #[implements("FR-418-AC-14")]
 fn admit_small_int_member(bounds: &Bounds) -> Result<(), Stop> {
-    bounds.admit(
-        SizeChecks::one(LimitKind::ValueOccurrences, 1)
-        ,
-    )?;
+    bounds.admit(SizeChecks::one(LimitKind::ValueOccurrences, 1))?;
     bounds.admit(SizeChecks::one(LimitKind::ValueOccurrences, 1))
 }
 
@@ -688,12 +685,14 @@ fn finish_small_ints(
     }
     if let Some(bound) = collection_type.bound {
         if let Some(violation) = bound.violation(count) {
-            return Ok(Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CardinalityOutOfBound {
-                violation,
-                kind,
-                bound,
-                count,
-            }))));
+            return Ok(Outcome::Stopped(Stop::Semantic(
+                crate::SemanticStop::Refused(Refusal::CardinalityOutOfBound {
+                    violation,
+                    kind,
+                    bound,
+                    count,
+                }),
+            )));
         }
     }
     if !kind.is_ordered() {
@@ -711,10 +710,10 @@ fn finish_small_ints(
     // Each i64 occupies eight bytes. Its Vec length is bounded by isize::MAX / 8,
     // so even with the collection's own occurrence this admission fits in u64.
     let retained_occurrences = length_amount(canonical.len()) + 1;
-    if let Err(incomplete) = bounds.admit(
-        SizeChecks::one(LimitKind::ValueOccurrences, retained_occurrences)
-        ,
-    ) {
+    if let Err(incomplete) = bounds.admit(SizeChecks::one(
+        LimitKind::ValueOccurrences,
+        retained_occurrences,
+    )) {
         return Ok(Outcome::Stopped(incomplete));
     }
 
@@ -809,17 +808,28 @@ fn construct(
     storage: &crate::StorageBudget,
 ) -> Result<Value, Stop> {
     bounds.poll()?;
-    let bytes = elements.len().checked_mul(core::mem::size_of::<Value>()).ok_or(Stop::Physical(crate::PhysicalStop::Capacity { requested: crate::Needed::Unrepresentable }))?;
+    let bytes = elements
+        .len()
+        .checked_mul(core::mem::size_of::<Value>())
+        .ok_or(Stop::Physical(crate::PhysicalStop::Capacity {
+            requested: crate::Needed::Unrepresentable,
+        }))?;
     let lease = storage.reserve(length_amount(bytes))?;
     let mut occurrences = Vec::new();
-    occurrences.try_reserve_exact(elements.len()).map_err(|_| Stop::Physical(crate::PhysicalStop::Allocation { requested_bytes: bytes }))?;
+    occurrences.try_reserve_exact(elements.len()).map_err(|_| {
+        Stop::Physical(crate::PhysicalStop::Allocation {
+            requested_bytes: bytes,
+        })
+    })?;
     for element in elements {
         bounds.admit(SizeChecks::new())?;
         let value = element(bounds).into_stop()?;
         if !admits_element(collection_type, &value) {
-            return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
-                cause: CheckedInvariantCause::CollectionElementNotAdmitted,
-            })));
+            return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::CheckedInvariant {
+                    cause: CheckedInvariantCause::CollectionElementNotAdmitted,
+                },
+            )));
         }
         occurrences.push(value);
     }
@@ -839,18 +849,28 @@ pub fn form_collection(
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Result<Outcome<Value>, ConstructionRefusal> {
-    let bytes = u128::from(length_amount(occurrences.capacity())) * core::mem::size_of::<Value>() as u128;
-    let source_lease = match u64::try_from(bytes).map_err(|_| Stop::Physical(crate::PhysicalStop::Capacity { requested: crate::Needed::Unrepresentable })).and_then(|bytes| storage.reserve(bytes)) {
+    let bytes =
+        u128::from(length_amount(occurrences.capacity())) * core::mem::size_of::<Value>() as u128;
+    let source_lease = match u64::try_from(bytes)
+        .map_err(|_| {
+            Stop::Physical(crate::PhysicalStop::Capacity {
+                requested: crate::Needed::Unrepresentable,
+            })
+        })
+        .and_then(|bytes| storage.reserve(bytes))
+    {
         Ok(lease) => lease,
         Err(stop) => return Ok(Outcome::Stopped(stop)),
     };
     for (index, value) in occurrences.iter().enumerate() {
-        if let Err(stop) = bounds.poll() { return Ok(Outcome::Stopped(stop)); }
+        if let Err(stop) = bounds.poll() {
+            return Ok(Outcome::Stopped(stop));
+        }
         if !admits_element(collection_type, value) {
-        return Err(ConstructionRefusal {
-            component: Component::Element(index),
-            cause: ConstructionCause::TypeMismatch,
-        });
+            return Err(ConstructionRefusal {
+                component: Component::Element(index),
+                cause: ConstructionCause::TypeMismatch,
+            });
         }
     }
     Ok(Outcome::from_stop(form_stop(
@@ -977,19 +997,21 @@ pub fn inspect_typed_poststate<'a>(
         }
     }
     let count = length_amount(elements.len());
-    if let Err(incomplete) = bounds
-        .admit(SizeChecks::new().size(LimitKind::ValueOccurrences, count))
+    if let Err(incomplete) =
+        bounds.admit(SizeChecks::new().size(LimitKind::ValueOccurrences, count))
     {
         return Ok(Outcome::Stopped(incomplete));
     }
     if let Some(bound) = collection_type.bound {
         if let Some(violation) = bound.violation(count) {
-            return Ok(Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CardinalityOutOfBound {
-                violation,
-                kind: collection_type.kind,
-                bound,
-                count,
-            }))));
+            return Ok(Outcome::Stopped(Stop::Semantic(
+                crate::SemanticStop::Refused(Refusal::CardinalityOutOfBound {
+                    violation,
+                    kind: collection_type.kind,
+                    bound,
+                    count,
+                }),
+            )));
         }
     }
     Ok(Outcome::Completed(collection))
@@ -1016,7 +1038,13 @@ pub fn form(
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Outcome<Value> {
-    Outcome::from_stop(form_stop(collection_type, occurrences, bounds, storage, None))
+    Outcome::from_stop(form_stop(
+        collection_type,
+        occurrences,
+        bounds,
+        storage,
+        None,
+    ))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
@@ -1028,7 +1056,13 @@ fn form_stop(
     source_lease: Option<crate::StorageLease>,
 ) -> Result<Value, Stop> {
     crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::split(form_funded(collection_type, occurrences, bounds, source_lease, funding))
+        crate::scalar_funding::split(form_funded(
+            collection_type,
+            occurrences,
+            bounds,
+            source_lease,
+            funding,
+        ))
     })
 }
 
@@ -1044,7 +1078,13 @@ pub fn form_with_funding<E>(
 ) -> Result<Outcome<Value>, crate::ValueFundingError<E>> {
     let mut funding = Funding::new(before);
     funding.storage(storage);
-    crate::scalar_funding::finish(form_funded(collection_type, occurrences, bounds, None, &mut funding))
+    crate::scalar_funding::finish(form_funded(
+        collection_type,
+        occurrences,
+        bounds,
+        None,
+        &mut funding,
+    ))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
@@ -1097,7 +1137,12 @@ pub fn form_grouped(
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Outcome<Value> {
-    Outcome::from_stop(form_grouped_stop(collection_type, elements, bounds, storage))
+    Outcome::from_stop(form_grouped_stop(
+        collection_type,
+        elements,
+        bounds,
+        storage,
+    ))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
@@ -1128,7 +1173,12 @@ pub fn form_grouped_with_funding<E>(
 ) -> Result<Outcome<Value>, crate::ValueFundingError<E>> {
     let mut funding = Funding::new(before);
     funding.storage(storage);
-    crate::scalar_funding::finish(form_grouped_funded(collection_type, elements, bounds, &mut funding))
+    crate::scalar_funding::finish(form_grouped_funded(
+        collection_type,
+        elements,
+        bounds,
+        &mut funding,
+    ))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
@@ -1163,12 +1213,14 @@ fn bound_and_retain_funded<E>(
     funding.poll()?;
     if let Some(bound) = collection_type.bound {
         if let Some(violation) = bound.violation(count) {
-            return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CardinalityOutOfBound {
-                violation,
-                kind,
-                bound,
-                count,
-            }))
+            return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::CardinalityOutOfBound {
+                    violation,
+                    kind,
+                    bound,
+                    count,
+                },
+            ))
             .into());
         }
     }
@@ -1179,9 +1231,7 @@ fn bound_and_retain_funded<E>(
     let size = funding.copy_integer(&occ)?;
     Bounds::admit_funded(
         bounds,
-        SizeChecks::new()
-            .exact_size(LimitKind::ValueOccurrences, size)
-            ,
+        SizeChecks::new().exact_size(LimitKind::ValueOccurrences, size),
         funding,
     )?;
     let collection_type = collection_type.copy_funded(funding)?;
@@ -1207,12 +1257,16 @@ fn coalesce_funded<E>(
 ) -> Result<(Vec<Value>, Option<crate::StorageLease>), Failure<E>> {
     // Key equality determines contiguous candidate groups. The merge sort is
     // stable, so the first source occurrence owns each group's retained value.
-    let order = funding.sorted_indices::<Failure<E>>(occurrences.len(), |left, right, funding| {
-        compare_membership_keys_funded(&occurrences[left], &occurrences[right], funding)?
-            .ok_or_else(|| Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
-                cause: CheckedInvariantCause::CanonicalKeyUnavailable,
-            })).into())
-    })?;
+    let order =
+        funding.sorted_indices::<Failure<E>>(occurrences.len(), |left, right, funding| {
+            compare_membership_keys_funded(&occurrences[left], &occurrences[right], funding)?
+                .ok_or_else(|| {
+                    Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
+                        cause: CheckedInvariantCause::CanonicalKeyUnavailable,
+                    }))
+                    .into()
+                })
+        })?;
     let _groups_lease = funding.workspace(occurrences.len(), core::mem::size_of::<usize>())?;
     let mut counts = funding.vector(crate::ValueRetention::Temporary, occurrences.len())?;
     for _ in 0..occurrences.len() {
@@ -1226,7 +1280,12 @@ fn coalesce_funded<E>(
         let mut end = start + 1;
         while end < order.len() {
             funding.poll()?;
-            if !member_equal_funded(&occurrences[order[end]], &occurrences[representative], bounds, funding)? {
+            if !member_equal_funded(
+                &occurrences[order[end]],
+                &occurrences[representative],
+                bounds,
+                funding,
+            )? {
                 break;
             }
             end += 1;
@@ -1239,11 +1298,19 @@ fn coalesce_funded<E>(
         if kind.is_unique() {
             bounds.check(LimitKind::ValueOccurrences, distinct)?;
         }
-        counts[representative] = if kind == CollectionKind::Bag { end - start } else { 1 };
+        counts[representative] = if kind == CollectionKind::Bag {
+            end - start
+        } else {
+            1
+        };
         start = end;
     }
-    let retained = if kind == CollectionKind::Bag { occurrences.len() } else {
-        usize::try_from(distinct).map_err(|_| crate::IdentityCopyError::Capacity { requested: usize::MAX })?
+    let retained = if kind == CollectionKind::Bag {
+        occurrences.len()
+    } else {
+        usize::try_from(distinct).map_err(|_| crate::IdentityCopyError::Capacity {
+            requested: usize::MAX,
+        })?
     };
     let output_lease = funding.workspace(retained, core::mem::size_of::<Value>())?;
     let mut elements = funding.vector(crate::ValueRetention::Kept, retained)?;
@@ -1265,7 +1332,12 @@ fn coalesce_funded<E>(
 
 /// One charged membership comparison; float leaves retain bit identity.
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn member_equal(candidate: &Value, member: &Value, bounds: &Bounds, storage: &crate::StorageBudget) -> Outcome<bool> {
+pub fn member_equal(
+    candidate: &Value,
+    member: &Value,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+) -> Outcome<bool> {
     crate::value_funding::bounded(bounds, storage, |funding| {
         crate::scalar_funding::finish(member_equal_funded(candidate, member, bounds, funding))
     })
@@ -1282,16 +1354,16 @@ pub fn member_equal_with_funding<E>(
 ) -> Result<Outcome<bool>, crate::ValueFundingError<E>> {
     let mut funding = Funding::new(before);
     funding.storage(storage);
-    crate::scalar_funding::finish(member_equal_funded(
-        candidate,
-        member,
-        bounds,
-        &mut funding,
-    ))
+    crate::scalar_funding::finish(member_equal_funded(candidate, member, bounds, &mut funding))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-fn member_equal_stop(candidate: &Value, member: &Value, bounds: &Bounds, storage: &crate::StorageBudget) -> Result<bool, Stop> {
+fn member_equal_stop(
+    candidate: &Value,
+    member: &Value,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+) -> Result<bool, Stop> {
     crate::value_funding::bounded(bounds, storage, |funding| {
         crate::scalar_funding::split(member_equal_funded(candidate, member, bounds, funding))
     })
@@ -1316,9 +1388,7 @@ fn member_equal_funded<E>(
     let size = funding.copy_integer(maximum)?;
     Bounds::admit_funded(
         bounds,
-        SizeChecks::new()
-            .exact_size(LimitKind::ValueOccurrences, size)
-            ,
+        SizeChecks::new().exact_size(LimitKind::ValueOccurrences, size),
         funding,
     )?;
     // The retained member owns the required universe, as in the legacy relation.

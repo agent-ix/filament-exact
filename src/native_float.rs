@@ -18,7 +18,7 @@
 //! holds at least `fraction_bits + 3` bits, so the rounding quantum and two
 //! guard bits lie inside `mag`.
 
-use crate::bounds::{SizeChecks, LimitKind, Bounds};
+use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::comparison::{IllTyped, IllTypedCause};
 use crate::decimal::RoundingMode;
 use crate::ieee::{IeeeComparison, IeeeFlag, IeeeFlags, IeeeValue, IeeeWidth};
@@ -413,7 +413,7 @@ fn admit_operands(bounds: &Bounds, fmt: Fmt, arity: u64) -> Result<(), Stop> {
     Ok(())
 }
 
-fn admit_width(bounds: &Bounds , fmt: Fmt) -> Result<(), Stop> {
+fn admit_width(bounds: &Bounds, fmt: Fmt) -> Result<(), Stop> {
     bounds.admit(SizeChecks::new().size(LimitKind::IntegerBits, fmt.width_bits))?;
     Ok(())
 }
@@ -553,10 +553,12 @@ fn arithmetic(
             let (bits, flags) = round(fmt, exact, rounding);
             // Strict `exact` refuses after `ieee.round`, before the retain.
             if rounding == RoundingMode::Exact && !flags.is_empty() {
-                return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::IeeeNotExact {
-                    target: width,
-                    would_be: flags,
-                })));
+                return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                    Refusal::IeeeNotExact {
+                        target: width,
+                        would_be: flags,
+                    },
+                )));
             }
             admit_result(bounds)?;
             Ok(NativeFloatResult {

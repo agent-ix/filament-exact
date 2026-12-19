@@ -19,7 +19,7 @@
 //! let _ = filament_exact::NativeRational { numerator: 1, denominator: 1 };
 //! ```
 
-use crate::bounds::{Stop, LimitKind, Bounds, SizeChecks};
+use crate::bounds::{Bounds, LimitKind, SizeChecks, Stop};
 use crate::integer::Integer;
 use crate::native_fraction::{is_canonical_pair, reduce};
 use crate::numeric::OrderingOperator;
@@ -219,7 +219,10 @@ fn admit_arithmetic(
     right: &NativeRational,
     bounds: &Bounds,
 ) -> Result<(), Stop> {
-    bounds.admit(SizeChecks::two((LimitKind::IntegerBits, operand_bits(left, right)), (LimitKind::ValueOccurrences, 1)))
+    bounds.admit(SizeChecks::two(
+        (LimitKind::IntegerBits, operand_bits(left, right)),
+        (LimitKind::ValueOccurrences, 1),
+    ))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => requires left.denominator > 0, right.denominator > 0, ensures verus_proofs::arithmetic_post(verus_proofs::form(operation, left.numerator, left.denominator, right.numerator, right.denominator), verus_proofs::arithmetic_bits(operation, left.numerator, left.denominator, right.numerator, right.denominator), left.numerator, left.denominator, right.numerator, right.denominator, *old(bounds), *final(bounds), r)))]
@@ -237,8 +240,15 @@ fn arithmetic(
     vstd::prelude::proof! { verus_proofs::lemma_positive_product(left.denominator, right.denominator); }
     let (numerator, denominator) = reduce(unreduced.0, unreduced.1);
     Ok(Outcome::from_stop(
-        bounds.check(LimitKind::IntegerBits, bits(numerator).max(bits(denominator)))
-            .map(|()| NativeRational { numerator, denominator })
+        bounds
+            .check(
+                LimitKind::IntegerBits,
+                bits(numerator).max(bits(denominator)),
+            )
+            .map(|()| NativeRational {
+                numerator,
+                denominator,
+            }),
     ))
 }
 
@@ -279,7 +289,10 @@ fn admit_ordering(
     right: &NativeRational,
     bounds: &Bounds,
 ) -> Result<(), Stop> {
-    bounds.admit(SizeChecks::two((LimitKind::IntegerBits, operand_bits(left, right)), (LimitKind::ValueOccurrences, 1)))?;
+    bounds.admit(SizeChecks::two(
+        (LimitKind::IntegerBits, operand_bits(left, right)),
+        (LimitKind::ValueOccurrences, 1),
+    ))?;
     bounds.poll()
 }
 
@@ -345,7 +358,9 @@ pub fn rational_divide_parts_i64(
     positive_denominator(p)?;
     positive_denominator(q)?;
     if c == 0 {
-        return Ok(Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Undefined(crate::Undefined::DivisionByZero))));
+        return Ok(Outcome::Stopped(Stop::Semantic(
+            crate::SemanticStop::Undefined(crate::Undefined::DivisionByZero),
+        )));
     }
     let n = i128::from(a)
         .checked_mul(i128::from(q))

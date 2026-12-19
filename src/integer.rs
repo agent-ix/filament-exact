@@ -222,9 +222,7 @@ impl<B: IntegerDecimalBudget + ?Sized> DecimalControl for BudgetedDecimal<'_, B>
             .map_err(|_| IntegerDecimalBudgetError::Denied)
     }
     fn poll(&mut self) -> Result<(), Self::Error> {
-        self.0
-            .poll()
-            .map_err(|_| IntegerDecimalBudgetError::Denied)
+        self.0.poll().map_err(|_| IntegerDecimalBudgetError::Denied)
     }
 
     fn reserve(&mut self, _additional: usize, capacity: usize) -> Result<(), Self::Error> {

@@ -10,7 +10,7 @@
 //! recursion or data-dependent loop bound, and one body for host and Kani
 //! builds.
 
-use crate::bounds::{length_amount, SizeChecks, LimitKind, Bounds};
+use crate::bounds::{length_amount, Bounds, LimitKind, SizeChecks};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::outcome::{Outcome, Stop};
 use crate::text::{TextNotAdmittedCause, TextProfile, TextType};
@@ -244,9 +244,7 @@ fn compare(
     )?;
     let decoded = length_amount(scalar_starts(left.payload()))
         + length_amount(scalar_starts(right.payload()));
-    bounds.admit(
-        SizeChecks::new().size(LimitKind::TextScalars, decoded),
-    )?;
+    bounds.admit(SizeChecks::new().size(LimitKind::TextScalars, decoded))?;
     if left.profile.normalization().is_some() {
         bounds.admit(SizeChecks::new())?;
         let first = scalar_starts(left.retained());
@@ -255,8 +253,7 @@ fn compare(
             let emitted = index + 1;
             if emitted <= total {
                 bounds.admit(
-                    SizeChecks::new()
-                        .size(LimitKind::NormalizedScalars, length_amount(emitted)),
+                    SizeChecks::new().size(LimitKind::NormalizedScalars, length_amount(emitted)),
                 )?;
             }
         }

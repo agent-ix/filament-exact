@@ -155,7 +155,9 @@ impl ClockPlaceReference {
             crate::ValueRetention::Kept,
         )
         .map_err(|error| match error {
-            IdentityCopyError::Cancelled(_) | IdentityCopyError::Storage(_) => unreachable!("the reserved reference copy has no bounded evaluation context"),
+            crate::IdentityCopyError::Cancelled(_) | crate::IdentityCopyError::Storage(_) => {
+                unreachable!("the reserved reference copy has no bounded evaluation context")
+            }
             crate::IdentityCopyError::Policy(_) => ClockPlaceReferenceReserveError::Denied,
             crate::IdentityCopyError::Allocation { requested }
             | crate::IdentityCopyError::Capacity { requested } => {

@@ -7,11 +7,11 @@ use super::operations::{
     NativeStop,
 };
 use super::{NativeDecimal, NativeDecimalType};
-use crate::Bounds;
 use crate::decimal::{DecimalLoss, DecimalRepresentation, DecimalResult, DecimalType};
 use crate::integer::Integer;
 use crate::numeric::OrderingOperator;
 use crate::outcome::{Outcome, Stop, Undefined};
+use crate::Bounds;
 
 impl NativeDecimalType {
     /// The owner's type of this declaration, outside the proof path.
@@ -58,9 +58,15 @@ pub fn evaluate_native_decimal(
     let ty = operation.ty;
     Outcome::from_stop(evaluate(operation, bounds).map_err(|stop| match stop {
         NativeStop::Stop(record) => record,
-        NativeStop::DivisionByZero => Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)),
-        NativeStop::Inexact => Stop::Semantic(crate::SemanticStop::Refused(ty.to_decimal_type().inexact())),
-        NativeStop::OutOfDomain => Stop::Semantic(crate::SemanticStop::Refused(ty.to_decimal_type().out_of_domain())),
+        NativeStop::DivisionByZero => {
+            Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero))
+        }
+        NativeStop::Inexact => {
+            Stop::Semantic(crate::SemanticStop::Refused(ty.to_decimal_type().inexact()))
+        }
+        NativeStop::OutOfDomain => Stop::Semantic(crate::SemanticStop::Refused(
+            ty.to_decimal_type().out_of_domain(),
+        )),
     }))
 }
 

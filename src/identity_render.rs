@@ -83,8 +83,7 @@ impl<E> Funded<'_, '_, E> {
         if let Some(capacity) = capacity {
             // The reallocation copies the initialized prefix once.
             if !self.out.is_empty() {
-                self.funding
-                    .poll()?;
+                self.funding.poll()?;
             }
             self.funding.block(capacity)?;
             self.out
@@ -93,8 +92,7 @@ impl<E> Funded<'_, '_, E> {
                     requested: capacity,
                 })?;
         }
-        self.funding
-            .poll()?;
+        self.funding.poll()?;
         self.out.push_str(text);
         self.funding.wrote();
         Ok(())

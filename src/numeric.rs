@@ -19,7 +19,7 @@ use ix_trace_rs::implements;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::verus_spec;
 
-use crate::bounds::{SizeChecks, LimitKind, Bounds};
+use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::decimal::Decimal;
 use crate::integer::{Integer, IntegerInterval};
 use crate::outcome::{Outcome, Refusal, Stop, Undefined};
@@ -144,11 +144,7 @@ fn order<E>(
             left.compare_funded(right, funding)?
         }
     };
-    Bounds::admit_funded(
-        bounds,
-        SizeChecks::new(),
-        funding,
-    )?;
+    Bounds::admit_funded(bounds, SizeChecks::new(), funding)?;
     Ok(operator.holds(ordering))
 }
 
@@ -164,16 +160,27 @@ pub(crate) fn admit_decimal_order<E>(
     let occurrences = LimitKind::ValueOccurrences;
     let (left_repr, right_repr) = (left.representation(), right.representation());
     let (left_coefficient, right_coefficient) = (left_repr.coefficient(), right_repr.coefficient());
-    bounds.check(LimitKind::IntegerBits, left_coefficient.magnitude_bits().max(right_coefficient.magnitude_bits()))?;
+    bounds.check(
+        LimitKind::IntegerBits,
+        left_coefficient
+            .magnitude_bits()
+            .max(right_coefficient.magnitude_bits()),
+    )?;
     Bounds::admit_funded(
         bounds,
         SizeChecks::new()
-            .size(LimitKind::IntegerBits, left_coefficient
+            .size(
+                LimitKind::IntegerBits,
+                left_coefficient
                     .magnitude_bits()
-                    .max(right_coefficient.magnitude_bits()))
-            .size(LimitKind::DecimalDigits, left_coefficient
+                    .max(right_coefficient.magnitude_bits()),
+            )
+            .size(
+                LimitKind::DecimalDigits,
+                left_coefficient
                     .decimal_digits_funded(funding)?
-                    .max(right_coefficient.decimal_digits_funded(funding)?))
+                    .max(right_coefficient.decimal_digits_funded(funding)?),
+            )
             .size(occurrences, 1),
         funding,
     )?;
@@ -331,12 +338,7 @@ pub fn evaluate_integer_arithmetic_with_funding<E>(
 ) -> Result<Outcome<Integer>, crate::ValueFundingError<E>> {
     let mut funding = crate::value_funding::Funding::new(before);
     funding.storage(storage);
-    crate::scalar_funding::finish(integer_arithmetic(
-        operation,
-        bound,
-        bounds,
-        &mut funding,
-    ))
+    crate::scalar_funding::finish(integer_arithmetic(operation, bound, bounds, &mut funding))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
@@ -364,7 +366,10 @@ fn integer_arithmetic<E>(
     if let IntegerArithmetic::Multiply(left, right) = operation {
         if !left.is_zero() && !right.is_zero() {
             let lower = u128::from(left.magnitude_bits()) + u128::from(right.magnitude_bits()) - 1;
-            bounds.check_needed(LimitKind::IntegerBits, u64::try_from(lower).map_or(crate::Needed::Unrepresentable, crate::Needed::AtLeast))?;
+            bounds.check_needed(
+                LimitKind::IntegerBits,
+                u64::try_from(lower).map_or(crate::Needed::Unrepresentable, crate::Needed::AtLeast),
+            )?;
         }
     }
     let result = match operation {
@@ -378,14 +383,13 @@ fn integer_arithmetic<E>(
         if !bound.contains_funded(&result, funding)? {
             let target = bound.copy_funded(funding)?;
             let target = funding.boxed(target)?;
-            return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::IntegerOutOfDomain { target })).into());
+            return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::IntegerOutOfDomain { target },
+            ))
+            .into());
         }
     }
-    Bounds::admit_funded(
-        bounds,
-        SizeChecks::new(),
-        funding,
-    )?;
+    Bounds::admit_funded(bounds, SizeChecks::new(), funding)?;
     Ok(result)
 }
 
@@ -434,12 +438,7 @@ pub fn evaluate_rational_arithmetic_with_funding<E>(
 ) -> Result<Outcome<Rational>, crate::ValueFundingError<E>> {
     let mut funding = crate::value_funding::Funding::new(before);
     funding.storage(storage);
-    crate::scalar_funding::finish(rational_arithmetic(
-        operation,
-        domain,
-        bounds,
-        &mut funding,
-    ))
+    crate::scalar_funding::finish(rational_arithmetic(operation, domain, bounds, &mut funding))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
@@ -467,7 +466,9 @@ fn rational_arithmetic<E>(
     )?;
     if let RationalArithmetic::Divide(_, divisor) = operation {
         if divisor.is_zero() {
-            return Err(Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)).into());
+            return Err(
+                Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)).into(),
+            );
         }
     }
     let (numerator, denominator) = Rational::arithmetic_parts_funded(operation, funding)?;
@@ -512,14 +513,13 @@ fn finish_rational_funded<E>(
         if !domain.contains_funded(&result, funding)? {
             let target = domain.copy_funded(funding)?;
             let target = funding.boxed(target)?;
-            return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::RationalOutOfDomain { target })).into());
+            return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::RationalOutOfDomain { target },
+            ))
+            .into());
         }
     }
-    Bounds::admit_funded(
-        bounds,
-        SizeChecks::new(),
-        funding,
-    )?;
+    Bounds::admit_funded(bounds, SizeChecks::new(), funding)?;
     Ok(result)
 }
 
@@ -585,10 +585,7 @@ fn evaluate_boolean_funded<E>(
 /// metering admission over an already-decided value, so widening it exposes no
 /// unmetered computation.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub fn retain_boolean(
-    result: bool,
-    bounds: &Bounds,
-) -> Result<bool, Stop> {
+pub fn retain_boolean(result: bool, bounds: &Bounds) -> Result<bool, Stop> {
     bounds.admit(SizeChecks::new())?;
     Ok(result)
 }
@@ -612,11 +609,7 @@ fn retain_boolean_funded<E>(
     bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<bool, crate::scalar_funding::Failure<E>> {
-    Bounds::admit_funded(
-        bounds,
-        SizeChecks::new(),
-        funding,
-    )?;
+    Bounds::admit_funded(bounds, SizeChecks::new(), funding)?;
     Ok(result)
 }
 

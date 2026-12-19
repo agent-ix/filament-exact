@@ -38,7 +38,7 @@ use alloc::boxed::Box;
 use core::cmp::Ordering;
 use ix_trace_rs::implements;
 
-use crate::bounds::{SizeChecks, LimitKind, Bounds};
+use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::comparison::{IllTyped, IllTypedCause};
 use crate::integer::{Integer, IntegerDecimalBudget, IntegerReserveError, NonZeroInteger};
 use crate::outcome::{InexactTarget, Outcome, Refusal, Stop, Undefined};
@@ -828,12 +828,7 @@ pub fn evaluate_decimal_with_funding<E>(
 ) -> Result<Outcome<DecimalResult>, crate::ValueFundingError<E>> {
     let mut funding = Funding::new(before);
     funding.storage(storage);
-    crate::scalar_funding::finish(evaluate(
-        operation,
-        target,
-        bounds,
-        &mut funding,
-    ))
+    crate::scalar_funding::finish(evaluate(operation, target, bounds, &mut funding))
 }
 
 /// The retained-representation plan of an operation.
@@ -980,10 +975,9 @@ impl Plan<'_> {
             } => {
                 let n = expand_one_funded(numerator, funding)?;
                 let d = expand_one_funded(denominator, funding)?;
-                Intermediate::Quotient(
-                    Rational::normalize_funded(&n, &d, funding)?
-                        .map_err(|_| Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)))?,
-                )
+                Intermediate::Quotient(Rational::normalize_funded(&n, &d, funding)?.map_err(
+                    |_| Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)),
+                )?)
             }
             Self::Unary {
                 negate,
@@ -1080,16 +1074,15 @@ fn admit_operands<E>(
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn admit_plan(
-    plan: &Plan<'_>,
-    target: &DecimalType,
-    bounds: &Bounds,
-) -> Result<(), Stop> {
+fn admit_plan(plan: &Plan<'_>, target: &DecimalType, bounds: &Bounds) -> Result<(), Stop> {
     let (shift, _) = plan.expansion();
     bounds.check(LimitKind::ScaleExpansion, shift)?;
     match plan {
         Plan::Combine { scale, .. } | Plan::Unary { scale, .. } => {
-            bounds.check(LimitKind::ScaleExpansion, scale.abs_diff(u64::from(target.max_scale())))?;
+            bounds.check(
+                LimitKind::ScaleExpansion,
+                scale.abs_diff(u64::from(target.max_scale())),
+            )?;
         }
         Plan::Divide { .. } => {}
     }
@@ -1122,9 +1115,7 @@ fn evaluate<E>(
     let intermediate = plan.intermediate_funded(funding)?;
     let placed = match in_target_units_funded(&intermediate, target.max_scale(), funding)? {
         TargetUnits::Exact { coefficient, scale } => Coefficient::exact(coefficient, scale),
-        TargetUnits::RoundingStep(units) => {
-            place_rounded(units, &intermediate, target, funding)?
-        }
+        TargetUnits::RoundingStep(units) => place_rounded(units, &intermediate, target, funding)?,
     };
     bounds.check(LimitKind::ScaleExpansion, placed.lift(target))?;
     if let Err(refusal) = placed.check_membership_funded(target, funding)? {
@@ -1143,10 +1134,16 @@ fn place_rounded<E>(
 ) -> Result<Coefficient, crate::scalar_funding::Failure<E>> {
     let mode = target.rounding();
     if mode == RoundingMode::Exact {
-        return Err(Stop::Semantic(crate::SemanticStop::Refused(target.inexact_funded(funding)?)).into());
+        return Err(Stop::Semantic(crate::SemanticStop::Refused(
+            target.inexact_funded(funding)?,
+        ))
+        .into());
     }
     let Some(rounded) = round_funded(&units, mode, funding)? else {
-        return Err(Stop::Semantic(crate::SemanticStop::Refused(target.inexact_funded(funding)?)).into());
+        return Err(Stop::Semantic(crate::SemanticStop::Refused(
+            target.inexact_funded(funding)?,
+        ))
+        .into());
     };
     let exact = intermediate.exact_loss_value_funded(target.max_scale(), funding)?;
     let rounded_copy = funding.copy_integer(&rounded)?;
@@ -1515,10 +1512,15 @@ impl Coefficient {
         let lift = self.lift(target);
         Ok(SizeChecks::new()
             .size(LimitKind::ScaleExpansion, lift)
-            .exact_size(LimitKind::IntegerBits, sbits_funded(&self.coefficient, lift, funding)?)
-            .exact_size(LimitKind::DecimalDigits, sdigits_funded(&self.coefficient, lift, funding)?)
-            .size(LimitKind::ValueOccurrences, 1)
+            .exact_size(
+                LimitKind::IntegerBits,
+                sbits_funded(&self.coefficient, lift, funding)?,
             )
+            .exact_size(
+                LimitKind::DecimalDigits,
+                sdigits_funded(&self.coefficient, lift, funding)?,
+            )
+            .size(LimitKind::ValueOccurrences, 1))
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -1581,7 +1583,9 @@ impl Coefficient {
 fn reject_zero_divisor(operation: DecimalOperation<'_>) -> Result<(), Stop> {
     if let DecimalOperation::Divide(_, divisor) = operation {
         if divisor.normalized().coefficient().is_zero() {
-            return Err(Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)));
+            return Err(Stop::Semantic(crate::SemanticStop::Undefined(
+                Undefined::DivisionByZero,
+            )));
         }
     }
     Ok(())

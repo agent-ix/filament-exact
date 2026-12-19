@@ -13,7 +13,7 @@
 //! arithmetic, comparison or equality), mirroring the Enum-ordering and
 //! Reference-identity limits in `crate::value`'s and `crate::key`'s module docs.
 
-use crate::bounds::{SizeChecks, LimitKind, Bounds};
+use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::decimal::{DecimalType, RoundingMode};
 use crate::identity::UnitId;
@@ -129,12 +129,17 @@ fn admit_result_funded<E>(
         }));
     }
     let admission = (|| -> Result<Quantity, crate::scalar_funding::Failure<E>> {
-        let below = order_rationals_funded(&result.magnitude, &target.min, bounds, funding)?.is_lt();
-        let above = order_rationals_funded(&result.magnitude, &target.max, bounds, funding)?.is_gt();
+        let below =
+            order_rationals_funded(&result.magnitude, &target.min, bounds, funding)?.is_lt();
+        let above =
+            order_rationals_funded(&result.magnitude, &target.max, bounds, funding)?.is_gt();
         if below || above {
             let target = target.copy_funded(funding)?;
             let target = funding.boxed(target)?;
-            return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::BoundedQuantityOutOfDomain { target })).into());
+            return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::BoundedQuantityOutOfDomain { target },
+            ))
+            .into());
         }
         Ok(result)
     })();
@@ -388,14 +393,16 @@ pub fn evaluate_quantity_arithmetic(
     };
     let outcome = evaluate_rational_arithmetic(arithmetic, None, bounds, storage);
     Ok(match outcome {
-        Outcome::Completed(magnitude) => {
-            match bounds.admit(SizeChecks::new()) {
-                Ok(()) => Outcome::Completed(Quantity::new(magnitude, left.unit.clone())),
-                Err(incomplete) => Outcome::Stopped(incomplete),
-            }
+        Outcome::Completed(magnitude) => match bounds.admit(SizeChecks::new()) {
+            Ok(()) => Outcome::Completed(Quantity::new(magnitude, left.unit.clone())),
+            Err(incomplete) => Outcome::Stopped(incomplete),
+        },
+        Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Undefined(reason))) => {
+            Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Undefined(reason)))
         }
-        Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Undefined(reason))) => Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Undefined(reason))),
-        Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(reason))) => Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(reason))),
+        Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(reason))) => {
+            Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(reason)))
+        }
         Outcome::Stopped(record) => Outcome::Stopped(record),
     })
 }
@@ -464,15 +471,14 @@ fn order_rationals_funded<E>(
     )?;
     Bounds::admit_funded(
         bounds,
-        SizeChecks::new().exact_size(LimitKind::IntegerBits, rational_ordering_bits_funded(left, right, funding)?),
+        SizeChecks::new().exact_size(
+            LimitKind::IntegerBits,
+            rational_ordering_bits_funded(left, right, funding)?,
+        ),
         funding,
     )?;
     let ordering = left.compare_funded(right, funding)?;
-    Bounds::admit_funded(
-        bounds,
-        SizeChecks::new(),
-        funding,
-    )?;
+    Bounds::admit_funded(bounds, SizeChecks::new(), funding)?;
     Ok(ordering)
 }
 

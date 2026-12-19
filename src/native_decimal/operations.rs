@@ -10,7 +10,7 @@
 use core::cmp::Ordering;
 
 use super::{NativeDecimal, NativeDecimalType, POWERS_OF_TEN};
-use crate::bounds::{SizeChecks, Stop, LimitKind, Bounds};
+use crate::bounds::{Bounds, LimitKind, SizeChecks, Stop};
 use crate::decimal::RoundingMode;
 use crate::native_fraction::gcd256;
 use crate::numeric::OrderingOperator;
@@ -922,8 +922,7 @@ fn operands_admission(sizes: &Sizes) -> SizeChecks {
 }
 
 fn expansion_admission(sizes: &Sizes) -> SizeChecks {
-    let admission = SizeChecks::new()
-        .size(LimitKind::ScaleExpansion, sizes.shift);
+    let admission = SizeChecks::new().size(LimitKind::ScaleExpansion, sizes.shift);
     match sizes.shifted {
         Some((bits, digits)) => admission
             .size(LimitKind::IntegerBits, bits)
@@ -946,7 +945,6 @@ fn retain_admission(retain: Retain) -> SizeChecks {
         .size(LimitKind::IntegerBits, sbits(magnitude, retain.lift))
         .size(LimitKind::DecimalDigits, sdigits(magnitude, retain.lift))
         .size(LimitKind::ValueOccurrences, 1)
-        
 }
 
 /// SizeChecks in the owner's order and stop where the owner stops.

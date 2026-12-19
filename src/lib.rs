@@ -181,7 +181,10 @@ mod verus_std_specs;
 // arithmetic or comparison, the same discipline `Integer`'s own arithmetic
 // carries, so a caller charges or bounds its inputs before calling any of
 // them.
-pub use bounds::{length_amount, Bounds, LimitKind, Needed, PhysicalStop, SemanticStop, Stop, StorageClass, ValueLimits};
+pub use bounds::{
+    length_amount, Bounds, LimitKind, Needed, PhysicalStop, SemanticStop, Stop, StorageClass,
+    ValueLimits,
+};
 pub use cancel::{Cancel, CancelCause};
 pub use clock_reference::{
     ClockPlaceReference, ClockPlaceReferenceError, ClockPlaceReferenceReserveError,
@@ -243,14 +246,14 @@ pub use native_float::{
 #[doc(hidden)]
 pub use native_integer::{__fsl_truncating_pair, TRUNCATING_PAIR_SOURCE};
 pub use native_integer::{
-    evaluate_native_boolean_equality,
-    evaluate_native_integer_arithmetic, evaluate_native_integer_division,
-    evaluate_native_integer_equality, evaluate_native_integer_modulo,
-    evaluate_native_integer_multiply_i64, evaluate_native_integer_non_division,
-    evaluate_native_integer_ordering, AdmittedNativeIntegerNonDivision,
-    AdmittedNativeIntegerOperation, NativeInteger, NativeIntegerAdmissionError,
-    NativeIntegerEndpoint, NativeIntegerInterval, NativeIntegerOperandPosition,
-    NativeIntegerOperands, NativeIntegerOperation, NativeIntegerOperationKind, NativeIntegerPlan,
+    evaluate_native_boolean_equality, evaluate_native_integer_arithmetic,
+    evaluate_native_integer_division, evaluate_native_integer_equality,
+    evaluate_native_integer_modulo, evaluate_native_integer_multiply_i64,
+    evaluate_native_integer_non_division, evaluate_native_integer_ordering,
+    AdmittedNativeIntegerNonDivision, AdmittedNativeIntegerOperation, NativeInteger,
+    NativeIntegerAdmissionError, NativeIntegerEndpoint, NativeIntegerInterval,
+    NativeIntegerOperandPosition, NativeIntegerOperands, NativeIntegerOperation,
+    NativeIntegerOperationKind, NativeIntegerPlan,
 };
 pub use native_quantity::{NativeQuantity, NativeQuantityRefusal, QuantityBindings};
 pub use native_rational::{

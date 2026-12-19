@@ -82,7 +82,10 @@ pub(crate) struct Worklist<T> {
 
 impl<T> Worklist<T> {
     pub(crate) fn new() -> Self {
-        Self { entries: Vec::new(), lease: None }
+        Self {
+            entries: Vec::new(),
+            lease: None,
+        }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -125,17 +128,23 @@ impl<'a, E> Funding<'a, E> {
         count: usize,
         bytes_per_item: usize,
     ) -> Result<Option<crate::StorageLease>, ValueFundingError<E>> {
-        let bytes = count.checked_mul(bytes_per_item).ok_or(IdentityCopyError::Capacity {
-            requested: usize::MAX,
-        })?;
+        let bytes = count
+            .checked_mul(bytes_per_item)
+            .ok_or(IdentityCopyError::Capacity {
+                requested: usize::MAX,
+            })?;
         let Some(storage) = &self.storage else {
             return Ok(None);
         };
-        let bytes = u64::try_from(bytes).map_err(|_| IdentityCopyError::Capacity { requested: bytes })?;
+        let bytes =
+            u64::try_from(bytes).map_err(|_| IdentityCopyError::Capacity { requested: bytes })?;
         storage.reserve(bytes).map(Some).map_err(|stop| match stop {
             crate::Stop::Physical(cause) => IdentityCopyError::Storage(cause),
-            crate::Stop::ValueLimit { .. } | crate::Stop::Cancelled { .. } | crate::Stop::Semantic(_) =>
-                unreachable!("storage budget returns only a physical stop"),
+            crate::Stop::ValueLimit { .. }
+            | crate::Stop::Cancelled { .. }
+            | crate::Stop::Semantic(_) => {
+                unreachable!("storage budget returns only a physical stop")
+            }
         })
     }
 
@@ -146,12 +155,24 @@ impl<'a, E> Funding<'a, E> {
     ) -> Result<(), ValueFundingError<E>> {
         match lease {
             Some(lease) => {
-                let amount = u64::try_from(additional).map_err(|_| IdentityCopyError::Capacity { requested: additional })?;
-                let next = lease.bytes().checked_add(amount).ok_or(IdentityCopyError::Capacity { requested: usize::MAX })?;
+                let amount =
+                    u64::try_from(additional).map_err(|_| IdentityCopyError::Capacity {
+                        requested: additional,
+                    })?;
+                let next =
+                    lease
+                        .bytes()
+                        .checked_add(amount)
+                        .ok_or(IdentityCopyError::Capacity {
+                            requested: usize::MAX,
+                        })?;
                 lease.resize(next).map_err(|stop| match stop {
                     crate::Stop::Physical(cause) => IdentityCopyError::Storage(cause),
-                    crate::Stop::ValueLimit { .. } | crate::Stop::Cancelled { .. } | crate::Stop::Semantic(_) =>
-                        unreachable!("storage budget returns only a physical stop"),
+                    crate::Stop::ValueLimit { .. }
+                    | crate::Stop::Cancelled { .. }
+                    | crate::Stop::Semantic(_) => {
+                        unreachable!("storage budget returns only a physical stop")
+                    }
                 })
             }
             None => {
@@ -166,15 +187,20 @@ impl<'a, E> Funding<'a, E> {
         pending: &mut Worklist<T>,
         value: T,
     ) -> Result<(), ValueFundingError<E>> {
-        let (_, growth) = push_plan::<T>(pending.entries.len(), pending.entries.capacity()).map_err(retype)?;
+        let (_, growth) =
+            push_plan::<T>(pending.entries.len(), pending.entries.capacity()).map_err(retype)?;
         if let Some(capacity) = growth {
             let bytes = array_bytes::<T>(capacity).map_err(retype)?;
             if let Some(lease) = &mut pending.lease {
-                let bytes = u64::try_from(bytes).map_err(|_| IdentityCopyError::Capacity { requested: bytes })?;
+                let bytes = u64::try_from(bytes)
+                    .map_err(|_| IdentityCopyError::Capacity { requested: bytes })?;
                 lease.resize(bytes).map_err(|stop| match stop {
                     crate::Stop::Physical(cause) => IdentityCopyError::Storage(cause),
-                    crate::Stop::ValueLimit { .. } | crate::Stop::Cancelled { .. } | crate::Stop::Semantic(_) =>
-                        unreachable!("storage budget returns only a physical stop"),
+                    crate::Stop::ValueLimit { .. }
+                    | crate::Stop::Cancelled { .. }
+                    | crate::Stop::Semantic(_) => {
+                        unreachable!("storage budget returns only a physical stop")
+                    }
                 })?;
             } else {
                 pending.lease = self.workspace(capacity, core::mem::size_of::<T>())?;
@@ -516,7 +542,10 @@ impl<'a, E> Funding<'a, E> {
             core::mem::swap(&mut source, &mut output);
             width = width.saturating_mul(2);
         }
-        Ok(SortedIndices { indices: source, _lease: source_lease })
+        Ok(SortedIndices {
+            indices: source,
+            _lease: source_lease,
+        })
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
@@ -661,18 +690,28 @@ impl<E> NumericReservation<'_, '_, E> {
 impl<E> crate::IntegerDecimalBudget for NumericReservation<'_, '_, E> {}
 
 impl<E> crate::Reservation for NumericReservation<'_, '_, E> {
-    fn reserve_block(&mut self, bytes: usize) -> Result<Option<crate::StorageLease>, crate::ReservationDenied> {
+    fn reserve_block(
+        &mut self,
+        bytes: usize,
+    ) -> Result<Option<crate::StorageLease>, crate::ReservationDenied> {
         let result = (|| {
             self.funding.block(bytes)?;
             let Some(storage) = &self.funding.storage else {
                 return Ok(None);
             };
-            let requested = u64::try_from(bytes).map_err(|_| IdentityCopyError::Capacity { requested: bytes })?;
-            storage.reserve(requested).map(Some).map_err(|stop| match stop {
-                crate::Stop::Physical(cause) => IdentityCopyError::Storage(cause),
-                crate::Stop::ValueLimit { .. } | crate::Stop::Cancelled { .. } | crate::Stop::Semantic(_) =>
-                    unreachable!("storage budget returns only a physical stop"),
-            })
+            let requested = u64::try_from(bytes)
+                .map_err(|_| IdentityCopyError::Capacity { requested: bytes })?;
+            storage
+                .reserve(requested)
+                .map(Some)
+                .map_err(|stop| match stop {
+                    crate::Stop::Physical(cause) => IdentityCopyError::Storage(cause),
+                    crate::Stop::ValueLimit { .. }
+                    | crate::Stop::Cancelled { .. }
+                    | crate::Stop::Semantic(_) => {
+                        unreachable!("storage budget returns only a physical stop")
+                    }
+                })
         })();
         match result {
             Ok(lease) => Ok(lease),

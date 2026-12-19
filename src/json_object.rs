@@ -58,7 +58,10 @@ impl JsonObject {
     pub fn from_json_text(text: &str) -> Result<Self, JsonObjectError> {
         let mut policy = |_| Ok::<(), core::convert::Infallible>(());
         match Self::from_json_text_with_funding(text, &mut policy) {
-            Err(IdentityCopyError::Cancelled(_)) | Err(IdentityCopyError::Storage(_)) => unreachable!("unbounded JSON construction has no evaluation context"),
+            Err(crate::IdentityCopyError::Cancelled(_))
+            | Err(crate::IdentityCopyError::Storage(_)) => {
+                unreachable!("unbounded JSON construction has no evaluation context")
+            }
             Ok(result) => result,
             Err(crate::ValueFundingError::Policy(never)) => match never {},
             Err(

@@ -7,7 +7,7 @@
 //! `compare_enum` over two carriers with a loop-free, allocation-free body and
 //! one source for host and Kani builds.
 
-use crate::bounds::{SizeChecks, LimitKind, Bounds};
+use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::outcome::{Outcome, Stop};
 use crate::value::{EnumMember, EnumShape};
@@ -141,10 +141,8 @@ fn compare(
     right: &NativeEnum,
     bounds: &Bounds,
 ) -> Result<bool, Stop> {
-    bounds
-        .admit(SizeChecks::new().size(LimitKind::ValueOccurrences, 1))?;
-    bounds
-        .admit(SizeChecks::new().size(LimitKind::ValueOccurrences, 2))?;
+    bounds.admit(SizeChecks::new().size(LimitKind::ValueOccurrences, 1))?;
+    bounds.admit(SizeChecks::new().size(LimitKind::ValueOccurrences, 2))?;
     let holds = operator.holds(left.rank.cmp(&right.rank));
     bounds.admit(SizeChecks::new())?;
     Ok(holds)

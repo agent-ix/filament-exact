@@ -9,7 +9,7 @@
 //! operation and is not here. [`divide`] takes the selected [`DivisionProfile`]
 //! directly.
 
-use crate::bounds::{LimitKind, Bounds, SizeChecks};
+use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::integer::{Integer, IntegerDomain, IntegerInterval, NonZeroInteger};
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop, Undefined};
 use alloc::boxed::Box;
@@ -202,7 +202,10 @@ pub(crate) fn admit_operands_funded<E>(
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn operands_request(_schedule: DivisionSchedule, bits: u64) -> SizeChecks {
-    SizeChecks::two((LimitKind::IntegerBits, bits), (LimitKind::ValueOccurrences, 2))
+    SizeChecks::two(
+        (LimitKind::IntegerBits, bits),
+        (LimitKind::ValueOccurrences, 2),
+    )
 }
 
 /// `*.arithmetic`: the integer bits that bound both quotient and remainder.
@@ -232,10 +235,7 @@ fn arithmetic_request(_schedule: DivisionSchedule, bits: u64) -> SizeChecks {
 
 /// `*.domain`: one occurrence, charged before the membership decision.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub(crate) fn admit_domain(
-    schedule: DivisionSchedule,
-    bounds: &Bounds,
-) -> Result<(), Stop> {
+pub(crate) fn admit_domain(schedule: DivisionSchedule, bounds: &Bounds) -> Result<(), Stop> {
     bounds.admit(domain_request(schedule))
 }
 
@@ -255,10 +255,7 @@ fn domain_request(_schedule: DivisionSchedule) -> SizeChecks {
 
 /// `*.result-retain`: one result unit.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub(crate) fn admit_result_retain(
-    schedule: DivisionSchedule,
-    bounds: &Bounds,
-) -> Result<(), Stop> {
+pub(crate) fn admit_result_retain(schedule: DivisionSchedule, bounds: &Bounds) -> Result<(), Stop> {
     bounds.admit(result_retain_request(schedule))
 }
 
@@ -288,7 +285,8 @@ fn arithmetic_bits(dividend: &Integer, divisor: &Integer) -> u64 {
 }
 
 fn admit_divisor(divisor: &Integer) -> Result<NonZeroInteger<'_>, Stop> {
-    NonZeroInteger::try_from(divisor).map_err(|_| Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)))
+    NonZeroInteger::try_from(divisor)
+        .map_err(|_| Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)))
 }
 
 /// The bounded consumer interval a failed membership decision was made
@@ -304,9 +302,11 @@ fn refused_interval<E>(
             let target = interval.copy_funded(funding)?;
             Ok(funding.boxed(target)?)
         }
-        IntegerDomain::Mathematical => Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
-            cause: CheckedInvariantCause::BoundedDivisionExpected,
-        }))
+        IntegerDomain::Mathematical => Err(Stop::Semantic(crate::SemanticStop::Refused(
+            Refusal::CheckedInvariant {
+                cause: CheckedInvariantCause::BoundedDivisionExpected,
+            },
+        ))
         .into()),
     }
 }
@@ -340,11 +340,13 @@ fn member_of<E>(
     let exposed = member.select(quotient, remainder);
     admit_domain_funded(DivisionSchedule::Division, bounds, funding)?;
     if !domain.contains_funded(&exposed, funding)? {
-        return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::DivisionOutOfDomain {
-            domain: refused_interval(domain, funding)?,
-            member,
-        }))
-        .into());
+        return Err(
+            Stop::Semantic(crate::SemanticStop::Refused(Refusal::DivisionOutOfDomain {
+                domain: refused_interval(domain, funding)?,
+                member,
+            }))
+            .into(),
+        );
     }
     admit_result_retain_funded(DivisionSchedule::Division, bounds, funding)?;
     Ok(exposed)
@@ -375,10 +377,12 @@ fn euclidean_remainder<E>(
         DivisionProfile::Euclidean.apply_funded(dividend, admitted_divisor, funding)?;
     admit_domain_funded(DivisionSchedule::Modulus, bounds, funding)?;
     if !domain.contains_funded(&remainder, funding)? {
-        return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::ModuloOutOfDomain {
-            domain: refused_interval(domain, funding)?,
-        }))
-        .into());
+        return Err(
+            Stop::Semantic(crate::SemanticStop::Refused(Refusal::ModuloOutOfDomain {
+                domain: refused_interval(domain, funding)?,
+            }))
+            .into(),
+        );
     }
     admit_result_retain_funded(DivisionSchedule::Modulus, bounds, funding)?;
     Ok(remainder)

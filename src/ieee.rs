@@ -21,7 +21,7 @@ use arrayvec::ArrayVec;
 use core::cmp::Ordering;
 use ix_trace_rs::implements;
 
-use crate::bounds::{SizeChecks, LimitKind, Bounds};
+use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::comparison::{IllTyped, IllTypedCause};
 use crate::decimal::{Decimal, RoundingMode};
 use crate::integer::{Integer, NonZeroInteger};
@@ -896,7 +896,9 @@ fn to_exact<E>(
     funding.poll()?;
     let exact = match decode(value) {
         Class::Nan { .. } | Class::Infinite { .. } => {
-            return Err(Stop::Semantic(crate::SemanticStop::Undefined(Undefined::IeeeNotFinite)).into())
+            return Err(
+                Stop::Semantic(crate::SemanticStop::Undefined(Undefined::IeeeNotFinite)).into(),
+            )
         }
         Class::Zero { negative } => {
             admit_exact_result(bounds, 1, funding)?;
@@ -916,7 +918,10 @@ fn to_exact<E>(
     if !domain.contains_funded(&exact.value, funding)? {
         let target = domain.copy_funded(funding)?;
         let target = funding.boxed(target)?;
-        return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::IeeeRationalOutOfDomain { target })).into());
+        return Err(Stop::Semantic(crate::SemanticStop::Refused(
+            Refusal::IeeeRationalOutOfDomain { target },
+        ))
+        .into());
     }
     admit_result(bounds, funding)?;
     Ok(exact)
@@ -1216,7 +1221,10 @@ fn admit_operand_bits<E>(
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
     Bounds::admit_funded(
         bounds,
-        SizeChecks::two((LimitKind::IntegerBits, integer_bits), (LimitKind::ValueOccurrences, arity)),
+        SizeChecks::two(
+            (LimitKind::IntegerBits, integer_bits),
+            (LimitKind::ValueOccurrences, arity),
+        ),
         funding,
     )?;
     Ok(())
@@ -1255,11 +1263,7 @@ fn admit_result<E>(
     bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
-    Bounds::admit_funded(
-        bounds,
-        SizeChecks::new(),
-        funding,
-    )?;
+    Bounds::admit_funded(bounds, SizeChecks::new(), funding)?;
     Ok(())
 }
 
@@ -1443,11 +1447,13 @@ fn finish_rounding<E>(
     // `value-accounting.md`: strict `exact` refuses after `ieee.round` and
     // before `ieee.result-retain`.
     if rounding == RoundingMode::Exact && !flags.is_empty() {
-        return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::IeeeNotExact {
-            target: width,
-            would_be: flags,
-        }))
-        .into());
+        return Err(
+            Stop::Semantic(crate::SemanticStop::Refused(Refusal::IeeeNotExact {
+                target: width,
+                would_be: flags,
+            }))
+            .into(),
+        );
     }
     admit_result(bounds, funding)?;
     Ok(IeeeResult {
@@ -2022,10 +2028,12 @@ fn convert_width<E>(
             // with no flags, before the NaN is consumed.
             let payload = value.bits & (source.quiet_bit() - 1);
             if payload >= format.quiet_bit() {
-                return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::IeeeNanPayloadNotRepresentable {
-                    target,
-                    source: value.width,
-                }))
+                return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                    Refusal::IeeeNanPayloadNotRepresentable {
+                        target,
+                        source: value.width,
+                    },
+                ))
                 .into());
             }
             Classified {

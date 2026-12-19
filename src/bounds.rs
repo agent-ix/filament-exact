@@ -282,7 +282,9 @@ pub(crate) struct SizeChecks {
 
 impl SizeChecks {
     pub(crate) fn new() -> Self {
-        Self { sizes: [None; LimitKind::ALL.len()] }
+        Self {
+            sizes: [None; LimitKind::ALL.len()],
+        }
     }
 
     pub(crate) fn one(kind: LimitKind, amount: u64) -> Self {
@@ -300,7 +302,9 @@ impl SizeChecks {
 
     pub(crate) fn exact_size(mut self, kind: LimitKind, amount: crate::Integer) -> Self {
         self.sizes[kind as usize] = Some(
-            amount.to_u64().map_or(Needed::Unrepresentable, Needed::Exact)
+            amount
+                .to_u64()
+                .map_or(Needed::Unrepresentable, Needed::Exact),
         );
         self
     }
