@@ -200,7 +200,7 @@ mod tests {
     use crate::collection::{CollectionKind, CollectionType, MapType};
     use crate::integer::Integer;
     use crate::node::NodeKey;
-    use crate::{from_admitted_slots, OptionValue};
+    use crate::{from_admitted_slots_fixture, OptionValue};
 
     const DEEP: usize = 100_000;
 
@@ -247,7 +247,7 @@ mod tests {
         let node = NodeKey::fixture(3);
         let shared = Value::Integer(Integer::one());
         let option = OptionValue::from_admitted(ValueType::Integer, Some(shared.clone()));
-        let composite = from_admitted_slots(
+        let composite = from_admitted_slots_fixture(
             node.clone(),
             vec![
                 FieldValue::Present(shared.clone()),
@@ -310,11 +310,11 @@ mod tests {
     #[test]
     fn folds_visit_union_order_and_each_shared_arc_occurrence() {
         let node = NodeKey::fixture(4);
-        let shared = from_admitted_slots(
+        let shared = from_admitted_slots_fixture(
             node.clone(),
             vec![FieldValue::Present(Value::Integer(Integer::one()))].into_boxed_slice(),
         );
-        let pair = from_admitted_slots(
+        let pair = from_admitted_slots_fixture(
             NodeKey::fixture(5),
             vec![
                 FieldValue::Present(shared.clone()),

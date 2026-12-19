@@ -99,7 +99,7 @@ fn check_value<const N: usize>(value: &CollectionValue, raw: &[i64; N], len: usi
     assert!(ty.kind() == CollectionKind::Sequence);
     assert!(matches!(ty.element(), ValueType::Integer));
     assert!(ty.bound() == Some(CardinalityBound::at_most(length_amount(N))));
-    assert!(value.occ().native() == Some((len + 1) as i128));
+    assert!(value.occ_fixture().native() == Some((len + 1) as i128));
     assert!(value.elements().len() == len);
     for index in 0..len {
         let Value::Integer(integer) = &value.elements()[index] else {

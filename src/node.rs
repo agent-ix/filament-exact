@@ -1250,6 +1250,21 @@ impl NodeKey {
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
         bounds.poll()?;
+        if package.is_empty() {
+            return Err(crate::Stop::Semantic(crate::SemanticStop::NodeKey(
+                InvalidNodeKey::EmptyPackage,
+            )));
+        }
+        if path.is_empty() {
+            return Err(crate::Stop::Semantic(crate::SemanticStop::NodeKey(
+                InvalidNodeKey::EmptyPath,
+            )));
+        }
+        if ordinal > MAX_NODE_ORDINAL {
+            return Err(crate::Stop::Semantic(crate::SemanticStop::NodeKey(
+                InvalidNodeKey::OrdinalOutOfRange,
+            )));
+        }
         bounds.check(
             crate::LimitKind::TextInputBytes,
             crate::length_amount(package.len()),

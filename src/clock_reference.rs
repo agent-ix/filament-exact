@@ -863,10 +863,11 @@ mod tests {
     use super::{ClockPlaceReference, ClockPlaceReferenceError, ClockPlaceReferenceReserveError};
     use crate::reservation::{Reservation, ReservationDenied, Unlimited};
     use crate::{
-        compare_keys, form, from_admitted, from_admitted_map, plan_equality, planned_equality,
-        Bounds, CardinalityBound, CheckedInvariantCause, CollectionKind, CollectionType, Component,
-        ConstructionCause, ConstructionRefusal, EffectiveId, Integer, JsonObject, MapType,
-        ObjectId, ObjectReference, Outcome, Refusal, UniverseId, Value, ValueLimits, ValueType,
+        compare_keys_fixture, form, from_admitted, from_admitted_map, plan_equality,
+        planned_equality, Bounds, CardinalityBound, CheckedInvariantCause, CollectionKind,
+        CollectionType, Component, ConstructionCause, ConstructionRefusal, EffectiveId, Integer,
+        JsonObject, MapType, ObjectId, ObjectReference, Outcome, Refusal, UniverseId, Value,
+        ValueLimits, ValueType,
     };
 
     const P: &str = r#"["source","a","i","ix://i/calls"]"#;
@@ -1228,7 +1229,7 @@ mod tests {
             .collect();
         assert_eq!(keys, [a_with(r#""c/e""#), a_with(r#""c/d""#)]);
         assert_eq!(
-            compare_keys(&map.entries()[1].0, &map.entries()[0].0),
+            compare_keys_fixture(&map.entries()[1].0, &map.entries()[0].0),
             Some(Ordering::Less)
         );
     }
@@ -1353,7 +1354,7 @@ mod tests {
                 Value::ClockReference(again),
             );
             assert_eq!(equal(&left, &right), Outcome::Completed(true));
-            assert_eq!(compare_keys(&left, &right), Some(Ordering::Equal));
+            assert_eq!(compare_keys_fixture(&left, &right), Some(Ordering::Equal));
         }
     }
 
@@ -1683,22 +1684,28 @@ mod tests {
     #[test]
     fn keys_order_by_place_text_only() {
         let key = |k: &str| val(u1(), &a_with(&format!("{k:?}")));
-        assert_eq!(compare_keys(&key("c"), &key("c/d")), Some(Ordering::Less));
-        assert_eq!(compare_keys(&key("c/d"), &key("c/e")), Some(Ordering::Less));
+        assert_eq!(
+            compare_keys_fixture(&key("c"), &key("c/d")),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_keys_fixture(&key("c/d"), &key("c/e")),
+            Some(Ordering::Less)
+        );
         let earlier_population = val(
             u1(),
             &place(r#"["source","a","i","ix://i/b"]"#, r#""c/e""#, S, T, "[]"),
         );
         assert_eq!(
-            compare_keys(&earlier_population, &key("c/d")),
+            compare_keys_fixture(&earlier_population, &key("c/d")),
             Some(Ordering::Less)
         );
         assert_eq!(
-            compare_keys(&val(u1(), A), &val(u2(), A)),
+            compare_keys_fixture(&val(u1(), A), &val(u2(), A)),
             Some(Ordering::Equal)
         );
         assert_eq!(
-            compare_keys(&val(u1(), A), &val(u1(), A)),
+            compare_keys_fixture(&val(u1(), A), &val(u1(), A)),
             Some(Ordering::Equal)
         );
         let object = Value::Reference(ObjectReference::new(
@@ -1706,8 +1713,8 @@ mod tests {
             EffectiveId::fixture(6),
             ObjectId::new(A).unwrap(),
         ));
-        assert_eq!(compare_keys(&val(u1(), A), &object), None);
-        assert_eq!(compare_keys(&object, &val(u1(), A)), None);
+        assert_eq!(compare_keys_fixture(&val(u1(), A), &object), None);
+        assert_eq!(compare_keys_fixture(&object, &val(u1(), A)), None);
     }
 
     #[trace("FR-415-AC-5")]
@@ -1766,7 +1773,7 @@ mod tests {
         };
         assert_eq!(cross_universe.elements().len(), 1);
         assert_eq!(
-            compare_keys(&val(u1(), A), &val(u2(), A)),
+            compare_keys_fixture(&val(u1(), A), &val(u2(), A)),
             Some(Ordering::Equal)
         );
     }

@@ -189,8 +189,39 @@ impl<'a> Sort<'a> {
 /// the pair has no key. Maps compare sorted keys before values; collection
 /// membership uses Float bit identity while ordinary Float equality has no key.
 #[implements("FR-410-AC-7", "FR-418-AC-1")]
-pub(crate) fn compare_keys(left: &Value, right: &Value) -> Option<Ordering> {
+pub(crate) fn compare_keys_fixture(left: &Value, right: &Value) -> Option<Ordering> {
     permitting(|funding| compare_keys_with_relation(left, right, KeyRelation::Equality, funding))
+}
+
+/// Compare admitted canonical value keys under the shared bounds and storage.
+/// An absent ordering denotes a pair that has no ordinary-equality key.
+pub fn compare_keys(
+    left: &Value,
+    right: &Value,
+    bounds: &crate::Bounds,
+    storage: &crate::StorageBudget,
+) -> Result<Option<Ordering>, crate::Stop> {
+    crate::value_funding::bounded(bounds, storage, |funding| {
+        crate::scalar_funding::split((|| {
+            for value in [left, right] {
+                let count = value.occ_funded(funding)?;
+                bounds.check_needed(
+                    crate::LimitKind::ValueOccurrences,
+                    count
+                        .to_u64()
+                        .map_or(crate::Needed::Unrepresentable, crate::Needed::Exact),
+                )?;
+            }
+            let (_, _left) = left.retained_bytes_funded(Some(bounds), funding)?;
+            let (_, _right) = right.retained_bytes_funded(Some(bounds), funding)?;
+            Ok(compare_keys_with_relation(
+                left,
+                right,
+                KeyRelation::Equality,
+                funding,
+            )?)
+        })())
+    })
 }
 
 #[implements("FR-418-AC-1", "FR-418-AC-2")]
@@ -501,8 +532,8 @@ mod tests {
     fn integer_keys_follow_value_ordering() {
         let one = Value::Integer(Integer::one());
         let two = Value::Integer(Integer::one().add(&Integer::one()));
-        assert_eq!(compare_keys(&one, &one), Some(Ordering::Equal));
-        assert_eq!(compare_keys(&one, &two), Some(Ordering::Less));
+        assert_eq!(compare_keys_fixture(&one, &one), Some(Ordering::Equal));
+        assert_eq!(compare_keys_fixture(&one, &two), Some(Ordering::Less));
     }
 
     /// TC-958: maps receive canonical keys independent of retained entry order.
@@ -548,14 +579,17 @@ mod tests {
         let first = map(&[("b", 2), ("a", 1)]);
         let reordered = map(&[("a", 1), ("b", 2)]);
         let changed = map(&[("a", 1), ("b", 3)]);
-        assert_eq!(compare_keys(&first, &reordered), Some(Ordering::Equal));
-        assert_eq!(compare_keys(&first, &changed), Some(Ordering::Less));
         assert_eq!(
-            compare_keys(&map(&[("a", 9)]), &map(&[("b", 0)])),
+            compare_keys_fixture(&first, &reordered),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(compare_keys_fixture(&first, &changed), Some(Ordering::Less));
+        assert_eq!(
+            compare_keys_fixture(&map(&[("a", 9)]), &map(&[("b", 0)])),
             Some(Ordering::Less)
         );
         assert_eq!(
-            compare_keys(&map(&[("a", 1)]), &map(&[("a", 1), ("b", 0)])),
+            compare_keys_fixture(&map(&[("a", 1)]), &map(&[("a", 1), ("b", 0)])),
             Some(Ordering::Less)
         );
         let sequence = crate::collection::from_admitted(
@@ -566,7 +600,7 @@ mod tests {
             ),
             vec![Value::String("a".to_owned())],
         );
-        assert_eq!(compare_keys(&first, &sequence), None);
+        assert_eq!(compare_keys_fixture(&first, &sequence), None);
     }
 
     /// TC-992: native String keys preserve exact UTF-8 scalar order and do
@@ -579,18 +613,18 @@ mod tests {
         let decomposed_copy = Value::String("e\u{301}".to_owned());
 
         assert_eq!(
-            compare_keys(&decomposed, &decomposed_copy),
+            compare_keys_fixture(&decomposed, &decomposed_copy),
             Some(Ordering::Equal)
         );
         assert_eq!(
-            compare_keys(&composed, &decomposed),
+            compare_keys_fixture(&composed, &decomposed),
             Some(Ordering::Greater)
         );
         let uuid = Value::Uuid(
             crate::Uuid::from_canonical_text("00112233-4455-6677-8899-aabbccddeeff")
                 .expect("canonical UUID"),
         );
-        assert_eq!(compare_keys(&decomposed, &uuid), None);
+        assert_eq!(compare_keys_fixture(&decomposed, &uuid), None);
     }
 
     /// FR-149-AC-24: native scalar keys use their canonical payload order.
@@ -603,9 +637,18 @@ mod tests {
         let two_zeros = Value::Bytes(vec![0x00, 0x00]);
         let ten = Value::Bytes(vec![0x10]);
         let two_thousand = Value::Bytes(vec![0x20, 0x00]);
-        assert_eq!(compare_keys(&empty_bytes, &one_zero), Some(Ordering::Less));
-        assert_eq!(compare_keys(&one_zero, &two_zeros), Some(Ordering::Less));
-        assert_eq!(compare_keys(&ten, &two_thousand), Some(Ordering::Less));
+        assert_eq!(
+            compare_keys_fixture(&empty_bytes, &one_zero),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_keys_fixture(&one_zero, &two_zeros),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_keys_fixture(&ten, &two_thousand),
+            Some(Ordering::Less)
+        );
 
         let array = Value::JsonObject(
             JsonObject::from_json_text(
@@ -667,9 +710,12 @@ mod tests {
             )
             .unwrap(),
         );
-        assert_eq!(compare_keys(&array, &object), Some(Ordering::Less));
-        assert_eq!(compare_keys(&array, &array_copy), Some(Ordering::Equal));
-        assert_eq!(compare_keys(&one_zero, &array), None);
+        assert_eq!(compare_keys_fixture(&array, &object), Some(Ordering::Less));
+        assert_eq!(
+            compare_keys_fixture(&array, &array_copy),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(compare_keys_fixture(&one_zero, &array), None);
     }
 
     /// comparing values of unrelated types (a checked program never
@@ -678,7 +724,7 @@ mod tests {
     fn mismatched_leaf_types_return_none() {
         let boolean = Value::Boolean(true);
         let integer = Value::Integer(Integer::one());
-        assert_eq!(compare_keys(&boolean, &integer), None);
+        assert_eq!(compare_keys_fixture(&boolean, &integer), None);
     }
 
     /// TC-297 (FR-089-AC-6): a population pair has no key in the kernel.
@@ -689,10 +735,10 @@ mod tests {
 
         let left = Value::Population(PopulationId::fixture(1));
         let right = Value::Population(PopulationId::fixture(2));
-        assert_eq!(compare_keys(&left, &right), None);
+        assert_eq!(compare_keys_fixture(&left, &right), None);
     }
 
-    /// `compare_keys` returns no key for a same-type `Value::Float` pair: a
+    /// `compare_keys_fixture` returns no key for a same-type `Value::Float` pair: a
     /// float's ordering is the total-order membership key of
     /// `compare_membership_keys`, which collections use, not an ordinary key.
     #[test]
@@ -701,7 +747,7 @@ mod tests {
 
         let left = Value::Float(IeeeValue::binary64(0x3ff0_0000_0000_0000));
         let right = Value::Float(IeeeValue::binary64(0x3ff0_0000_0000_0000));
-        assert_eq!(compare_keys(&left, &right), None);
+        assert_eq!(compare_keys_fixture(&left, &right), None);
     }
 
     /// Two members of one shape order by their rank, whatever the order of
@@ -719,9 +765,12 @@ mod tests {
         // Rank 0 has the larger structural case name.
         let first = Value::Enum(EnumMember::new(variant(9), 0));
         let second = Value::Enum(EnumMember::new(variant(1), 1));
-        assert_eq!(compare_keys(&first, &second), Some(Ordering::Less));
-        assert_eq!(compare_keys(&second, &first), Some(Ordering::Greater));
-        assert_eq!(compare_keys(&first, &first), Some(Ordering::Equal));
+        assert_eq!(compare_keys_fixture(&first, &second), Some(Ordering::Less));
+        assert_eq!(
+            compare_keys_fixture(&second, &first),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(compare_keys_fixture(&first, &first), Some(Ordering::Equal));
     }
 
     /// The kernel leaf carries no declaration to guard
@@ -745,7 +794,7 @@ mod tests {
             VariantId::new(crate::node::NodeKey::fixture(2), "Case").unwrap(),
             0,
         ));
-        assert_eq!(compare_keys(&left, &right), None);
+        assert_eq!(compare_keys_fixture(&left, &right), None);
     }
     #[test]
     #[trace("FR-418-AC-1", "FR-418-AC-6")]

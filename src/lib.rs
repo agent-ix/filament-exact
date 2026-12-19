@@ -211,7 +211,8 @@ pub use integer::{
     ZeroDivisor,
 };
 pub use json_object::{JsonObject, JsonObjectError};
-pub(crate) use key::compare_keys;
+pub use key::compare_keys;
+pub(crate) use key::compare_keys_fixture;
 pub use location::{Location, Origin, Role};
 pub use native_decimal::{
     evaluate_native_decimal, order_native_decimals, AdmittedNativeDecimalOperation, NativeDecimal,
@@ -301,7 +302,8 @@ pub(crate) use decimal::{compare_shifted, power_of_ten_bits, sbits, sdigits};
 pub(crate) use equality::plan_equality;
 #[cfg(test)]
 pub(crate) use numeric::rational_arithmetic_bits;
-pub(crate) use value::{fill_slots, from_admitted_slots, record, tuple, union};
+pub use value::from_admitted_slots;
+pub(crate) use value::{fill_slots, from_admitted_slots_fixture, record, tuple, union};
 #[cfg(test)]
 extern crate self as filament_exact;
 

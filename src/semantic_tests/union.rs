@@ -8,11 +8,12 @@ use std::fmt::{self, Write};
 use std::prelude::v1::*;
 
 use filament_exact::{
-    compare_keys, evaluate_union_fixture, form_collection, form_grouped, from_admitted_slots,
-    plan_equality, planned_equality, union, Bounds, CheckedInvariantCause, CollectionKind,
-    CollectionType, Component, ConstructionCause, ConstructionRefusal, Deferred, EnumMember,
-    FieldValue, IeeeValue, Integer, LimitKind, NodeKey, OptionValue, Outcome, PathSegment, Refusal,
-    Undefined, UnionMember, UnionValue, Value, ValueLimits, ValueType, VariantId,
+    compare_keys_fixture, evaluate_union_fixture, form_collection, form_grouped,
+    from_admitted_slots_fixture, plan_equality, planned_equality, union, Bounds,
+    CheckedInvariantCause, CollectionKind, CollectionType, Component, ConstructionCause,
+    ConstructionRefusal, Deferred, EnumMember, FieldValue, IeeeValue, Integer, LimitKind, NodeKey,
+    OptionValue, Outcome, PathSegment, Refusal, Undefined, UnionMember, UnionValue, Value,
+    ValueLimits, ValueType, VariantId,
 };
 use ix_trace_rs::trace;
 
@@ -82,8 +83,8 @@ fn equal(left: &Value, right: &Value) -> bool {
 fn union_construction_keeps_identity_positions_and_occurrences() {
     let nullary = make(empty(), &[]);
     let rect = make(fixture("Rect"), &[2, 3]);
-    assert_eq!(nullary.occ(), Integer::one());
-    assert_eq!(rect.occ(), Integer::from(3_u64));
+    assert_eq!(nullary.occ_fixture(), Integer::one());
+    assert_eq!(rect.occ_fixture(), Integer::from(3_u64));
     let Value::Union(rect) = &rect else {
         panic!("a union value")
     };
@@ -159,12 +160,12 @@ fn foreign_union_enum_and_composite_kinds_remain_distinct() {
     for other in [
         make(foreign, &[1]),
         Value::Enum(EnumMember::new(circle().variant().clone(), 0)),
-        from_admitted_slots(
+        from_admitted_slots_fixture(
             declaration(),
             vec![FieldValue::Present(integer(1))].into_boxed_slice(),
         ),
     ] {
-        assert_eq!(compare_keys(&left, &other), None);
+        assert_eq!(compare_keys_fixture(&left, &other), None);
         assert_eq!(
             plan_equality(
                 &left,
@@ -196,7 +197,7 @@ fn foreign_union_enum_and_composite_kinds_remain_distinct() {
     }
     let short = make(fixture("Rect"), &[1]);
     let long = make(fixture("Rect"), &[1, 2]);
-    assert_eq!(compare_keys(&short, &long), None);
+    assert_eq!(compare_keys_fixture(&short, &long), None);
     assert_eq!(
         plan_equality(
             &short,
@@ -229,29 +230,32 @@ fn foreign_union_enum_and_composite_kinds_remain_distinct() {
 fn union_keys_order_case_utf8_then_payload_positions() {
     let one = make(fixture("Rect"), &[1]);
     let other = make(fixture("Rect"), &[1]);
-    assert_eq!(compare_keys(&one, &other), Some(Ordering::Equal));
+    assert_eq!(compare_keys_fixture(&one, &other), Some(Ordering::Equal));
     assert!(equal(&one, &other));
     let first = make(fixture("Alpha"), &[9]);
     let second = make(fixture("Zulu"), &[0]);
-    assert_eq!(compare_keys(&first, &second), Some(Ordering::Less));
-    assert_eq!(compare_keys(&second, &first), Some(Ordering::Greater));
+    assert_eq!(compare_keys_fixture(&first, &second), Some(Ordering::Less));
+    assert_eq!(
+        compare_keys_fixture(&second, &first),
+        Some(Ordering::Greater)
+    );
     let rect = make(fixture("Rect"), &[2, 9]);
     let later = make(fixture("Rect"), &[3, 1]);
-    assert_eq!(compare_keys(&rect, &later), Some(Ordering::Less));
+    assert_eq!(compare_keys_fixture(&rect, &later), Some(Ordering::Less));
     assert_eq!(
-        compare_keys(&rect, &make(fixture("Rect"), &[2, 10])),
+        compare_keys_fixture(&rect, &make(fixture("Rect"), &[2, 10])),
         Some(Ordering::Less)
     );
     assert_eq!(
-        compare_keys(&rect, &make(fixture("Rect"), &[2, 9])),
+        compare_keys_fixture(&rect, &make(fixture("Rect"), &[2, 9])),
         Some(Ordering::Equal)
     );
     assert_eq!(
-        compare_keys(&make(circle(), &[1]), &make(empty(), &[])),
+        compare_keys_fixture(&make(circle(), &[1]), &make(empty(), &[])),
         Some(Ordering::Less)
     );
     assert_eq!(
-        compare_keys(&make(empty(), &[]), &make(empty(), &[])),
+        compare_keys_fixture(&make(empty(), &[]), &make(empty(), &[])),
         Some(Ordering::Equal)
     );
 }
@@ -392,7 +396,7 @@ fn ieee_union_payload_has_no_key_and_sequence_keeps_occurrences() {
         )
     };
     let value = measured(0x3ff0_0000_0000_0000);
-    assert_eq!(compare_keys(&value, &value), None);
+    assert_eq!(compare_keys_fixture(&value, &value), None);
     let set = CollectionType::new(
         CollectionKind::Set,
         ValueType::Composite(declaration()),
@@ -537,16 +541,16 @@ fn ten_thousand_union_levels_clone_compare_format_and_drop_on_small_stack() {
             let left = deep(10_000);
             let right = deep(10_000);
             let copy = left.clone();
-            assert_eq!(left.occ(), Integer::from(20_001_u64));
+            assert_eq!(left.occ_fixture(), Integer::from(20_001_u64));
             assert!(equal(&left, &right));
-            assert_eq!(compare_keys(&left, &right), Some(Ordering::Equal));
+            assert_eq!(compare_keys_fixture(&left, &right), Some(Ordering::Equal));
             assert!(ValueType::Composite(declaration()).admits(&left));
             let mut sink = Brackets::default();
             write!(&mut sink, "{left:?}").unwrap();
             assert!(sink.open >= 20_001);
             assert_eq!(sink.open, sink.close);
             drop(left);
-            assert_eq!(copy.occ(), Integer::from(20_001_u64));
+            assert_eq!(copy.occ_fixture(), Integer::from(20_001_u64));
             drop(copy);
             drop(right);
         })
@@ -560,7 +564,7 @@ fn ten_thousand_union_levels_clone_compare_format_and_drop_on_small_stack() {
 fn shared_union_children_count_each_occurrence_and_clone_shares_root() {
     let child = deep(1_000);
     let root = UnionValue::from_admitted(fixture("Pair"), vec![child.clone(), child]);
-    assert_eq!(root.occ(), Integer::from(4_003_u64));
+    assert_eq!(root.occ_fixture(), Integer::from(4_003_u64));
     let copy = root.clone();
     let (Value::Union(root), Value::Union(copy)) = (&root, &copy) else {
         panic!("union")
@@ -579,7 +583,10 @@ fn union_storage_grows_linearly_with_depth() {
     let retained = |levels| {
         let mut value = None;
         let allocation = allocation_counter::measure(|| value = Some(deep(levels)));
-        assert_eq!(value.as_ref().unwrap().occ(), Integer::from(2 * levels + 1));
+        assert_eq!(
+            value.as_ref().unwrap().occ_fixture(),
+            Integer::from(2 * levels + 1)
+        );
         assert!(allocation.bytes_current > 0);
         drop(value);
         allocation.bytes_current
@@ -608,7 +615,7 @@ fn mixed_union_composite_collection_paths_walk_and_drop_on_small_stack() {
                 );
                 for _ in 0..10_000 {
                     let collection = filament_exact::from_admitted(sequence.clone(), vec![value]);
-                    let record = from_admitted_slots(
+                    let record = from_admitted_slots_fixture(
                         declaration(),
                         vec![FieldValue::Present(collection)].into_boxed_slice(),
                     );
@@ -623,11 +630,11 @@ fn mixed_union_composite_collection_paths_walk_and_drop_on_small_stack() {
             };
             let left = build();
             let right = build();
-            assert_eq!(left.occ(), Integer::from(30_001_u64));
+            assert_eq!(left.occ_fixture(), Integer::from(30_001_u64));
             // A present slot's pair is the contained value pair, so each link
             // contributes union, record and collection events.
             assert!(equal(&left, &right));
-            assert_eq!(compare_keys(&left, &right), Some(Ordering::Equal));
+            assert_eq!(compare_keys_fixture(&left, &right), Some(Ordering::Equal));
             let Value::Union(root) = &left else {
                 panic!("union")
             };

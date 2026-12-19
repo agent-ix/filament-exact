@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 use std::prelude::v1::*;
 
 use filament_exact::{
-    compare_keys, evaluate_union_fixture, form, from_admitted_slots, plan_equality,
+    compare_keys_fixture, evaluate_union_fixture, form, from_admitted_slots_fixture, plan_equality,
     planned_equality, union, Bounds, CheckedInvariantCause, CollectionKind, CollectionType,
     Component, ConstructionCause, ConstructionRefusal, Deferred, EffectiveId, FieldValue, Integer,
     NodeKey, ObjectId, ObjectReference, OptionValue, OriginalDeclarationKey, Outcome, PathSegment,
@@ -46,7 +46,7 @@ fn int(value: i64) -> FieldValue {
 }
 
 fn rec(declaration: u8, slots: Vec<FieldValue>) -> Value {
-    from_admitted_slots(key(declaration), slots.into_boxed_slice())
+    from_admitted_slots_fixture(key(declaration), slots.into_boxed_slice())
 }
 
 fn p100() -> Value {
@@ -198,28 +198,34 @@ fn unlike_union_pairings_stay_checked_invariant_faults() {
 #[test]
 fn union_payload_declarations_order_by_structural_declaration_key() {
     let (p, c, g) = (holding(p100()), holding(c100()), holding(g100()));
-    assert_eq!(compare_keys(&p, &c), Some(Ordering::Less));
-    assert_eq!(compare_keys(&c, &p), Some(Ordering::Greater));
-    assert_eq!(compare_keys(&c, &g), Some(Ordering::Less));
-    assert_eq!(compare_keys(&c, &holding(c100())), Some(Ordering::Equal));
+    assert_eq!(compare_keys_fixture(&p, &c), Some(Ordering::Less));
+    assert_eq!(compare_keys_fixture(&c, &p), Some(Ordering::Greater));
+    assert_eq!(compare_keys_fixture(&c, &g), Some(Ordering::Less));
+    assert_eq!(
+        compare_keys_fixture(&c, &holding(c100())),
+        Some(Ordering::Equal)
+    );
     // The declaration decides before any slot.
     let big_p = holding(rec(P, vec![int(1_000_000)]));
     let small_c = holding(rec(C, vec![int(-1)]));
-    assert_eq!(compare_keys(&big_p, &small_c), Some(Ordering::Less));
+    assert_eq!(compare_keys_fixture(&big_p, &small_c), Some(Ordering::Less));
     // Key equality agrees with equality on all nine ordered pairs, and the
     // member identifier decides before the payload declaration.
     let others = [holding(p100()), holding(c100()), holding(g100())];
     for left in &others {
         for right in &others {
             assert_eq!(
-                compare_keys(left, right) == Some(Ordering::Equal),
+                compare_keys_fixture(left, right) == Some(Ordering::Equal),
                 equal(left, right)
             );
         }
     }
     let alpha_c = UnionValue::from_admitted(member("Alpha"), vec![c100()]);
     let zulu_p = UnionValue::from_admitted(member("Zulu"), vec![p100()]);
-    assert_eq!(compare_keys(&alpha_c, &zulu_p), Some(Ordering::Less));
+    assert_eq!(
+        compare_keys_fixture(&alpha_c, &zulu_p),
+        Some(Ordering::Less)
+    );
 }
 
 #[trace("FR-377-AC-8", "FR-379-AC-5")]
@@ -230,7 +236,7 @@ fn unlike_unions_have_no_key_and_refuse_equality() {
         vec![p100()],
     );
     let held = holding(p100());
-    assert_eq!(compare_keys(&held, &other_declaration), None);
+    assert_eq!(compare_keys_fixture(&held, &other_declaration), None);
     assert_eq!(
         plan_equality(
             &held,
@@ -257,7 +263,7 @@ fn unlike_unions_have_no_key_and_refuse_equality() {
         ))
     );
     let longer = UnionValue::from_admitted(member("Held"), vec![p100(), p100()]);
-    assert_eq!(compare_keys(&held, &longer), None);
+    assert_eq!(compare_keys_fixture(&held, &longer), None);
 }
 
 #[trace("FR-377-AC-8")]
@@ -360,7 +366,7 @@ fn option_of_union_admits_compares_and_keys_through_the_payload() {
     let c = present(UnionValue::from_admitted(member("Other"), vec![p100()]));
     assert!(equal(&a, &b));
     assert!(!equal(&a, &c));
-    assert_eq!(compare_keys(&a, &b), Some(Ordering::Equal));
-    assert_eq!(compare_keys(&a, &c), Some(Ordering::Less));
+    assert_eq!(compare_keys_fixture(&a, &b), Some(Ordering::Equal));
+    assert_eq!(compare_keys_fixture(&a, &c), Some(Ordering::Less));
     // option, union, payload, payload slot
 }

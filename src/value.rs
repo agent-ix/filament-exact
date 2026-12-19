@@ -11,7 +11,7 @@
 //!   `ValueType::admits` needs no declaration lookup at all -- membership and
 //!   rank agreement are checked against the shape the type itself carries.
 //!   `Value::Enum(EnumMember)` carries one variant's identity plus its
-//!   zero-based canonical rank, so ordering (`crate::key::compare_keys`) needs no
+//!   zero-based canonical rank, so ordering (`crate::key::compare_keys_fixture`) needs no
 //!   declaration lookup either.
 //! - `ValueType::Reference(EffectiveId)`; the value payload
 //!   `Value::Reference(ObjectReference)` carries the triple (`EffectiveId`,
@@ -38,7 +38,7 @@
 //!   value shares that binding with its positional payload; `Composite`
 //!   remains the type shape, and SV owns the member list. Case-name UTF-8
 //!   bytes supply its FR-144 canonical key.
-//! - [`from_admitted_slots`] is a trusted, unchecked composite constructor, `pub`
+//! - [`from_admitted_slots_fixture`] is a trusted, unchecked composite constructor, `pub`
 //!   for a caller that has independently checked a value against its own
 //!   registry, mirroring [`OptionValue::from_admitted`]'s identical role.
 
@@ -521,7 +521,7 @@ impl EnumShape {
 /// member list). Identity and equality use `variant` alone
 /// (the kernel equality leaf match, "Identity and equality use the
 /// `VariantId` only"); `rank` exists purely so the kernel's own canonical key
-/// (`compare_keys`, QSpec-FR-144) can order same-enum values
+/// (`compare_keys_fixture`, QSpec-FR-144) can order same-enum values
 /// without any declaration lookup. [`ValueType::admits`] refuses a value
 /// whose claimed rank disagrees with the shape's own ranked list, so a
 /// well-formed `EnumMember` always has `shape.rank(member.variant()) ==
@@ -673,7 +673,7 @@ impl ValueType {
     /// is this type. It is not the conformance check for a slot that can hold
     /// a descendant declaration; a caller that admits such a value by its own
     /// conformance rule stores it through the caller-admitted paths
-    /// ([`OptionValue::from_admitted`], [`from_admitted_slots`],
+    /// ([`OptionValue::from_admitted`], [`from_admitted_slots_fixture`],
     /// `form` and `form_grouped`). Composite, option, collection and map
     /// values carry their declared type, which must be this
     /// type; their contents were admitted at construction. An `Enum` shape
@@ -903,7 +903,7 @@ impl ValueType {
 ///   `Drop`, so a caller can still move a payload out of it by pattern.
 /// - `Clone` is shallow: a nested value is one `Arc`.
 /// - Equality and the canonical key ([`crate::plan_equality`],
-///   [`crate::compare_keys`]) are worklist walks.
+///   [`crate::compare_keys_fixture`]) are worklist walks.
 /// - [`ValueType::admits`] follows map entries with an explicit worklist;
 ///   other nested values carry types checked when they were built.
 ///
@@ -1417,8 +1417,23 @@ impl Value {
     /// and a bag occurrence counted once per multiplicity. The unavailable
     /// sequence marker contributes zero because it carries no value.
     #[implements("FSpec-FR-144-AC-29")]
-    pub(crate) fn occ(&self) -> Integer {
+    pub(crate) fn occ_fixture(&self) -> Integer {
         crate::value_funding::permitting(|funding| self.occ_funded(funding))
+    }
+
+    /// Return the occurrence count under the caller's occurrence and storage limits.
+    pub fn occ(&self, bounds: &Bounds, storage: &crate::StorageBudget) -> Result<Integer, Stop> {
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                let count = self.occ_funded(funding)?;
+                let needed = count
+                    .to_u64()
+                    .map_or(crate::Needed::Unrepresentable, crate::Needed::Exact);
+                bounds.check_needed(LimitKind::ValueOccurrences, needed)?;
+                Ok(count)
+            })())
+        })
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -2548,7 +2563,7 @@ fn evaluate_component<E>(
     Ok(value)
 }
 
-fn preflight_component<E>(
+pub(crate) fn preflight_component<E>(
     value: &Value,
     bounds: &Bounds,
     context: &mut crate::value_funding::Funding<'_, E>,
@@ -2861,8 +2876,18 @@ pub(crate) fn composite_funded<E>(
 
 /// Move already-admitted boxed slots, preserving the original public shape.
 #[implements("FR-418-AC-9")]
-pub(crate) fn from_admitted_slots(declaration: NodeKey, slots: Box<[FieldValue]>) -> Value {
+pub(crate) fn from_admitted_slots_fixture(declaration: NodeKey, slots: Box<[FieldValue]>) -> Value {
     composite(declaration, slots)
+}
+
+/// Retain already conforming slots in declaration order with bounded admission.
+pub fn from_admitted_slots(
+    declaration: NodeKey,
+    slots: Box<[FieldValue]>,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+) -> Outcome<Value> {
+    CompositeValue::construct_admitted(declaration, slots.into_vec(), bounds, storage)
 }
 
 /// A record or tuple value.
@@ -2878,7 +2903,7 @@ pub struct CompositeValue {
 impl CompositeValue {
     /// The declaration node key.
     /// Retain already-conforming slots supplied in declared order.
-    pub fn construct_admitted(
+    pub(crate) fn construct_admitted(
         declaration: NodeKey,
         slots: Vec<FieldValue>,
         bounds: &Bounds,
@@ -3056,7 +3081,7 @@ mod tests {
             ),
             vec![union],
         );
-        let shared = from_admitted_slots(
+        let shared = from_admitted_slots_fixture(
             declaration.clone(),
             vec![FieldValue::Present(composites)].into_boxed_slice(),
         );
@@ -3167,8 +3192,8 @@ mod tests {
         assert!(!ValueType::Bytes.admits(&Value::String("00ff".to_owned())));
         assert_eq!(ValueType::Bytes, ValueType::Bytes.clone());
         assert_ne!(ValueType::Bytes, ValueType::JsonObject);
-        assert_eq!(bytes.occ(), Integer::one());
-        assert_eq!(json_object.occ(), Integer::one());
+        assert_eq!(bytes.occ_fixture(), Integer::one());
+        assert_eq!(json_object.occ_fixture(), Integer::one());
     }
 
     /// TC-992: String is an unbounded scalar-sequence leaf distinct from
@@ -3200,7 +3225,7 @@ mod tests {
     #[trace("TC-992", "FR-056-AC-23")]
     #[test]
     fn nested_native_string_debug_matches_the_derived_format() {
-        let value = from_admitted_slots(
+        let value = from_admitted_slots_fixture(
             NodeKey::fixture(9),
             vec![FieldValue::Present(Value::String("e\u{301}".to_owned()))].into_boxed_slice(),
         );
@@ -3246,7 +3271,7 @@ mod tests {
             Value::Enum(EnumMember::new(VariantId::fixture(3), 0)),
             Value::Population(PopulationId::fixture(4)),
             OptionValue::none(ValueType::option(ValueType::Boolean)),
-            from_admitted_slots(key, vec![FieldValue::Absent].into_boxed_slice()),
+            from_admitted_slots_fixture(key, vec![FieldValue::Absent].into_boxed_slice()),
             crate::collection::from_admitted(
                 CollectionType::new(
                     crate::collection::CollectionKind::Set,
@@ -3293,7 +3318,7 @@ mod tests {
                             }
                         )))
                     );
-                    assert_eq!(crate::key::compare_keys(first, second), None);
+                    assert_eq!(crate::key::compare_keys_fixture(first, second), None);
                 }
             }
         }
@@ -3399,15 +3424,15 @@ mod tests {
         ];
         for (left, right) in pairs {
             assert_eq!(
-                crate::key::compare_keys(&left, &right),
+                crate::key::compare_keys_fixture(&left, &right),
                 Some(Ordering::Less)
             );
             assert_eq!(
-                crate::key::compare_keys(&right, &left),
+                crate::key::compare_keys_fixture(&right, &left),
                 Some(Ordering::Greater)
             );
             assert_eq!(
-                crate::key::compare_keys(&left, &left),
+                crate::key::compare_keys_fixture(&left, &left),
                 Some(Ordering::Equal)
             );
         }
@@ -3433,7 +3458,7 @@ mod tests {
         .completed()
         .expect("formed set");
         assert_eq!(
-            crate::key::compare_keys(&first, &reversed),
+            crate::key::compare_keys_fixture(&first, &reversed),
             Some(Ordering::Equal)
         );
         let Value::Collection(set) = first else {
@@ -3516,9 +3541,9 @@ mod tests {
         ];
         for (value_type, value, expected_occ, _expected_charges) in controls {
             assert!(value_type.admits(&value));
-            assert_eq!(value.occ(), expected_occ);
+            assert_eq!(value.occ_fixture(), expected_occ);
             assert_eq!(
-                crate::key::compare_keys(&value, &value),
+                crate::key::compare_keys_fixture(&value, &value),
                 Some(core::cmp::Ordering::Equal)
             );
             let mut meter = generous_meter();
@@ -3811,7 +3836,7 @@ mod tests {
             vec![Value::Integer(Integer::one())],
         )
         .unwrap();
-        assert_eq!(value.occ(), Integer::one().add(&Integer::one()));
+        assert_eq!(value.occ_fixture(), Integer::one().add(&Integer::one()));
     }
 
     /// a tuple call with the wrong argument count is refused with
@@ -3892,7 +3917,7 @@ mod tests {
         let outcome = evaluate_record_fixture(&shape, NodeKey::fixture(2), fields, &mut meter)
             .expect("declared fields match");
         let value = outcome.completed().expect("charges available");
-        assert_eq!(value.occ(), Integer::one().add(&Integer::one()));
+        assert_eq!(value.occ_fixture(), Integer::one().add(&Integer::one()));
     }
 
     /// `evaluate_tuple_fixture` runs deferred positional
@@ -3908,7 +3933,7 @@ mod tests {
         let outcome = evaluate_tuple_fixture(&shape, NodeKey::fixture(1), positions, &mut meter)
             .expect("declared arity matches");
         let value = outcome.completed().expect("charges available");
-        assert_eq!(value.occ(), Integer::one().add(&Integer::one()));
+        assert_eq!(value.occ_fixture(), Integer::one().add(&Integer::one()));
     }
 
     /// The `Debug` parity fixtures. The first is a composite root holding
@@ -3961,7 +3986,7 @@ mod tests {
             ValueType::Composite(key.clone()),
             None,
         );
-        let leaf_node = from_admitted_slots(
+        let leaf_node = from_admitted_slots_fixture(
             key.clone(),
             vec![FieldValue::Present(Value::Boolean(true))].into_boxed_slice(),
         );
@@ -3977,7 +4002,10 @@ mod tests {
             FieldValue::Present(nested.clone()),
         ];
         slots.extend(scalars.into_iter().map(FieldValue::Present));
-        [from_admitted_slots(key, slots.into_boxed_slice()), nested]
+        [
+            from_admitted_slots_fixture(key, slots.into_boxed_slice()),
+            nested,
+        ]
     }
 
     /// `Debug` retains nesting, slot order and value-bearing fields without
@@ -4039,7 +4067,7 @@ mod tests {
             None,
         );
         let mut value =
-            from_admitted_slots(node.clone(), vec![FieldValue::Absent].into_boxed_slice());
+            from_admitted_slots_fixture(node.clone(), vec![FieldValue::Absent].into_boxed_slice());
         let mut level = 1;
         while level < DEEP {
             let sequence = crate::collection::from_admitted(sequence_type.clone(), vec![value]);
@@ -4047,7 +4075,7 @@ mod tests {
                 ValueType::collection(sequence_type.clone()),
                 Some(sequence),
             );
-            value = from_admitted_slots(
+            value = from_admitted_slots_fixture(
                 node.clone(),
                 vec![FieldValue::Present(next)].into_boxed_slice(),
             );
@@ -4097,7 +4125,7 @@ mod tests {
             let (_, value) = deep_value();
             let clone = value.clone();
             assert_eq!(
-                crate::key::compare_keys(&value, &clone),
+                crate::key::compare_keys_fixture(&value, &clone),
                 Some(core::cmp::Ordering::Equal)
             );
             drop(value);
@@ -4122,13 +4150,13 @@ mod tests {
     fn dropping_one_handle_leaves_a_shared_deep_value_whole() {
         on_small_stack(|| {
             let (_, value) = deep_value();
-            let parent = from_admitted_slots(
+            let parent = from_admitted_slots_fixture(
                 NodeKey::fixture(8),
                 vec![FieldValue::Present(value.clone())].into_boxed_slice(),
             );
-            let occ = value.occ();
+            let occ = value.occ_fixture();
             drop(parent);
-            assert_eq!(value.occ(), occ);
+            assert_eq!(value.occ_fixture(), occ);
             let Value::Composite(root) = &value else {
                 panic!("the deep value is a composite");
             };
@@ -4207,7 +4235,7 @@ mod tests {
             let (_, left) = deep_value();
             let (_, right) = deep_value();
             assert_eq!(
-                crate::key::compare_keys(&left, &right),
+                crate::key::compare_keys_fixture(&left, &right),
                 Some(core::cmp::Ordering::Equal)
             );
         });

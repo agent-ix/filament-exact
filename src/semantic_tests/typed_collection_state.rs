@@ -2,7 +2,7 @@
 //! Public checked collection state boundary (TC-941).
 
 use filament_exact::{
-    build_typed_prestate, from_admitted, from_admitted_slots, inspect_typed_poststate,
+    build_typed_prestate, from_admitted, from_admitted_slots_fixture, inspect_typed_poststate,
     BoundViolation, Bounds, CardinalityBound, CollectionKind, CollectionType, Component,
     ConstructionCause, ConstructionRefusal, FieldValue, Integer, NodeKey, Outcome, PathSegment,
     Refusal, Value, ValueLimits, ValueType,

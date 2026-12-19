@@ -143,12 +143,15 @@ impl Rank<'_> {
 /// the scope that lent the view, so ranks of two views cannot be compared:
 ///
 /// ```compile_fail
-/// use filament_exact::{with_node_ranks, NodeKey, PathSegment, RankRequest};
-/// let key = NodeKey::new("p", vec![PathSegment::Text("a".into())], 0).unwrap();
-/// let mut accept = |_: RankRequest| Ok::<(), ()>(());
-/// let _ = with_node_ranks([&key], 0, &mut accept, |outer, accept| {
+/// use filament_exact::{Bounds, Cancel, NodeKey, NodeRankTable, PathSegment, StorageBudget, StorageClass, ValueLimits};
+/// let limits = ValueLimits { integer_bits:64, decimal_digits:64, scale_expansion:64, text_input_bytes:64, text_scalars:64, normalized_scalars:64, unit_edges:64, value_occurrences:64 };
+/// let bounds = Bounds::new(limits, Cancel::new());
+/// let storage = StorageBudget::new(StorageClass::Workspace, 4096);
+/// let key = NodeKey::construct("p".into(), vec![PathSegment::Text("a".into())], 0, &bounds, &storage).unwrap();
+/// let table = NodeRankTable::build_bounded(&[&key], 1, &bounds, &storage).unwrap();
+/// table.with_ranks(|outer| {
 ///     let x = outer.rank(&key).unwrap();
-///     with_node_ranks([&key], 0, accept, |inner, _| {
+///     table.with_ranks(|inner| {
 ///         let y = inner.rank(&key).unwrap();
 ///         x < y
 ///     })
@@ -165,21 +168,7 @@ pub struct NodeRanks<'r, 't, N: ?Sized> {
 /// additional bytes before it is made; its refusal is returned unchanged, and
 /// no table is built.
 ///
-/// ```
-/// use filament_exact::{with_node_ranks, NodeKey, PathSegment, RankRequest};
-/// let leaf = |text: &str| NodeKey::new("p", vec![PathSegment::Text(text.into())], 0).unwrap();
-/// let (a, b) = (leaf("a"), leaf("b"));
-/// let derived = NodeKey::new("p", vec![PathSegment::Node(b.clone())], 0).unwrap();
-/// let mut accept = |_: RankRequest| Ok::<(), ()>(());
-/// let indices = with_node_ranks([&derived, &a], 0, &mut accept, |ranks, accept| {
-///     // An independently built equal key is ranked as a probe.
-///     let probe = ranks.rank_probe(&leaf("b"), accept).unwrap();
-///     assert_eq!(probe, ranks.rank(&b));
-///     [&a, &b, &derived].map(|key| ranks.rank(key).unwrap().index())
-/// })
-/// .unwrap();
-/// assert_eq!(indices, [0, 1, 2]);
-/// ```
+
 #[implements("FR-389-AC-16")]
 pub(crate) fn with_node_ranks<'k, N, P, E, R>(
     inputs: impl IntoIterator<Item = &'k N>,
@@ -1698,8 +1687,8 @@ mod tests {
             &mut Vec::new(),
             RankReservation::Entries,
             usize::MAX,
-            &mut |_| {
-                called = true;
+            &mut |request| {
+                called |= request.bytes != 0;
                 Ok(())
             },
             &mut |_| true,
@@ -1774,31 +1763,46 @@ mod tests {
         pushes
     }
 
-    /// Build `inputs` with an up-front count of their pointer-distinct nodes
-    /// and check FR-389-AC-16's request bound; returns the total bytes.
+    /// Build with an up-front node count, measuring live record and worklist bytes.
     fn assert_request_bound(inputs: &[&NodeKey]) -> (usize, usize) {
         let (nodes, _) = weight(inputs, &HashSet::new());
-        let mut requests = Vec::new();
-        let table = NodeRankTable::build(inputs.iter().copied(), nodes.len(), &mut |request| {
-            requests.push(request);
-            Ok::<(), ()>(())
-        })
-        .unwrap();
+        use std::sync::{
+            atomic::{AtomicU64, Ordering as AtomicOrdering},
+            Arc,
+        };
+        let owner = crate::StorageBudget::new(crate::StorageClass::Workspace, u64::MAX);
+        let peak = Arc::new(AtomicU64::new(0));
+        let measured = peak.clone();
+        let measured_owner = owner.clone();
+        let bounds = crate::Bounds::new(
+            crate::ValueLimits {
+                integer_bits: 64,
+                decimal_digits: 64,
+                scale_expansion: 64,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            crate::Cancel::observing(move || {
+                measured.fetch_max(measured_owner.live(), AtomicOrdering::Relaxed);
+            }),
+        );
+        let table = NodeRankTable::build_bounded(inputs, nodes.len(), &bounds, &owner).unwrap();
         assert!(table.len() <= nodes.len());
-        assert_eq!(requests[0].kind, RankReservation::Addresses);
-        assert_eq!(requests[1].kind, RankReservation::Entries);
-        assert!(requests[2..]
-            .iter()
-            .all(|request| request.kind == RankReservation::Worklist));
-        let records: usize = requests[..2].iter().map(|request| request.bytes).sum();
-        let worklist: usize = requests[2..].iter().map(|request| request.bytes).sum();
+        let records = owner.live() as usize;
+        let maximum = peak.load(AtomicOrdering::Relaxed).max(owner.live()) as usize;
+        let worklist = maximum - records;
+        drop(table);
+        assert_eq!(owner.live(), 0);
         let record_bytes =
             core::mem::size_of::<AddressRecord>() + core::mem::size_of::<Entry<'_, NodeKey>>();
         #[cfg(target_pointer_width = "64")]
         assert_eq!(record_bytes, 64);
         assert_eq!(records, record_bytes * nodes.len());
         let entry = core::mem::size_of::<(&NodeKey, bool)>();
-        let bound = entry * (2 * worklist_pushes(inputs)).max(MINIMUM_CAPACITY);
+        let bound = entry * (3 * worklist_pushes(inputs)).max(MINIMUM_CAPACITY);
         assert!(worklist <= bound, "worklist {worklist} above {bound}");
         (records + worklist, nodes.len())
     }

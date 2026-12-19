@@ -6,8 +6,8 @@ use std::cmp::Ordering;
 use std::prelude::v1::*;
 
 use filament_exact::{
-    compare_keys, construct_collection, evaluate_record_fixture, form, form_collection,
-    form_grouped, from_admitted_slots, member_equal, plan_equality, planned_equality,
+    compare_keys_fixture, construct_collection, evaluate_record_fixture, form, form_collection,
+    form_grouped, from_admitted_slots_fixture, member_equal, plan_equality, planned_equality,
     retain_composite_fixture, Bounds, CheckedInvariantCause, CollectionKind, CollectionType,
     CollectionValue, Component, ConstructionCause, ConstructionRefusal, Deferred, EffectiveId,
     FieldDeclaration, FieldExpression, FieldValue, IeeeValue, Integer, LimitKind, MemberId,
@@ -47,7 +47,7 @@ fn int(value: i64) -> FieldValue {
 }
 
 fn comp(declaration: NodeKey, slots: Vec<FieldValue>) -> Value {
-    from_admitted_slots(declaration, slots.into_boxed_slice())
+    from_admitted_slots_fixture(declaration, slots.into_boxed_slice())
 }
 
 fn rec(declaration: u8, slots: Vec<FieldValue>) -> Value {
@@ -412,7 +412,7 @@ fn ordered_set_keeps_supply_order_across_declarations() {
 // ---------------------------------------------------------------- FR-377
 
 fn ordering(left: &Value, right: &Value) -> Option<Ordering> {
-    compare_keys(left, right)
+    compare_keys_fixture(left, right)
 }
 
 /// Trace: FR-377-AC-1
@@ -522,12 +522,12 @@ fn equal_keys_exactly_when_values_are_equal() {
     for x in &values {
         for y in &values {
             let equal = pairs(x, y).expect("equality");
-            assert_eq!(compare_keys(x, y) == Some(Ordering::Equal), equal);
+            assert_eq!(compare_keys_fixture(x, y) == Some(Ordering::Equal), equal);
         }
     }
     let malformed = [(c100(), c5_100()), (c5_100(), c100())];
     for (x, y) in &malformed {
-        assert_eq!(compare_keys(x, y), None);
+        assert_eq!(compare_keys_fixture(x, y), None);
         assert_eq!(
             plan_equality(
                 x,
@@ -576,9 +576,9 @@ fn pairs_without_a_key_stay_unkeyed_and_refuse() {
     };
     let integer = Value::Integer(Integer::from(100_i64));
     let bad = rec(P, vec![int(100), int(100)]);
-    assert_eq!(compare_keys(&p100(), &integer), None);
-    assert_eq!(compare_keys(&p100(), &bad), None);
-    assert_eq!(compare_keys(&float(), &float2()), None);
+    assert_eq!(compare_keys_fixture(&p100(), &integer), None);
+    assert_eq!(compare_keys_fixture(&p100(), &bad), None);
+    assert_eq!(compare_keys_fixture(&float(), &float2()), None);
 
     let unavailable = Refusal::CheckedInvariant {
         cause: CheckedInvariantCause::CanonicalKeyUnavailable,

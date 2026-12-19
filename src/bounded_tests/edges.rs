@@ -1291,3 +1291,147 @@ fn wide_deep_single_occurrence_identity_admission() {
     drop((left, right));
     assert_eq!(identities.live(), 0);
 }
+
+#[test]
+#[trace("FR-389-AC-15", "FR-418-AC-15", "FR-421-AC-1")]
+fn bounded_node_constructor_owns_inputs_checks_shape_and_polls_copy() {
+    use std::sync::{
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Arc, OnceLock,
+    };
+    let limits = limits();
+    let ordinary = bounded(limits);
+    let owner = storage();
+    let make = |bounds: &Bounds, owner: &StorageBudget| {
+        crate::NodeKey::construct(
+            "package".into(),
+            vec![crate::PathSegment::Text("a".repeat(512)); 8],
+            1,
+            bounds,
+            owner,
+        )
+    };
+    let peak = Arc::new(AtomicU64::new(0));
+    let observed = peak.clone();
+    let measured_owner = owner.clone();
+    let measured = Bounds::new(
+        limits,
+        Cancel::observing(move || {
+            observed.fetch_max(measured_owner.live(), Ordering::Relaxed);
+        }),
+    );
+    let node = make(&measured, &owner).unwrap();
+    let maximum = peak.load(Ordering::Relaxed).max(owner.live());
+    assert!(owner.live() > 0);
+    let exact = StorageBudget::new(StorageClass::Workspace, maximum);
+    assert_eq!(make(&ordinary, &exact).unwrap(), node);
+    assert_eq!(exact.live(), 0);
+    let short = StorageBudget::new(StorageClass::Workspace, maximum - 1);
+    assert!(matches!(
+        make(&ordinary, &short),
+        Err(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+    ));
+    assert_eq!(short.live(), 0);
+    for (package, path, ordinal, invalid) in [
+        (
+            "",
+            vec![crate::PathSegment::Text("a".into())],
+            0,
+            crate::InvalidNodeKey::EmptyPackage,
+        ),
+        ("p", vec![], 0, crate::InvalidNodeKey::EmptyPath),
+        (
+            "p",
+            vec![crate::PathSegment::Text("a".into())],
+            crate::MAX_NODE_ORDINAL + 1,
+            crate::InvalidNodeKey::OrdinalOutOfRange,
+        ),
+    ] {
+        assert_eq!(
+            crate::NodeKey::construct(package.into(), path, ordinal, &ordinary, &owner)
+                .unwrap_err(),
+            Stop::Semantic(SemanticStop::NodeKey(invalid))
+        );
+    }
+    let slot = Arc::new(OnceLock::<Cancel>::new());
+    let observed = slot.clone();
+    let polls = AtomicUsize::new(0);
+    let cancel = Cancel::observing(move || {
+        if polls.fetch_add(1, Ordering::Relaxed) == 100 {
+            observed.get().unwrap().cancel(CancelCause::Requested);
+        }
+    });
+    slot.set(cancel.clone()).unwrap();
+    let cancelled = storage();
+    assert_eq!(
+        make(&Bounds::new(limits, cancel), &cancelled).unwrap_err(),
+        Stop::Cancelled {
+            cause: CancelCause::Requested
+        }
+    );
+    assert_eq!(cancelled.live(), 0);
+    drop(node);
+    assert_eq!(owner.live(), 0);
+}
+
+#[test]
+#[trace("FR-378-AC-4", "FR-418-AC-2", "FR-410-AC-7")]
+fn evaluator_occurrence_key_and_slots_public_routes() {
+    use core::cmp::Ordering;
+    let bounds = bounded(limits());
+    let owner = storage();
+    let declaration = crate::NodeKey::fixture(75);
+    let left = crate::from_admitted_slots(
+        declaration.clone(),
+        vec![crate::FieldValue::Present(value(1))].into_boxed_slice(),
+        &bounds,
+        &owner,
+    )
+    .completed()
+    .unwrap();
+    let right = crate::from_admitted_slots(
+        declaration,
+        vec![crate::FieldValue::Present(value(2))].into_boxed_slice(),
+        &bounds,
+        &owner,
+    )
+    .completed()
+    .unwrap();
+    assert_eq!(left.occ(&bounds, &owner).unwrap(), integer(2));
+    assert_eq!(
+        crate::compare_keys(&left, &right, &bounds, &owner).unwrap(),
+        Some(Ordering::Less)
+    );
+    let tight = bounded(ValueLimits {
+        value_occurrences: 1,
+        ..limits()
+    });
+    assert!(matches!(
+        left.occ(&tight, &owner),
+        Err(Stop::ValueLimit {
+            limit: LimitKind::ValueOccurrences,
+            ..
+        })
+    ));
+    assert!(matches!(
+        crate::compare_keys(&left, &right, &tight, &owner),
+        Err(Stop::ValueLimit {
+            limit: LimitKind::ValueOccurrences,
+            ..
+        })
+    ));
+    assert!(matches!(
+        crate::from_admitted_slots(
+            crate::NodeKey::fixture(75),
+            vec![crate::FieldValue::Present(value(1))].into_boxed_slice(),
+            &tight,
+            &owner
+        ),
+        Outcome::Stopped(Stop::ValueLimit {
+            limit: LimitKind::ValueOccurrences,
+            ..
+        })
+    ));
+    drop((left, right));
+    assert_eq!(owner.live(), 0);
+}

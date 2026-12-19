@@ -2,7 +2,7 @@
 //! Public checked-invariant carrier controls for FR-369.
 
 use filament_exact::{
-    form_grouped, from_admitted_slots, Bounds, CheckedInvariantCause, CollectionKind,
+    form_grouped, from_admitted_slots_fixture, Bounds, CheckedInvariantCause, CollectionKind,
     CollectionType, FieldValue, IllTypedCause, Integer, NodeKey, Outcome, PathSegment, Refusal,
     Value, ValueLimits, ValueType,
 };

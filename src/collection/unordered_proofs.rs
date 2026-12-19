@@ -83,8 +83,8 @@ fn prefix(raw: &[i64; 2], len: usize, kind: CollectionKind) {
     let count = actual.elements().len();
     assert!(actual.elements_capacity() == count);
     assert!(count == input.elements().len());
-    assert!(actual.occ().native() == Some(count as i128 + 1));
-    assert!(input.occ().native() == Some(count as i128 + 1));
+    assert!(actual.occ_fixture().native() == Some(count as i128 + 1));
+    assert!(input.occ_fixture().native() == Some(count as i128 + 1));
     assert!(count <= len);
     if kind == CollectionKind::Bag {
         assert!(count == len);

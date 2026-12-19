@@ -989,6 +989,74 @@ mod tests {
         assert_eq!(owner.live(), 0);
     }
 
+    #[test]
+    #[trace(
+        "TC-961",
+        "FR-413-AC-9",
+        "FR-413-AC-10",
+        "FR-413-AC-11",
+        "FR-413-AC-12"
+    )]
+    fn bounded_borrowed_dom_and_writer_owners() {
+        use std::sync::{
+            atomic::{AtomicU64, AtomicUsize, Ordering},
+            Arc, OnceLock,
+        };
+        let key = NodeKey::new("package", vec![PathSegment::Text("a".repeat(1024))], 2).unwrap();
+        let dom = node_key_to_json(&key).unwrap();
+        let owner = fixture_owner();
+        let peak = Arc::new(AtomicU64::new(0));
+        let observed = peak.clone();
+        let measured_owner = owner.clone();
+        let bounds = fixture_bounds(crate::Cancel::observing(move || {
+            observed.fetch_max(measured_owner.live(), Ordering::Relaxed);
+        }));
+        let decoded = node_key_from_json(&dom, &bounds, &owner).unwrap();
+        let maximum = peak.load(Ordering::Relaxed).max(owner.live());
+        assert_eq!(decoded, key);
+        assert!(owner.live() > 0);
+        drop(decoded);
+        assert_eq!(owner.live(), 0);
+        let exact = crate::StorageBudget::new(crate::StorageClass::Workspace, maximum);
+        let short = crate::StorageBudget::new(crate::StorageClass::Workspace, maximum - 1);
+        let ordinary = fixture_bounds(crate::Cancel::new());
+        assert_eq!(node_key_from_json(&dom, &ordinary, &exact).unwrap(), key);
+        assert!(matches!(
+            node_key_from_json(&dom, &ordinary, &short),
+            Err(crate::Stop::Physical(
+                crate::PhysicalStop::WorkspaceLimit { .. }
+            ))
+        ));
+        assert_eq!(short.live(), 0);
+        for writer in [false, true] {
+            let slot = Arc::new(OnceLock::<crate::Cancel>::new());
+            let observed = slot.clone();
+            let polls = AtomicUsize::new(0);
+            let cancel = crate::Cancel::observing(move || {
+                if polls.fetch_add(1, Ordering::Relaxed) == 100 {
+                    observed
+                        .get()
+                        .unwrap()
+                        .cancel(crate::CancelCause::Requested);
+                }
+            });
+            slot.set(cancel.clone()).unwrap();
+            let bounds = fixture_bounds(cancel);
+            let stop = if writer {
+                node_key_to_text(&key, &bounds, &owner).unwrap_err()
+            } else {
+                node_key_from_json(&dom, &bounds, &owner).unwrap_err()
+            };
+            assert_eq!(
+                stop,
+                crate::Stop::Cancelled {
+                    cause: crate::CancelCause::Requested
+                }
+            );
+            assert_eq!(owner.live(), 0);
+        }
+    }
+
     fn text(value: &str) -> PathSegment {
         PathSegment::Text(value.into())
     }

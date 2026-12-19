@@ -1312,7 +1312,7 @@ mod tests {
             &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         );
         let value = outcome.completed().expect("within bound");
-        assert_eq!(value.occ(), Integer::one());
+        assert_eq!(value.occ_fixture(), Integer::one());
     }
 
     /// A supplied unavailable occurrence keeps its sequence position and
@@ -1515,7 +1515,7 @@ mod tests {
                     expected.collection_type(),
                     "{context}"
                 );
-                assert_eq!(actual.occ(), expected.occ(), "{context}");
+                assert_eq!(actual.occ_fixture(), expected.occ_fixture(), "{context}");
                 assert_eq!(
                     actual.elements().len(),
                     expected.elements().len(),

@@ -473,7 +473,7 @@ mod tests {
         form, from_admitted, from_admitted_map, CardinalityBound, CollectionKind, CollectionType,
         MapType,
     };
-    use crate::key::compare_keys;
+    use crate::key::compare_keys_fixture;
     use crate::value::ValueType;
     use crate::ValueLimits;
     #[cfg(feature = "json-object")]
@@ -1099,7 +1099,7 @@ mod tests {
         .unwrap();
         assert!(plan_pairs(&outer_left, &outer_right).unwrap());
         assert_eq!(
-            compare_keys(&outer_left, &outer_right),
+            compare_keys_fixture(&outer_left, &outer_right),
             Some(Ordering::Equal)
         );
     }
@@ -1146,7 +1146,7 @@ mod tests {
 
         assert!(plan_pairs(&negative_zero, &positive_zero).unwrap());
         assert_ne!(
-            compare_keys(&negative_zero, &positive_zero),
+            compare_keys_fixture(&negative_zero, &positive_zero),
             Some(Ordering::Equal)
         );
 
@@ -1190,7 +1190,7 @@ mod tests {
                 .rev()
                 .fold(None, |tail: Option<Value>, head| {
                     let tail = tail.map_or(FieldValue::Absent, FieldValue::Present);
-                    Some(crate::value::from_admitted_slots(
+                    Some(crate::value::from_admitted_slots_fixture(
                         declaration.clone(),
                         vec![
                             FieldValue::Present(Value::Integer(Integer::from(head))),
@@ -1625,7 +1625,7 @@ mod tests {
         let one = || FieldValue::Present(Value::Integer(Integer::one()));
         let equal = |left: FieldValue, right: FieldValue| {
             let node = |tail: FieldValue| {
-                crate::value::from_admitted_slots(
+                crate::value::from_admitted_slots_fixture(
                     declaration.clone(),
                     vec![one(), tail].into_boxed_slice(),
                 )
