@@ -252,9 +252,12 @@ impl Bounds {
         Ok(())
     }
 
-    /// Check an exact count of the named value dimension.
+    /// Check an exact size of the named value dimension against its bound.
+    ///
+    /// Admits a size at or below the bound; a larger size is refused with
+    /// [`Stop::ValueLimit`] carrying the kind, the bound and the exact size.
     #[implements("FR-359-AC-1", "FR-359-AC-2")]
-    pub(crate) fn check(&self, kind: LimitKind, size: u64) -> Result<(), Stop> {
+    pub fn check(&self, kind: LimitKind, size: u64) -> Result<(), Stop> {
         self.check_needed(kind, Needed::Exact(size))
     }
 
