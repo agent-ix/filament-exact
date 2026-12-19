@@ -109,7 +109,9 @@ impl ValueType {
     /// in turn.
     fn take_unshared_child(&mut self) -> Option<ValueType> {
         match self {
-            Self::Option(payload) => crate::StorageBox::get_mut(payload).map(take_type),
+            Self::Option(payload) => {
+                crate::StorageBox::get_mut(payload).map(|owned| take_type(owned.payload_mut()))
+            }
             Self::Collection(collection) => {
                 crate::StorageBox::get_mut(collection).map(|owned| take_type(owned.element_mut()))
             }

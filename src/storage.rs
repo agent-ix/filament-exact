@@ -141,9 +141,6 @@ pub struct StorageBox<T>(triomphe::Arc<StorageBoxInner<T>>);
 struct StorageBoxInner<T> {
     value: T,
     _storage: Option<StorageLease>,
-    /// The subtree measure a value-descriptor link retains; other payloads
-    /// leave it at its default and never read it.
-    measure: crate::value::Measure,
 }
 
 impl<T> StorageBox<T> {
@@ -151,21 +148,7 @@ impl<T> StorageBox<T> {
         Self(triomphe::Arc::new(StorageBoxInner {
             value,
             _storage: None,
-            measure: crate::value::Measure::default(),
         }))
-    }
-
-    /// Record the measure of the descriptor subtree this fresh link holds.
-    pub(crate) fn with_measure(mut self, measure: crate::value::Measure) -> Self {
-        triomphe::Arc::get_mut(&mut self.0)
-            .expect("a fresh link is unshared")
-            .measure = measure;
-        self
-    }
-
-    /// The measure recorded when this link was formed.
-    pub(crate) fn measure(&self) -> &crate::value::Measure {
-        &self.0.measure
     }
 
     pub(crate) fn get_mut(value: &mut Self) -> Option<&mut T> {
@@ -220,7 +203,6 @@ impl<T> StorageBox<T> {
         triomphe::Arc::try_new(StorageBoxInner {
             value,
             _storage: storage,
-            measure: crate::value::Measure::default(),
         })
         .map(Self)
         .map_err(|_| ())
@@ -284,7 +266,6 @@ impl<T: Clone> core::ops::DerefMut for StorageBox<T> {
             self.0 = triomphe::Arc::new(StorageBoxInner {
                 value: self.0.value.clone(),
                 _storage: None,
-                measure: self.0.measure,
             });
         }
         &mut triomphe::Arc::get_mut(&mut self.0)

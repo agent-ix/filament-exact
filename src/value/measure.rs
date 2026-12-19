@@ -13,8 +13,8 @@ use ix_trace_rs::implements;
 
 use super::{
     retained_arc_bytes, retained_capacity_bytes, retained_value_arc_bytes, CollectionType,
-    CollectionValue, FieldValue, MapValue, NodeKey, OptionValue, UnionMember, UnionValue, Value,
-    ValueType,
+    CollectionValue, FieldValue, MapValue, NodeKey, OptionType, OptionValue, UnionMember,
+    UnionValue, Value, ValueType,
 };
 use crate::bounds::{Bounds, LimitKind};
 use crate::collection::MapType;
@@ -214,62 +214,80 @@ impl ValueType {
     }
 
     /// Bytes and limited quantities of this descriptor and every descriptor
-    /// nested in it. A nested link retains the measure of the subtree it
-    /// holds, so this reads one node whatever the depth.
-    #[implements("FR-418-AC-23", "FR-418-AC-24")]
+    /// nested in it, walked without recursion. A link a constructor formed
+    /// retains the measure of the subtree it holds, and the walk reads it
+    /// instead of descending; a hand-built link is walked.
+    #[implements("FR-379-AC-8", "FR-418-AC-23", "FR-418-AC-24")]
     pub(super) fn graph_measure<E>(
         &self,
         funding: &mut Funding<'_, E>,
     ) -> Result<Measure, OperationError<E>> {
-        funding.poll()?;
-        let mut measure = self.node_measure(funding)?;
-        match self {
-            Self::Int(interval) => measure.add_bytes(interval_bytes(interval)),
-            Self::Rational(domain) => measure.add_bytes(rational_domain_bytes(domain)),
-            Self::Decimal(domain) => measure.add_bytes(decimal_type_bytes(domain)),
-            Self::Quantity(unit) => measure.add_bytes(unit.retained_bytes_funded(funding)?),
-            Self::CarriedQuantity(quantity) => {
-                measure.add_bytes(retained_arc_bytes::<CarriedQuantityType>());
-                measure.add_bytes(carried_quantity_bytes(quantity, funding)?);
-            }
-            Self::Enum(shape) => {
-                measure.add_bytes(retained_capacity_bytes::<crate::identity::VariantId>(
-                    shape.variants.capacity(),
-                ));
-                for variant in shape.variants() {
-                    funding.poll()?;
-                    measure.add_bytes(variant.retained_bytes());
+        let mut measure = Measure::default();
+        let mut pending = Worklist::new();
+        funding.push_pending(&mut pending, self)?;
+        while let Some(node) = pending.pop() {
+            funding.poll()?;
+            measure.absorb(&node.node_measure(funding)?);
+            match node {
+                Self::Int(interval) => measure.add_bytes(interval_bytes(interval)),
+                Self::Rational(domain) => measure.add_bytes(rational_domain_bytes(domain)),
+                Self::Decimal(domain) => measure.add_bytes(decimal_type_bytes(domain)),
+                Self::Quantity(unit) => measure.add_bytes(unit.retained_bytes_funded(funding)?),
+                Self::CarriedQuantity(quantity) => {
+                    measure.add_bytes(retained_arc_bytes::<CarriedQuantityType>());
+                    measure.add_bytes(carried_quantity_bytes(quantity, funding)?);
                 }
+                Self::Enum(shape) => {
+                    measure.add_bytes(retained_capacity_bytes::<crate::identity::VariantId>(
+                        shape.variants.capacity(),
+                    ));
+                    for variant in shape.variants() {
+                        funding.poll()?;
+                        measure.add_bytes(variant.retained_bytes());
+                    }
+                }
+                Self::Option(link) => {
+                    measure.add_bytes(retained_arc_bytes::<OptionType>());
+                    match link.recorded_measure() {
+                        Some(held) => measure.absorb(held),
+                        None => funding.push_pending(&mut pending, link.payload())?,
+                    }
+                }
+                Self::Composite(key) => measure.add_bytes(key.retained_bytes()),
+                Self::Collection(link) => {
+                    measure.add_bytes(retained_arc_bytes::<CollectionType>());
+                    match link.recorded_measure() {
+                        Some(held) => measure.absorb(held),
+                        None => funding.push_pending(&mut pending, link.element())?,
+                    }
+                }
+                Self::Map(link) => {
+                    measure.add_bytes(retained_arc_bytes::<MapType>());
+                    match link.recorded_measure() {
+                        Some(held) => measure.absorb(held),
+                        None => {
+                            funding.push_pending(&mut pending, link.key())?;
+                            funding.push_pending(&mut pending, link.values())?;
+                        }
+                    }
+                }
+                Self::BoundedQuantity(quantity) => {
+                    measure.add_bytes(retained_arc_bytes::<BoundedQuantityType>());
+                    measure.add_bytes(quantity_type_bytes(quantity, funding)?);
+                }
+                Self::Reference(reference) => measure.add_bytes(reference.retained_bytes()),
+                Self::Boolean
+                | Self::Integer
+                | Self::Float(_)
+                | Self::Text(_)
+                | Self::String
+                | Self::Bytes
+                | Self::JsonObject
+                | Self::ClockReference
+                | Self::Uuid
+                | Self::Timestamp
+                | Self::Population(_) => {}
             }
-            Self::Option(link) => {
-                measure.add_bytes(retained_arc_bytes::<ValueType>());
-                measure.absorb(link.measure());
-            }
-            Self::Composite(key) => measure.add_bytes(key.retained_bytes()),
-            Self::Collection(link) => {
-                measure.add_bytes(retained_arc_bytes::<CollectionType>());
-                measure.absorb(link.measure());
-            }
-            Self::Map(link) => {
-                measure.add_bytes(retained_arc_bytes::<MapType>());
-                measure.absorb(link.measure());
-            }
-            Self::BoundedQuantity(quantity) => {
-                measure.add_bytes(retained_arc_bytes::<BoundedQuantityType>());
-                measure.add_bytes(quantity_type_bytes(quantity, funding)?);
-            }
-            Self::Reference(reference) => measure.add_bytes(reference.retained_bytes()),
-            Self::Boolean
-            | Self::Integer
-            | Self::Float(_)
-            | Self::Text(_)
-            | Self::String
-            | Self::Bytes
-            | Self::JsonObject
-            | Self::ClockReference
-            | Self::Uuid
-            | Self::Timestamp
-            | Self::Population(_) => {}
         }
         Ok(measure)
     }

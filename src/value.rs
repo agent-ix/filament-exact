@@ -652,7 +652,7 @@ pub enum ValueType {
     /// An `Enum` type admitting exactly this inline variant set.
     Enum(EnumShape),
     /// `Option<T>`: `none` or a present `T`.
-    Option(crate::StorageBox<ValueType>),
+    Option(crate::StorageBox<OptionType>),
     /// The record, tuple or union declaration with this node key.
     Composite(NodeKey),
     /// A collection type `K<T>[min, max]`, or the unbounded `K<T>`.
@@ -670,6 +670,78 @@ pub enum ValueType {
     Population(Option<u64>),
 }
 
+/// The payload descriptor an option type's shared link holds. It reads as
+/// that payload type.
+pub struct OptionType {
+    payload: ValueType,
+    /// The measure of `payload`, recorded when a `ValueType` constructor
+    /// forms the shared link; a hand-built link leaves it unset and is
+    /// measured by walking the descriptor.
+    measure: Option<Measure>,
+}
+
+impl OptionType {
+    /// An option payload descriptor with no recorded measure.
+    pub fn new(payload: ValueType) -> Self {
+        Self {
+            payload,
+            measure: None,
+        }
+    }
+
+    /// The payload type.
+    pub fn payload(&self) -> &ValueType {
+        &self.payload
+    }
+
+    /// The payload type, for `ValueType`'s iterative walks to take in place.
+    pub(crate) fn payload_mut(&mut self) -> &mut ValueType {
+        &mut self.payload
+    }
+
+    pub(crate) fn recorded_measure(&self) -> Option<&Measure> {
+        self.measure.as_ref()
+    }
+}
+
+impl PartialEq for OptionType {
+    fn eq(&self, other: &Self) -> bool {
+        self.payload == other.payload
+    }
+}
+
+impl Eq for OptionType {}
+
+impl core::hash::Hash for OptionType {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.payload.hash(state);
+    }
+}
+
+impl fmt::Debug for OptionType {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.payload, formatter)
+    }
+}
+
+impl core::ops::Deref for OptionType {
+    type Target = ValueType;
+
+    fn deref(&self) -> &ValueType {
+        &self.payload
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for OptionType {
+    fn clone(&self) -> Self {
+        Self {
+            payload: self.payload.clone(),
+            measure: self.measure,
+        }
+    }
+}
+
 impl ValueType {
     /// Construct a collection type with its shared descriptor storage.
     pub fn collection(
@@ -681,8 +753,8 @@ impl ValueType {
             crate::scalar_funding::split((|| {
                 let measure = collection_type.element().graph_measure(context)?;
                 Ok(context
-                    .boxed(collection_type)
-                    .map(|link| Self::Collection(link.with_measure(measure)))?)
+                    .boxed(collection_type.with_measure(measure))
+                    .map(Self::Collection)?)
             })())
         })
     }
@@ -729,8 +801,8 @@ impl ValueType {
             crate::scalar_funding::split((|| {
                 let measure = map_type.link_measure(context)?;
                 Ok(context
-                    .boxed(map_type)
-                    .map(|link| Self::Map(link.with_measure(measure)))?)
+                    .boxed(map_type.with_measure(measure))
+                    .map(Self::Map)?)
             })())
         })
     }
@@ -744,9 +816,11 @@ impl ValueType {
         crate::value_funding::bounded(bounds, storage, |context| {
             crate::scalar_funding::split((|| {
                 let measure = payload.graph_measure(context)?;
-                Ok(context
-                    .boxed(payload)
-                    .map(|link| Self::Option(link.with_measure(measure)))?)
+                let link = OptionType {
+                    payload,
+                    measure: Some(measure),
+                };
+                Ok(context.boxed(link).map(Self::Option)?)
             })())
         })
     }
@@ -755,7 +829,9 @@ impl ValueType {
         let measure = crate::value_funding::permitting(|funding| {
             collection_type.element().graph_measure(funding)
         });
-        Self::Collection(crate::StorageBox::new(collection_type).with_measure(measure))
+        Self::Collection(crate::StorageBox::new(
+            collection_type.with_measure(measure),
+        ))
     }
     pub(crate) fn bounded_quantity_fixture(bounded: BoundedQuantityType) -> Self {
         Self::BoundedQuantity(crate::StorageBox::new(bounded))
@@ -765,11 +841,14 @@ impl ValueType {
     }
     pub(crate) fn map_fixture(map_type: MapType) -> Self {
         let measure = crate::value_funding::permitting(|funding| map_type.link_measure(funding));
-        Self::Map(crate::StorageBox::new(map_type).with_measure(measure))
+        Self::Map(crate::StorageBox::new(map_type.with_measure(measure)))
     }
     pub(crate) fn option_fixture(payload: Self) -> Self {
         let measure = crate::value_funding::permitting(|funding| payload.graph_measure(funding));
-        Self::Option(crate::StorageBox::new(payload).with_measure(measure))
+        Self::Option(crate::StorageBox::new(OptionType {
+            payload,
+            measure: Some(measure),
+        }))
     }
 
     /// Evaluate exact type membership with operand and traversal admission.
@@ -4258,6 +4337,64 @@ mod tests {
             })
         };
         assert_eq!(cost(nest(4)), cost(nest(1_000)));
+    }
+
+    /// A descriptor link built from public parts records no measure, so its
+    /// nested descriptor is walked: a wide decimal type inside it still
+    /// refuses under a narrower integer-bits bound and is charged storage.
+    #[trace("TC-909", "FR-418-AC-23", "FR-418-AC-24")]
+    #[test]
+    fn a_hand_built_link_is_measured_by_walking_its_descriptor() {
+        let loose = Bounds::new(deep_limits(), crate::Cancel::new());
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30);
+        let wide = DecimalType::new(
+            Integer::zero(),
+            Integer::from_big(num_bigint::BigInt::from(1_u8) << 200_u32),
+            0,
+            2,
+            crate::decimal::RoundingMode::Exact,
+        )
+        .unwrap();
+        let link = crate::StorageBox::admitted(
+            OptionType::new(ValueType::Decimal(wide)),
+            &loose,
+            &storage,
+        )
+        .expect("the link is admitted");
+        let hand_built = ValueType::Option(link);
+        let narrow = Bounds::new(
+            ValueLimits {
+                integer_bits: 100,
+                ..deep_limits()
+            },
+            crate::Cancel::new(),
+        );
+        let none = OptionValue::construct_admitted(hand_built.clone(), None, &loose, &storage)
+            .completed()
+            .expect("a none option is admitted");
+        let refused = from_admitted_slots(
+            NodeKey::fixture(7),
+            vec![FieldValue::Present(none)].into_boxed_slice(),
+            &narrow,
+            &storage,
+        );
+        assert!(matches!(
+            refused,
+            Outcome::Stopped(Stop::ValueLimit {
+                limit: LimitKind::IntegerBits,
+                ..
+            })
+        ));
+        let (_, bytes) = crate::value_funding::bounded(&loose, &storage, |funding| {
+            crate::scalar_funding::split(
+                hand_built
+                    .graph_measure(funding)
+                    .map(|measure| (0, measure.bytes()))
+                    .map_err(Into::into),
+            )
+        })
+        .unwrap();
+        assert!(bytes > core::mem::size_of::<ValueType>());
     }
 
     /// A bound a leaf deep in the record exceeds refuses the parent, however
