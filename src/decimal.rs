@@ -7,7 +7,8 @@
 //!
 //! Evaluation materializes and admits the placed result under its declared target.
 //! The placement typestate is internal; public callers obtain the completed
-//! decimal and optional loss through bounded `evaluate_decimal`.
+//! decimal and optional loss through bounded `evaluate_decimal` and
+//! `DecimalType::place`.
 //!
 //! ```
 //! use filament_exact::{Bounds, Cancel, Decimal, DecimalOperation, DecimalType, Integer, RoundingMode, StorageBudget, StorageClass, ValueLimits, evaluate_decimal};
@@ -1191,6 +1192,17 @@ fn evaluate<E>(
     }
     admit_retention(&placed, target, bounds, funding)?;
     let result = placed.retain_funded(target, funding)?;
+    check_result(&result, bounds, funding)?;
+    Ok(result)
+}
+
+/// Check the retained result's actual coefficient dimensions.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn check_result<E>(
+    result: &DecimalResult,
+    bounds: &Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<(), crate::scalar_funding::Failure<E>> {
     let coefficient = result.value().representation().coefficient();
     bounds.poll()?;
     bounds.check(LimitKind::IntegerBits, coefficient.magnitude_bits())?;
@@ -1199,7 +1211,7 @@ fn evaluate<E>(
         coefficient.decimal_digits_funded(funding)?,
     )?;
     bounds.check(LimitKind::ValueOccurrences, 1)?;
-    Ok(result)
+    Ok(())
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -1236,8 +1248,8 @@ fn place_rounded<E>(
 }
 
 /// An exact coefficient placed at scale `scale <= T` of some target, with its
-/// loss record: the engine's own intermediate and the payload of the public
-/// [`Placed`]/[`Admitted`] states, which bind it to its target.
+/// loss record: the engine's own intermediate and the payload of the
+/// `Placed` and `Admitted` states, which bind it to its target.
 #[derive(Debug)]
 struct Coefficient {
     coefficient: Integer,
@@ -1280,17 +1292,33 @@ impl DecimalType {
         })
     }
 
+    /// Place the exact `value` into this type: round it at the maximum scale
+    /// under this type's rounding mode and admit it by this type's
+    /// membership, returning the retained decimal at the maximum scale and
+    /// its loss record.
+    ///
+    /// The value's parts are admitted against `integer_bits` and the maximum
+    /// scale against `scale_expansion` before any placement work. Strict
+    /// `exact` refuses a nonzero discarded digit with `InexactDecimal`; a
+    /// placed value outside this type is refused `DecimalOutOfDomain`.
+    #[implements("FR-418-AC-30")]
+    pub fn place(
+        &self,
+        value: &Rational,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<DecimalResult, Stop> {
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split(place(value, self, bounds, funding))
+        })
+    }
+
     /// Decide how `value` is placed at this type's scale `T` under its
     /// rounding mode, without materializing a coefficient larger than the
     /// inputs. Strict `exact` refuses a nonzero discarded digit. The
     /// placement carries this type, so every later step reads the one
     /// target it was placed for.
     #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9")]
-    pub(crate) fn placement(&self, value: &Rational) -> Result<Placement, Refusal> {
-        crate::value_funding::permitting(|funding| self.placement_funded(value, funding))
-    }
-
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn placement_funded<E>(
         &self,
         value: &Rational,
@@ -1348,10 +1376,38 @@ impl DecimalType {
     }
 }
 
-/// A decided placement at its target's scale ([`DecimalType::placement`]),
-/// before its coefficient is sized and materialized.
+/// Place `value` into `target` after admitting its parts and the target's
+/// scale expansion, then check the retained result's dimensions.
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-30")]
+fn place<E>(
+    value: &Rational,
+    target: &DecimalType,
+    bounds: &Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<DecimalResult, crate::scalar_funding::Failure<E>> {
+    bounds.poll()?;
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new()
+            .size(LimitKind::IntegerBits, value.max_part_bits())
+            .size(LimitKind::ValueOccurrences, 1),
+        funding,
+    )?;
+    bounds.check(LimitKind::ScaleExpansion, u64::from(target.max_scale()))?;
+    let refused = |refusal| Stop::Semantic(crate::SemanticStop::Refused(refusal));
+    let placement = target.placement_funded(value, funding)?.map_err(refused)?;
+    let placed = placement.materialize_funded(funding)?.map_err(refused)?;
+    let admitted = placed.admit_funded(funding)?.map_err(refused)?;
+    admit_retention(&admitted.0.value, target, bounds, funding)?;
+    let result = admitted.retain_funded(funding)?;
+    check_result(&result, bounds, funding)?;
+    Ok(result)
+}
+
+/// A decided placement at its target's scale, before its coefficient is
+/// sized and materialized.
 #[derive(Debug)]
-pub struct Placement {
+struct Placement {
     target: DecimalType,
     placing: Placing,
 }
@@ -1365,12 +1421,7 @@ enum Placing {
 }
 
 impl Placement {
-    /// Materialize the placed coefficient after its sizes were charged.
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub(crate) fn materialize(self) -> Result<Placed, Refusal> {
-        crate::value_funding::permitting(|funding| self.materialize_funded(funding))
-    }
-
+    /// Materialize the placed coefficient after its sizes were admitted.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn materialize_funded<E>(
         self,
@@ -1394,9 +1445,9 @@ impl Placement {
 }
 
 /// A materialized placement, not yet admitted by its target's membership.
-/// Nothing can be retained from it: [`Placed::admit`] is the only way on.
+/// Nothing can be retained from it: admission is the only way on.
 #[derive(Debug)]
-pub struct Placed {
+struct Placed {
     target: DecimalType,
     value: Coefficient,
 }
@@ -1404,11 +1455,6 @@ pub struct Placed {
 impl Placed {
     /// Admit the placed value by its own target's QSpec-FR-140 membership, or
     /// refuse it `DecimalOutOfDomain`.
-    #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9")]
-    pub(crate) fn admit(self) -> Result<Admitted, Refusal> {
-        crate::value_funding::permitting(|funding| self.admit_funded(funding))
-    }
-
     #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9")]
     fn admit_funded<E>(
         self,
@@ -1424,15 +1470,10 @@ impl Placed {
 /// A placement its own target admitted: the only state that can be
 /// retained.
 #[derive(Debug)]
-pub struct Admitted(Placed);
+struct Admitted(Placed);
 
 impl Admitted {
     /// The completed result retaining `(v × 10^T, T)`.
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub(crate) fn retain(self) -> DecimalResult {
-        crate::value_funding::permitting(|funding| self.retain_funded(funding))
-    }
-
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn retain_funded<E>(
         self,
@@ -1440,13 +1481,6 @@ impl Admitted {
     ) -> Result<DecimalResult, crate::OperationError<E>> {
         let Placed { target, value } = self.0;
         value.retain_funded(&target, funding)
-    }
-
-    /// The coefficient and loss record of a scale-zero target, or `None`
-    /// when the target's scale is not zero.
-    pub(crate) fn into_integer(self) -> Option<(Integer, Option<DecimalLoss>)> {
-        let Placed { target, value } = self.0;
-        (target.max_scale == 0).then_some((value.coefficient, value.loss))
     }
 }
 
@@ -1972,70 +2006,32 @@ mod tests {
 
     /// QSpec-FR-142-AC-3: a placement is bound to its own
     /// target. `7/4` places exactly at `Decimal[0, 100; 0, 2]` (1.75 is
-    /// outside the declared `[0, 1.00]`), and the placement cannot be
-    /// retained unless admitted, so the out-of-domain value is refused
-    /// rather than retained. An admitted value retains at its own scale.
+    /// outside the declared `[0, 1.00]`), so the out-of-domain value is
+    /// refused rather than retained. An admitted value retains at its own
+    /// scale.
     #[trace("QSpec-TC-187", "QSpec-FR-142-AC-3")]
     #[test]
     fn placement_retains_only_what_its_own_target_admits() {
         let target =
             DecimalType::new(Integer::zero(), integer(100), 0, 2, RoundingMode::Exact).unwrap();
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30);
         let seven_quarters = Rational::new(integer(7), integer(4)).unwrap();
-        let placed = target
-            .placement(&seven_quarters)
-            .unwrap()
-            .materialize()
-            .unwrap();
         assert_eq!(
-            placed.admit().unwrap_err(),
-            Refusal::DecimalOutOfDomain {
+            target
+                .place(&seven_quarters, &generous_meter(), &storage)
+                .unwrap_err(),
+            Stop::Semantic(crate::SemanticStop::Refused(Refusal::DecimalOutOfDomain {
                 target: crate::StorageBox::new(target.clone())
-            }
+            }))
         );
 
         let half = Rational::new(integer(1), integer(2)).unwrap();
-        let result = target
-            .placement(&half)
-            .unwrap()
-            .materialize()
-            .unwrap()
-            .admit()
-            .unwrap()
-            .retain();
+        let result = target.place(&half, &generous_meter(), &storage).unwrap();
         assert_eq!(
             result.value().representation(),
             &DecimalRepresentation::new(integer(50), 2)
         );
         assert!(result.loss().is_none());
-    }
-
-    /// QSpec-FR-142-AC-3 (review M1): the integer view exists only for a
-    /// scale-zero target; an admitted placement at a nonzero scale has none.
-    #[trace("QSpec-TC-187", "QSpec-FR-142-AC-3")]
-    #[test]
-    fn into_integer_requires_a_scale_zero_target() {
-        let one = Rational::from_integer(Integer::one());
-        let admitted = |max_scale| {
-            DecimalType::new(
-                Integer::zero(),
-                integer(1_000),
-                0,
-                max_scale,
-                RoundingMode::Exact,
-            )
-            .unwrap()
-            .placement(&one)
-            .unwrap()
-            .materialize()
-            .unwrap()
-            .admit()
-            .unwrap()
-        };
-        assert_eq!(
-            admitted(0).into_integer().map(|(value, _)| value),
-            Some(Integer::one())
-        );
-        assert!(admitted(2).into_integer().is_none());
     }
 
     /// Every `RoundingMode` variant round-trips its source

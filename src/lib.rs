@@ -187,8 +187,8 @@ pub use collection::{
 };
 pub use comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 pub use decimal::{
-    evaluate_decimal, Admitted, Decimal, DecimalLoss, DecimalOperation, DecimalRepresentation,
-    DecimalResult, DecimalType, Placed, Placement, RoundingMode,
+    evaluate_decimal, Decimal, DecimalLoss, DecimalOperation, DecimalRepresentation, DecimalResult,
+    DecimalType, RoundingMode,
 };
 pub use decimal_membership::DecimalMembershipFailure;
 pub use division::{divide, modulo, DivisionMember, DivisionProfile};
