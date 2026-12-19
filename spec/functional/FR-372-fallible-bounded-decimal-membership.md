@@ -11,6 +11,8 @@ relationships:
 ---
 # FR-372: Fallible bounded Decimal supplied membership
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 When a consumer checks an already-constructed Decimal against a well-formed
@@ -23,10 +25,8 @@ nonmembership.
 
 - A borrowed `DecimalType` and borrowed `Decimal`, including its existing
   normalized coefficient `c` and scale `s`.
-- The caller's original borrowed `Cancel` handle.
-- The consumer's admitted magnitude-bit and scale-shift bounds, established
-  before the call as described below. These are qualification premises, not
-  newly selected numeric defaults or extra helper work allowances.
+- Immutable Bounds, containing the original cancellation handle and magnitude-bit and scale-expansion limits.
+- The live StorageBudget for temporary comparison scratch.
 
 ## Outputs
 
@@ -39,8 +39,7 @@ nonmembership.
 ### Membership and interface
 
 1. The kernel SHALL expose a fallible `DecimalType::try_contains` operation
-   borrowing the Decimal and original cancellation handle, with a completed
-   Boolean result or typed `DecimalMembershipFailure`. This operation SHALL
+   borrowing the Decimal, Bounds and StorageBudget, with a completed Boolean result or typed Stop. This operation SHALL
    leave both the type and Decimal representations unchanged.
 2. Completed membership SHALL conform to the authoritative Decimal value
    membership rule in [QSpec FR-140](ix://agent-ix/filament-specification/FR-140).
@@ -56,9 +55,7 @@ nonmembership.
 Let `lo` and `hi` denote the type's borrowed endpoint coefficients, and let
 `b = max(bits(c), bits(lo), bits(hi))`, with zero's magnitude bit length one.
 Let `k` denote the nonnegative coefficient-alignment shift requested by the
-authoritative membership rule on its scale-admissible path. The consumer establishes
-finite admitted maxima `B >= b` and `S >= k` for every operand and the actual
-shift, including both type endpoints. Define:
+authoritative membership rule on its scale-admissible path. The public entry checks the raw and normalized coefficient and both type endpoints against the supplied integer-bit bound, and checks the alignment shift against the supplied expansion bound. Each actual scratch block is admitted before growth. Define:
 
 | Measure | Bound and unit |
 | --- | --- |

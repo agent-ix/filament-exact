@@ -11,6 +11,8 @@ relationships:
 ---
 # FR-411: The kernel carries the undefined reason no-element as Undefined::NoElement
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 The `filament-exact` kernel SHALL provide `Undefined::NoElement`, the exact carrier of the FSpec undefined reason `no-element`: an index read `c[i]` whose index obligation is unmet, so the element it names does not exist (QSpec FR-144 "Indexing"). It is the value an evaluator returns as `Outcome::Undefined(Undefined::NoElement)` for such a read, so the reason has one typed spelling from the evaluator to FSL's outcome writer.
@@ -38,7 +40,7 @@ An evaluator runs an unlinked body directly in the kernel, which proves no index
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-411-AC-1 | `Undefined::NoElement` is a public unit variant; it is unequal to each of `DivisionByZero`, `IeeeNotFinite`, `EmptyReduction`, `NoneValue` and `SumOutOfDomain`, its clone equals it, and `Outcome::<i32>::Undefined(Undefined::NoElement)` is neither completed, refused nor incomplete. | Test (TC-959) |
+| FR-411-AC-1 | Undefined::NoElement is a public unit variant distinct from DivisionByZero, IeeeNotFinite, EmptyReduction, NoneValue and SumOutOfDomain. Its clone equals it and Outcome::Stopped(Stop::Semantic(SemanticStop::Undefined(NoElement))) has no completed value. | Test (TC-959) |
 | FR-411-AC-2 | Inspection of the crate shows that no kernel function returns `Undefined::NoElement`, that the variant carries no field, and that its doc comment names the FSpec reason `no-element` and the direct-kernel-evaluation condition. | Inspection (TC-959) |
 | FR-411-AC-3 | Inspection of the crate shows no string spelling of `Undefined::NoElement` and no second `Undefined` variant for an index read, so an out-of-range sequence index, an out-of-range ordered-set index and an absent map key share the one variant. | Inspection (TC-959) |
 

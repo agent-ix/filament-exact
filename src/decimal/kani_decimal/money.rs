@@ -20,7 +20,12 @@ fn arithmetic(operation: DecimalOperation<'_>, expected: i64) {
         max_scale: 2,
         rounding: RoundingMode::Exact,
     };
-    let actual = ManuallyDrop::new(evaluate_decimal(operation, &target, &mut meter()));
+    let actual = ManuallyDrop::new(evaluate_decimal(
+        operation,
+        &target,
+        &mut meter(),
+        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
+    ));
     match &*actual {
         Outcome::Completed(result) => {
             assert!(admit);
@@ -32,7 +37,9 @@ fn arithmetic(operation: DecimalOperation<'_>, expected: i64) {
             assert!(normalized.scale() == 0);
             assert!(coefficient(normalized.coefficient()) == Some(i128::from(expected / 100)));
         }
-        Outcome::Refused(Refusal::DecimalOutOfDomain { target }) => {
+        Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+            Refusal::DecimalOutOfDomain { target },
+        ))) => {
             assert!(!admit);
             assert!(coefficient(target.lower()) == Some(-1000));
             assert!(coefficient(target.upper()) == Some(i128::from(upper)));
@@ -48,9 +55,6 @@ fn arithmetic(operation: DecimalOperation<'_>, expected: i64) {
 macro_rules! dispatch {
     ($name:ident, $body:block) => {
         #[kani::proof]
-        #[kani::stub(crate::decimal::charge_operands, super::permit_operands)]
-        #[kani::stub(crate::decimal::charge_plan, super::permit_plan)]
-        #[kani::stub(crate::decimal::charge_retention, super::permit_retention)]
         #[kani::stub(crate::decimal::place_rounded, super::unexpected_rounding)]
         #[kani::stub(crate::integer::reserved::compare_magnitudes_reserved, unexpected_large_comparison)]
         #[kani::stub(crate::integer::reserved::limb_block, super::unexpected_limbs)]
@@ -83,7 +87,6 @@ dispatch!(negate, {
 });
 
 #[kani::proof]
-#[kani::stub(crate::numeric::charge_decimal_order, super::permit_order)]
 #[kani::stub(
     crate::decimal_membership::compare_shifted_funded,
     super::unexpected_alignment
@@ -96,6 +99,7 @@ fn compare() {
         crate::OrderingOperator::Less,
         crate::OrderedOperands::Decimals(&a, &b),
         &mut meter(),
+        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
     ));
     assert!(matches!(&*actual, Outcome::Completed(value) if *value == less));
     kani::cover!(less);

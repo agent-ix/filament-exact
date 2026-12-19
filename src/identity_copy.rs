@@ -10,6 +10,10 @@ use ix_trace_rs::implements;
 pub enum IdentityCopyError<PolicyRefusal> {
     /// The caller's original refusal, without conversion to an allocation error.
     Policy(PolicyRefusal),
+    /// The operation observed cancellation.
+    Cancelled(crate::CancelCause),
+    /// A live storage owner refused an allocation request.
+    Storage(crate::PhysicalStop),
     /// A representable native reservation was denied by the allocator.
     Allocation {
         /// The minimum additional payload bytes requested at that site.
@@ -51,15 +55,17 @@ pub(crate) fn retype<E>(
 ) -> IdentityCopyError<E> {
     match error {
         IdentityCopyError::Policy(never) => match never {},
+        IdentityCopyError::Cancelled(cause) => IdentityCopyError::Cancelled(cause),
+        IdentityCopyError::Storage(cause) => IdentityCopyError::Storage(cause),
         IdentityCopyError::Allocation { requested } => IdentityCopyError::Allocation { requested },
         IdentityCopyError::Capacity { requested } => IdentityCopyError::Capacity { requested },
     }
 }
 
 pub(crate) trait CopyControl<E> {
-    fn work(&mut self, units: u64) -> Result<(), IdentityCopyError<E>>;
+    fn poll(&mut self) -> Result<(), IdentityCopyError<E>>;
     fn block(&mut self, bytes: usize) -> Result<(), IdentityCopyError<E>>;
-    #[implements("FR-418-AC-11", "FR-418-AC-13")]
+    #[implements("FR-418-AC-13")]
     fn initialize_payload(
         &mut self,
         _retention: crate::ValueRetention,
@@ -67,8 +73,6 @@ pub(crate) trait CopyControl<E> {
     ) -> Result<(), IdentityCopyError<E>> {
         Ok(())
     }
-    /// Marks a completed native write in a test trace.
-    fn wrote(&mut self) {}
 }
 
 pub(crate) struct LegacyCopy<'a, E> {
@@ -78,7 +82,7 @@ pub(crate) struct LegacyCopy<'a, E> {
 
 impl<E> CopyControl<E> for LegacyCopy<'_, E> {
     #[implements("FR-418-AC-2", "FR-418-AC-6")]
-    fn work(&mut self, _: u64) -> Result<(), IdentityCopyError<E>> {
+    fn poll(&mut self) -> Result<(), IdentityCopyError<E>> {
         Ok(())
     }
 
@@ -93,11 +97,7 @@ impl<E> CopyControl<E> for LegacyCopy<'_, E> {
 }
 
 impl<E> CopyControl<E> for crate::value_funding::Funding<'_, E> {
-    fn wrote(&mut self) {
-        crate::value_funding::Funding::wrote(self);
-    }
-
-    #[implements("FR-418-AC-11", "FR-418-AC-13")]
+    #[implements("FR-418-AC-13")]
     fn initialize_payload(
         &mut self,
         retention: crate::ValueRetention,
@@ -106,8 +106,8 @@ impl<E> CopyControl<E> for crate::value_funding::Funding<'_, E> {
         self.initialize_payload(retention, bytes)
     }
     #[implements("FR-418-AC-2", "FR-418-AC-6")]
-    fn work(&mut self, units: u64) -> Result<(), IdentityCopyError<E>> {
-        self.work(units)
+    fn poll(&mut self) -> Result<(), IdentityCopyError<E>> {
+        self.poll()
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
@@ -145,9 +145,10 @@ pub(crate) fn copy_text_controlled<E>(
         control.block(requested)?;
         copy.try_reserve_exact(text.len())
             .map_err(|_| IdentityCopyError::Allocation { requested })?;
-        control.work(crate::length_amount(text.len()))?;
-        copy.push_str(text);
-        control.wrote();
+        for scalar in text.chars() {
+            control.poll()?;
+            copy.push(scalar);
+        }
     }
     Ok(copy)
 }
@@ -180,39 +181,5 @@ mod tests {
                 requested: max_count * element_size
             })
         );
-    }
-
-    #[cfg(feature = "funding-replay")]
-    #[trace("FR-419-AC-8")]
-    #[test]
-    fn copy_text_and_boxed_owners_keep_step_order_with_native_actions_marked() {
-        use crate::value_funding::{native_trace as trace, Funding};
-        use crate::ValueFundingRequest;
-
-        trace::start();
-        let mut gate = |request: ValueFundingRequest| {
-            trace::event(request);
-            Ok::<(), usize>(())
-        };
-        let mut funding = Funding::new(&mut gate);
-        let copy =
-            copy_text_controlled("copied text", &mut funding, crate::ValueRetention::Kept).unwrap();
-        assert_eq!(copy, "copied text");
-        let steps = trace::finish();
-        // Initialize, Reserve, allocate, Work, write.
-        assert_eq!(steps.len(), 5);
-        crate::funding_replay::assert_step_order(&steps, trace::class);
-
-        trace::start();
-        let mut gate = |request: ValueFundingRequest| {
-            trace::event(request);
-            Ok::<(), usize>(())
-        };
-        let mut funding = Funding::new(&mut gate);
-        funding.boxed(7_u64).unwrap();
-        let steps = trace::finish();
-        // A moved value: Work, Reserve, allocate; no Retain and no write.
-        assert_eq!(steps.len(), 3);
-        crate::funding_replay::assert_step_order(&steps, trace::class);
     }
 }

@@ -7,30 +7,85 @@ use super::operations::{
     NativeStop,
 };
 use super::{NativeDecimal, NativeDecimalType};
-use crate::accounting::Meter;
 use crate::decimal::{DecimalLoss, DecimalRepresentation, DecimalResult, DecimalType};
 use crate::integer::Integer;
 use crate::numeric::OrderingOperator;
 use crate::outcome::{Outcome, Stop, Undefined};
+use crate::Bounds;
 
 impl NativeDecimalType {
-    /// The owner's type of this declaration, outside the proof path.
-    pub fn to_decimal_type(&self) -> DecimalType {
-        DecimalType::new(
+    /// Materialize the declared native target under bounded admission.
+    pub fn to_decimal_type(
+        &self,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<DecimalType, Stop> {
+        DecimalType::from_bounds(
             Integer::from(self.lower),
             Integer::from(self.upper),
             u64::from(self.min_scale),
             u64::from(self.max_scale),
             self.rounding,
+            bounds,
+            storage,
+        )?
+        .map_err(|_| {
+            Stop::Semantic(crate::SemanticStop::Refused(
+                crate::Refusal::CheckedInvariant {
+                    cause: crate::CheckedInvariantCause::NativeIntegerCapacityBreach,
+                },
+            ))
+        })
+    }
+    /// The owner's type of this declaration, outside the proof path.
+    pub(crate) fn to_decimal_type_fixture(&self) -> DecimalType {
+        DecimalType::from_native_components(
+            self.lower,
+            self.upper,
+            self.min_scale,
+            self.max_scale,
+            self.rounding,
         )
-        .expect("a native type is a well-formed owner type")
     }
 }
 
 impl NativeDecimalLoss {
+    /// Materialize the native factored loss after checking its retained dimensions.
+    pub fn to_decimal_loss(
+        &self,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<DecimalLoss, Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                let rounded = Integer::from(self.rounded.coefficient);
+                let numerator = Integer::from(self.numerator);
+                let cofactor = Integer::from(self.cofactor);
+                bounds.check(
+                    crate::LimitKind::IntegerBits,
+                    rounded
+                        .magnitude_bits()
+                        .max(numerator.magnitude_bits())
+                        .max(cofactor.magnitude_bits()),
+                )?;
+                bounds.check(
+                    crate::LimitKind::DecimalDigits,
+                    rounded.decimal_digits_funded(context)?,
+                )?;
+                bounds.check(crate::LimitKind::ScaleExpansion, self.twos.max(self.fives))?;
+                Ok(DecimalLoss::from_factored(
+                    (numerator, cofactor),
+                    (self.twos, self.fives),
+                    DecimalRepresentation::new(rounded, self.rounded.scale),
+                    self.mode,
+                ))
+            })())
+        })
+    }
     /// The owner's `DecimalLoss`, equal under its `Eq` to the owner's own
     /// record for the same rounding step.
-    pub fn to_decimal_loss(&self) -> DecimalLoss {
+    pub(crate) fn to_decimal_loss_fixture(&self) -> DecimalLoss {
         DecimalLoss::from_factored(
             (Integer::from(self.numerator), Integer::from(self.cofactor)),
             (self.twos, self.fives),
@@ -41,27 +96,61 @@ impl NativeDecimalLoss {
 }
 
 impl NativeDecimalResult {
+    /// Materialize the retained decimal and optional exact loss under one live owner.
+    pub fn to_decimal_result(
+        &self,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<DecimalResult, Stop> {
+        let value = self.value.to_decimal(bounds, storage)?;
+        let loss = self
+            .loss
+            .as_ref()
+            .map(|loss| loss.to_decimal_loss(bounds, storage))
+            .transpose()?;
+        Ok(DecimalResult::from_parts(value, loss))
+    }
     /// The owner's `DecimalResult`: the retained pair and the loss record.
-    pub fn to_decimal_result(&self) -> DecimalResult {
+    pub(crate) fn to_decimal_result_fixture(&self) -> DecimalResult {
         DecimalResult::from_parts(
-            self.value.to_decimal(),
-            self.loss.as_ref().map(NativeDecimalLoss::to_decimal_loss),
+            self.value.to_decimal_fixture(),
+            self.loss
+                .as_ref()
+                .map(NativeDecimalLoss::to_decimal_loss_fixture),
         )
     }
 }
 
-/// Evaluate an admitted operation under the owner's charge schedule.
+/// Evaluate an admitted operation under the owner's admission schedule.
 pub fn evaluate_native_decimal(
     operation: AdmittedNativeDecimalOperation,
-    meter: &mut Meter,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Outcome<NativeDecimalResult> {
     let ty = operation.ty;
-    Outcome::from_stop(evaluate(operation, meter).map_err(|stop| match stop {
-        NativeStop::Incomplete(record) => Stop::Incomplete(record),
-        NativeStop::DivisionByZero => Stop::Undefined(Undefined::DivisionByZero),
-        NativeStop::Inexact => Stop::Refused(ty.to_decimal_type().inexact()),
-        NativeStop::OutOfDomain => Stop::Refused(ty.to_decimal_type().out_of_domain()),
-    }))
+    match evaluate(operation, bounds) {
+        Ok(result) => Outcome::Completed(result),
+        Err(NativeStop::Stop(stop)) => Outcome::Stopped(stop),
+        Err(NativeStop::DivisionByZero) => Outcome::Stopped(Stop::Semantic(
+            crate::SemanticStop::Undefined(Undefined::DivisionByZero),
+        )),
+        Err(NativeStop::Inexact) => Outcome::from_stop((|| {
+            let target =
+                crate::StorageBox::admitted(ty.to_decimal_type_fixture(), bounds, storage)?;
+            Err(Stop::Semantic(crate::SemanticStop::Refused(
+                crate::Refusal::InexactDecimal {
+                    target: crate::InexactTarget::Decimal(target),
+                },
+            )))
+        })()),
+        Err(NativeStop::OutOfDomain) => Outcome::from_stop((|| {
+            let target =
+                crate::StorageBox::admitted(ty.to_decimal_type_fixture(), bounds, storage)?;
+            Err(Stop::Semantic(crate::SemanticStop::Refused(
+                crate::Refusal::DecimalOutOfDomain { target },
+            )))
+        })()),
+    }
 }
 
 /// Order two carried Decimals by value under the owner's three-point
@@ -70,7 +159,7 @@ pub fn order_native_decimals(
     operator: OrderingOperator,
     left: NativeDecimal,
     right: NativeDecimal,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Outcome<bool> {
-    Outcome::from_stop(order(operator, left, right, meter).map_err(Stop::Incomplete))
+    Outcome::from_stop(order(operator, left, right, bounds))
 }

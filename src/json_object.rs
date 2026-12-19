@@ -22,8 +22,14 @@ pub enum JsonObjectError {
 /// through `from_json_text`, which parses and canonicalizes their text. Equal
 /// JSON values therefore have equal retained bytes regardless of
 /// object-member insertion order.
-#[derive(Eq, PartialEq)]
-pub struct JsonObject(String);
+pub struct JsonObject(String, Option<crate::StorageLease>);
+
+impl PartialEq for JsonObject {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+impl Eq for JsonObject {}
 
 impl fmt::Debug for JsonObject {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -31,10 +37,38 @@ impl fmt::Debug for JsonObject {
     }
 }
 
-impl Clone for JsonObject {
+impl JsonObject {
+    /// Copy the admitted payload under the caller's live owner and cancellation.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                bounds.check(
+                    crate::LimitKind::TextInputBytes,
+                    crate::length_amount(self.canonical_text().len()),
+                )?;
+                bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+                Ok(self.copy_funded(context)?)
+            })())
+        })
+    }
+}
+
+impl JsonObject {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn clone(&self) -> Self {
+    pub(crate) fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for JsonObject {
+    fn clone(&self) -> Self {
+        JsonObject::clone(self)
     }
 }
 impl JsonObject {
@@ -42,9 +76,10 @@ impl JsonObject {
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
+        let lease = funding.workspace(self.0.len(), 1)?;
         crate::identity_copy::copy_text_controlled(&self.0, funding, crate::ValueRetention::Kept)
-            .map(Self)
+            .map(|text| Self(text, lease))
     }
 
     /// Parse and canonicalize one JSON value.
@@ -55,32 +90,27 @@ impl JsonObject {
     /// [`JsonObjectError::Allocation`] if output storage cannot be reserved.
     #[cfg(feature = "json-object")]
     #[implements("FR-385-AC-8", "FR-385-AC-10")]
-    pub fn from_json_text(text: &str) -> Result<Self, JsonObjectError> {
-        let mut policy = |_| Ok::<(), core::convert::Infallible>(());
-        match Self::from_json_text_with_funding(text, &mut policy) {
-            Ok(result) => result,
-            Err(crate::ValueFundingError::Policy(never)) => match never {},
-            Err(
-                crate::ValueFundingError::Capacity { .. }
-                | crate::ValueFundingError::Allocation { .. },
-            ) => Err(JsonObjectError::Allocation),
-        }
-    }
-
-    /// Parse and canonicalize JSON using the original caller's mechanical policy.
-    /// Semantic invalid JSON is the inner refusal; no partial value is published.
-    ///
-    /// # Errors
-    /// The outer error retains the original policy refusal, impossible capacity,
-    /// or admitted native allocation failure. The inner error is invalid JSON.
-    #[cfg(feature = "json-object")]
-    #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10", "FR-418-AC-13")]
-    pub fn from_json_text_with_funding<E>(
+    pub fn from_json_text(
         text: &str,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Result<Self, JsonObjectError>, crate::ValueFundingError<E>> {
-        funded::construct(text, &mut crate::value_funding::Funding::new(before))
-            .map(|result| result.map(Self))
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                bounds.check(
+                    crate::LimitKind::TextInputBytes,
+                    crate::length_amount(text.len()),
+                )?;
+                bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+                let result = funded::construct(text, funding)?;
+                result
+                    .map(|output| Self(output.text, output.lease))
+                    .map_err(|error| {
+                        crate::Stop::Semantic(crate::SemanticStop::JsonObject(error)).into()
+                    })
+            })())
+        })
     }
 
     /// The canonical RFC 8785 spelling.
@@ -99,8 +129,6 @@ impl JsonObject {
 #[cfg(feature = "json-object")]
 mod funded;
 #[cfg(all(test, feature = "json-object"))]
-mod funding_tests;
-#[cfg(all(test, feature = "json-object"))]
 mod legacy_oracle;
 
 #[cfg(all(test, feature = "json-object"))]
@@ -113,16 +141,101 @@ mod tests {
     #[test]
     #[trace("FR-385-AC-8")]
     fn canonical_text_orders_keys_and_normalizes_json_spelling() {
-        let object = JsonObject::from_json_text(r#"{"":1,"𐀀":-0.0,"escaped":"/\n"}"#)
-            .expect("valid JSON value");
+        let object = JsonObject::from_json_text(
+            r#"{"":1,"𐀀":-0.0,"escaped":"/\n"}"#,
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: 8192,
+                    decimal_digits: 4096,
+                    scale_expansion: 4096,
+                    text_input_bytes: 16384,
+                    text_scalars: 8192,
+                    normalized_scalars: 8192,
+                    unit_edges: 1024,
+                    value_occurrences: 8192,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24),
+        )
+        .expect("valid JSON value");
         assert_eq!(object.canonical_text(), r#"{"escaped":"/\n","𐀀":0,"":1}"#);
         assert_eq!(
-            JsonObject::from_json_text("{").unwrap_err(),
-            JsonObjectError::InvalidJson
+            JsonObject::from_json_text(
+                "{",
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: 8192,
+                        decimal_digits: 4096,
+                        scale_expansion: 4096,
+                        text_input_bytes: 16384,
+                        text_scalars: 8192,
+                        normalized_scalars: 8192,
+                        unit_edges: 1024,
+                        value_occurrences: 8192
+                    },
+                    crate::Cancel::new()
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24)
+            )
+            .unwrap_err(),
+            crate::Stop::Semantic(crate::SemanticStop::JsonObject(
+                JsonObjectError::InvalidJson
+            ))
         );
         assert_eq!(
-            JsonObject::from_json_text(r#"{"a":1,"a":2}"#).unwrap_err(),
-            JsonObjectError::InvalidJson
+            JsonObject::from_json_text(
+                r#"{"a":1,"a":2}"#,
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: 8192,
+                        decimal_digits: 4096,
+                        scale_expansion: 4096,
+                        text_input_bytes: 16384,
+                        text_scalars: 8192,
+                        normalized_scalars: 8192,
+                        unit_edges: 1024,
+                        value_occurrences: 8192
+                    },
+                    crate::Cancel::new()
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24)
+            )
+            .unwrap_err(),
+            crate::Stop::Semantic(crate::SemanticStop::JsonObject(
+                JsonObjectError::InvalidJson
+            ))
         );
+    }
+    #[test]
+    #[trace("FR-385-AC-9", "FR-418-AC-15", "FR-418-AC-16")]
+    fn json_parser_workspace_releases_on_denial_and_owns_retained_text() {
+        let bounds = crate::Bounds::new(
+            crate::ValueLimits {
+                integer_bits: 8192,
+                decimal_digits: 4096,
+                scale_expansion: 4096,
+                text_input_bytes: 16384,
+                text_scalars: 8192,
+                normalized_scalars: 8192,
+                unit_edges: 1024,
+                value_occurrences: 8192,
+            },
+            crate::Cancel::new(),
+        );
+        let zero = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        assert!(matches!(
+            JsonObject::from_json_text("[1]", &bounds, &zero),
+            Err(crate::Stop::Physical(
+                crate::PhysicalStop::WorkspaceLimit { .. }
+            ))
+        ));
+        assert_eq!(zero.live(), 0);
+        let owner = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
+        let object = JsonObject::from_json_text(r#"{"b":1,"a":[2,3]}"#, &bounds, &owner).unwrap();
+        assert_eq!(object.canonical_text(), r#"{"a":[2,3],"b":1}"#);
+        assert!(owner.live() >= object.canonical_text().len() as u64);
+        drop(object);
+        assert_eq!(owner.live(), 0);
     }
 }

@@ -10,25 +10,22 @@ relationships:
 
 ## Description
 
-Verify FR-357-AC-1 to AC-7. It catches a `divide` that checks the unexposed member against the domain, that confuses a zero divisor with a refusal, that applies the wrong law to a negative operand, that overflows at `i64::MIN div -1`, or that charges the wrong points or amounts.
-
-Scope: FR-357-AC-1, FR-357-AC-2, FR-357-AC-3, FR-357-AC-4, FR-357-AC-5, FR-357-AC-6, FR-357-AC-7.
+Verify the surviving criteria of [FR-357](../functional/FR-357-single-member-integer-division.md) under the bounded-execution contract.
 
 ## Test Procedure
 
-1. Divide by zero under each profile and member.
-2. Evaluate `10 div 5` over `1..=10` and `-10 rem -1` over `-10..=5`.
-3. Under each profile, evaluate a quotient and a remainder outside a bounded domain, and read `Refusal::code()` and `Refusal::cause()`.
-4. Evaluate -7 by 2 and -7 by -2 under each profile, both members.
-5. Evaluate `i64::MIN div -1` over a domain holding 2^63, then quotient and remainder in a signed 64-bit domain.
-6. Read the admitted charge points and result units for a success, a refusal and a zero divisor, and divide with a result limit of 0.
-
-7. Through the public `modulo` API, compute `(7, 3)`, `(7, -3)`, `(-7, 3)` and `(-7, -3)` on fresh sufficiently funded meters in the mathematical domain. For each `DivisionProfile`, first call `divide`, then call `modulo` using the same generously limited meter and repeat the four sign pairs. Compare exact values, not only signs.
+- FR-357-AC-1. Given a zero divisor under any profile and either member, `divide` returns `Undefined(DivisionByZero)`.
+- FR-357-AC-2. Given `10 div y` over `1..=10` at `y = 5`, `divide` of the quotient returns 2; given `x rem -1` over `-10..=5` at `x = -10`, `divide` of the remainder returns 0.
+- FR-357-AC-3. Given a quotient outside the domain, `divide` refuses with cause `quotient-outside-domain`; given a remainder outside the domain, it refuses with `remainder-outside-domain`.
+- FR-357-AC-4. Given -7 and 2, truncating returns (-3, -1), floor (-4, 1) and Euclidean (-4, 1); given -7 and -2, truncating returns (3, -1), floor (3, -1) and Euclidean (4, 1).
+- FR-357-AC-5. Given `i64::MIN` and -1 under any profile, `divide` of the quotient returns 2^63 in a domain that holds it. In a signed 64-bit domain the quotient refuses with `quotient-outside-domain` and the remainder completes with 0.
+- FR-357-AC-6. Successful div/rem returns the selected exact member under fitting operand/result and workspace limits. A zero divisor returns the typed undefined stop after operand admission; a domain refusal preserves its exact target. A bound or physical failure exposes no partial result.
+- FR-357-AC-7. For dividend/divisor pairs `(7, 3)`, `(7, -3)`, `(-7, 3)` and `(-7, -3)`, public `modulo` in the mathematical domain completes to 1, 1, 2 and 2 respectively. Running a `divide` under each of Truncating, Floor and Euclidean before each `modulo` call does not change those results; `modulo` has no profile argument.
 
 ## Expected Results
 
-Steps 1 through 6 return the value or refusal named in their criteria. Step 7 returns 1, 1, 2 and 2 for the four sign pairs under every preceding division profile.
+The independent semantic controls in the procedure return the specified exact decisions, values or refusals. Where a case exercises size or storage admission, an admitted exact fit completes and the corresponding denied case returns its applicable typed stop, with no partial completed value and temporary reservations released.
 
 ## Status
 
-PR #9 adds executable Trace bindings for FR-357-AC-7. Run `quire matrix` for the current criterion-to-test mapping.
+Current evidence is identified by the executable trace bindings for the criteria above. The former cumulative accounting and notification assertions are retired.

@@ -20,28 +20,30 @@ impl CollectionValue {
             ),
             elements,
             occ: Integer::from(len + 1),
+            _storage: None,
             drop_frame: Some(Box::new(crate::drop_queue::DropFrame {
                 pending: ValueChildren::Empty,
                 next: None,
+                storage: None,
             })),
         }
     }
 }
 
-pub(super) fn meter() -> crate::Meter {
-    crate::Meter::new(crate::ScalarLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
-    })
+pub(super) fn meter() -> crate::Bounds {
+    crate::Bounds::new(
+        crate::ValueLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+        },
+        crate::Cancel::new(),
+    )
 }
 
 fn check<const N: usize>() {
@@ -76,7 +78,12 @@ fn prefix<const N: usize>(raw: &[i64; N], len: usize) {
     let mut funding = meter();
     // Retain both owners through the assertions. Recursive cleanup is outside
     // the constructor agreement claim.
-    let public = ManuallyDrop::new(from_admitted_small_ints(ty, &raw[..len], &mut funding));
+    let public = ManuallyDrop::new(from_admitted_small_ints(
+        ty,
+        &raw[..len],
+        &mut funding,
+        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
+    ));
     let input = ManuallyDrop::new(CollectionValue::kani_integer_sequence(raw, len));
     let Ok(Outcome::Completed(Value::Collection(actual))) = &*public else {
         panic!("the public constructor must complete")

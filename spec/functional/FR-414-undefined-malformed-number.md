@@ -9,6 +9,8 @@ relationships:
 ---
 # FR-414: The kernel carries the undefined reason malformed-number as Undefined::MalformedNumber
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 The `filament-exact` kernel SHALL provide `Undefined::MalformedNumber`, the exact carrier of the FSpec undefined reason `malformed-number`: a text-to-number `convert<T>(e)` whose operand is not a number in the production of `T`'s kind, the empty text included (FSpec FR-478 "Number grammar"). It is the value an evaluator returns as `Outcome::Undefined(Undefined::MalformedNumber)` for such a conversion, so the reason has one typed spelling from the evaluator to FSL's outcome writer.
@@ -36,7 +38,7 @@ A model holds an amount typed into a form field as text, and a claim converts it
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-414-AC-1 | `Undefined::MalformedNumber` is a public unit variant; it is unequal to each of `DivisionByZero`, `IeeeNotFinite`, `EmptyReduction`, `NoneValue`, `NoElement` and `SumOutOfDomain`, its clone equals it, and `Outcome::<i32>::Undefined(Undefined::MalformedNumber)` is neither completed, refused nor incomplete. | Test (TC-962) |
+| FR-414-AC-1 | Undefined::MalformedNumber is a public unit variant distinct from DivisionByZero, IeeeNotFinite, EmptyReduction, NoneValue, NoElement and SumOutOfDomain. Its clone equals it and the typed undefined stop has no completed value. | Test (TC-962) |
 | FR-414-AC-2 | Inspection of the crate shows that the variant carries no field and that its doc comment names the FSpec reason `malformed-number` and the text-to-number condition. | Inspection (TC-962) |
 | FR-414-AC-3 | Inspection of the crate shows no string spelling of `Undefined::MalformedNumber` and no second `Undefined` variant for a text that is not a number, so every target kind and every grammar defect share the one variant. | Inspection (TC-962) |
 

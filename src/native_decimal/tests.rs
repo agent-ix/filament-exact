@@ -84,7 +84,7 @@ fn references_agree_with_the_owner_route_over_the_grid() {
                             assert_eq!(retained.coefficient(), coefficient);
                             assert_eq!(retained.scale(), scale);
                             assert_eq!(
-                                retained.to_decimal().representation(),
+                                retained.to_decimal_fixture().representation(),
                                 decimal.representation()
                             );
                         }
@@ -122,7 +122,7 @@ fn membership_is_judged_on_the_normalized_pair_even_for_a_retained_pair() {
         RoundingMode::Exact,
     )
     .unwrap();
-    assert!(owner.contains(&retained.to_decimal()));
+    assert!(owner.contains(&retained.to_decimal_fixture()));
     assert!(ty.admits(&retained));
     assert!(NativeDecimal::from_bindings(&ty, 100, 2).is_ok());
     assert!(!ty.admits(&NativeDecimal::from_retained(1, 2)));

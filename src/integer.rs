@@ -55,6 +55,38 @@ pub enum IntegerCopyError {
     },
 }
 
+/// An admitted canonical decimal spelling whose output lease follows the text.
+pub struct DecimalText {
+    text: String,
+    _storage: crate::StorageLease,
+}
+
+impl DecimalText {
+    /// The canonical spelling.
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+}
+
+impl core::ops::Deref for DecimalText {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for DecimalText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl fmt::Debug for DecimalText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.text.fmt(formatter)
+    }
+}
+
 /// Refusal to render an integer as bounded canonical decimal text.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum IntegerDecimalError {
@@ -85,14 +117,7 @@ pub enum IntegerDecimalError {
 /// multiply-add or append, and output digit, plus one setup unit. Implementations can poll their
 /// cancellation handle at these admission points and retain the precise cause
 /// of a denial. The enclosing consumer admits the source's scalar bit size.
-pub trait IntegerDecimalBudget: crate::Reservation {
-    /// Admit `units` of conversion work before performing it.
-    ///
-    /// # Errors
-    ///
-    /// [`crate::ReservationDenied`] when work or cancellation denies admission.
-    fn work(&mut self, units: u64) -> Result<(), crate::ReservationDenied>;
-}
+pub(crate) trait IntegerDecimalBudget: crate::Reservation {}
 
 /// A budgeted decimal conversion was denied by its caller or by the decimal
 /// output's byte bound or allocator.
@@ -109,13 +134,13 @@ pub enum IntegerDecimalBudgetError {
 trait DecimalControl {
     type Error: From<IntegerDecimalError>;
 
-    fn work(&mut self, units: u64) -> Result<(), Self::Error>;
+    fn poll(&mut self) -> Result<(), Self::Error>;
     fn reserve(&mut self, additional: usize, capacity: usize) -> Result<(), Self::Error>;
-    #[implements("FR-418-AC-11")]
+
     fn initialize_integer(&mut self, _previous: usize, _limbs: usize) -> Result<(), Self::Error> {
         Ok(())
     }
-    #[implements("FR-418-AC-11")]
+
     fn initialize_payload(
         &mut self,
         _retention: crate::ValueRetention,
@@ -133,7 +158,7 @@ trait DecimalControl {
 }
 
 struct FundedDecimal<'a, 'p, E>(&'a mut crate::value_funding::Funding<'p, E>);
-struct DecimalFundingFailure<E>(crate::ValueFundingError<E>);
+struct DecimalFundingFailure<E>(crate::OperationError<E>);
 impl<E> From<IntegerDecimalError> for DecimalFundingFailure<E> {
     #[implements("FR-418-AC-4", "FR-418-AC-9")]
     fn from(error: IntegerDecimalError) -> Self {
@@ -156,13 +181,13 @@ impl<E> From<IntegerDecimalError> for DecimalFundingFailure<E> {
 }
 impl<E> DecimalControl for FundedDecimal<'_, '_, E> {
     type Error = DecimalFundingFailure<E>;
-    #[implements("FR-418-AC-11")]
+
     fn initialize_integer(&mut self, previous: usize, limbs: usize) -> Result<(), Self::Error> {
         self.0
             .initialize_integer(previous, limbs)
             .map_err(DecimalFundingFailure)
     }
-    #[implements("FR-418-AC-11")]
+
     fn initialize_payload(
         &mut self,
         retention: crate::ValueRetention,
@@ -173,8 +198,8 @@ impl<E> DecimalControl for FundedDecimal<'_, '_, E> {
             .map_err(DecimalFundingFailure)
     }
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    fn work(&mut self, units: u64) -> Result<(), Self::Error> {
-        self.0.work(units).map_err(DecimalFundingFailure)
+    fn poll(&mut self) -> Result<(), Self::Error> {
+        self.0.poll().map_err(DecimalFundingFailure)
     }
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn reserve(&mut self, _: usize, capacity: usize) -> Result<(), Self::Error> {
@@ -198,7 +223,7 @@ struct LegacyDecimal<'a, F>(&'a mut F);
 impl<F: FnMut(usize) -> Result<(), IntegerDecimalError>> DecimalControl for LegacyDecimal<'_, F> {
     type Error = IntegerDecimalError;
 
-    fn work(&mut self, _units: u64) -> Result<(), Self::Error> {
+    fn poll(&mut self) -> Result<(), Self::Error> {
         Ok(())
     }
 
@@ -212,13 +237,12 @@ struct BudgetedDecimal<'a, B: ?Sized>(&'a mut B);
 impl<B: IntegerDecimalBudget + ?Sized> DecimalControl for BudgetedDecimal<'_, B> {
     type Error = IntegerDecimalBudgetError;
 
-    #[implements("FR-418-AC-11")]
     fn initialize_integer(&mut self, previous: usize, limbs: usize) -> Result<(), Self::Error> {
         self.0
             .initialize_integer(previous, limbs)
             .map_err(|_| IntegerDecimalBudgetError::Denied)
     }
-    #[implements("FR-418-AC-11")]
+
     fn initialize_payload(
         &mut self,
         retention: crate::ValueRetention,
@@ -228,10 +252,8 @@ impl<B: IntegerDecimalBudget + ?Sized> DecimalControl for BudgetedDecimal<'_, B>
             .initialize_payload(retention, bytes)
             .map_err(|_| IntegerDecimalBudgetError::Denied)
     }
-    fn work(&mut self, units: u64) -> Result<(), Self::Error> {
-        self.0
-            .work(units)
-            .map_err(|_| IntegerDecimalBudgetError::Denied)
+    fn poll(&mut self) -> Result<(), Self::Error> {
+        self.0.poll().map_err(|_| IntegerDecimalBudgetError::Denied)
     }
 
     fn reserve(&mut self, _additional: usize, capacity: usize) -> Result<(), Self::Error> {
@@ -284,22 +306,22 @@ fn decimal_length(
 const DECIMAL_CHUNK_BASE: u64 = 1_000_000_000;
 const BINARY_LIMB_BASE: u64 = 1_u64 << 32;
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn append_binary_limb<C: DecimalControl>(
     chunks: &mut Vec<u32>,
     limb: u32,
     control: &mut C,
 ) -> Result<(), C::Error> {
-    control.work(1)?;
+    control.poll()?;
     let mut carry = u64::from(limb);
     for chunk in chunks.iter_mut() {
-        control.work(1)?;
+        control.poll()?;
         let value = u64::from(*chunk) * BINARY_LIMB_BASE + carry;
         *chunk = (value % DECIMAL_CHUNK_BASE) as u32;
         carry = value / DECIMAL_CHUNK_BASE;
     }
     while carry != 0 {
-        control.work(1)?;
+        control.poll()?;
         // One new initialized radix chunk; an existing prefix is only moved.
         control.initialize_integer(chunks.len(), 1)?;
         if chunks.len() == chunks.capacity() {
@@ -336,7 +358,7 @@ fn write_decimal_chunk(output: &mut String, mut chunk: u32, width: usize) {
     }
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn reserve_decimal_output<C: DecimalControl>(
     output: &mut String,
     required: usize,
@@ -369,11 +391,12 @@ enum IntegerRepr {
     LargeDigits {
         sign: Sign,
         limbs: Vec<u32>,
+        _storage: Option<crate::StorageLease>,
         cache: once_cell::race::OnceBox<BigInt>,
     },
 }
 
-mod reserved;
+pub(crate) mod reserved;
 
 pub use reserved::{IntegerParseError, IntegerReserveError};
 
@@ -401,6 +424,7 @@ impl Integer {
                 Self(IntegerRepr::LargeDigits {
                     sign,
                     limbs,
+                    _storage: None,
                     cache: once_cell::race::OnceBox::new(),
                 })
             }
@@ -408,7 +432,7 @@ impl Integer {
     }
 
     /// Copy this integer into separately owned storage, refusing a failed reservation.
-    pub fn try_clone(&self) -> Result<Self, IntegerCopyError> {
+    pub(crate) fn try_clone(&self) -> Result<Self, IntegerCopyError> {
         self.try_clone_with(&mut |_| Ok(()))
     }
 
@@ -418,19 +442,45 @@ impl Integer {
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
     ) -> Result<Self, crate::IntegerReserveError> {
-        self.try_clone_with_budget_using(budget, Integer::try_clone)
+        budget.poll()?;
+        budget.initialize_integer(0, self.magnitude().as_slice().len().max(1))?;
+        match &self.0 {
+            IntegerRepr::Small64 { value, .. } => Ok(Self::small64(*value)),
+            IntegerRepr::Small128 { value, .. } => Ok(Self::small128(*value)),
+            IntegerRepr::LargeDigits { sign, limbs, .. } => {
+                let requested = limbs.len().checked_mul(core::mem::size_of::<u32>()).ok_or(
+                    crate::IntegerReserveError::Allocation {
+                        requested: usize::MAX,
+                    },
+                )?;
+                let lease = budget.reserve_block(requested)?;
+                let mut copied = Vec::new();
+                copied
+                    .try_reserve_exact(limbs.len())
+                    .map_err(|_| crate::IntegerReserveError::Allocation { requested })?;
+                for limb in limbs {
+                    budget.poll()?;
+                    copied.push(*limb);
+                }
+                Ok(Self(IntegerRepr::LargeDigits {
+                    sign: *sign,
+                    limbs: copied,
+                    _storage: lease,
+                    cache: once_cell::race::OnceBox::new(),
+                }))
+            }
+        }
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[cfg(test)]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn try_clone_with_budget_using(
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
         copy: impl FnOnce(&Self) -> Result<Self, IntegerCopyError>,
     ) -> Result<Self, crate::IntegerReserveError> {
         budget
-            .work(crate::length_amount(
-                self.magnitude().as_slice().len().max(1),
-            ))
+            .poll()
             .map_err(|_| crate::IntegerReserveError::Denied)?;
         let requested = self.copy_footprint().bytes;
         if requested == usize::MAX {
@@ -523,30 +573,60 @@ impl Integer {
         Ok(Self(IntegerRepr::LargeDigits {
             sign,
             limbs: copy,
+            _storage: None,
             cache: once_cell::race::OnceBox::new(),
         }))
     }
 
-    /// Render canonical decimal text within `max_bytes`, with typed size and
-    /// storage refusals. The source and its lazy image cache remain unchanged.
-    ///
-    /// ```
-    /// use filament_exact::{Integer, IntegerCopyError, IntegerDecimalError};
-    /// let original = Integer::from(42_i64);
-    /// let copied = original.try_clone();
-    /// match copied {
-    ///     Ok(value) => assert_eq!(value, original),
-    ///     Err(IntegerCopyError::Allocation { requested }) => assert!(requested > 0),
-    /// }
-    /// match original.try_to_decimal_string(2) {
-    ///     Ok(text) => assert_eq!(text, "42"),
-    ///     Err(IntegerDecimalError::Allocation { requested }) => assert!(requested > 0),
-    ///     Err(IntegerDecimalError::ByteLimit { required, limit }) => assert!(required > limit),
-    ///     Err(IntegerDecimalError::OutputSizeOverflow) => panic!("small text fits usize"),
-    /// }
-    /// ```
-    pub fn try_to_decimal_string(&self, max_bytes: usize) -> Result<String, IntegerDecimalError> {
+    /// Render canonical decimal spelling within an explicit output byte bound.
+    pub(crate) fn try_to_decimal_string(
+        &self,
+        max_bytes: usize,
+    ) -> Result<String, IntegerDecimalError> {
         self.try_to_decimal_string_with(max_bytes, &mut |_| Ok(()))
+    }
+
+    /// Render the canonical decimal spelling with bounded source and output.
+    pub fn to_decimal_text(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<DecimalText, crate::Stop> {
+        bounds.poll()?;
+        bounds.check(crate::LimitKind::IntegerBits, self.magnitude_bits())?;
+        let mut budget = crate::reservation::BoundedReservation::new(bounds, storage);
+        let max = usize::try_from(bounds.limits().text_input_bytes).unwrap_or(usize::MAX);
+        let result = self.try_to_decimal_string_with_budget(max, &mut budget);
+        match result {
+            Ok(value) => {
+                let lease = budget.transfer_output(value.capacity())?;
+                Ok(DecimalText {
+                    text: value,
+                    _storage: lease,
+                })
+            }
+            Err(IntegerDecimalBudgetError::Denied) => {
+                budget.finish(Err(IntegerReserveError::Denied))
+            }
+            Err(IntegerDecimalBudgetError::Decimal(IntegerDecimalError::Allocation {
+                requested,
+            })) => budget.finish(Err(IntegerReserveError::Allocation { requested })),
+            Err(IntegerDecimalBudgetError::Decimal(IntegerDecimalError::ByteLimit {
+                required,
+                ..
+            })) => {
+                bounds.check_needed(
+                    crate::LimitKind::TextInputBytes,
+                    crate::Needed::from_size(required as u128),
+                )?;
+                unreachable!("decimal output exceeded its checked byte bound")
+            }
+            Err(IntegerDecimalBudgetError::Decimal(IntegerDecimalError::OutputSizeOverflow)) => {
+                Err(crate::Stop::Physical(crate::PhysicalStop::Capacity {
+                    requested: crate::Needed::Unrepresentable,
+                }))
+            }
+        }
     }
 
     /// Render the same canonical decimal text as [`Self::try_to_decimal_string`],
@@ -561,7 +641,7 @@ impl Integer {
     ///
     /// [`IntegerDecimalBudgetError::Denied`] preserves a caller denial separately
     /// from decimal byte bounds, size overflow and failed actual allocations.
-    pub fn try_to_decimal_string_with_budget(
+    pub(crate) fn try_to_decimal_string_with_budget(
         &self,
         max_bytes: usize,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
@@ -577,7 +657,7 @@ impl Integer {
         self.decimal_string(max_bytes, &mut LegacyDecimal(before_reserve))
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn decimal_string<C: DecimalControl>(
         &self,
         max_bytes: usize,
@@ -596,13 +676,13 @@ impl Integer {
         let mut output = String::new();
         reserve_decimal_output(&mut output, required, control)?;
         if negative {
-            control.work(1)?;
+            control.poll()?;
             output.push('-');
         }
-        control.work(highest_digits as u64)?;
+        control.poll()?;
         write_decimal_chunk(&mut output, highest, highest_digits);
         for chunk in chunks.iter().rev().skip(1) {
-            control.work(9)?;
+            control.poll()?;
             write_decimal_chunk(&mut output, *chunk, 9);
         }
         Ok(output)
@@ -610,7 +690,7 @@ impl Integer {
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn decimal_chunks<C: DecimalControl>(&self, control: &mut C) -> Result<Vec<u32>, C::Error> {
-        control.work(1)?;
+        control.poll()?;
         let mut chunks = Vec::new();
         match &self.0 {
             IntegerRepr::Small64 { value, .. } => {
@@ -652,10 +732,10 @@ impl Integer {
     pub(crate) fn decimal_digits_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<u64, crate::ValueFundingError<E>> {
+    ) -> Result<u64, crate::OperationError<E>> {
         let mut control = FundedDecimal(funding);
         let chunks = self.decimal_chunks(&mut control).map_err(|error| error.0)?;
-        control.0.work(1)?;
+        control.0.poll()?;
         let highest = chunks.last().copied().unwrap_or(0);
         let highest_digits = if highest == 0 {
             1
@@ -682,17 +762,25 @@ impl Default for Integer {
     }
 }
 
-impl Clone for Integer {
-    fn clone(&self) -> Self {
+impl Integer {
+    pub(crate) fn clone(&self) -> Self {
         match &self.0 {
             IntegerRepr::Small64 { value, .. } => Self::small64(*value),
             IntegerRepr::Small128 { value, .. } => Self::small128(*value),
             IntegerRepr::LargeDigits { sign, limbs, .. } => Self(IntegerRepr::LargeDigits {
                 sign: *sign,
                 limbs: limbs.clone(),
+                _storage: None,
                 cache: once_cell::race::OnceBox::new(),
             }),
         }
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for Integer {
+    fn clone(&self) -> Self {
+        Integer::clone(self)
     }
 }
 
@@ -710,29 +798,41 @@ impl PartialOrd for Integer {
 impl Ord for Integer {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+        {
+            let negative = self.is_negative();
+            if negative != other.is_negative() {
+                return if negative {
+                    core::cmp::Ordering::Less
+                } else {
+                    core::cmp::Ordering::Greater
+                };
+            }
+            let (left, right) = (self.magnitude(), other.magnitude());
+            let (left, right) = (left.as_slice(), right.as_slice());
+            let order = left
+                .len()
+                .cmp(&right.len())
+                .then_with(|| left.iter().rev().cmp(right.iter().rev()));
+            if negative {
+                order.reverse()
+            } else {
+                order
+            }
+        }
     }
 }
 
 impl Integer {
     /// Borrowed native integer order through the caller's original mechanical
-    /// capability, without semantic Meter charges or a synthetic Value.
-    #[implements("FR-418-AC-2", "FR-418-AC-6")]
-    pub fn compare_with_funding<E>(
-        &self,
-        other: &Self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
-        self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
-    }
+    /// capability, without a semantic size admission or a synthetic Value.
 
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+    ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
+        funding.poll()?;
         let negative = self.is_negative();
         if negative != other.is_negative() {
             return Ok(if negative {
@@ -746,7 +846,7 @@ impl Integer {
         let mut order = a.len().cmp(&b.len());
         if order.is_eq() {
             for (a, b) in a.iter().rev().zip(b.iter().rev()) {
-                funding.work(1)?;
+                funding.poll()?;
                 order = a.cmp(b);
                 if order.is_ne() {
                     break;
@@ -759,7 +859,8 @@ impl Integer {
 
 impl Hash for Integer {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.as_big().hash(state);
+        self.is_negative().hash(state);
+        self.magnitude().as_slice().hash(state);
     }
 }
 
@@ -805,10 +906,25 @@ impl Iterator for MagnitudeLimbs<'_> {
 }
 impl fmt::Debug for Integer {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_tuple("Integer")
-            .field(self.as_big())
-            .finish()
+        if let Some(value) = self.native() {
+            formatter.debug_tuple("Integer").field(&value).finish()
+        } else {
+            #[cfg(any(test, kani))]
+            {
+                return formatter
+                    .debug_tuple("Integer")
+                    .field(self.as_big())
+                    .finish();
+            }
+            #[cfg(not(any(test, kani)))]
+            {
+                formatter
+                    .debug_struct("Integer")
+                    .field("negative", &self.is_negative())
+                    .field("magnitude_bits", &self.magnitude_bits())
+                    .finish()
+            }
+        }
     }
 }
 
@@ -817,36 +933,16 @@ impl fmt::Debug for Integer {
 /// Trace: FR-374-AC-2
 ///
 /// Copying the token preserves the borrow and never clones its integer.
-/// External callers obtain it through `TryFrom<&Integer>` and can reuse one
-/// admitted token across all three division helpers:
+/// External callers obtain it through TryFrom<&Integer>. The token borrows
+/// its referent and rejects zero; public division takes immutable Bounds and
+/// a live storage owner.
 ///
 /// ```
 /// use filament_exact::{Integer, NonZeroInteger};
 /// let divisor = Integer::from(2_i64);
 /// let token = NonZeroInteger::try_from(&divisor).unwrap();
-/// assert_eq!(Integer::from(6_i64).exact_div(token), Integer::from(3_i64));
-/// assert_eq!(Integer::from(7_i64).div_rem_truncating(token), (Integer::from(3_i64), Integer::from(1_i64)));
-/// assert_eq!(Integer::from(-7_i64).div_mod_floor(token), (Integer::from(-4_i64), Integer::from(1_i64)));
-/// ```
-///
-/// Plain integer borrows cannot be passed to any division helper:
-///
-/// ```compile_fail,E0308
-/// use filament_exact::Integer;
-/// let two = Integer::from(2_i64);
-/// Integer::one().exact_div(&two);
-/// ```
-///
-/// ```compile_fail,E0308
-/// use filament_exact::Integer;
-/// let two = Integer::from(2_i64);
-/// Integer::one().div_rem_truncating(&two);
-/// ```
-///
-/// ```compile_fail,E0308
-/// use filament_exact::Integer;
-/// let two = Integer::from(2_i64);
-/// Integer::one().div_mod_floor(&two);
+/// assert_eq!(token.get(), &divisor);
+/// assert!(NonZeroInteger::try_from(&Integer::zero()).is_err());
 /// ```
 ///
 /// The referent is private, immutable and cannot outlive its owner:
@@ -959,7 +1055,7 @@ impl Integer {
         }
     }
 
-    /// `bits(x)` from `filament.value.accounting/v1`: the magnitude bit length,
+    /// `bits(x)` from `bounded execution`: the magnitude bit length,
     /// where zero has length one.
     pub fn magnitude_bits(&self) -> u64 {
         match &self.0 {
@@ -969,23 +1065,16 @@ impl Integer {
             IntegerRepr::Small128 { value, .. } => {
                 u64::from((128 - value.unsigned_abs().leading_zeros()).max(1))
             }
-            IntegerRepr::LargeDigits { limbs, .. } => {
-                let used = limbs
-                    .iter()
-                    .rposition(|limb| *limb != 0)
-                    .map_or(0, |at| at + 1);
-                match limbs[..used].last() {
-                    Some(top) => (used as u64 - 1) * 32 + u64::from(32 - top.leading_zeros()),
-                    None => 1,
-                }
-            }
+            IntegerRepr::LargeDigits { limbs, .. } => limbs.last().map_or(1, |top| {
+                (limbs.len() as u64 - 1) * 32 + u64::from(32 - top.leading_zeros())
+            }),
         }
     }
 
-    /// `digits(x)` from `filament.value.accounting/v1`: the base-ten magnitude
+    /// `digits(x)` from `bounded execution`: the base-ten magnitude
     /// digit count, where zero has one digit.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub fn decimal_digits(&self) -> u64 {
+    pub(crate) fn decimal_digits(&self) -> u64 {
         crate::value_funding::permitting(|funding| self.decimal_digits_funded(funding))
     }
 
@@ -1035,20 +1124,14 @@ impl Integer {
 
     /// The magnitude `|self|`.
     #[implements("FR-396-AC-9")]
-    pub fn abs(&self) -> Self {
+    pub(crate) fn abs(&self) -> Self {
         self.abs_unlimited()
-    }
-
-    /// `self^|exponent|`. Callers bound the result size before calling.
-    #[implements("FR-396-AC-10")]
-    pub fn pow(&self, exponent: &Self) -> Self {
-        self.pow_unlimited(exponent)
     }
 
     /// `(self / 2^k, k)` for the greatest `k <= limit` with `2^k | self`.
     /// Zero has no greatest such `k` and is returned with `k = 0`.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub fn split_factor_two(&self, limit: u64) -> (Self, u64) {
+    pub(crate) fn split_factor_two(&self, limit: u64) -> (Self, u64) {
         crate::value_funding::permitting(|funding| {
             self.split_factor_prime_funded(2, limit, funding)
         })
@@ -1064,24 +1147,24 @@ impl Integer {
         prime: u32,
         limit: u64,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<(Self, u64), crate::ValueFundingError<E>> {
-        funding.work(1)?;
+    ) -> Result<(Self, u64), crate::OperationError<E>> {
+        funding.poll()?;
         let mut remaining = funding.copy_integer(self)?;
         if remaining.is_zero() {
             return Ok((remaining, 0));
         }
         let mut count = 0_u64;
-        let mut powers = Vec::new();
-        funding.push(&mut powers, (Self::from(i64::from(prime)), 1_u64))?;
+        let mut powers = crate::value_funding::Worklist::new();
+        funding.push_pending(&mut powers, (Self::from(i64::from(prime)), 1_u64))?;
         loop {
-            funding.work(1)?;
+            funding.poll()?;
             let (power, width) = powers.last().expect("the ladder starts with its prime");
             if *width > limit - count {
                 break;
             }
             let divisor = NonZeroInteger::from_proven_nonzero(power);
             let (quotient, remainder) = funding.divide_floor(&remaining, divisor)?;
-            funding.work(1)?;
+            funding.poll()?;
             if !remainder.is_zero() {
                 break;
             }
@@ -1093,16 +1176,16 @@ impl Integer {
                     requested: usize::MAX,
                 })?;
             let next = (funding.multiply(power, power)?, next_width);
-            funding.push(&mut powers, next)?;
+            funding.push_pending(&mut powers, next)?;
         }
         for (power, width) in powers.iter().rev() {
-            funding.work(1)?;
+            funding.poll()?;
             if *width > limit - count {
                 continue;
             }
             let divisor = NonZeroInteger::from_proven_nonzero(power);
             let (quotient, remainder) = funding.divide_floor(&remaining, divisor)?;
-            funding.work(1)?;
+            funding.poll()?;
             if remainder.is_zero() {
                 remaining = quotient;
                 count += width;
@@ -1113,7 +1196,7 @@ impl Integer {
 
     /// `self × 2^shift`. Callers bound the result size before calling.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub fn shifted_left(&self, shift: u64) -> Self {
+    pub(crate) fn shifted_left(&self, shift: u64) -> Self {
         crate::value_funding::permitting(|funding| funding.shift_left(self, shift))
     }
 
@@ -1126,67 +1209,66 @@ impl Integer {
     }
 
     /// `self + other`. Exact; unbounded `Integer` addition never overflows.
-    pub fn add(&self, other: &Self) -> Self {
+    pub(crate) fn add(&self, other: &Self) -> Self {
         self.add_unlimited(other)
     }
 
     /// `self - other`. Exact; unbounded `Integer` subtraction never
     /// overflows.
     #[implements("FR-396-AC-9")]
-    pub fn sub(&self, other: &Self) -> Self {
+    pub(crate) fn sub(&self, other: &Self) -> Self {
         self.sub_unlimited(other)
     }
 
     /// `self × other`. Exact; unbounded `Integer` multiplication never
     /// overflows.
-    pub fn mul(&self, other: &Self) -> Self {
+    pub(crate) fn mul(&self, other: &Self) -> Self {
         self.mul_unlimited(other)
     }
 
     /// `-self`.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub fn neg(&self) -> Self {
+    pub(crate) fn neg(&self) -> Self {
         Self::zero().sub_unlimited(self)
     }
 
     /// The greatest common divisor of `self` and `other`, non-negative.
-    pub fn gcd(&self, other: &Self) -> Self {
+    pub(crate) fn gcd(&self, other: &Self) -> Self {
         self.gcd_unlimited(other)
     }
 
     /// Quotient rounded toward zero with an admitted nonzero divisor.
     /// Intended for division known to be exact; divisibility is not checked.
-    pub fn exact_div(&self, divisor: NonZeroInteger<'_>) -> Self {
+    pub(crate) fn exact_div(&self, divisor: NonZeroInteger<'_>) -> Self {
         self.exact_div_unlimited(divisor)
     }
 
     /// Truncating quotient/remainder; `divisor` is nonzero.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub fn div_rem_truncating(&self, divisor: NonZeroInteger<'_>) -> (Self, Self) {
+    pub(crate) fn div_rem_truncating(&self, divisor: NonZeroInteger<'_>) -> (Self, Self) {
         crate::division::DivisionProfile::Truncating.apply(self, divisor)
     }
 
     /// Floor quotient/remainder; `divisor` is nonzero.
     #[implements("FR-396-AC-11")]
-    pub fn div_mod_floor(&self, divisor: NonZeroInteger<'_>) -> (Self, Self) {
+    pub(crate) fn div_mod_floor(&self, divisor: NonZeroInteger<'_>) -> (Self, Self) {
         self.div_mod_floor_unlimited(divisor)
     }
 
     /// Exact `10^exponent`.
-    pub fn power_of_ten(exponent: u64) -> Self {
-        let mut result = BigInt::one();
-        let mut base = BigInt::from(10_u8);
-        let mut remaining = exponent;
-        while remaining > 0 {
-            if remaining & 1 == 1 {
-                result *= &base;
-            }
-            remaining >>= 1;
-            if remaining > 0 {
-                base = &base * &base;
-            }
+    pub fn power_of_ten(
+        exponent: u64,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        bounds.poll()?;
+        bounds.check(crate::LimitKind::ScaleExpansion, exponent)?;
+        if exponent == 0 {
+            bounds.check(crate::LimitKind::IntegerBits, 1)?;
+            bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+            return Ok(Self::one());
         }
-        Self::from_big_normalized(result)
+        Self::from(10_i64).pow(&Self::from(exponent), bounds, storage)
     }
 
     /// `bits(|factor| × |base|^exponent)` for a nonnegative `exponent`, derived
@@ -1198,23 +1280,41 @@ impl Integer {
     /// product is then not a power of two, so a finite precision separates it
     /// from the nearest power of two and the loop terminates.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub fn power_product_bits(factor: &Self, base: &Self, exponent: &Self) -> Self {
-        crate::value_funding::permitting(|funding| {
-            Self::power_product_bits_funded(factor, base, exponent, funding)
+    pub(crate) fn power_product_bits(
+        factor: &Self,
+        base: &Self,
+        exponent: &Self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        bounds.poll()?;
+        bounds.check(
+            crate::LimitKind::IntegerBits,
+            factor
+                .magnitude_bits()
+                .max(base.magnitude_bits())
+                .max(exponent.magnitude_bits()),
+        )?;
+        bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split(
+                Self::power_product_bits_funded(factor, base, exponent, funding)
+                    .map_err(Into::into),
+            )
         })
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn power_product_bits_funded<E>(
         factor: &Self,
         base: &Self,
         exponent: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         let factor = funding.absolute(factor)?;
         let base = funding.absolute(base)?;
         let exponent = funding.absolute(exponent)?;
-        funding.work(1)?;
+        funding.poll()?;
         if factor.is_zero() || base.is_zero() && !exponent.is_zero() {
             return funding.integer_units(1);
         }
@@ -1225,7 +1325,7 @@ impl Integer {
         let mut power_shift = None;
         let mut power_of_two = true;
         for (at, limb) in magnitude.as_slice().iter().enumerate() {
-            funding.work(1)?;
+            funding.poll()?;
             if *limb == 0 {
                 continue;
             }
@@ -1252,18 +1352,29 @@ impl Integer {
                 return funding.add(&bits, &shift);
             }
         }
-        let mut precision = 64_u64;
+        // Use a finite precision ceiling derived from input widths and the
+        // admitted storage owner. Never double into unbounded scratch.
+        let ceiling = funding.precision_ceiling(
+            factor
+                .magnitude_bits()
+                .saturating_add(base.magnitude_bits())
+                .saturating_add(exponent.magnitude_bits())
+                .saturating_mul(4)
+                .max(64),
+        );
+        let mut precision = 64_u64.min(ceiling);
         loop {
-            funding.work(1)?;
+            funding.poll()?;
             let (low, high) = bracket_bits(&factor, &base, &exponent, precision, funding)?;
             if low.compare_funded(&high, funding)?.is_eq() {
                 return Ok(low);
             }
-            precision = precision
-                .checked_mul(2)
-                .ok_or(crate::IdentityCopyError::Capacity {
+            if precision == ceiling {
+                return Err(crate::IdentityCopyError::Capacity {
                     requested: usize::MAX,
-                })?;
+                });
+            }
+            precision = precision.saturating_mul(2).min(ceiling);
         }
     }
 
@@ -1275,16 +1386,16 @@ impl Integer {
 
 /// Bit lengths of a lower and upper bound of `factor × base^exponent`, each kept
 /// to at most `precision` mantissa bits.
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn bracket_bits<E>(
     factor: &Integer,
     base: &Integer,
     exponent: &Integer,
     precision: u64,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<(Integer, Integer), crate::ValueFundingError<E>> {
+) -> Result<(Integer, Integer), crate::OperationError<E>> {
     let (low, high, shift) = bracket(factor, base, exponent, precision, funding)?;
-    funding.work(1)?;
+    funding.poll()?;
     let low_bits = if low.is_zero() {
         0
     } else {
@@ -1305,14 +1416,14 @@ fn bracket_bits<E>(
 
 /// The original bounded-mantissa interval power, sharing funded Integer
 /// arithmetic instead of privately allocating BigUint operations.
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn bracket<E>(
     factor: &Integer,
     base: &Integer,
     exponent: &Integer,
     precision: u64,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<(Integer, Integer, Integer), crate::ValueFundingError<E>> {
+) -> Result<(Integer, Integer, Integer), crate::OperationError<E>> {
     let mut low = funding.integer_units(1)?;
     let mut high = funding.integer_units(1)?;
     let mut shift = funding.integer_units(0)?;
@@ -1320,8 +1431,8 @@ fn bracket<E>(
                     high: &mut Integer,
                     shift: &mut Integer,
                     funding: &mut crate::value_funding::Funding<'_, E>|
-     -> Result<(), crate::ValueFundingError<E>> {
-        funding.work(1)?;
+     -> Result<(), crate::OperationError<E>> {
+        funding.poll()?;
         let excess = high.magnitude_bits().saturating_sub(precision);
         if excess > 0 {
             *low = funding.shift_right(low, excess)?;
@@ -1336,7 +1447,7 @@ fn bracket<E>(
     };
     let limbs = exponent.magnitude();
     for bit in (0..exponent.magnitude_bits()).rev() {
-        funding.work(1)?;
+        funding.poll()?;
         low = funding.multiply(&low, &low)?;
         high = funding.multiply(&high, &high)?;
         shift = funding.add(&shift, &shift)?;
@@ -1382,11 +1493,16 @@ impl From<u64> for Integer {
     }
 }
 
+#[cfg(any(test, kani))]
 impl fmt::Display for Integer {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.native() {
             Some(value) => fmt::Display::fmt(&value, formatter),
-            None => fmt::Display::fmt(self.as_big(), formatter),
+            None => formatter.write_str(
+                &self
+                    .try_to_decimal_string(usize::MAX)
+                    .map_err(|_| fmt::Error)?,
+            ),
         }
     }
 }
@@ -1396,6 +1512,7 @@ impl fmt::Display for Integer {
 #[error("non-canonical integer spelling")]
 pub struct NonCanonicalInteger;
 
+#[cfg(any(test, kani))]
 impl FromStr for Integer {
     type Err = NonCanonicalInteger;
 
@@ -1420,33 +1537,50 @@ pub struct IntegerInterval {
 #[error("empty integer interval")]
 pub struct EmptyInterval;
 
-impl Clone for IntegerInterval {
+impl IntegerInterval {
+    /// Copy the admitted payload under the caller's live owner and cancellation.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                for endpoint in [self.lower(), self.upper()] {
+                    bounds.check(crate::LimitKind::IntegerBits, endpoint.magnitude_bits())?;
+                }
+                Ok(self.copy_funded(context)?)
+            })())
+        })
+    }
+}
+
+impl IntegerInterval {
     #[implements("FR-418-AC-9")]
-    fn clone(&self) -> Self {
+    pub(crate) fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for IntegerInterval {
+    fn clone(&self) -> Self {
+        IntegerInterval::clone(self)
     }
 }
 
 impl IntegerInterval {
     /// Copy this validated domain into its native owned refusal target.
     /// The caller moves the box into its original semantic refusal variant;
-    /// no endpoint validation or semantic Meter charge is repeated.
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn refusal_target_with_funding<E>(
-        &self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<alloc::boxed::Box<Self>, crate::ValueFundingError<E>> {
-        let mut funding = crate::value_funding::Funding::new(before);
-        let target = self.copy_funded(&mut funding)?;
-        funding.boxed(target)
-    }
+    /// no endpoint validation is repeated.
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+    ) -> Result<Self, crate::OperationError<E>> {
+        funding.poll()?;
         Ok(Self {
             lower: funding.copy_integer(&self.lower)?,
             upper: funding.copy_integer(&self.upper)?,
@@ -1458,7 +1592,7 @@ impl IntegerInterval {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         Ok(self.lower.compare_funded(&other.lower, funding)?.is_eq()
             && self.upper.compare_funded(&other.upper, funding)?.is_eq())
     }
@@ -1466,11 +1600,35 @@ impl IntegerInterval {
 
 impl IntegerInterval {
     /// Construct `[lower, upper]`, refusing an empty interval.
-    pub fn new(lower: Integer, upper: Integer) -> Result<Self, EmptyInterval> {
+    pub(crate) fn new(lower: Integer, upper: Integer) -> Result<Self, EmptyInterval> {
         if lower > upper {
             return Err(EmptyInterval);
         }
         Ok(Self { lower, upper })
+    }
+
+    /// Construct an interval, checking endpoint sizes and ordering with cancellation.
+    pub fn construct(
+        lower: Integer,
+        upper: Integer,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                bounds.check(
+                    crate::LimitKind::IntegerBits,
+                    lower.magnitude_bits().max(upper.magnitude_bits()),
+                )?;
+                if lower.compare_funded(&upper, context)?.is_gt() {
+                    return Err(
+                        crate::Stop::Semantic(crate::SemanticStop::EmptyIntegerInterval).into(),
+                    );
+                }
+                Ok(Self { lower, upper })
+            })())
+        })
     }
 
     /// Retain the ordered endpoints certified by the native interval constructor.
@@ -1484,7 +1642,7 @@ impl IntegerInterval {
     }
 
     /// The smallest interval containing both `a` and `b`, in either order.
-    pub fn spanning(a: Integer, b: Integer) -> Self {
+    pub(crate) fn spanning(a: Integer, b: Integer) -> Self {
         if a <= b {
             Self { lower: a, upper: b }
         } else {
@@ -1494,7 +1652,7 @@ impl IntegerInterval {
 
     /// The two's-complement signed domain of `width` bits,
     /// `[-(2^(width-1)), 2^(width-1) - 1]`.
-    pub fn signed_twos_complement(width: NonZeroU32) -> Self {
+    pub(crate) fn signed_twos_complement(width: NonZeroU32) -> Self {
         let magnitude = Integer::power_of_two(width.get() - 1);
         Self {
             lower: magnitude.neg(),
@@ -1514,18 +1672,8 @@ impl IntegerInterval {
 
     /// Whether `value` is a member.
     #[implements("FR-418-AC-2", "FR-418-AC-7")]
-    pub fn contains(&self, value: &Integer) -> bool {
+    pub(crate) fn contains(&self, value: &Integer) -> bool {
         crate::value_funding::permitting(|funding| self.contains_funded(value, funding))
-    }
-
-    /// Test the original inclusive domain through the caller's policy.
-    #[implements("FR-418-AC-2", "FR-418-AC-7")]
-    pub fn contains_with_funding<E>(
-        &self,
-        value: &Integer,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
-        self.contains_funded(value, &mut crate::value_funding::Funding::new(before))
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-7")]
@@ -1533,34 +1681,23 @@ impl IntegerInterval {
         &self,
         value: &Integer,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         Ok(self.lower.compare_funded(value, funding)?.is_le()
             && value.compare_funded(&self.upper, funding)?.is_le())
     }
 
     /// Admit `value` into this domain without narrowing or saturation.
-    #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn admit(&self, value: Integer) -> Result<BoundedInteger, OutOfDomain> {
+    #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9")]
+    pub(crate) fn admit(&self, value: Integer) -> Result<BoundedInteger, OutOfDomain> {
         crate::value_funding::permitting(|funding| self.admit_funded(value, funding))
     }
 
-    /// Admit and retain an owned integer using caller-funded native owners.
-    /// Domain refusal remains the inner result; this adds no semantic charge.
-    #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn admit_with_funding<E>(
-        &self,
-        value: Integer,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Result<BoundedInteger, OutOfDomain>, crate::ValueFundingError<E>> {
-        self.admit_funded(value, &mut crate::value_funding::Funding::new(before))
-    }
-
-    #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9")]
     fn admit_funded<E>(
         &self,
         value: Integer,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Result<BoundedInteger, OutOfDomain>, crate::ValueFundingError<E>> {
+    ) -> Result<Result<BoundedInteger, OutOfDomain>, crate::OperationError<E>> {
         if self.contains_funded(&value, funding)? {
             Ok(Ok(BoundedInteger {
                 value,
@@ -1578,7 +1715,8 @@ impl IntegerInterval {
 pub struct OutOfDomain;
 
 /// An integer admitted into an explicit inclusive domain.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug, Eq, PartialEq)]
 pub struct BoundedInteger {
     value: Integer,
     domain: IntegerInterval,
@@ -1597,7 +1735,8 @@ impl BoundedInteger {
 }
 
 /// The domain of an integer consumer.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug, Eq, PartialEq)]
 pub enum IntegerDomain {
     /// Unbounded mathematical integers; evaluation has no overflow.
     Mathematical,
@@ -1608,7 +1747,7 @@ pub enum IntegerDomain {
 impl IntegerDomain {
     /// Whether `value` belongs to this domain.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub fn contains(&self, value: &Integer) -> bool {
+    pub(crate) fn contains(&self, value: &Integer) -> bool {
         crate::value_funding::permitting(|funding| self.contains_funded(value, funding))
     }
 
@@ -1617,8 +1756,8 @@ impl IntegerDomain {
         &self,
         value: &Integer,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+    ) -> Result<bool, crate::OperationError<E>> {
+        funding.poll()?;
         match self {
             Self::Mathematical => Ok(true),
             Self::Bounded(interval) => interval.contains_funded(value, funding),
@@ -1628,7 +1767,7 @@ impl IntegerDomain {
 
 impl Integer {
     /// Wrap an arbitrary-precision integer (IEEE exact conversions).
-    pub fn from_big(value: BigInt) -> Self {
+    pub(crate) fn from_big(value: BigInt) -> Self {
         Self::from_big_normalized(value)
     }
 
@@ -1640,7 +1779,7 @@ impl Integer {
     /// A large value built by [`from_big`](Self::from_big) already retains its
     /// `BigInt`. Later borrows return the same object for the lifetime of
     /// `self`.
-    pub fn as_big(&self) -> &BigInt {
+    pub(crate) fn as_big(&self) -> &BigInt {
         match &self.0 {
             IntegerRepr::Small64 { value, cache } => {
                 cache.get_or_init(|| alloc::boxed::Box::new(BigInt::from(*value)))
@@ -1648,9 +1787,9 @@ impl Integer {
             IntegerRepr::Small128 { value, cache } => {
                 cache.get_or_init(|| alloc::boxed::Box::new(BigInt::from(*value)))
             }
-            IntegerRepr::LargeDigits { sign, limbs, cache } => {
-                cache.get_or_init(|| alloc::boxed::Box::new(BigInt::new(*sign, limbs.clone())))
-            }
+            IntegerRepr::LargeDigits {
+                sign, limbs, cache, ..
+            } => cache.get_or_init(|| alloc::boxed::Box::new(BigInt::new(*sign, limbs.clone()))),
         }
     }
 }
@@ -1658,7 +1797,7 @@ impl Integer {
 impl PartialEq for IntegerInterval {
     #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+        self.lower == other.lower && self.upper == other.upper
     }
 }
 
@@ -1698,7 +1837,7 @@ mod tests {
         }
     }
 
-    #[trace("FR-418-AC-2", "FR-418-AC-11")]
+    #[trace("FR-418-AC-2")]
     #[test]
     fn canonical_copy_separates_twenty_physical_bytes_from_twenty_four_logical_bytes() {
         struct CopyBudget {
@@ -1729,11 +1868,7 @@ mod tests {
                 }
             }
         }
-        impl IntegerDecimalBudget for CopyBudget {
-            fn work(&mut self, _: u64) -> Result<(), crate::ReservationDenied> {
-                Ok(())
-            }
-        }
+        impl IntegerDecimalBudget for CopyBudget {}
         let source: Integer = "340282366920938463463374607431768211456".parse().unwrap();
         let mut budget = CopyBudget {
             initialized: 0,
@@ -2162,7 +2297,6 @@ mod tests {
         fn assert_send_sync<T: Send + Sync>() {}
         fn assert_unwind_safe<T: core::panic::UnwindSafe + core::panic::RefUnwindSafe>() {}
         assert_send_sync::<Integer>();
-        assert_unwind_safe::<Integer>();
 
         let value = Integer::from(42_i128);
         let parsed = Integer::from_str("42").unwrap();
@@ -2491,10 +2625,7 @@ mod tests {
                 }
             }
         }
-    }
-
-    impl IntegerDecimalBudget for DecimalAdmission {
-        fn work(&mut self, units: u64) -> Result<(), crate::ReservationDenied> {
+        fn poll(&mut self) -> Result<(), crate::ReservationDenied> {
             if self.cancel_after_scratch && self.storage != 0 {
                 self.cancel.cancel(crate::CancelCause::Deadline);
             }
@@ -2502,7 +2633,7 @@ mod tests {
                 self.denial = self.cancel.tripped().map(DecimalDenial::Cancelled);
                 return Err(crate::ReservationDenied);
             }
-            let next = self.work.checked_add(units);
+            let next = self.work.checked_add(1);
             match next.filter(|total| *total <= self.work_limit) {
                 Some(total) => {
                     self.work = total;
@@ -2515,6 +2646,8 @@ mod tests {
             }
         }
     }
+
+    impl IntegerDecimalBudget for DecimalAdmission {}
 
     #[test]
     #[trace("FR-390-AC-10", "FR-418-AC-9")]
@@ -2535,8 +2668,8 @@ mod tests {
         );
         assert_eq!(budget.requests, [requested]);
         assert_eq!(
-            budget.work, 5,
-            "one work unit per actual canonical u32 copy limb"
+            budget.work, 1,
+            "the native allocation failed before any limb-copy poll"
         );
         assert_eq!(source.to_string(), source_value);
     }

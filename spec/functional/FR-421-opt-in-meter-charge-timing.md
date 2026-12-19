@@ -1,26 +1,32 @@
 ---
 id: FR-421
-title: "Measure complete meter charge paths with opt-in caller-clock timing"
+title: "Cancellation within size-dependent kernel operations"
 type: FR
-org: agent-ix
+relationships:
+  - target: ix://agent-ix/filament-exact/FR-359
+    type: depends_on
 ---
-# FR-421: Measure complete meter charge paths with opt-in caller-clock timing
+# FR-421: Cancellation within size-dependent kernel operations
 
 ## Description
 
-`filament-exact` can expose an opt-in, allocation-free timing sidecar for work performed by a `Meter` charge. The default build and a meter with profiling disabled retain their existing behavior and do not call a profiling clock. Profiling uses a caller-supplied `no_std` clock and attributes each complete charge interval to the caller-selected scope.
+Kernel operations SHALL poll their shared cancellation handle at entry and within every loop whose length depends on admitted value size.
 
-The meter reports elapsed ticks, completed charge count, and clock or counter anomalies separately for entry, shim, and native-outside-shim scopes. A charge is observed once, including its accounting, funding, capture, admission, and refusal work. A charge in native code outside a measured shim makes the four-bucket profile incomplete; elapsed sums are not presented as complete without verified route coverage.
+## Behavior
+
+1. Cancellation from any handle clone SHALL be observed within a bounded stride in each loop, including nested loops, copy routines and comparison routines.
+2. The kernel SHALL propagate the observed request or deadline cause directly as a cancelled stop. It shall not translate cancellation into a value-limit refusal, semantic failure or verdict.
+3. Cancellation SHALL release temporary workspace and shall not retain a partial result.
+4. The kernel SHALL have no cumulative work budget, per-limb work requests or timing around charge events. Poll timing evidence is diagnostic.
 
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-421-AC-1 | With `meter-profile` disabled or inactive, no profiling clock is read. Enabling the feature requires a caller-supplied monotonic, nonpanicking `no_std` clock with a single tick unit, allocates nothing, and stores only fixed-size state. Timing starts at the lowest Meter charge entrypoint after caller request conversion/delegation and includes funded bookkeeping, accounting, capture, admission, and refusal handling. Existing charge results, budget state, cancellation behavior, admission order, and charge records remain unchanged. | Test |
-| FR-421-AC-2 | Each completed or refused meter charge through `charge_funded`, `charge_plan_funded`, `charge_plan_one_pair_funded`, and direct `charge_units` contributes exactly once to the selected scope. Active profiling disables both `MeterCell` lending and the `Meter::charge` fast path. The test record covers a declining funding callback, planned and pair-planned charges, cancellation, native schedules, and the fast-path gate. Native-outside-shim charges are reported separately and make the four-bucket result incomplete. | Test |
-| FR-421-AC-3 | Entry, shim, and native-outside-shim totals report elapsed ticks and charge counts. A clock reading earlier than the previous interval's final reading, elapsed/count accumulation overflow, or a native-outside-shim charge marks the profile incomplete and reports the anomaly. Taking or clearing an interval leaves meter counters and charge behavior unchanged. | Test |
+| FR-421-AC-1 | A cancellation injected after entry at the configured limit stops integer limb arithmetic, multiplication, GCD and division, power sizing and construction, decimal scaling, text normalization and copying, collection formation and sorting, and equality traversal. | Test |
+| FR-421-AC-2 | Request and deadline cancellation retain the observed cause and leave no partial result or temporary storage reservation. | Test |
+| FR-421-AC-3 | The loop inventory establishes a bounded polling stride in each family, and the maximum observed gap at explicit supplied fixture limits is recorded. The harness accepts the externally supplied limits for QSL-4941's production-default rerun. | Inspection and measurement |
 
 ## Dependencies
 
-- [TC-969](../test-cases/TC-969-opt-in-meter-charge-timing.md) verifies this requirement.
-- FSL's four-component accounting and matched-run perturbation evidence are owned by QSL-1943; this requirement measures only the time inside exact meter charge boundaries.
+FR-359 owns the cancellation handle. Production-default fixture values and the rerun at those values are tracked in QSL-4941. TC-969 verifies the reusable fixture-limit harness.

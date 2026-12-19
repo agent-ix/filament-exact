@@ -27,7 +27,7 @@
 //! `EffectiveId` would still leave a dispatch-resolution cause in the kernel's
 //! closed `Undefined` set, so the variant is omitted, not retyped.
 
-use crate::accounting::Incomplete;
+pub(crate) use crate::bounds::Stop;
 use crate::collection::{CardinalityBound, CollectionKind};
 use crate::comparison::IllTypedCause;
 use crate::decimal::DecimalType;
@@ -40,7 +40,7 @@ use crate::rational::RationalDomain;
 use crate::text::TextType;
 use alloc::boxed::Box;
 
-/// Exactly one of a completed value, undefined, refused or incomplete.
+/// Either a completed value or a typed stop.
 ///
 /// filament:canonical
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -53,12 +53,8 @@ pub enum Outcome<T> {
     /// occurrence provenance holds it itself, the way a call locus is
     /// already the caller's own concept.
     Completed(T),
-    /// The operation has no mathematical value.
-    Undefined(Undefined),
-    /// The operation is defined but its result is not admitted.
-    Refused(Refusal),
-    /// A named charge was unavailable; no partial value exists.
-    Incomplete(Incomplete),
+    /// The operation stopped before producing a value.
+    Stopped(Stop),
 }
 
 impl<T> Outcome<T> {
@@ -66,7 +62,7 @@ impl<T> Outcome<T> {
     pub fn completed(self) -> Option<T> {
         match self {
             Self::Completed(value) => Some(value),
-            Self::Undefined(_) | Self::Refused(_) | Self::Incomplete(_) => None,
+            Self::Stopped(_) => None,
         }
     }
 }
@@ -75,18 +71,14 @@ impl<T> Outcome<T> {
     pub(crate) fn from_stop(result: Result<T, Stop>) -> Self {
         match result {
             Ok(value) => Self::Completed(value),
-            Err(Stop::Undefined(reason)) => Self::Undefined(reason),
-            Err(Stop::Refused(reason)) => Self::Refused(reason),
-            Err(Stop::Incomplete(record)) => Self::Incomplete(record),
+            Err(reason) => Self::Stopped(reason),
         }
     }
 
     pub(crate) fn into_stop(self) -> Result<T, Stop> {
         match self {
             Self::Completed(value) => Ok(value),
-            Self::Undefined(reason) => Err(Stop::Undefined(reason)),
-            Self::Refused(reason) => Err(Stop::Refused(reason)),
-            Self::Incomplete(record) => Err(Stop::Incomplete(record)),
+            Self::Stopped(reason) => Err(reason),
         }
     }
 }
@@ -146,8 +138,6 @@ pub enum CheckedInvariantCause {
     UnknownCheckedFunction,
     /// An expression was checked against another package.
     ForeignCheckedExpression,
-    /// A checked call cannot borrow its shared meter mutably.
-    MeterBorrowConflict,
     /// A checked package was entered again while one of its bodies was active.
     PackageReentry,
     /// A checked equality schedule received another value shape.
@@ -233,19 +223,19 @@ pub enum Refusal {
     /// The normalized decimal coefficient is outside the target domain.
     DecimalOutOfDomain {
         /// The declared `Decimal[..]` target.
-        target: Box<DecimalType>,
+        target: crate::StorageBox<DecimalType>,
     },
     /// The member `div` or `rem` exposes is outside the consumer domain.
     DivisionOutOfDomain {
         /// The bounded consumer's `Int[..]` domain.
-        domain: Box<IntegerInterval>,
+        domain: crate::StorageBox<IntegerInterval>,
         /// Which member was exposed and outside.
         member: DivisionMember,
     },
     /// The Euclidean `mod` remainder is outside the consumer domain.
     ModuloOutOfDomain {
         /// The bounded consumer's `Int[..]` domain.
-        domain: Box<IntegerInterval>,
+        domain: crate::StorageBox<IntegerInterval>,
     },
     /// The profile length (scalars, or bytes for `binary-utf8`) is outside
     /// the declared `Text[min,max; profile]` bounds.
@@ -257,18 +247,18 @@ pub enum Refusal {
     /// integer domain.
     IntegerOutOfDomain {
         /// The target `Int[..]` domain.
-        target: Box<IntegerInterval>,
+        target: crate::StorageBox<IntegerInterval>,
     },
     /// An exact rational arithmetic result is outside its `Rational[..]`
     /// result domain.
     RationalOutOfDomain {
         /// The `Rational[..]` result domain.
-        target: Box<RationalDomain>,
+        target: crate::StorageBox<RationalDomain>,
     },
     /// An exact converted quantity is outside its inclusive result interval.
     BoundedQuantityOutOfDomain {
         /// The target unit and exact inclusive magnitudes.
-        target: Box<QuantityResultInterval>,
+        target: crate::StorageBox<QuantityResultInterval>,
     },
     /// Strict IEEE `exact` found an inexact, overflowing or tiny-and-inexact
     /// result; only its would-be flags are reported, never rounded bits.
@@ -289,7 +279,7 @@ pub enum Refusal {
     /// `Rational[..]` target domain.
     IeeeRationalOutOfDomain {
         /// The grammar-named `Rational[..]` conversion target.
-        target: Box<RationalDomain>,
+        target: crate::StorageBox<RationalDomain>,
     },
     /// A comparison met two references of different universes: code
     /// `foreign_reference`, cause `foreign-universe`. `required` is the universe
@@ -388,10 +378,10 @@ impl Refusal {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum InexactTarget {
     /// A declared `Decimal[lo, hi; smin, smax]` target or carrier.
-    Decimal(Box<DecimalType>),
+    Decimal(crate::StorageBox<DecimalType>),
     /// An integer target (scale zero), rendered as its declared `Int[lo, hi]`
     /// domain or carrier.
-    Integer(Box<IntegerInterval>),
+    Integer(crate::StorageBox<IntegerInterval>),
 }
 
 /// The side of a cardinality bound a formed collection violates.
@@ -413,20 +403,6 @@ impl BoundViolation {
     }
 }
 
-/// Internal early-exit carrier converted into [`Outcome`].
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum Stop {
-    Undefined(Undefined),
-    Refused(Refusal),
-    Incomplete(Incomplete),
-}
-
-impl From<Incomplete> for Stop {
-    fn from(record: Incomplete) -> Self {
-        Self::Incomplete(record)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use ix_trace_rs::trace;
@@ -435,37 +411,8 @@ mod tests {
 
     /// `Outcome::completed` returns the
     /// value for `Completed` and `None` for every other variant --
-    /// `Undefined`, `Refused` and `Incomplete` are each exercised, not just
+    /// the typed stopped outcomes are each exercised, not just
     /// `Undefined` as before.
-    #[test]
-    fn completed_extracts_only_the_completed_variant() {
-        use crate::accounting::{ChargePoint, Incomplete, LimitKind};
-        use crate::integer::Integer;
-
-        assert_eq!(Outcome::Completed(1).completed(), Some(1));
-        assert_eq!(
-            Outcome::<i32>::Undefined(Undefined::DivisionByZero).completed(),
-            None
-        );
-        assert_eq!(
-            Outcome::<i32>::Refused(Refusal::CheckedInvariant {
-                cause: CheckedInvariantCause::ValueKindMismatch,
-            })
-            .completed(),
-            None
-        );
-        assert_eq!(
-            Outcome::<i32>::Incomplete(Incomplete {
-                limit_kind: LimitKind::IntegerBits,
-                limit: 0,
-                consumed: 0,
-                next_charge: Integer::one(),
-                charge_point: ChargePoint::IntegerArithmeticOperands,
-            })
-            .completed(),
-            None
-        );
-    }
 
     /// TC-962: malformed text-to-number input has its own
     /// undefined reason and is not a completed, refused or incomplete outcome.
@@ -473,7 +420,9 @@ mod tests {
     #[test]
     fn tc_962_malformed_number_is_a_distinct_undefined_reason() {
         let reason = Undefined::MalformedNumber;
-        let outcome = Outcome::<i32>::Undefined(reason.clone());
+        let outcome = Outcome::<i32>::Stopped(crate::Stop::Semantic(
+            crate::SemanticStop::Undefined(reason.clone()),
+        ));
 
         assert_eq!(reason.clone(), reason);
         assert_ne!(reason, Undefined::DivisionByZero);
@@ -484,7 +433,9 @@ mod tests {
         assert_ne!(reason, Undefined::SumOutOfDomain);
         assert!(matches!(
             outcome,
-            Outcome::Undefined(Undefined::MalformedNumber)
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(
+                Undefined::MalformedNumber
+            )))
         ));
         assert_eq!(outcome.completed(), None);
     }
@@ -498,9 +449,10 @@ mod tests {
         use crate::integer::Integer;
         use crate::text::TextProfile;
 
-        let interval = || Box::new(IntegerInterval::spanning(Integer::zero(), Integer::one()));
+        let interval =
+            || crate::StorageBox::new(IntegerInterval::spanning(Integer::zero(), Integer::one()));
         let rational = || {
-            Box::new(
+            crate::StorageBox::new(
                 RationalDomain::new(
                     IntegerInterval::spanning(Integer::zero(), Integer::one()),
                     IntegerInterval::spanning(Integer::one(), Integer::one()),
@@ -509,7 +461,7 @@ mod tests {
             )
         };
         let decimal = || {
-            Box::new(
+            crate::StorageBox::new(
                 DecimalType::new(
                     Integer::zero(),
                     Integer::one(),
@@ -643,8 +595,10 @@ mod tests {
             target: InexactTarget::Integer(interval()),
         };
         assert_eq!(
-            Outcome::<()>::from_stop(Err(Stop::Refused(refusal.clone()))),
-            Outcome::Refused(refusal)
+            Outcome::<()>::from_stop(Err(Stop::Semantic(crate::SemanticStop::Refused(
+                refusal.clone()
+            )))),
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(refusal)))
         );
     }
 
@@ -659,7 +613,7 @@ mod tests {
 
         let bound = Rational::from_integer(Integer::one());
         let quantity = Refusal::BoundedQuantityOutOfDomain {
-            target: Box::new(QuantityResultInterval::new(
+            target: crate::StorageBox::new(QuantityResultInterval::new(
                 crate::identity::UnitId::declared(crate::node::NodeKey::fixture(1)),
                 bound.neg(),
                 bound,
@@ -674,7 +628,7 @@ mod tests {
         )
         .expect("positive denominators");
         let plain = Refusal::RationalOutOfDomain {
-            target: Box::new(domain.clone()),
+            target: crate::StorageBox::new(domain.clone()),
         };
         assert!(matches!(&plain, Refusal::RationalOutOfDomain { target } if **target == domain));
         assert_eq!(plain.code(), Some("rational_out_of_domain"));

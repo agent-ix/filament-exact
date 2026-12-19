@@ -17,6 +17,10 @@ relationships:
 ---
 # FR-407: A Kani-tractable native enum carrier and a compare_enum replacement
 
+> Bounded-execution proof evidence. The prior second-read and result-unit denial harnesses are retired. Their replacement checks the one-operand occurrence bound. The current kernel version requires new measurements before using historical proof timings or VERIFIED records.
+
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 The kernel SHALL provide a native enum carrier, a small `Copy` value holding a member's rank, its declaration's member count and ordered flag, and an opaque declaration tag, with no `NodeKey`, `Arc`, `String`, `Box` or other heap type, and a replacement of the owner's `compare_enum` over two such carriers (Behavior 1 to 10).
@@ -39,7 +43,7 @@ A generated harness for `a < b` over an `ordered enum` of three members draws `a
 ### Construction
 
 3. `NativeEnum::from_index(declaration: u64, ordered: bool, index: u32, member_count: u32) -> Result<NativeEnum, NativeEnumRefusal>` SHALL be a total constructor that takes no `Meter` and charges nothing. `NativeEnumRefusal` is a `Copy` error enum with the variants `IndexOutOfRange` and `MemberNotInShape` (Behavior 4). `from_index` SHALL return the refusal `IndexOutOfRange` when `index >= member_count` (a `member_count` of zero included, so a zero-member declaration yields no carrier), and SHALL NOT clamp, wrap or mask the index. `index` and `member_count` are `u32`; a caller holding a wider index or count SHALL convert with a checked conversion, whose failure is the caller's `IndexOutOfRange`.
-4. `NativeEnum::from_member(declaration: u64, shape: &EnumShape, member: &EnumMember) -> Result<NativeEnum, NativeEnumRefusal>` SHALL build the carrier from the kernel's own admitted shape and member (FR-088) and SHALL return `MemberNotInShape` when `shape.rank(member.variant())` is not `Some(member.rank())`, It SHALL take the ordered flag and the count from the shape and SHALL NOT mint, rename or reorder a variant.
+4. `NativeEnum::from_member(declaration, shape, member, bounds, storage) -> Result<NativeEnum, Stop>` SHALL build the carrier from the kernel's own admitted shape and member (FR-088) and SHALL return a typed semantic `MemberNotInShape` stop when bounded `shape.checked_rank(member.variant(), bounds, storage)` differs from `Some(member.rank())`, It SHALL take the ordered flag and the count from the shape and SHALL NOT mint, rename or reorder a variant.
 5. Structural equality of two carriers SHALL be equality of all four fields. The conversion from a carrier back to `(index, member_count, ordered)` SHALL be lossless and total.
 
 ### Comparison
@@ -63,8 +67,8 @@ A generated harness for `a < b` over an `ordered enum` of three members draws `a
 | FR-407-AC-2 | `from_index` refuses `index == member_count`, `index == member_count + 1`, `u32::MAX` against a smaller count and any index with a count of zero, each with `IndexOutOfRange` and no carrier, takes no `Meter`, never clamps or wraps, and admits `0` and `member_count - 1`. | Test (TC-955) |
 | FR-407-AC-3 | `from_member` agrees with `from_index` for every member of an ordered and an unordered `EnumShape`, refuses a member whose rank differs from the shape's rank for its variant and a foreign variant with `MemberNotInShape`, and takes the count and ordered flag from the shape. | Test (TC-955) |
 | FR-407-AC-4 | For the six operators over every ordered pair of an `ordered enum` of three members, the Boolean equals the native operator over the indices; for an unordered enum `Equal` and `NotEqual` equal the same and the four orderings are refused. | Test (TC-955) |
-| FR-407-AC-5 | Operands with different tags, or the same tag but a different count or ordered flag, are refused with `DistinctEnumDeclarations`, which takes precedence over `UnorderedEnumOrdering`; an ordering over an unordered declaration is refused with `UnorderedEnumOrdering`; a refused call leaves the `Meter` unchanged. | Test (TC-955) |
-| FR-407-AC-6 | Inside filament-exact, against a literal expected charge sequence on a recording `Meter` (not the owner), the charge points, order, limit kinds and amounts of Behavior 7, the denied charge and the incomplete record are as stated at a sufficient, an exact and a one-less limit, and equality and ordered comparison are charged identically on one `Meter`. | Test (TC-955) |
+| FR-407-AC-5 | Distinct declaration tags or incompatible count or ordered flags return DistinctEnumDeclarations before UnorderedEnumOrdering. An ordering over a common unordered declaration returns UnorderedEnumOrdering. | Test (TC-955) |
+| FR-407-AC-6 | Under one admitted value occurrence, native enum comparison returns the independently specified Boolean relation. A zero occurrence bound returns ValueLimit. | Test (TC-955) |
 | FR-407-AC-7 | The differential of Behavior 10, in filament-semantic-value's `tests/` under its own QSV ticket, passes beside the owner's `compare_enum` (including the same-key, different-member-list case), and each Behavior 6 to 8 mutant of TC-955 fails it at step 5. | Test (TC-955) |
 | FR-407-AC-8 | The comparison source contains no `cfg(kani)`, loop, iterator adapter, allocation, `num_bigint` item, owner `Integer`, `NodeKey` or `EnumValue`. | Inspection (code review) |
 | FR-407-AC-9 | PLANNED: the Kani harness of Behavior 9 returns an executed terminal VERIFIED verdict, its cover paths are reached and its mutant fails, with time, peak memory, tool version and harness id recorded in TC-955's evidence record. A FAILED verdict fails the criterion; a timeout, memory exhaustion or unreliable outcome is recorded as the measured row and claims no proof. | Test (TC-955) |

@@ -14,6 +14,8 @@ relationships:
 ---
 # FR-370: Keep UUID and Timestamp as distinct native kernel values
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 When a caller supplies a native UUID or Timestamp value, the `filament-exact`
@@ -103,7 +105,7 @@ the integer happens to describe the same instant in a caller's domain.
 | ID | Criteria | Verification |
 | --- | --- | --- |
 | FR-370-AC-1 | A UUID value is admitted only by `ValueType::Uuid` and a Timestamp value only by `ValueType::Timestamp`; crossed native kinds and Integer, Text and Reference values are rejected by both native types, without a conversion or alias. | Test |
-| FR-370-AC-2 | Each same-kind native pair follows the existing one-terminal-pair equality schedule: an equal pair yields `true`, an unequal pair yields `false`, and the planned pair count and charges equal the corresponding Boolean-leaf schedule. | Test |
+| FR-370-AC-2 | Each same-kind native equality pair yields true for equal values and false for unequal values; the formed plan contains one terminal pair, as for Boolean leaves. | Test |
 | FR-370-AC-3 | A direct equality plan pairing UUID or Timestamp with another value kind returns `Refusal::CheckedInvariant { cause: ValueKindMismatch }`, while a direct mixed-kind `compare_keys` call returns `None`; neither returns a Boolean or a false equal key. | Test |
 | FR-370-AC-4 | `compare_keys` gives each native type a total key consistent with its equality relation and ordered by canonical payload ASCII bytes; Timestamp `"10"` precedes `"2"` and `"-1"` precedes `"-2"` in the key, independent of value construction or insertion order and without exposing a native ordering operator. | Test |
 | FR-370-AC-5 | Existing scalar and composite admission, equality, key comparison and accounting vectors retain their prior results. | Test |

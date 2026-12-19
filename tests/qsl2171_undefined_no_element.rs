@@ -23,7 +23,11 @@ fn tc_959_no_element_is_a_field_free_undefined_reason() {
         assert_ne!(reason, other);
     }
     assert_eq!(reason, reason.clone());
-    assert!(Outcome::<i32>::Undefined(reason).completed().is_none());
+    assert!(Outcome::<i32>::Stopped(filament_exact::Stop::Semantic(
+        filament_exact::SemanticStop::Undefined(reason)
+    ))
+    .completed()
+    .is_none());
 
     let declaration = OUTCOME_SOURCE
         .split("pub enum Undefined {")

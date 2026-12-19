@@ -11,14 +11,16 @@ relationships:
 
 ## Description
 
-Verify FR-411-AC-1 through FR-411-AC-3: the public unit variant `Undefined::NoElement`, its distinctness from every other undefined reason, the outcome it forms, and by inspection that no kernel function produces it, that it has no payload and no string spelling, and that one variant covers every unmet index obligation.
+Verify the surviving criteria of [FR-411](../functional/FR-411-undefined-no-element.md) under the bounded-execution contract.
 
 ## Test Procedure
 
-1. For AC-1, compare `Undefined::NoElement` with each of `DivisionByZero`, `IeeeNotFinite`, `EmptyReduction`, `NoneValue` and `SumOutOfDomain` and with its own clone, and form `Outcome::<i32>::Undefined(Undefined::NoElement)`, reading `completed()` and its kind.
-2. For AC-2 and AC-3, inspect the declaration of `Undefined` in `src/outcome.rs` and every use of `NoElement` under `src/`.
+- FR-411-AC-1. Undefined::NoElement is a public unit variant distinct from DivisionByZero, IeeeNotFinite, EmptyReduction, NoneValue and SumOutOfDomain. Its clone equals it and Outcome::Stopped(Stop::Semantic(SemanticStop::Undefined(NoElement))) has no completed value.
 
 ## Expected Results
 
-1. `NoElement` is unequal to each other variant and equal to its clone; the outcome is undefined, with no completed value, and is neither refused nor incomplete.
-2. `NoElement` is a field-free variant whose doc comment names `no-element` and direct kernel evaluation of an unlinked expression; no function under `src/` returns it, no string spelling of it exists, and `Undefined` has no other index-read variant.
+The independent semantic controls in the procedure return the specified exact decisions, values or refusals. Where a case exercises size or storage admission, an admitted exact fit completes and the corresponding denied case returns its applicable typed stop, with no partial completed value and temporary reservations released.
+
+## Status
+
+Current evidence is identified by the executable trace bindings for the criteria above. The former cumulative accounting and notification assertions are retired.

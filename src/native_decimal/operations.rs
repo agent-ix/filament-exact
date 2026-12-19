@@ -10,7 +10,7 @@
 use core::cmp::Ordering;
 
 use super::{NativeDecimal, NativeDecimalType, POWERS_OF_TEN};
-use crate::accounting::{Charge, ChargePoint, Incomplete, LimitKind, Meter};
+use crate::bounds::{Bounds, LimitKind, SizeChecks, Stop};
 use crate::decimal::RoundingMode;
 use crate::native_fraction::gcd256;
 use crate::numeric::OrderingOperator;
@@ -97,7 +97,7 @@ pub enum NativeDecimalCapacityQuantity {
 }
 
 /// A typed capacity refusal: the native path claims nothing for the operation.
-/// It is neither an arithmetic refusal, a Meter denial nor a completed value.
+/// It is neither an arithmetic refusal, a Bounds denial nor a completed value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("native decimal capacity exceeded at {quantity:?}")]
 pub struct NativeDecimalCapacityRefusal {
@@ -165,7 +165,7 @@ impl NativeDecimalResult {
     }
 }
 
-/// The charge amounts of one operation, fixed at admission.
+/// The admission amounts of one operation, fixed at admission.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Sizes {
@@ -178,7 +178,7 @@ struct Sizes {
     arithmetic_digits: u64,
 }
 
-/// What admission decided for the operation after the charges.
+/// The mathematical outcome of the admitted operation.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Tail {
@@ -198,11 +198,12 @@ struct Placement {
 }
 
 /// An operation that passed admission: an opaque value that retains the type,
-/// the charge amounts and the decided placement.
+/// the admission amounts and the decided placement.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AdmittedNativeDecimalOperation {
     pub(super) ty: NativeDecimalType,
+    source: NativeDecimalOperation,
     sizes: Sizes,
     tail: Tail,
 }
@@ -470,7 +471,7 @@ fn plan_divide(ty: &NativeDecimalType, a: NativeDecimal, b: NativeDecimal) -> Ad
     let operands = binary_sizes(a.coefficient, b.coefficient);
     if b.coefficient == 0 {
         // The owner returns `Undefined(DivisionByZero)` right after the
-        // operands charge and forms no plan quantity: no ground applies.
+        // operands admission and forms no plan quantity: no ground applies.
         return Ok(Planned {
             sizes: sizes(operands, (0, None), (0, 0)),
             intermediate: None,
@@ -821,7 +822,7 @@ impl AdmittedNativeDecimalOperation {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl NativeDecimalType {
     /// Decide admission from the operands and this type alone, with native
-    /// arithmetic only: no `Meter`, no charge, no allocation. A refusal names
+    /// arithmetic only: no `Bounds`, no admission, no allocation. A refusal names
     /// the first failing quantity of FR-403 Behavior 3; a zero divisor is
     /// admitted with no ground applied.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures self.admission(operation, r)))]
@@ -842,13 +843,14 @@ impl NativeDecimalType {
         };
         Ok(AdmittedNativeDecimalOperation {
             ty: *self,
+            source: operation,
             sizes: planned.sizes,
             tail,
         })
     }
 }
 
-/// The decision of an admitted operation, without any charge.
+/// The decision of an admitted operation, without any admission.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Settled {
@@ -858,7 +860,7 @@ pub(super) enum Settled {
     Completed(NativeDecimalResult, Retain),
 }
 
-/// The placed coefficient and its lift, for the `decimal.result-retain` charge.
+/// The placed coefficient and its lift for result admission.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Retain {
@@ -902,80 +904,97 @@ pub(super) fn settle(operation: &AdmittedNativeDecimalOperation) -> Settled {
 /// Why an admitted evaluation stopped.
 #[derive(Debug)]
 pub(super) enum NativeStop {
-    Incomplete(Incomplete),
+    Stop(Stop),
     DivisionByZero,
     Inexact,
     OutOfDomain,
 }
 
-impl From<Incomplete> for NativeStop {
-    fn from(record: Incomplete) -> Self {
-        Self::Incomplete(record)
+impl From<Stop> for NativeStop {
+    fn from(record: Stop) -> Self {
+        Self::Stop(record)
     }
 }
 
-fn operands_charge(sizes: &Sizes) -> Charge {
-    Charge::new(ChargePoint::DecimalOperands)
+fn operands_admission(sizes: &Sizes) -> SizeChecks {
+    SizeChecks::new()
         .size(LimitKind::IntegerBits, sizes.operand_bits)
         .size(LimitKind::DecimalDigits, sizes.operand_digits)
-        .size(LimitKind::ValueOccurrences, sizes.operand_count)
+        .size(LimitKind::ValueOccurrences, 1)
 }
-
-fn expansion_charge(sizes: &Sizes) -> Charge {
-    let charge = Charge::new(ChargePoint::DecimalScaleExpansion)
-        .size(LimitKind::ScaleExpansion, sizes.shift);
-    match sizes.shifted {
-        Some((bits, digits)) => charge
-            .size(LimitKind::IntegerBits, bits)
-            .size(LimitKind::DecimalDigits, digits),
-        None => charge,
-    }
+fn expansion_admission(sizes: &Sizes) -> SizeChecks {
+    SizeChecks::new().size(LimitKind::ScaleExpansion, sizes.shift)
 }
 
 /// `decimal.arithmetic` and `decimal.rounding` carry the same two amounts.
-fn amounts_charge(point: ChargePoint, sizes: &Sizes) -> Charge {
-    Charge::new(point)
-        .size(LimitKind::IntegerBits, sizes.arithmetic_bits)
-        .size(LimitKind::DecimalDigits, sizes.arithmetic_digits)
-}
-
-fn retain_charge(retain: Retain) -> Charge {
-    let magnitude = retain.coefficient.unsigned_abs();
-    Charge::new(ChargePoint::DecimalResultRetain)
+fn retain_admission(result: &NativeDecimalResult, retain: Retain) -> SizeChecks {
+    let magnitude = result.value.coefficient.unsigned_abs();
+    SizeChecks::new()
         .size(LimitKind::ScaleExpansion, u64::from(retain.lift))
-        .size(LimitKind::IntegerBits, sbits(magnitude, retain.lift))
-        .size(LimitKind::DecimalDigits, sdigits(magnitude, retain.lift))
+        .size(LimitKind::IntegerBits, bits_of(magnitude))
+        .size(LimitKind::DecimalDigits, digits_of(magnitude))
         .size(LimitKind::ValueOccurrences, 1)
-        .results(1)
 }
 
-/// Charge in the owner's order and stop where the owner stops.
+/// SizeChecks in the owner's order and stop where the owner stops.
 pub(super) fn evaluate(
     operation: AdmittedNativeDecimalOperation,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<NativeDecimalResult, NativeStop> {
+    bounds.poll()?;
+    let (left, right) = match operation.source {
+        NativeDecimalOperation::Add(a, b)
+        | NativeDecimalOperation::Subtract(a, b)
+        | NativeDecimalOperation::Multiply(a, b)
+        | NativeDecimalOperation::Divide(a, b) => (a, Some(b)),
+        NativeDecimalOperation::Negate(a) | NativeDecimalOperation::Round(a) => (a, None),
+    };
+    for value in [Some(left), right].into_iter().flatten() {
+        bounds.poll()?;
+        let magnitude = value.coefficient.unsigned_abs();
+        bounds.check(LimitKind::IntegerBits, bits_of(magnitude))?;
+        bounds.check(LimitKind::DecimalDigits, digits_of(magnitude))?;
+    }
+    bounds.check(LimitKind::ValueOccurrences, 1)?;
     let settled = settle(&operation);
-    let sizes = &operation.sizes;
-    meter.charge(operands_charge(sizes))?;
     if settled == Settled::DivisionByZero {
         return Err(NativeStop::DivisionByZero);
     }
-    meter.charge(expansion_charge(sizes))?;
-    meter.charge(amounts_charge(ChargePoint::DecimalArithmetic, sizes))?;
+    let target = u64::from(operation.ty.max_scale);
+    match operation.source {
+        NativeDecimalOperation::Add(a, b) | NativeDecimalOperation::Subtract(a, b) => {
+            let (a, b) = (u64::from(a.scale), u64::from(b.scale));
+            bounds.check(LimitKind::ScaleExpansion, a.abs_diff(b))?;
+            bounds.check(LimitKind::ScaleExpansion, a.max(b).abs_diff(target))?;
+        }
+        NativeDecimalOperation::Multiply(a, b) => {
+            let scale = u64::from(a.scale) + u64::from(b.scale);
+            bounds.check(LimitKind::ScaleExpansion, scale.abs_diff(target))?;
+        }
+        NativeDecimalOperation::Divide(a, b) => {
+            bounds.check(
+                LimitKind::ScaleExpansion,
+                (target + u64::from(b.scale)).abs_diff(u64::from(a.scale)),
+            )?;
+        }
+        NativeDecimalOperation::Negate(a) | NativeDecimalOperation::Round(a) => {
+            bounds.check(
+                LimitKind::ScaleExpansion,
+                u64::from(a.scale).abs_diff(target),
+            )?;
+        }
+    }
     match settled {
         Settled::DivisionByZero => Err(NativeStop::DivisionByZero),
         Settled::Inexact => Err(NativeStop::Inexact),
-        Settled::OutOfDomain { rounding } => {
-            if rounding {
-                meter.charge(amounts_charge(ChargePoint::DecimalRounding, sizes))?;
-            }
-            Err(NativeStop::OutOfDomain)
-        }
+        Settled::OutOfDomain { .. } => Err(NativeStop::OutOfDomain),
         Settled::Completed(result, retain) => {
-            if result.loss.is_some() {
-                meter.charge(amounts_charge(ChargePoint::DecimalRounding, sizes))?;
+            bounds.check(LimitKind::ScaleExpansion, u64::from(retain.lift))?;
+            if retain.coefficient != 0 {
+                let lower = bits_of(retain.coefficient.unsigned_abs()) + 3 * u64::from(retain.lift);
+                bounds.check_needed(LimitKind::IntegerBits, crate::Needed::AtLeast(lower))?;
             }
-            meter.charge(retain_charge(retain))?;
+            bounds.admit(retain_admission(&result, retain))?;
             Ok(result)
         }
     }
@@ -1052,41 +1071,29 @@ pub(super) fn order_values(left: NativeDecimal, right: NativeDecimal) -> Orderin
     }
 }
 
-/// Charge `ordering.operands`, `ordering.arithmetic` and
-/// `ordering.result-retain`, then decide.
+/// Admit operand magnitudes and compute the ordering.
 pub(super) fn order(
     operator: OrderingOperator,
     left: NativeDecimal,
     right: NativeDecimal,
-    meter: &mut Meter,
-) -> Result<bool, Incomplete> {
+    bounds: &Bounds,
+) -> Result<bool, Stop> {
     let (x, y) = (
         left.coefficient.unsigned_abs(),
         right.coefficient.unsigned_abs(),
     );
-    meter.charge(
-        Charge::new(ChargePoint::OrderingOperands)
+    bounds.admit(
+        SizeChecks::new()
             .size(LimitKind::IntegerBits, bits_of(x).max(bits_of(y)))
             .size(LimitKind::DecimalDigits, digits_of(x).max(digits_of(y)))
-            .size(LimitKind::ValueOccurrences, 2),
+            .size(LimitKind::ValueOccurrences, 1),
     )?;
     let aligned = left.scale.max(right.scale);
     let (left_shift, right_shift) = (aligned - left.scale, aligned - right.scale);
-    meter.charge(
-        Charge::new(ChargePoint::OrderingArithmetic)
-            .size(
-                LimitKind::ScaleExpansion,
-                u64::from(left_shift.max(right_shift)),
-            )
-            .size(
-                LimitKind::IntegerBits,
-                sbits(x, left_shift).max(sbits(y, right_shift)),
-            )
-            .size(
-                LimitKind::DecimalDigits,
-                sdigits(x, left_shift).max(sdigits(y, right_shift)),
-            ),
-    )?;
-    meter.charge(Charge::new(ChargePoint::OrderingResultRetain).results(1))?;
+    bounds.admit(SizeChecks::new().size(
+        LimitKind::ScaleExpansion,
+        u64::from(left_shift.max(right_shift)),
+    ))?;
+    bounds.admit(SizeChecks::new())?;
     Ok(operator.holds(order_values(left, right)))
 }

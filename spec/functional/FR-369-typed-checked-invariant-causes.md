@@ -16,11 +16,13 @@ relationships:
 ---
 # FR-369: Carry the precise cause of a checked-invariant failure
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 The shared cause carrier and kernel producers are owned here. The producer controls formerly FR-369-AC-3/4, AC-7 and AC-9 are allocated without weakening their text to [RT FR-278](ix://agent-ix/filament-contract-runtime/FR-278), [CG FR-042](ix://agent-ix/filament-contract-codegen/FR-042) and [QSV FR-122](ix://agent-ix/filament-semantic-value/FR-122), respectively. Their tests remain PLANNED at those owners.
 
 ## Description
 
-When the exact kernel, the checked-expression residue in `filament-contract-runtime`, the shared `filament-semantic-value` leaf, or a generated CG oracle detects a checked-program invariant failure, the shared `filament-exact::Refusal` SHALL carry the failure's closed, typed cause. A caller SHALL distinguish each condition in the tables below, including a re-entrant meter borrow and a nested entry into an already-active checked package, by matching that cause without inspecting a message or guessing from a location. These failures remain internal faults, not catalog refusals or proof results. Runtime-managed calls use explicit frames and `work_units` execution fuel under RT FR-273; exhausted fuel returns `Incomplete` with `limit_kind: work_units`, and no call-depth ceiling or `CallDepthExceeded` checked-invariant cause decides an outcome.
+When the exact kernel, the checked-expression residue in `filament-contract-runtime`, the shared `filament-semantic-value` leaf, or a generated CG oracle detects a checked-program invariant failure, the shared `filament-exact::Refusal` SHALL carry the failure's closed, typed cause. A caller SHALL distinguish each condition in the tables below, including a nested entry into an already-active checked package, by matching that cause without inspecting a message or guessing from a location. These failures remain internal faults, not catalog refusals or proof results. Runtime-managed calls use explicit frames and the bounded-execution stop contract; no `CallDepthExceeded` or meter-borrow cause is emitted by the kernel.
 
 ## Inputs
 
@@ -34,7 +36,7 @@ When the exact kernel, the checked-expression residue in `filament-contract-runt
 
 ## Behavior
 
-The public `CheckedInvariantCause` SHALL be a closed enum of the thirty-one variants in the two tables. `ScheduledComparisonRefused`, `EqualityQuantityConversionRejected`, `GeneratedTypeCheckRejected` and `GeneratedEqualityCheckRejected` each SHALL carry `{ cause: IllTypedCause }`; the other twenty-seven variants are unit variants. The existing typed refusal returned by a scheduled comparator, an equality quantity conversion, or CG's semantic-value type/equality check SHALL be retained in that payload without string conversion. `IllTypedCause` is already owned and exported by `filament-exact::comparison`, which RT origin/main imports from the kernel; no kernel-to-RT or kernel-to-QSV dependency or duplicate type is introduced. The enum SHALL support `Copy`, `Clone`, `Debug`, `Eq`, `Hash` and `PartialEq` so a caller can compare and retain a cause without retaining a value or allocating a message. The existing `Refusal` remains `Clone`, `Debug`, `Eq` and `PartialEq`.
+The public `CheckedInvariantCause` SHALL be a closed enum of the thirty variants in the two tables. `ScheduledComparisonRefused`, `EqualityQuantityConversionRejected`, `GeneratedTypeCheckRejected` and `GeneratedEqualityCheckRejected` each SHALL carry `{ cause: IllTypedCause }`; the other twenty-seven variants are unit variants. The existing typed refusal returned by a scheduled comparator, an equality quantity conversion, or CG's semantic-value type/equality check SHALL be retained in that payload without string conversion. `IllTypedCause` is already owned and exported by `filament-exact::comparison`, which RT origin/main imports from the kernel; no kernel-to-RT or kernel-to-QSV dependency or duplicate type is introduced. The enum SHALL support `Copy`, `Clone`, `Debug`, `Eq`, `Hash` and `PartialEq` so a caller can compare and retain a cause without retaining a value or allocating a message. The existing `Refusal` remains `Clone`, `Debug`, `Eq` and `PartialEq`.
 
 | Cause | Trigger and owning source on the measured main revisions |
 |---|---|
@@ -48,8 +50,7 @@ The public `CheckedInvariantCause` SHALL be a closed enum of the thirty-one vari
 | `ValueKindMismatch` | Equality reaches incompatible value variants other than the two-collection kind mismatch or two-population case, two composites of one declaration with different slot counts, two unions of different declarations, or two unions of one member with different payload lengths ([FR-379](./FR-379-carry-a-union-member-and-its-positional-payload-as-a-kernel-value.md)); two composites of different declarations are unequal, not this fault ([FR-376](./FR-376-composite-equality-across-declarations.md)): kernel catch-all arm of `plan_pairs` in `src/equality.rs`; RT `src/exact/equality.rs:324-338`. |
 | `UnknownCheckedFunction` | RT `run_call` or `Frame::call` finds no named function after checking: `src/exact/expression.rs:802,922`. |
 | `ForeignCheckedExpression` | RT `plan_evaluation` finds an expression checked against another package: `src/exact/expression.rs:829-834`. |
-| `MeterBorrowConflict` | RT `Frame::call` or `Frame::meter` cannot acquire its shared mutable meter borrow: `src/exact/expression.rs:925-934,956-960`. |
-| `PackageReentry` | PLANNED on the measured RT main; RT #161 adds the producer in `CheckedPackage::begin` for `CheckedPackage::call` or `CheckedPackage::evaluate` entering an already-active package from a host body before a nested charge. This is distinct from a shared meter borrow and a generated outcome adapter mismatch. |
+| `PackageReentry` | PLANNED on the measured RT main; RT #161 adds the producer in `CheckedPackage::begin` for `CheckedPackage::call` or `CheckedPackage::evaluate` entering an already-active package from a host body before a nested charge. This is distinct from a generated outcome adapter mismatch. |
 | `EqualityScheduleMismatch` | RT or QSV's checked text/enum/quantity schedule receives values of another shape: RT `src/exact/equality.rs:167-185`; QSV `src/declaration.rs:2412-2416`. |
 | `ScheduledComparisonRefused { cause }` | RT or QSV's selected text/enum/quantity comparator returns `IllTyped { cause }` after a successful checked schedule: RT `src/exact/equality.rs:167-192`; QSV `src/declaration.rs:2418`; the kernel-owned `IllTypedCause` is retained. |
 | `EqualityOperandSourceNotAdmitted` | A completed equality operand fails its checked source type's admission: RT `src/exact/equality.rs:432-433`; QSV `src/declaration.rs:2532-2537`. |
@@ -99,7 +100,7 @@ current triggers remain required target assignments. FR-042-AC-1 and TC-057
 cannot be credited as complete until
 their producer controls pass. The measured RT revision still has depth-stop
 producers; RT FR-273 must retire them with explicit frames and `work_units`
-fuel before RT pins the kernel's closed thirty-one-cause API. QSV's
+fuel before RT pins the kernel's closed thirty-cause API. QSV's
 `src/declaration.rs:2146` uses
 `DeferredResultNotAdmitted`. At each call site of its shared `invariant()`
 helper at line 2422, QSV SHALL select the corresponding typed cause: enum
@@ -208,12 +209,12 @@ states this narrow boundary.
 
 | ID | Criteria | Verification |
 |---|---|---|
-| FR-369-AC-1 | The public `Refusal::CheckedInvariant` has a required `CheckedInvariantCause` payload whose closed variant set and four typed `IllTypedCause` payloads equal the thirty-one table rows; `CheckedInvariantCause` implements the stated traits, and the old unit constructor does not compile. | Test |
+| FR-369-AC-1 | The public `Refusal::CheckedInvariant` has a required `CheckedInvariantCause` payload whose closed variant set and four typed `IllTypedCause` payloads equal the thirty table rows; `CheckedInvariantCause` implements the stated traits, and the old unit constructor does not compile. | Test |
 | FR-369-AC-2 | Every kernel producer in collection, value, division and equality returns exactly its table cause; two population values return `PopulationPair`, a population paired with another kind returns `ValueKindMismatch`, and unlike collection kinds return `CollectionKindMismatch`. Two composites of different declarations return `false` and a composite paired with a non-composite returns `ValueKindMismatch` (FR-376-AC-1, FR-376-AC-6). | Test |
 | FR-369-AC-5 | For every typed checked-invariant cause, `Refusal::code()` and `Refusal::cause()` return `None`, and `Eq` distinguishes otherwise equal refusals whose causes differ. Ordinary kernel refusal codes and causes are unchanged. | Test |
 | FR-369-AC-6 | Every typed cause interpreted by FSL's reference `Machine::stopped` follows its existing internal-fault path: no refusal record or `Evaluation`, `runtime_invariant`/`S6a`/`checked-program-invariant` at S6a, `CallFailure::Fault` at that public interpreter call, and `Failed` with unavailable basis for an internal replay fault. Neither a received interpreter stop nor the generated-body carrier in AC-10 becomes an ordinary replay refusal, `Inconclusive`, `Incomplete(Cancelled)`, a proved result or a certification rejection; an unknown received cause retains fault provenance. | Inspection |
 | FR-369-AC-8 | The public carrier contains no FSL model/checker/catalog type or dependency on RT or QSV, RT and QSV own no second refusal enum or compatibility shim, and an exhaustive source inventory finds every kernel, RT, QSV and CG production checked-invariant constructor assigned exactly one cause from the two tables. | Inspection |
-| FR-369-AC-10 | Inspection against CG FR-021-AC-38..40 / FR-042-AC-2/3 finds the same two generated-function triggers, checker-issued result type and genuine owner declaration inputs. A proven wrong completed value or exact invalid-declaration rejection uses the located typed kernel payload in `Ok(Transition::Done(Evaluation))`; undecided QSV failures retain `BodyFailure::QsvEnvironment` / `CallFailure::Body`, never either checked-invariant cause or `BodyFailure::Fault`. A body or scheduler implementation fault retains its distinct fault channel. All eight CG cause assignments and the closed thirty-one-cause carrier remain required. Exact carrier construction tests supply no evidence that the planned generated producers execute; CG owns those tests. | Inspection |
+| FR-369-AC-10 | Inspection against CG FR-021-AC-38..40 / FR-042-AC-2/3 finds the same two generated-function triggers, checker-issued result type and genuine owner declaration inputs. A proven wrong completed value or exact invalid-declaration rejection uses the located typed kernel payload in `Ok(Transition::Done(Evaluation))`; undecided QSV failures retain `BodyFailure::QsvEnvironment` / `CallFailure::Body`, never either checked-invariant cause or `BodyFailure::Fault`. A body or scheduler implementation fault retains its distinct fault channel. All eight CG cause assignments and the closed thirty-cause carrier remain required. Exact carrier construction tests supply no evidence that the planned generated producers execute; CG owns those tests. | Inspection |
 
 ## Status
 
@@ -222,8 +223,8 @@ boundary separately from the reference interpreter's received-payload mapping.
 It neither implements CG's planned producer nor credits its execution or
 storage-failure evidence. IR-709 owns those controls after IR-595.
 The kernel carrier and kernel producer tests exist. `src/outcome.rs` exports
-the thirty-one-cause enum without either `CallDepthExceeded` or the retired
-placeholder variant. `tests/checked_invariant.rs` matches the complete carrier
+the thirty-cause enum without either `CallDepthExceeded` or the retired
+placeholder variant. `src/semantic_tests/checked_invariant.rs` matches the complete carrier
 and rejects both removed constructors through the Rust compiler. The RT FR-273
 explicit-frame/work-fuel cutover must remove its depth-stop producers before
 it pins this kernel API. IR-712 owns QSV producers, IR-709 owns CG producers
@@ -239,9 +240,9 @@ producer and mapping criteria.
   carrier's ownership, `None` mapping and population-specific cause.
 - [TC-917](../test-cases/TC-917-typed-checked-invariant-causes.md) covers the
   kernel mapping and public shape. RT FR-273/TC-194 must test explicit frames,
-  `work_units` exhaustion and the absence of a depth-specific outcome; RT's
-  typed-producer tests must retain unknown name, foreign expression and meter
-  borrow through the shared type. RT's
+  bounded Stop propagation and cancellation with the original cause. RT's
+  typed-producer tests must retain unknown-name and foreign-expression causes
+  through the shared type. RT's
   collection/equality/composite/quantity cases need matching tagged tests.
   [QSV FR-122](ix://agent-ix/filament-semantic-value/FR-122) owns the corresponding QSV internal-fault controls; [RT FR-278](ix://agent-ix/filament-contract-runtime/FR-278) and [CG FR-042](ix://agent-ix/filament-contract-codegen/FR-042) own their producer controls.
   CG FR-018/FR-021 must migrate generated constructors and replay consumers;

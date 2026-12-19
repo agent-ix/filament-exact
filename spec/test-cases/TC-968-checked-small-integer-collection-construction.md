@@ -11,63 +11,35 @@ relationships:
 
 ## Description
 
-Verify [FR-418-AC-14](../functional/FR-418-caller-funded-value-operations.md)
-against `from_admitted_small_ints` and the ordinary `form_collection` path.
-The specialized constructor receives already evaluated `i64` values; it must
-still validate each against the declared integer type before semantic Meter
-charges. Its collection value uses the ordinary `ValueArc` and deferred-drop
-owner.
+Verify the surviving criteria of [FR-418](../functional/FR-418-caller-funded-value-operations.md) under the bounded-execution contract.
 
 ## Test Procedure
 
-1. For Sequence, Set, Bag and OrderedSet with `Integer` elements and bound
-   `[0, 3]`, compare the specialized constructor with `form_collection` on
-   empty, singleton, exactly-at-bound, one-over-bound, and duplicate inputs.
-   Compare completed values, collection kind and bound, element order,
-   multiplicity, outcome/refusal, and Meter admission count. With
-   `test-support`, compare the full admitted charge records in order,
-   including amount and first incomplete charge.
-2. Assert the exact canonical result for `[2, 1, 2]`: Sequence retains
-   `[2, 1, 2]`; OrderedSet retains `[2, 1]`; Set stores `[1, 2]`; Bag stores
-   `[1, 2, 2]`.
-3. With `Int[-2, 2]`, supply `[0, 3]`. Assert a `TypeMismatch` at
-   `Element(1)` and zero Meter admissions. Also check a non-integer declared
-   element type refuses the first nonempty input at `Element(0)`.
-4. For each collection kind, run duplicate input across increasing
-   `work_units`, `value_occurrences` and `result_units` limits. Exercise the
-   first membership walk/test for the non-sequence kinds; additionally, for
-   Set input `[3, 1, 2]`, retain two distinct members before the final
-   candidate and stop at the walk then test of its second comparison. Also
-   exercise the bound charge, result retention, and a fully admitted control.
-   Compare the returned first `Incomplete` and admitted charge prefix with
-   `form_collection`.
-5. For Set and OrderedSet, use `[1, 1, 2, 3]` with maximum three and assert
-   the cardinality check counts three distinct members. For Sequence and Bag,
-   use the same input and assert it counts four occurrences and refuses above
-   the maximum.
-6. Separately prove the input used for Kani operation agreement. Run
-   `cargo kani --harness collection::sequence_proofs::sequence_2 --exact --unwind 3 --solver cadical`.
-   Repeat for `sequence_4` with unwind 5 and `sequence_8` with unwind 9.
-   Each harness selects an arbitrary array of full-width `i64` values and
-   every active length from zero through the capacity. Construct the public
-   Sequence with an unrestricted Integer type, bound from zero through the
-   capacity and a fresh maximum Meter. Keep both owners alive and compare
-   each value against the same prefix. This claim excludes cleanup, refusal
-   paths and other collection kinds.
+- FR-418-AC-1. Bounded structural key comparison, membership and retained-type comparison preserve independent semantic answers for maps, nested types, scalar carriers and canonical keys.
+- FR-418-AC-2. A live storage denial identifies the class, bound and needed bytes, and performs no denied allocation; observed cancellation stops the next bounded action.
+- FR-418-AC-4. Unrepresentable count/layout requests and native allocation failures have distinct typed physical causes, retain no partial result and release temporary storage.
+- FR-418-AC-5. Deep nested maps, values and type descriptors compare and admit using iterative bounded workspace.
+- FR-418-AC-6. Independently constructed identity, canonical byte, unit, integer and rational keys preserve their mathematical and structural comparison relations.
+- FR-418-AC-7. Funded numeric interval membership preserves boundary, interior, outside and first-refusal answers independently of production rounding.
+- FR-418-AC-8. Fresh Decimal construction preserves authored and normalized pairs for zero, signed, trailing-zero and multi-limb coefficients, through the shared bounded owner.
+- FR-418-AC-9. Native and general scalar routes agree on mathematical results and typed stops for common admitted carriers. Bounded construction preserves independent domain, rounding, loss and retention outcomes.
+- FR-418-AC-10. Clock-place validation preserves its typed canonicality causes and checks cancellation during validation and storage before copying.
+- FR-418-AC-12. Normalization checks storage before combining-run and sorting growth, polls internal traversal, and distinguishes capacity from allocation failure.
+- FR-418-AC-13. Text and JSON construction preserve typed input causes, admit requested physical storage before growth and release temporary ownership on failure or cancellation.
+- FR-418-AC-14. Checked small-integer collection formation agrees with ordinary grouping, kind-specific order and multiplicity, declared type and cardinality, and the applicable bounded outcome.
+- FR-418-AC-15. A storage lease admits exact fit, denies one byte over, releases on drop, supports rollback and transfers retained ownership without double-counting.
+- FR-418-AC-16. Workspace denial, allocator failure and capacity failure return distinct physical causes without leaking reservations or retaining partial results.
+- FR-418-AC-17. Integer and rational actual-result checks succeed at the limit and fail over it, independently of bounded raw workspace.
+- FR-418-AC-18. Power sizing admits exact fit, rejects one over, and rejects grossly over-bound exponents before sizing or allocating a power. Handle trivial bases and wide exponents according to the operation rule.
+- FR-418-AC-19. Exact denominator, rational division by ten and decimal conversion admit exact scale and refuse one over before expansion.
+- FR-418-AC-20. Collections admit sources and indices before growth with exact-fit and over-limit controls; duplicate-heavy sources count only distinct results.
+- FR-418-AC-21. Text input, scalar, normalization and scratch boundaries admit exact fit and refuse over-limit growth; oversized decomposition refuses instead of truncating.
+- FR-418-AC-22. Equality limits payload bytes, graph nodes and pending pairs with exact-fit and over-limit controls even when both operands occupy one value occurrence.
 
 ## Expected Results
 
-1. For every tested input and kind, the constructor and ordinary path return
-   the same canonical value or typed outcome and produce the same Meter
-   admission sequence.
-2. The four kinds retain the stated order and multiplicity for `[2, 1, 2]`.
-3. A wrong declared type or out-of-interval integer returns the first exact
-   `ConstructionRefusal` before any Meter charge.
-4. Every limited Meter stops at the same first charge with the same typed
-   `Incomplete` and admitted prefix as ordinary construction.
-5. Unique collections bound distinct members; Sequence and Bag bound
-   occurrences.
-6. Kani verifies completion and the same kind, element type, cardinality
-   bound, occurrence count, length and integer at each position for both
-   values. Empty, full and repeated-element covers all succeed. The helper
-   is available only under `cfg(kani)` for agreement proofs.
+The independent semantic controls in the procedure return the specified exact decisions, values or refusals. Where a case exercises size or storage admission, an admitted exact fit completes and the corresponding denied case returns its applicable typed stop, with no partial completed value and temporary reservations released.
+
+## Status
+
+Current evidence is identified by the executable trace bindings for the criteria above. The former cumulative accounting and notification assertions are retired.

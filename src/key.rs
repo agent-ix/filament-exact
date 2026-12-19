@@ -36,8 +36,8 @@ use core::cmp::Ordering;
 use ix_trace_rs::implements;
 
 use crate::value::{FieldValue, Value};
-use crate::value_funding::{permitting, Funding};
-use crate::{ValueFundingError, ValueFundingRequest};
+use crate::value_funding::{permitting, Funding, Worklist};
+use crate::OperationError;
 
 #[derive(Clone, Copy)]
 enum KeyRelation {
@@ -50,15 +50,15 @@ enum Task<'a> {
     Children(Children<'a>),
     Sort(Sort<'a>),
     LeftSorted(&'a [(Value, Value)], KeyRelation),
-    RightSorted(Vec<&'a (Value, Value)>, KeyRelation),
+    RightSorted(Worklist<&'a (Value, Value)>, KeyRelation),
 }
 
 enum Children<'a> {
     Values(&'a [Value], &'a [Value], usize, KeyRelation, bool),
     Slots(&'a [FieldValue], &'a [FieldValue], usize, KeyRelation),
     Map(
-        Vec<&'a (Value, Value)>,
-        Vec<&'a (Value, Value)>,
+        Worklist<&'a (Value, Value)>,
+        Worklist<&'a (Value, Value)>,
         usize,
         bool,
         KeyRelation,
@@ -66,8 +66,8 @@ enum Children<'a> {
 }
 
 struct Sort<'a> {
-    source: Vec<&'a (Value, Value)>,
-    output: Vec<&'a (Value, Value)>,
+    source: Worklist<&'a (Value, Value)>,
+    output: Worklist<&'a (Value, Value)>,
     width: usize,
     start: usize,
     left: usize,
@@ -82,12 +82,12 @@ impl<'a> Sort<'a> {
     fn new<E>(
         entries: &'a [(Value, Value)],
         funding: &mut Funding<'_, E>,
-    ) -> Result<Self, ValueFundingError<E>> {
-        let mut source = Vec::new();
+    ) -> Result<Self, OperationError<E>> {
+        let mut source = Worklist::new();
         for entry in entries {
-            funding.push(&mut source, entry)?;
+            funding.push_pending(&mut source, entry)?;
         }
-        let output = Vec::new();
+        let output = Worklist::new();
         Ok(Self {
             source,
             output,
@@ -101,41 +101,35 @@ impl<'a> Sort<'a> {
         })
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-4")]
     fn emit<E>(
         &mut self,
         source: usize,
         funding: &mut Funding<'_, E>,
-    ) -> Result<(), ValueFundingError<E>> {
+    ) -> Result<(), OperationError<E>> {
         // The merge positions give the output offset without another cursor.
         // After the first pass both buffers already own all initialized slots.
         let target = self.left + (self.right - self.middle);
         let entry = self.source[source];
         if let Some(slot) = self.output.get_mut(target) {
-            funding.work(1)?;
+            funding.poll()?;
             *slot = entry;
             Ok(())
         } else {
-            funding.push(&mut self.output, entry)
+            funding.push_pending(&mut self.output, entry)
         }
     }
 
     // Each merge comparison is an ordinary engine task. Nested map keys never
     // enter another native invocation of the engine.
-    #[implements(
-        "FR-418-AC-1",
-        "FR-418-AC-2",
-        "FR-418-AC-4",
-        "FR-418-AC-5",
-        "FR-418-AC-11"
-    )]
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-5")]
     fn advance<E>(
         mut self,
         result: Option<Ordering>,
-        tasks: &mut Vec<Task<'a>>,
-        sorted: &mut Option<Vec<&'a (Value, Value)>>,
+        tasks: &mut Worklist<Task<'a>>,
+        sorted: &mut Option<Worklist<&'a (Value, Value)>>,
         funding: &mut Funding<'_, E>,
-    ) -> Result<Option<Ordering>, ValueFundingError<E>> {
+    ) -> Result<Option<Ordering>, OperationError<E>> {
         if self.waiting {
             let Some(order) = result else {
                 *sorted = None;
@@ -151,7 +145,7 @@ impl<'a> Sort<'a> {
             self.waiting = false;
         }
         loop {
-            funding.work(1)?;
+            funding.poll()?;
             if self.width >= self.source.len() {
                 *sorted = Some(self.source);
                 return Ok(Some(Ordering::Equal));
@@ -159,8 +153,8 @@ impl<'a> Sort<'a> {
             if self.left < self.middle && self.right < self.end {
                 let (left, right) = (&self.source[self.left].0, &self.source[self.right].0);
                 self.waiting = true;
-                funding.push(tasks, Task::Sort(self))?;
-                funding.push(tasks, Task::Values(left, right, KeyRelation::Membership))?;
+                funding.push_pending(tasks, Task::Sort(self))?;
+                funding.push_pending(tasks, Task::Values(left, right, KeyRelation::Membership))?;
                 return Ok(Some(Ordering::Equal));
             }
             if self.left < self.middle {
@@ -195,36 +189,39 @@ impl<'a> Sort<'a> {
 /// the pair has no key. Maps compare sorted keys before values; collection
 /// membership uses Float bit identity while ordinary Float equality has no key.
 #[implements("FR-410-AC-7", "FR-418-AC-1")]
-pub fn compare_keys(left: &Value, right: &Value) -> Option<Ordering> {
+pub(crate) fn compare_keys_fixture(left: &Value, right: &Value) -> Option<Ordering> {
     permitting(|funding| compare_keys_with_relation(left, right, KeyRelation::Equality, funding))
 }
 
-/// Compare canonical value keys, admitting mechanical work and each actual
-/// native storage block through the caller's existing funding callback.
-///
-/// The callback may poll its original cancellation handle and charge its
-/// already-consumed scope. Its error is returned unchanged in `Policy`, with
-/// no later request or execution of the denied step. Capacity and allocator
-/// failures retain their native provenance. Inputs are borrowed unchanged.
-/// Legacy comparison uses this same engine with permitting admission.
-#[implements(
-    "FR-418-AC-1",
-    "FR-418-AC-2",
-    "FR-418-AC-3",
-    "FR-418-AC-4",
-    "FR-418-AC-5"
-)]
-pub fn compare_keys_with_funding<E>(
+/// Compare admitted canonical value keys under the shared bounds and storage.
+/// An absent ordering denotes a pair that has no ordinary-equality key.
+pub fn compare_keys(
     left: &Value,
     right: &Value,
-    funding: &mut impl FnMut(ValueFundingRequest) -> Result<(), E>,
-) -> Result<Option<Ordering>, ValueFundingError<E>> {
-    compare_keys_with_relation(
-        left,
-        right,
-        KeyRelation::Equality,
-        &mut Funding::new(funding),
-    )
+    bounds: &crate::Bounds,
+    storage: &crate::StorageBudget,
+) -> Result<Option<Ordering>, crate::Stop> {
+    crate::value_funding::bounded(bounds, storage, |funding| {
+        crate::scalar_funding::split((|| {
+            for value in [left, right] {
+                let count = value.occ_funded(funding)?;
+                bounds.check_needed(
+                    crate::LimitKind::ValueOccurrences,
+                    count
+                        .to_u64()
+                        .map_or(crate::Needed::Unrepresentable, crate::Needed::Exact),
+                )?;
+            }
+            let (_, _left) = left.retained_bytes_funded(Some(bounds), funding)?;
+            let (_, _right) = right.retained_bytes_funded(Some(bounds), funding)?;
+            Ok(compare_keys_with_relation(
+                left,
+                right,
+                KeyRelation::Equality,
+                funding,
+            )?)
+        })())
+    })
 }
 
 #[implements("FR-418-AC-1", "FR-418-AC-2")]
@@ -232,7 +229,7 @@ pub(crate) fn compare_membership_keys_funded<E>(
     left: &Value,
     right: &Value,
     funding: &mut Funding<'_, E>,
-) -> Result<Option<Ordering>, ValueFundingError<E>> {
+) -> Result<Option<Ordering>, OperationError<E>> {
     compare_keys_with_relation(left, right, KeyRelation::Membership, funding)
 }
 
@@ -242,19 +239,19 @@ fn compare_keys_with_relation<'a, E>(
     right: &'a Value,
     relation: KeyRelation,
     funding: &mut Funding<'_, E>,
-) -> Result<Option<Ordering>, ValueFundingError<E>> {
+) -> Result<Option<Ordering>, OperationError<E>> {
     #[cfg(test)]
     KEY_COMPARISONS.with(|count| {
         if let Some(previous) = count.get() {
             count.set(Some(previous + 1));
         }
     });
-    let mut tasks = Vec::new();
-    funding.push(&mut tasks, Task::Values(left, right, relation))?;
+    let mut tasks = Worklist::new();
+    funding.push_pending(&mut tasks, Task::Values(left, right, relation))?;
     let mut result = Some(Ordering::Equal);
     let mut sorted = None;
     while !tasks.is_empty() {
-        funding.work(1)?;
+        funding.poll()?;
         let Some(task) = tasks.pop() else {
             break;
         };
@@ -271,15 +268,15 @@ fn compare_keys_with_relation<'a, E>(
             Task::Sort(sort) => result = sort.advance(result, &mut tasks, &mut sorted, funding)?,
             Task::LeftSorted(right, relation) => {
                 if let Some(left) = sorted.take() {
-                    funding.push(&mut tasks, Task::RightSorted(left, relation))?;
+                    funding.push_pending(&mut tasks, Task::RightSorted(left, relation))?;
                     let sort = Sort::new(right, funding)?;
-                    funding.push(&mut tasks, Task::Sort(sort))?;
+                    funding.push_pending(&mut tasks, Task::Sort(sort))?;
                 }
             }
             Task::RightSorted(left, relation) => {
                 if let Some(right) = sorted.take() {
                     result = Some(Ordering::Equal);
-                    funding.push(
+                    funding.push_pending(
                         &mut tasks,
                         Task::Children(Children::Map(left, right, 0, false, relation)),
                     )?;
@@ -294,18 +291,18 @@ impl<'a> Children<'a> {
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
     fn advance<E>(
         self,
-        tasks: &mut Vec<Task<'a>>,
+        tasks: &mut Worklist<Task<'a>>,
         funding: &mut Funding<'_, E>,
-    ) -> Result<Option<Ordering>, ValueFundingError<E>> {
-        funding.work(1)?;
+    ) -> Result<Option<Ordering>, OperationError<E>> {
+        funding.poll()?;
         match self {
             Self::Values(left, right, at, relation, length) => {
                 if let (Some(a), Some(b)) = (left.get(at), right.get(at)) {
-                    funding.push(
+                    funding.push_pending(
                         tasks,
                         Task::Children(Self::Values(left, right, at + 1, relation, length)),
                     )?;
-                    funding.push(tasks, Task::Values(a, b, relation))?;
+                    funding.push_pending(tasks, Task::Values(a, b, relation))?;
                 } else {
                     return Ok(Some(if length {
                         left.len().cmp(&right.len())
@@ -320,18 +317,18 @@ impl<'a> Children<'a> {
                 };
                 match (a, b) {
                     (FieldValue::Present(a), FieldValue::Present(b)) => {
-                        funding.push(
+                        funding.push_pending(
                             tasks,
                             Task::Children(Self::Slots(left, right, at + 1, relation)),
                         )?;
-                        funding.push(tasks, Task::Values(a, b, relation))?;
+                        funding.push_pending(tasks, Task::Values(a, b, relation))?;
                     }
                     _ => {
                         let order = slot_rank(a).cmp(&slot_rank(b));
                         if order.is_ne() {
                             return Ok(Some(order));
                         }
-                        funding.push(
+                        funding.push_pending(
                             tasks,
                             Task::Children(Self::Slots(left, right, at + 1, relation)),
                         )?;
@@ -347,11 +344,11 @@ impl<'a> Children<'a> {
                 } else {
                     (&a.0, &b.0, at, KeyRelation::Membership)
                 };
-                funding.push(
+                funding.push_pending(
                     tasks,
                     Task::Children(Self::Map(left, right, next, !value, relation)),
                 )?;
-                funding.push(tasks, Task::Values(a, b, key_relation))?;
+                funding.push_pending(tasks, Task::Values(a, b, key_relation))?;
             }
         }
         Ok(Some(Ordering::Equal))
@@ -371,10 +368,10 @@ fn leaf<'a, E>(
     left: &'a Value,
     right: &'a Value,
     relation: KeyRelation,
-    tasks: &mut Vec<Task<'a>>,
+    tasks: &mut Worklist<Task<'a>>,
     funding: &mut Funding<'_, E>,
-) -> Result<Option<Ordering>, ValueFundingError<E>> {
-    funding.work(1)?;
+) -> Result<Option<Ordering>, OperationError<E>> {
+    funding.poll()?;
     let order = match (left, right) {
         (Value::Float(a), Value::Float(b))
             if matches!(relation, KeyRelation::Membership) && a.width() == b.width() =>
@@ -415,7 +412,7 @@ fn leaf<'a, E>(
         }
         (Value::Option(a), Value::Option(b)) => match (a.payload(), b.payload()) {
             (Some(a), Some(b)) => {
-                funding.push(tasks, Task::Values(a, b, relation))?;
+                funding.push_pending(tasks, Task::Values(a, b, relation))?;
                 Ordering::Equal
             }
             (a, b) => a.is_some().cmp(&b.is_some()),
@@ -428,7 +425,7 @@ fn leaf<'a, E>(
                 if a.slots().len() != b.slots().len() {
                     return Ok(None);
                 }
-                funding.push(
+                funding.push_pending(
                     tasks,
                     Task::Children(Children::Slots(a.slots(), b.slots(), 0, relation)),
                 )?;
@@ -451,7 +448,7 @@ fn leaf<'a, E>(
                 if !equal || a.payload().len() != b.payload().len() {
                     return Ok(None);
                 }
-                funding.push(
+                funding.push_pending(
                     tasks,
                     Task::Children(Children::Values(
                         a.payload(),
@@ -472,7 +469,7 @@ fn leaf<'a, E>(
             } else {
                 KeyRelation::Membership
             };
-            funding.push(
+            funding.push_pending(
                 tasks,
                 Task::Children(Children::Values(
                     a.elements(),
@@ -485,9 +482,9 @@ fn leaf<'a, E>(
             Ordering::Equal
         }
         (Value::Map(a), Value::Map(b)) => {
-            funding.push(tasks, Task::LeftSorted(b.entries(), relation))?;
+            funding.push_pending(tasks, Task::LeftSorted(b.entries(), relation))?;
             let sort = Sort::new(a.entries(), funding)?;
-            funding.push(tasks, Task::Sort(sort))?;
+            funding.push_pending(tasks, Task::Sort(sort))?;
             Ordering::Equal
         }
         _ => return Ok(None),
@@ -535,8 +532,8 @@ mod tests {
     fn integer_keys_follow_value_ordering() {
         let one = Value::Integer(Integer::one());
         let two = Value::Integer(Integer::one().add(&Integer::one()));
-        assert_eq!(compare_keys(&one, &one), Some(Ordering::Equal));
-        assert_eq!(compare_keys(&one, &two), Some(Ordering::Less));
+        assert_eq!(compare_keys_fixture(&one, &one), Some(Ordering::Equal));
+        assert_eq!(compare_keys_fixture(&one, &two), Some(Ordering::Less));
     }
 
     /// TC-958: maps receive canonical keys independent of retained entry order.
@@ -561,6 +558,20 @@ mod tests {
                         )
                     })
                     .collect(),
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX,
+                    },
+                    crate::Cancel::new(),
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .expect("unique map keys")
         };
@@ -568,14 +579,17 @@ mod tests {
         let first = map(&[("b", 2), ("a", 1)]);
         let reordered = map(&[("a", 1), ("b", 2)]);
         let changed = map(&[("a", 1), ("b", 3)]);
-        assert_eq!(compare_keys(&first, &reordered), Some(Ordering::Equal));
-        assert_eq!(compare_keys(&first, &changed), Some(Ordering::Less));
         assert_eq!(
-            compare_keys(&map(&[("a", 9)]), &map(&[("b", 0)])),
+            compare_keys_fixture(&first, &reordered),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(compare_keys_fixture(&first, &changed), Some(Ordering::Less));
+        assert_eq!(
+            compare_keys_fixture(&map(&[("a", 9)]), &map(&[("b", 0)])),
             Some(Ordering::Less)
         );
         assert_eq!(
-            compare_keys(&map(&[("a", 1)]), &map(&[("a", 1), ("b", 0)])),
+            compare_keys_fixture(&map(&[("a", 1)]), &map(&[("a", 1), ("b", 0)])),
             Some(Ordering::Less)
         );
         let sequence = crate::collection::from_admitted(
@@ -586,7 +600,7 @@ mod tests {
             ),
             vec![Value::String("a".to_owned())],
         );
-        assert_eq!(compare_keys(&first, &sequence), None);
+        assert_eq!(compare_keys_fixture(&first, &sequence), None);
     }
 
     /// TC-992: native String keys preserve exact UTF-8 scalar order and do
@@ -599,18 +613,18 @@ mod tests {
         let decomposed_copy = Value::String("e\u{301}".to_owned());
 
         assert_eq!(
-            compare_keys(&decomposed, &decomposed_copy),
+            compare_keys_fixture(&decomposed, &decomposed_copy),
             Some(Ordering::Equal)
         );
         assert_eq!(
-            compare_keys(&composed, &decomposed),
+            compare_keys_fixture(&composed, &decomposed),
             Some(Ordering::Greater)
         );
         let uuid = Value::Uuid(
             crate::Uuid::from_canonical_text("00112233-4455-6677-8899-aabbccddeeff")
                 .expect("canonical UUID"),
         );
-        assert_eq!(compare_keys(&decomposed, &uuid), None);
+        assert_eq!(compare_keys_fixture(&decomposed, &uuid), None);
     }
 
     /// FR-149-AC-24: native scalar keys use their canonical payload order.
@@ -623,16 +637,85 @@ mod tests {
         let two_zeros = Value::Bytes(vec![0x00, 0x00]);
         let ten = Value::Bytes(vec![0x10]);
         let two_thousand = Value::Bytes(vec![0x20, 0x00]);
-        assert_eq!(compare_keys(&empty_bytes, &one_zero), Some(Ordering::Less));
-        assert_eq!(compare_keys(&one_zero, &two_zeros), Some(Ordering::Less));
-        assert_eq!(compare_keys(&ten, &two_thousand), Some(Ordering::Less));
+        assert_eq!(
+            compare_keys_fixture(&empty_bytes, &one_zero),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_keys_fixture(&one_zero, &two_zeros),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_keys_fixture(&ten, &two_thousand),
+            Some(Ordering::Less)
+        );
 
-        let array = Value::JsonObject(JsonObject::from_json_text("[]").unwrap());
-        let object = Value::JsonObject(JsonObject::from_json_text("{}").unwrap());
-        let array_copy = Value::JsonObject(JsonObject::from_json_text("[]").unwrap());
-        assert_eq!(compare_keys(&array, &object), Some(Ordering::Less));
-        assert_eq!(compare_keys(&array, &array_copy), Some(Ordering::Equal));
-        assert_eq!(compare_keys(&one_zero, &array), None);
+        let array = Value::JsonObject(
+            JsonObject::from_json_text(
+                "[]",
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: 8192,
+                        decimal_digits: 4096,
+                        scale_expansion: 4096,
+                        text_input_bytes: 16384,
+                        text_scalars: 8192,
+                        normalized_scalars: 8192,
+                        unit_edges: 1024,
+                        value_occurrences: 8192,
+                    },
+                    crate::Cancel::new(),
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24),
+            )
+            .unwrap(),
+        );
+        let object = Value::JsonObject(
+            JsonObject::from_json_text(
+                "{}",
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: 8192,
+                        decimal_digits: 4096,
+                        scale_expansion: 4096,
+                        text_input_bytes: 16384,
+                        text_scalars: 8192,
+                        normalized_scalars: 8192,
+                        unit_edges: 1024,
+                        value_occurrences: 8192,
+                    },
+                    crate::Cancel::new(),
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24),
+            )
+            .unwrap(),
+        );
+        let array_copy = Value::JsonObject(
+            JsonObject::from_json_text(
+                "[]",
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: 8192,
+                        decimal_digits: 4096,
+                        scale_expansion: 4096,
+                        text_input_bytes: 16384,
+                        text_scalars: 8192,
+                        normalized_scalars: 8192,
+                        unit_edges: 1024,
+                        value_occurrences: 8192,
+                    },
+                    crate::Cancel::new(),
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24),
+            )
+            .unwrap(),
+        );
+        assert_eq!(compare_keys_fixture(&array, &object), Some(Ordering::Less));
+        assert_eq!(
+            compare_keys_fixture(&array, &array_copy),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(compare_keys_fixture(&one_zero, &array), None);
     }
 
     /// comparing values of unrelated types (a checked program never
@@ -641,7 +724,7 @@ mod tests {
     fn mismatched_leaf_types_return_none() {
         let boolean = Value::Boolean(true);
         let integer = Value::Integer(Integer::one());
-        assert_eq!(compare_keys(&boolean, &integer), None);
+        assert_eq!(compare_keys_fixture(&boolean, &integer), None);
     }
 
     /// TC-297 (FR-089-AC-6): a population pair has no key in the kernel.
@@ -652,10 +735,10 @@ mod tests {
 
         let left = Value::Population(PopulationId::fixture(1));
         let right = Value::Population(PopulationId::fixture(2));
-        assert_eq!(compare_keys(&left, &right), None);
+        assert_eq!(compare_keys_fixture(&left, &right), None);
     }
 
-    /// `compare_keys` returns no key for a same-type `Value::Float` pair: a
+    /// `compare_keys_fixture` returns no key for a same-type `Value::Float` pair: a
     /// float's ordering is the total-order membership key of
     /// `compare_membership_keys`, which collections use, not an ordinary key.
     #[test]
@@ -664,7 +747,7 @@ mod tests {
 
         let left = Value::Float(IeeeValue::binary64(0x3ff0_0000_0000_0000));
         let right = Value::Float(IeeeValue::binary64(0x3ff0_0000_0000_0000));
-        assert_eq!(compare_keys(&left, &right), None);
+        assert_eq!(compare_keys_fixture(&left, &right), None);
     }
 
     /// Two members of one shape order by their rank, whatever the order of
@@ -682,9 +765,12 @@ mod tests {
         // Rank 0 has the larger structural case name.
         let first = Value::Enum(EnumMember::new(variant(9), 0));
         let second = Value::Enum(EnumMember::new(variant(1), 1));
-        assert_eq!(compare_keys(&first, &second), Some(Ordering::Less));
-        assert_eq!(compare_keys(&second, &first), Some(Ordering::Greater));
-        assert_eq!(compare_keys(&first, &first), Some(Ordering::Equal));
+        assert_eq!(compare_keys_fixture(&first, &second), Some(Ordering::Less));
+        assert_eq!(
+            compare_keys_fixture(&second, &first),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(compare_keys_fixture(&first, &first), Some(Ordering::Equal));
     }
 
     /// The kernel leaf carries no declaration to guard
@@ -708,6 +794,120 @@ mod tests {
             VariantId::new(crate::node::NodeKey::fixture(2), "Case").unwrap(),
             0,
         ));
-        assert_eq!(compare_keys(&left, &right), None);
+        assert_eq!(compare_keys_fixture(&left, &right), None);
+    }
+    #[test]
+    #[trace("FR-418-AC-1", "FR-418-AC-6")]
+    fn bounded_key_membership_and_type_decisions_match_independent_examples() {
+        let bounds = crate::Bounds::new(
+            crate::ValueLimits {
+                integer_bits: 128,
+                decimal_digits: 64,
+                scale_expansion: 64,
+                text_input_bytes: 128,
+                text_scalars: 128,
+                normalized_scalars: 128,
+                unit_edges: 16,
+                value_occurrences: 32,
+            },
+            crate::Cancel::new(),
+        );
+        let owner = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
+        let mut context = crate::value_funding::Funding::<core::convert::Infallible>::new();
+        context.storage(&owner);
+        context.observe(bounds.cancel().clone());
+        let half = crate::Rational::new(Integer::from(1_i64), Integer::from(2_i64)).unwrap();
+        let thirds = crate::Rational::new(Integer::from(2_i64), Integer::from(3_i64)).unwrap();
+        for (left, right, order) in [
+            (
+                Value::Integer(Integer::from(-7_i64)),
+                Value::Integer(Integer::from(2_i64)),
+                Ordering::Less,
+            ),
+            (
+                Value::Rational(half),
+                Value::Rational(thirds),
+                Ordering::Less,
+            ),
+            (
+                Value::String("a".into()),
+                Value::String("b".into()),
+                Ordering::Less,
+            ),
+            (
+                Value::Bytes(vec![0, 255]),
+                Value::Bytes(vec![1]),
+                Ordering::Less,
+            ),
+        ] {
+            assert!(left.checked_retained_bytes(&bounds, &owner).is_ok());
+            assert!(right.checked_retained_bytes(&bounds, &owner).is_ok());
+            assert_eq!(
+                compare_keys_with_relation(&left, &right, KeyRelation::Equality, &mut context)
+                    .unwrap(),
+                Some(order)
+            );
+            assert!(!crate::member_equal(&left, &right, &bounds, &owner)
+                .completed()
+                .unwrap());
+        }
+        let a = crate::NodeKey::fixture(1);
+        let b = crate::NodeKey::fixture(2);
+        assert_ne!(a.compare_funded(&b, &mut context).unwrap(), Ordering::Equal);
+        assert_eq!(a.compare_funded(&a, &mut context).unwrap(), Ordering::Equal);
+        let unit = crate::UnitId::declared(a.clone());
+        let other_unit = crate::UnitId::declared(b);
+        assert!(!unit.equal_funded(&other_unit, &mut context).unwrap());
+        assert!(unit
+            .equal_funded(&crate::UnitId::declared(a), &mut context)
+            .unwrap());
+
+        let ty = crate::MapType::new(
+            crate::ValueType::String,
+            crate::ValueType::option_fixture(crate::ValueType::Integer),
+            None,
+        )
+        .unwrap();
+        let map = |value| {
+            crate::from_admitted_map(
+                ty.clone(),
+                vec![(
+                    Value::String("key".into()),
+                    crate::OptionValue::present(
+                        crate::ValueType::Integer,
+                        Value::Integer(Integer::from(value)),
+                    )
+                    .unwrap(),
+                )],
+                &bounds,
+                &owner,
+            )
+            .unwrap()
+        };
+        let first = map(1_i64);
+        let equal = map(1);
+        let changed = map(2);
+        let declared = crate::ValueType::map_fixture(ty);
+        assert!(declared.admits_funded(&first, &mut context).unwrap());
+        assert_eq!(
+            compare_keys_with_relation(&first, &equal, KeyRelation::Equality, &mut context)
+                .unwrap(),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(
+            compare_keys_with_relation(&first, &changed, KeyRelation::Equality, &mut context)
+                .unwrap(),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            crate::planned_equality(&first, &equal, &bounds, &owner),
+            crate::Outcome::Completed(true)
+        );
+        assert_eq!(
+            crate::planned_equality(&first, &changed, &bounds, &owner),
+            crate::Outcome::Completed(false)
+        );
+        drop((first, equal, changed));
+        assert_eq!(owner.live(), 0);
     }
 }

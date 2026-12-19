@@ -13,7 +13,7 @@
 //! arithmetic, comparison or equality), mirroring the Enum-ordering and
 //! Reference-identity limits in `crate::value`'s and `crate::key`'s module docs.
 
-use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
+use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::decimal::{DecimalType, RoundingMode};
 use crate::identity::UnitId;
@@ -44,10 +44,38 @@ pub struct QuantityResultInterval {
     max: Rational,
 }
 
-impl Clone for QuantityResultInterval {
+impl QuantityResultInterval {
+    /// Copy the admitted payload under the caller's live owner and cancellation.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                bounds.check(
+                    crate::LimitKind::IntegerBits,
+                    self.min().max_part_bits().max(self.max().max_part_bits()),
+                )?;
+                self.unit().admit_bounds(bounds)?;
+                Ok(self.copy_funded(context)?)
+            })())
+        })
+    }
+}
+
+impl QuantityResultInterval {
     #[implements("FR-418-AC-9")]
-    fn clone(&self) -> Self {
+    pub(crate) fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for QuantityResultInterval {
+    fn clone(&self) -> Self {
+        QuantityResultInterval::clone(self)
     }
 }
 
@@ -56,7 +84,7 @@ impl QuantityResultInterval {
     fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         Ok(Self {
             unit: funding.copy_unit(&self.unit)?,
             min: funding.copy_rational(&self.min)?,
@@ -87,58 +115,55 @@ impl QuantityResultInterval {
 
 /// Check an already converted quantity against its bounded result target.
 ///
-/// The caller owns the diagnostic locus. Both exact comparisons are charged
+/// The caller owns the diagnostic locus. Both exact comparisons admit the numeric operands
 /// before cross multiplication. A quantity in another unit is ill-typed. A
 /// refusal carries the target, never the converted magnitude.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn admit_quantity_result(
     result: Quantity,
     target: &QuantityResultInterval,
-    meter: &mut Meter,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Result<Outcome<Quantity>, IllTyped> {
-    crate::value_funding::permitting(|funding| admit_result_funded(result, target, meter, funding))
-}
-
-/// Admit a converted result through the original Meter and caller funding.
-/// Ill-typed unit mismatch retains its separate original result channel.
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-pub fn admit_quantity_result_with_funding<E>(
-    result: Quantity,
-    target: &QuantityResultInterval,
-    meter: &mut Meter,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Result<Outcome<Quantity>, IllTyped>, crate::ValueFundingError<E>> {
-    admit_result_funded(
-        result,
-        target,
-        meter,
-        &mut crate::value_funding::Funding::new(before),
-    )
+    crate::value_funding::bounded(bounds, storage, |funding| {
+        admit_result_funded(result, target, bounds, funding)
+    })
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn admit_result_funded<E>(
     result: Quantity,
     target: &QuantityResultInterval,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Result<Outcome<Quantity>, IllTyped>, crate::ValueFundingError<E>> {
-    if !result.unit.equal_funded(&target.unit, funding)? {
-        return Ok(Err(IllTyped {
-            cause: IllTypedCause::DistinctUnits,
-        }));
+) -> Result<Result<Outcome<Quantity>, IllTyped>, crate::OperationError<E>> {
+    let admission =
+        (|| -> Result<Result<Quantity, IllTyped>, crate::scalar_funding::Failure<E>> {
+            result.unit.admit_bounds(bounds)?;
+            target.unit.admit_bounds(bounds)?;
+            if !result.unit.equal_funded(&target.unit, funding)? {
+                return Ok(Err(IllTyped {
+                    cause: IllTypedCause::DistinctUnits,
+                }));
+            }
+            let below =
+                order_rationals_funded(&result.magnitude, &target.min, bounds, funding)?.is_lt();
+            let above =
+                order_rationals_funded(&result.magnitude, &target.max, bounds, funding)?.is_gt();
+            if below || above {
+                let target = target.copy_funded(funding)?;
+                let target = funding.boxed(target)?;
+                return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                    Refusal::BoundedQuantityOutOfDomain { target },
+                ))
+                .into());
+            }
+            Ok(Ok(result))
+        })();
+    match crate::scalar_funding::finish(admission)? {
+        Outcome::Completed(value) => Ok(value.map(Outcome::Completed)),
+        Outcome::Stopped(stop) => Ok(Ok(Outcome::Stopped(stop))),
     }
-    let admission = (|| -> Result<Quantity, crate::scalar_funding::Failure<E>> {
-        let below = order_rationals_funded(&result.magnitude, &target.min, meter, funding)?.is_lt();
-        let above = order_rationals_funded(&result.magnitude, &target.max, meter, funding)?.is_gt();
-        if below || above {
-            let target = target.copy_funded(funding)?;
-            let target = funding.boxed(target)?;
-            return Err(Stop::Refused(Refusal::BoundedQuantityOutOfDomain { target }).into());
-        }
-        Ok(result)
-    })();
-    crate::scalar_funding::finish(admission).map(Ok)
 }
 
 /// The bounded scalar representation carried by a quantity type.
@@ -147,7 +172,8 @@ fn admit_result_funded<E>(
 /// integer domain itself has no scale or rounding metadata. Decimal and
 /// rational carriers retain their complete declared types, including bounds,
 /// scale range and rounding mode where applicable.
-#[derive(Clone, Debug, Eq)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug, Eq)]
 pub enum QuantityCarrier {
     /// A bounded `Decimal[lo, hi; smin, smax; mode]` carrier.
     Decimal(DecimalType),
@@ -167,7 +193,8 @@ pub enum QuantityCarrier {
 /// Identity includes the unit, every carrier bound and scale, and the
 /// rounding mode. This is a type descriptor; the caller performs conversion
 /// and carrier membership when producing a carried quantity value.
-#[derive(Clone, Debug, Eq)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug, Eq)]
 pub struct CarriedQuantityType {
     unit: UnitId,
     carrier: QuantityCarrier,
@@ -179,7 +206,7 @@ impl CarriedQuantityType {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         Ok(self.unit.equal_funded(&other.unit, funding)?
             && self.carrier.equal_funded(&other.carrier, funding)?)
     }
@@ -203,12 +230,34 @@ impl CarriedQuantityType {
 }
 
 impl Quantity {
+    /// Copy the admitted payload under the caller's live owner and cancellation.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                bounds.check(
+                    crate::LimitKind::IntegerBits,
+                    self.magnitude().max_part_bits(),
+                )?;
+                self.unit().admit_bounds(bounds)?;
+                bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+                Ok(context.copy_quantity(self)?)
+            })())
+        })
+    }
+}
+
+impl Quantity {
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn equal_funded<E>(
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         Ok(self.magnitude.equal_funded(&other.magnitude, funding)?
             && self.unit.equal_funded(&other.unit, funding)?)
     }
@@ -229,11 +278,11 @@ impl Quantity {
 
     /// Copy the original magnitude and unit identity through a caller budget.
     #[implements("FR-390-AC-10")]
-    pub fn try_clone_with_budget(
+    pub(crate) fn try_clone_with_budget(
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
-        budget.work(1).map_err(|_| IntegerReserveError::Denied)?;
+        budget.poll().map_err(|_| IntegerReserveError::Denied)?;
         Ok(Self {
             magnitude: self.magnitude.try_clone_with_budget(budget)?,
             unit: self.unit.try_clone_with_budget(budget)?,
@@ -259,7 +308,8 @@ impl Quantity {
 /// empty type that admits nothing; the kernel does not normalise empty
 /// types, so `[5, 3]` and `[4, 2]` are different types. Type identity is
 /// the unit plus both bounds, and bound presence is part of it.
-#[derive(Clone, Debug, Eq)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug, Eq)]
 pub struct BoundedQuantityType {
     unit: UnitId,
     min: Option<Quantity>,
@@ -272,12 +322,12 @@ impl BoundedQuantityType {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         if !self.unit.equal_funded(&other.unit, funding)? {
             return Ok(false);
         }
         for (left, right) in [(&self.min, &other.min), (&self.max, &other.max)] {
-            funding.work(1)?;
+            funding.poll()?;
             match (left, right) {
                 (Some(left), Some(right)) => {
                     if !left.equal_funded(right, funding)? {
@@ -296,7 +346,7 @@ impl BoundedQuantityType {
     /// `Quantity<unit>[min, max]`. Refused with
     /// [`IllTypedCause::MalformedBoundedQuantityType`] only when a present
     /// bound is a quantity in a unit other than `unit`.
-    pub fn new(
+    pub(crate) fn new(
         unit: UnitId,
         min: Option<Quantity>,
         max: Option<Quantity>,
@@ -309,6 +359,35 @@ impl BoundedQuantityType {
                 cause: IllTypedCause::MalformedBoundedQuantityType,
             })
         }
+    }
+
+    /// Retain endpoints whose units agree with the bounded descriptor.
+    pub fn construct(
+        unit: UnitId,
+        min: Option<Quantity>,
+        max: Option<Quantity>,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                unit.admit_bounds(bounds)?;
+                for endpoint in [&min, &max].into_iter().flatten() {
+                    endpoint.unit().admit_bounds(bounds)?;
+                    bounds.check(
+                        crate::LimitKind::IntegerBits,
+                        endpoint.magnitude().max_part_bits(),
+                    )?;
+                    if !endpoint.unit().equal_funded(&unit, context)? {
+                        return Err(crate::Stop::Semantic(
+                            crate::SemanticStop::MalformedBoundedQuantityType,
+                        )
+                        .into());
+                    }
+                }
+                Ok(Self { unit, min, max })
+            })())
+        })
     }
 
     /// The unit.
@@ -333,7 +412,7 @@ impl BoundedQuantityType {
         &self,
         quantity: &Quantity,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         if !quantity.unit().equal_funded(&self.unit, funding)? {
             return Ok(false);
         }
@@ -359,43 +438,51 @@ impl BoundedQuantityType {
     }
 }
 
-fn same_unit(left: &Quantity, right: &Quantity) -> Result<(), IllTyped> {
-    if left.unit == right.unit {
-        Ok(())
-    } else {
-        Err(IllTyped {
-            cause: IllTypedCause::DistinctUnits,
-        })
-    }
-}
-
 /// Add or subtract two quantities in the same unit. Operands in different
-/// units are ill-typed and consume nothing.
+/// units are ill-typed. Unit comparison observes the shared cancellation and bounds.
 pub fn evaluate_quantity_arithmetic(
     operation: QuantityArithmetic<'_>,
-    meter: &mut Meter,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Result<Outcome<Quantity>, IllTyped> {
     let (left, right, add) = match operation {
         QuantityArithmetic::Add(left, right) => (left, right, true),
         QuantityArithmetic::Subtract(left, right) => (left, right, false),
     };
-    same_unit(left, right)?;
+    let same = crate::value_funding::bounded(bounds, storage, |funding| {
+        crate::scalar_funding::split((|| {
+            left.unit.admit_bounds(bounds)?;
+            right.unit.admit_bounds(bounds)?;
+            Ok(left.unit.equal_funded(&right.unit, funding)?)
+        })())
+    });
+    match same {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(IllTyped {
+                cause: IllTypedCause::DistinctUnits,
+            })
+        }
+        Err(stop) => return Ok(Outcome::Stopped(stop)),
+    }
     let arithmetic = if add {
         RationalArithmetic::Add(&left.magnitude, &right.magnitude)
     } else {
         RationalArithmetic::Subtract(&left.magnitude, &right.magnitude)
     };
-    let outcome = evaluate_rational_arithmetic(arithmetic, None, meter);
+    let outcome = evaluate_rational_arithmetic(arithmetic, None, bounds, storage);
     Ok(match outcome {
-        Outcome::Completed(magnitude) => {
-            match meter.charge(Charge::new(ChargePoint::UnitResultRetain).results(1)) {
-                Ok(()) => Outcome::Completed(Quantity::new(magnitude, left.unit.clone())),
-                Err(incomplete) => Outcome::Incomplete(incomplete),
-            }
+        Outcome::Completed(magnitude) => match bounds.admit(SizeChecks::new()) {
+            Ok(()) => Outcome::Completed(Quantity::new(magnitude, left.unit.clone())),
+            Err(incomplete) => Outcome::Stopped(incomplete),
+        },
+        Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Undefined(reason))) => {
+            Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Undefined(reason)))
         }
-        Outcome::Undefined(reason) => Outcome::Undefined(reason),
-        Outcome::Refused(reason) => Outcome::Refused(reason),
-        Outcome::Incomplete(record) => Outcome::Incomplete(record),
+        Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(reason))) => {
+            Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(reason)))
+        }
+        Outcome::Stopped(record) => Outcome::Stopped(record),
     })
 }
 
@@ -408,74 +495,55 @@ pub enum QuantityArithmetic<'a> {
     Subtract(&'a Quantity, &'a Quantity),
 }
 
-/// Compare two quantities in the same unit: `ordering.operands`,
-/// `ordering.arithmetic`, then `ordering.result-retain` (the
-/// same metered shape as `crate::numeric::order_numbers`'s `Rationals` arm,
-/// over the same magnitude comparison -- comparing two quantities is
-/// otherwise an unmetered `Rational::cmp`, whose cross-multiplication cost
-/// grows with caller-supplied operand size). Operands in different units are
-/// ill-typed and consume nothing.
+/// Compare same-unit magnitudes under numeric operand and workspace admission.
 pub fn compare_quantity(
     operator: ComparisonOperator,
     left: &Quantity,
     right: &Quantity,
-    meter: &mut Meter,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Result<Outcome<bool>, IllTyped> {
-    same_unit(left, right)?;
-    Ok(Outcome::from_stop(compare(operator, left, right, meter)))
-}
-
-fn compare(
-    operator: ComparisonOperator,
-    left: &Quantity,
-    right: &Quantity,
-    meter: &mut Meter,
-) -> Result<bool, Stop> {
-    let ordering = order_rationals(&left.magnitude, &right.magnitude, meter)?;
-    Ok(operator.holds(ordering))
-}
-
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-fn order_rationals(
-    left: &Rational,
-    right: &Rational,
-    meter: &mut Meter,
-) -> Result<core::cmp::Ordering, Stop> {
-    crate::value_funding::permitting(|funding| {
-        crate::scalar_funding::split(order_rationals_funded(left, right, meter, funding))
+    crate::value_funding::bounded(bounds, storage, |funding| {
+        let result = (|| {
+            left.unit.admit_bounds(bounds)?;
+            right.unit.admit_bounds(bounds)?;
+            if !left.unit.equal_funded(&right.unit, funding)? {
+                return Ok(Err(IllTyped {
+                    cause: IllTypedCause::DistinctUnits,
+                }));
+            }
+            Ok(Ok(operator.holds(order_rationals_funded(
+                &left.magnitude,
+                &right.magnitude,
+                bounds,
+                funding,
+            )?)))
+        })();
+        match crate::scalar_funding::finish(result)? {
+            Outcome::Completed(result) => Ok(result.map(Outcome::Completed)),
+            Outcome::Stopped(stop) => Ok(Ok(Outcome::Stopped(stop))),
+        }
     })
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn order_rationals_funded<E>(
     left: &Rational,
     right: &Rational,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<core::cmp::Ordering, crate::scalar_funding::Failure<E>> {
     let bits = left.max_part_bits().max(right.max_part_bits());
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::OrderingOperands)
-            .push_units_funded(LimitKind::IntegerBits, bits, funding)?
-            .push_units_funded(LimitKind::ValueOccurrences, 2, funding)?,
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new()
+            .size(LimitKind::IntegerBits, bits)
+            .size(LimitKind::ValueOccurrences, 1),
         funding,
     )?;
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::OrderingArithmetic).exact_size_funded(
-            LimitKind::IntegerBits,
-            rational_ordering_bits_funded(left, right, funding)?,
-            funding,
-        )?,
-        funding,
-    )?;
+
     let ordering = left.compare_funded(right, funding)?;
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::OrderingResultRetain).results(1),
-        funding,
-    )?;
+    Bounds::admit_funded(bounds, SizeChecks::new(), funding)?;
     Ok(ordering)
 }
 
@@ -485,8 +553,8 @@ impl QuantityCarrier {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+    ) -> Result<bool, crate::OperationError<E>> {
+        funding.poll()?;
         match (self, other) {
             (Self::Decimal(left), Self::Decimal(right)) => left.equal_funded(right, funding),
             (
@@ -510,28 +578,42 @@ impl QuantityCarrier {
 impl PartialEq for Quantity {
     #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+        self.magnitude == other.magnitude && self.unit == other.unit
     }
 }
 
 impl PartialEq for QuantityCarrier {
     #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+        match (self, other) {
+            (Self::Decimal(a), Self::Decimal(b)) => a == b,
+            (
+                Self::Integer {
+                    domain: a,
+                    rounding: x,
+                },
+                Self::Integer {
+                    domain: b,
+                    rounding: y,
+                },
+            ) => a == b && x == y,
+            (Self::Rational(a), Self::Rational(b)) => a == b,
+            _ => false,
+        }
     }
 }
 
 impl PartialEq for CarriedQuantityType {
     #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+        self.unit == other.unit && self.carrier == other.carrier
     }
 }
 
 impl PartialEq for BoundedQuantityType {
     #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+        self.unit == other.unit && self.min == other.min && self.max == other.max
     }
 }
 
@@ -571,10 +653,17 @@ impl core::hash::Hash for QuantityCarrier {
     }
 }
 
-impl Clone for Quantity {
+impl Quantity {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn clone(&self) -> Self {
+    pub(crate) fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| funding.copy_quantity(self))
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for Quantity {
+    fn clone(&self) -> Self {
+        Quantity::clone(self)
     }
 }
 
@@ -583,23 +672,23 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
-    use crate::accounting::ScalarLimits;
     use crate::integer::Integer;
+    use crate::ValueLimits;
 
-    fn generous_meter() -> Meter {
-        Meter::new(ScalarLimits {
-            integer_bits: u64::MAX,
-            decimal_digits: u64::MAX,
-            scale_expansion: u64::MAX,
-            text_input_bytes: u64::MAX,
-            text_scalars: u64::MAX,
-            normalized_scalars: u64::MAX,
-            unit_edges: u64::MAX,
-            value_occurrences: u64::MAX,
-            work_units: u64::MAX,
-            result_units: u64::MAX,
-            projection_bytes: u64::MAX,
-        })
+    fn generous_meter() -> Bounds {
+        Bounds::new(
+            ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            crate::Cancel::new(),
+        )
     }
 
     fn unit(byte: u8) -> UnitId {
@@ -621,6 +710,7 @@ mod tests {
                 Quantity::new(boundary.clone(), metres.clone()),
                 &target,
                 &mut generous_meter(),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .expect("same unit");
             assert_eq!(
@@ -630,14 +720,23 @@ mod tests {
         }
 
         let outside = Quantity::new(Rational::from_integer(Integer::from(2_u64)), metres.clone());
-        let refusal =
-            admit_quantity_result(outside, &target, &mut generous_meter()).expect("same unit");
-        let Outcome::Refused(reason) = &refusal else {
+        let refusal = admit_quantity_result(
+            outside,
+            &target,
+            &mut generous_meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .expect("same unit");
+        let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(reason))) =
+            &refusal
+        else {
             panic!("outside result must refuse without a value");
         };
         assert_eq!(reason.code(), Some("rational_out_of_domain"));
         assert_eq!(reason.cause(), Some("outside-domain"));
-        let Outcome::Refused(Refusal::BoundedQuantityOutOfDomain { target: retained }) = refusal
+        let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+            Refusal::BoundedQuantityOutOfDomain { target: retained },
+        ))) = refusal
         else {
             panic!("outside result must refuse without a value");
         };
@@ -646,9 +745,16 @@ mod tests {
         assert_eq!(retained.max(), &max);
 
         let lower = Quantity::new(Rational::from_integer(Integer::from(-2_i64)), metres);
-        let refusal =
-            admit_quantity_result(lower, &target, &mut generous_meter()).expect("same unit");
-        let Outcome::Refused(Refusal::BoundedQuantityOutOfDomain { target: retained }) = refusal
+        let refusal = admit_quantity_result(
+            lower,
+            &target,
+            &mut generous_meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .expect("same unit");
+        let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+            Refusal::BoundedQuantityOutOfDomain { target: retained },
+        ))) = refusal
         else {
             panic!("lower outside result must refuse");
         };
@@ -671,10 +777,16 @@ mod tests {
             Integer::from(6_u64),
         ] {
             let result = Quantity::new(Rational::from_integer(value), metres.clone());
-            let outcome =
-                admit_quantity_result(result, &target, &mut generous_meter()).expect("same unit");
-            let Outcome::Refused(Refusal::BoundedQuantityOutOfDomain { target: retained }) =
-                outcome
+            let outcome = admit_quantity_result(
+                result,
+                &target,
+                &mut generous_meter(),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
+            .expect("same unit");
+            let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::BoundedQuantityOutOfDomain { target: retained },
+            ))) = outcome
             else {
                 panic!("empty target must refuse every value");
             };
@@ -692,14 +804,22 @@ mod tests {
             Rational::from_integer(Integer::from(-1_i64)),
             Rational::from_integer(Integer::one()),
         );
-        let mut meter = Meter::new(ScalarLimits {
-            integer_bits: 0,
-            ..*generous_meter().limits()
-        });
+        let mut meter = Bounds::new(
+            ValueLimits {
+                integer_bits: 0,
+                ..*generous_meter().limits()
+            },
+            crate::Cancel::new(),
+        );
         let result = Quantity::new(Rational::from_integer(Integer::one()), metres);
         assert!(matches!(
-            admit_quantity_result(result, &target, &mut meter),
-            Ok(Outcome::Incomplete(_))
+            admit_quantity_result(
+                result,
+                &target,
+                &mut meter,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+            ),
+            Ok(Outcome::Stopped(_))
         ));
     }
 
@@ -711,9 +831,12 @@ mod tests {
         let left = Quantity::new(Rational::from_integer(Integer::one()), metres.clone());
         let right = Quantity::new(Rational::from_integer(Integer::one()), metres.clone());
         let mut meter = generous_meter();
-        let outcome =
-            evaluate_quantity_arithmetic(QuantityArithmetic::Add(&left, &right), &mut meter)
-                .expect("same unit");
+        let outcome = evaluate_quantity_arithmetic(
+            QuantityArithmetic::Add(&left, &right),
+            &mut meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .expect("same unit");
         let sum = outcome.completed().expect("charges available");
         assert_eq!(sum.unit(), &metres);
         assert_eq!(
@@ -730,14 +853,20 @@ mod tests {
         let metres = Quantity::new(Rational::from_integer(Integer::one()), unit(1));
         let seconds = Quantity::new(Rational::from_integer(Integer::one()), unit(2));
         let mut meter = generous_meter();
-        let err =
-            compare_quantity(ComparisonOperator::Equal, &metres, &seconds, &mut meter).unwrap_err();
+        let err = compare_quantity(
+            ComparisonOperator::Equal,
+            &metres,
+            &seconds,
+            &mut meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .unwrap_err();
         assert_eq!(err.cause, IllTypedCause::DistinctUnits);
     }
 
     /// same-unit quantities compare under a generous meter, and a
     /// meter with no `integer_bits` left cannot admit `ordering.operands`,
-    /// so the same comparison returns `Outcome::Incomplete` instead
+    /// so the same comparison returns `Outcome::Stopped` instead
     /// (the metering, proved end to end).
     #[trace("QSpec-TC-187", "QSpec-FR-142-AC-7")]
     #[test]
@@ -747,16 +876,31 @@ mod tests {
         let right = Quantity::new(Rational::from_integer(Integer::from(2_u64)), metres);
 
         let mut generous = generous_meter();
-        let outcome = compare_quantity(ComparisonOperator::Less, &left, &right, &mut generous)
-            .expect("same unit");
+        let outcome = compare_quantity(
+            ComparisonOperator::Less,
+            &left,
+            &right,
+            &mut generous,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .expect("same unit");
         assert!(outcome.completed().expect("charges available"));
 
-        let mut tight = Meter::new(ScalarLimits {
-            integer_bits: 0,
-            ..*generous.limits()
-        });
-        let outcome = compare_quantity(ComparisonOperator::Less, &left, &right, &mut tight)
-            .expect("same unit");
-        assert!(matches!(outcome, Outcome::Incomplete(_)));
+        let mut tight = Bounds::new(
+            ValueLimits {
+                integer_bits: 0,
+                ..*generous.limits()
+            },
+            crate::Cancel::new(),
+        );
+        let outcome = compare_quantity(
+            ComparisonOperator::Less,
+            &left,
+            &right,
+            &mut tight,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .expect("same unit");
+        assert!(matches!(outcome, Outcome::Stopped(_)));
     }
 }

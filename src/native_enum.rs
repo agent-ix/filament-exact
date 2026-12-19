@@ -7,7 +7,7 @@
 //! `compare_enum` over two carriers with a loop-free, allocation-free body and
 //! one source for host and Kani builds.
 
-use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
+use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::outcome::{Outcome, Stop};
 use crate::value::{EnumMember, EnumShape};
@@ -45,7 +45,7 @@ impl NativeEnum {
     /// `declaration` is an opaque tag the caller assigns, one per distinct
     /// (declaration key, ordered flag, member list) triple; the kernel does
     /// not derive it. Refuses with [`NativeEnumRefusal::IndexOutOfRange`]
-    /// when `index >= member_count`, a zero count included. Charges nothing.
+    /// when `index >= member_count`, a zero count included.
     pub const fn from_index(
         declaration: u64,
         ordered: bool,
@@ -70,7 +70,7 @@ impl NativeEnum {
     /// rank of the member's variant is not the member's rank, and with
     /// [`NativeEnumRefusal::IndexOutOfRange`] when the shape's variant count
     /// does not fit a `u32`.
-    pub fn from_member(
+    pub(crate) fn from_member_fixture(
         declaration: u64,
         shape: &EnumShape,
         member: &EnumMember,
@@ -81,6 +81,28 @@ impl NativeEnum {
         let count = u32::try_from(shape.variants().count())
             .map_err(|_| NativeEnumRefusal::IndexOutOfRange)?;
         Self::from_index(declaration, shape.is_ordered(), member.rank(), count)
+    }
+
+    /// Verify an admitted member's rank with bounded structural comparison.
+    pub fn from_member(
+        declaration: u64,
+        shape: &EnumShape,
+        member: &EnumMember,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        if shape.checked_rank(member.variant(), bounds, storage)? != Some(member.rank()) {
+            return Err(Stop::Semantic(crate::SemanticStop::NativeEnum(
+                NativeEnumRefusal::MemberNotInShape,
+            )));
+        }
+        let count = u32::try_from(shape.member_count()).map_err(|_| {
+            Stop::Semantic(crate::SemanticStop::NativeEnum(
+                NativeEnumRefusal::IndexOutOfRange,
+            ))
+        })?;
+        Self::from_index(declaration, shape.is_ordered(), member.rank(), count)
+            .map_err(|refusal| Stop::Semantic(crate::SemanticStop::NativeEnum(refusal)))
     }
 
     /// The member's zero-based rank.
@@ -111,13 +133,13 @@ impl NativeEnum {
 }
 
 /// Compare two native enum members. Operands of different declarations, and
-/// an ordering over an unordered declaration, are ill-typed and consume
-/// nothing. Charges are those of the owner's `compare_enum`.
+/// an ordering over an unordered declaration, are ill-typed. Admitted operands
+/// follow the owner's `compare_enum` relation.
 pub fn compare_native_enum(
     operator: ComparisonOperator,
     left: &NativeEnum,
     right: &NativeEnum,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<bool>, IllTyped> {
     if left.declaration != right.declaration
         || left.count != right.count
@@ -132,20 +154,17 @@ pub fn compare_native_enum(
             cause: IllTypedCause::UnorderedEnumOrdering,
         });
     }
-    Ok(Outcome::from_stop(compare(operator, left, right, meter)))
+    Ok(Outcome::from_stop(compare(operator, left, right, bounds)))
 }
 
 fn compare(
     operator: ComparisonOperator,
     left: &NativeEnum,
     right: &NativeEnum,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<bool, Stop> {
-    meter
-        .charge(Charge::new(ChargePoint::EnumIdentityRead).size(LimitKind::ValueOccurrences, 1))?;
-    meter
-        .charge(Charge::new(ChargePoint::EnumIdentityRead).size(LimitKind::ValueOccurrences, 2))?;
+    bounds.admit(SizeChecks::new().size(LimitKind::ValueOccurrences, 1))?;
     let holds = operator.holds(left.rank.cmp(&right.rank));
-    meter.charge(Charge::new(ChargePoint::EnumResultRetain).results(1))?;
+    bounds.admit(SizeChecks::new())?;
     Ok(holds)
 }

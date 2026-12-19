@@ -21,7 +21,7 @@ use arrayvec::ArrayVec;
 use core::cmp::Ordering;
 use ix_trace_rs::implements;
 
-use crate::accounting::{Charge, ChargePoint, LimitKind, Meter, UnitsCharge};
+use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::comparison::{IllTyped, IllTypedCause};
 use crate::decimal::{Decimal, RoundingMode};
 use crate::integer::{Integer, NonZeroInteger};
@@ -146,7 +146,7 @@ impl IeeeValue {
         self.bits
     }
 
-    /// IEEE numeric equality without a meter charge, for an already formed
+    /// IEEE numeric equality without a bounds admission, for an already formed
     /// structural equality pair. Different widths are never comparable.
     pub(crate) fn numeric_equal(self, other: Self) -> bool {
         if self.width != other.width {
@@ -370,12 +370,12 @@ impl<'a> From<&'a Decimal> for ExactScalar<'a> {
 impl ExactScalar<'_> {
     /// `ieee.operands` size of the source: `bits(n)`, `maxparts`, or
     /// `max(bits(coefficient), bits(10^scale))` of the retained decimal.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn operand_bits_funded<E>(
         self,
         funding: &mut Funding<'_, E>,
-    ) -> Result<u64, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+    ) -> Result<u64, crate::OperationError<E>> {
+        funding.poll()?;
         Ok(match self {
             Self::Integer(value) => value.magnitude_bits(),
             Self::Rational(value) => value.max_part_bits(),
@@ -395,11 +395,11 @@ impl ExactScalar<'_> {
         })
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn exact_value_funded<E>(
         self,
         funding: &mut Funding<'_, E>,
-    ) -> Result<Rational, crate::ValueFundingError<E>> {
+    ) -> Result<Rational, crate::OperationError<E>> {
         match self {
             Self::Integer(value) => {
                 let value = funding.copy_integer(value)?;
@@ -694,7 +694,8 @@ pub enum IeeeExactLoss {
 }
 
 /// The exact value of a finite IEEE operand.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug, Eq, Hash, PartialEq)]
 pub struct IeeeExact {
     value: Rational,
     loss: Option<IeeeExactLoss>,
@@ -712,41 +713,29 @@ impl IeeeExact {
     }
 }
 
-/// Evaluate one IEEE operation under its original scalar charge schedule.
-/// Ill-typed width/kind mismatch consumes no semantic Meter charge.
+/// Evaluate one IEEE operation under its original scalar admission schedule.
+/// Ill-typed width/kind mismatch consumes no semantic Bounds admission.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn evaluate_ieee<'a, O: Into<IeeeOperand<'a>>>(
     operation: IeeeOperation<O>,
     rounding: RoundingMode,
-    meter: &mut Meter,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Result<Outcome<IeeeResult>, IllTyped> {
-    crate::value_funding::permitting(|funding| {
-        evaluate_ieee_funded(operation, rounding, meter, funding)
+    crate::value_funding::bounded(bounds, storage, |funding| {
+        evaluate_ieee_funded(operation, rounding, bounds, funding)
     })
-}
-
-/// Evaluate IEEE arithmetic with original scalar Meter and caller funding.
-/// The inner result retains the existing ill-typed channel.
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub fn evaluate_ieee_with_funding<'a, E, O: Into<IeeeOperand<'a>>>(
-    operation: IeeeOperation<O>,
-    rounding: RoundingMode,
-    meter: &mut Meter,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Result<Outcome<IeeeResult>, IllTyped>, crate::ValueFundingError<E>> {
-    evaluate_ieee_funded(operation, rounding, meter, &mut Funding::new(before))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn evaluate_ieee_funded<'a, E, O: Into<IeeeOperand<'a>>>(
     operation: IeeeOperation<O>,
     rounding: RoundingMode,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut Funding<'_, E>,
-) -> Result<Result<Outcome<IeeeResult>, IllTyped>, crate::ValueFundingError<E>> {
+) -> Result<Result<Outcome<IeeeResult>, IllTyped>, crate::OperationError<E>> {
     // The closed operation carries at most three fixed-size operands; mapping
     // and checking their kind/width performs no heap allocation.
-    funding.work(1)?;
     let operation = match operation.try_map(ieee_operand) {
         Ok(value) => value,
         Err(error) => return Ok(Err(error)),
@@ -756,7 +745,11 @@ fn evaluate_ieee_funded<'a, E, O: Into<IeeeOperand<'a>>>(
         Ok(value) => value,
         Err(error) => return Ok(Err(error)),
     };
-    crate::scalar_funding::finish(arithmetic(operation, width, rounding, meter, funding)).map(Ok)
+    crate::scalar_funding::finish((|| {
+        funding.poll()?;
+        arithmetic(operation, width, rounding, bounds, funding)
+    })())
+    .map(Ok)
 }
 
 /// Compare two same-width IEEE values with the selected intrinsic.
@@ -765,24 +758,12 @@ pub fn compare_ieee<'a>(
     comparison: IeeeComparison,
     left: impl Into<IeeeOperand<'a>>,
     right: impl Into<IeeeOperand<'a>>,
-    meter: &mut Meter,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Result<Outcome<bool>, IllTyped> {
-    crate::value_funding::permitting(|funding| {
-        compare_ieee_funded(comparison, left, right, meter, funding)
+    crate::value_funding::bounded(bounds, storage, |funding| {
+        compare_ieee_funded(comparison, left, right, bounds, funding)
     })
-}
-
-/// Compare IEEE values using original Meter and caller funding, preserving
-/// the existing ill-typed result independently from caller refusal.
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub fn compare_ieee_with_funding<'a, E>(
-    comparison: IeeeComparison,
-    left: impl Into<IeeeOperand<'a>>,
-    right: impl Into<IeeeOperand<'a>>,
-    meter: &mut Meter,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Result<Outcome<bool>, IllTyped>, crate::ValueFundingError<E>> {
-    compare_ieee_funded(comparison, left, right, meter, &mut Funding::new(before))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -790,10 +771,9 @@ fn compare_ieee_funded<'a, E>(
     comparison: IeeeComparison,
     left: impl Into<IeeeOperand<'a>>,
     right: impl Into<IeeeOperand<'a>>,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut Funding<'_, E>,
-) -> Result<Result<Outcome<bool>, IllTyped>, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+) -> Result<Result<Outcome<bool>, IllTyped>, crate::OperationError<E>> {
     let (left, right) = match (ieee_operand(left), ieee_operand(right)) {
         (Ok(a), Ok(b)) => (a, b),
         (Err(error), _) | (_, Err(error)) => return Ok(Err(error)),
@@ -802,7 +782,11 @@ fn compare_ieee_funded<'a, E>(
         Ok(width) => width,
         Err(error) => return Ok(Err(error)),
     };
-    crate::scalar_funding::finish(compare(comparison, left, right, width, meter, funding)).map(Ok)
+    crate::scalar_funding::finish((|| {
+        funding.poll()?;
+        compare(comparison, left, right, width, bounds, funding)
+    })())
+    .map(Ok)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -811,11 +795,11 @@ fn compare<E>(
     left: IeeeValue,
     right: IeeeValue,
     width: IeeeWidth,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<bool, crate::scalar_funding::Failure<E>> {
-    charge_operands(meter, width, 2, funding)?;
-    funding.work(1)?;
+    admit_operands(bounds, width, 2, funding)?;
+    funding.poll()?;
     let result = match comparison {
         IeeeComparison::NumericEqual => match (decode(left), decode(right)) {
             (Class::Nan { .. }, _) | (_, Class::Nan { .. }) => false,
@@ -827,7 +811,7 @@ fn compare<E>(
         IeeeComparison::TotalOrder => left.total_order_key() <= right.total_order_key(),
         IeeeComparison::BitIdentical => left.bits == right.bits,
     };
-    charge_result(meter, funding)?;
+    admit_result(bounds, funding)?;
     Ok(result)
 }
 
@@ -837,29 +821,12 @@ pub fn convert_ieee_width(
     value: IeeeValue,
     target: IeeeWidth,
     rounding: RoundingMode,
-    meter: &mut Meter,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Outcome<IeeeResult> {
-    crate::value_funding::permitting(|funding| {
-        crate::scalar_funding::finish(convert_width(value, target, rounding, meter, funding))
+    crate::value_funding::bounded(bounds, storage, |funding| {
+        crate::scalar_funding::finish(convert_width(value, target, rounding, bounds, funding))
     })
-}
-
-/// Convert IEEE width through the original Meter and caller funding.
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub fn convert_ieee_width_with_funding<E>(
-    value: IeeeValue,
-    target: IeeeWidth,
-    rounding: RoundingMode,
-    meter: &mut Meter,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Outcome<IeeeResult>, crate::ValueFundingError<E>> {
-    crate::scalar_funding::finish(convert_width(
-        value,
-        target,
-        rounding,
-        meter,
-        &mut Funding::new(before),
-    ))
 }
 
 /// Convert finite IEEE data to a rational domain, preserving signed-zero loss.
@@ -867,46 +834,38 @@ pub fn convert_ieee_width_with_funding<E>(
 pub fn ieee_to_exact(
     value: IeeeValue,
     domain: &RationalDomain,
-    meter: &mut Meter,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Outcome<IeeeExact> {
-    crate::value_funding::permitting(|funding| {
-        crate::scalar_funding::finish(to_exact(value, domain, meter, funding))
+    crate::value_funding::bounded(bounds, storage, |funding| {
+        crate::scalar_funding::finish(to_exact(value, domain, bounds, funding))
     })
-}
-
-/// Convert IEEE data to an exact rational with original Meter and funding.
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub fn ieee_to_exact_with_funding<E>(
-    value: IeeeValue,
-    domain: &RationalDomain,
-    meter: &mut Meter,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Outcome<IeeeExact>, crate::ValueFundingError<E>> {
-    crate::scalar_funding::finish(to_exact(value, domain, meter, &mut Funding::new(before)))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn to_exact<E>(
     value: IeeeValue,
     domain: &RationalDomain,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<IeeeExact, crate::scalar_funding::Failure<E>> {
-    charge_operands(meter, value.width, 1, funding)?;
-    funding.work(1)?;
+    admit_operands(bounds, value.width, 1, funding)?;
+    funding.poll()?;
     let exact = match decode(value) {
         Class::Nan { .. } | Class::Infinite { .. } => {
-            return Err(Stop::Undefined(Undefined::IeeeNotFinite).into())
+            return Err(
+                Stop::Semantic(crate::SemanticStop::Undefined(Undefined::IeeeNotFinite)).into(),
+            )
         }
         Class::Zero { negative } => {
-            charge_exact_result(meter, 1, funding)?;
+            admit_exact_result(bounds, 1, funding)?;
             IeeeExact {
                 value: Rational::from_integer(Integer::zero()),
                 loss: negative.then_some(IeeeExactLoss::NegativeZeroSign),
             }
         }
         Class::Finite(finite) => {
-            charge_exact_result(meter, finite.max_part_bits(), funding)?;
+            admit_exact_result(bounds, finite.max_part_bits(), funding)?;
             IeeeExact {
                 value: finite.to_rational_funded(funding)?,
                 loss: None,
@@ -916,9 +875,12 @@ fn to_exact<E>(
     if !domain.contains_funded(&exact.value, funding)? {
         let target = domain.copy_funded(funding)?;
         let target = funding.boxed(target)?;
-        return Err(Stop::Refused(Refusal::IeeeRationalOutOfDomain { target }).into());
+        return Err(Stop::Semantic(crate::SemanticStop::Refused(
+            Refusal::IeeeRationalOutOfDomain { target },
+        ))
+        .into());
     }
-    charge_result(meter, funding)?;
+    admit_result(bounds, funding)?;
     Ok(exact)
 }
 
@@ -928,30 +890,12 @@ pub fn exact_to_ieee<'a>(
     source: impl Into<ExactScalar<'a>>,
     width: IeeeWidth,
     rounding: RoundingMode,
-    meter: &mut Meter,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Outcome<IeeeResult> {
-    crate::value_funding::permitting(|funding| {
-        crate::scalar_funding::finish(from_exact(source.into(), width, rounding, meter, funding))
+    crate::value_funding::bounded(bounds, storage, |funding| {
+        crate::scalar_funding::finish(from_exact(source.into(), width, rounding, bounds, funding))
     })
-}
-
-/// Convert borrowed exact data through original Meter and funding; no BigInt
-/// convenience image or private arithmetic allocation is used.
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub fn exact_to_ieee_with_funding<'a, E>(
-    source: impl Into<ExactScalar<'a>>,
-    width: IeeeWidth,
-    rounding: RoundingMode,
-    meter: &mut Meter,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Outcome<IeeeResult>, crate::ValueFundingError<E>> {
-    crate::scalar_funding::finish(from_exact(
-        source.into(),
-        width,
-        rounding,
-        meter,
-        &mut Funding::new(before),
-    ))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -959,14 +903,14 @@ fn from_exact<E>(
     source: ExactScalar<'_>,
     width: IeeeWidth,
     rounding: RoundingMode,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
     let bits = source.operand_bits_funded(funding)?;
-    charge_operand_bits(meter, bits, 1, funding)?;
-    charge_width(meter, ChargePoint::IeeeExactIntermediate, width, funding)?;
+    admit_operand_bits(bounds, bits, 1, funding)?;
+    admit_width(bounds, width, funding)?;
     let value = source.exact_value_funded(funding)?;
-    funding.work(1)?;
+    funding.poll()?;
     let negative = value.numerator().is_negative();
     let magnitude = funding.absolute(value.numerator())?;
     let exact = if magnitude.is_zero() {
@@ -983,14 +927,14 @@ fn from_exact<E>(
             )?,
         }
     };
-    finish_rounding(meter, exact, width, rounding, funding)
+    finish_rounding(bounds, exact, width, rounding, funding)
 }
 
 // ---- format -----------------------------------------------------------------
 
 /// Round a validated nonnegative ratio once for native JSON construction.
 /// The denominator is positive. This shares the exact scalar rounding owner
-/// without performing a scalar operation or creating a Meter.
+/// without performing a scalar operation or creating a Bounds.
 #[cfg(feature = "json-object")]
 #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10", "FR-418-AC-13")]
 pub(crate) fn binary64_ratio_bits_funded<E>(
@@ -998,8 +942,8 @@ pub(crate) fn binary64_ratio_bits_funded<E>(
     denominator: &Integer,
     negative: bool,
     funding: &mut Funding<'_, E>,
-) -> Result<u64, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+) -> Result<u64, crate::OperationError<E>> {
+    funding.poll()?;
     let format = IeeeWidth::Binary64.format();
     let exact = if numerator.is_zero() {
         Exact::Zero { negative }
@@ -1010,7 +954,7 @@ pub(crate) fn binary64_ratio_bits_funded<E>(
         }
     };
     // The existing rounding leaf uses only bounded binary64 fields and flags.
-    funding.work(1)?;
+    funding.poll()?;
     Ok(round(format, exact, RoundingMode::NearestEven).0)
 }
 
@@ -1121,8 +1065,8 @@ impl Finite {
     fn to_rational_funded<E>(
         self,
         funding: &mut Funding<'_, E>,
-    ) -> Result<Rational, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+    ) -> Result<Rational, crate::OperationError<E>> {
+        funding.poll()?;
         let magnitude = i128::from(self.significand);
         let signed = Integer::from(if self.negative { -magnitude } else { magnitude });
         let shift = self.exponent.unsigned_abs();
@@ -1198,28 +1142,27 @@ fn width_bits(width: IeeeWidth) -> u64 {
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn charge_operands<E>(
-    meter: &mut Meter,
+fn admit_operands<E>(
+    bounds: &Bounds,
     width: IeeeWidth,
     arity: u64,
     funding: &mut Funding<'_, E>,
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
-    charge_operand_bits(meter, width_bits(width), arity, funding)
+    admit_operand_bits(bounds, width_bits(width), arity, funding)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn charge_operand_bits<E>(
-    meter: &mut Meter,
+fn admit_operand_bits<E>(
+    bounds: &Bounds,
     integer_bits: u64,
-    arity: u64,
+    _arity: u64,
     funding: &mut Funding<'_, E>,
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
-    Meter::charge_units_funded(
-        meter,
-        UnitsCharge::two(
-            ChargePoint::IeeeOperands,
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::two(
             (LimitKind::IntegerBits, integer_bits),
-            (LimitKind::ValueOccurrences, arity),
+            (LimitKind::ValueOccurrences, 1),
         ),
         funding,
     )?;
@@ -1227,44 +1170,39 @@ fn charge_operand_bits<E>(
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn charge_width<E>(
-    meter: &mut Meter,
-    point: ChargePoint,
+fn admit_width<E>(
+    bounds: &Bounds,
     width: IeeeWidth,
     funding: &mut Funding<'_, E>,
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
-    Meter::charge_funded(
-        meter,
-        Charge::new(point).size(LimitKind::IntegerBits, width_bits(width)),
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new().size(LimitKind::IntegerBits, width_bits(width)),
         funding,
     )?;
     Ok(())
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn charge_exact_result<E>(
-    meter: &mut Meter,
+fn admit_exact_result<E>(
+    bounds: &Bounds,
     max_part_bits: u64,
     funding: &mut Funding<'_, E>,
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::IeeeExactIntermediate).size(LimitKind::IntegerBits, max_part_bits),
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new().size(LimitKind::IntegerBits, max_part_bits),
         funding,
     )?;
     Ok(())
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn charge_result<E>(
-    meter: &mut Meter,
+fn admit_result<E>(
+    bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
-    Meter::charge_units_funded(
-        meter,
-        UnitsCharge::new(ChargePoint::IeeeResultRetain).results(1),
-        funding,
-    )?;
+    funding.poll()?;
     Ok(())
 }
 
@@ -1330,15 +1268,15 @@ fn arithmetic<E>(
     operation: IeeeOperation,
     width: IeeeWidth,
     rounding: RoundingMode,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
     let format = width.format();
-    charge_operands(meter, width, operation.arity(), funding)?;
-    funding.work(1)?;
+    admit_operands(bounds, width, operation.arity(), funding)?;
+    funding.poll()?;
     let provenance = IeeeProvenance { width, rounding };
     if let IeeeOperation::Negate(value) = operation {
-        charge_result(meter, funding)?;
+        admit_result(bounds, funding)?;
         return Ok(IeeeResult {
             value: IeeeValue {
                 width,
@@ -1370,12 +1308,12 @@ fn arithmetic<E>(
     .unwrap_or_else(Plan::Classified);
     match plan {
         Plan::Classified(classified) => {
-            retain_classified(meter, classified, width, provenance, funding)
+            retain_classified(bounds, classified, width, provenance, funding)
         }
         Plan::Finite(finite) => {
-            charge_width(meter, ChargePoint::IeeeExactIntermediate, width, funding)?;
+            admit_width(bounds, width, funding)?;
             let exact = finite.exact(format, rounding, funding)?;
-            finish_rounding(meter, exact, width, rounding, funding)
+            finish_rounding(bounds, exact, width, rounding, funding)
         }
     }
 }
@@ -1415,13 +1353,13 @@ fn classify<const N: usize>(
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn retain_classified<E>(
-    meter: &mut Meter,
+    bounds: &Bounds,
     classified: Classified,
     width: IeeeWidth,
     provenance: IeeeProvenance,
     funding: &mut Funding<'_, E>,
 ) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
-    charge_result(meter, funding)?;
+    admit_result(bounds, funding)?;
     Ok(IeeeResult {
         value: IeeeValue {
             width,
@@ -1432,29 +1370,31 @@ fn retain_classified<E>(
     })
 }
 
-/// Charge `ieee.round`, round once, apply strict `exact`, then retain.
+/// SizeChecks `ieee.round`, round once, apply strict `exact`, then retain.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn finish_rounding<E>(
-    meter: &mut Meter,
+    bounds: &Bounds,
     exact: Exact,
     width: IeeeWidth,
     rounding: RoundingMode,
     funding: &mut Funding<'_, E>,
 ) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
-    charge_width(meter, ChargePoint::IeeeRound, width, funding)?;
+    admit_width(bounds, width, funding)?;
     // Rounding uses only fixed-size bits/flags and bounded format fields.
-    funding.work(1)?;
+    funding.poll()?;
     let (bits, flags) = round(width.format(), exact, rounding);
     // `value-accounting.md`: strict `exact` refuses after `ieee.round` and
     // before `ieee.result-retain`.
     if rounding == RoundingMode::Exact && !flags.is_empty() {
-        return Err(Stop::Refused(Refusal::IeeeNotExact {
-            target: width,
-            would_be: flags,
-        })
-        .into());
+        return Err(
+            Stop::Semantic(crate::SemanticStop::Refused(Refusal::IeeeNotExact {
+                target: width,
+                would_be: flags,
+            }))
+            .into(),
+        );
     }
-    charge_result(meter, funding)?;
+    admit_result(bounds, funding)?;
     Ok(IeeeResult {
         value: IeeeValue { width, bits },
         flags,
@@ -1628,9 +1568,9 @@ impl Approximation {
         scaled: impl FnOnce(
             i64,
             &mut Funding<'_, E>,
-        ) -> Result<(Integer, bool), crate::ValueFundingError<E>>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        ) -> Result<(Integer, bool), crate::OperationError<E>>,
+    ) -> Result<Self, crate::OperationError<E>> {
+        funding.poll()?;
         let above = log2 - format.fraction() - format.quantum_min();
         let (quantum, index) = if above > 0 {
             (log2 - format.fraction(), above.unsigned_abs())
@@ -1639,7 +1579,7 @@ impl Approximation {
         };
         let (q, exact) = scaled(quantum - 2, funding)?;
         // The grid gives q < 2^(p+3), with p<=52; native conversion is bounded.
-        funding.work(1)?;
+        funding.poll()?;
         let q = q.to_u64().expect("q < 2^(p+3) by the grid choice");
         Ok(Self {
             q,
@@ -1679,8 +1619,8 @@ impl FiniteOperation {
         format: Format,
         rounding: RoundingMode,
         funding: &mut Funding<'_, E>,
-    ) -> Result<Exact, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+    ) -> Result<Exact, crate::OperationError<E>> {
+        funding.poll()?;
         match self {
             Self::Add(a, b) => sum(format, rounding, dyadic_term(a), dyadic_term(b), funding),
             Self::Multiply(a, b) => {
@@ -1748,8 +1688,8 @@ fn sum<E>(
     left: Term,
     right: Term,
     funding: &mut Funding<'_, E>,
-) -> Result<Exact, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+) -> Result<Exact, crate::OperationError<E>> {
+    funding.poll()?;
     if left.value.is_zero() && right.value.is_zero() {
         let negative = if left.negative == right.negative {
             left.negative
@@ -1762,7 +1702,7 @@ fn sum<E>(
     let left = funding.shift_left(&left.value, (left.exponent - exponent).unsigned_abs())?;
     let right = funding.shift_left(&right.value, (right.exponent - exponent).unsigned_abs())?;
     let total = funding.add(&left, &right)?;
-    funding.work(1)?;
+    funding.poll()?;
     if total.is_zero() {
         return Ok(Exact::Zero {
             negative: rounding == RoundingMode::TowardNegative,
@@ -1779,8 +1719,8 @@ fn real_from<E>(
     value: Integer,
     exponent: i64,
     funding: &mut Funding<'_, E>,
-) -> Result<Exact, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+) -> Result<Exact, crate::OperationError<E>> {
+    funding.poll()?;
     if value.is_zero() {
         return Ok(Exact::Zero { negative });
     }
@@ -1800,8 +1740,8 @@ fn approximate<E>(
     exponent: i64,
     format: Format,
     funding: &mut Funding<'_, E>,
-) -> Result<Approximation, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+) -> Result<Approximation, crate::OperationError<E>> {
+    funding.poll()?;
     let difference =
         i128::from(numerator.magnitude_bits()) - i128::from(denominator.magnitude_bits());
     let shift = u64::try_from(difference.unsigned_abs())
@@ -1832,7 +1772,7 @@ fn approximate<E>(
                 };
                 let divisor = NonZeroInteger::from_proven_nonzero(&d);
                 let (q, remainder) = funding.divide_floor(&n, divisor)?;
-                funding.work(1)?;
+                funding.poll()?;
                 Ok((q, remainder.is_zero()))
             })
         }
@@ -1847,7 +1787,7 @@ fn approximate<E>(
 fn tiny<E>(
     format: Format,
     funding: &mut Funding<'_, E>,
-) -> Result<Approximation, crate::ValueFundingError<E>> {
+) -> Result<Approximation, crate::OperationError<E>> {
     Approximation::on_grid(format, format.quantum_min() - 3, funding, |_, _| {
         Ok((Integer::zero(), false))
     })
@@ -1856,7 +1796,7 @@ fn tiny<E>(
 fn huge<E>(
     format: Format,
     funding: &mut Funding<'_, E>,
-) -> Result<Approximation, crate::ValueFundingError<E>> {
+) -> Result<Approximation, crate::OperationError<E>> {
     Approximation::on_grid(format, format.emax() + 2, funding, |_, _| {
         Ok((Integer::from(1_u64 << (format.fraction_bits + 2)), false))
     })
@@ -1866,15 +1806,15 @@ fn huge<E>(
 fn integer_square_root<E>(
     value: &Integer,
     funding: &mut Funding<'_, E>,
-) -> Result<Integer, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+) -> Result<Integer, crate::OperationError<E>> {
+    funding.poll()?;
     if value.is_zero() {
         return Ok(Integer::zero());
     }
     let mut estimate = funding.shift_left(&Integer::one(), value.magnitude_bits() / 2 + 1)?;
     let two = Integer::from(2_i64);
     loop {
-        funding.work(1)?;
+        funding.poll()?;
         let divisor = NonZeroInteger::from_proven_nonzero(&estimate);
         let (quotient, _) = funding.divide_floor(value, divisor)?;
         let sum = funding.add(&estimate, &quotient)?;
@@ -1891,7 +1831,7 @@ fn square_root<E>(
     format: Format,
     operand: Finite,
     funding: &mut Funding<'_, E>,
-) -> Result<Approximation, crate::ValueFundingError<E>> {
+) -> Result<Approximation, crate::OperationError<E>> {
     let radicand = Integer::from(operand.significand);
     let log2 = (bit_length(operand.significand) - 1 + operand.exponent).div_euclid(2);
     Approximation::on_grid(format, log2, funding, |target, funding| {
@@ -2007,11 +1947,11 @@ fn convert_width<E>(
     value: IeeeValue,
     target: IeeeWidth,
     rounding: RoundingMode,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
-    charge_operands(meter, value.width, 1, funding)?;
-    funding.work(1)?;
+    admit_operands(bounds, value.width, 1, funding)?;
+    funding.poll()?;
     let (source, format) = (value.width.format(), target.format());
     let provenance = IeeeProvenance {
         width: target,
@@ -2027,10 +1967,12 @@ fn convert_width<E>(
             // with no flags, before the NaN is consumed.
             let payload = value.bits & (source.quiet_bit() - 1);
             if payload >= format.quiet_bit() {
-                return Err(Stop::Refused(Refusal::IeeeNanPayloadNotRepresentable {
-                    target,
-                    source: value.width,
-                })
+                return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                    Refusal::IeeeNanPayloadNotRepresentable {
+                        target,
+                        source: value.width,
+                    },
+                ))
                 .into());
             }
             Classified {
@@ -2044,11 +1986,11 @@ fn convert_width<E>(
         }
         Class::Infinite { negative } => Classified::exact(format.infinity(negative)),
         Class::Zero { negative } => {
-            charge_width(meter, ChargePoint::IeeeExactIntermediate, target, funding)?;
-            return finish_rounding(meter, Exact::Zero { negative }, target, rounding, funding);
+            admit_width(bounds, target, funding)?;
+            return finish_rounding(bounds, Exact::Zero { negative }, target, rounding, funding);
         }
         Class::Finite(finite) => {
-            charge_width(meter, ChargePoint::IeeeExactIntermediate, target, funding)?;
+            admit_width(bounds, target, funding)?;
             let exact = Exact::Real {
                 negative: finite.negative,
                 approximation: approximate(
@@ -2059,33 +2001,33 @@ fn convert_width<E>(
                     funding,
                 )?,
             };
-            return finish_rounding(meter, exact, target, rounding, funding);
+            return finish_rounding(bounds, exact, target, rounding, funding);
         }
     };
-    retain_classified(meter, classified, target, provenance, funding)
+    retain_classified(bounds, classified, target, provenance, funding)
 }
 
 #[cfg(test)]
 mod tests {
 
     use super::*;
-    use crate::accounting::ScalarLimits;
     use crate::integer::Integer;
+    use crate::ValueLimits;
 
-    fn generous_meter() -> Meter {
-        Meter::new(ScalarLimits {
-            integer_bits: u64::MAX,
-            decimal_digits: u64::MAX,
-            scale_expansion: u64::MAX,
-            text_input_bytes: u64::MAX,
-            text_scalars: u64::MAX,
-            normalized_scalars: u64::MAX,
-            unit_edges: u64::MAX,
-            value_occurrences: u64::MAX,
-            work_units: u64::MAX,
-            result_units: u64::MAX,
-            projection_bytes: u64::MAX,
-        })
+    fn generous_meter() -> Bounds {
+        Bounds::new(
+            ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            crate::Cancel::new(),
+        )
     }
 
     /// a canonical quiet-NaN bit pattern decodes as NaN, and a
@@ -2109,6 +2051,7 @@ mod tests {
             IeeeOperation::Add(one, one),
             RoundingMode::NearestEven,
             &mut meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .expect("same width");
         let result = outcome.completed().expect("charges available");
@@ -2124,12 +2067,25 @@ mod tests {
         let mut meter = generous_meter();
         let one64 = IeeeValue::binary64(0x3ff0_0000_0000_0000);
         let other_one64 = IeeeValue::binary64(0x3ff0_0000_0000_0000);
-        let outcome = compare_ieee(IeeeComparison::NumericEqual, one64, other_one64, &mut meter)
-            .expect("same width");
+        let outcome = compare_ieee(
+            IeeeComparison::NumericEqual,
+            one64,
+            other_one64,
+            &mut meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .expect("same width");
         assert_eq!(outcome.completed(), Some(true));
 
         let one32 = IeeeValue::binary32(0x3f80_0000);
-        assert!(compare_ieee(IeeeComparison::NumericEqual, one64, one32, &mut meter).is_err());
+        assert!(compare_ieee(
+            IeeeComparison::NumericEqual,
+            one64,
+            one32,
+            &mut meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+        )
+        .is_err());
     }
 
     /// Explicitly converting binary64 `1.0` to binary32
@@ -2145,6 +2101,7 @@ mod tests {
             IeeeWidth::Binary32,
             RoundingMode::NearestEven,
             &mut meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         );
         let result = outcome.completed().expect("charges available");
         assert_eq!(result.value().bits(), 0x3f80_0000);
@@ -2170,15 +2127,27 @@ mod tests {
         let mut meter = generous_meter();
 
         let one64 = IeeeValue::binary64(0x3ff0_0000_0000_0000);
-        let outcome = ieee_to_exact(one64, &domain, &mut meter);
+        let outcome = ieee_to_exact(
+            one64,
+            &domain,
+            &mut meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        );
         let exact = outcome.completed().expect("within the generous domain");
         assert_eq!(exact.value(), &Rational::from_integer(Integer::one()));
 
         let nan = IeeeValue::binary64(0x7ff8_0000_0000_0000);
-        let outcome = ieee_to_exact(nan, &domain, &mut meter);
+        let outcome = ieee_to_exact(
+            nan,
+            &domain,
+            &mut meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        );
         assert!(matches!(
             outcome,
-            Outcome::Undefined(Undefined::IeeeNotFinite)
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(
+                Undefined::IeeeNotFinite
+            )))
         ));
     }
 
@@ -2194,6 +2163,7 @@ mod tests {
             IeeeWidth::Binary64,
             RoundingMode::NearestEven,
             &mut meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         );
         let result = outcome.completed().expect("1 is exactly representable");
         assert_eq!(result.value().bits(), 0x3ff0_0000_0000_0000);
@@ -2209,19 +2179,13 @@ mod rational_target_ieee {
     use std::sync::Mutex;
 
     use crate::{
-        ieee_to_exact, Cancel, CancelCause, Charge, ChargePoint, IeeeExact, IeeeExactLoss,
-        IeeeValue, Incomplete, InjectedDenial, Integer, IntegerInterval, LimitKind, Meter, Outcome,
-        Rational, RationalDomain, Refusal, ScalarLimits, Undefined,
+        ieee_to_exact, Bounds, Cancel, CancelCause, IeeeExact, IeeeExactLoss, IeeeValue, Integer,
+        IntegerInterval, LimitKind, Outcome, Rational, RationalDomain, Refusal, Undefined,
+        ValueLimits,
     };
 
-    const POINTS: [ChargePoint; 3] = [
-        ChargePoint::IeeeOperands,
-        ChargePoint::IeeeExactIntermediate,
-        ChargePoint::IeeeResultRetain,
-    ];
-
-    fn limits() -> ScalarLimits {
-        ScalarLimits {
+    fn limits() -> ValueLimits {
+        ValueLimits {
             integer_bits: u64::MAX,
             decimal_digits: u64::MAX,
             scale_expansion: u64::MAX,
@@ -2230,9 +2194,6 @@ mod rational_target_ieee {
             normalized_scalars: u64::MAX,
             unit_edges: u64::MAX,
             value_occurrences: u64::MAX,
-            work_units: u64::MAX,
-            result_units: u64::MAX,
-            projection_bytes: u64::MAX,
         }
     }
 
@@ -2269,82 +2230,6 @@ mod rational_target_ieee {
         assert_eq!(exact.loss(), loss);
     }
 
-    fn assert_prefix(meter: &Meter, width: u64, admitted: usize, precharged: bool) {
-        let work = if precharged { 2 } else { 0 } + u64::try_from(admitted).unwrap();
-        let results = u64::from(precharged) + u64::from(admitted == 3);
-        for kind in LimitKind::ALL {
-            let expected = match kind {
-                LimitKind::WorkUnits => work,
-                LimitKind::ResultUnits => results,
-                LimitKind::IntegerBits if precharged => 80,
-                LimitKind::IntegerBits if admitted > 0 => width,
-                LimitKind::ValueOccurrences if precharged => 5,
-                LimitKind::ValueOccurrences if admitted > 0 => 1,
-                LimitKind::TextScalars if precharged => 7,
-                _ => 0,
-            };
-            assert_eq!(meter.consumed(kind), expected, "{kind:?}");
-        }
-        assert_eq!(
-            meter.admission_count(),
-            u64::try_from(admitted).unwrap() + u64::from(precharged)
-        );
-        #[cfg(feature = "test-support")]
-        {
-            let mut expected = alloc::vec::Vec::new();
-            if precharged {
-                expected.push(ChargePoint::FunctionCall);
-            }
-            expected.extend_from_slice(&POINTS[..admitted]);
-            assert_eq!(
-                meter
-                    .admitted_charges()
-                    .iter()
-                    .map(|charge| charge.point)
-                    .collect::<alloc::vec::Vec<_>>(),
-                expected
-            );
-            assert!(!meter.charge_log_truncated());
-        }
-    }
-
-    fn assert_incomplete(
-        outcome: Outcome<IeeeExact>,
-        point: ChargePoint,
-        kind: LimitKind,
-        limit: u64,
-        consumed: u64,
-        next: u64,
-    ) {
-        assert_eq!(
-            outcome,
-            Outcome::Incomplete(Incomplete {
-                limit_kind: kind,
-                limit,
-                consumed,
-                next_charge: Integer::from(next),
-                charge_point: point,
-            })
-        );
-    }
-
-    fn precharge(limits: ScalarLimits) -> Meter {
-        let mut meter = Meter::new(limits);
-        meter
-            .charge(
-                Charge::new(ChargePoint::FunctionCall)
-                    .work(Integer::from(2_u64))
-                    .results(1)
-                    .size(LimitKind::IntegerBits, 80)
-                    .size(LimitKind::ValueOccurrences, 5)
-                    .size(LimitKind::TextScalars, 7),
-            )
-            .unwrap();
-        assert_prefix(&meter, 0, 0, true);
-        assert_eq!(meter.limits(), &limits);
-        meter
-    }
-
     // The weak observer reference keeps the original handle reachable without
     // introducing a reference cycle through its own observer.
     fn cancel_at(poll: usize, cause: CancelCause) -> (Cancel, Arc<Mutex<Option<Cancel>>>) {
@@ -2372,10 +2257,14 @@ mod rational_target_ieee {
     fn finite_values_and_both_signed_zeros_complete_directly() {
         let domain = domain(3, Integer::from(2_i64));
         for (value, width) in fixtures() {
-            let mut meter = Meter::new(limits());
-            let outcome: Outcome<IeeeExact> = ieee_to_exact(value, &domain, &mut meter);
+            let mut meter = Bounds::new(limits(), crate::Cancel::new());
+            let outcome: Outcome<IeeeExact> = ieee_to_exact(
+                value,
+                &domain,
+                &mut meter,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            );
             assert_value(outcome, 3, 2, None);
-            assert_prefix(&meter, width, 3, false);
         }
         for (value, width, loss) in [
             (IeeeValue::binary32(0), 32, None),
@@ -2391,9 +2280,18 @@ mod rational_target_ieee {
                 Some(IeeeExactLoss::NegativeZeroSign),
             ),
         ] {
-            let mut meter = Meter::new(limits());
-            assert_value(ieee_to_exact(value, &domain, &mut meter), 0, 1, loss);
-            assert_prefix(&meter, width, 3, false);
+            let mut meter = Bounds::new(limits(), crate::Cancel::new());
+            assert_value(
+                ieee_to_exact(
+                    value,
+                    &domain,
+                    &mut meter,
+                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+                ),
+                0,
+                1,
+                loss,
+            );
         }
     }
 
@@ -2411,12 +2309,18 @@ mod rational_target_ieee {
             (IeeeValue::binary64(0x7ff0_0000_0000_0000), 64),
             (IeeeValue::binary64(0xfff0_0000_0000_0000), 64),
         ] {
-            let mut meter = Meter::new(limits());
+            let mut meter = Bounds::new(limits(), crate::Cancel::new());
             assert_eq!(
-                ieee_to_exact(value, &domain, &mut meter),
-                Outcome::Undefined(Undefined::IeeeNotFinite)
+                ieee_to_exact(
+                    value,
+                    &domain,
+                    &mut meter,
+                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                ),
+                Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(
+                    Undefined::IeeeNotFinite
+                )))
             );
-            assert_prefix(&meter, width, 1, false);
         }
     }
 
@@ -2425,75 +2329,25 @@ mod rational_target_ieee {
     fn numerator_and_denominator_refusals_retain_the_declared_target() {
         for domain in [domain(1, Integer::from(2_i64)), domain(3, Integer::one())] {
             for (value, width) in fixtures() {
-                let mut meter = Meter::new(limits());
+                let mut meter = Bounds::new(limits(), crate::Cancel::new());
                 assert_eq!(
-                    ieee_to_exact(value, &domain, &mut meter),
-                    Outcome::Refused(Refusal::IeeeRationalOutOfDomain {
-                        target: alloc::boxed::Box::new(domain.clone()),
-                    })
+                    ieee_to_exact(
+                        value,
+                        &domain,
+                        &mut meter,
+                        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                    ),
+                    Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                        Refusal::IeeeRationalOutOfDomain {
+                            target: crate::StorageBox::new(domain.clone()),
+                        }
+                    )))
                 );
-                assert_prefix(&meter, width, 2, false);
             }
         }
     }
 
     /// Trace: FR-373-AC-5
-    #[test]
-    fn ordinary_and_injected_denials_preserve_the_admitted_prefix() {
-        let domain = domain(3, Integer::from(2_i64));
-        for (value, width) in fixtures() {
-            for (admitted, point) in POINTS.into_iter().enumerate() {
-                let work = u64::try_from(admitted).unwrap();
-                let configured = ScalarLimits {
-                    work_units: work,
-                    ..limits()
-                };
-                let mut meter = Meter::new(configured);
-                assert_incomplete(
-                    ieee_to_exact(value, &domain, &mut meter),
-                    point,
-                    LimitKind::WorkUnits,
-                    work,
-                    work,
-                    1,
-                );
-                assert_prefix(&meter, width, admitted, false);
-                assert_eq!(meter.limits(), &configured);
-
-                let mut meter = Meter::new(limits()).with_injected_denial(InjectedDenial {
-                    point,
-                    occurrence: NonZeroU64::new(1).unwrap(),
-                });
-                assert_incomplete(
-                    ieee_to_exact(value, &domain, &mut meter),
-                    point,
-                    LimitKind::WorkUnits,
-                    work,
-                    work,
-                    1,
-                );
-                assert_prefix(&meter, width, admitted, false);
-                // The real meter spends its one-shot injected denial.
-                assert_value(ieee_to_exact(value, &domain, &mut meter), 3, 2, None);
-            }
-            let configured = ScalarLimits {
-                result_units: 0,
-                projection_bytes: 0,
-                ..limits()
-            };
-            let mut meter = Meter::new(configured);
-            assert_incomplete(
-                ieee_to_exact(value, &domain, &mut meter),
-                POINTS[2],
-                LimitKind::ResultUnits,
-                0,
-                0,
-                1,
-            );
-            assert_prefix(&meter, width, 2, false);
-            assert_eq!(meter.limits(), &configured);
-        }
-    }
 
     /// Trace: FR-373-AC-5
     #[test]
@@ -2504,43 +2358,39 @@ mod rational_target_ieee {
         ] {
             let denominator = Integer::one().shifted_left(exponent);
             let domain = domain(1, denominator.clone());
-            let configured = ScalarLimits {
+            let configured = ValueLimits {
                 integer_bits: width,
                 ..limits()
             };
-            let mut meter = Meter::new(configured);
-            assert_incomplete(
-                ieee_to_exact(value, &domain, &mut meter),
-                POINTS[1],
-                LimitKind::IntegerBits,
-                width,
-                width,
-                next,
-            );
-            assert_prefix(&meter, width, 1, false);
+            let mut meter = Bounds::new(configured, crate::Cancel::new());
+            assert!(matches!(
+                ieee_to_exact(
+                    value,
+                    &domain,
+                    &mut meter,
+                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                ),
+                Outcome::Stopped(crate::Stop::ValueLimit {
+                    limit: LimitKind::IntegerBits,
+                    ..
+                })
+            ));
+
             assert_eq!(meter.limits(), &configured);
-            let mut meter = Meter::new(limits());
-            let exact = ieee_to_exact(value, &domain, &mut meter)
-                .completed()
-                .unwrap();
+            let mut meter = Bounds::new(limits(), crate::Cancel::new());
+            let exact = ieee_to_exact(
+                value,
+                &domain,
+                &mut meter,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
+            .completed()
+            .unwrap();
             assert_eq!(
                 exact.value(),
                 &Rational::new(Integer::one(), denominator).unwrap()
             );
             assert_eq!(exact.loss(), None);
-            assert_eq!(meter.consumed(LimitKind::IntegerBits), next);
-            assert_eq!(meter.consumed(LimitKind::WorkUnits), 3);
-            assert_eq!(meter.consumed(LimitKind::ResultUnits), 1);
-            assert_eq!(meter.admission_count(), 3);
-            #[cfg(feature = "test-support")]
-            assert_eq!(
-                meter
-                    .admitted_charges()
-                    .iter()
-                    .map(|charge| charge.point)
-                    .collect::<alloc::vec::Vec<_>>(),
-                POINTS
-            );
         }
     }
 
@@ -2548,118 +2398,49 @@ mod rational_target_ieee {
     #[test]
     fn original_cancellation_handle_stops_each_poll_and_live_handle_completes() {
         let domain = domain(3, Integer::from(2_i64));
-        for (value, width) in fixtures() {
+        for (value, _) in fixtures() {
             for cause in [CancelCause::Requested, CancelCause::Deadline] {
                 let cancel = Cancel::new();
                 cancel.cancel(cause);
-                let mut meter = Meter::new(limits()).with_cancel(cancel.clone());
-                assert_incomplete(
-                    ieee_to_exact(value, &domain, &mut meter),
-                    POINTS[0],
-                    LimitKind::WorkUnits,
-                    0,
-                    0,
-                    1,
+                let bounds = Bounds::new(limits(), cancel.clone());
+                assert_eq!(
+                    ieee_to_exact(
+                        value,
+                        &domain,
+                        &bounds,
+                        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                    ),
+                    Outcome::Stopped(crate::Stop::Cancelled { cause })
                 );
-                assert_prefix(&meter, width, 0, false);
                 assert_eq!(cancel.tripped(), Some(cause));
-                for (poll, admitted, point, work) in [(2, 1, POINTS[1], 1), (3, 2, POINTS[2], 2)] {
+                for poll in [2, 3] {
                     let (cancel, _keep_observer) = cancel_at(poll, cause);
-                    let mut meter = Meter::new(limits()).with_cancel(cancel.clone());
-                    assert_incomplete(
-                        ieee_to_exact(value, &domain, &mut meter),
-                        point,
-                        LimitKind::WorkUnits,
-                        work,
-                        work,
-                        1,
+                    let bounds = Bounds::new(limits(), cancel.clone());
+                    assert_eq!(
+                        ieee_to_exact(
+                            value,
+                            &domain,
+                            &bounds,
+                            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                        ),
+                        Outcome::Stopped(crate::Stop::Cancelled { cause })
                     );
-                    assert_prefix(&meter, width, admitted, false);
-                    assert_eq!(cancel.tripped(), Some(cause));
                 }
             }
             let cancel = Cancel::new();
-            let mut meter = Meter::new(limits()).with_cancel(cancel.clone());
-            assert_value(ieee_to_exact(value, &domain, &mut meter), 3, 2, None);
-            assert_prefix(&meter, width, 3, false);
-            assert_eq!(cancel.tripped(), None);
-        }
-    }
-
-    /// Trace: FR-373-AC-7
-    #[test]
-    fn already_spent_meter_prefix_survives_success_and_every_retain_stop() {
-        let domain = domain(3, Integer::from(2_i64));
-        for (value, width) in fixtures() {
-            let configured = limits();
-            let mut meter = precharge(configured);
-            assert_value(ieee_to_exact(value, &domain, &mut meter), 3, 2, None);
-            assert_prefix(&meter, width, 3, true);
-            assert_eq!(meter.limits(), &configured);
-            for (configured, kind, limit, consumed) in [
-                (
-                    ScalarLimits {
-                        work_units: 4,
-                        ..limits()
-                    },
-                    LimitKind::WorkUnits,
-                    4,
-                    4,
+            let bounds = Bounds::new(limits(), cancel.clone());
+            assert_value(
+                ieee_to_exact(
+                    value,
+                    &domain,
+                    &bounds,
+                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
                 ),
-                (
-                    ScalarLimits {
-                        result_units: 1,
-                        projection_bytes: 1,
-                        ..limits()
-                    },
-                    LimitKind::ResultUnits,
-                    1,
-                    1,
-                ),
-            ] {
-                let mut meter = precharge(configured);
-                assert_incomplete(
-                    ieee_to_exact(value, &domain, &mut meter),
-                    POINTS[2],
-                    kind,
-                    limit,
-                    consumed,
-                    1,
-                );
-                assert_prefix(&meter, width, 2, true);
-                assert_eq!(meter.limits(), &configured);
-            }
-            let mut meter = precharge(configured).with_injected_denial(InjectedDenial {
-                point: POINTS[2],
-                occurrence: NonZeroU64::new(1).unwrap(),
-            });
-            assert_incomplete(
-                ieee_to_exact(value, &domain, &mut meter),
-                POINTS[2],
-                LimitKind::WorkUnits,
-                4,
-                4,
-                1,
+                3,
+                2,
+                None,
             );
-            assert_prefix(&meter, width, 2, true);
-            assert_eq!(meter.limits(), &configured);
-            assert_value(ieee_to_exact(value, &domain, &mut meter), 3, 2, None);
-            for cause in [CancelCause::Requested, CancelCause::Deadline] {
-                let meter = precharge(configured);
-                let (cancel, _keep_observer) = cancel_at(3, cause);
-                let mut meter = meter.with_cancel(cancel.clone());
-                assert_incomplete(
-                    ieee_to_exact(value, &domain, &mut meter),
-                    POINTS[2],
-                    LimitKind::WorkUnits,
-                    4,
-                    4,
-                    1,
-                );
-                assert_prefix(&meter, width, 2, true);
-                assert_eq!(meter.limits(), &configured);
-                assert_eq!(cancel.tripped(), Some(cause));
-            }
+            assert_eq!(cancel.tripped(), None);
         }
     }
 }

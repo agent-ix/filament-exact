@@ -10,7 +10,7 @@
 //! recursion or data-dependent loop bound, and one body for host and Kani
 //! builds.
 
-use crate::accounting::{length_amount, Charge, ChargePoint, LimitKind, Meter};
+use crate::bounds::{length_amount, Bounds, LimitKind, SizeChecks};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::outcome::{Outcome, Stop};
 use crate::text::{TextNotAdmittedCause, TextProfile, TextType};
@@ -28,15 +28,13 @@ mod normal_form;
 )]
 mod normalize;
 
+pub(crate) use normalize::normalize_text;
 pub(crate) use normalize::{normalize_funded, NormalizeFailure};
-pub use normalize::{normalize_text, unwind_bound, NormalizeRefusal, NormalizedSize};
+pub use normalize::{unwind_bound, NormalizeRefusal, NormalizedSize};
 
 /// The capacity C of a [`NativeText`] in bytes, for the payload and for the
 /// retained sequence each. Fixed by the Kani probe recorded in TC-952.
 pub const NATIVE_TEXT_CAPACITY: usize = 64;
-
-/// The most scalars the retained sequences of two operands can emit.
-const NORMALIZED_OUTPUT_BOUND: usize = 2 * NATIVE_TEXT_CAPACITY;
 
 /// The refusals of [`NativeText::from_admitted`] (FR-404 Behavior 3).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -61,6 +59,86 @@ pub struct NativeText {
 }
 
 impl NativeText {
+    /// Construct a fixed-capacity text through the same semantic admission as
+    /// the general carrier, then copy its admitted bytes under the shared cancel.
+    pub fn construct(
+        text_type: TextType,
+        payload: &[u8],
+        retained: &[u8],
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        bounds.poll()?;
+        bounds.check(LimitKind::TextInputBytes, length_amount(payload.len()))?;
+        bounds.check(LimitKind::ValueOccurrences, 1)?;
+        if payload.len() > NATIVE_TEXT_CAPACITY || retained.len() > NATIVE_TEXT_CAPACITY {
+            return Err(Stop::Physical(crate::PhysicalStop::Capacity {
+                requested: crate::Needed::Exact(length_amount(payload.len().max(retained.len()))),
+            }));
+        }
+        let invalid = || {
+            Stop::Semantic(crate::SemanticStop::NativeText(
+                NativeTextRefusal::NotAdmitted(TextNotAdmittedCause::RetainedNotNormalForm),
+            ))
+        };
+        let payload_text = core::str::from_utf8(payload).map_err(|_| invalid())?;
+        let retained_text = core::str::from_utf8(retained).map_err(|_| invalid())?;
+        for (index, _) in payload_text.chars().enumerate() {
+            bounds.poll()?;
+            bounds.check(LimitKind::TextScalars, length_amount(index + 1))?;
+        }
+        for (index, _) in retained_text.chars().enumerate() {
+            bounds.poll()?;
+            if text_type.profile().normalization().is_some() {
+                bounds.check(LimitKind::NormalizedScalars, length_amount(index + 1))?;
+            }
+        }
+        if text_type.profile().normalization().is_some() {
+            let general =
+                crate::text_from_str(payload_text, &text_type, bounds, storage).into_stop()?;
+            if general.retained() != retained_text {
+                return Err(invalid());
+            }
+        } else {
+            for (left, right) in payload.iter().zip(retained) {
+                bounds.poll()?;
+                if left != right {
+                    return Err(invalid());
+                }
+            }
+            if payload.len() != retained.len() {
+                return Err(invalid());
+            }
+        }
+        let length = if text_type.profile() == TextProfile::BinaryUtf8 {
+            retained.len()
+        } else {
+            retained_text.chars().count()
+        };
+        let length = length_amount(length);
+        if length < text_type.min() || length > text_type.max() {
+            return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                crate::Refusal::TextLengthOutOfDomain { target: text_type },
+            )));
+        }
+        let mut result = NativeText {
+            profile: text_type.profile(),
+            payload: [0; NATIVE_TEXT_CAPACITY],
+            payload_len: payload.len(),
+            retained: [0; NATIVE_TEXT_CAPACITY],
+            retained_len: retained.len(),
+        };
+        for (index, byte) in payload.iter().copied().enumerate() {
+            bounds.poll()?;
+            result.payload[index] = byte;
+        }
+        for (index, byte) in retained.iter().copied().enumerate() {
+            bounds.poll()?;
+            result.retained[index] = byte;
+        }
+        Ok(result)
+    }
+
     /// Build a carrier from parts that were already admitted.
     ///
     /// Precondition: the parts were already admitted by the owner's
@@ -74,7 +152,7 @@ impl NativeText {
     /// decision. Otherwise the retained sequence must be the retained
     /// sequence of the payload under the profile, then its profile length
     /// must lie within the type's bounds.
-    pub fn from_admitted(
+    pub(crate) fn from_admitted(
         text_type: TextType,
         payload: &[u8],
         retained: &[u8],
@@ -214,55 +292,59 @@ fn order_bytes(left: &[u8], right: &[u8]) -> Ordering {
 }
 
 /// Compare two native text values. Operands of different profiles are
-/// ill-typed and consume nothing. Charges are those of
-/// [`crate::compare_text`].
+/// ill-typed. Operand admission and failure precedence match [`crate::compare_text`].
 pub fn compare_native_text(
     operator: ComparisonOperator,
     left: &NativeText,
     right: &NativeText,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<bool>, IllTyped> {
     if left.profile != right.profile {
         return Err(IllTyped {
             cause: IllTypedCause::DistinctTextProfiles,
         });
     }
-    Ok(Outcome::from_stop(compare(operator, left, right, meter)))
+    Ok(Outcome::from_stop(compare(operator, left, right, bounds)))
 }
 
 fn compare(
     operator: ComparisonOperator,
     left: &NativeText,
     right: &NativeText,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<bool, Stop> {
-    let inputs = length_amount(left.payload_len) + length_amount(right.payload_len);
-    meter.charge(
-        Charge::new(ChargePoint::TextInputBytes)
-            .size(LimitKind::TextInputBytes, inputs)
-            .size(LimitKind::ValueOccurrences, 2),
-    )?;
-    let decoded = length_amount(scalar_starts(left.payload()))
-        + length_amount(scalar_starts(right.payload()));
-    meter.charge(
-        Charge::new(ChargePoint::TextDecodeScalars).size(LimitKind::TextScalars, decoded),
-    )?;
+    bounds.poll()?;
+    for operand in [left, right] {
+        bounds.check(
+            LimitKind::TextInputBytes,
+            length_amount(operand.payload_len),
+        )?;
+        bounds.check(LimitKind::ValueOccurrences, 1)?;
+    }
+    for operand in [left, right] {
+        let mut count = 0;
+        for &byte in operand.payload() {
+            bounds.poll()?;
+            if byte & 0xc0 != 0x80 {
+                count += 1;
+                bounds.check(LimitKind::TextScalars, count)?;
+            }
+        }
+    }
     if left.profile.normalization().is_some() {
-        meter.charge(Charge::new(ChargePoint::TextNormalizeInput))?;
-        let first = scalar_starts(left.retained());
-        let total = first + scalar_starts(right.retained());
-        for index in 0..NORMALIZED_OUTPUT_BOUND {
-            let emitted = index + 1;
-            if emitted <= total {
-                meter.charge(
-                    Charge::new(ChargePoint::TextNormalizeOutput)
-                        .size(LimitKind::NormalizedScalars, length_amount(emitted)),
-                )?;
+        for operand in [left, right] {
+            let mut count = 0;
+            for &byte in operand.retained() {
+                bounds.poll()?;
+                if byte & 0xc0 != 0x80 {
+                    count += 1;
+                    bounds.check(LimitKind::NormalizedScalars, count)?;
+                }
             }
         }
     }
     let ordering = order_bytes(left.retained(), right.retained());
-    meter.charge(Charge::new(ChargePoint::TextResultRetain).results(1))?;
+    bounds.admit(SizeChecks::new())?;
     // `holds` maps an ordering that `order_bytes` already decided to the
     // operator's truth value; it decides neither equality nor order.
     Ok(operator.holds(ordering))

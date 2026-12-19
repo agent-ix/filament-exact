@@ -61,27 +61,61 @@ pub enum ClockPlaceReferenceError {
 pub struct ClockPlaceReference {
     universe: UniverseId,
     text: String,
+    _storage: Option<crate::StorageLease>,
 }
 
-impl Clone for ClockPlaceReference {
-    #[implements("FR-418-AC-2", "FR-418-AC-10", "FR-418-AC-11")]
-    fn clone(&self) -> Self {
+impl ClockPlaceReference {
+    /// Copy the admitted payload under the caller's live owner and cancellation.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                bounds.check(
+                    crate::LimitKind::TextInputBytes,
+                    crate::length_amount(self.text().len()),
+                )?;
+                bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+                Ok(self.copy_funded(context)?)
+            })())
+        })
+    }
+}
+
+impl ClockPlaceReference {
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
+    pub(crate) fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
+
+#[cfg(any(test, kani))]
+impl Clone for ClockPlaceReference {
+    fn clone(&self) -> Self {
+        ClockPlaceReference::clone(self)
+    }
+}
 impl ClockPlaceReference {
-    #[implements("FR-418-AC-2", "FR-418-AC-10", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         let universe = self.universe.copy_funded(funding)?;
+        let lease = funding.workspace(self.text.len(), 1)?;
         let text = crate::identity_copy::copy_text_controlled(
             &self.text,
             funding,
             crate::ValueRetention::Kept,
         )?;
-        Ok(Self { universe, text })
+        Ok(Self {
+            universe,
+            text,
+            _storage: lease,
+        })
     }
 }
 impl PartialEq for ClockPlaceReference {
@@ -131,6 +165,54 @@ impl ClockPlaceReference {
 
 #[cfg(feature = "json-object")]
 impl ClockPlaceReference {
+    /// Validate the canonical place text, observe cancellation during the
+    /// scan and admit retained bytes before copying.
+    pub fn new(
+        universe: UniverseId,
+        text: &str,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                bounds.check(
+                    crate::LimitKind::TextInputBytes,
+                    crate::length_amount(text.len()),
+                )?;
+                bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+                let valid = {
+                    let scan = FundedScan {
+                        funding: core::cell::RefCell::new(&mut *context),
+                        failure: core::cell::RefCell::new(None),
+                    };
+                    let valid = is_canonical_place_id_controlled(text, &scan);
+                    if let Some(error) = scan.failure.into_inner() {
+                        return Err(error.into());
+                    }
+                    valid
+                };
+                if !valid {
+                    return Err(crate::Stop::Semantic(crate::SemanticStop::Construction(
+                        noncanonical_place(),
+                    ))
+                    .into());
+                }
+                let lease = context.workspace(text.len(), 1)?;
+                let text = crate::identity_copy::copy_text_controlled(
+                    text,
+                    context,
+                    crate::ValueRetention::Kept,
+                )?;
+                Ok(Self {
+                    universe,
+                    text,
+                    _storage: lease,
+                })
+            })())
+        })
+    }
+
     /// Build the reference `(universe, text)` after a borrowed canonical scan,
     /// reserving the exact retained String capacity before copying the text.
     ///
@@ -140,7 +222,8 @@ impl ClockPlaceReference {
     /// ConstructionCause::PlaceIdNoncanonical }` for noncanonical text, or
     /// [`ClockPlaceReferenceReserveError`] if retained text storage is refused.
     #[implements("FR-415-AC-7", "FR-418-AC-2", "FR-418-AC-10")]
-    pub fn new(
+    #[cfg(test)]
+    pub(crate) fn new_reserved(
         universe: UniverseId,
         text: &str,
         reservation: &mut (impl Reservation + ?Sized),
@@ -155,42 +238,20 @@ impl ClockPlaceReference {
             crate::ValueRetention::Kept,
         )
         .map_err(|error| match error {
+            crate::IdentityCopyError::Cancelled(_) | crate::IdentityCopyError::Storage(_) => {
+                unreachable!("the reserved reference copy has no bounded evaluation context")
+            }
             crate::IdentityCopyError::Policy(_) => ClockPlaceReferenceReserveError::Denied,
             crate::IdentityCopyError::Allocation { requested }
             | crate::IdentityCopyError::Capacity { requested } => {
                 ClockPlaceReferenceReserveError::Allocation { requested }
             }
         })?;
-        Ok(Self { universe, text })
-    }
-
-    /// Validate and copy through the caller's original funding policy.
-    /// The outer result preserves typed funding/capacity/allocation failure;
-    /// the inner result retains the original canonical construction refusal.
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-10")]
-    pub fn new_with_funding<E>(
-        universe: UniverseId,
-        text: &str,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Result<Self, crate::ConstructionRefusal>, crate::ValueFundingError<E>> {
-        let mut funding = crate::value_funding::Funding::new(before);
-        let scan = FundedScan {
-            funding: core::cell::RefCell::new(&mut funding),
-            failure: core::cell::RefCell::new(None),
-        };
-        let canonical = is_canonical_place_id_controlled(text, &scan);
-        if let Some(error) = scan.failure.into_inner() {
-            return Err(error);
-        }
-        if !canonical {
-            return Ok(Err(noncanonical_place()));
-        }
-        let text = crate::identity_copy::copy_text_controlled(
+        Ok(Self {
+            universe,
             text,
-            &mut funding,
-            crate::ValueRetention::Kept,
-        )?;
-        Ok(Ok(Self { universe, text }))
+            _storage: None,
+        })
     }
 }
 
@@ -209,7 +270,7 @@ struct ClockCopy<'a, R: ?Sized>(&'a mut R);
 impl<R: Reservation + ?Sized> crate::identity_copy::CopyControl<ReservationDenied>
     for ClockCopy<'_, R>
 {
-    #[implements("FR-418-AC-2", "FR-418-AC-10", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
     fn initialize_payload(
         &mut self,
         retention: crate::ValueRetention,
@@ -220,7 +281,7 @@ impl<R: Reservation + ?Sized> crate::identity_copy::CopyControl<ReservationDenie
             .map_err(crate::IdentityCopyError::Policy)
     }
     #[implements("FR-418-AC-2", "FR-418-AC-10")]
-    fn work(&mut self, _: u64) -> Result<(), crate::IdentityCopyError<ReservationDenied>> {
+    fn poll(&mut self) -> Result<(), crate::IdentityCopyError<ReservationDenied>> {
         Ok(())
     }
     #[implements("FR-418-AC-2", "FR-418-AC-10")]
@@ -248,7 +309,7 @@ impl Scan for PermittingScan {
 #[cfg(feature = "json-object")]
 struct FundedScan<'a, 'p, E> {
     funding: core::cell::RefCell<&'a mut crate::value_funding::Funding<'p, E>>,
-    failure: core::cell::RefCell<Option<crate::ValueFundingError<E>>>,
+    failure: core::cell::RefCell<Option<crate::OperationError<E>>>,
 }
 #[cfg(feature = "json-object")]
 impl<E> Scan for FundedScan<'_, '_, E> {
@@ -257,7 +318,7 @@ impl<E> Scan for FundedScan<'_, '_, E> {
         if self.failure.borrow().is_some() {
             return false;
         }
-        match self.funding.borrow_mut().work(1) {
+        match self.funding.borrow_mut().poll() {
             Ok(()) => true,
             Err(error) => {
                 *self.failure.borrow_mut() = Some(error);
@@ -830,10 +891,11 @@ mod tests {
     use super::{ClockPlaceReference, ClockPlaceReferenceError, ClockPlaceReferenceReserveError};
     use crate::reservation::{Reservation, ReservationDenied, Unlimited};
     use crate::{
-        compare_keys, form, from_admitted, from_admitted_map, plan_equality, planned_equality,
-        CardinalityBound, CheckedInvariantCause, CollectionKind, CollectionType, Component,
-        ConstructionCause, ConstructionRefusal, EffectiveId, Integer, JsonObject, MapType, Meter,
-        ObjectId, ObjectReference, Outcome, Refusal, ScalarLimits, UniverseId, Value, ValueType,
+        compare_keys_fixture, form, from_admitted, from_admitted_map, plan_equality,
+        planned_equality, Bounds, CardinalityBound, CheckedInvariantCause, CollectionKind,
+        CollectionType, Component, ConstructionCause, ConstructionRefusal, EffectiveId, Integer,
+        JsonObject, MapType, ObjectId, ObjectReference, Outcome, Refusal, UniverseId, Value,
+        ValueLimits, ValueType,
     };
 
     const P: &str = r#"["source","a","i","ix://i/calls"]"#;
@@ -872,7 +934,8 @@ mod tests {
     }
 
     fn make(universe: UniverseId, text: &str) -> ClockPlaceReference {
-        ClockPlaceReference::new(universe, text, &mut Unlimited).expect("a canonical place id")
+        ClockPlaceReference::new_reserved(universe, text, &mut Unlimited)
+            .expect("a canonical place id")
     }
 
     fn val(universe: UniverseId, text: &str) -> Value {
@@ -881,7 +944,7 @@ mod tests {
 
     fn refusal(text: &str) -> Result<ClockPlaceReference, ConstructionRefusal> {
         let mut reservation = Recorder::new(false);
-        match ClockPlaceReference::new(u1(), text, &mut reservation) {
+        match ClockPlaceReference::new_reserved(u1(), text, &mut reservation) {
             Ok(value) => {
                 assert_eq!(reservation.requests, [text.len()]);
                 Ok(value)
@@ -929,7 +992,7 @@ mod tests {
     fn reserved_constructor_charges_only_retained_text() {
         let universe = u1();
         let mut reservation = Recorder::new(false);
-        let value = ClockPlaceReference::new(universe, A, &mut reservation)
+        let value = ClockPlaceReference::new_reserved(universe, A, &mut reservation)
             .expect("canonical text admitted");
         assert_eq!(value.text(), A);
         assert_eq!(value.universe(), &u1());
@@ -937,14 +1000,14 @@ mod tests {
 
         let slot = place(P, r#""c/d""#, S, TQ, r#"[["slot","1","7"]]"#);
         let mut slot_reservation = Recorder::new(false);
-        let slot_result = ClockPlaceReference::new(u1(), &slot, &mut slot_reservation)
+        let slot_result = ClockPlaceReference::new_reserved(u1(), &slot, &mut slot_reservation)
             .expect("canonical slot text admitted");
         assert_eq!(slot_reservation.requests, [slot.len()]);
         assert_eq!(slot_result.text(), slot);
 
         let mut denied = Recorder::new(true);
         assert!(matches!(
-            ClockPlaceReference::new(u1(), A, &mut denied),
+            ClockPlaceReference::new_reserved(u1(), A, &mut denied),
             Err(ClockPlaceReferenceError::Reservation(
                 ClockPlaceReferenceReserveError::Denied
             ))
@@ -953,7 +1016,7 @@ mod tests {
 
         let mut malformed = Recorder::new(false);
         assert!(matches!(
-            ClockPlaceReference::new(u1(), "place/v2/", &mut malformed),
+            ClockPlaceReference::new_reserved(u1(), "place/v2/", &mut malformed),
             Err(ClockPlaceReferenceError::Construction(
                 ConstructionRefusal {
                     cause: ConstructionCause::PlaceIdNoncanonical,
@@ -964,8 +1027,56 @@ mod tests {
         assert!(malformed.requests.is_empty());
     }
 
-    fn limits() -> ScalarLimits {
-        ScalarLimits {
+    #[test]
+    #[trace("FR-418-AC-10", "FR-418-AC-13", "FR-415-AC-7")]
+    fn bounded_clock_place_scan_preserves_causes_and_storage() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, OnceLock,
+        };
+        let owner = crate::StorageBudget::new(crate::StorageClass::Workspace, A.len() as u64);
+        let bounds = Bounds::new(limits(), crate::Cancel::new());
+        let result = ClockPlaceReference::new(u1(), A, &bounds, &owner).unwrap();
+        assert_eq!(result.text(), A);
+        assert_eq!(owner.live(), A.len() as u64);
+        drop(result);
+        assert_eq!(owner.live(), 0);
+
+        let tight = crate::StorageBudget::new(crate::StorageClass::Workspace, A.len() as u64 - 1);
+        assert!(matches!(
+            ClockPlaceReference::new(u1(), A, &bounds, &tight),
+            Err(crate::Stop::Physical(
+                crate::PhysicalStop::WorkspaceLimit { .. }
+            ))
+        ));
+        assert_eq!(tight.live(), 0);
+        assert_eq!(
+            ClockPlaceReference::new(u1(), "place/v2/", &bounds, &tight).unwrap_err(),
+            crate::Stop::Semantic(crate::SemanticStop::Construction(
+                super::noncanonical_place()
+            ))
+        );
+
+        let slot = Arc::new(OnceLock::<crate::Cancel>::new());
+        let handle = slot.clone();
+        let count = AtomicUsize::new(0);
+        let cancel = crate::Cancel::observing(move || {
+            if count.fetch_add(1, Ordering::Relaxed) == 20 {
+                handle.get().unwrap().cancel(crate::CancelCause::Requested);
+            }
+        });
+        slot.set(cancel.clone()).unwrap();
+        assert_eq!(
+            ClockPlaceReference::new(u1(), A, &Bounds::new(limits(), cancel), &owner).unwrap_err(),
+            crate::Stop::Cancelled {
+                cause: crate::CancelCause::Requested
+            }
+        );
+        assert_eq!(owner.live(), 0);
+    }
+
+    fn limits() -> ValueLimits {
+        ValueLimits {
             integer_bits: u64::MAX,
             decimal_digits: u64::MAX,
             scale_expansion: u64::MAX,
@@ -974,9 +1085,6 @@ mod tests {
             normalized_scalars: u64::MAX,
             unit_edges: u64::MAX,
             value_occurrences: u64::MAX,
-            work_units: u64::MAX,
-            result_units: u64::MAX,
-            projection_bytes: u64::MAX,
         }
     }
 
@@ -988,9 +1096,14 @@ mod tests {
     fn text_value() -> Value {
         let payload = crate::TextPayload::from_utf8(A.as_bytes()).expect("UTF-8");
         Value::Text(
-            crate::admit_text(&payload, &text_type(), &mut Meter::new(limits()))
-                .completed()
-                .expect("admitted text"),
+            crate::admit_text(
+                &payload,
+                &text_type(),
+                &mut Bounds::new(limits(), crate::Cancel::new()),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
+            .completed()
+            .expect("admitted text"),
         )
     }
 
@@ -1002,7 +1115,12 @@ mod tests {
     }
 
     fn equal(left: &Value, right: &Value) -> Outcome<bool> {
-        planned_equality(left, right, &mut Meter::new(limits()))
+        planned_equality(
+            left,
+            right,
+            &mut Bounds::new(limits(), crate::Cancel::new()),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
     }
 
     /// The fixture text is the FSL FR-230-AC-43 literal.
@@ -1017,7 +1135,7 @@ mod tests {
     fn only_the_clock_reference_type_admits_a_clock_reference() {
         let clock = val(u1(), A);
         let object_type = EffectiveId::fixture(6);
-        assert!(ValueType::ClockReference.admits(&clock));
+        assert!(ValueType::ClockReference.admits_fixture(&clock));
         for other in [
             ValueType::Reference(object_type.clone()),
             ValueType::String,
@@ -1025,14 +1143,31 @@ mod tests {
             ValueType::JsonObject,
             ValueType::Text(text_type()),
         ] {
-            assert!(!other.admits(&clock));
+            assert!(!other.admits_fixture(&clock));
         }
         let object = Value::Reference(ObjectReference::new(
             u1(),
             object_type,
             ObjectId::new(A).unwrap(),
         ));
-        let json = JsonObject::from_json_text(&format!("{:?}", A)).unwrap();
+        let json = JsonObject::from_json_text(
+            &format!("{:?}", A),
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: 8192,
+                    decimal_digits: 4096,
+                    scale_expansion: 4096,
+                    text_input_bytes: 16384,
+                    text_scalars: 8192,
+                    normalized_scalars: 8192,
+                    unit_edges: 1024,
+                    value_occurrences: 8192,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24),
+        )
+        .unwrap();
         for other in [
             object,
             text_value(),
@@ -1040,7 +1175,7 @@ mod tests {
             Value::Bytes(A.as_bytes().to_vec()),
             Value::JsonObject(json),
         ] {
-            assert!(!ValueType::ClockReference.admits(&other));
+            assert!(!ValueType::ClockReference.admits_fixture(&other));
         }
         assert_eq!(ValueType::ClockReference, ValueType::ClockReference);
         assert_ne!(ValueType::ClockReference, ValueType::JsonObject);
@@ -1052,9 +1187,7 @@ mod tests {
         let clock = val(u1(), A);
         let option =
             crate::OptionValue::from_admitted(ValueType::ClockReference, Some(clock.clone()));
-        assert!(
-            ValueType::Option(alloc::sync::Arc::new(ValueType::ClockReference)).admits(&option)
-        );
+        assert!(ValueType::option_fixture(ValueType::ClockReference).admits_fixture(&option));
 
         let sequence_type = CollectionType::new(
             CollectionKind::Sequence,
@@ -1062,15 +1195,29 @@ mod tests {
             Some(CardinalityBound::new(0, 3).unwrap()),
         );
         let sequence = from_admitted(sequence_type.clone(), vec![clock.clone()]);
-        assert!(ValueType::collection(sequence_type).admits(&sequence));
+        assert!(ValueType::collection_fixture(sequence_type).admits_fixture(&sequence));
 
         let values_type = MapType::new(ValueType::String, ValueType::ClockReference, None).unwrap();
         let by_string = from_admitted_map(
             values_type.clone(),
             vec![(Value::String("k".into()), clock)],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
-        assert!(ValueType::map(values_type).admits(&by_string));
+        assert!(ValueType::map_fixture(values_type).admits_fixture(&by_string));
 
         let map_type = MapType::new(ValueType::ClockReference, ValueType::Integer, None)
             .expect("a clock reference is a leaf key type");
@@ -1078,9 +1225,23 @@ mod tests {
         let map = from_admitted_map(
             map_type.clone(),
             vec![entry(r#""c/e""#, 1), entry(r#""c/d""#, 2)],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
-        assert!(ValueType::map(map_type).admits(&map));
+        assert!(ValueType::map_fixture(map_type).admits_fixture(&map));
         let Value::Map(map) = map else {
             panic!("a map value");
         };
@@ -1094,7 +1255,7 @@ mod tests {
             .collect();
         assert_eq!(keys, [a_with(r#""c/e""#), a_with(r#""c/d""#)]);
         assert_eq!(
-            compare_keys(&map.entries()[1].0, &map.entries()[0].0),
+            compare_keys_fixture(&map.entries()[1].0, &map.entries()[0].0),
             Some(Ordering::Less)
         );
     }
@@ -1219,14 +1380,31 @@ mod tests {
                 Value::ClockReference(again),
             );
             assert_eq!(equal(&left, &right), Outcome::Completed(true));
-            assert_eq!(compare_keys(&left, &right), Some(Ordering::Equal));
+            assert_eq!(compare_keys_fixture(&left, &right), Some(Ordering::Equal));
         }
     }
 
     #[trace("FR-415-AC-4")]
     #[test]
     fn equality_is_by_place_text_including_across_universes() {
-        let boolean_plan = plan_equality(&Value::Boolean(true), &Value::Boolean(true));
+        let boolean_plan = plan_equality(
+            &Value::Boolean(true),
+            &Value::Boolean(true),
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        );
         let base = val(u1(), A);
         let other_member = A.replacen(&hex(r#"ix://i/C/x"#), &hex(r#"ix://i/C/y"#), 1);
         assert_ne!(other_member, A);
@@ -1241,15 +1419,95 @@ mod tests {
         for text in [a_with(r#""c/e""#), other_member, other_population] {
             let other = val(u1(), &text);
             assert_eq!(equal(&base, &other), Outcome::Completed(false));
-            assert_eq!(plan_equality(&base, &other), boolean_plan);
+            assert_eq!(
+                plan_equality(
+                    &base,
+                    &other,
+                    &crate::Bounds::new(
+                        crate::ValueLimits {
+                            integer_bits: u64::MAX,
+                            decimal_digits: u64::MAX,
+                            scale_expansion: u64::MAX,
+                            text_input_bytes: u64::MAX,
+                            text_scalars: u64::MAX,
+                            normalized_scalars: u64::MAX,
+                            unit_edges: u64::MAX,
+                            value_occurrences: u64::MAX
+                        },
+                        crate::Cancel::new()
+                    ),
+                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                ),
+                boolean_plan
+            );
         }
-        assert_eq!(plan_equality(&base, &base), boolean_plan);
+        assert_eq!(
+            plan_equality(
+                &base,
+                &base,
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX
+                    },
+                    crate::Cancel::new()
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+            ),
+            boolean_plan
+        );
         let elsewhere = val(u2(), &a_with(r#""c/e""#));
         assert_eq!(equal(&base, &elsewhere), Outcome::Completed(false));
-        assert_eq!(plan_equality(&base, &elsewhere), boolean_plan);
+        assert_eq!(
+            plan_equality(
+                &base,
+                &elsewhere,
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX
+                    },
+                    crate::Cancel::new()
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+            ),
+            boolean_plan
+        );
 
         let same_text_elsewhere = val(u2(), A);
-        assert_eq!(plan_equality(&base, &same_text_elsewhere), boolean_plan);
+        assert_eq!(
+            plan_equality(
+                &base,
+                &same_text_elsewhere,
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX
+                    },
+                    crate::Cancel::new()
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+            ),
+            boolean_plan
+        );
         assert_eq!(equal(&base, &same_text_elsewhere), Outcome::Completed(true));
     }
 
@@ -1292,6 +1550,20 @@ mod tests {
             from_admitted_map(
                 map_value_type.clone(),
                 vec![(Value::String(String::from("ref")), value)],
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX,
+                    },
+                    crate::Cancel::new(),
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .unwrap()
         };
@@ -1308,9 +1580,14 @@ mod tests {
         );
 
         let set_type = CollectionType::new(CollectionKind::Set, ValueType::ClockReference, None);
-        let set = form(&set_type, vec![left, right], &mut Meter::new(limits()))
-            .completed()
-            .expect("cross-universe equal references coalesce in a set");
+        let set = form(
+            &set_type,
+            vec![left, right],
+            &mut Bounds::new(limits(), crate::Cancel::new()),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .completed()
+        .expect("cross-universe equal references coalesce in a set");
         let Value::Collection(set) = set else {
             panic!("a set value");
         };
@@ -1322,6 +1599,20 @@ mod tests {
             from_admitted_map(
                 keyed_map_type.clone(),
                 vec![(key, Value::Integer(Integer::one()))],
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX,
+                    },
+                    crate::Cancel::new(),
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .unwrap()
         };
@@ -1335,6 +1626,20 @@ mod tests {
                 (val(u1(), A), Value::Integer(Integer::one())),
                 (val(u2(), A), Value::Integer(Integer::one())),
             ],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         );
         assert!(duplicate_identity.is_err());
     }
@@ -1352,8 +1657,52 @@ mod tests {
             ObjectId::new(A).unwrap(),
         ));
         for other in [object, text_value(), Value::String(String::from(A))] {
-            assert_eq!(plan_equality(&base, &other), Err(mismatch.clone()));
-            assert_eq!(plan_equality(&other, &base), Err(mismatch.clone()));
+            assert_eq!(
+                plan_equality(
+                    &base,
+                    &other,
+                    &crate::Bounds::new(
+                        crate::ValueLimits {
+                            integer_bits: u64::MAX,
+                            decimal_digits: u64::MAX,
+                            scale_expansion: u64::MAX,
+                            text_input_bytes: u64::MAX,
+                            text_scalars: u64::MAX,
+                            normalized_scalars: u64::MAX,
+                            unit_edges: u64::MAX,
+                            value_occurrences: u64::MAX
+                        },
+                        crate::Cancel::new()
+                    ),
+                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                ),
+                Err(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                    mismatch.clone()
+                )))
+            );
+            assert_eq!(
+                plan_equality(
+                    &other,
+                    &base,
+                    &crate::Bounds::new(
+                        crate::ValueLimits {
+                            integer_bits: u64::MAX,
+                            decimal_digits: u64::MAX,
+                            scale_expansion: u64::MAX,
+                            text_input_bytes: u64::MAX,
+                            text_scalars: u64::MAX,
+                            normalized_scalars: u64::MAX,
+                            unit_edges: u64::MAX,
+                            value_occurrences: u64::MAX
+                        },
+                        crate::Cancel::new()
+                    ),
+                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                ),
+                Err(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                    mismatch.clone()
+                )))
+            );
         }
     }
 
@@ -1361,22 +1710,28 @@ mod tests {
     #[test]
     fn keys_order_by_place_text_only() {
         let key = |k: &str| val(u1(), &a_with(&format!("{k:?}")));
-        assert_eq!(compare_keys(&key("c"), &key("c/d")), Some(Ordering::Less));
-        assert_eq!(compare_keys(&key("c/d"), &key("c/e")), Some(Ordering::Less));
+        assert_eq!(
+            compare_keys_fixture(&key("c"), &key("c/d")),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_keys_fixture(&key("c/d"), &key("c/e")),
+            Some(Ordering::Less)
+        );
         let earlier_population = val(
             u1(),
             &place(r#"["source","a","i","ix://i/b"]"#, r#""c/e""#, S, T, "[]"),
         );
         assert_eq!(
-            compare_keys(&earlier_population, &key("c/d")),
+            compare_keys_fixture(&earlier_population, &key("c/d")),
             Some(Ordering::Less)
         );
         assert_eq!(
-            compare_keys(&val(u1(), A), &val(u2(), A)),
+            compare_keys_fixture(&val(u1(), A), &val(u2(), A)),
             Some(Ordering::Equal)
         );
         assert_eq!(
-            compare_keys(&val(u1(), A), &val(u1(), A)),
+            compare_keys_fixture(&val(u1(), A), &val(u1(), A)),
             Some(Ordering::Equal)
         );
         let object = Value::Reference(ObjectReference::new(
@@ -1384,8 +1739,8 @@ mod tests {
             EffectiveId::fixture(6),
             ObjectId::new(A).unwrap(),
         ));
-        assert_eq!(compare_keys(&val(u1(), A), &object), None);
-        assert_eq!(compare_keys(&object, &val(u1(), A)), None);
+        assert_eq!(compare_keys_fixture(&val(u1(), A), &object), None);
+        assert_eq!(compare_keys_fixture(&object, &val(u1(), A)), None);
     }
 
     #[trace("FR-415-AC-5")]
@@ -1402,9 +1757,14 @@ mod tests {
         ];
         for order in [[0, 1, 2], [2, 0, 1], [1, 2, 0]] {
             let members = order.iter().map(|&i| ordered[i].clone()).collect();
-            let set = form(&set_type, members, &mut Meter::new(limits()))
-                .completed()
-                .expect("a set forms");
+            let set = form(
+                &set_type,
+                members,
+                &mut Bounds::new(limits(), crate::Cancel::new()),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
+            .completed()
+            .expect("a set forms");
             let Value::Collection(set) = set else {
                 panic!("a collection");
             };
@@ -1429,7 +1789,8 @@ mod tests {
         let cross_universe = form(
             &set_type,
             vec![val(u1(), A), val(u2(), A)],
-            &mut Meter::new(limits()),
+            &mut Bounds::new(limits(), crate::Cancel::new()),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .completed()
         .expect("equal text across universes coalesces");
@@ -1438,7 +1799,7 @@ mod tests {
         };
         assert_eq!(cross_universe.elements().len(), 1);
         assert_eq!(
-            compare_keys(&val(u1(), A), &val(u2(), A)),
+            compare_keys_fixture(&val(u1(), A), &val(u2(), A)),
             Some(Ordering::Equal)
         );
     }
@@ -1459,67 +1820,5 @@ mod tests {
         left.hash(&mut left_hasher);
         right.hash(&mut right_hasher);
         assert_eq!(left_hasher.finish(), right_hasher.finish());
-    }
-
-    /// Trace: FR-415-AC-6, TC-963
-    ///
-    /// The kernel has no variable-size function for any value kind (Bytes,
-    /// JsonObject and the others included): the caller charges the size
-    /// through `Charge::size`, passing the text's byte length. The kernel's
-    /// share of the rule is the occurrence count and the text accessor the
-    /// caller reads.
-    #[test]
-    fn a_clock_reference_counts_one_occurrence_and_exposes_its_text() {
-        let value = val(u1(), A);
-        assert_eq!(value.occ(), Integer::one());
-        let Value::ClockReference(reference) = &value else {
-            panic!("a clock reference");
-        };
-        assert_eq!(reference.text().as_bytes(), A.as_bytes());
-    }
-    #[trace("FR-418-AC-2", "FR-418-AC-10")]
-    #[test]
-    fn funded_clock_validator_stops_at_each_action_and_retains_native_results() {
-        use crate::{ValueFundingError, ValueFundingRequest};
-        let text = a_with("\"clock\"");
-        let mut events = 0;
-        let mut blocks = 0;
-        let funded = ClockPlaceReference::new_with_funding(u1(), &text, &mut |request| {
-            events += 1;
-            if let ValueFundingRequest::Reserve { bytes } = request {
-                assert_eq!(bytes, text.len());
-                blocks += 1;
-            }
-            Ok::<_, usize>(())
-        })
-        .unwrap()
-        .unwrap();
-        assert_eq!(funded, make(u1(), &text));
-        assert_eq!(blocks, 1);
-        for denied in 0..events {
-            let mut seen = 0;
-            let result = ClockPlaceReference::new_with_funding(u1(), &text, &mut |_| {
-                let at = seen;
-                seen += 1;
-                if at == denied {
-                    Err(at)
-                } else {
-                    Ok(())
-                }
-            });
-            assert!(matches!(result, Err(ValueFundingError::Policy(at)) if at == denied));
-            assert_eq!(seen, denied + 1);
-        }
-        let mut blocks = 0;
-        let invalid =
-            ClockPlaceReference::new_with_funding(u1(), "place/v2/notcanonical", &mut |request| {
-                if matches!(request, ValueFundingRequest::Reserve { .. }) {
-                    blocks += 1;
-                }
-                Ok::<_, usize>(())
-            })
-            .unwrap();
-        assert_eq!(invalid, Err(noncanonical()));
-        assert_eq!(blocks, 0);
     }
 }

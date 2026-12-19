@@ -60,7 +60,7 @@ fn owned(text: &str) -> Result<String, NodeWireError> {
 }
 
 /// Release `value` without recursing, however deeply it nests.
-pub fn discard_node_json(value: Value) {
+pub(crate) fn discard_node_json(value: Value) {
     let mut pending = alloc::vec![value];
     while let Some(next) = pending.pop() {
         match next {
@@ -103,7 +103,7 @@ fn close(frame: Encode<'_>) -> Result<Value, NodeWireError> {
 /// # Errors
 ///
 /// [`NodeWireError::Allocation`] when storage cannot be reserved.
-pub fn node_key_to_json(key: &NodeKey) -> Result<Value, NodeWireError> {
+pub(crate) fn node_key_to_json(key: &NodeKey) -> Result<Value, NodeWireError> {
     let mut stack = Vec::new();
     push(&mut stack, open(key.view()))?;
     loop {
@@ -128,13 +128,54 @@ pub fn node_key_to_json(key: &NodeKey) -> Result<Value, NodeWireError> {
 }
 
 struct Decode<'a> {
-    package: String,
+    package: WireString,
     ordinal: u64,
     rest: core::slice::Iter<'a, Value>,
-    segments: Vec<PathSegment>,
+    segments: WireVec<PathSegment>,
+    text_storage: Option<crate::StorageLease>,
 }
 
-fn header(value: &Value) -> Result<Decode<'_>, NodeWireError> {
+fn copy_dom_string(text: &str, control: &mut WireControl<'_>) -> Result<WireString, NodeWireError> {
+    control
+        .bounds
+        .check(
+            crate::LimitKind::TextInputBytes,
+            crate::length_amount(text.len()),
+        )
+        .map_err(|stop| {
+            control.failure = Some(stop);
+            NodeWireError::Denied
+        })?;
+    let lease = control.reserve(text.len())?;
+    let mut copied = String::new();
+    copied
+        .try_reserve_exact(text.len())
+        .map_err(|_| control.allocation(text.len()))?;
+    for (index, ch) in text.chars().enumerate() {
+        control.poll()?;
+        control
+            .bounds
+            .check(
+                crate::LimitKind::TextScalars,
+                crate::length_amount(index + 1),
+            )
+            .map_err(|stop| {
+                control.failure = Some(stop);
+                NodeWireError::Denied
+            })?;
+        copied.push(ch);
+    }
+    Ok(WireString {
+        text: copied,
+        lease,
+    })
+}
+
+fn header<'a>(
+    value: &'a Value,
+    control: &mut WireControl<'_>,
+) -> Result<Decode<'a>, NodeWireError> {
+    control.poll()?;
     let object = value.as_object().ok_or(NodeWireError::Shape)?;
     if object.len() != 3 {
         return Err(NodeWireError::Shape);
@@ -143,42 +184,72 @@ fn header(value: &Value) -> Result<Decode<'_>, NodeWireError> {
     let path = object.get("path").ok_or(NodeWireError::Shape)?;
     let ordinal = object.get("ordinal").ok_or(NodeWireError::Shape)?;
     Ok(Decode {
-        package: owned(package.as_str().ok_or(NodeWireError::Package)?)?,
+        package: copy_dom_string(package.as_str().ok_or(NodeWireError::Package)?, control)?,
         ordinal: ordinal.as_u64().ok_or(NodeWireError::Ordinal)?,
         rest: path.as_array().ok_or(NodeWireError::Path)?.iter(),
-        segments: Vec::new(),
+        segments: WireVec::new(),
+        text_storage: None,
     })
 }
 
-/// The node identity `value` spells.
-///
-/// # Errors
-///
-/// A [`NodeWireError`] naming the first malformed member, a failed storage
-/// reservation, or the identity's own refusal ([`InvalidNodeKey`]).
-pub fn node_key_from_json(value: &Value) -> Result<NodeKey, NodeWireError> {
-    let mut stack = Vec::new();
-    push(&mut stack, header(value)?)?;
+/// Decode an existing JSON object using a bounded borrowed traversal and live node storage.
+pub fn node_key_from_json(
+    value: &Value,
+    bounds: &crate::Bounds,
+    storage: &crate::StorageBudget,
+) -> Result<NodeKey, crate::Stop> {
+    bounds.poll()?;
+    let mut control = WireControl {
+        bounds,
+        storage,
+        failure: None,
+    };
+    decode_json(value, &mut control).map_err(|error| {
+        control
+            .failure
+            .unwrap_or(crate::Stop::Semantic(crate::SemanticStop::NodeWire(error)))
+    })
+}
+fn decode_json(value: &Value, control: &mut WireControl<'_>) -> Result<NodeKey, NodeWireError> {
+    let mut stack = WireVec::new();
+    let root = header(value, control)?;
+    stack.push(root, control)?;
     loop {
-        let Some(top) = stack.last_mut() else {
-            return Err(NodeWireError::Shape);
-        };
+        control.poll()?;
+        let top = stack.entries.last_mut().ok_or(NodeWireError::Shape)?;
         match top.rest.next() {
-            Some(Value::String(text)) => push(&mut top.segments, PathSegment::Text(owned(text)?))?,
-            Some(nested @ Value::Object(_)) => push(&mut stack, header(nested)?)?,
+            Some(Value::String(text)) => {
+                let text = copy_dom_string(text, control)?;
+                if let Some(previous) = &mut top.text_storage {
+                    previous.merge(text.lease).expect("same wire owner");
+                } else {
+                    top.text_storage = Some(text.lease);
+                }
+                top.segments.push(PathSegment::Text(text.text), control)?;
+            }
+            Some(nested @ Value::Object(_)) => {
+                let child = header(nested, control)?;
+                stack.push(child, control)?;
+            }
             Some(_) => return Err(NodeWireError::Path),
             None => {
-                let Some(done) = stack.pop() else {
-                    return Err(NodeWireError::Shape);
-                };
-                let key = NodeKey::try_new(done.package, done.segments, done.ordinal).map_err(
-                    |error| match error {
-                        InvalidNodeKey::Allocation { .. } => NodeWireError::Allocation,
-                        error => NodeWireError::Key(error),
-                    },
-                )?;
-                match stack.last_mut() {
-                    Some(parent) => push(&mut parent.segments, PathSegment::Node(key))?,
+                let done = stack.entries.pop().ok_or(NodeWireError::Shape)?;
+                let mut text_storage = done.package.lease;
+                if let Some(lease) = done.text_storage {
+                    text_storage.merge(lease).expect("same wire owner");
+                }
+                let key = NodeKey::construct_admitted_storage(
+                    done.package.text,
+                    done.segments.entries,
+                    done.ordinal,
+                    control.bounds,
+                    control.storage,
+                    done.segments.lease,
+                    Some(text_storage),
+                )
+                .map_err(|stop| control.node_error(stop))?;
+                match stack.entries.last_mut() {
+                    Some(parent) => parent.segments.push(PathSegment::Node(key), control)?,
                     None => return Ok(key),
                 }
             }
@@ -194,30 +265,125 @@ pub fn node_key_from_json(value: &Value) -> Result<NodeKey, NodeWireError> {
 ///
 /// [`NodeWireError::Allocation`] when storage cannot be reserved, or
 /// [`NodeWireError::Shape`] when a string cannot be written.
-pub fn node_key_to_text(key: &NodeKey) -> Result<String, NodeWireError> {
-    fn reserve(out: &mut String, extra: usize) -> Result<(), NodeWireError> {
-        out.try_reserve(extra)
-            .map_err(|_| NodeWireError::Allocation)
+/// An owned canonical node wire spelling whose live reservation follows it.
+pub struct NodeWireText {
+    text: String,
+    lease: Option<crate::StorageLease>,
+}
+impl NodeWireText {
+    /// The canonical JSON spelling of the node.
+    pub fn as_str(&self) -> &str {
+        &self.text
     }
-    fn string(out: &mut String, text: &str) -> Result<(), NodeWireError> {
-        fn append(out: &mut String, text: &str) -> Result<(), NodeWireError> {
-            reserve(out, text.len())?;
-            out.push_str(text);
+    fn reserve(
+        &mut self,
+        extra: usize,
+        control: &mut WireControl<'_>,
+    ) -> Result<(), NodeWireError> {
+        control.poll()?;
+        let required = self
+            .text
+            .len()
+            .checked_add(extra)
+            .ok_or_else(|| control.capacity())?;
+        control
+            .bounds
+            .check(
+                crate::LimitKind::TextInputBytes,
+                crate::length_amount(required),
+            )
+            .map_err(|stop| {
+                control.failure = Some(stop);
+                NodeWireError::Denied
+            })?;
+        if required <= self.text.capacity() {
+            return Ok(());
+        }
+        let limit = usize::try_from(control.bounds.limits().text_input_bytes).unwrap_or(usize::MAX);
+        let next = self
+            .text
+            .capacity()
+            .max(4)
+            .saturating_mul(2)
+            .min(limit)
+            .max(required);
+        let lease = control.reserve(next)?;
+        let mut replacement = String::new();
+        replacement
+            .try_reserve_exact(next)
+            .map_err(|_| control.allocation(next))?;
+        for ch in self.text.chars() {
+            control.poll()?;
+            replacement.push(ch);
+        }
+        self.text = replacement;
+        self.lease = Some(lease);
+        Ok(())
+    }
+}
+impl core::ops::Deref for NodeWireText {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+impl core::fmt::Debug for NodeWireText {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.text.fmt(f)
+    }
+}
+
+/// Encode canonical JSON text without exposing an unbounded DOM allocator.
+pub fn node_key_to_text(
+    key: &NodeKey,
+    bounds: &crate::Bounds,
+    storage: &crate::StorageBudget,
+) -> Result<NodeWireText, crate::Stop> {
+    bounds.poll()?;
+    let mut control = WireControl {
+        bounds,
+        storage,
+        failure: None,
+    };
+    write_wire_text(key, &mut control).map_err(|error| {
+        control
+            .failure
+            .unwrap_or(crate::Stop::Semantic(crate::SemanticStop::NodeWire(error)))
+    })
+}
+
+fn write_wire_text(
+    key: &NodeKey,
+    control: &mut WireControl<'_>,
+) -> Result<NodeWireText, NodeWireError> {
+    fn string(
+        out: &mut NodeWireText,
+        text: &str,
+        control: &mut WireControl<'_>,
+    ) -> Result<(), NodeWireError> {
+        fn append(
+            out: &mut NodeWireText,
+            text: &str,
+            control: &mut WireControl<'_>,
+        ) -> Result<(), NodeWireError> {
+            out.reserve(text.len(), control)?;
+            out.text.push_str(text);
             Ok(())
         }
         const HEX: &[u8; 16] = b"0123456789abcdef";
-        append(out, "\"")?;
+        append(out, "\"", control)?;
         for character in text.chars() {
+            control.poll()?;
             match character {
-                '"' => append(out, "\\\"")?,
-                '\\' => append(out, "\\\\")?,
-                '\u{8}' => append(out, "\\b")?,
-                '\u{c}' => append(out, "\\f")?,
-                '\n' => append(out, "\\n")?,
-                '\r' => append(out, "\\r")?,
-                '\t' => append(out, "\\t")?,
-                control if control <= '\u{1f}' => {
-                    let value = control as u8;
+                '"' => append(out, "\\\"", control)?,
+                '\\' => append(out, "\\\\", control)?,
+                '\u{8}' => append(out, "\\b", control)?,
+                '\u{c}' => append(out, "\\f", control)?,
+                '\n' => append(out, "\\n", control)?,
+                '\r' => append(out, "\\r", control)?,
+                '\t' => append(out, "\\t", control)?,
+                ch if ch <= '\u{1f}' => {
+                    let value = ch as u8;
                     let escape = [
                         b'\\',
                         b'u',
@@ -228,18 +394,22 @@ pub fn node_key_to_text(key: &NodeKey) -> Result<String, NodeWireError> {
                     ];
                     let escaped =
                         core::str::from_utf8(&escape).map_err(|_| NodeWireError::Shape)?;
-                    append(out, escaped)?;
+                    append(out, escaped, control)?;
                 }
                 other => {
-                    reserve(out, other.len_utf8())?;
-                    out.push(other);
+                    out.reserve(other.len_utf8(), control)?;
+                    out.text.push(other);
                 }
             }
         }
-        append(out, "\"")?;
+        append(out, "\"", control)?;
         Ok(())
     }
-    fn ordinal(out: &mut String, mut value: u64) -> Result<(), NodeWireError> {
+    fn ordinal(
+        out: &mut NodeWireText,
+        mut value: u64,
+        control: &mut WireControl<'_>,
+    ) -> Result<(), NodeWireError> {
         let mut digits = [0_u8; 20];
         let mut start = digits.len();
         loop {
@@ -251,45 +421,55 @@ pub fn node_key_to_text(key: &NodeKey) -> Result<String, NodeWireError> {
             }
         }
         let text = core::str::from_utf8(&digits[start..]).map_err(|_| NodeWireError::Shape)?;
-        reserve(out, text.len())?;
-        out.push_str(text);
+        out.reserve(text.len(), control)?;
+        out.text.push_str(text);
         Ok(())
     }
-    fn head(out: &mut String, view: &NodeKeyView<'_>) -> Result<(), NodeWireError> {
-        reserve(out, 32)?;
-        out.push_str("{\"ordinal\":");
-        ordinal(out, view.ordinal())?;
-        out.push_str(",\"package\":");
-        string(out, view.package())?;
-        out.push_str(",\"path\":[");
+    fn head(
+        out: &mut NodeWireText,
+        view: &NodeKeyView<'_>,
+        control: &mut WireControl<'_>,
+    ) -> Result<(), NodeWireError> {
+        out.reserve("{\"ordinal\":".len(), control)?;
+        out.text.push_str("{\"ordinal\":");
+        ordinal(out, view.ordinal(), control)?;
+        out.reserve(",\"package\":".len(), control)?;
+        out.text.push_str(",\"package\":");
+        string(out, view.package(), control)?;
+        out.reserve(",\"path\":[".len(), control)?;
+        out.text.push_str(",\"path\":[");
         Ok(())
     }
-    let mut out = String::new();
+    let mut out = NodeWireText {
+        text: String::new(),
+        lease: None,
+    };
     let root = key.view();
-    head(&mut out, &root)?;
+    head(&mut out, &root, control)?;
     // Each frame: the remaining path and whether a segment was written yet.
-    let mut stack: Vec<(NodePathIter<'_>, bool)> = Vec::new();
-    push(&mut stack, (root.path(), false))?;
-    while let Some(top) = stack.last_mut() {
+    let mut stack = WireVec::new();
+    stack.push((root.path(), false), control)?;
+    while let Some(top) = stack.entries.last_mut() {
+        control.poll()?;
         match top.0.next() {
             Some(segment) => {
                 if top.1 {
-                    reserve(&mut out, 1)?;
-                    out.push(',');
+                    out.reserve(1, control)?;
+                    out.text.push(',');
                 }
                 top.1 = true;
                 match segment {
-                    PathSegmentView::Text(text) => string(&mut out, text)?,
+                    PathSegmentView::Text(text) => string(&mut out, text, control)?,
                     PathSegmentView::Node(view) => {
-                        head(&mut out, &view)?;
-                        push(&mut stack, (view.path(), false))?;
+                        head(&mut out, &view, control)?;
+                        stack.push((view.path(), false), control)?;
                     }
                 }
             }
             None => {
-                reserve(&mut out, 1)?;
-                out.push_str("]}");
-                stack.pop();
+                out.reserve(2, control)?;
+                out.text.push_str("]}");
+                stack.entries.pop();
             }
         }
     }
@@ -303,49 +483,123 @@ pub fn node_key_to_text(key: &NodeKey) -> Result<String, NodeWireError> {
 ///
 /// A [`NodeWireError`] for malformed text, a failed storage reservation, or the
 /// identity's own refusal ([`InvalidNodeKey`]).
-pub fn node_key_from_text(text: &str) -> Result<NodeKey, NodeWireError> {
-    struct Unbounded;
-    impl Reservation for Unbounded {
-        fn reserve(&mut self, _: usize) -> Result<(), ReservationDenied> {
-            Ok(())
-        }
+/// Parse the canonical node wire shape with checked raw text and live parser storage.
+pub fn node_key_from_text(
+    text: &str,
+    bounds: &crate::Bounds,
+    storage: &crate::StorageBudget,
+) -> Result<NodeKey, crate::Stop> {
+    bounds.poll()?;
+    bounds.check(
+        crate::LimitKind::TextInputBytes,
+        crate::length_amount(text.len()),
+    )?;
+    for (index, _) in text.chars().enumerate() {
+        bounds.poll()?;
+        bounds.check(
+            crate::LimitKind::TextScalars,
+            crate::length_amount(index + 1),
+        )?;
     }
-    impl IntegerDecimalBudget for Unbounded {
-        fn work(&mut self, _: u64) -> Result<(), ReservationDenied> {
-            Ok(())
-        }
-    }
-    node_key_from_text_with_budget(text, &mut Unbounded)
+    let mut control = WireControl {
+        bounds,
+        storage,
+        failure: None,
+    };
+    parse_wire_text(text, &mut control).map_err(|error| {
+        control
+            .failure
+            .unwrap_or(crate::Stop::Semantic(crate::SemanticStop::NodeWire(error)))
+    })
 }
 
-/// Parse the shared structural identity with caller admission before each
-/// traversal and actual string, stack, path and Exact construction allocation.
-/// A denied caller retains its precise work/storage/cancellation cause.
-///
-/// # Errors
-/// [`NodeWireError::Denied`] for caller denial; the other variants retain the
-/// distinctions between invalid shape, invalid identities and native allocation.
-pub fn node_key_from_text_with_budget(
-    text: &str,
-    budget: &mut dyn IntegerDecimalBudget,
-) -> Result<NodeKey, NodeWireError> {
-    fn push<T>(
-        vec: &mut Vec<T>,
-        item: T,
-        budget: &mut dyn IntegerDecimalBudget,
-    ) -> Result<(), NodeWireError> {
-        if vec.len() == vec.capacity() {
-            let capacity = vec.capacity().saturating_mul(2).max(4);
-            let bytes = capacity
-                .checked_mul(core::mem::size_of::<T>())
-                .ok_or(NodeWireError::Allocation)?;
-            budget.reserve(bytes).map_err(|_| NodeWireError::Denied)?;
-            vec.try_reserve_exact(capacity - vec.len())
-                .map_err(|_| NodeWireError::Allocation)?;
+struct WireControl<'a> {
+    bounds: &'a crate::Bounds,
+    storage: &'a crate::StorageBudget,
+    failure: Option<crate::Stop>,
+}
+impl WireControl<'_> {
+    fn poll(&mut self) -> Result<(), NodeWireError> {
+        self.bounds.poll().map_err(|stop| {
+            self.failure = Some(stop);
+            NodeWireError::Denied
+        })
+    }
+    fn reserve(&mut self, bytes: usize) -> Result<crate::StorageLease, NodeWireError> {
+        self.poll()?;
+        self.storage
+            .reserve(crate::length_amount(bytes))
+            .map_err(|stop| {
+                self.failure = Some(stop);
+                NodeWireError::Denied
+            })
+    }
+    fn allocation(&mut self, requested: usize) -> NodeWireError {
+        self.failure = Some(crate::Stop::Physical(crate::PhysicalStop::Allocation {
+            requested_bytes: requested,
+        }));
+        NodeWireError::Allocation
+    }
+    fn capacity(&mut self) -> NodeWireError {
+        self.failure = Some(crate::Stop::Physical(crate::PhysicalStop::Capacity {
+            requested: crate::Needed::Unrepresentable,
+        }));
+        NodeWireError::Allocation
+    }
+    fn node_error(&mut self, stop: crate::Stop) -> NodeWireError {
+        if let crate::Stop::Semantic(crate::SemanticStop::NodeKey(invalid)) = stop {
+            return NodeWireError::Key(invalid);
         }
-        vec.push(item);
+        self.failure = Some(stop);
+        NodeWireError::Denied
+    }
+}
+
+struct WireString {
+    text: String,
+    lease: crate::StorageLease,
+}
+struct WireVec<T> {
+    entries: Vec<T>,
+    lease: Option<crate::StorageLease>,
+}
+impl<T> WireVec<T> {
+    fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            lease: None,
+        }
+    }
+    fn push(&mut self, value: T, control: &mut WireControl<'_>) -> Result<(), NodeWireError> {
+        control.poll()?;
+        if self.entries.len() == self.entries.capacity() {
+            let capacity = self
+                .entries
+                .capacity()
+                .max(2)
+                .checked_mul(2)
+                .ok_or_else(|| control.capacity())?;
+            let bytes = core::alloc::Layout::array::<T>(capacity)
+                .map_err(|_| control.capacity())?
+                .size();
+            let lease = control.reserve(bytes)?;
+            let mut replacement = Vec::new();
+            replacement
+                .try_reserve_exact(capacity)
+                .map_err(|_| control.allocation(bytes))?;
+            for item in core::mem::take(&mut self.entries) {
+                control.poll()?;
+                replacement.push(item);
+            }
+            self.entries = replacement;
+            self.lease = Some(lease);
+        }
+        self.entries.push(value);
         Ok(())
     }
+}
+
+fn parse_wire_text(text: &str, control: &mut WireControl<'_>) -> Result<NodeKey, NodeWireError> {
     #[derive(Clone, Copy)]
     enum State {
         ObjStart,
@@ -357,10 +611,11 @@ pub fn node_key_from_text_with_budget(
     }
     struct Frame {
         state: State,
-        package: Option<String>,
+        package: Option<WireString>,
         ordinal: Option<u64>,
         path_seen: bool,
-        segments: Vec<PathSegment>,
+        segments: WireVec<PathSegment>,
+        text_storage: Option<crate::StorageLease>,
     }
     fn frame() -> Frame {
         Frame {
@@ -368,16 +623,28 @@ pub fn node_key_from_text_with_budget(
             package: None,
             ordinal: None,
             path_seen: false,
-            segments: Vec::new(),
+            segments: WireVec::new(),
+            text_storage: None,
         }
     }
-    fn skip(bytes: &[u8], at: &mut usize) {
+    fn skip(
+        bytes: &[u8],
+        at: &mut usize,
+        control: &mut WireControl<'_>,
+    ) -> Result<(), NodeWireError> {
         while matches!(bytes.get(*at), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            control.poll()?;
             *at += 1;
         }
+        Ok(())
     }
-    fn expect(bytes: &[u8], at: &mut usize, want: u8) -> Result<(), NodeWireError> {
-        skip(bytes, at);
+    fn expect(
+        bytes: &[u8],
+        at: &mut usize,
+        want: u8,
+        control: &mut WireControl<'_>,
+    ) -> Result<(), NodeWireError> {
+        skip(bytes, at, control)?;
         if bytes.get(*at) == Some(&want) {
             *at += 1;
             Ok(())
@@ -389,8 +656,8 @@ pub fn node_key_from_text_with_budget(
     fn string(
         text: &str,
         at: &mut usize,
-        budget: &mut dyn crate::IntegerDecimalBudget,
-    ) -> Result<String, NodeWireError> {
+        control: &mut WireControl<'_>,
+    ) -> Result<WireString, NodeWireError> {
         let bytes = text.as_bytes();
         let start = *at;
         if bytes.get(start) != Some(&b'"') {
@@ -398,6 +665,7 @@ pub fn node_key_from_text_with_budget(
         }
         let mut end = start + 1;
         loop {
+            control.poll()?;
             match bytes.get(end) {
                 Some(b'\\') => end += 2,
                 Some(b'"') => break,
@@ -407,16 +675,12 @@ pub fn node_key_from_text_with_budget(
         }
         *at = end + 1;
         let raw = text.get(start + 1..end).ok_or(NodeWireError::Shape)?;
-        budget
-            .work(u64::try_from(raw.len()).map_err(|_| NodeWireError::Allocation)?)
-            .map_err(|_| NodeWireError::Denied)?;
-        budget
-            .reserve(raw.len())
-            .map_err(|_| NodeWireError::Denied)?;
+        control.poll()?;
+        let lease = control.reserve(raw.len())?;
         let mut decoded = String::new();
         decoded
             .try_reserve_exact(raw.len())
-            .map_err(|_| NodeWireError::Allocation)?;
+            .map_err(|_| control.allocation(raw.len()))?;
         let mut chars = raw.chars();
         fn hex(chars: &mut core::str::Chars<'_>) -> Result<u32, NodeWireError> {
             let mut value = 0;
@@ -430,6 +694,7 @@ pub fn node_key_from_text_with_budget(
             Ok(value)
         }
         while let Some(next) = chars.next() {
+            control.poll()?;
             let next = if next == '\\' {
                 match chars.next().ok_or(NodeWireError::Shape)? {
                     '"' => '"',
@@ -466,20 +731,21 @@ pub fn node_key_from_text_with_budget(
             };
             decoded.push(next);
         }
-        Ok(decoded)
+        Ok(WireString {
+            text: decoded,
+            lease,
+        })
     }
     let bytes = text.as_bytes();
-    budget
-        .work(u64::try_from(bytes.len()).map_err(|_| NodeWireError::Allocation)?)
-        .map_err(|_| NodeWireError::Denied)?;
+    control.poll()?;
     let mut at = 0;
-    expect(bytes, &mut at, b'{')?;
-    let mut stack = Vec::new();
-    push(&mut stack, frame(), budget)?;
+    expect(bytes, &mut at, b'{', control)?;
+    let mut stack = WireVec::new();
+    stack.push(frame(), control)?;
     loop {
-        budget.work(1).map_err(|_| NodeWireError::Denied)?;
-        skip(bytes, &mut at);
-        let Some(top) = stack.last_mut() else {
+        control.poll()?;
+        skip(bytes, &mut at, control)?;
+        let Some(top) = stack.entries.last_mut() else {
             return Err(NodeWireError::Shape);
         };
         let next = bytes.get(at).copied();
@@ -490,7 +756,7 @@ pub fn node_key_from_text_with_budget(
             }
             State::ObjAfter | State::ObjStart if next == Some(b'}') => {
                 at += 1;
-                let Some(done) = stack.pop() else {
+                let Some(done) = stack.entries.pop() else {
                     return Err(NodeWireError::Shape);
                 };
                 if !done.path_seen {
@@ -498,29 +764,25 @@ pub fn node_key_from_text_with_budget(
                 }
                 let package = done.package.ok_or(NodeWireError::Shape)?;
                 let ordinal = done.ordinal.ok_or(NodeWireError::Shape)?;
-                let work = done.segments.iter().fold(package.len(), |work, segment| {
-                    work.saturating_add(match segment {
-                        PathSegment::Text(text) => text.len(),
-                        PathSegment::Node(_) => 1,
-                    })
-                });
-                budget
-                    .work(u64::try_from(work).map_err(|_| NodeWireError::Allocation)?)
-                    .map_err(|_| NodeWireError::Denied)?;
-                let key = NodeKey::try_new_with(package, done.segments, ordinal, &mut |bytes| {
-                    budget.reserve(bytes)
-                })
-                .map_err(|error| match error {
-                    NodeKeyConstructionError::Policy(_) => NodeWireError::Denied,
-                    NodeKeyConstructionError::Construction(InvalidNodeKey::Allocation {
-                        ..
-                    }) => NodeWireError::Allocation,
-                    NodeKeyConstructionError::Construction(error) => NodeWireError::Key(error),
-                })?;
-                match stack.last_mut() {
-                    Some(parent) => push(&mut parent.segments, PathSegment::Node(key), budget)?,
+                control.poll()?;
+                let mut text_storage = package.lease;
+                if let Some(lease) = done.text_storage {
+                    text_storage.merge(lease).expect("same wire storage owner");
+                }
+                let key = NodeKey::construct_admitted_storage(
+                    package.text,
+                    done.segments.entries,
+                    ordinal,
+                    control.bounds,
+                    control.storage,
+                    done.segments.lease,
+                    Some(text_storage),
+                )
+                .map_err(|stop| control.node_error(stop))?;
+                match stack.entries.last_mut() {
+                    Some(parent) => parent.segments.push(PathSegment::Node(key), control)?,
                     None => {
-                        skip(bytes, &mut at);
+                        skip(bytes, &mut at, control)?;
                         return if at == bytes.len() {
                             Ok(key)
                         } else {
@@ -530,12 +792,12 @@ pub fn node_key_from_text_with_budget(
                 }
             }
             State::ObjStart | State::ObjNext => {
-                let name = string(text, &mut at, budget)?;
-                expect(bytes, &mut at, b':')?;
-                skip(bytes, &mut at);
-                match name.as_str() {
+                let name = string(text, &mut at, control)?;
+                expect(bytes, &mut at, b':', control)?;
+                skip(bytes, &mut at, control)?;
+                match name.text.as_str() {
                     "package" if top.package.is_none() => {
-                        top.package = Some(string(text, &mut at, budget).map_err(|error| {
+                        top.package = Some(string(text, &mut at, control).map_err(|error| {
                             if matches!(error, NodeWireError::Denied | NodeWireError::Allocation) {
                                 error
                             } else {
@@ -546,16 +808,17 @@ pub fn node_key_from_text_with_budget(
                     "ordinal" if top.ordinal.is_none() => {
                         let start = at;
                         while matches!(bytes.get(at), Some(b'0'..=b'9')) {
+                            control.poll()?;
                             at += 1;
                         }
                         let digits = text.get(start..at).ok_or(NodeWireError::Ordinal)?;
-                        if digits.len() > 1 && digits.starts_with('0') {
+                        if digits.len() > 20 || digits.len() > 1 && digits.starts_with('0') {
                             return Err(NodeWireError::Ordinal);
                         }
                         top.ordinal = Some(digits.parse().map_err(|_| NodeWireError::Ordinal)?);
                     }
                     "path" if !top.path_seen => {
-                        expect(bytes, &mut at, b'[')?;
+                        expect(bytes, &mut at, b'[', control)?;
                         top.path_seen = true;
                         top.state = State::PathStart;
                         continue;
@@ -575,20 +838,25 @@ pub fn node_key_from_text_with_budget(
             }
             State::PathStart | State::PathNext => match next {
                 Some(b'"') => {
-                    let name = string(text, &mut at, budget).map_err(|error| {
+                    let name = string(text, &mut at, control).map_err(|error| {
                         if matches!(error, NodeWireError::Denied | NodeWireError::Allocation) {
                             error
                         } else {
                             NodeWireError::Path
                         }
                     })?;
-                    push(&mut top.segments, PathSegment::Text(name), budget)?;
+                    if let Some(previous) = &mut top.text_storage {
+                        previous.merge(name.lease).expect("same wire owner");
+                    } else {
+                        top.text_storage = Some(name.lease);
+                    }
+                    top.segments.push(PathSegment::Text(name.text), control)?;
                     top.state = State::PathAfter;
                 }
                 Some(b'{') => {
                     at += 1;
                     top.state = State::PathAfter;
-                    push(&mut stack, frame(), budget)?;
+                    stack.push(frame(), control)?;
                 }
                 _ => return Err(NodeWireError::Path),
             },
@@ -599,88 +867,196 @@ pub fn node_key_from_text_with_budget(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ix_trace_rs::trace;
     use serde_json::json;
 
-    #[ix_trace_rs::trace(
+    fn fixture_bounds(cancel: crate::Cancel) -> crate::Bounds {
+        crate::Bounds::new(
+            crate::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            cancel,
+        )
+    }
+    fn decode_json_fixture(value: &Value) -> Result<NodeKey, NodeWireError> {
+        node_key_from_json(
+            value,
+            &fixture_bounds(crate::Cancel::new()),
+            &fixture_owner(),
+        )
+        .map_err(|stop| match stop {
+            crate::Stop::Semantic(crate::SemanticStop::NodeWire(error)) => error,
+            _ => NodeWireError::Allocation,
+        })
+    }
+    fn fixture_owner() -> crate::StorageBudget {
+        crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+    }
+    fn encode_fixture(key: &NodeKey) -> Result<String, NodeWireError> {
+        node_key_to_text(key, &fixture_bounds(crate::Cancel::new()), &fixture_owner())
+            .map(|text| text.text)
+            .map_err(|stop| match stop {
+                crate::Stop::Semantic(crate::SemanticStop::NodeWire(error)) => error,
+                _ => NodeWireError::Allocation,
+            })
+    }
+    fn decode_fixture(text: &str) -> Result<NodeKey, NodeWireError> {
+        node_key_from_text(
+            text,
+            &fixture_bounds(crate::Cancel::new()),
+            &fixture_owner(),
+        )
+        .map_err(|stop| match stop {
+            crate::Stop::Semantic(crate::SemanticStop::NodeWire(error)) => error,
+            _ => NodeWireError::Allocation,
+        })
+    }
+
+    #[trace(
         "TC-1406",
         "FR-201-AC-50",
         "TC-961",
         "FR-413-AC-8",
         "FR-413-AC-9",
-        "FR-413-AC-10"
+        "FR-413-AC-10",
+        "FR-413-AC-11",
+        "FR-413-AC-12"
     )]
     #[test]
-    fn text_parser_admits_real_blocks_before_allocating_and_preserves_caller_cancellation() {
-        struct Budget {
-            remaining: u64,
-            requests: Vec<usize>,
-            cancel: crate::Cancel,
-            cause: Option<crate::CancelCause>,
-        }
-        impl crate::Reservation for Budget {
-            fn reserve(&mut self, bytes: usize) -> Result<(), crate::ReservationDenied> {
-                self.requests.push(bytes);
-                let bytes = u64::try_from(bytes).map_err(|_| crate::ReservationDenied)?;
-                self.remaining = self
-                    .remaining
-                    .checked_sub(bytes)
-                    .ok_or(crate::ReservationDenied)?;
-                Ok(())
-            }
-        }
-        impl crate::IntegerDecimalBudget for Budget {
-            fn work(&mut self, _: u64) -> Result<(), crate::ReservationDenied> {
-                if let Some(cause) = self.cause {
-                    self.cancel.cancel(cause);
-                }
-                self.cancel.poll();
-                if self.cancel.tripped().is_some() {
-                    Err(crate::ReservationDenied)
-                } else {
-                    Ok(())
-                }
-            }
-        }
-        let budget = |remaining, cause| Budget {
-            remaining,
-            requests: Vec::new(),
-            cancel: crate::Cancel::new(),
-            cause,
+    fn bounded_wire_roundtrip_owns_the_returned_storage_and_observes_cancel() {
+        use std::sync::{
+            atomic::{AtomicU64, AtomicUsize, Ordering},
+            Arc, OnceLock,
         };
-        let key = nested(1024);
-        let text = node_key_to_text(&key).unwrap();
-        let mut complete = budget(u64::MAX, None);
+        let key = NodeKey::new("owner", vec![PathSegment::Text("node".into())], 7).unwrap();
+        let owner = fixture_owner();
+        let text = node_key_to_text(&key, &fixture_bounds(crate::Cancel::new()), &owner).unwrap();
+        assert!(owner.live() >= text.len() as u64);
+        let raw = String::from(text.as_str());
+        drop(text);
+        assert_eq!(owner.live(), 0);
+        let peak = Arc::new(AtomicU64::new(0));
+        let observed = peak.clone();
+        let measured_owner = owner.clone();
+        let cancel = crate::Cancel::observing(move || {
+            observed.fetch_max(measured_owner.live(), Ordering::Relaxed);
+        });
+        let decoded = node_key_from_text(&raw, &fixture_bounds(cancel), &owner).unwrap();
+        assert_eq!(decoded, key);
+        let maximum = peak.load(Ordering::Relaxed);
+        assert!(maximum > 0);
+        assert!(owner.live() > 0);
+        drop(decoded);
+        assert_eq!(owner.live(), 0);
+        let exact = crate::StorageBudget::new(crate::StorageClass::Workspace, maximum);
         assert_eq!(
-            node_key_from_text_with_budget(&text, &mut complete).unwrap(),
+            node_key_from_text(&raw, &fixture_bounds(crate::Cancel::new()), &exact).unwrap(),
             key
         );
-        let required = u64::MAX - complete.remaining;
-        let mut short = budget(required - 1, None);
+        let short = crate::StorageBudget::new(crate::StorageClass::Workspace, maximum - 1);
+        assert!(matches!(
+            node_key_from_text(&raw, &fixture_bounds(crate::Cancel::new()), &short),
+            Err(crate::Stop::Physical(
+                crate::PhysicalStop::WorkspaceLimit { .. }
+            ))
+        ));
+        assert_eq!(short.live(), 0);
+        let slot = Arc::new(OnceLock::<crate::Cancel>::new());
+        let observed = slot.clone();
+        let polls = AtomicUsize::new(0);
+        let cancel = crate::Cancel::observing(move || {
+            if polls.fetch_add(1, Ordering::Relaxed) == 10 {
+                observed
+                    .get()
+                    .unwrap()
+                    .cancel(crate::CancelCause::Requested);
+            }
+        });
+        slot.set(cancel.clone()).unwrap();
         assert_eq!(
-            node_key_from_text_with_budget(&text, &mut short),
-            Err(NodeWireError::Denied)
+            node_key_from_text(&raw, &fixture_bounds(cancel), &owner).unwrap_err(),
+            crate::Stop::Cancelled {
+                cause: crate::CancelCause::Requested
+            }
         );
-        assert_eq!(short.requests.last(), complete.requests.last());
-        for cause in [crate::CancelCause::Requested, crate::CancelCause::Deadline] {
-            let mut cancelled = budget(u64::MAX, Some(cause));
-            assert_eq!(
-                node_key_from_text_with_budget(&text, &mut cancelled),
-                Err(NodeWireError::Denied)
-            );
-            assert_eq!(cancelled.cancel.tripped(), Some(cause));
-            assert!(
-                cancelled.requests.is_empty(),
-                "the actual text-work admission precedes every parser allocation"
-            );
-        }
-        let escaped =
-            r#"{"package":"p\u006bg","path":["\ud83d\ude00","\"\\\b\f\n\r\t\/"],"ordinal":0}"#;
-        let value: Value = serde_json::from_str(escaped).unwrap();
-        assert_eq!(
-            node_key_from_text(escaped).unwrap(),
-            node_key_from_json(&value).unwrap()
-        );
+        assert_eq!(owner.live(), 0);
     }
+
+    #[test]
+    #[trace(
+        "TC-961",
+        "FR-413-AC-9",
+        "FR-413-AC-10",
+        "FR-413-AC-11",
+        "FR-413-AC-12"
+    )]
+    fn bounded_borrowed_dom_and_writer_owners() {
+        use std::sync::{
+            atomic::{AtomicU64, AtomicUsize, Ordering},
+            Arc, OnceLock,
+        };
+        let key = NodeKey::new("package", vec![PathSegment::Text("a".repeat(1024))], 2).unwrap();
+        let dom = node_key_to_json(&key).unwrap();
+        let owner = fixture_owner();
+        let peak = Arc::new(AtomicU64::new(0));
+        let observed = peak.clone();
+        let measured_owner = owner.clone();
+        let bounds = fixture_bounds(crate::Cancel::observing(move || {
+            observed.fetch_max(measured_owner.live(), Ordering::Relaxed);
+        }));
+        let decoded = node_key_from_json(&dom, &bounds, &owner).unwrap();
+        let maximum = peak.load(Ordering::Relaxed).max(owner.live());
+        assert_eq!(decoded, key);
+        assert!(owner.live() > 0);
+        drop(decoded);
+        assert_eq!(owner.live(), 0);
+        let exact = crate::StorageBudget::new(crate::StorageClass::Workspace, maximum);
+        let short = crate::StorageBudget::new(crate::StorageClass::Workspace, maximum - 1);
+        let ordinary = fixture_bounds(crate::Cancel::new());
+        assert_eq!(node_key_from_json(&dom, &ordinary, &exact).unwrap(), key);
+        assert!(matches!(
+            node_key_from_json(&dom, &ordinary, &short),
+            Err(crate::Stop::Physical(
+                crate::PhysicalStop::WorkspaceLimit { .. }
+            ))
+        ));
+        assert_eq!(short.live(), 0);
+        for writer in [false, true] {
+            let slot = Arc::new(OnceLock::<crate::Cancel>::new());
+            let observed = slot.clone();
+            let polls = AtomicUsize::new(0);
+            let cancel = crate::Cancel::observing(move || {
+                if polls.fetch_add(1, Ordering::Relaxed) == 100 {
+                    observed
+                        .get()
+                        .unwrap()
+                        .cancel(crate::CancelCause::Requested);
+                }
+            });
+            slot.set(cancel.clone()).unwrap();
+            let bounds = fixture_bounds(cancel);
+            let stop = if writer {
+                node_key_to_text(&key, &bounds, &owner).unwrap_err()
+            } else {
+                node_key_from_json(&dom, &bounds, &owner).unwrap_err()
+            };
+            assert_eq!(
+                stop,
+                crate::Stop::Cancelled {
+                    cause: crate::CancelCause::Requested
+                }
+            );
+            assert_eq!(owner.live(), 0);
+        }
+    }
+
     fn text(value: &str) -> PathSegment {
         PathSegment::Text(value.into())
     }
@@ -698,29 +1074,29 @@ mod tests {
         key
     }
 
-    #[ix_trace_rs::trace("TC-961", "FR-413-AC-2", "FR-413-AC-3")]
+    #[trace("TC-961", "FR-413-AC-2", "FR-413-AC-3")]
     #[test]
     fn deep_text_round_trips_and_matches_the_value_spelling() {
         let key = nested(200);
-        let text = node_key_to_text(&key).unwrap();
-        assert_eq!(node_key_from_text(&text).unwrap(), key);
+        let text = encode_fixture(&key).unwrap();
+        assert_eq!(decode_fixture(&text).unwrap(), key);
         let shallow = nested(3);
         let value = node_key_to_json(&shallow).unwrap();
         assert_eq!(
-            node_key_to_text(&shallow).unwrap(),
+            encode_fixture(&shallow).unwrap(),
             serde_json::to_string(&value).unwrap()
         );
     }
 
-    #[ix_trace_rs::trace("TC-961", "FR-413-AC-3")]
+    #[trace("TC-961", "FR-413-AC-3")]
     #[test]
     fn two_thousand_deep_text_reads_in_one_pass() {
         let key = nested(2000);
-        let text = node_key_to_text(&key).unwrap();
-        assert_eq!(node_key_from_text(&text).unwrap(), key);
+        let text = encode_fixture(&key).unwrap();
+        assert_eq!(decode_fixture(&text).unwrap(), key);
     }
 
-    #[ix_trace_rs::trace("TC-961", "FR-413-AC-7")]
+    #[trace("TC-961", "FR-413-AC-7")]
     #[test]
     fn malformed_text_is_refused() {
         for bad in [
@@ -733,13 +1109,13 @@ mod tests {
             r#"{"ordinal":1,"package":"p","path":["a"]} x"#,
             r#"{"ordinal":1,"ordinal":1,"package":"p","path":["a"]}"#,
         ] {
-            assert!(node_key_from_text(bad).is_err(), "{bad}");
+            assert!(decode_fixture(bad).is_err(), "{bad}");
         }
         let any_order = r#" {"path":["a"], "package":"p","ordinal":2} "#;
-        assert!(node_key_from_text(any_order).is_ok());
+        assert!(decode_fixture(any_order).is_ok());
     }
 
-    #[ix_trace_rs::trace("TC-961", "FR-413-AC-3")]
+    #[trace("TC-961", "FR-413-AC-3")]
     #[test]
     fn a_nested_identity_round_trips() {
         let inner = NodeKey::new("dep", alloc::vec![text("a"), text("")], 7).unwrap();
@@ -750,10 +1126,10 @@ mod tests {
         )
         .unwrap();
         let wire = node_key_to_json(&key).unwrap();
-        assert_eq!(node_key_from_json(&wire).unwrap(), key);
+        assert_eq!(decode_json_fixture(&wire).unwrap(), key);
     }
 
-    #[ix_trace_rs::trace("TC-961", "FR-413-AC-1")]
+    #[trace("TC-961", "FR-413-AC-1")]
     #[test]
     fn the_wire_shape_carries_package_path_and_ordinal_only() {
         let key = NodeKey::new("lib", alloc::vec![text("a")], 2).unwrap();
@@ -761,7 +1137,7 @@ mod tests {
         assert_eq!(wire, json!({"package": "lib", "path": ["a"], "ordinal": 2}));
     }
 
-    #[ix_trace_rs::trace("TC-961", "FR-413-AC-3")]
+    #[trace("TC-961", "FR-413-AC-3")]
     #[test]
     fn text_and_json_round_trip_empty_segments_and_maximum_ordinal() {
         let key = NodeKey::new(
@@ -771,24 +1147,24 @@ mod tests {
         )
         .unwrap();
         let wire = node_key_to_json(&key).unwrap();
-        assert_eq!(node_key_from_json(&wire).unwrap(), key);
-        let text = node_key_to_text(&key).unwrap();
-        assert_eq!(node_key_from_text(&text).unwrap(), key);
+        assert_eq!(decode_json_fixture(&wire).unwrap(), key);
+        let text = encode_fixture(&key).unwrap();
+        assert_eq!(decode_fixture(&text).unwrap(), key);
     }
 
-    #[ix_trace_rs::trace("TC-961", "FR-413-AC-4")]
+    #[trace("TC-961", "FR-413-AC-4")]
     #[test]
     fn nesting_far_beyond_any_small_depth_round_trips_without_stack_growth() {
         let key = nested(10_000);
         let wire = node_key_to_json(&key).unwrap();
-        assert_eq!(node_key_from_json(&wire).unwrap(), key);
+        assert_eq!(decode_json_fixture(&wire).unwrap(), key);
         discard_node_json(wire);
     }
 
-    #[ix_trace_rs::trace("TC-961", "FR-413-AC-5")]
+    #[trace("TC-961", "FR-413-AC-5")]
     #[test]
     fn malformed_shapes_are_refused_by_member() {
-        let refuse = |value: Value| node_key_from_json(&value).unwrap_err();
+        let refuse = |value: Value| decode_json_fixture(&value).unwrap_err();
         assert_eq!(refuse(json!("x")), NodeWireError::Shape);
         assert_eq!(
             refuse(json!({"package": "a", "path": ["p"]})),
@@ -816,22 +1192,22 @@ mod tests {
         );
     }
 
-    #[ix_trace_rs::trace("TC-961", "FR-413-AC-6")]
+    #[trace("TC-961", "FR-413-AC-6")]
     #[test]
     fn an_inadmissible_identity_is_refused_by_the_key() {
         let empty_package = json!({"package": "", "path": ["p"], "ordinal": 0});
         assert_eq!(
-            node_key_from_json(&empty_package),
+            decode_json_fixture(&empty_package),
             Err(NodeWireError::Key(InvalidNodeKey::EmptyPackage))
         );
         let empty_path = json!({"package": "a", "path": [], "ordinal": 0});
         assert_eq!(
-            node_key_from_json(&empty_path),
+            decode_json_fixture(&empty_path),
             Err(NodeWireError::Key(InvalidNodeKey::EmptyPath))
         );
     }
 
-    #[ix_trace_rs::trace("TC-961", "FR-413-AC-2")]
+    #[trace("TC-961", "FR-413-AC-2")]
     #[test]
     fn text_writer_escapes_round_trip_every_string_class() {
         let key = NodeKey::new(
@@ -851,12 +1227,12 @@ mod tests {
         )
         .unwrap();
         let expected = r#"{"ordinal":0,"package":"\"","path":["\\","\b","\f","\n","\r","\t","\u0001","/","é"]}"#;
-        let text = node_key_to_text(&key).unwrap();
+        let text = encode_fixture(&key).unwrap();
         assert_eq!(text, expected);
-        assert_eq!(node_key_from_text(&text).unwrap(), key);
+        assert_eq!(decode_fixture(&text).unwrap(), key);
     }
 
-    #[ix_trace_rs::trace("TC-961", "FR-413-AC-8")]
+    #[trace("TC-961", "FR-413-AC-8")]
     #[test]
     fn text_reader_refuses_malformed_string_escapes() {
         let package_cases = [
@@ -865,7 +1241,7 @@ mod tests {
             alloc::format!(r#"{{"package":"a{}","path":["a"],"ordinal":0}}"#, '\u{1}'),
         ];
         for input in package_cases {
-            assert_eq!(node_key_from_text(&input), Err(NodeWireError::Package));
+            assert_eq!(decode_fixture(&input), Err(NodeWireError::Package));
         }
 
         let path_cases = [
@@ -874,7 +1250,7 @@ mod tests {
             alloc::format!(r#"{{"package":"p","path":["a{}"],"ordinal":0}}"#, '\u{1}'),
         ];
         for input in path_cases {
-            assert_eq!(node_key_from_text(&input), Err(NodeWireError::Path));
+            assert_eq!(decode_fixture(&input), Err(NodeWireError::Path));
         }
     }
 }

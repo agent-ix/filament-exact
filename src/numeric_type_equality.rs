@@ -67,8 +67,7 @@ impl IntegerInterval {
     ///
     /// All four endpoints are checked before comparison. At most
     /// `2 * ceil(magnitude_bits / 32)` borrowed limb pairs are visited.
-    /// This method allocates nothing, borrows the original cancellation handle,
-    /// and makes no semantic evaluator charge.
+    /// This method allocates nothing and borrows the original cancellation handle.
     pub fn try_eq_bounded(
         &self,
         actual: &Self,
@@ -84,8 +83,7 @@ impl RationalDomain {
     ///
     /// All eight endpoints are checked before comparison. At most
     /// `4 * ceil(magnitude_bits / 32)` borrowed limb pairs are visited.
-    /// This method allocates nothing, borrows the original cancellation handle,
-    /// and makes no semantic evaluator charge.
+    /// This method allocates nothing and borrows the original cancellation handle.
     pub fn try_eq_bounded(
         &self,
         actual: &Self,
@@ -102,8 +100,7 @@ impl DecimalType {
     ///
     /// All four coefficient endpoints are checked before comparison. At most
     /// `2 * ceil(magnitude_bits / 32)` borrowed limb pairs are visited. This method
-    /// allocates nothing, borrows the original cancellation handle, and makes no
-    /// semantic evaluator charge.
+    /// allocates nothing and borrows the original cancellation handle.
     pub fn try_eq_bounded(
         &self,
         actual: &Self,

@@ -56,7 +56,7 @@ impl IntegerInterval {
     /// The ceiling applies to `value` and both endpoints. This method borrows
     /// every operand and the original cancellation handle, inspects at most
     /// `2 * ceil(magnitude_bits / 32)` limb pairs, uses constant auxiliary
-    /// storage, allocates nothing, and makes no semantic evaluator charge.
+    /// storage and allocates nothing.
     pub fn try_contains_bounded(
         &self,
         value: &Integer,
@@ -73,7 +73,7 @@ impl RationalDomain {
     /// The ceiling applies to both value parts and all four endpoints. This
     /// method borrows operands and the original cancellation handle, inspects
     /// at most `4 * ceil(magnitude_bits / 32)` limb pairs, uses constant
-    /// auxiliary storage, allocates nothing, and makes no evaluator charge.
+    /// auxiliary storage and allocates nothing.
     pub fn try_contains_bounded(
         &self,
         value: &Rational,
@@ -306,7 +306,7 @@ mod tests {
         }
     }
 
-    /// Trace: FR-380-AC-1
+    #[ix_trace_rs::trace("FR-380-AC-1", "FR-418-AC-7")]
     #[test]
     fn inclusive_integer_and_reduced_rational_membership_preserves_inputs() {
         let cancel = Cancel::new();
@@ -357,6 +357,7 @@ mod tests {
     }
 
     /// Trace: FR-380-AC-2
+    #[ix_trace_rs::trace("FR-418-AC-7")]
     #[test]
     fn exact_ceiling_admits_every_position_and_one_over_names_it() {
         let cancel = Cancel::new();

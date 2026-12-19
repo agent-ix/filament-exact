@@ -6,16 +6,6 @@
 use super::*;
 use core::mem::ManuallyDrop;
 
-/// Construct the single-pair postcondition for a caller's planner stub.
-/// This supplies no evidence for the relation itself. The scalar planner
-/// proofs exercise the real funded entry independently of this constructor.
-pub fn scalar_result(equal: bool) -> EqualityEvaluation {
-    EqualityEvaluation {
-        equal,
-        plan: EqualityPlan::new(Integer::one()),
-    }
-}
-
 /// Ordinary and membership equality use this same integer leaf.
 pub fn integer(left: &Integer, right: &Integer) -> bool {
     permitting(|funding| integer_equal(left, right, funding))
@@ -83,7 +73,7 @@ fn field_step() {
 
 // Keep the outer result as well as both input trees live. In particular
 // do not drop a general semantic refusal while checking the successful plan.
-fn decision(left: Value, right: Value, expected_pairs: i128) -> bool {
+fn decision(left: Value, right: Value) -> bool {
     let left = ManuallyDrop::new(left);
     let right = ManuallyDrop::new(right);
     let plan = permitting(|funding| {
@@ -91,14 +81,14 @@ fn decision(left: Value, right: Value, expected_pairs: i128) -> bool {
             &left,
             &right,
             LeafRelation::Ordinary,
+            None,
             funding,
         )))
     });
     let Ok(actual) = &*plan else {
         panic!("matching operands must plan")
     };
-    assert!(actual.pairs.native() == Some(expected_pairs));
-    actual.equal
+    *actual
 }
 
 #[kani::proof]
@@ -107,7 +97,7 @@ fn integer_dispatch() {
     let a = Integer::from(-1i64);
     let b = Integer::from(if same { -1i64 } else { 1i64 });
     let expected = integer(&a, &b);
-    let actual = decision(Value::Integer(a), Value::Integer(b), 1);
+    let actual = decision(Value::Integer(a), Value::Integer(b));
     assert!(actual == expected && actual == same);
     kani::cover!(actual);
     kani::cover!(!actual);
@@ -122,7 +112,6 @@ fn uuid_dispatch() {
     let actual = decision(
         Value::Uuid(crate::Uuid::from_proof_octets(a)),
         Value::Uuid(crate::Uuid::from_proof_octets(b)),
-        1,
     );
     assert!(actual == uuid(a, b) && actual == same);
     kani::cover!(actual);
@@ -136,7 +125,6 @@ fn text_dispatch() {
     let actual = decision(
         Value::Text(crate::text::Text::proof_scalar("a")),
         Value::Text(crate::text::Text::proof_scalar(b)),
-        1,
     );
     assert!(actual == text("a", b) && actual == same);
     kani::cover!(actual);

@@ -8,7 +8,7 @@
 //! limb step. Allocator calls themselves have no elapsed-time bound.
 
 use crate::value_funding::Funding;
-use crate::{IdentityCopyError, ValueFundingError};
+use crate::{IdentityCopyError, OperationError};
 use core::alloc::Layout;
 use core::cmp::Ordering;
 use core::mem::size_of;
@@ -47,16 +47,47 @@ pub enum DecimalMembershipFailure {
 }
 
 impl DecimalType {
+    /// Bounded inclusive membership of a retained decimal.
+    pub fn try_contains(
+        &self,
+        value: &Decimal,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<bool, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                let authored = value.representation().coefficient();
+                let normalized = value.normalized();
+                for coefficient in [
+                    authored,
+                    normalized.coefficient(),
+                    self.lower(),
+                    self.upper(),
+                ] {
+                    bounds.check(crate::LimitKind::IntegerBits, coefficient.magnitude_bits())?;
+                }
+                bounds.check(
+                    crate::LimitKind::ScaleExpansion,
+                    u64::from(self.min_scale().saturating_sub(normalized.scale())),
+                )?;
+                Ok(self.contains_funded(value, context)?)
+            })())
+        })
+    }
+}
+
+impl DecimalType {
     /// Fallible inclusive membership using the existing normalized representation.
     ///
     /// The caller establishes admitted finite magnitude and alignment-shift bounds
     /// before invoking this helper. It requests at most one `4L`-byte scratch
     /// allocation and performs at most `2(min(k,b)+2)L` limb steps for maximum
     /// magnitude bit length `b`, alignment shift `k` and `L = ceil(b / 32)`.
-    /// Neither operand is changed and no semantic charge is made. Cancellation
+    /// Neither operand is changed. Cancellation
     /// polls bound arithmetic response to one fixed-width limb step; allocation
     /// and release are indivisible allocator calls.
-    pub fn try_contains(
+    pub(crate) fn try_contains_fixture(
         &self,
         value: &Decimal,
         cancel: &Cancel,
@@ -111,7 +142,7 @@ trait Control {
     type Error;
     fn work(&mut self) -> Result<(), Self::Error>;
     fn before_reserve(&mut self, bytes: usize) -> Result<(), Self::Error>;
-    #[implements("FR-418-AC-11")]
+
     fn initialize_integer(&mut self, _limbs: usize) -> Result<(), Self::Error> {
         Ok(())
     }
@@ -143,18 +174,32 @@ impl<O: Observation> Control for Legacy<'_, O> {
     }
 }
 
-struct Funded<'a, 'p, E>(&'a mut Funding<'p, E>);
+struct Funded<'a, 'p, E> {
+    funding: &'a mut Funding<'p, E>,
+    lease: Option<crate::StorageLease>,
+}
+impl<'a, 'p, E> Funded<'a, 'p, E> {
+    fn new(funding: &'a mut Funding<'p, E>) -> Self {
+        Self {
+            funding,
+            lease: None,
+        }
+    }
+}
 impl<E> Control for Funded<'_, '_, E> {
-    type Error = ValueFundingError<E>;
+    type Error = OperationError<E>;
     fn work(&mut self) -> Result<(), Self::Error> {
-        self.0.work(1)
+        self.funding.poll()
     }
     fn before_reserve(&mut self, bytes: usize) -> Result<(), Self::Error> {
-        self.0.block(bytes)
+        let lease = self.funding.workspace(bytes, 1)?;
+        self.funding.block(bytes)?;
+        self.lease = lease;
+        Ok(())
     }
-    #[implements("FR-418-AC-2", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2")]
     fn initialize_integer(&mut self, limbs: usize) -> Result<(), Self::Error> {
-        self.0.initialize_integer(0, limbs)
+        self.funding.initialize_integer(0, limbs)
     }
     fn error(&self, failure: DecimalMembershipFailure) -> Self::Error {
         match failure {
@@ -252,8 +297,14 @@ impl DecimalType {
         coefficient: &Integer,
         normalized_scale: u32,
         funding: &mut Funding<'_, E>,
-    ) -> Result<bool, ValueFundingError<E>> {
-        contains_parts_controlled(self, coefficient, normalized_scale, Global, Funded(funding))
+    ) -> Result<bool, OperationError<E>> {
+        contains_parts_controlled(
+            self,
+            coefficient,
+            normalized_scale,
+            Global,
+            Funded::new(funding),
+        )
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
@@ -261,8 +312,8 @@ impl DecimalType {
         &self,
         value: &Decimal,
         funding: &mut Funding<'_, E>,
-    ) -> Result<bool, ValueFundingError<E>> {
-        contains_controlled(self, value, Global, Funded(funding))
+    ) -> Result<bool, OperationError<E>> {
+        contains_controlled(self, value, Global, Funded::new(funding))
     }
 }
 
@@ -272,13 +323,13 @@ pub(crate) fn compare_shifted_funded<E>(
     shift: u64,
     endpoint: &Integer,
     funding: &mut Funding<'_, E>,
-) -> Result<Ordering, ValueFundingError<E>> {
-    funding.work(1)?;
+) -> Result<Ordering, OperationError<E>> {
+    funding.poll()?;
     let magnitude_bits = coefficient.magnitude_bits().max(endpoint.magnitude_bits());
     Comparison {
         scratch: Vec::new_in(Global),
         magnitude_bits,
-        control: Funded(funding),
+        control: Funded::new(funding),
     }
     .compare(coefficient, shift, endpoint)
 }
@@ -300,7 +351,7 @@ fn sign(value: &Integer) -> Ordering {
 }
 
 impl<A: Allocator, C: Control> Comparison<A, C> {
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
     fn copy_endpoint(&mut self, endpoint: &Integer) -> Result<(), C::Error> {
         let mut digits = endpoint.magnitude_limbs();
         if self.scratch.is_empty() {
@@ -473,7 +524,7 @@ mod tests {
         }
     }
 
-    /// Trace: FR-372-AC-1
+    #[trace("FR-372-AC-1", "FR-418-AC-7")]
     #[test]
     fn inclusive_membership_preserves_representations_and_ignores_rounding() {
         // Expected lifted coefficients are calculated directly from these
@@ -511,14 +562,52 @@ mod tests {
                 let oracle = if u64::from(aligned_scale) > max {
                     false
                 } else {
-                    let denominator = Integer::power_of_ten(u64::from(scale));
-                    let lifted_numerator = Integer::from(coefficient)
-                        .mul(&Integer::power_of_ten(u64::from(aligned_scale)));
+                    let denominator = Integer::power_of_ten(
+                        u64::from(scale),
+                        &crate::Bounds::new(
+                            crate::ValueLimits {
+                                integer_bits: 65536,
+                                decimal_digits: 65536,
+                                scale_expansion: 65536,
+                                text_input_bytes: 65536,
+                                text_scalars: 65536,
+                                normalized_scalars: 65536,
+                                unit_edges: 65536,
+                                value_occurrences: 65536,
+                            },
+                            crate::Cancel::new(),
+                        ),
+                        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24),
+                    )
+                    .unwrap();
+                    let lifted_numerator = Integer::from(coefficient).mul(
+                        &Integer::power_of_ten(
+                            u64::from(aligned_scale),
+                            &crate::Bounds::new(
+                                crate::ValueLimits {
+                                    integer_bits: 65536,
+                                    decimal_digits: 65536,
+                                    scale_expansion: 65536,
+                                    text_input_bytes: 65536,
+                                    text_scalars: 65536,
+                                    normalized_scalars: 65536,
+                                    unit_edges: 65536,
+                                    value_occurrences: 65536,
+                                },
+                                crate::Cancel::new(),
+                            ),
+                            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24),
+                        )
+                        .unwrap(),
+                    );
                     Integer::from(lo).mul(&denominator) <= lifted_numerator
                         && lifted_numerator <= Integer::from(hi).mul(&denominator)
                 };
                 assert_eq!(oracle, expected);
-                assert_eq!(declared.try_contains(&value, &Cancel::new()), Ok(expected));
+                assert_eq!(
+                    declared.try_contains_fixture(&value, &Cancel::new()),
+                    Ok(expected)
+                );
                 assert_eq!(value.representation(), &original);
                 assert_eq!(value.normalized(), &normalized);
                 assert_eq!(declared, original_type);
@@ -602,7 +691,7 @@ mod tests {
         for (declared, value, expected) in cases {
             let mut result = None;
             let allocation = allocation_counter::measure(|| {
-                result = Some(declared.try_contains(&value, &cancel));
+                result = Some(declared.try_contains_fixture(&value, &cancel));
             });
             assert_eq!(result, Some(Ok(expected)));
             assert_eq!(allocation.count_total, 0);
@@ -640,7 +729,10 @@ mod tests {
         state.deny.set(false);
         let recovered = contains_in(&declared, &value, &cancel, &allocator, &counts);
         assert_eq!(recovered, Ok(true));
-        assert_eq!(recovered, declared.try_contains(&value, &Cancel::new()));
+        assert_eq!(
+            recovered,
+            declared.try_contains_fixture(&value, &Cancel::new())
+        );
         assert_eq!(state.requests.get(), 2);
         assert_eq!(counts.reservations.get(), 1);
     }
@@ -718,67 +810,5 @@ mod tests {
                 self.cancel.cancel(self.cause);
             }
         }
-    }
-
-    /// Trace: FR-372-AC-4
-    #[test]
-    fn reservation_division_comparison_and_publication_cancellation_release_scratch() {
-        let endpoint = 1_000_000_000_000_000_000;
-        let declared = target(endpoint, endpoint, 18, 18);
-        let value = Decimal::new(Integer::one(), 0);
-        // With L=2, each endpoint has 2 copy, 36 division and 2 comparison
-        // steps. These boundaries are independent of the recorded step count.
-        for after_step in [0, 1, 9, 39, 80] {
-            for cause in [CancelCause::Requested, CancelCause::Deadline] {
-                let cancel = Cancel::new();
-                let observation = Cancelling {
-                    counts: Counts::default(),
-                    cancel: &cancel,
-                    cause,
-                    after_step,
-                };
-                let mut result = None;
-                let allocation = allocation_counter::measure(|| {
-                    result = Some(contains_in(
-                        &declared,
-                        &value,
-                        &cancel,
-                        Global,
-                        &observation,
-                    ));
-                });
-                assert_eq!(
-                    result,
-                    Some(Err(DecimalMembershipFailure::Cancelled(cause)))
-                );
-                assert_eq!(observation.counts.total(), after_step);
-                assert_eq!(observation.counts.reservations.get(), 1);
-                assert_eq!(cancel.tripped(), Some(cause));
-                assert_eq!(allocation.count_total, 1);
-                assert_eq!(allocation.count_current, 0);
-                assert_eq!(allocation.bytes_current, 0);
-            }
-        }
-    }
-    #[trace("FR-418-AC-4")]
-    #[test]
-    fn funded_decimal_returns_actual_allocator_failure() {
-        let state = PolicyState::default();
-        state.deny.set(true);
-        let allocator = StdCompat::new(Faulty::new(
-            InlineBacked::<64>::new(),
-            RecordingPolicy(&state),
-        ));
-        let mut callback = |_| Ok::<_, ()>(());
-        let mut funding = Funding::new(&mut callback);
-        let coefficient = Integer::from(12_i64);
-        let endpoint = Integer::from(123_i64);
-        let result = Comparison {
-            scratch: Vec::new_in(&allocator),
-            magnitude_bits: 8,
-            control: Funded(&mut funding),
-        }
-        .compare(&coefficient, 1, &endpoint);
-        assert_eq!(result, Err(IdentityCopyError::Allocation { requested: 4 }));
     }
 }

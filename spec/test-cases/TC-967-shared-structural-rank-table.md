@@ -41,7 +41,7 @@ bytes.
 4. Build tables over 4,096 flat keys given in sorted, reverse-sorted and
    alternating (smallest, largest, next smallest, ...) order; assert the same
    work bound for each.
-5. Record the kind and byte amount of each policy request of an accepted
+5. In the internal allocation fault-injection fixture, record the kind and byte amount of each request of an accepted
    build, with and without an up-front node count. For each request in turn,
    refuse it with a distinct caller error, and separately fail its native
    reservation. Assert the caller's error is returned unchanged, the native
@@ -49,14 +49,11 @@ bytes.
    table is returned, and every input key keeps its value and hash. Assert a
    byte count that cannot be represented returns
    `Capacity { requested: usize::MAX }`. Repeat the refusal table for a probe.
-6. Build tables, each with an up-front count of its pointer-distinct nodes,
+6. Build bounded tables, each with an up-front count of its pointer-distinct nodes,
    over 4,096 pointer-distinct nodes (3,072 flat keys and a 1,024-node chain),
    over a key that repeats one nested node in 100 segments, and over a
-   diamond (two parents sharing one operand under one top). Assert the
-   requests are the address index, the entry list, then worklist growth only;
-   that the first two total 64 bytes per pointer-distinct node on a 64-bit
-   target; and that worklist growth totals at most
-   max(4, 2 × (inputs + Σ (1 + nested segments))) entries. For the first
+   diamond (two parents sharing one operand under one top). Measure the live maximum at cancellation checkpoints and assert that the two retained blocks total 64 bytes per pointer-distinct node on a 64-bit target, and that peak worklist storage totals at most
+   max(4, 3 × (inputs + Σ (1 + nested segments))) entries, accounting for overlap during growth. For the first
    corpus, where each node has at most one nested segment, also assert the
    total is at most 96 bytes per node, the per-node storage of contract-ir's
    `StructuralOrder` (a 16-byte pointer slot, a 72-byte entry and an 8-byte
@@ -65,10 +62,12 @@ bytes.
    its trailing position and stack requests stay with its caller. Check the
    2³² − 1 node limit at the index boundary, a refused oversize count before
    any request, and the full-size count's first request without allocating.
-7. Build an owned table, end the policy borrow, and rank members and probes
+7. Build an owned table and rank members and probes
    by index; compare those indices with two branded views of tables built
    from equal keys. The compile-fail example on `NodeRanks` shows that
    comparing ranks of two views does not compile.
+
+8. Build the bounded table at the measured live maximum and one byte below it. Probe an independent equal key and a missing key with a bounded owner. Inject cancellation after comparison begins and assert zero retained storage on failure.
 
 ## Expected Results
 
@@ -83,8 +82,9 @@ bytes.
 5. Requests carry their reservation kind in a fixed order; each refusal or
    native failure returns its typed result with the recorded amount and no
    table, leaving the inputs unchanged.
-6. Each counted build stays within the record and worklist bound in the kind
-   order stated, the one-segment corpus within 96 bytes per node, and the
+6. Each counted build stays within the live record and worklist bound, the one-segment corpus within 96 bytes per node, and the
    node limit is exactly 2³² − 1.
 7. The stored table gives the same indices as the branded views; branded
    ranks of different views do not compare.
+
+8. Exact live admission succeeds; a one-byte short owner returns WorkspaceLimit, a cancelled comparison returns Cancelled and both release temporary leases. Independent probes retain their correct ranks.

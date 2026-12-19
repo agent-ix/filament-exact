@@ -21,6 +21,7 @@ impl<T> PendingDrop for alloc::vec::Vec<T> {
 pub(crate) struct DropFrame<T> {
     pub(crate) pending: T,
     pub(crate) next: Option<Box<Self>>,
+    pub(crate) storage: Option<crate::StorageLease>,
 }
 impl<T: Default> Clone for DropFrame<T> {
     #[implements("FR-418-AC-4", "FR-418-AC-5")]
@@ -28,6 +29,7 @@ impl<T: Default> Clone for DropFrame<T> {
         Self {
             pending: T::default(),
             next: None,
+            storage: None,
         }
     }
 }

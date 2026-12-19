@@ -11,28 +11,24 @@ relationships:
 
 ## Description
 
-Verify [FR-379](../functional/FR-379-carry-a-union-member-and-its-positional-payload-as-a-kernel-value.md) through the public kernel: `UnionMember::from_admitted`, `union`, `evaluate_union`, `UnionValue::from_admitted`, `plan_equality`, `planned_equality`, `compare_keys`, `form`, `form_grouped`, `form_collection` and `OptionValue::present`. Member identities are caller-admitted; the kernel mints and validates none.
+Verify the surviving criteria of [FR-379](../functional/FR-379-carry-a-union-member-and-its-positional-payload-as-a-kernel-value.md) under the bounded-execution contract.
 
 ## Test Procedure
 
-1. Build a nullary member and a two-integer member, read their occurrence counts and fields, and call `ValueType::admits` for their declaration, another declaration and `Integer`.
-2. Call `union` with arities 0 against 1 and 2 against 1, and with a `Boolean` at an `Integer` position.
-3. Call `evaluate_union` with a first argument that is undefined, with a `Boolean` at an `Integer` position, and with completed arguments under a meter that records the charge log, including a meter whose retain limit is one fewer than the result.
-4. Call `planned_equality` and `plan_equality` on equal unions, on unions that differ in a payload position and in the member.
-5. Call `plan_equality` and `compare_keys` on a union against a union of another declaration, an enum member and a composite, and on one member with payload lengths 1 and 2.
-6. Call `compare_keys` on `Alpha` against `Zulu` unions of one declaration, on one member with differing payload positions, and on `Alpha` members of two different union declarations. Check whether `ValueType::Composite` of the first declaration admits the second declaration's `Alpha` union.
-7. Call `form_collection` for `Set`, `Bag`, `OrderedSet` and `Sequence` over four unions in a supply order and its reverse; call `form_grouped` for a `Set` over a union holding an IEEE value, and `form_collection` for a `Sequence` over it.
-8. Nest a union ten thousand levels, and a mixed union, composite and collection nest, on a 512 KiB stack; clone, compare, key, format and drop them. Read the occurrence counts of a union that shares a child.
-9. Build `OptionValue::present(Composite(K), union)` for equal unions and unions of different members, and call equality and `compare_keys`.
+- FR-379-AC-1. A nullary member has an occurrence count of 1 and a two-position member over two integers has 3. The value reports its declaration, `VariantId`, identifier and payload in position order. `ValueType::Composite` of its declaration admits it, `Composite` of another declaration and `Integer` do not.
+- FR-379-AC-2. `union` refuses an arity of 0 against 1 supplied and 2 against 1 supplied with `Value` `WrongArity`, and a `Boolean` at an `Integer` position with `Position(0)` `TypeMismatch`.
+- FR-379-AC-3. evaluate_union stops on the first undefined argument and evaluates no later argument. A completed Boolean at an Integer position refuses DeferredResultNotAdmitted. A completed evaluation retains arguments in source order; an over-bound retained occurrence total stops without a union value.
+- FR-379-AC-4. Unions of one declaration and member with equal payloads are equal. Differing payload positions or members yield false.
+- FR-379-AC-5. A union against a union of another declaration, an enum member and a composite refuses `ValueKindMismatch` in `plan_equality` and gives `None` from `compare_keys`. One member with payload lengths 1 and 2 refuses `ValueKindMismatch` and gives `None`.
+- FR-379-AC-6. Members `Alpha` and `Zulu` of one declaration order by identifier regardless of their payloads; one member orders by the payload positions in order. Declaration order does not reach the within-declaration order. The member `Alpha` of another union declaration is a different `VariantId`: `ValueType::Composite` of the first declaration refuses it, and `compare_keys` between the two unions gives `None` rather than ordering or equating them by their matching identifier.
+- FR-379-AC-7. `Set`, `Bag`, `OrderedSet` and `Sequence` over four unions, from a supply order and its reverse, hold the stated elements. A union with an IEEE payload has no `compare_keys` key, forms through `form_grouped` for a `Set` with distinct payloads in totalOrder membership-key order from either supply order (QSpec FR-144-AC-6, FR-144-AC-25, FR-149-AC-26), `form` merges an identical pair to one member, and a `Sequence` keeps every occurrence.
+- FR-379-AC-8. Clone, equality, key comparison, `Debug` and drop of a union nested ten thousand levels complete on a 512 KiB stack, a mixed union, composite and collection nest does the same, storage grows linearly with depth, and a shared child counts each occurrence.
+- FR-379-AC-9. A present `Option` of declared type `Composite(K)` over a union of declaration `K` is admitted, two such `Option` values with equal unions are equal and with different members are not, and they compare by the key of the union.
 
 ## Expected Results
 
-1. Occurrence counts 1 and 3; the fields as supplied; only the declaration's `Composite` admits it.
-2. `Value` `WrongArity { declared: 0, supplied: 1 }`, `Value` `WrongArity { declared: 2, supplied: 1 }` and `Position(0)` `TypeMismatch`.
-3. `Undefined` with no later call and no admission; `DeferredResultNotAdmitted`; one `composite.result-retain` sized by the occurrence count; `Incomplete` naming `composite.result-retain`, the limit kind and the limit.
-4. Equal unions are equal with one plus the payload pairs; the others are unequal.
-5. `ValueKindMismatch` for each equality call and `None` for each key.
-6. Alpha before Zulu regardless of payload order; the payload positions decide for one member; the other declaration's `Alpha` union is not admitted and the cross-declaration key is `None` despite the equal identifiers.
-7. The stated element orders from either supply; for the IEEE-payload unions, the `Set` holds distinct payloads in totalOrder membership-key order from either supply order, `form` merges an identical pair to one member, and the `Sequence` keeps every occurrence.
-8. Every call completes; storage grows linearly; the shared child counts twice.
-9. The `Option` is admitted, equal for equal unions, unequal for different members, and keys by the union key.
+The independent semantic controls in the procedure return the specified exact decisions, values or refusals. Where a case exercises size or storage admission, an admitted exact fit completes and the corresponding denied case returns its applicable typed stop, with no partial completed value and temporary reservations released.
+
+## Status
+
+Current evidence is identified by the executable trace bindings for the criteria above. The former cumulative accounting and notification assertions are retired.

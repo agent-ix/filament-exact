@@ -129,7 +129,7 @@ impl ValueType {
     /// The fold's traversal is stack-safe; the callback is responsible for
     /// its own stack use.
     #[implements("FR-262-AC-4")]
-    pub fn fold<T>(&self, visit: impl FnMut(&ValueType, &[T]) -> T) -> T {
+    pub(crate) fn fold<T>(&self, visit: impl FnMut(&ValueType, &[T]) -> T) -> T {
         fold_postorder(
             self,
             |value_type| match value_type {
@@ -153,7 +153,7 @@ impl Value {
     /// The fold's traversal is stack-safe; the callback is responsible for
     /// its own stack use.
     #[implements("FR-262-AC-4")]
-    pub fn fold<T>(&self, visit: impl FnMut(&Value, &[T]) -> T) -> T {
+    pub(crate) fn fold<T>(&self, visit: impl FnMut(&Value, &[T]) -> T) -> T {
         fold_postorder(
             self,
             |value| match value {
@@ -200,7 +200,7 @@ mod tests {
     use crate::collection::{CollectionKind, CollectionType, MapType};
     use crate::integer::Integer;
     use crate::node::NodeKey;
-    use crate::{from_admitted_slots, OptionValue};
+    use crate::{from_admitted_slots_fixture, OptionValue};
 
     const DEEP: usize = 100_000;
 
@@ -217,8 +217,9 @@ mod tests {
     #[test]
     fn a_deep_option_type_folds_on_a_small_stack() {
         on_small_stack(|| {
-            let value_type =
-                (0..DEEP).fold(ValueType::Boolean, |inner, _| ValueType::option(inner));
+            let value_type = (0..DEEP).fold(ValueType::Boolean, |inner, _| {
+                ValueType::option_fixture(inner)
+            });
             let count = value_type
                 .fold(|_, children: &[usize]| 1 + children.iter().copied().sum::<usize>());
             assert_eq!(count, DEEP + 1);
@@ -233,7 +234,7 @@ mod tests {
             let mut value_type = ValueType::Integer;
             for _ in 0..DEEP {
                 value = OptionValue::from_admitted(value_type.clone(), Some(value));
-                value_type = ValueType::option(value_type);
+                value_type = ValueType::option_fixture(value_type);
             }
             let count =
                 value.fold(|_, children: &[usize]| 1 + children.iter().copied().sum::<usize>());
@@ -247,7 +248,7 @@ mod tests {
         let node = NodeKey::fixture(3);
         let shared = Value::Integer(Integer::one());
         let option = OptionValue::from_admitted(ValueType::Integer, Some(shared.clone()));
-        let composite = from_admitted_slots(
+        let composite = from_admitted_slots_fixture(
             node.clone(),
             vec![
                 FieldValue::Present(shared.clone()),
@@ -268,6 +269,20 @@ mod tests {
                     Value::Integer(Integer::from(2_i64)),
                 ),
             ],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .expect("distinct keys");
         let collection_type = CollectionType::new(
@@ -296,11 +311,11 @@ mod tests {
     #[test]
     fn folds_visit_union_order_and_each_shared_arc_occurrence() {
         let node = NodeKey::fixture(4);
-        let shared = from_admitted_slots(
+        let shared = from_admitted_slots_fixture(
             node.clone(),
             vec![FieldValue::Present(Value::Integer(Integer::one()))].into_boxed_slice(),
         );
-        let pair = from_admitted_slots(
+        let pair = from_admitted_slots_fixture(
             NodeKey::fixture(5),
             vec![
                 FieldValue::Present(shared.clone()),
@@ -339,12 +354,12 @@ mod tests {
     #[trace("TC-964", "FR-262-AC-4")]
     #[test]
     fn value_type_fold_keeps_map_key_as_current_node_metadata() {
-        let values = ValueType::collection(CollectionType::new(
+        let values = ValueType::collection_fixture(CollectionType::new(
             CollectionKind::Sequence,
-            ValueType::option(ValueType::Boolean),
+            ValueType::option_fixture(ValueType::Boolean),
             None,
         ));
-        let map = ValueType::map(
+        let map = ValueType::map_fixture(
             MapType::new(ValueType::String, values, None).expect("String is a leaf map key"),
         );
         let mut variants = Vec::new();

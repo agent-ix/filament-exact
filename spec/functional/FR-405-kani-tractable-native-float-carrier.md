@@ -19,6 +19,8 @@ relationships:
 ---
 # FR-405: A Kani-tractable native IEEE float carrier and operations refining the owner's float path
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 The kernel SHALL provide a native IEEE float carrier and native operations over it: a fixed-width, integer-only reimplementation of `evaluate_ieee` and `compare_ieee` (`src/ieee.rs`, the owners of IEEE arithmetic, flags and charges) that uses no arbitrary-precision integer, no `Integer`, no `Rational` and no allocation, so that a generated Kani proof can draw operand bit patterns symbolically and reach a result without arbitrary-precision work (Behavior 1 to 22).
@@ -76,11 +78,11 @@ A generated harness for `a + b` over two `float32` operands calls `kani::any::<u
 | ID | Criteria | Verification |
 | --- | --- | --- |
 | FR-405-AC-1 | The carrier is `Copy`, has no drop glue and holds no owner `Integer`, `Rational`, `IeeeValue` or heap type, and the conversions to and from `IeeeValue` round-trip every boundary pattern. | Test (TC-953) |
-| FR-405-AC-2 | The constructor refuses a `Binary32` pattern above `u32::MAX` (for example `1 << 32`) with `OutsideCarrierDomain`, never masks it to `0`, takes no `Meter` (a coercion to a `Meter`-free signature compiles) and charges nothing; `0.0` and `-0.0`, and two NaN payloads, are unequal under structural equality. | Test (TC-953) |
-| FR-405-AC-3 | The native evaluation supports exactly Negate, Add, Subtract, Multiply, Divide, SquareRoot and FusedMultiplyAdd and the native comparison exactly NumericEqual, TotalOrder and BitIdentical; a cross-width call is `ill_typed` and a `Meter` presented to it is unchanged. | Test (TC-953) |
+| FR-405-AC-2 | The fixed native constructor refuses a Binary32 pattern above u32::MAX with OutsideCarrierDomain, preserving the pattern instead of masking. Signed zero and NaN payload structural equality preserve bit identity. | Test (TC-953) |
+| FR-405-AC-3 | Native IEEE evaluation supports exactly Negate, Add, Subtract, Multiply, Divide, SquareRoot and FusedMultiplyAdd, and comparison NumericEqual, TotalOrder and BitIdentical. Cross-width calls are ill-typed before evaluation. | Test (TC-953) |
 | FR-405-AC-4 | For each of the five rounding modes and `Exact`, the native result bits equal the owner's on the tie and one-ulp-off-tie operands of each mode, including the overflow result of each mode (infinity or the largest finite), the exact-zero sum sign, and subnormal results; the `Exact` refusal carries only the would-be flags and no bits. | Test (TC-953) |
 | FR-405-AC-5 | The flag set equals the owner's on the boundary grid, including `invalid` from a NaN-producing operation, `divide_by_zero` from a finite nonzero over zero, `overflow`, `underflow` and `inexact`; and the NaN result equals the owner's in sign, quietness and payload. | Test (TC-953) |
-| FR-405-AC-6 | The charge points, their order, limit kinds and amounts, the denied charge and the incomplete record equal the owner's at a sufficient, an exact and a one-less limit for every boundary case; an ill-typed call charges nothing. | Test (TC-953) |
+| FR-405-AC-6 | Native and general IEEE routes agree on values, flags, typed semantic outcomes and actual operand/output size bounds at sufficient, exact and one-over limits for common boundary cases. Ill-typed calls are rejected before evaluation. | Test (TC-953) |
 | FR-405-AC-7 | The proof-path source contains no `num_bigint` item, no owner `Integer`, `Rational` or `Vec`, no `cfg(kani)` token, no iterator adapter and no data-dependent loop (every loop has a stated constant bound and no operand-dependent `break`, `return` or `?`), and no native body calls `evaluate_ieee`, `compare_ieee` or a `Rational`-based owner helper. | Inspection (code review; no automated step) |
 | FR-405-AC-8 | A counting allocator around the native operations over the boundary grid observes zero allocations (the conversions of Behavior 5 are outside that window), and a host test calls each native operation and comparison. | Test (TC-953) |
 | FR-405-AC-9 | The expected side of every Kani harness shares no function with the native body and not even the bit-pattern decode, and the harness docstring states the outputs it determines (Behavior 19). | Inspection (code review; no automated step) |
@@ -96,7 +98,7 @@ A generated harness for `a + b` over two `float32` operands calls `kani::any::<u
 
 ## Status
 
-Implemented (IR-1446): `src/native_float.rs` (carrier, `evaluate_native_float`, `compare_native_float`), harnesses in `src/native_float/kani_proofs.rs`, tests in `tests/ir1446_native_float.rs`, the host mutants in `scripts/ir1446_native_float_mutants.py` and the harness mutants in `scripts/ir1446_native_float_kani_mutants.py`. Not Done: the table rows below are for IR-1526 (the owner of the refusal seam and of the Kani tractability table) to load, and Behavior 15 is met in this repository by TC-953's evidence record. The verdict or table row per operation and width (TC-953's evidence record has the time, peak memory and harness id of each of the 44 harnesses, three per rounding operation and one per other operation):
+Implemented (IR-1446): `src/native_float.rs` (carrier, `evaluate_native_float`, `compare_native_float`), harnesses in `src/native_float/kani_proofs.rs`, tests in `src/semantic_tests/ir1446_native_float.rs`, the host mutants in `scripts/ir1446_native_float_mutants.py` and the harness mutants in `scripts/ir1446_native_float_kani_mutants.py`. Not Done: the table rows below are for IR-1526 (the owner of the refusal seam and of the Kani tractability table) to load, and Behavior 15 is met in this repository by TC-953's evidence record. The verdict or table row per operation and width (TC-953's evidence record has the time, peak memory and harness id of each of the 44 harnesses, three per rounding operation and one per other operation):
 
 | Operation | Binary32 | Binary64 |
 | --- | --- | --- |
