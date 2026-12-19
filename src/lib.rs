@@ -187,8 +187,8 @@ pub use collection::{
 };
 pub use comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 pub use decimal::{
-    evaluate_decimal, Admitted, Decimal, DecimalLoss, DecimalOperation, DecimalRepresentation,
-    DecimalResult, DecimalType, Placed, Placement, RoundingMode,
+    evaluate_decimal, Decimal, DecimalLoss, DecimalOperation, DecimalRepresentation, DecimalResult,
+    DecimalType, RoundingMode,
 };
 pub use decimal_membership::DecimalMembershipFailure;
 pub use division::{divide, modulo, DivisionMember, DivisionProfile};
@@ -274,9 +274,9 @@ pub use reference::ObjectReference;
 pub(crate) use reservation::{Reservation, ReservationDenied};
 pub use storage::{StorageBox, StorageBudget, StorageLease};
 pub use text::{
-    admit_text, compare_text, text_from_str, EmptyTextBounds, InvalidUtf8, NormalizationForm, Text,
-    TextNotAdmittedCause, TextPayload, TextPayloadError, TextProfile, TextProvenance,
-    TextReservationError, TextType, UNICODE_TEXT_DEFINITION, UNICODE_VERSION,
+    admit_text, compare_bytes, compare_text, text_from_str, EmptyTextBounds, InvalidUtf8,
+    NormalizationForm, Text, TextNotAdmittedCause, TextPayload, TextPayloadError, TextProfile,
+    TextProvenance, TextReservationError, TextType, UNICODE_TEXT_DEFINITION, UNICODE_VERSION,
 };
 /// The native fallible shared owner used by retained Value payload nodes.
 /// Descriptor links carry shared StorageBox owners. This owner offers
