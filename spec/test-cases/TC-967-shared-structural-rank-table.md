@@ -11,8 +11,8 @@ relationships:
 
 ## Description
 
-Verify [FR-389-AC-16 and FR-389-AC-17](../functional/FR-389-carry-admitted-structural-identities.md)
-through the public rank table over `NodeKey`.
+Verify [FR-389-AC-16, FR-389-AC-17 and FR-389-AC-18](../functional/FR-389-carry-admitted-structural-identities.md)
+through the public rank table over `NodeKey` and an external node type.
 
 The work counter adds one unit per tree level visited, per compare call,
 per segment pair compared, per byte of the shorter string in each package or
@@ -68,6 +68,14 @@ bytes.
    comparing ranks of two views does not compile.
 
 8. Build the bounded table at the measured live maximum and one byte below it. Probe an independent equal key and a missing key with a bounded owner. Inject cancellation after comparison begins and assert zero retained storage on failure.
+
+9. In an integration test, implement `RankedNode` for an independent node type
+   with multiple leaf kinds, numeric segments and nested child segments. Build
+   from a root iterator, probe independently constructed equal and missing
+   identities, and verify dense componentwise ordering. Check that table lease
+   bytes remain live until drop, temporary probe storage releases on return,
+   and a denied workspace reservation and the original cancellation cause in
+   each operation leave no newly retained bytes.
 
 ## Expected Results
 

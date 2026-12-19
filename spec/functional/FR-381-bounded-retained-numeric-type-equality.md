@@ -15,31 +15,30 @@ relationships:
 
 When a supplied-admission caller compares two retained Integer intervals or
 two retained Rational domains as type links, `filament-exact` SHALL offer a
-fallible equality operation under that caller's authenticated finite magnitude
-ceiling `B`. This is type equality over both retained domains, separate from
+fallible equality operation under the caller's `Bounds` integer magnitude
+limit `B`. This is type equality over both retained domains, separate from
 [FR-380](./FR-380-bounded-cancellable-numeric-membership.md)'s value membership.
 
 ## Inputs
 
 - Borrowed expected and actual `IntegerInterval` values, or borrowed expected
   and actual `RationalDomain` values, in that order.
-- The original borrowed `Cancel` handle and a finite caller-authenticated
-  maximum magnitude bit length `B`; zero has magnitude length one. The kernel
-  assigns no default and does not derive `B` from one operand or a work budget.
+- The original borrowed `Bounds`, including its `IntegerBits` limit `B` and
+  its cancellation handle. Zero has magnitude length one.
 
 ## Outputs
 
 - Boolean equality of the retained domains without mutating either; or
-- A typed stop distinguishing an operand above `B`, with its side, endpoint,
-  measured bits and `B`, from cancellation with the original `CancelCause`.
+- A typed `Stop::ValueLimit` with `IntegerBits`, exact measured bits and `B`,
+  or `Stop::Cancelled` with the original `CancelCause`.
   Any genuinely reachable checked-size or storage failure has its own typed
   classification and measured request; an allocation-free implementation with
   no fallible native conversion has no such artificial failure.
 
 ## Behavior
 
-1. The kernel SHALL expose separate fallible borrowed operations for Integer
-   interval equality and Rational domain equality. A failed bound or
+1. The kernel SHALL expose `try_eq_bounded(&self, actual: &Self, bounds: &Bounds)
+   -> Result<bool, Stop>` on IntegerInterval and RationalDomain. A failed bound or
    cancellation check SHALL NOT fall through to ordinary `Eq`, return `false`,
    or invoke the bool-only membership helpers.
 2. When endpoint comparison is requested, the kernel SHALL first check every
@@ -48,8 +47,8 @@ ceiling `B`. This is type equality over both retained domains, separate from
    numerator lower, expected numerator upper, expected denominator lower,
    expected denominator upper, actual numerator lower, actual numerator upper,
    actual denominator lower, actual denominator upper for Rational. The first
-   oversized endpoint SHALL produce typed unsupported size naming that exact
-   position and measured bits. The kernel SHALL poll the original `Cancel`
+   oversized endpoint SHALL produce `Stop::ValueLimit` with `IntegerBits`,
+   `bound: B` and `needed: Exact(measured_bits)`. The kernel SHALL poll the original `Cancel`
    before this bound validation, so a pre-cancelled oversized call returns
    cancellation first. Magnitude checking SHALL NOT materialize an absolute
    value, `BigInt`, clone, or radix string.
@@ -80,7 +79,7 @@ ceiling `B`. This is type equality over both retained domains, separate from
 | ID | Criteria | Verification |
 | --- | --- | --- |
 | FR-381-AC-1 | With authenticated B, equal and unequal Integer intervals and Rational domains return the same Boolean equality as independent endpoint arithmetic, including negative, zero, and denominator endpoints, without mutation. Equal spellings or identity of borrowed objects do not substitute for endpoint equality. | Test |
-| FR-381-AC-2 | At B >= 1, every one of the four Integer and eight Rational endpoint positions completes at exact B and returns typed unsupported size when made one bit over B, before endpoint comparison. Two oversized endpoints report the first in the stated expected-before-actual order. At B = 0, even zero (one magnitude bit) is refused at the first expected endpoint. | Test |
+| FR-381-AC-2 | At B >= 1, every one of the four Integer and eight Rational endpoint positions completes at exact B and returns `Stop::ValueLimit` with `IntegerBits`, bound B, and exact magnitude when made one bit over B, before endpoint comparison. Simultaneous oversized endpoints of different bit lengths report the magnitude of the first in the stated expected-before-actual order. At B = 0, even zero (one magnitude bit) is refused at the first expected endpoint. | Test |
 | FR-381-AC-3 | Observed production comparisons use no more than 2L Integer or 4L Rational limb-pair steps, fixed-width work per step, and the measured temporary-storage bound, including inline/Large and 32-bit limb boundaries. Inspection finds no input-sized clone or unbounded fallback. | Test |
 | FR-381-AC-4 | A pre-cancelled original handle stops before bound validation, including when the first endpoint exceeds B; cancellation on a late observed limb step stops before the next step or equality result with the original cause. | Test |
 | FR-381-AC-5 | Source inspection establishes whether production performs native-size conversion or allocation. For each reachable boundary, an executed denial/retry test establishes the typed measured request and retry result. An allocation-free route with no failing conversion has no synthetic resource fixture. | Test |
