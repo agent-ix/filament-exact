@@ -10,6 +10,10 @@ relationships:
 ---
 # TC-909: Bounded exact operations admit workspace before growth
 
+## Description
+
+Verify the operation-specific storage and result bounds of FR-361 and FR-418.
+
 ## Test Procedure
 
 1. Reserve an exact-fit live byte lease, deny the next byte, split, merge and resize reservations, and assert rollback and release on drop. Distinguish capacity and allocation failures from a storage bound.

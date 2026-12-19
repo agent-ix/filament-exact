@@ -53,7 +53,6 @@ fn public_builder_and_inspector_preserve_the_single_typed_representation() {
     ] {
         let declared = ty(kind, Some(bound));
         let value = match build_typed_prestate(&declared, values(&[2, 2, 1]), &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), Some(&mut admitted))
-        .unwrap()
         {
             Outcome::Completed(value) => value,
             other => panic!("prestate refused: {other:?}"),
@@ -63,7 +62,6 @@ fn public_builder_and_inspector_preserve_the_single_typed_representation() {
         };
         let view =
             match inspect_typed_poststate(&declared, &value, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), Some(&mut admitted))
-                .unwrap()
             {
                 Outcome::Completed(view) => view,
                 other => panic!("poststate refused: {other:?}"),
@@ -87,8 +85,7 @@ fn inclusive_counts_use_occurrences_or_retained_members() {
         for count in 1..=5 {
             let input = (0..count).map(i64::from).collect::<Vec<_>>();
             let outcome =
-                build_typed_prestate(&declared, values(&input), &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), Some(&mut admitted))
-                    .unwrap();
+                build_typed_prestate(&declared, values(&input), &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), Some(&mut admitted));
             match (count, outcome) {
                 (
                     1,
@@ -114,14 +111,14 @@ fn inclusive_counts_use_occurrences_or_retained_members() {
     let zero = ty(CollectionKind::Sequence, Some(CardinalityBound::at_most(0)));
     assert!(matches!(
         build_typed_prestate(&zero, vec![], &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), Some(&mut admitted)),
-        Ok(Outcome::Completed(_))
+        Outcome::Completed(_)
     ));
     assert!(matches!(
         build_typed_prestate(&zero, values(&[1]), &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), Some(&mut admitted)),
-        Ok(Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::CardinalityOutOfBound {
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::CardinalityOutOfBound {
             violation: BoundViolation::AboveMaximum,
             ..
-        }))))
+        })))
     ));
     let absent = ty(CollectionKind::Sequence, None);
     let max = ty(
@@ -132,12 +129,12 @@ fn inclusive_counts_use_occurrences_or_retained_members() {
     for declared in [&absent, &max] {
         assert!(matches!(
             build_typed_prestate(declared, values(&[1]), &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), Some(&mut admitted)),
-            Ok(Outcome::Completed(_))
+            Outcome::Completed(_)
         ));
     }
     let set = ty(CollectionKind::OrderedSet, Some(bound));
     assert!(matches!(
         build_typed_prestate(&set, values(&[1, 1, 2, 2, 2]), &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), Some(&mut admitted)),
-        Ok(Outcome::Completed(_))
+        Outcome::Completed(_)
     ));
 }

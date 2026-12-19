@@ -37,7 +37,7 @@ Ordinary equality admits float operands by IEEE numeric equality (QSpec FR-149-A
 | --- | --- | --- |
 | FR-393-AC-1 | At both widths identical NaN patterns compare true; changed payload, sign, signaling bit, signed zero and infinity sign compare false. | Test |
 | FR-393-AC-2 | Float leaves nested in options and collections use the same membership relation, visiting all occurrence pairs after an unequal leaf. | Test |
-| FR-393-AC-3 | Nested comparisons retain the exact walk/test charge vectors and no result-retain charge; denial at either point returns Incomplete with the admitted prefix unchanged. | Test |
+| FR-393-AC-3 | Nested float comparisons use membership identity and preserve bitwise distinction including signed zeros and NaN payloads. Bounded cancellation or workspace refusal stops traversal without a result. | Test |
 | FR-393-AC-4 | Wrong width and wrong value kind preserve typed membership refusals; ordinary equality plans direct and nested float operands (QSpec FR-149-AC-25). | Test |
 
 ## Dependencies

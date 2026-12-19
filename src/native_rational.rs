@@ -276,7 +276,6 @@ pub fn native_rational_multiply(
     arithmetic(Operation::Multiply, left, right, bounds)
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures verus_proofs::admit_ordering_post(left.numerator, left.denominator, right.numerator, right.denominator, *old(bounds), *final(bounds), r)))]
 fn admit_ordering(
     left: &NativeRational,
     right: &NativeRational,

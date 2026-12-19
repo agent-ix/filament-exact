@@ -97,6 +97,20 @@ impl<T> Worklist<T> {
     }
 }
 
+impl<T> core::ops::Deref for Worklist<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+
+impl<T> core::ops::DerefMut for Worklist<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.entries
+    }
+}
+
 impl core::ops::Deref for SortedIndices {
     type Target = [usize];
 
@@ -123,6 +137,10 @@ impl<'a, E> Funding<'a, E> {
         self.storage = Some(storage.clone());
     }
 
+    pub(crate) fn precision_ceiling(&self, requested: u64) -> u64 {
+        self.storage.as_ref().map_or(requested, |storage| requested.min(storage.bound().saturating_mul(8)).max(1))
+    }
+
     pub(crate) fn workspace(
         &self,
         count: usize,
@@ -133,6 +151,9 @@ impl<'a, E> Funding<'a, E> {
             .ok_or(IdentityCopyError::Capacity {
                 requested: usize::MAX,
             })?;
+        if bytes > isize::MAX as usize {
+            return Err(IdentityCopyError::Capacity { requested: bytes });
+        }
         let Some(storage) = &self.storage else {
             return Ok(None);
         };
@@ -190,21 +211,13 @@ impl<'a, E> Funding<'a, E> {
         let (_, growth) =
             push_plan::<T>(pending.entries.len(), pending.entries.capacity()).map_err(retype)?;
         if let Some(capacity) = growth {
-            let bytes = array_bytes::<T>(capacity).map_err(retype)?;
-            if let Some(lease) = &mut pending.lease {
-                let bytes = u64::try_from(bytes)
-                    .map_err(|_| IdentityCopyError::Capacity { requested: bytes })?;
-                lease.resize(bytes).map_err(|stop| match stop {
-                    crate::Stop::Physical(cause) => IdentityCopyError::Storage(cause),
-                    crate::Stop::ValueLimit { .. }
-                    | crate::Stop::Cancelled { .. }
-                    | crate::Stop::Semantic(_) => {
-                        unreachable!("storage budget returns only a physical stop")
-                    }
-                })?;
-            } else {
-                pending.lease = self.workspace(capacity, core::mem::size_of::<T>())?;
-            }
+            // The old allocation remains live during the pollable move.
+            let lease = self.workspace(capacity, core::mem::size_of::<T>())?;
+            self.prepare_push(&mut pending.entries)?;
+            pending.lease = lease;
+            pending.entries.push(value);
+            self.wrote();
+            return Ok(());
         }
         self.push(&mut pending.entries, value)
     }
@@ -478,9 +491,24 @@ impl<'a, E> Funding<'a, E> {
         if !(self.native)(bytes) {
             return Err(IdentityCopyError::Allocation { requested: bytes });
         }
-        values
-            .try_reserve_exact(capacity - values.len())
-            .map_err(|_| IdentityCopyError::Allocation { requested: bytes })
+        if self.storage.is_none() || values.is_empty() {
+            return values
+                .try_reserve_exact(capacity - values.len())
+                .map_err(|_| IdentityCopyError::Allocation { requested: bytes });
+        }
+        // Allocate before taking the old vector. Moving one element per poll
+        // avoids an allocator's opaque bulk reallocation of initialized values.
+        let mut replacement = Vec::new();
+        replacement.try_reserve_exact(capacity)
+            .map_err(|_| IdentityCopyError::Allocation { requested: bytes })?;
+        let previous = core::mem::take(values);
+        for value in previous {
+            self.poll()?;
+            replacement.push(value);
+        }
+        *values = replacement;
+        Ok(())
+
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
@@ -496,6 +524,15 @@ impl<'a, E> Funding<'a, E> {
             self.reserve(&mut values, initialized_len)?;
         }
         Ok(values)
+    }
+
+    pub(crate) fn worklist_with_capacity<T>(
+        &mut self,
+        count: usize,
+    ) -> Result<Worklist<T>, ValueFundingError<E>> {
+        let lease = self.workspace(count, core::mem::size_of::<T>())?;
+        let entries = self.vector(ValueRetention::Temporary, count)?;
+        Ok(Worklist { entries, lease })
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
@@ -573,7 +610,7 @@ impl<'a, E> Funding<'a, E> {
         native_trace::step_end();
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-419-AC-4")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-419-AC-1")]
     pub(crate) fn prepare_push<T>(
         &mut self,
         values: &mut Vec<T>,
@@ -695,13 +732,13 @@ impl<E> crate::Reservation for NumericReservation<'_, '_, E> {
         bytes: usize,
     ) -> Result<Option<crate::StorageLease>, crate::ReservationDenied> {
         let result = (|| {
-            self.funding.block(bytes)?;
             let Some(storage) = &self.funding.storage else {
+                self.funding.block(bytes)?;
                 return Ok(None);
             };
             let requested = u64::try_from(bytes)
                 .map_err(|_| IdentityCopyError::Capacity { requested: bytes })?;
-            storage
+            let lease = storage
                 .reserve(requested)
                 .map(Some)
                 .map_err(|stop| match stop {
@@ -711,7 +748,9 @@ impl<E> crate::Reservation for NumericReservation<'_, '_, E> {
                     | crate::Stop::Semantic(_) => {
                         unreachable!("storage budget returns only a physical stop")
                     }
-                })
+                })?;
+            self.funding.block(bytes)?;
+            Ok(lease)
         })();
         match result {
             Ok(lease) => Ok(lease),
@@ -881,8 +920,7 @@ mod tests {
         assert!(left > right);
     }
 
-    #[trace("FR-419-AC-8")]
-    #[trace("FR-419-AC-4")]
+    #[trace("FR-419-AC-1")]
     #[test]
     fn push_checks_count_and_layout_before_its_first_event() {
         // A full vector whose doubled count overflows, and one whose doubled
@@ -967,7 +1005,7 @@ pub(crate) mod native_trace {
 
 /// The bytes of one new element and the doubled capacity when the vector is
 /// full, with count and layout checked before any funding event.
-#[implements("FR-419-AC-4")]
+#[implements("FR-419-AC-1")]
 fn push_plan<T>(
     len: usize,
     capacity: usize,

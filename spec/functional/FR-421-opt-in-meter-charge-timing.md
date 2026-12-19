@@ -25,4 +25,8 @@ Kernel operations SHALL poll their shared cancellation handle at entry and withi
 | --- | --- | --- |
 | FR-421-AC-1 | A cancellation injected after entry at the configured limit stops integer limb arithmetic, multiplication, GCD and division, power sizing and construction, decimal scaling, text normalization and copying, collection formation and sorting, and equality traversal. | Test |
 | FR-421-AC-2 | Request and deadline cancellation retain the observed cause and leave no partial result or temporary storage reservation. | Test |
-| FR-421-AC-3 | The loop inventory establishes a bounded polling stride in each family, and the maximum observed poll gap at default limits is recorded. | Inspection and measurement |
+| FR-421-AC-3 | The loop inventory establishes a bounded polling stride in each family, and the maximum observed gap at explicit supplied fixture limits is recorded. The harness accepts the externally supplied limits for QSL-4941's production-default rerun. | Inspection and measurement |
+
+## Dependencies
+
+FR-359 owns the cancellation handle. Production-default fixture values and the rerun at those values are tracked in QSL-4941. TC-969 verifies the reusable fixture-limit harness.

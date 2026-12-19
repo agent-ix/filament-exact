@@ -45,8 +45,7 @@ fn public_cardinality_query_is_inclusive_and_agrees_with_admission() {
             values,
             &mut Bounds::new(limits(), filament_exact::Cancel::new()),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
-        )
-        .unwrap();
+        );
         match expected {
             None => assert!(matches!(result, Outcome::Completed(_))),
             Some(violation) => assert!(

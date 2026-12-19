@@ -342,7 +342,7 @@ fn admitted(profile: TextProfile, text: &str) -> filament_exact::Text {
 /// operator and the amounts of the first operator's charges (the charges
 /// do not depend on the operator).
 #[test]
-#[trace("TC-949", "FR-401-AC-5", "FR-401-AC-6")]
+#[trace("TC-949", "FR-401-AC-5")]
 fn order_matches_the_shipped_compare() {
     let texts = inputs();
     for form in FORMS {

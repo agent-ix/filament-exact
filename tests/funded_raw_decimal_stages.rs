@@ -463,7 +463,7 @@ impl Stage {
                 false
             }
             Self::Representation(value) => {
-                value.to_rational_with_funding(before)?;
+                let _result = value.to_rational_with_funding(&filament_exact::Bounds::new(filament_exact::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: 4096, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), before)?;
                 false
             }
             Self::IntegerTarget(value) => {
@@ -733,8 +733,8 @@ fn decimal_representation_conversion_preserves_authored_scale_and_reduced_value(
     ] {
         let representation = DecimalRepresentation::new(n(coefficient), scale);
         let result = representation
-            .to_rational_with_funding(&mut permit)
-            .unwrap();
+            .to_rational_with_funding(&filament_exact::Bounds::new(filament_exact::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: 4096, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut permit)
+            .unwrap().unwrap();
         assert_eq!(result, expected);
         assert_eq!(
             representation
@@ -765,8 +765,8 @@ fn decimal_representation_conversion_preserves_authored_scale_and_reduced_value(
     }
     let representation = DecimalRepresentation::new(n(1), u32::MAX);
     assert_eq!(
-        representation.to_rational_with_funding(&mut |_| Err("pre-existing stop")),
-        Err(ValueFundingError::Policy("pre-existing stop"))
+        representation.to_rational_with_funding(&filament_exact::Bounds::new(filament_exact::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: 4096, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut |_| Err("pre-existing stop")),
+        Ok(Err(filament_exact::Stop::ValueLimit { limit: filament_exact::LimitKind::ScaleExpansion, bound: 4096, needed: filament_exact::Needed::Exact(u64::from(u32::MAX)) }))
     );
 }
 

@@ -754,6 +754,7 @@ impl Integer {
         bounds.poll()?;
         bounds.check(LimitKind::IntegerBits, self.magnitude_bits())?;
         bounds.check(LimitKind::IntegerBits, exponent.magnitude_bits())?;
+        bounds.check(LimitKind::ValueOccurrences, 1)?;
         let trivial = if exponent.is_zero() {
             Some(Self::one())
         } else {
@@ -796,39 +797,35 @@ impl Integer {
         }
 
         let mut reservation = crate::reservation::BoundedReservation::new(bounds, storage);
-        if upper > maximum {
-            // At this point exponent and base size are admitted and the lower
-            // bound fits. The interval's lower/upper mantissas need precision
-            // no greater than the bound plus one to decide which side of the
-            // semantic limit the result lies.
-            let maximum_precision = bounds.limits().integer_bits.saturating_add(1);
-            let mut precision = maximum_precision.min(64);
-            loop {
-                let calculated = power_size_bracket(self, exponent, precision, &mut reservation);
-                let (low, high) = reservation.finish(calculated)?;
-                if low > maximum {
-                    bounds.check_needed(
-                        LimitKind::IntegerBits,
-                        if low == high {
-                            Needed::from_size(low)
-                        } else {
-                            u64::try_from(low).map_or(Needed::Unrepresentable, Needed::AtLeast)
-                        },
-                    )?;
-                }
-                if high <= maximum {
-                    break;
-                }
-                if precision == maximum_precision {
-                    return Err(crate::Stop::Physical(crate::PhysicalStop::Capacity {
-                        requested: Needed::Unrepresentable,
-                    }));
-                }
-                precision = precision.saturating_mul(2).min(maximum_precision);
+        if upper <= maximum {
+            let result = self.pow_reserved(exponent, &mut reservation);
+            let result = reservation.finish(result)?;
+            bounds.check(LimitKind::IntegerBits, result.magnitude_bits())?;
+            return Ok(result);
+        }
+
+        // The cheap bracket straddles the semantic limit. Build only fitting
+        // prefixes. A multiplication whose bit bracket straddles the limit is
+        // sized by comparison with the largest fitting magnitude divided by
+        // the other factor, so an over-bound product is never constructed.
+        let base = self.abs_reserved(&mut reservation);
+        let base = reservation.finish(base)?;
+        let mut result = Self::one();
+        let exponent_limbs = exponent.magnitude();
+        for bit in (0..exponent.magnitude_bits()).rev() {
+            bounds.poll()?;
+            result = capped_positive_product(&result, &result, bounds, &mut reservation)?;
+            let at = usize::try_from(bit / 32).map_err(|_| crate::Stop::Physical(crate::PhysicalStop::Capacity {
+                requested: Needed::Unrepresentable,
+            }))?;
+            if exponent_limbs.as_slice()[at] & (1_u32 << (bit % 32)) != 0 {
+                result = capped_positive_product(&result, &base, bounds, &mut reservation)?;
             }
         }
-        let result = self.pow_reserved(exponent, &mut reservation);
-        let result = reservation.finish(result)?;
+        if self.is_negative() && !exponent.is_even() {
+            let negative = Self::zero().sub_reserved(&result, &mut reservation);
+            result = reservation.finish(negative)?;
+        }
         bounds.check(LimitKind::IntegerBits, result.magnitude_bits())?;
         Ok(result)
     }
@@ -846,100 +843,72 @@ impl Integer {
     }
 }
 
-/// The shared-shift interval for a nontrivial power. Every intermediate
-/// mantissa is rounded outward when its bit width exceeds the selected
-/// precision, which was admitted from the result bit bracket.
-fn power_size_bracket(
-    base: &Integer,
-    exponent: &Integer,
-    precision: u64,
-    reservation: &mut (impl Reservation + ?Sized),
-) -> Result<(u128, u128), IntegerReserveError> {
-    let base = base.abs_reserved(reservation)?;
-    let mut lower = Integer::one();
-    let mut upper = Integer::one();
-    let mut shift = 0_u128;
-    let mantissa = exponent.magnitude();
-    for bit in (0..exponent.magnitude_bits()).rev() {
-        reservation.poll()?;
-        lower = lower.mul_reserved(&lower, reservation)?;
-        upper = upper.mul_reserved(&upper, reservation)?;
-        shift *= 2;
-        truncate_interval(&mut lower, &mut upper, &mut shift, precision, reservation)?;
-        let at = usize::try_from(bit / 32).map_err(|_| IntegerReserveError::Allocation {
-            requested: usize::MAX,
-        })?;
-        if mantissa.as_slice()[at] & (1 << (bit % 32)) != 0 {
-            lower = lower.mul_reserved(&base, reservation)?;
-            upper = upper.mul_reserved(&base, reservation)?;
-            truncate_interval(&mut lower, &mut upper, &mut shift, precision, reservation)?;
-        }
-    }
-    Ok((
-        if lower.is_zero() {
-            0
+/// Multiply positive, admitted factors only after proving the product fits.
+fn capped_positive_product(
+    left: &Integer,
+    right: &Integer,
+    bounds: &crate::Bounds,
+    reservation: &mut crate::reservation::BoundedReservation<'_>,
+) -> Result<Integer, crate::Stop> {
+    use crate::{LimitKind, Needed, Stop};
+    bounds.poll()?;
+    let upper = u128::from(left.magnitude_bits()) + u128::from(right.magnitude_bits());
+    let maximum = bounds.limits().integer_bits;
+    let lower = upper - 1;
+    bounds.check_needed(LimitKind::IntegerBits, u64::try_from(lower).map_or(Needed::Unrepresentable, Needed::AtLeast))?;
+    if upper > u128::from(maximum) {
+        // At most a one-bit ambiguity remains. For inline operands avoid
+        // allocating a threshold or forming a product even in this case.
+        let fits = if maximum <= 128 {
+            if let (Some(left), Some(right)) = (left.native(), right.native()) {
+                let mask = u128::MAX >> (128 - maximum);
+                left.unsigned_abs() <= mask / right.unsigned_abs()
+            } else {
+                fits_large_product(left, right, maximum, reservation)?
+            }
         } else {
-            u128::from(lower.magnitude_bits()) + shift
-        },
-        u128::from(upper.magnitude_bits()) + shift,
-    ))
+            fits_large_product(left, right, maximum, reservation)?
+        };
+        if !fits {
+            return Err(Stop::ValueLimit {
+                limit: LimitKind::IntegerBits,
+                bound: maximum,
+                needed: maximum.checked_add(1).map_or(Needed::Unrepresentable, Needed::AtLeast),
+            });
+        }
+    }
+    let product = left.mul_reserved(right, reservation);
+    reservation.finish(product)
 }
 
-fn truncate_interval(
-    lower: &mut Integer,
-    upper: &mut Integer,
-    shift: &mut u128,
-    precision: u64,
-    reservation: &mut (impl Reservation + ?Sized),
-) -> Result<(), IntegerReserveError> {
-    let excess = upper.magnitude_bits().saturating_sub(precision);
-    if excess > 0 {
-        *lower = shifted_mantissa(lower, excess, false, reservation)?;
-        *upper = shifted_mantissa(upper, excess, true, reservation)?;
-        *shift += u128::from(excess);
+fn fits_large_product(
+    left: &Integer,
+    right: &Integer,
+    maximum: u64,
+    reservation: &mut crate::reservation::BoundedReservation<'_>,
+) -> Result<bool, crate::Stop> {
+    let count = usize::try_from(maximum.div_ceil(32)).map_err(|_| crate::Stop::Physical(crate::PhysicalStop::Capacity {
+        requested: crate::Needed::Unrepresentable,
+    }))?;
+    let block = limb_block(count, reservation);
+    let mut block = reservation.finish(block)?;
+    for limb in block.iter_mut() {
+        let poll = reservation.poll().map_err(|_| IntegerReserveError::Denied);
+        reservation.finish(poll)?;
+        *limb = u32::MAX;
     }
-    Ok(())
-}
-
-/// A right shift of a positive mantissa, rounded up when needed for the upper
-/// endpoint. Work and copying are bounded by the admitted input width.
-fn shifted_mantissa(
-    value: &Integer,
-    shift: u64,
-    ceil: bool,
-    reservation: &mut (impl Reservation + ?Sized),
-) -> Result<Integer, IntegerReserveError> {
-    let magnitude = value.magnitude();
-    let limbs = magnitude.as_slice();
-    let whole = usize::try_from(shift / 32)
-        .map_err(|_| IntegerReserveError::Allocation {
-            requested: usize::MAX,
-        })?
-        .min(limbs.len());
-    let rem = (shift % 32) as u32;
-    let mut discarded = false;
-    if ceil {
-        for limb in &limbs[..whole] {
-            reservation.poll()?;
-            discarded |= *limb != 0;
-        }
-        if rem != 0 && whole < limbs.len() {
-            discarded |= limbs[whole] & ((1_u32 << rem) - 1) != 0;
-        }
+    let remainder = maximum % 32;
+    if remainder != 0 {
+        *block.last_mut().expect("positive bit bound") = u32::MAX >> (32 - remainder);
     }
-    let count = limbs.len() - whole;
-    let mut out = limb_block(count.saturating_add(1), reservation)?;
-    for (at, slot) in out[..count].iter_mut().enumerate() {
-        reservation.poll()?;
-        *slot = limbs[whole + at] >> rem;
-        if rem != 0 {
-            *slot |= limbs.get(whole + at + 1).copied().unwrap_or(0) << (32 - rem);
-        }
-    }
-    if discarded {
-        add_carry(&mut out, 1, reservation)?;
-    }
-    Integer::from_limbs(false, out, reservation)
+    let mask = Integer::from_limbs(false, block, reservation);
+    let mask = reservation.finish(mask)?;
+    let divided = mask.div_mod_floor_reserved(NonZeroInteger::from_proven_nonzero(right), reservation);
+    let (quotient, _) = reservation.finish(divided)?;
+    let left = left.magnitude();
+    let quotient = quotient.magnitude();
+    let order = compare_magnitudes_reserved(left.as_slice(), quotient.as_slice(), reservation);
+    Ok(!reservation.finish(order)?.is_gt())
 }
 
 impl Integer {

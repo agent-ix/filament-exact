@@ -28,3 +28,7 @@ The kernel SHALL accept immutable shared bounds and SHALL report operation failu
 | FR-359-AC-4 | Exact, lower-bound and unrepresentable sizes retain their distinction; the four stop categories and nested causes remain distinct through the operation boundary. | Test |
 | FR-359-AC-5 | Simultaneously decidable failures follow the operation's documented order. | Test |
 | FR-359-AC-6 | Public exports contain no work-pricing, admission-count, ordered-charge, or cumulative-accounting interfaces. | Inspection |
+
+## Dependencies
+
+The caller supplies bounds; FR-368 defines the closed value-limit vocabulary, FR-418 live storage, and FR-421 cancellation.

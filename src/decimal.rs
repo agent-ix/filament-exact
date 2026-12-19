@@ -154,27 +154,39 @@ impl DecimalRepresentation {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Rational, crate::Stop> {
-        bounds.poll()?;
-        bounds.check(LimitKind::ScaleExpansion, u64::from(self.scale))?;
-        bounds.check(LimitKind::IntegerBits, self.coefficient.magnitude_bits())?;
-        let mut reservation = crate::reservation::BoundedReservation::new(bounds, storage);
-        let denominator = Integer::from(10_i64)
-            .pow_reserved(&Integer::from(u64::from(self.scale)), &mut reservation);
-        let denominator = reservation.finish(denominator)?;
-        let result = Rational::new_reserved(&self.coefficient, &denominator, &mut reservation);
-        let result = reservation.finish_rational(result)?;
-        bounds.check(LimitKind::IntegerBits, result.max_part_bits())?;
-        Ok(result)
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split(self.to_rational_bounded_funded(bounds, funding))
+        })
     }
 
-    /// Convert the authored pair to its reduced exact value with caller funding.
-    /// The caller retains its original scale/arithmetic/retention charges.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    /// Convert the authored pair through the same bounded owner, preserving the original storage callback error.
+    #[implements("FR-418-AC-19")]
     pub fn to_rational_with_funding<E>(
         &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
         before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Rational, crate::ValueFundingError<E>> {
-        self.to_rational_funded(&mut crate::value_funding::Funding::new(before))
+    ) -> Result<Result<Rational, crate::Stop>, crate::ValueFundingError<E>> {
+        let mut funding = crate::value_funding::Funding::new(before);
+        funding.storage(storage);
+        funding.observe(bounds.cancel().clone());
+        crate::scalar_funding::split(self.to_rational_bounded_funded(bounds, &mut funding))
+    }
+
+    pub(crate) fn to_rational_bounded_funded<E>(
+        &self,
+        bounds: &crate::Bounds,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Rational, crate::scalar_funding::Failure<E>> {
+        bounds.poll()?;
+        bounds.check(LimitKind::IntegerBits, self.coefficient.magnitude_bits())?;
+        bounds.check(LimitKind::ValueOccurrences, 1)?;
+        bounds.check(LimitKind::ScaleExpansion, u64::from(self.scale))?;
+        bounds.check(LimitKind::DecimalDigits, self.coefficient.decimal_digits_funded(funding)?)?;
+        let result = self.to_rational_funded(funding)?;
+        bounds.poll()?;
+        bounds.check(LimitKind::IntegerBits, result.max_part_bits())?;
+        Ok(result)
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
@@ -517,8 +529,8 @@ impl DecimalLoss {
         let needed =
             u64::try_from(lower).map_or(crate::Needed::Unrepresentable, crate::Needed::AtLeast);
         bounds.check_needed(LimitKind::IntegerBits, needed)?;
-        let fives = Integer::from(5_i64).pow(&Integer::from(self.exact.fives), bounds, storage)?;
-        let twos = Integer::from(2_i64).pow(&Integer::from(self.exact.twos), bounds, storage)?;
+        let fives = if self.exact.fives == 0 { Integer::one() } else { Integer::from(5_i64).pow(&Integer::from(self.exact.fives), bounds, storage)? };
+        let twos = if self.exact.twos == 0 { Integer::one() } else { Integer::from(2_i64).pow(&Integer::from(self.exact.twos), bounds, storage)? };
         let mut reservation = crate::reservation::BoundedReservation::new(bounds, storage);
         let part = self.exact.cofactor.mul_reserved(&fives, &mut reservation);
         let part = reservation.finish(part)?;

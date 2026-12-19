@@ -68,3 +68,7 @@ Entry cancellation is polled before bounded computation. Independently establish
 | Equality | Operand occurrences, admitted payload and type graph traversal, pending comparison workspace, leaf checks and iterative pair traversal, Boolean publication. |
 
 Cancellation and physical admission failures can interrupt any reached size-dependent step. A result that cannot yet be computed has no precedence over those failures.
+
+## Dependencies
+
+FR-359 defines semantic bounds and typed stops; FR-419 specifies storage request order; FR-421 specifies shared cancellation. The owner routes through TC-909 and TC-969.

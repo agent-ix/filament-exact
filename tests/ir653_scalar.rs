@@ -3,6 +3,7 @@
 
 use core::num::NonZeroU64;
 use core::str::FromStr;
+use ix_trace_rs::trace;
 
 use filament_exact::{
     evaluate_boolean, evaluate_integer_arithmetic, evaluate_rational_arithmetic, order_numbers,
@@ -58,7 +59,7 @@ fn completed_integer(operation: IntegerArithmetic<'_>) -> Integer {
     .expect("unbounded integer arithmetic completes")
 }
 
-/// Trace: FR-362-AC-1
+#[trace("FR-362-AC-1", "TC-910")]
 #[test]
 fn integer_arithmetic_matches_checked_i128_oracle() {
     let values = samples();
@@ -89,7 +90,7 @@ fn integer_arithmetic_matches_checked_i128_oracle() {
     }
 }
 
-/// Trace: FR-362-AC-2
+#[trace("FR-362-AC-2", "TC-910")]
 #[test]
 fn integer_arithmetic_retains_results_beyond_i128() {
     let maximum = Integer::from(i128::MAX);
@@ -122,7 +123,7 @@ fn rational_parts(value: Rational) -> (Integer, Integer) {
     (value.numerator().clone(), value.denominator().clone())
 }
 
-/// Trace: FR-362-AC-3
+#[trace("FR-362-AC-3", "TC-910")]
 #[test]
 fn rational_arithmetic_matches_reduced_fraction_oracle() {
     let mut state = 0x7f4a_7c15_u64;
@@ -218,7 +219,7 @@ fn rational_arithmetic_matches_reduced_fraction_oracle() {
     );
 }
 
-/// Trace: FR-362-AC-4
+#[trace("FR-362-AC-4", "TC-910")]
 #[test]
 fn integer_and_rational_ordering_match_checked_oracle() {
     let values = samples();

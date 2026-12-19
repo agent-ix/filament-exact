@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Public scalar boundary and direct atom evidence for IR-673.
 
-use std::num::NonZeroU64;
+use ix_trace_rs::trace;
 
 use filament_exact::{
     evaluate_integer_arithmetic as integer_op, evaluate_rational_arithmetic as rational_op,
@@ -43,7 +43,7 @@ fn domain(a: i64, b: i64, c: i64, d: i64) -> RationalDomain {
     RationalDomain::new(interval(a, b), interval(c, d)).unwrap()
 }
 
-/// Trace: TC-910, FR-362-AC-12
+#[trace("FR-362-AC-12", "TC-910")]
 #[test]
 fn rational_constructor_reduces_sign_and_zero() {
     for (a, b, c, d) in [
@@ -58,7 +58,7 @@ fn rational_constructor_reduces_sign_and_zero() {
     }
 }
 
-/// Trace: TC-910, FR-362-AC-13
+#[trace("FR-362-AC-13", "TC-910")]
 #[test]
 fn rational_domain_refuses_denominator_outside_interval() {
     let target = domain(0, 1, 1, 2);

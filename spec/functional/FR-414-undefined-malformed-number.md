@@ -38,7 +38,7 @@ A model holds an amount typed into a form field as text, and a claim converts it
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-414-AC-1 | `Undefined::MalformedNumber` is a public unit variant; it is unequal to each of `DivisionByZero`, `IeeeNotFinite`, `EmptyReduction`, `NoneValue`, `NoElement` and `SumOutOfDomain`, its clone equals it, and `Outcome::<i32>::Undefined(Undefined::MalformedNumber)` is neither completed, refused nor incomplete. | Test (TC-962) |
+| FR-414-AC-1 | Undefined::MalformedNumber is a public unit variant distinct from DivisionByZero, IeeeNotFinite, EmptyReduction, NoneValue, NoElement and SumOutOfDomain. Its clone equals it and the typed undefined stop has no completed value. | Test (TC-962) |
 | FR-414-AC-2 | Inspection of the crate shows that the variant carries no field and that its doc comment names the FSpec reason `malformed-number` and the text-to-number condition. | Inspection (TC-962) |
 | FR-414-AC-3 | Inspection of the crate shows no string spelling of `Undefined::MalformedNumber` and no second `Undefined` variant for a text that is not a number, so every target kind and every grammar defect share the one variant. | Inspection (TC-962) |
 

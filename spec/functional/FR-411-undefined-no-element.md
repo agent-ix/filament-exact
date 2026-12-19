@@ -40,7 +40,7 @@ An evaluator runs an unlinked body directly in the kernel, which proves no index
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-411-AC-1 | `Undefined::NoElement` is a public unit variant; it is unequal to each of `DivisionByZero`, `IeeeNotFinite`, `EmptyReduction`, `NoneValue` and `SumOutOfDomain`, its clone equals it, and `Outcome::<i32>::Undefined(Undefined::NoElement)` is neither completed, refused nor incomplete. | Test (TC-959) |
+| FR-411-AC-1 | Undefined::NoElement is a public unit variant distinct from DivisionByZero, IeeeNotFinite, EmptyReduction, NoneValue and SumOutOfDomain. Its clone equals it and Outcome::Stopped(Stop::Semantic(SemanticStop::Undefined(NoElement))) has no completed value. | Test (TC-959) |
 | FR-411-AC-2 | Inspection of the crate shows that no kernel function returns `Undefined::NoElement`, that the variant carries no field, and that its doc comment names the FSpec reason `no-element` and the direct-kernel-evaluation condition. | Inspection (TC-959) |
 | FR-411-AC-3 | Inspection of the crate shows no string spelling of `Undefined::NoElement` and no second `Undefined` variant for an index read, so an out-of-range sequence index, an out-of-range ordered-set index and an absent map key share the one variant. | Inspection (TC-959) |
 

@@ -254,7 +254,7 @@ impl Drop for UnionValue {
     fn drop(&mut self) {
         enqueue_children(
             &mut self.drop_frame,
-            ValueChildren::Values(core::mem::take(&mut self.payload)),
+            ValueChildren::Values(core::mem::take(&mut self.payload), None),
         );
     }
 }
@@ -668,8 +668,8 @@ impl ValueType {
             Value(&'a ValueType, &'a Value),
             Entries(&'a MapType, &'a [(Value, Value)], usize, bool),
         }
-        let mut tasks = Vec::new();
-        funding.push(&mut tasks, Task::Value(self, value))?;
+        let mut tasks = crate::value_funding::Worklist::new();
+        funding.push_pending(&mut tasks, Task::Value(self, value))?;
         while !tasks.is_empty() {
             funding.poll()?;
             match tasks.pop() {
@@ -687,14 +687,14 @@ impl ValueType {
                             return Ok(false);
                         }
                         funding
-                            .push(&mut tasks, Task::Entries(declared, map.entries(), 0, false))?;
+                            .push_pending(&mut tasks, Task::Entries(declared, map.entries(), 0, false))?;
                     } else if !declared.admits_leaf_funded(value, funding)? {
                         return Ok(false);
                     }
                 }
                 Some(Task::Entries(declared, entries, at, mapped)) => {
                     if let Some((key, value)) = entries.get(at) {
-                        funding.push(
+                        funding.push_pending(
                             &mut tasks,
                             Task::Entries(
                                 declared,
@@ -703,7 +703,7 @@ impl ValueType {
                                 !mapped,
                             ),
                         )?;
-                        funding.push(
+                        funding.push_pending(
                             &mut tasks,
                             Task::Value(
                                 if mapped {
@@ -938,6 +938,19 @@ impl Clone for Value {
 
 impl Value {
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
+    /// Owned leaf payloads whose native copy does not carry its own lease.
+    pub(crate) fn unleased_copy_bytes(&self) -> usize {
+        match self {
+            Self::String(value) => value.len(),
+            Self::Bytes(value) => value.len(),
+            Self::JsonObject(value) => value.retained_bytes(),
+            Self::ClockReference(value) => value.retained_bytes(),
+            Self::Enum(value) => value.variant().retained_bytes(),
+            Self::Reference(value) => value.retained_bytes(),
+            _ => 0,
+        }
+    }
+
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -959,8 +972,10 @@ impl Value {
             )?),
             Self::Bytes(value) => {
                 let mut copied = funding.vector(crate::ValueRetention::Kept, value.len())?;
-                funding.poll()?;
-                copied.extend_from_slice(value);
+                for chunk in value.chunks(256) {
+                    funding.poll()?;
+                    copied.extend_from_slice(chunk);
+                }
                 Self::Bytes(copied)
             }
             Self::JsonObject(value) => Self::JsonObject(value.copy_funded(funding)?),
@@ -1351,9 +1366,9 @@ pub(crate) enum ValueChildren {
     #[default]
     Empty,
     Single(Option<Value>),
-    Values(Vec<Value>),
+    Values(Vec<Value>, Option<crate::StorageLease>),
     Slots(Vec<FieldValue>),
-    Entries(Vec<(Value, Value)>, Option<Value>),
+    Entries(Vec<(Value, Value)>, Option<Value>, Option<crate::StorageLease>),
 }
 
 impl crate::drop_queue::PendingDrop for ValueChildren {
@@ -1363,14 +1378,14 @@ impl crate::drop_queue::PendingDrop for ValueChildren {
         match self {
             Self::Empty => None,
             Self::Single(value) => value.take(),
-            Self::Values(values) => values.pop(),
+            Self::Values(values, _) => values.pop(),
             Self::Slots(slots) => loop {
                 match slots.pop()? {
                     FieldValue::Present(value) => break Some(value),
                     FieldValue::Absent | FieldValue::Null => {}
                 }
             },
-            Self::Entries(entries, pending) => {
+            Self::Entries(entries, pending, _) => {
                 if let Some(value) = pending.take() {
                     return Some(value);
                 }
@@ -1433,12 +1448,22 @@ pub(crate) fn value_arc_funded<T: FramedValue, E>(
         crate::ValueRetention::Kept,
         core::mem::size_of::<crate::drop_queue::DropFrame<ValueChildren>>(),
     )?;
+    let frame_lease = funding.workspace(1, core::mem::size_of::<crate::drop_queue::DropFrame<ValueChildren>>())?;
     let frame = funding.boxed(crate::drop_queue::DropFrame {
         pending: ValueChildren::Empty,
         next: None,
+        storage: frame_lease,
     })?;
     *value.frame() = Some(frame);
     funding.poll()?;
+    let arc_lease = funding.workspace(1, layout.size())?;
+    if let Some(arc_lease) = arc_lease {
+        let frame_storage = &mut value.frame().as_mut().expect("frame allocated").storage;
+        match frame_storage {
+            Some(lease) => lease.merge(arc_lease).expect("same storage owner"),
+            None => *frame_storage = Some(arc_lease),
+        }
+    }
     funding.block(layout.size())?;
     ValueArc::try_new(value).map_err(|_| crate::IdentityCopyError::Allocation {
         requested: layout.size(),
@@ -3398,7 +3423,6 @@ mod tests {
             &mut meter,
             &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
-        .expect("every member is admitted")
         .completed()
         .expect("the set forms");
         let Value::Collection(set) = value else {

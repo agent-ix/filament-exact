@@ -448,7 +448,7 @@ pub(crate) fn plan_pairs_funded<E>(
                         map_entry_matches_funded(l.entries(), r.entries(), relation, funding)?;
                     if let Some(matches) = matches {
                         for (left_key, left_value, right_key, right_value) in
-                            matches.into_iter().rev()
+                            matches.iter().copied().rev()
                         {
                             funding.push_pending(
                                 &mut pending,
@@ -515,7 +515,7 @@ fn map_entry_matches_funded<'a, E>(
     right: &'a [(Value, Value)],
     relation: LeafRelation,
     funding: &mut Funding<'_, E>,
-) -> Result<Option<Vec<MapEntryMatch<'a>>>, Failure<E>> {
+) -> Result<Option<crate::value_funding::Worklist<MapEntryMatch<'a>>>, Failure<E>> {
     let invariant = || {
         Failure::Semantic(Stop::Semantic(crate::SemanticStop::Refused(
             Refusal::CheckedInvariant {
@@ -531,7 +531,7 @@ fn map_entry_matches_funded<'a, E>(
     };
     let left_order = sort(left, funding)?;
     let right_order = sort(right, funding)?;
-    let mut matches = Vec::new();
+    let mut matches = funding.worklist_with_capacity(left.len())?;
     for (l, r) in left_order.iter().copied().zip(right_order.iter().copied()) {
         funding.poll()?;
         let left_entry = &left[l];
@@ -555,7 +555,7 @@ fn map_entry_matches_funded<'a, E>(
         if order != Ordering::Equal {
             return Ok(None);
         }
-        funding.push(
+        funding.push_pending(
             &mut matches,
             (&left_entry.0, &left_entry.1, &right_entry.0, &right_entry.1),
         )?;
@@ -1440,7 +1440,6 @@ mod tests {
                 &mut generous_meter(),
                 &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
-            .expect("the completed values fit their bounds")
             .completed()
             .expect("the collection is admitted")
         };
@@ -1777,7 +1776,7 @@ mod tests {
         }
     }
 
-    #[trace("TC-932", "FR-375-AC-10")]
+    #[trace("TC-932")]
 
     /// two equal integers plan one pair and compare equal.
     #[test]

@@ -1051,8 +1051,8 @@ impl Integer {
             return Ok((remaining, 0));
         }
         let mut count = 0_u64;
-        let mut powers = Vec::new();
-        funding.push(&mut powers, (Self::from(i64::from(prime)), 1_u64))?;
+        let mut powers = crate::value_funding::Worklist::new();
+        funding.push_pending(&mut powers, (Self::from(i64::from(prime)), 1_u64))?;
         loop {
             funding.poll()?;
             let (power, width) = powers.last().expect("the ladder starts with its prime");
@@ -1073,7 +1073,7 @@ impl Integer {
                     requested: usize::MAX,
                 })?;
             let next = (funding.multiply(power, power)?, next_width);
-            funding.push(&mut powers, next)?;
+            funding.push_pending(&mut powers, next)?;
         }
         for (power, width) in powers.iter().rev() {
             funding.poll()?;
@@ -1160,6 +1160,11 @@ impl Integer {
     ) -> Result<Self, crate::Stop> {
         bounds.poll()?;
         bounds.check(crate::LimitKind::ScaleExpansion, exponent)?;
+        if exponent == 0 {
+            bounds.check(crate::LimitKind::IntegerBits, 1)?;
+            bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+            return Ok(Self::one());
+        }
         Self::from(10_i64).pow(&Self::from(exponent), bounds, storage)
     }
 
@@ -1172,9 +1177,15 @@ impl Integer {
     /// product is then not a power of two, so a finite precision separates it
     /// from the nearest power of two and the loop terminates.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub fn power_product_bits(factor: &Self, base: &Self, exponent: &Self) -> Self {
-        crate::value_funding::permitting(|funding| {
-            Self::power_product_bits_funded(factor, base, exponent, funding)
+    pub fn power_product_bits(
+        factor: &Self, base: &Self, exponent: &Self,
+        bounds: &crate::Bounds, storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        bounds.poll()?;
+        bounds.check(crate::LimitKind::IntegerBits, factor.magnitude_bits().max(base.magnitude_bits()).max(exponent.magnitude_bits()))?;
+        bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split(Self::power_product_bits_funded(factor, base, exponent, funding).map_err(Into::into))
         })
     }
 
@@ -1226,18 +1237,20 @@ impl Integer {
                 return funding.add(&bits, &shift);
             }
         }
-        let mut precision = 64_u64;
+        // Use a finite precision ceiling derived from input widths and the
+        // admitted storage owner. Never double into unbounded scratch.
+        let ceiling = funding.precision_ceiling(factor.magnitude_bits().saturating_add(base.magnitude_bits()).saturating_add(exponent.magnitude_bits()).saturating_mul(4).max(64));
+        let mut precision = 64_u64.min(ceiling);
         loop {
             funding.poll()?;
             let (low, high) = bracket_bits(&factor, &base, &exponent, precision, funding)?;
             if low.compare_funded(&high, funding)?.is_eq() {
                 return Ok(low);
             }
-            precision = precision
-                .checked_mul(2)
-                .ok_or(crate::IdentityCopyError::Capacity {
-                    requested: usize::MAX,
-                })?;
+            if precision == ceiling {
+                return Err(crate::IdentityCopyError::Capacity { requested: usize::MAX });
+            }
+            precision = precision.saturating_mul(2).min(ceiling);
         }
     }
 

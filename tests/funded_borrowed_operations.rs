@@ -648,8 +648,8 @@ fn shared_power_bit_sizing_matches_independent_small_exact_powers() {
                 let bits = Integer::power_product_bits(
                     &Integer::from(factor),
                     &Integer::from(base),
-                    &Integer::from(i64::from(exponent)),
-                );
+                    &Integer::from(i64::from(exponent)), &filament_exact::Bounds::new(filament_exact::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: 4096, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
+                ).unwrap();
                 assert_eq!(
                     bits,
                     Integer::from(i64::from(expected)),

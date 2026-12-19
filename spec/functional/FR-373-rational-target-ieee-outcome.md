@@ -6,7 +6,7 @@ org: agent-ix
 relationships:
   - target: ix://agent-ix/filament-exact/FR-366
     type: references
-  - target: ix://agent-ix/filament-exact/FR-358
+  - target: ix://agent-ix/filament-exact/FR-359
     type: references
   - target: ix://agent-ix/filament-specification/FR-148
     type: references
@@ -57,7 +57,7 @@ There is no outer `Result` or cancellation variant.
    after the operand charge; domain refusal stops after the intermediate charge.
 5. When a charge is denied, the kernel SHALL return that meter's `Incomplete`
    unchanged without a partial result or consumption of the denied charge.
-   [FR-358](./FR-358-meter-denial-and-bounded-diagnostic-log.md) owns injected
+   [FR-359](./FR-359-cumulative-meter-boundary.md) owns injected
    denial behavior. When installed cancellation is observed by the meter,
    the operation preserves its `WorkUnits` incomplete record and the original
    shared handle's observed cause; caller cancellation reporting remains outside
@@ -77,11 +77,11 @@ temporary defensive outer-error mapping. No numeric default changes.
 | --- | --- | --- |
 | FR-373-AC-1 | The public crate-root `ieee_to_exact` has the exact direct signature in Behavior. `IeeeExactTarget` and its re-export are absent; no compatibility entry point or copied conversion algorithm remains. A non-Rational target cannot be supplied to this signature. | Inspection |
 | FR-373-AC-2 | Binary32 `0x3fc00000` and binary64 `0x3ff8000000000000` complete as `3/2` with no loss in numerator domain `[-3,3]`, denominator domain `[1,2]`. Both signed zeros at both widths complete as `0/1`; only negative zero carries `NegativeZeroSign`, preserving FR-366's original binary32 control. | Test |
-| FR-373-AC-3 | Quiet NaN, signaling NaN and positive/negative infinity at each width return exactly `Undefined(IeeeNotFinite)` after one operand charge, one work unit, source-width IntegerBits and one ValueOccurrences high-water unit, with zero result units and no intermediate or retain admission. | Test |
-| FR-373-AC-4 | Converting `3/2` to numerator domain `[-1,1]`, denominator domain `[1,2]`, and separately to numerator domain `[-3,3]`, denominator domain `[1,1]`, returns `Refused(IeeeRationalOutOfDomain { target })` with the corresponding exact target. Two work units are consumed; no result unit or retain charge is admitted. | Test |
-| FR-373-AC-5 | Successful finite conversion admits exactly operands, intermediate and retain in that order, consuming three work units and one result unit. Ordinary work limits 0, 1 and 2 deny the respective next point with exact limit, consumed and next-charge fields. Injected occurrence-1 denials at each point report WorkUnits with limit equal to pre-charge consumed work and next charge 1. Result limit 0 denies retain atomically after two work units. Smallest positive subnormals at either width under IntegerBits equal to the source width deny intermediate with next-charge sizes 150 and 1075 respectively. Every denial leaves all counters and admission count at the independently specified admitted prefix and exposes no completed value. | Test |
-| FR-373-AC-6 | For Requested and Deadline, pre-cancelling the original handle attached to the supplied meter returns WorkUnits incomplete at operands with limit = consumed = 0 and next charge 1. Deterministic cancellation at the original handle's second and third meter polls returns the same form at intermediate and retain with limit = consumed = 1 and 2 respectively. The original handle records the actual cause, only the prior charge prefix is admitted and no result is retained. A live handle completes the same fixture. | Test |
-| FR-373-AC-7 | Precharge the supplied meter once at FunctionCall with work 2, result 1, IntegerBits 80, ValueOccurrences 5 and TextScalars 7. Direct conversion of either width's `3/2` under sufficient limits ends with work 5, results 2 and admission count 4, preserving all three high-water values and the FunctionCall log prefix. Independently repeat with work limit 4, result limit 1, an occurrence-1 retain injection and original-handle cancellation at the third conversion poll. Each stops at retain with work 4, results 1 and admission count 3; ordinary records report respectively WorkUnits(limit=consumed=4) and ResultUnits(limit=consumed=1), while injection/cancellation report WorkUnits(limit=consumed=4); all report next charge 1. High-water values, original limits and admitted prefix remain intact, and cancellation records the original Requested or Deadline cause. No already-spent accounting is reset or refunded. | Test |
+| FR-373-AC-3 | Quiet NaN, signaling NaN and positive and negative infinity at each width return the typed IeeeNotFinite undefined stop after operand admission, without a retained rational. | Test |
+| FR-373-AC-4 | Converting 3/2 to numerator domain [-1,1], denominator domain [1,2], and to numerator domain [-3,3], denominator domain [1,1], returns IeeeRationalOutOfDomain with the corresponding exact target. | Test |
+| FR-373-AC-5 | Finite IEEE conversion checks source width, actual reduced numerator and denominator widths, and result domain. Exact fit admits; one over returns a typed value-limit stop. Smallest positive subnormal at either width retains the exact rational when all applicable bounds and workspace fit. | Test |
+| FR-373-AC-6 | Requested and Deadline cancellation through the original shared Bounds before entry and during conversion propagate the observed cause without retaining a rational. A live handle under sufficient bounds completes. | Test |
+| FR-373-AC-7 | ⛔ RETIRED (QSL-4936) — former numbered accounting points, charge-only interface or cumulative counters. | Retired |
 
 ## Dependencies
 

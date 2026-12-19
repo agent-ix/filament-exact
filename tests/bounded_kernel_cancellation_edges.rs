@@ -116,7 +116,7 @@ fn cancellation_in_the_new_bounded_routes_releases_storage() {
         assert_eq!(owner.live(), 0);
         let (bounds, _handle) = cancelling(16000, cause);
         assert!(
-            matches!(from_admitted_small_ints(set_type(), &input, &bounds, &owner).unwrap(), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
+            matches!(from_admitted_small_ints(set_type(), &input, &bounds, &owner), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
         );
         assert_eq!(owner.live(), 0);
         let (bounds, _handle) = cancelling(50, cause);
@@ -191,7 +191,6 @@ fn poll_gap_on_new_routes_at_explicit_fixture_limits() {
     let input: Vec<i64> = (0..2048).rev().collect();
     measure("small integer grouping", |bounds, owner| {
         assert!(from_admitted_small_ints(set_type(), &input, bounds, owner)
-            .unwrap()
             .completed()
             .is_some());
     });

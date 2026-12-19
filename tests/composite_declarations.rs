@@ -825,19 +825,18 @@ fn exact_paths_refuse_a_descendant_and_accept_the_declared_type() {
             cause: CheckedInvariantCause::CollectionElementNotAdmitted
         }
     );
-    assert_eq!(
+    assert!(matches!(
         form_collection(
             &collection_type,
             vec![c100()],
             &mut meter(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
-        )
-        .unwrap_err(),
-        ConstructionRefusal {
+        ),
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Construction(ConstructionRefusal {
             component: Component::Element(0),
             cause: ConstructionCause::TypeMismatch
-        }
-    );
+        })))
+    ));
     assert!(!element.admits(&c100()));
     assert_eq!(
         OptionValue::present(element.clone(), c100()).unwrap_err(),
@@ -875,7 +874,6 @@ fn exact_paths_refuse_a_descendant_and_accept_the_declared_type() {
         &mut meter(),
         &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
     )
-    .unwrap()
     .completed()
     .is_some());
     assert!(element.admits(&p100()));

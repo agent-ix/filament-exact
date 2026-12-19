@@ -24,6 +24,7 @@ impl CollectionValue {
             drop_frame: Some(Box::new(crate::drop_queue::DropFrame {
                 pending: ValueChildren::Empty,
                 next: None,
+                storage: None,
             })),
         }
     }

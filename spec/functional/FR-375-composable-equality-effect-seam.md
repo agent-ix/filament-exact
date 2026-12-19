@@ -31,8 +31,8 @@ The kernel `EqualityPlan` and `planned_equality` remain the source of count and 
 | ID | Criteria | Verification |
 |----|----------|--------------|
 | FR-375-AC-7 | No cross-crate Kani contract, stub, or assumed postcondition is treated as checked unless a focused tool control demonstrates both a passing and a deliberately failing dependency-contract case through the actual RT-to-filament-exact dependency boundary. Until that evidence exists, the proof status is unsupported at that boundary and the real callee remains in the outer CBMC graph. | Inspection |
-| FR-375-AC-9 | On equal and first-head-unequal bounded kernel operands, `planned_equality_with_plan` returns the Boolean relation and 17 planned pair events from the same formed plan; `plan_equality` agrees on that count, and the admitted meter log contains 17 pair charges on success. | Test |
-| FR-375-AC-10 | When `Meter::charge` refuses the 17th pair, the result-bearing kernel operation returns the typed stop with exactly the prior 16 pair charges admitted and no result-retain charge; it does not report all 17 planned pairs as admitted. A result-retain refusal after all 17 pair charges retains that admitted prefix. | Test |
+| FR-375-AC-9 | On equal and first-head-unequal bounded kernel operands, planned_equality_with_plan returns the Boolean relation and 17 planned pair events from the same formed plan; plan_equality agrees on that count. | Test |
+| FR-375-AC-10 | ⛔ RETIRED (QSL-4936) — former numbered accounting points, charge-only interface or cumulative counters. | Retired |
 
 ## Dependencies
 

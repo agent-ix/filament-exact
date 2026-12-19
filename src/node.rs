@@ -1137,6 +1137,7 @@ impl NodeKey {
         let frame = trybox::or_drop(DropFrame {
             pending: Vec::new(),
             next: None,
+                storage: None,
         })
         .map_err(|_| {
             NodeKeyConstructionError::Construction(InvalidNodeKey::Allocation {
@@ -1293,6 +1294,7 @@ impl NodeKey {
             let drop_frame = trybox::or_drop(DropFrame {
                 pending: Vec::new(),
                 next: None,
+                storage: None,
             })
             .map_err(|_| IdentityCopyError::Allocation {
                 requested: frame_request,

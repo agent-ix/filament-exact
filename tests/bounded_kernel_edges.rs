@@ -195,7 +195,6 @@ fn small_integer_sets_share_the_bounded_grouping_route() {
     });
     let owner = storage();
     let result = from_admitted_small_ints(ty(), &raw, &exact, &owner)
-        .unwrap()
         .completed()
         .unwrap();
     assert!(matches!(&result, Value::Collection(collection) if collection.elements().len() == 1));
@@ -207,7 +206,7 @@ fn small_integer_sets_share_the_bounded_grouping_route() {
         ..limits()
     });
     assert!(matches!(
-        from_admitted_small_ints(ty(), &raw, &over, &owner).unwrap(),
+        from_admitted_small_ints(ty(), &raw, &over, &owner),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::ValueOccurrences,
             ..

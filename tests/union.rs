@@ -350,7 +350,6 @@ fn union_collections_sort_deduplicate_and_preserve_first_occurrence() {
                     1 << 30,
                 ),
             )
-            .unwrap()
             .completed()
             .unwrap();
             assert_elements(value, expected);
@@ -385,7 +384,6 @@ fn member_declaration_order_does_not_reach_union_key_order() {
             &mut meter(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
         )
-        .unwrap()
         .completed()
         .unwrap() else {
             panic!("set")
@@ -443,7 +441,6 @@ fn ieee_union_payload_has_no_key_and_sequence_keeps_occurrences() {
         &mut meter(),
         &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
     )
-    .unwrap()
     .completed()
     .unwrap() else {
         panic!("merged set")
@@ -463,7 +460,6 @@ fn ieee_union_payload_has_no_key_and_sequence_keeps_occurrences() {
         &mut meter(),
         &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
     )
-    .unwrap()
     .completed()
     .unwrap() else {
         panic!("sequence")

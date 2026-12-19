@@ -389,4 +389,41 @@ mod tests {
             })
         );
     }
+    #[test]
+    #[trace("FR-368-AC-1", "FR-388-AC-1", "FR-412-AC-1", "TC-907")]
+    fn eight_value_dimensions_are_closed_and_session_count_is_separate() {
+        let expected = [
+            (LimitKind::IntegerBits, "integer_bits"),
+            (LimitKind::DecimalDigits, "decimal_digits"),
+            (LimitKind::ScaleExpansion, "scale_expansion"),
+            (LimitKind::TextInputBytes, "text_input_bytes"),
+            (LimitKind::TextScalars, "text_scalars"),
+            (LimitKind::NormalizedScalars, "normalized_scalars"),
+            (LimitKind::UnitEdges, "unit_edges"),
+            (LimitKind::ValueOccurrences, "value_occurrences"),
+        ];
+        assert_eq!(LimitKind::ALL, expected.map(|(kind, _)| kind));
+        for (kind, spelling) in expected {
+            assert_eq!(kind.as_str(), spelling);
+            assert_eq!(LimitKind::from_code(spelling), Some(kind));
+        }
+        assert_eq!(LimitKind::LiveOccurrences.as_str(), "live_occurrences");
+        assert!(!LimitKind::ALL.contains(&LimitKind::LiveOccurrences));
+        assert_eq!(LimitKind::from_code("live_occurrences"), None);
+        assert_eq!(LimitKind::from_code("integer_bits "), None);
+        assert_eq!(LimitKind::from_code("work_units"), None);
+        assert_eq!(LimitKind::from_code("result_units"), None);
+    }
+
+    #[test]
+    #[trace("FR-383-AC-1", "FR-421-AC-2", "TC-969")]
+    fn a_clone_cancels_the_original_bounds_handle_once() {
+        let bounds = fixture();
+        let handle = bounds.cancel().clone();
+        assert_eq!(bounds.poll(), Ok(()));
+        handle.cancel(CancelCause::Requested);
+        bounds.cancel().cancel(CancelCause::Deadline);
+        assert_eq!(bounds.poll(), Err(Stop::Cancelled { cause: CancelCause::Requested }));
+        assert_eq!(handle.tripped(), Some(CancelCause::Requested));
+    }
 }
