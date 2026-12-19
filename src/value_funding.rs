@@ -576,7 +576,7 @@ impl<'a, E> Funding<'a, E> {
         Ok(crate::Integer::from(value))
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-6")]
+    #[implements("FR-418-AC-2", "FR-418-AC-6", "FR-418-AC-31")]
     pub(crate) fn bytes(
         &mut self,
         left: &[u8],

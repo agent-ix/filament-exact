@@ -623,6 +623,26 @@ pub fn admit_text(
     })
 }
 
+/// Order two borrowed byte strings lexicographically; a proper prefix orders
+/// first. Each operand's length is admitted against `text_input_bytes`
+/// before comparing, cancellation is polled for every compared byte, and
+/// nothing is allocated.
+#[implements("FR-418-AC-31")]
+pub fn compare_bytes(
+    left: &[u8],
+    right: &[u8],
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+) -> Result<Ordering, Stop> {
+    bounds.poll()?;
+    for operand in [left, right] {
+        bounds.check(LimitKind::TextInputBytes, length_amount(operand.len()))?;
+    }
+    crate::value_funding::bounded(bounds, storage, |funding| {
+        funding.bytes(left, right).map(Ok)
+    })
+}
+
 /// Construct a runtime Text literal using the original caller's mechanical
 /// funding policy. This constructs a value without scalar evaluation charges;
 /// Bounds-taking admission and comparison retain their original accounting.

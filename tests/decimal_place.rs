@@ -166,6 +166,24 @@ fn integer_bits_admit_the_exact_part_width_and_refuse_one_over() {
 
 #[test]
 #[trace("FR-418-AC-30")]
+fn a_wide_denominator_is_admitted_before_placement() {
+    let target = small_type(0, 1_000, 0, RoundingMode::NearestEven);
+    let value = small_ratio(1, 256);
+    let placed = target
+        .place(&value, &bounds(9, 64), &storage(ROOMY))
+        .expect("256 fits nine bits");
+    assert_eq!(
+        placed.value().representation().coefficient(),
+        &Integer::zero()
+    );
+    assert_eq!(
+        target.place(&value, &bounds(8, 64), &storage(ROOMY)),
+        Err(limit_stop(LimitKind::IntegerBits, 8, 9))
+    );
+}
+
+#[test]
+#[trace("FR-418-AC-30")]
 fn scale_expansion_admits_the_maximum_scale_and_refuses_one_under() {
     let target = small_type(-1_000, 1_000, 3, RoundingMode::Exact);
     let value = small_ratio(1, 8);
