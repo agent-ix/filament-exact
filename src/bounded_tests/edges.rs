@@ -1998,3 +1998,24 @@ fn bounded_decimal_membership_enum_admission_and_timestamp_scan() {
     drop((target, admitted, shape, member));
     assert_eq!(owner.live(), 0);
 }
+
+#[test]
+#[trace("FR-418-AC-2", "FR-418-AC-4", "FR-372-AC-1")]
+fn shifted_decimal_membership_scratch_exact_and_one_byte_over() {
+    let bounds = bounded(limits());
+    let input = storage();
+    let endpoint = Integer::parse_canonical("100000000000000000000", &bounds, &input).unwrap();
+    let bytes = endpoint.magnitude_bits().div_ceil(32) * 4;
+    let exact = StorageBudget::new(StorageClass::Workspace, bytes);
+    let short = StorageBudget::new(StorageClass::Workspace, bytes - 1);
+    assert_eq!(
+        crate::compare_shifted(&Integer::one(), 20, &endpoint, &bounds, &exact).unwrap(),
+        core::cmp::Ordering::Equal
+    );
+    assert_eq!(exact.live(), 0);
+    assert!(matches!(
+        crate::compare_shifted(&Integer::one(), 20, &endpoint, &bounds, &short),
+        Err(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+    ));
+    assert_eq!(short.live(), 0);
+}

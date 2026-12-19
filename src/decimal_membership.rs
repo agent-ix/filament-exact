@@ -66,10 +66,6 @@ impl DecimalType {
                     self.upper(),
                 ] {
                     bounds.check(crate::LimitKind::IntegerBits, coefficient.magnitude_bits())?;
-                    bounds.check(
-                        crate::LimitKind::DecimalDigits,
-                        coefficient.decimal_digits_funded(context)?,
-                    )?;
                 }
                 bounds.check(
                     crate::LimitKind::ScaleExpansion,
@@ -178,18 +174,32 @@ impl<O: Observation> Control for Legacy<'_, O> {
     }
 }
 
-struct Funded<'a, 'p, E>(&'a mut Funding<'p, E>);
+struct Funded<'a, 'p, E> {
+    funding: &'a mut Funding<'p, E>,
+    lease: Option<crate::StorageLease>,
+}
+impl<'a, 'p, E> Funded<'a, 'p, E> {
+    fn new(funding: &'a mut Funding<'p, E>) -> Self {
+        Self {
+            funding,
+            lease: None,
+        }
+    }
+}
 impl<E> Control for Funded<'_, '_, E> {
     type Error = OperationError<E>;
     fn work(&mut self) -> Result<(), Self::Error> {
-        self.0.poll()
+        self.funding.poll()
     }
     fn before_reserve(&mut self, bytes: usize) -> Result<(), Self::Error> {
-        self.0.block(bytes)
+        let lease = self.funding.workspace(bytes, 1)?;
+        self.funding.block(bytes)?;
+        self.lease = lease;
+        Ok(())
     }
     #[implements("FR-418-AC-2")]
     fn initialize_integer(&mut self, limbs: usize) -> Result<(), Self::Error> {
-        self.0.initialize_integer(0, limbs)
+        self.funding.initialize_integer(0, limbs)
     }
     fn error(&self, failure: DecimalMembershipFailure) -> Self::Error {
         match failure {
@@ -288,7 +298,13 @@ impl DecimalType {
         normalized_scale: u32,
         funding: &mut Funding<'_, E>,
     ) -> Result<bool, OperationError<E>> {
-        contains_parts_controlled(self, coefficient, normalized_scale, Global, Funded(funding))
+        contains_parts_controlled(
+            self,
+            coefficient,
+            normalized_scale,
+            Global,
+            Funded::new(funding),
+        )
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
@@ -297,7 +313,7 @@ impl DecimalType {
         value: &Decimal,
         funding: &mut Funding<'_, E>,
     ) -> Result<bool, OperationError<E>> {
-        contains_controlled(self, value, Global, Funded(funding))
+        contains_controlled(self, value, Global, Funded::new(funding))
     }
 }
 
@@ -313,7 +329,7 @@ pub(crate) fn compare_shifted_funded<E>(
     Comparison {
         scratch: Vec::new_in(Global),
         magnitude_bits,
-        control: Funded(funding),
+        control: Funded::new(funding),
     }
     .compare(coefficient, shift, endpoint)
 }

@@ -92,3 +92,57 @@ fn downstream_bounded_entry_exports_are_importable_from_production() {
         .unwrap());
     assert_eq!(owner.live(), 0);
 }
+
+#[test]
+#[trace("FR-389-AC-8", "FR-389-AC-13", "FR-371-AC-2")]
+fn host_structural_identity_traits_are_allocation_free() {
+    use filament_exact::{NodeKey, PathSegment, UnitId};
+    let bounds = bounds();
+    let owner = StorageBudget::new(StorageClass::Workspace, 1 << 22);
+    let make = || {
+        let mut key = NodeKey::construct(
+            "package".into(),
+            vec![PathSegment::Text("component".repeat(64))],
+            0,
+            &bounds,
+            &owner,
+        )
+        .unwrap();
+        for ordinal in 0..128 {
+            key = NodeKey::construct(
+                "package".into(),
+                vec![PathSegment::Node(key)],
+                ordinal,
+                &bounds,
+                &owner,
+            )
+            .unwrap();
+        }
+        key
+    };
+    let (left, right) = (make(), make());
+    let (left, right) = (
+        UnitId::from_compound_terms(vec![(left, Integer::from(42_i64))], &bounds, &owner).unwrap(),
+        UnitId::from_compound_terms(vec![(right, Integer::from(42_i128))], &bounds, &owner)
+            .unwrap(),
+    );
+    let (mut left_type, mut right_type) = (
+        ValueType::Quantity(left.clone()),
+        ValueType::Quantity(right.clone()),
+    );
+    for _ in 0..128 {
+        left_type = ValueType::option(left_type, &bounds, &owner).unwrap();
+        right_type = ValueType::option(right_type, &bounds, &owner).unwrap();
+    }
+    let counts = allocation_counter::measure(|| {
+        assert_eq!(left, right);
+        assert_eq!(left.cmp(&right), core::cmp::Ordering::Equal);
+        assert_eq!(left_type, right_type);
+        let mut a = DefaultHasher::new();
+        let mut b = DefaultHasher::new();
+        left_type.hash(&mut a);
+        right_type.hash(&mut b);
+        assert_eq!(a.finish(), b.finish());
+    });
+    assert_eq!(counts.count_total, 0);
+}
