@@ -17,11 +17,11 @@ use filament_exact::accounting_v2::{
     PreflightStop, SelectedAccount,
 };
 use filament_exact::{
-    ieee_to_exact, ieee_to_rational_unretained_v2, ieee_to_rational_unretained_v2_grants,
+    ieee_to_rational_unretained_v2, ieee_to_rational_unretained_v2_grants,
     ieee_to_rational_unretained_v2_with_funding, ieee_to_rational_v2, ieee_to_rational_v2_grants,
     ieee_to_rational_v2_with_funding, Cancel, CancelCause, ExactScalar, IeeeOperand,
-    IeeeRationalV2Error, IeeeRationalV2Schedule, IeeeValue, IllTyped, IllTypedCause, Integer,
-    IntegerInterval, IntegerReserveError, LimitKind, Meter, Outcome, Rational, RationalDomain,
+    IeeeRationalV2Error, IeeeRationalV2Schedule, IeeeValue, IeeeWidth, IllTyped, IllTypedCause,
+    Integer, IntegerInterval, IntegerReserveError, LimitKind, Outcome, Rational, RationalDomain,
     Refusal, Reservation, ReservationDenied, ScalarLimits, Undefined, V2Funded,
     ValueFundingRequest,
 };
@@ -121,22 +121,44 @@ fn convert(value: IeeeValue) -> Outcome<Rational> {
         .expect("typed")
 }
 
-fn meter_value(value: IeeeValue) -> Outcome<Rational> {
-    let domain = RationalDomain::new(
-        IntegerInterval::new(
-            Integer::from_big(-power_of_two(1100)),
-            Integer::from_big(power_of_two(1100)),
-        )
-        .unwrap(),
-        IntegerInterval::new(Integer::one(), Integer::from_big(power_of_two(1100))).unwrap(),
-    )
-    .unwrap();
-    match ieee_to_exact(value, &domain, &mut Meter::new(limits())) {
-        Outcome::Completed(exact) => Outcome::Completed(exact.value().clone()),
-        Outcome::Undefined(undefined) => Outcome::Undefined(undefined),
-        Outcome::Refused(refusal) => Outcome::Refused(refusal),
-        Outcome::Incomplete(incomplete) => Outcome::Incomplete(incomplete),
+/// Independently decode the IEEE fields and form the exact binary rational.
+fn native_exact_ratio(value: IeeeValue) -> Rational {
+    let (fraction_bits, exponent_bits, bias) = match value.width() {
+        IeeeWidth::Binary32 => (23_u32, 8_u32, 127_i32),
+        IeeeWidth::Binary64 => (52_u32, 11_u32, 1023_i32),
+    };
+    let bits = value.bits();
+    let fraction_mask = (1_u64 << fraction_bits) - 1;
+    let exponent_mask = (1_u64 << exponent_bits) - 1;
+    let fraction = bits & fraction_mask;
+    let exponent = (bits >> fraction_bits) & exponent_mask;
+    assert_ne!(exponent, exponent_mask, "oracle accepts finite values only");
+    if exponent == 0 && fraction == 0 {
+        return Rational::new(Integer::zero(), Integer::one()).unwrap();
     }
+
+    let significand = if exponent == 0 {
+        fraction
+    } else {
+        (1_u64 << fraction_bits) | fraction
+    };
+    let binary_exponent = if exponent == 0 {
+        1 - bias - fraction_bits as i32
+    } else {
+        exponent as i32 - bias - fraction_bits as i32
+    };
+    let mut numerator = BigInt::from(significand);
+    let negative = bits & (1_u64 << (fraction_bits + exponent_bits)) != 0;
+    if negative {
+        numerator = -numerator;
+    }
+    let mut denominator = BigInt::from(1_u8);
+    if binary_exponent >= 0 {
+        numerator <<= binary_exponent as usize;
+    } else {
+        denominator <<= (-binary_exponent) as usize;
+    }
+    ratio(&numerator, &denominator)
 }
 
 /// Values of both widths: signed zeros, subnormals, the boundaries between
@@ -183,11 +205,15 @@ fn finite_table() -> Vec<IeeeValue> {
 
 #[test]
 #[trace("FR-418-AC-2")]
-fn finite_values_equal_the_meter_route_exactly() {
+fn finite_values_match_the_independent_binary_rational_oracle() {
     for value in finite_table() {
         let converted = convert(value).completed().expect("finite converts");
-        let metered = meter_value(value).completed().expect("meter converts");
-        assert_eq!(converted, metered, "bits {:#x}", value.bits());
+        assert_eq!(
+            converted,
+            native_exact_ratio(value),
+            "bits {:#x}",
+            value.bits()
+        );
         assert!(
             !converted.denominator().is_negative(),
             "bits {:#x}",
@@ -240,7 +266,7 @@ fn hand_pinned_parts_are_in_lowest_terms() {
 
 #[test]
 #[trace("FR-418-AC-2")]
-fn non_finite_classes_are_undefined_as_the_meter_route_has_them() {
+fn non_finite_classes_are_undefined() {
     let class_table = [
         f64v(f64::INFINITY),
         f64v(f64::NEG_INFINITY),
@@ -260,7 +286,6 @@ fn non_finite_classes_are_undefined_as_the_meter_route_has_them() {
             "bits {:#x}",
             value.bits()
         );
-        assert_eq!(outcome, meter_value(value), "bits {:#x}", value.bits());
     }
 }
 
@@ -465,8 +490,7 @@ fn the_schedule_thresholds_are_inclusive_and_bulk_is_sized_from_the_parts() {
 #[test]
 #[trace("FR-418-AC-2")]
 fn a_non_finite_operand_pays_the_width_gate_before_it_is_undefined() {
-    // The Meter route charges the operand size before it classifies, so a
-    // gate under the width denies before the Undefined.
+    // The caller cursor grants the width gate before classifying the value.
     for (limit, denied) in [(64_u64, false), (63, true)] {
         let mut account = account(ScalarLimits {
             integer_bits: limit,

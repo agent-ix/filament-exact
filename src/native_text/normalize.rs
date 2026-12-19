@@ -294,19 +294,23 @@ pub fn normalize_text<const N: usize, const D: usize, const R: usize>(
             FixedScalarIter::new(payload, len),
             &mut workspace,
         )
-        .map_err(|failure| match failure {
-            NormalizeFailure::Refusal(refusal) => refusal,
-            NormalizeFailure::Funding(IdentityCopyError::Policy(never)) => match never {},
-            NormalizeFailure::Funding(
-                IdentityCopyError::Capacity { .. } | IdentityCopyError::Allocation { .. },
-            ) => NormalizeRefusal::ExceedsCapacity,
-        })?
+        .map_err(fixed_refusal)?
     };
     let bytes = encode(count, &scalars, output)?;
     Ok(NormalizedSize {
         scalars: count,
         bytes,
     })
+}
+
+fn fixed_refusal(failure: NormalizeFailure<core::convert::Infallible>) -> NormalizeRefusal {
+    match failure {
+        NormalizeFailure::Refusal(refusal) => refusal,
+        NormalizeFailure::Funding(IdentityCopyError::Policy(never)) => match never {},
+        NormalizeFailure::Funding(
+            IdentityCopyError::Capacity { .. } | IdentityCopyError::Allocation { .. },
+        ) => NormalizeRefusal::ExceedsCapacity,
+    }
 }
 
 /// Normalize ordinary Text through the same Exact-owned Unicode decision core
@@ -549,8 +553,12 @@ fn push_decomposed<E, W: Workspace<E>>(
         let class = class_of(scalar, workspace)?;
         return workspace.push(scalar, class);
     }
+    let bound = workspace.loop_bound(width);
+    if width > bound {
+        return Err(NormalizeFailure::Refusal(NormalizeRefusal::ExceedsCapacity));
+    }
     entry!(COPY);
-    for k in 0..workspace.loop_bound(width) {
+    for k in 0..bound {
         trip!(COPY);
         if k < width {
             workspace.work(1)?;

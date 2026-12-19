@@ -312,8 +312,8 @@ pub use native_rational::{
     NativeRationalCapacity, NativeRationalRefusal,
 };
 pub use native_text::{
-    compare_native_text, normalize_text, unwind_bound, NativeText, NativeTextRefusal,
-    NormalizeRefusal, NormalizedSize, NATIVE_TEXT_CAPACITY,
+    normalize_text, unwind_bound, NativeText, NativeTextRefusal, NormalizeRefusal, NormalizedSize,
+    NATIVE_TEXT_CAPACITY,
 };
 pub use node::{
     is_identifier, Identifier, InvalidIdentifier, InvalidNodeKey, NodeKey,
@@ -329,7 +329,7 @@ pub use numeric::{
     evaluate_integer_arithmetic, evaluate_integer_arithmetic_native_v2,
     evaluate_integer_arithmetic_v2, evaluate_integer_arithmetic_with_funding,
     evaluate_integer_negate_v2, evaluate_integer_add_subtract_v2,
-    evaluate_integer_division_v2, evaluate_integer_modulo_v2, evaluate_integer_multiply_v2,
+    evaluate_integer_division_v2, evaluate_integer_modulo_v2,
     evaluate_integer_ordering_v2, evaluate_integer_ordering_native_v2,
     evaluate_rational_arithmetic, evaluate_rational_arithmetic_with_funding,
     finish_rational_arithmetic_with_funding, order_numbers, order_numbers_with_funding,
@@ -398,8 +398,7 @@ pub use text_compare::{
     TextCompareV2Schedule,
 };
 pub use text::{
-    admit_text, admit_text_reserved, admit_text_v2, compare_text, compare_text_with_funding,
-    text_from_str_with_funding, EmptyTextBounds, InvalidUtf8, NormalizationForm, Text,
+    admit_text_v2, text_from_str_with_funding, EmptyTextBounds, InvalidUtf8, NormalizationForm, Text,
     TextNotAdmittedCause, TextPayload, TextPayloadError, TextProfile, TextProvenance,
     TextReservationError, TextType, TextV2Error, UNICODE_TEXT_DEFINITION, UNICODE_VERSION,
 };

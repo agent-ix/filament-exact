@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Native formation owners, physical blocks and actual release observations.
+mod common;
 use filament_exact::{
     form, form_with_funding, from_admitted_map_with_funding, from_admitted_slots_with_funding,
     record_with_funding, tuple_with_funding, CardinalityBound, CollectionKind, CollectionType,
@@ -530,14 +531,14 @@ fn cardinality_refusal_keeps_the_existing_first_semantic_charge() {
 #[test]
 fn bag_native_text_copy_preserves_all_real_buffers_and_source_provenance() {
     let _queue_oracle = NATIVE_QUEUE_ORACLE.lock().unwrap();
-    use filament_exact::{admit_text, TextPayload, TextProfile, TextProvenance, TextType};
+    use filament_exact::{TextPayload, TextProfile, TextProvenance, TextType};
     for length in [0, 1, 31, 129] {
         let text_type = TextType::new(0, 200, TextProfile::BinaryUtf8).unwrap();
         let payload = TextPayload::from_source_literal(
             "x".repeat(length).into_boxed_str(),
             "source spelling".repeat(length).into_boxed_str(),
         );
-        let text = admit_text(&payload, &text_type, &mut meter())
+        let text = common::admit_text(&payload, &text_type)
             .completed()
             .unwrap();
         let expected_spelling = "source spelling".repeat(length);
@@ -570,7 +571,7 @@ fn bag_native_text_copy_preserves_all_real_buffers_and_source_provenance() {
             let Value::Text(text) = value else {
                 panic!("text")
             };
-            assert_eq!(text.retained_storage(), Some("x".repeat(length).as_str()));
+            assert_eq!(text.retained_storage(), None);
             assert!(
                 matches!(text.payload().provenance(), TextProvenance::SourceLiteral(spelling) if spelling.as_ref() == expected_spelling)
             );

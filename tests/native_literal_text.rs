@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Native literal construction preserves semantics and original policy stops.
 
+mod common;
+
+use common::admit_text;
 use filament_exact::{
-    admit_text, text_from_str_with_funding, Cancel, CancelCause, Meter, Outcome, ScalarLimits,
+    text_from_str_with_funding, Cancel, CancelCause, Outcome,
     Text, TextPayload, TextProfile, TextProvenance, TextType, ValueFundingError,
     ValueFundingRequest, ValueRetention,
 };
@@ -24,22 +27,6 @@ fn snapshot(outcome: Outcome<Text>) -> Snapshot {
     }
 }
 
-fn meter() -> Meter {
-    Meter::new(ScalarLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
-    })
-}
-
 #[test]
 #[trace("FR-417-AC-5")]
 fn native_literal_text_matches_all_profiles_and_length_refusals() {
@@ -48,7 +35,7 @@ fn native_literal_text_matches_all_profiles_and_length_refusals() {
         for profile in TextProfile::ALL {
             let payload = TextPayload::from_utf8(input.as_bytes()).unwrap();
             let broad = TextType::new(0, 4096, profile).unwrap();
-            let exact_length = admit_text(&payload, &broad, &mut meter())
+            let exact_length = admit_text(&payload, &broad)
                 .completed()
                 .unwrap()
                 .length();
@@ -60,7 +47,7 @@ fn native_literal_text_matches_all_profiles_and_length_refusals() {
                 (exact_length, exact_length),
             ] {
                 let declared = TextType::new(min, max, profile).unwrap();
-                let expected = snapshot(admit_text(&payload, &declared, &mut meter()));
+                let expected = snapshot(admit_text(&payload, &declared));
                 let actual = text_from_str_with_funding(input, &declared, &mut |_| Ok::<_, ()>(()));
                 assert_eq!(snapshot(actual.unwrap()), expected, "{profile:?} {input:?}");
             }

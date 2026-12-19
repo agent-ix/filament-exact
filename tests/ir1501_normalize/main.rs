@@ -5,10 +5,13 @@
 //! exist under `cfg(test)` only.
 mod generator;
 mod scan;
+#[path = "../common/mod.rs"]
+mod common;
+use common::{admit_text, compare_text};
 
 use filament_exact::{
-    admit_text, compare_text, normalize_text, ChargePoint, ComparisonOperator, Integer, LimitKind,
-    Meter, NormalizationForm, NormalizeRefusal, ScalarLimits, TextPayload, TextProfile, TextType,
+    normalize_text, ComparisonOperator, NormalizationForm, NormalizeRefusal, TextPayload,
+    TextProfile, TextType,
 };
 use ix_trace_rs::trace;
 use unicode_normalization::char::{
@@ -201,7 +204,7 @@ fn refusals_are_exact() {
     );
     let fdfa = "\u{FDFA}".as_bytes();
     assert_eq!(shipped(nfkd, "\u{FDFA}").1, 18);
-    assert!(run::<64, 18, 64>(nfkd, fdfa).is_ok());
+    assert_eq!(run::<64, 18, 64>(nfkd, fdfa), Ok(shipped(nfkd, "\u{FDFA}")));
     assert_eq!(
         run::<64, 17, 64>(nfkd, fdfa),
         Err(NormalizeRefusal::ExceedsCapacity)
@@ -281,26 +284,9 @@ fn an_admitted_scalar_fits_the_ratio_and_four_bytes_per_scalar() {
     // The admission of the owner agrees on the attaining scalar.
     let payload = TextPayload::from_utf8("\u{1F82}".as_bytes()).unwrap();
     let text_type = TextType::new(0, 1, TextProfile::Nfc).unwrap();
-    let mut meter = Meter::new(limits());
-    assert!(admit_text(&payload, &text_type, &mut meter)
+    assert!(admit_text(&payload, &text_type)
         .completed()
         .is_some());
-}
-
-fn limits() -> ScalarLimits {
-    ScalarLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
-    }
 }
 
 /// The AC-7 payloads: the 31-mark run and the 5-mark run.
@@ -339,73 +325,35 @@ fn normalization_allocates_nothing() {
 fn admitted(profile: TextProfile, text: &str) -> filament_exact::Text {
     let text_type = TextType::new(0, 64, profile).unwrap();
     let payload = TextPayload::from_utf8(text.as_bytes()).unwrap();
-    admit_text(&payload, &text_type, &mut Meter::new(limits()))
+    admit_text(&payload, &text_type)
         .completed()
         .expect("admitted under Text[0,64]")
 }
-
-/// The `text.normalize-output` amounts that `compare_text` records.
-fn output_amounts(
-    operator: ComparisonOperator,
-    left: &filament_exact::Text,
-    right: &filament_exact::Text,
-) -> (bool, Vec<Integer>) {
-    let mut meter = Meter::new(limits());
-    meter.enable_charge_capture(4096, 4096);
-    let outcome = compare_text(operator, left, right, &mut meter)
-        .unwrap()
-        .completed()
-        .unwrap();
-    let capture = meter.disable_charge_capture().unwrap().unwrap();
-    let amounts = capture
-        .events()
-        .iter()
-        .filter(|event| event.point == ChargePoint::TextNormalizeOutput)
-        .map(|event| {
-            let (kind, amount) = &event.sizes[0];
-            assert_eq!(*kind, LimitKind::NormalizedScalars);
-            amount.clone()
-        })
-        .collect();
-    (outcome, amounts)
-}
-
-/// Every ordered pair of the AC-1 payloads whose buffers fit, for every
-/// operator and the amounts of the first operator's charges (the charges
-/// do not depend on the operator).
+/// Every ordered pair of the AC-1 payloads keeps the normalized comparison
+/// answer for every operator.
 #[test]
 #[trace("TC-949", "FR-401-AC-5", "FR-401-AC-6")]
-fn order_and_counts_match_the_shipped_compare() {
+fn normalized_order_matches_for_every_operator() {
     let texts = inputs();
     for form in FORMS {
         let profile = profile_of(form);
         let fitting: Vec<&String> = texts.iter().filter(|text| fits(form, text)).collect();
-        let prepared: Vec<(String, usize, filament_exact::Text)> = fitting
+        let prepared: Vec<(String, filament_exact::Text)> = fitting
             .iter()
             .map(|text| {
-                let (out, count) = run::<64, 32, 64>(form, text.as_bytes()).unwrap();
-                (out, count, admitted(profile, text))
+                let (out, _) = run::<64, 32, 64>(form, text.as_bytes()).unwrap();
+                (out, admitted(profile, text))
             })
             .collect();
-        for (left_out, left_count, owner_left) in &prepared {
-            for (right_out, right_count, owner_right) in &prepared {
+        for (left_out, owner_left) in &prepared {
+            for (right_out, owner_right) in &prepared {
                 let order = left_out.as_bytes().cmp(right_out.as_bytes());
-                let expected: Vec<Integer> = (1..=(left_count + right_count) as u64)
-                    .map(Integer::from)
-                    .collect();
-                for (index, operator) in ComparisonOperator::ALL.into_iter().enumerate() {
-                    let (outcome, amounts) = if index == 0 {
-                        output_amounts(operator, owner_left, owner_right)
-                    } else {
-                        let mut meter = Meter::new(limits());
-                        let outcome = compare_text(operator, owner_left, owner_right, &mut meter)
-                            .unwrap()
-                            .completed()
-                            .unwrap();
-                        (outcome, expected.clone())
-                    };
+                for operator in ComparisonOperator::ALL {
+                    let outcome = compare_text(operator, owner_left, owner_right)
+                        .unwrap()
+                        .completed()
+                        .unwrap();
                     assert_eq!(outcome, operator.holds(order), "{form:?} {left_out:?}");
-                    assert_eq!(amounts, expected, "{form:?} {left_out:?} {right_out:?}");
                 }
             }
         }

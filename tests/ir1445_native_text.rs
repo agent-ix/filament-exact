@@ -1,71 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The native Text carrier against the shipped `compare_text` and an
-//! independent reference (FR-404, TC-952).
+//! The fixed-capacity native Text carrier and its admission contract.
+mod common;
+use common::admit_text;
 use filament_exact::{
-    admit_text, compare_native_text, compare_text, ComparisonOperator, IllTyped, IllTypedCause,
-    LimitKind, Meter, NativeText, NativeTextRefusal, NormalizationForm, Outcome, ScalarLimits,
-    Text, TextNotAdmittedCause, TextPayload, TextProfile, TextType, NATIVE_TEXT_CAPACITY as C,
+    NativeText, NativeTextRefusal, NormalizationForm, Text, TextNotAdmittedCause, TextPayload,
+    TextProfile, TextType, NATIVE_TEXT_CAPACITY as C,
 };
 use ix_trace_rs::trace;
-use std::cmp::Ordering;
-
-fn limits(value: u64) -> ScalarLimits {
-    ScalarLimits {
-        integer_bits: value,
-        decimal_digits: value,
-        scale_expansion: value,
-        text_input_bytes: value,
-        text_scalars: value,
-        normalized_scalars: value,
-        unit_edges: value,
-        value_occurrences: value,
-        work_units: value,
-        result_units: value,
-        projection_bytes: value,
-    }
-}
-
-fn set(mut base: ScalarLimits, kind: LimitKind, value: u64) -> ScalarLimits {
-    match kind {
-        LimitKind::IntegerBits => base.integer_bits = value,
-        LimitKind::DecimalDigits => base.decimal_digits = value,
-        LimitKind::ScaleExpansion => base.scale_expansion = value,
-        LimitKind::TextInputBytes => base.text_input_bytes = value,
-        LimitKind::TextScalars => base.text_scalars = value,
-        LimitKind::NormalizedScalars => base.normalized_scalars = value,
-        LimitKind::UnitEdges => base.unit_edges = value,
-        LimitKind::ValueOccurrences => base.value_occurrences = value,
-        LimitKind::WorkUnits => base.work_units = value,
-        LimitKind::ResultUnits => base.result_units = value,
-        LimitKind::ProjectionBytes => base.projection_bytes = value,
-        LimitKind::LiveOccurrences => unreachable!("session limits are not scalar limits"),
-    }
-    base
-}
 
 fn ty(profile: TextProfile) -> TextType {
     TextType::new(0, 8 * C as u64, profile).unwrap()
 }
 
-fn owner_in(text_type: TextType, text: &str) -> Text {
-    let payload = TextPayload::from_utf8(text.as_bytes()).unwrap();
-    admit_text(&payload, &text_type, &mut Meter::new(limits(u64::MAX)))
-        .completed()
-        .expect("owner admits the sample")
-}
-
-fn native_in(text_type: TextType, text: &str) -> NativeText {
-    let retained = owner_in(text_type, text).retained().to_owned();
-    NativeText::from_admitted(text_type, text.as_bytes(), retained.as_bytes())
-        .expect("native admits the sample")
-}
-
-fn owner(profile: TextProfile, text: &str) -> Text {
-    owner_in(ty(profile), text)
-}
-
 fn native(profile: TextProfile, text: &str) -> NativeText {
-    native_in(ty(profile), text)
+    NativeText::from_admitted(ty(profile), text.as_bytes(), text.as_bytes())
+        .expect("constructor sample is admitted")
 }
 
 fn filler(length: usize, tail: &str) -> String {
@@ -75,8 +24,6 @@ fn filler(length: usize, tail: &str) -> String {
 // ---- AC-1 ----
 
 type ConstructorFn = fn(TextType, &[u8], &[u8]) -> Result<NativeText, NativeTextRefusal>;
-type CompareFn =
-    fn(ComparisonOperator, &NativeText, &NativeText, &mut Meter) -> Result<Outcome<bool>, IllTyped>;
 
 fn assert_copy<T: Copy>() {}
 
@@ -86,7 +33,6 @@ fn carrier_is_copy_without_drop_glue_and_signatures_match() {
     assert_copy::<NativeText>();
     const { assert!(!std::mem::needs_drop::<NativeText>()) };
     let _: ConstructorFn = NativeText::from_admitted;
-    let _: CompareFn = compare_native_text;
 }
 
 #[test]
@@ -205,7 +151,7 @@ fn constructor_decides_like_admission_within_capacity() {
 /// not exist; `admit_text` is the owner's admission).
 fn owner_admits(text_type: TextType, text: &str) -> Option<Text> {
     let payload = TextPayload::from_utf8(text.as_bytes()).unwrap();
-    admit_text(&payload, &text_type, &mut Meter::new(limits(u64::MAX))).completed()
+    admit_text(&payload, &text_type).completed()
 }
 
 /// The three retained sequences of FR-399-AC-6: the correct one, the correct
@@ -384,228 +330,6 @@ fn proof_path_constructor_module_scans_clean() {
 
 // ---- AC-4 ----
 
-/// Reference written apart from the replacement: operator over byte slices
-/// by the language's own `==` and `cmp`.
-fn reference_holds(operator: ComparisonOperator, left: &[u8], right: &[u8]) -> bool {
-    let ordering = left.cmp(right);
-    match operator {
-        ComparisonOperator::Equal => left == right,
-        ComparisonOperator::NotEqual => left != right,
-        ComparisonOperator::Less => ordering == Ordering::Less,
-        ComparisonOperator::LessOrEqual => ordering != Ordering::Greater,
-        ComparisonOperator::Greater => ordering == Ordering::Greater,
-        ComparisonOperator::GreaterOrEqual => ordering != Ordering::Less,
-    }
-}
-
-const KINDS: [LimitKind; 11] = LimitKind::ALL;
-
-fn budgets(consumed: &[u64; 11]) -> Vec<ScalarLimits> {
-    let mut all = vec![limits(0)];
-    let mut exact = limits(u64::MAX);
-    for (kind, value) in KINDS.iter().zip(consumed) {
-        exact = set(exact, *kind, *value);
-    }
-    all.push(exact);
-    for (kind, value) in KINDS.iter().zip(consumed) {
-        if *value > 0 {
-            all.push(set(limits(u64::MAX), *kind, value - 1));
-        }
-    }
-    all
-}
-
-fn consumed_of(meter: &Meter) -> [u64; 11] {
-    KINDS.map(|kind| meter.consumed(kind))
-}
-
-/// One operand pair, every operator, every budget: native against shipped.
-fn differential(profile: TextProfile, left: &str, right: &str) {
-    differential_in(ty(profile), left, right);
-}
-
-fn differential_in(text_type: TextType, left: &str, right: &str) {
-    let profile = text_type.profile();
-    let (owner_left, owner_right) = (owner_in(text_type, left), owner_in(text_type, right));
-    let (native_left, native_right) = (native_in(text_type, left), native_in(text_type, right));
-    for operator in ComparisonOperator::ALL {
-        let mut generous = Meter::new(limits(u64::MAX));
-        let shipped = compare_text(operator, &owner_left, &owner_right, &mut generous).unwrap();
-        assert_eq!(
-            shipped,
-            Outcome::Completed(reference_holds(
-                operator,
-                owner_left.retained().as_bytes(),
-                owner_right.retained().as_bytes()
-            )),
-            "reference {operator:?} {left:?} {right:?}"
-        );
-        for budget in budgets(&consumed_of(&generous)) {
-            let mut expected_meter = Meter::new(budget);
-            let mut actual_meter = Meter::new(budget);
-            let expected =
-                compare_text(operator, &owner_left, &owner_right, &mut expected_meter).unwrap();
-            let actual =
-                compare_native_text(operator, &native_left, &native_right, &mut actual_meter)
-                    .unwrap();
-            let context = format!("{profile:?} {operator:?} {left:?} {right:?} {budget:?}");
-            assert_eq!(actual, expected, "{context}");
-            assert_eq!(
-                consumed_of(&actual_meter),
-                consumed_of(&expected_meter),
-                "{context}"
-            );
-            #[cfg(feature = "test-support")]
-            assert_eq!(
-                actual_meter.admitted_charges(),
-                expected_meter.admitted_charges(),
-                "{context}"
-            );
-        }
-    }
-}
-
-/// Lengths of the Behavior 8 family and, per profile, why a length has no
-/// admitted payload. The two non-normalizing profiles admit every length
-/// (declared maximum 8C bytes, so A = min(A, C) = C and L - 1 exists).
-const SKIPPED: [(&str, &str); 4] = [
-    (
-        "nfc",
-        "unsupported on the proof path (Behavior 10); no VERIFIED normalization record",
-    ),
-    (
-        "nfd",
-        "unsupported on the proof path (Behavior 10); no VERIFIED normalization record",
-    ),
-    (
-        "nfkc",
-        "unsupported on the proof path (Behavior 10); no VERIFIED normalization record",
-    ),
-    (
-        "nfkd",
-        "unsupported on the proof path (Behavior 10); no VERIFIED normalization record",
-    ),
-];
-
-fn family() -> Vec<String> {
-    let mut texts = vec![
-        String::new(),
-        "x".into(),
-        "x\0".into(),
-        "xy".into(),
-        "y".into(),
-    ];
-    for length in [2, C - 1, C] {
-        for tail in ["b", "c", "é", "€", "🦀"] {
-            if length >= tail.len() {
-                texts.push(filler(length, tail));
-            }
-        }
-    }
-    texts
-}
-
-#[test]
-#[trace("TC-952", "FR-404-AC-4")]
-fn replacement_matches_shipped_compare_over_the_family() {
-    for (profile, reason) in SKIPPED {
-        assert!(!reason.is_empty(), "{profile} is listed with its reason");
-    }
-    let texts = family();
-    for profile in [TextProfile::BinaryUtf8, TextProfile::UnicodeScalars] {
-        assert!(NativeText::proof_path_supports(profile));
-        for left in &texts {
-            for right in &texts {
-                differential(profile, left, right);
-            }
-        }
-    }
-}
-
-#[test]
-#[trace("TC-952", "FR-404-AC-4")]
-fn normalizing_profiles_match_shipped_charges_on_samples() {
-    for profile in [
-        TextProfile::Nfc,
-        TextProfile::Nfd,
-        TextProfile::Nfkc,
-        TextProfile::Nfkd,
-    ] {
-        assert!(!NativeText::proof_path_supports(profile));
-        let texts = [
-            "",
-            "a",
-            "e\u{301}",
-            "\u{E9}",
-            "\u{FB03}",
-            "u\u{308}\u{301}x",
-        ];
-        for left in texts {
-            for right in texts {
-                differential(profile, left, right);
-            }
-        }
-    }
-}
-
-/// The family of CG FR-052-AC-14 at the operand's declared `max`: the
-/// length-L payload (A = C), the length-L_b payload (the final unit replaced:
-/// the final byte dropped for `binary-utf8`, a three-byte scalar for the
-/// four-byte final scalar of `unicode-scalars`), and per length a final-byte
-/// pair, a length pair and a first-byte pair. Declared types are
-/// `Text[0, max]`. The normalizing profiles are unsupported and have no
-/// family here.
-fn ac14_family(profile: TextProfile) -> (u64, Vec<String>) {
-    const { assert!(C.is_multiple_of(4)) };
-    match profile {
-        TextProfile::BinaryUtf8 => {
-            let body = "a".repeat(C - 2);
-            let family = vec![
-                format!("{body}ab"),
-                format!("{body}ac"),
-                format!("z{}ab", &body[1..]),
-                format!("{body}a"),
-                format!("{body}b"),
-                format!("z{}a", &body[1..]),
-            ];
-            (C as u64, family)
-        }
-        TextProfile::UnicodeScalars => {
-            let unit = "\u{1F980}";
-            let other_last = "\u{1F981}";
-            let other_lead = "\u{5F980}";
-            let head = unit.repeat(C / 4 - 1);
-            let lead_tail = unit.repeat(C / 4 - 2);
-            let family = vec![
-                format!("{head}{unit}"),
-                format!("{head}{other_last}"),
-                format!("{other_lead}{lead_tail}{unit}"),
-                format!("{head}\u{20AC}"),
-                format!("{head}\u{20AD}"),
-                format!("{other_lead}{lead_tail}\u{20AC}"),
-            ];
-            ((C / 4) as u64, family)
-        }
-        _ => panic!("unsupported profile has no family"),
-    }
-}
-
-#[test]
-#[trace("TC-952", "FR-404-AC-4")]
-fn replacement_matches_shipped_compare_over_the_ac14_family() {
-    for profile in [TextProfile::BinaryUtf8, TextProfile::UnicodeScalars] {
-        let (max, family) = ac14_family(profile);
-        let text_type = TextType::new(0, max, profile).unwrap();
-        assert_eq!(family[0].len(), C, "length L");
-        assert_eq!(family[3].len(), C - 1, "length L_b");
-        for left in &family {
-            for right in &family {
-                differential_in(text_type, left, right);
-            }
-        }
-    }
-}
-
 #[test]
 #[trace("TC-952", "FR-404-AC-3")]
 fn normalizing_profiles_refuse_parts_that_are_not_utf8() {
@@ -629,32 +353,6 @@ fn normalizing_profiles_refuse_parts_that_are_not_utf8() {
                 "{profile:?} {payload:?} {retained:?}"
             );
         }
-    }
-}
-
-#[test]
-#[trace("TC-952", "FR-404-AC-4")]
-fn distinct_profiles_are_ill_typed_and_consume_nothing() {
-    let (a, b) = (
-        native(TextProfile::BinaryUtf8, "x"),
-        native(TextProfile::UnicodeScalars, "x"),
-    );
-    let (oa, ob) = (
-        owner(TextProfile::BinaryUtf8, "x"),
-        owner(TextProfile::UnicodeScalars, "x"),
-    );
-    for operator in ComparisonOperator::ALL {
-        let mut meter = Meter::new(limits(u64::MAX));
-        let actual = compare_native_text(operator, &a, &b, &mut meter);
-        assert_eq!(
-            actual,
-            Err(IllTyped {
-                cause: IllTypedCause::DistinctTextProfiles
-            })
-        );
-        assert_eq!(consumed_of(&meter), [0; 11]);
-        let mut shipped_meter = Meter::new(limits(u64::MAX));
-        assert_eq!(actual, compare_text(operator, &oa, &ob, &mut shipped_meter));
     }
 }
 

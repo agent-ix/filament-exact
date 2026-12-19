@@ -1500,7 +1500,11 @@ fn coalesce_v2(
                     *multiplicity = multiplicity.saturating_add(1);
                 }
             }
-            None => members.push((candidate, 1)),
+            None => unmetered(|funding| {
+                funding.push(&mut members, (candidate, 1))?;
+                Ok(())
+            })
+            .map_err(CollectionV2Error::Refused)?,
         }
     }
     unmetered(|funding| {
@@ -1519,11 +1523,32 @@ fn coalesce_v2(
 #[allow(clippy::result_large_err)]
 fn bound_and_retain_v2(
     collection_type: &CollectionType,
-    mut elements: Vec<Value>,
+    elements: Vec<Value>,
     count: u64,
     cursor: &mut Cursor<'_>,
     location: &Location,
     mut pending_for: impl FnMut(u64) -> EventDescriptor,
+) -> Result<Outcome<Value>, CollectionV2Error> {
+    bound_and_retain_v2_with_after_retention(
+        collection_type,
+        elements,
+        count,
+        cursor,
+        location,
+        &mut pending_for,
+        |_| {},
+    )
+}
+
+#[allow(clippy::result_large_err)]
+fn bound_and_retain_v2_with_after_retention(
+    collection_type: &CollectionType,
+    mut elements: Vec<Value>,
+    count: u64,
+    cursor: &mut Cursor<'_>,
+    location: &Location,
+    pending_for: &mut impl FnMut(u64) -> EventDescriptor,
+    mut after_retention: impl FnMut(&Cursor<'_>),
 ) -> Result<Outcome<Value>, CollectionV2Error> {
     let kind = collection_type.kind;
     // The shape check precedes any retention request, as in the Meter path.
@@ -1575,6 +1600,14 @@ fn bound_and_retain_v2(
         PreflightOutcome::Ready(token) => token,
         PreflightOutcome::Stopped(stopped) => return Err(CollectionV2Error::Preflight(stopped)),
     };
+    // Result retention is committed before any allocation that creates the
+    // retained collection. A later physical allocation failure keeps R paid,
+    // while a denied R request cannot observe or trigger value construction.
+    match cursor.commit(token) {
+        AdmissionResult::Granted(_) => {}
+        stopped => return Err(CollectionV2Error::Admission(stopped)),
+    }
+    after_retention(cursor);
     let collection = unmetered(|funding| {
         let collection_type = collection_type.copy_funded(funding)?;
         Ok(Value::Collection(value_arc_funded(
@@ -1591,10 +1624,7 @@ fn bound_and_retain_v2(
         Ok(value) => value,
         Err(refusal) => return Ok(Outcome::Refused(refusal)),
     };
-    match cursor.commit(token) {
-        AdmissionResult::Granted(_) => Ok(Outcome::Completed(value)),
-        stopped => Err(CollectionV2Error::Admission(stopped)),
-    }
+    Ok(Outcome::Completed(value))
 }
 
 /// Stable ascending canonical order; all index storage is admitted natively.
@@ -2742,6 +2772,48 @@ mod v2_tests {
             .completed()
             .expect("exact reserve admits the sequence");
         assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(4));
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2")]
+    fn result_retention_commits_before_retained_value_construction() {
+        let sequence = CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None);
+        let mut denied = account_all(u64::MAX, u64::MAX, 0);
+        let mut cursor = denied.cursor();
+        let mut observed = false;
+        let error = bound_and_retain_v2_with_after_retention(
+            &sequence,
+            ints(&[7]),
+            1,
+            &mut cursor,
+            &checked_location(),
+            &mut visit_slot,
+            |_| observed = true,
+        )
+        .unwrap_err();
+        assert_eq!(denial(error).denied.counter, Counter::Results);
+        assert!(!observed, "retained construction follows the R grant");
+
+        let mut admitted = account_all(u64::MAX, u64::MAX, u64::MAX);
+        let mut cursor = admitted.cursor();
+        let mut paid_before_construction = false;
+        let result = bound_and_retain_v2_with_after_retention(
+            &sequence,
+            ints(&[7]),
+            1,
+            &mut cursor,
+            &checked_location(),
+            &mut visit_slot,
+            |cursor| {
+                paid_before_construction = cursor
+                    .snapshot()
+                    .consumed(LimitKind::ResultUnits)
+                    .is_some_and(|paid| paid > 0);
+            },
+        )
+        .expect("retention and construction succeed");
+        assert!(result.completed().is_some());
+        assert!(paid_before_construction);
     }
 
     #[test]

@@ -22,12 +22,15 @@ use vstd::prelude::verus_spec;
 
 use crate::accounting::{Charge, ChargePoint, LimitKind, Meter, UnitsCharge};
 use crate::accounting_v2::{
-    AdmissionResult, BulkPhase, Cursor, EventDescriptor, EventKind, EventLocus, GrantRequest,
+    AdmissionResult, BulkPhase, Cursor, EventDescriptor, EventKind, GrantRequest,
     PreflightOutcome, PreflightStop, SizeIncrement,
 };
 use crate::decimal::Decimal;
 use crate::division::{DivisionMember, DivisionProfile};
 use crate::integer::{Integer, IntegerDomain, IntegerInterval, NonZeroInteger};
+#[cfg(test)]
+use crate::accounting_v2::EventLocus;
+#[cfg(test)]
 use crate::location::Location;
 use crate::outcome::{Outcome, Refusal, Stop, Undefined};
 use crate::rational::{Rational, RationalDomain};
@@ -712,8 +715,11 @@ pub(crate) fn division_plan(
         .and_then(|value| value.checked_add(24))
         .ok_or(DivisionV2Error::SizeOverflow)?;
     let bulk = compute > 256 || capacity > 512;
-    let capacity_blocks = if capacity > 512 {
-        capacity.div_ceil(512)
+    // Even when compute alone selects the bulk path, reserve one capacity
+    // block before compute. This keeps the grant schedule's allocation phase
+    // explicit and ordered for every bulk division.
+    let capacity_blocks = if bulk {
+        capacity.div_ceil(512).max(1)
     } else {
         0
     };
@@ -854,6 +860,11 @@ fn run_integer_division_unretained_v2(
     next_pending: &mut impl FnMut(u64) -> EventDescriptor,
     reservation: &mut dyn Reservation,
 ) -> Result<(Integer, Integer), DivisionV2Error> {
+    // Cancellation is rank 1 for division, before zero-divisor classification.
+    // Observing it leaves the pending descriptor and every paid counter intact.
+    if cursor.observe_cancellation().is_some() {
+        return Err(DivisionV2Error::CancellationObserved);
+    }
     let DivisionPlan {
         bits,
         bulk,
@@ -1242,9 +1253,8 @@ pub fn evaluate_integer_negate_v2(
 ///
 /// No span W is paid here: the dispatcher runs inside the enclosing
 /// `evaluation.span` (STD-794: scalar arithmetic adds no routine
-/// per-operation W). [`evaluate_integer_multiply_v2`] instead consumes the
-/// `Span` event itself and pays its one W, as the QSL-4874 vectors count it;
-/// the difference is by design.
+/// per-operation W). Multiply uses this same schedule through the entire
+/// operation, including its single final result-retention grant.
 #[implements("FR-418-AC-2", "FR-418-AC-4")]
 #[doc(hidden)]
 pub fn evaluate_integer_arithmetic_v2(
@@ -1284,25 +1294,8 @@ fn evaluate_integer_multiply_retained_v2(
             .max(right.magnitude_bits())
             .max(arithmetic_bits),
     }];
-    let limbs = |value: &Integer| {
-        usize::try_from(value.magnitude_bits())
-            .map(|bits| bits.div_ceil(32).max(1))
-            .map_err(|_| IntegerV2Error::SizeOverflow)
-    };
-    let (n, m) = (limbs(left)?, limbs(right)?);
-    let digits = n
-        .checked_add(m)
-        .and_then(|sum| sum.checked_add(1))
-        .ok_or(IntegerV2Error::SizeOverflow)?;
-    let envelope = n
-        .checked_mul(m)
-        .and_then(|cross| cross.checked_add(digits.checked_mul(2)?))
-        .ok_or(IntegerV2Error::SizeOverflow)?;
-    let bytes = digits
-        .checked_mul(core::mem::size_of::<u32>())
-        .ok_or(IntegerV2Error::SizeOverflow)?;
-    let bulk = envelope > 256 || bytes > 512;
-    let token = if bulk {
+    let plan = multiply_envelope(left, right)?;
+    let token = if plan.bulk {
         None
     } else {
         Some(preflight_v2_result_retention(
@@ -1316,7 +1309,7 @@ fn evaluate_integer_multiply_retained_v2(
         left,
         right,
         cursor,
-        &MultiplyEntry::Retained { sizes },
+        &MultiplyEntry { sizes },
         256,
         || {},
         |digits| {
@@ -1497,38 +1490,20 @@ pub fn evaluate_integer_ordering_v2(
     .map(|ordering| operator.holds(ordering))
 }
 
-/// Evaluate an integer product through the caller's accounting cursor.
-///
-/// The caller provides the shared cursor and checked operator location. The
-/// Meter entrypoint remains temporarily available to unmigrated consumers.
-///
-/// This entry consumes the `Span` event itself and pays its one W, because the
-/// QSL-4874 vectors count it (13x16 limbs = 5 W, 1000x1000 limbs = 3,940 W).
-/// [`evaluate_integer_arithmetic_v2`] is entered inside the enclosing span and
-/// pays no span W (STD-794 `evaluation.span`: no routine per-operation W);
-/// the difference is by design.
-#[doc(hidden)]
-pub fn evaluate_integer_multiply_v2(
-    left: &Integer,
-    right: &Integer,
-    cursor: &mut Cursor<'_>,
-    location: &Location,
-) -> Result<Integer, IntegerV2Error> {
-    evaluate_integer_multiply_v2_with_chunk_width(left, right, cursor, location, 256)
-}
-
+/// Test seam for physical chunk invariance of the canonical retained multiply.
+#[cfg(test)]
 fn evaluate_integer_multiply_v2_with_chunk_width(
     left: &Integer,
     right: &Integer,
     cursor: &mut Cursor<'_>,
-    location: &Location,
+    _location: &Location,
     physical_chunk_width: usize,
 ) -> Result<Integer, IntegerV2Error> {
     evaluate_integer_multiply_v2_with_allocator(
         left,
         right,
         cursor,
-        location,
+        _location,
         physical_chunk_width,
         || {},
         |digits| {
@@ -1539,11 +1514,12 @@ fn evaluate_integer_multiply_v2_with_chunk_width(
     )
 }
 
+#[cfg(test)]
 fn evaluate_integer_multiply_v2_with_allocator(
     left: &Integer,
     right: &Integer,
     cursor: &mut Cursor<'_>,
-    location: &Location,
+    _location: &Location,
     physical_chunk_width: usize,
     after_capacity_grants: impl FnOnce(),
     allocate: impl FnOnce(usize) -> Result<Vec<u32>, ()>,
@@ -1552,77 +1528,50 @@ fn evaluate_integer_multiply_v2_with_allocator(
         left,
         right,
         cursor,
-        &MultiplyEntry::Span(location),
+        &MultiplyEntry { sizes: Vec::new() },
         physical_chunk_width,
         after_capacity_grants,
         allocate,
     )
 }
 
-/// How a multiply schedule enters and leaves the cursor.
-enum MultiplyEntry<'a> {
-    /// The pinned operator schedule: one W-paying span grant at the checked
-    /// location, bulk phases after it, ending at the settlement span.
-    Span(&'a Location),
-    /// An ordinary operation under an enclosing span. Bulk phases start at the
-    /// pending capacity block, carry `sizes` on that first grant and end at a
-    /// result-retention event; ordinary sizes issue no grant here.
-    Retained { sizes: Vec<SizeIncrement> },
-}
-
-impl MultiplyEntry<'_> {
-    fn tail(&self) -> EventKind {
-        match self {
-            Self::Span(_) => EventKind::Span,
-            Self::Retained { .. } => EventKind::ResultRetention,
-        }
-    }
+/// The canonical multiply schedule carries its operand size on the first
+/// capacity grant (or atomically with retention for ordinary operands).
+struct MultiplyEntry {
+    sizes: Vec<SizeIncrement>,
 }
 
 fn multiply_step(
     cursor: &mut Cursor<'_>,
-    entry: &MultiplyEntry<'_>,
+    entry: &MultiplyEntry,
     kind: EventKind,
     phase_block: Option<usize>,
     next_kind: EventKind,
     next_phase_block: Option<usize>,
-    settlement: bool,
+    _settlement: bool,
 ) -> Result<(), IntegerV2Error> {
-    match entry {
-        MultiplyEntry::Span(location) => grant_v2_multiply_event(
-            cursor,
-            location,
-            kind,
-            phase_block,
-            next_kind,
-            next_phase_block,
-            settlement,
-        ),
-        MultiplyEntry::Retained { sizes } => {
-            let block = phase_block.map_or(0, |block| block as u64);
-            let first = kind == EventKind::BulkCapacity(BulkPhase::MultiplyCapacity) && block == 0;
-            grant_v2_bulk_block(
-                cursor,
-                kind,
-                block,
-                next_kind,
-                next_phase_block.map(|block| block as u64),
-                if first { sizes.clone() } else { Vec::new() },
-            )
-        }
-    }
+    let block = phase_block.map_or(0, |block| block as u64);
+    let first = kind == EventKind::BulkCapacity(BulkPhase::MultiplyCapacity) && block == 0;
+    grant_v2_bulk_block(
+        cursor,
+        kind,
+        block,
+        next_kind,
+        next_phase_block.map(|block| block as u64),
+        if first { entry.sizes.clone() } else { Vec::new() },
+    )
 }
 
 fn multiply_schedule(
     left: &Integer,
     right: &Integer,
     cursor: &mut Cursor<'_>,
-    entry: &MultiplyEntry<'_>,
+    entry: &MultiplyEntry,
     physical_chunk_width: usize,
     after_capacity_grants: impl FnOnce(),
     allocate: impl FnOnce(usize) -> Result<Vec<u32>, ()>,
 ) -> Result<Integer, IntegerV2Error> {
-    let tail = entry.tail();
+    let tail = EventKind::ResultRetention;
     macro_rules! grant_or_return {
         ($grant:expr) => {
             match $grant {
@@ -1637,47 +1586,15 @@ fn multiply_schedule(
     }
 
     // Zero has one canonical u32 digit for the reference schedule.
-    let left_bits =
-        usize::try_from(left.magnitude_bits()).map_err(|_| IntegerV2Error::SizeOverflow)?;
-    let right_bits =
-        usize::try_from(right.magnitude_bits()).map_err(|_| IntegerV2Error::SizeOverflow)?;
-    let n = left_bits.div_ceil(32).max(1);
-    let m = right_bits.div_ceil(32).max(1);
-    let a = n
-        .checked_add(m)
-        .and_then(|sum| sum.checked_add(1))
-        .ok_or(IntegerV2Error::SizeOverflow)?;
-    let cross_updates = n.checked_mul(m).ok_or(IntegerV2Error::SizeOverflow)?;
-    let envelope = a
-        .checked_mul(2)
-        .and_then(|ends| ends.checked_add(cross_updates))
-        .ok_or(IntegerV2Error::SizeOverflow)?;
-    let capacity_bytes = a
-        .checked_mul(core::mem::size_of::<u32>())
-        .ok_or(IntegerV2Error::SizeOverflow)?;
-    let bulk = envelope > 256 || capacity_bytes > 512;
+    let plan = multiply_envelope(left, right)?;
+    let a = plan.digits;
+    let cross_updates = plan.cross_updates;
+    let capacity_bytes = plan.capacity_bytes;
+    let bulk = plan.bulk;
     let capacity_blocks = capacity_bytes.div_ceil(512);
     let init_blocks = a.div_ceil(256);
     let cross_blocks = cross_updates.div_ceil(256);
     let finish_blocks = a.div_ceil(256);
-
-    if matches!(entry, MultiplyEntry::Span(_)) {
-        grant_or_return!(multiply_step(
-            cursor,
-            entry,
-            EventKind::Span,
-            None,
-            if bulk && capacity_blocks > 0 {
-                EventKind::BulkCapacity(BulkPhase::MultiplyCapacity)
-            } else if bulk {
-                EventKind::BulkCompute(BulkPhase::MultiplyInitialization)
-            } else {
-                EventKind::Span
-            },
-            bulk.then_some(0),
-            !bulk,
-        ));
-    }
 
     if bulk {
         for block in 0..capacity_blocks {
@@ -1828,57 +1745,41 @@ fn multiply_schedule(
         .map_err(IntegerV2Error::Kernel)
 }
 
-fn grant_v2_multiply_event(
-    cursor: &mut Cursor<'_>,
-    location: &Location,
-    kind: EventKind,
-    phase_block: Option<usize>,
-    next_kind: EventKind,
-    next_phase_block: Option<usize>,
-    settlement: bool,
-) -> Result<(), IntegerV2Error> {
-    let pending = cursor.pending();
-    if pending.kind != kind || pending.phase_block != phase_block.map(|block| block as u64) {
-        return Err(IntegerV2Error::CursorMismatch {
-            expected: kind,
-            expected_phase_block: phase_block.map(|block| block as u64),
-            actual: pending.kind,
-            actual_phase_block: pending.phase_block,
-        });
-    }
-    let ordinal = pending.stream_ordinal;
-    let next_ordinal = ordinal.checked_add(1).ok_or(IntegerV2Error::SizeOverflow)?;
-    let descriptor = |kind: EventKind,
-                      stream_ordinal: u64,
-                      phase_block: Option<usize>,
-                      settlement: bool| EventDescriptor {
-        kind,
-        stream_ordinal,
-        phase_block: phase_block.map(|block| block as u64),
-        locus: if settlement {
-            EventLocus::Settlement(location.clone())
-        } else {
-            EventLocus::Checked(location.clone())
-        },
-    };
-    let event = descriptor(kind, ordinal, phase_block, false);
-    let next_pending = descriptor(next_kind, next_ordinal, next_phase_block, settlement);
-    let request = GrantRequest {
-        event,
-        next_pending,
-        work: 1,
-        results: 0,
-        projection: 0,
-        sizes: Vec::new(),
-    };
-    let token = match cursor.preflight(request) {
-        PreflightOutcome::Ready(token) => token,
-        PreflightOutcome::Stopped(stopped) => return Err(IntegerV2Error::Preflight(stopped)),
-    };
-    match cursor.commit(token) {
-        AdmissionResult::Granted(_) => Ok(()),
-        stopped => Err(IntegerV2Error::Admission(stopped)),
-    }
+/// The sole size-derived schedule for both the operator entry and multiply
+/// nested under integer arithmetic. Keeping admission selection and physical
+/// execution on this plan prevents the two public routes from drifting.
+struct MultiplyEnvelope {
+    digits: usize,
+    cross_updates: usize,
+    capacity_bytes: usize,
+    bulk: bool,
+}
+
+fn multiply_envelope(left: &Integer, right: &Integer) -> Result<MultiplyEnvelope, IntegerV2Error> {
+    let left_bits =
+        usize::try_from(left.magnitude_bits()).map_err(|_| IntegerV2Error::SizeOverflow)?;
+    let right_bits =
+        usize::try_from(right.magnitude_bits()).map_err(|_| IntegerV2Error::SizeOverflow)?;
+    let n = left_bits.div_ceil(32).max(1);
+    let m = right_bits.div_ceil(32).max(1);
+    let digits = n
+        .checked_add(m)
+        .and_then(|sum| sum.checked_add(1))
+        .ok_or(IntegerV2Error::SizeOverflow)?;
+    let cross_updates = n.checked_mul(m).ok_or(IntegerV2Error::SizeOverflow)?;
+    let updates = digits
+        .checked_mul(2)
+        .and_then(|ends| ends.checked_add(cross_updates))
+        .ok_or(IntegerV2Error::SizeOverflow)?;
+    let capacity_bytes = digits
+        .checked_mul(core::mem::size_of::<u32>())
+        .ok_or(IntegerV2Error::SizeOverflow)?;
+    Ok(MultiplyEnvelope {
+        digits,
+        cross_updates,
+        capacity_bytes,
+        bulk: updates > 256 || capacity_bytes > 512,
+    })
 }
 
 fn observe_v2_multiply_cancellation(cursor: &mut Cursor<'_>) -> Result<(), IntegerV2Error> {
@@ -2287,9 +2188,9 @@ mod tests {
         let account = SelectedAccount::new(
             v2_limits(work),
             EventDescriptor {
-                kind: EventKind::Span,
+                kind: EventKind::BulkCapacity(BulkPhase::MultiplyCapacity),
                 stream_ordinal: 0,
-                phase_block: None,
+                phase_block: Some(0),
                 locus: EventLocus::Checked(location.clone()),
             },
         )
@@ -2319,6 +2220,43 @@ mod tests {
             phase_block: None,
             locus: EventLocus::Checked(v2_location()),
         }
+    }
+
+    /// Exercise the only public multiply schedule through the retained
+    /// integer-arithmetic entry. Bulk ends with one ResultRetention; ordinary
+    /// operands combine size and retention in one admission.
+    fn evaluate_integer_multiply_v2(
+        left: &Integer,
+        right: &Integer,
+        cursor: &mut Cursor<'_>,
+        _location: &Location,
+    ) -> Result<Integer, IntegerV2Error> {
+        let plan = multiply_envelope(left, right)?;
+        let grants = if plan.bulk {
+            plan.capacity_bytes.div_ceil(512)
+                + plan.digits.div_ceil(256)
+                + plan.cross_updates.div_ceil(256)
+                + plan.digits.div_ceil(256)
+                + 1
+        } else {
+            1
+        };
+        let next_pending = EventDescriptor {
+            kind: EventKind::Span,
+            stream_ordinal: cursor
+                .pending()
+                .stream_ordinal
+                .checked_add(grants as u64)
+                .ok_or(IntegerV2Error::SizeOverflow)?,
+            phase_block: None,
+            locus: EventLocus::Settlement(v2_location()),
+        };
+        evaluate_integer_arithmetic_v2(
+            IntegerArithmetic::Multiply(left, right),
+            None,
+            cursor,
+            next_pending,
+        )
     }
 
     fn v2_add_bulk_cursor(work: u64) -> SelectedAccount {
@@ -2368,14 +2306,19 @@ mod tests {
     }
 
     fn v2_division_next(ordinal: u64, bulk: bool) -> EventDescriptor {
-        let (kind, phase_block) = if bulk && ordinal <= 2 {
+        let (kind, phase_block) = if bulk && ordinal == 1 {
+            (
+                EventKind::BulkCapacity(BulkPhase::IntegerDivisionCapacity),
+                Some(0),
+            )
+        } else if bulk && (2..=3).contains(&ordinal) {
             (
                 EventKind::BulkCompute(BulkPhase::IntegerDivision),
-                Some(ordinal - 1),
+                Some(ordinal - 2),
             )
-        } else if bulk && ordinal == 3 || !bulk && ordinal == 1 {
+        } else if bulk && ordinal == 4 || !bulk && ordinal == 1 {
             (EventKind::ScalarSize, None)
-        } else if bulk && ordinal == 4 || !bulk && ordinal == 2 {
+        } else if bulk && ordinal == 5 || !bulk && ordinal == 2 {
             (EventKind::ResultRetention, None)
         } else {
             (EventKind::Span, None)
@@ -2659,7 +2602,7 @@ mod tests {
         let dividend = dividend.neg();
         let dividend_big = -dividend_big;
         let expected = Integer::from_big(dividend_big.clone() / divisor_big.clone());
-        let mut account = v2_division_cursor(2, 3);
+        let mut account = v2_division_cursor(3, 3);
         let mut cursor = account.cursor();
         let quotient = evaluate_integer_division_v2(
             DivisionProfile::Truncating,
@@ -2670,14 +2613,42 @@ mod tests {
             &mut cursor,
             |ordinal| v2_division_next(ordinal, true),
         )
-        .expect("first bulk division grants both compute blocks");
+        .expect("compute-triggered bulk division reserves capacity first");
         assert_eq!(quotient, expected);
-        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(2));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(3));
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn division_observes_latched_cancellation_before_zero_divisor() {
+        use crate::{Cancel, CancelCause};
+
+        let cancel = Cancel::new();
+        let mut account = v2_division_cursor(0, 3).with_cancel(cancel.clone());
+        let mut cursor = account.cursor();
+        let pending = cursor.pending().clone();
+        cancel.cancel(CancelCause::Requested);
+
+        let failure = evaluate_integer_division_v2(
+            DivisionProfile::Floor,
+            DivisionMember::Quotient,
+            &Integer::from(5_i64),
+            &Integer::zero(),
+            &IntegerDomain::Mathematical,
+            &mut cursor,
+            |ordinal| v2_division_next(ordinal, false),
+        )
+        .unwrap_err();
+
+        assert!(matches!(failure, DivisionV2Error::CancellationObserved));
+        assert_eq!(cursor.pending(), &pending);
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
     }
 
     #[test]
     #[trace("FR-396-AC-11", "FR-418-AC-2", "FR-418-AC-9")]
-    fn integer_division_v2_denies_the_second_bulk_block_atomically() {
+    fn integer_division_v2_denies_compute_after_capacity_atomically() {
         let (dividend, _) = limb_sized_integer(5);
         let (divisor, _) = limb_sized_integer(3);
         let mut account = v2_division_cursor(1, 3);
@@ -2695,7 +2666,11 @@ mod tests {
         let DivisionV2Error::Admission(AdmissionResult::Denied(denial)) = failure else {
             panic!("one-short division grant must deny before entering the kernel");
         };
-        assert_eq!(denial.event.phase_block, Some(1));
+        assert_eq!(
+            denial.event.kind,
+            EventKind::BulkCompute(BulkPhase::IntegerDivision)
+        );
+        assert_eq!(denial.event.phase_block, Some(0));
         assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(1));
         assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
     }
@@ -2751,37 +2726,37 @@ mod tests {
     fn v2_multiply_ordinary_exact_and_one_short_grants_are_atomic() {
         let left = Integer::from(7_i64);
         let right = Integer::from(-9_i64);
-        let mut exact_account = v2_multiply_cursor(1).0;
+        let mut exact_account = v2_multiply_cursor(0).0;
         let mut exact_cursor = exact_account.cursor();
         let exact = evaluate_integer_multiply_v2(&left, &right, &mut exact_cursor, &v2_location())
-            .expect("one ordinary span grant admits the entire bounded envelope");
+            .expect("size and retention admit an ordinary multiply without W");
         assert_eq!(exact, Integer::from(-63_i64));
         assert_eq!(
             exact_cursor.snapshot().consumed(LimitKind::WorkUnits),
-            Some(1)
+            Some(0)
         );
         assert_eq!(exact_cursor.pending().kind, EventKind::Span);
         assert_eq!(exact_cursor.pending().stream_ordinal, 1);
 
-        let mut short_account = v2_multiply_cursor(0).0;
+        let mut short_account = v2_result_cursor(0, 0);
         let mut short_cursor = short_account.cursor();
         let failure =
             evaluate_integer_multiply_v2(&left, &right, &mut short_cursor, &v2_location())
                 .unwrap_err();
         let IntegerV2Error::Admission(AdmissionResult::Denied(denial)) = failure else {
-            panic!("one-short ordinary grant must deny before returning a value");
+            panic!("denied retention must not return a value");
         };
         assert_eq!(denial.denied.limit, 0);
         assert_eq!(denial.denied.consumed, 0);
-        assert_eq!(denial.event.kind, EventKind::Span);
+        assert_eq!(denial.event.kind, EventKind::ResultRetention);
         assert_eq!(short_cursor.pending().stream_ordinal, 0);
     }
 
     #[test]
     #[trace("FR-371-AC-1")]
     fn v2_multiply_bulk_exact_and_one_short_capacity_grants_are_atomic() {
-        // A=30, n*m=208, envelope=268 and capacity=120 bytes: one span,
-        // one capacity, one initialization, one cross-product, one finish.
+        // A=30, n*m=208, envelope=268 and capacity=120 bytes: one grant in
+        // each bulk phase, then one result-retention grant.
         let (left, _) = limb_sized_integer(13);
         let (right, _) = limb_sized_integer(16);
         let mut exact_account = v2_multiply_cursor(5).0;
@@ -2792,12 +2767,13 @@ mod tests {
         assert_eq!(product.as_big(), &(left.as_big() * right.as_big()));
         assert_eq!(
             exact_cursor.snapshot().consumed(LimitKind::WorkUnits),
-            Some(5)
+            Some(4)
         );
         assert_eq!(exact_cursor.pending().kind, EventKind::Span);
         assert_eq!(exact_cursor.pending().stream_ordinal, 5);
+        assert_eq!(exact_cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
 
-        let mut short_capacity = v2_multiply_cursor(1).0;
+        let mut short_capacity = v2_multiply_cursor(0).0;
         let mut short_cursor = short_capacity.cursor();
         let failure =
             evaluate_integer_multiply_v2(&left, &right, &mut short_cursor, &v2_location())
@@ -2810,10 +2786,10 @@ mod tests {
             EventKind::BulkCapacity(BulkPhase::MultiplyCapacity)
         );
         assert_eq!(denial.event.phase_block, Some(0));
-        assert_eq!(denial.denied.consumed, 1);
+        assert_eq!(denial.denied.consumed, 0);
         assert_eq!(
             short_cursor.snapshot().consumed(LimitKind::WorkUnits),
-            Some(1)
+            Some(0)
         );
         assert_eq!(short_cursor.pending().phase_block, Some(0));
     }
@@ -2875,7 +2851,7 @@ mod tests {
                 requested: 120
             })
         ));
-        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(2));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(1));
         assert_eq!(
             cursor.pending().kind,
             EventKind::BulkCompute(BulkPhase::MultiplyInitialization)
@@ -2909,7 +2885,7 @@ mod tests {
         };
         let evidence = cursor.observe_cancellation().unwrap();
         assert_eq!(evidence.cause, CancelCause::Requested);
-        assert_eq!(evidence.paid.consumed(LimitKind::WorkUnits), Some(2));
+        assert_eq!(evidence.paid.consumed(LimitKind::WorkUnits), Some(1));
         assert_eq!(
             evidence.pending.kind,
             EventKind::BulkCompute(BulkPhase::MultiplyInitialization)
@@ -2924,17 +2900,18 @@ mod tests {
         let (right, right_big) = limb_sized_integer(1000);
         let location = v2_location();
 
-        // One span, 16 capacity, 8 initialization, 3,907 cross-product, and
-        // 8 finish grants make the exact schedule 3,940 W.
-        let (mut exact_account, _) = v2_multiply_cursor(3940);
+        // 16 capacity, 8 initialization, 3,907 cross-product, 8 finish, and
+        // one final retention grant: 3,939 W, with no separate Span W.
+        let (mut exact_account, _) = v2_multiply_cursor(3939);
         let mut exact_cursor = exact_account.cursor();
         let exact = evaluate_integer_multiply_v2(&left, &right, &mut exact_cursor, &location)
-            .expect("the exact 3,940-event grant admits the full product");
+            .expect("the exact retained schedule admits the full product");
         assert_eq!(exact.as_big(), &(left_big * right_big));
         assert_eq!(
             exact_cursor.snapshot().consumed(LimitKind::WorkUnits),
-            Some(3940)
+            Some(3939)
         );
+        assert_eq!(exact_cursor.snapshot().consumed(LimitKind::ResultUnits), Some(1));
         assert_eq!(exact_cursor.pending().kind, EventKind::Span);
         assert_eq!(exact_cursor.pending().phase_block, None);
         assert_eq!(
@@ -2942,7 +2919,7 @@ mod tests {
             EventLocus::Settlement(location.clone())
         );
 
-        let (mut short_account, _) = v2_multiply_cursor(3939);
+        let (mut short_account, _) = v2_multiply_cursor(3938);
         let mut short_cursor = short_account.cursor();
         let failure =
             evaluate_integer_multiply_v2(&left, &right, &mut short_cursor, &location).unwrap_err();
@@ -2954,11 +2931,11 @@ mod tests {
             EventKind::BulkCompute(BulkPhase::MultiplyFinish)
         );
         assert_eq!(denial.event.phase_block, Some(7));
-        assert_eq!(denial.denied.limit, 3939);
-        assert_eq!(denial.denied.consumed, 3939);
+        assert_eq!(denial.denied.limit, 3938);
+        assert_eq!(denial.denied.consumed, 3938);
         assert_eq!(
             short_cursor.snapshot().consumed(LimitKind::WorkUnits),
-            Some(3939)
+            Some(3938)
         );
         assert_eq!(short_cursor.pending().kind, denial.event.kind);
         assert_eq!(short_cursor.pending().phase_block, Some(7));

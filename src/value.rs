@@ -2999,6 +2999,72 @@ fn value_membership_unit_edges(declared: &ValueType, value: &Value) -> Option<u6
     }
 }
 
+#[derive(Default)]
+struct TypeComparisonEnvelope {
+    occurrences: u64,
+    unit_edges: u64,
+    updates: usize,
+    bits: u64,
+}
+
+fn add_type_chain_envelope<E>(
+    mut value_type: &ValueType,
+    shared: &RefCell<&mut Cursor<'_>>,
+    envelope: &mut TypeComparisonEnvelope,
+) -> Result<(), CursorEvaluationError<E>> {
+    loop {
+        let (occurrences, edges) = value_type
+            .comparison_census_counts()
+            .ok_or(CursorEvaluationError::SizeOverflow)?;
+        envelope.occurrences = envelope
+            .occurrences
+            .checked_add(occurrences)
+            .ok_or(CursorEvaluationError::SizeOverflow)?;
+        envelope.unit_edges = envelope
+            .unit_edges
+            .checked_add(edges)
+            .ok_or(CursorEvaluationError::SizeOverflow)?;
+        let (updates, bits) = shallow_comparison_work_bound_on_cursor(value_type, shared)?
+            .ok_or(CursorEvaluationError::SizeOverflow)?;
+        envelope.updates = envelope
+            .updates
+            .checked_add(updates)
+            .ok_or(CursorEvaluationError::SizeOverflow)?;
+        envelope.bits = envelope.bits.max(bits);
+
+        value_type = match value_type {
+            ValueType::Option(payload) => payload,
+            ValueType::Collection(collection) => collection.element(),
+            ValueType::Map(map) => {
+                // Map keys are sibling branches in the descriptor, but their
+                // bounds join the same whole-chain envelope as map values.
+                let (occurrences, edges) = map
+                    .key()
+                    .comparison_census_counts()
+                    .ok_or(CursorEvaluationError::SizeOverflow)?;
+                envelope.occurrences = envelope
+                    .occurrences
+                    .checked_add(occurrences)
+                    .ok_or(CursorEvaluationError::SizeOverflow)?;
+                envelope.unit_edges = envelope
+                    .unit_edges
+                    .checked_add(edges)
+                    .ok_or(CursorEvaluationError::SizeOverflow)?;
+                let (updates, bits) = shallow_comparison_work_bound_on_cursor(map.key(), shared)?
+                    .ok_or(CursorEvaluationError::SizeOverflow)?;
+                envelope.updates = envelope
+                    .updates
+                    .checked_add(updates)
+                    .ok_or(CursorEvaluationError::SizeOverflow)?;
+                envelope.bits = envelope.bits.max(bits);
+                map.values()
+            }
+            _ => break,
+        };
+    }
+    Ok(())
+}
+
 fn preflight_type_node<E>(
     left: &ValueType,
     right: Option<&ValueType>,
@@ -3008,26 +3074,60 @@ fn preflight_type_node<E>(
     _next_capacity_block: &mut u64,
     next_prepare_block: &mut u64,
 ) -> Result<(), CursorEvaluationError<E>> {
-    let (left_occurrences, left_edges) = left
-        .comparison_census_counts()
-        .ok_or(CursorEvaluationError::SizeOverflow)?;
-    let (right_occurrences, right_edges) = match right {
-        Some(right) => right
+    let mut type_envelope = TypeComparisonEnvelope::default();
+    if matches!(left, ValueType::Map(_))
+        || right.is_some_and(|right| matches!(right, ValueType::Map(_)))
+    {
+        add_type_chain_envelope(left, shared, &mut type_envelope)?;
+        if let Some(right) = right {
+            add_type_chain_envelope(right, shared, &mut type_envelope)?;
+        }
+    } else {
+        let (occurrences, edges) = left
             .comparison_census_counts()
-            .ok_or(CursorEvaluationError::SizeOverflow)?,
-        None => (0, 0),
-    };
+            .ok_or(CursorEvaluationError::SizeOverflow)?;
+        type_envelope.occurrences = occurrences;
+        type_envelope.unit_edges = edges;
+        let (updates, bits) = match (left, actual_value) {
+            (ValueType::BoundedQuantity(bounded), Some(Value::Quantity(_))) => {
+                unit_comparison_work_bound_on_cursor(bounded.unit(), shared)?
+                    .ok_or(CursorEvaluationError::SizeOverflow)?
+            }
+            _ => shallow_comparison_work_bound_on_cursor(left, shared)?
+                .ok_or(CursorEvaluationError::SizeOverflow)?,
+        };
+        type_envelope.updates = updates;
+        type_envelope.bits = bits;
+        if let Some(right) = right {
+            let (occurrences, edges) = right
+                .comparison_census_counts()
+                .ok_or(CursorEvaluationError::SizeOverflow)?;
+            type_envelope.occurrences = type_envelope
+                .occurrences
+                .checked_add(occurrences)
+                .ok_or(CursorEvaluationError::SizeOverflow)?;
+            type_envelope.unit_edges = type_envelope
+                .unit_edges
+                .checked_add(edges)
+                .ok_or(CursorEvaluationError::SizeOverflow)?;
+            let (updates, bits) = shallow_comparison_work_bound_on_cursor(right, shared)?
+                .ok_or(CursorEvaluationError::SizeOverflow)?;
+            type_envelope.updates = type_envelope
+                .updates
+                .checked_add(updates)
+                .ok_or(CursorEvaluationError::SizeOverflow)?;
+            type_envelope.bits = type_envelope.bits.max(bits);
+        }
+    }
     let actual_unit_edges = match actual_value {
         Some(value) => value_membership_unit_edges(left, value)
             .ok_or(CursorEvaluationError::SizeOverflow)?,
         None => 0,
     };
-    let census_occurrences = left_occurrences
-        .checked_add(right_occurrences)
-        .ok_or(CursorEvaluationError::SizeOverflow)?;
-    let census_edges = left_edges
-        .checked_add(right_edges)
-        .and_then(|edges| edges.checked_add(actual_unit_edges))
+    let census_occurrences = type_envelope.occurrences;
+    let census_edges = type_envelope
+        .unit_edges
+        .checked_add(actual_unit_edges)
         .ok_or(CursorEvaluationError::SizeOverflow)?;
     let census_size = usize::try_from(census_occurrences)
         .ok()
@@ -3037,6 +3137,16 @@ fn preflight_type_node<E>(
                 .and_then(|edges| count.checked_add(edges))
         })
         .ok_or(CursorEvaluationError::SizeOverflow)?;
+    let actual_envelope = match actual_value {
+        Some(value) => value_membership_envelope_on_cursor(left, value, shared)?
+            .ok_or(CursorEvaluationError::SizeOverflow)?,
+        None => (0, 0),
+    };
+    let updates = type_envelope
+        .updates
+        .checked_add(actual_envelope.0)
+        .ok_or(CursorEvaluationError::SizeOverflow)?;
+    let bits = type_envelope.bits.max(actual_envelope.1);
     let mut census_sizes = Vec::new();
     if census_occurrences != 0 {
         census_sizes.push(SizeIncrement {
@@ -3061,39 +3171,6 @@ fn preflight_type_node<E>(
             census_sizes,
         )?;
     }
-    if census_size > 256 {
-        pregrant_composite_compute(
-            &mut shared.borrow_mut(),
-            next_pending,
-            next_prepare_block,
-            census_size,
-        )?;
-    }
-
-    let actual_envelope = match actual_value {
-        Some(value) => value_membership_envelope_on_cursor(left, value, shared)?
-            .ok_or(CursorEvaluationError::SizeOverflow)?,
-        None => (0, 0),
-    };
-
-    let (left_work, left_bits) = match (left, actual_value) {
-        (ValueType::BoundedQuantity(bounded), Some(Value::Quantity(_))) => {
-            unit_comparison_work_bound_on_cursor(bounded.unit(), shared)?
-                .ok_or(CursorEvaluationError::SizeOverflow)?
-        }
-        _ => shallow_comparison_work_bound_on_cursor(left, shared)?
-            .ok_or(CursorEvaluationError::SizeOverflow)?,
-    };
-    let (right_work, right_bits) = match right {
-        Some(right) => shallow_comparison_work_bound_on_cursor(right, shared)?
-            .ok_or(CursorEvaluationError::SizeOverflow)?,
-        None => (0, 0),
-    };
-    let updates = left_work
-        .checked_add(right_work)
-        .and_then(|work| work.checked_add(actual_envelope.0))
-        .ok_or(CursorEvaluationError::SizeOverflow)?;
-    let bits = left_bits.max(right_bits).max(actual_envelope.1);
     if bits != 0 {
         cursor_grant(
             &mut shared.borrow_mut(),
@@ -3106,6 +3183,14 @@ fn preflight_type_node<E>(
                 kind: LimitKind::IntegerBits,
                 amount: bits,
             }],
+        )?;
+    }
+    if census_size > 256 {
+        pregrant_composite_compute(
+            &mut shared.borrow_mut(),
+            next_pending,
+            next_prepare_block,
+            census_size,
         )?;
     }
     if updates > 256 {
@@ -3225,9 +3310,11 @@ fn admits_on_cursor<E>(
     while let Some(task) = tasks.pop() {
         match task {
             ValueAdmissionTask::Value(ValueType::Map(declared), Value::Map(map)) => {
+                let actual_type = ValueType::Map(Arc::new(map.map_type().clone()));
+                let declared_type = ValueType::Map(Arc::new((**declared).clone()));
                 preflight_type_node(
-                    &ValueType::Map(declared.clone()),
-                    None,
+                    &actual_type,
+                    Some(&declared_type),
                     Some(value),
                     shared,
                     next_pending,
@@ -3235,25 +3322,16 @@ fn admits_on_cursor<E>(
                     next_prepare_block,
                 )?;
                 funding.work(1).map_err(map_cursor_funding_error)?;
-                let mut visit = |left: &ValueType, right: &ValueType| {
-                    preflight_type_node(
-                        left,
-                        Some(right),
-                        None,
-                        shared,
-                        next_pending,
-                        next_capacity_block,
-                        next_prepare_block,
-                    )
-                    .map_err(|error| {
-                        crate::ValueFundingError::Policy(CursorFundingPolicy::Cursor(error))
-                    })?;
-                    Ok(())
-                };
-                if !map
+                let map_type_equal = map
                     .map_type()
-                    .equal_funded_with_visit(declared, funding, &mut visit)
+                    .same_outer_funded(declared, funding)
                     .map_err(map_cursor_funding_error)?
+                    && map
+                        .map_type()
+                        .values()
+                        .equal_funded(declared.values(), funding)
+                        .map_err(map_cursor_funding_error)?;
+                if !map_type_equal
                     || !u64::try_from(map.entries().len())
                         .ok()
                         .is_some_and(|count| {
@@ -4324,6 +4402,36 @@ mod tests {
         }
     }
 
+    fn admitted_text_for_test(payload: &crate::text::TextPayload, text_type: &TextType) -> Text {
+        let input_bytes = payload.as_str().len() as u64;
+        let normalized_bound = if text_type.profile() == crate::text::TextProfile::Nfc {
+            input_bytes * crate::native_text::MAX_DECOMPOSITION_EXPANSION
+        } else {
+            0
+        };
+        let (capacity_blocks, work_blocks) = if normalized_bound == 0 {
+            (0, 0)
+        } else {
+            let p = normalized_bound.next_power_of_two();
+            let capacity = 8 * (2 * p - 1) + 4 * normalized_bound;
+            let envelope = 32 * (input_bytes + normalized_bound + 1).pow(2);
+            (capacity.div_ceil(512), envelope.div_ceil(256))
+        };
+        let next_ordinal = 2 + capacity_blocks + work_blocks + u64::from(normalized_bound != 0);
+        let first = cursor_descriptor(EventKind::ScalarSize, 0, None);
+        let mut account = SelectedAccount::new(cursor_limits(u64::MAX, u64::MAX, u64::MAX), first)
+            .expect("test account");
+        crate::text::admit_text_v2(
+            payload.clone(),
+            text_type,
+            &mut account.cursor(),
+            cursor_descriptor(EventKind::Span, next_ordinal, None),
+        )
+        .expect("Text admission")
+        .completed()
+        .expect("Text is in its declared range")
+    }
+
     fn cursor_record_first_event(fields: usize) -> EventDescriptor {
         let _ = fields;
         cursor_descriptor(EventKind::ScalarSize, 0, None)
@@ -4414,11 +4522,15 @@ mod tests {
         let payload = crate::text::TextPayload::from_source_literal("payload", "source spelling");
         let text_type = TextType::new(0, 100, crate::text::TextProfile::UnicodeScalars)
             .expect("nonempty bounds");
-        let text = crate::text::admit_text(&payload, &text_type, &mut generous_meter())
-            .completed()
-            .expect("source payload is admitted");
+        let text = admitted_text_for_test(&payload, &text_type);
+        assert!(
+            text.retained_storage().is_none(),
+            "UnicodeScalars aliases the admitted payload"
+        );
+        let expected_text_bytes = core::mem::size_of::<Value>()
+            .saturating_add(text.payload().retained_bytes());
         let text_bytes = Value::Text(text).retained_bytes();
-        assert!(text_bytes >= core::mem::size_of::<Value>() + 7 + 15 + 7);
+        assert_eq!(text_bytes, expected_text_bytes);
 
         let declaration = NodeKey::fixture(9);
         let inner_type = crate::collection::CollectionType::new(
@@ -4541,13 +4653,10 @@ mod tests {
         assert!(!ValueType::Timestamp.admits(&Value::Integer(Integer::one())));
         let text_type =
             TextType::new(0, 10, crate::text::TextProfile::UnicodeScalars).expect("bounds");
-        let text = crate::text::admit_text(
+        let text = admitted_text_for_test(
             &crate::text::TextPayload::from_utf8(b"hi").expect("UTF-8"),
             &text_type,
-            &mut generous_meter(),
-        )
-        .completed()
-        .expect("admitted text");
+        );
         let text = Value::Text(text);
         assert!(!ValueType::Uuid.admits(&text));
         assert!(!ValueType::Timestamp.admits(&text));
@@ -4592,13 +4701,10 @@ mod tests {
         let value = Value::String("e\u{301}".to_owned());
         let text_type =
             TextType::new(0, 8, crate::text::TextProfile::Nfc).expect("valid text bounds");
-        let text = crate::text::admit_text(
+        let text = admitted_text_for_test(
             &crate::text::TextPayload::from_utf8("e\u{301}".as_bytes()).expect("UTF-8"),
             &text_type,
-            &mut generous_meter(),
-        )
-        .completed()
-        .expect("NFC text admission normalizes its payload");
+        );
 
         assert!(ValueType::String.admits(&value));
         assert!(!ValueType::String.admits(&Value::Text(text.clone())));
@@ -4639,13 +4745,10 @@ mod tests {
         let half = Rational::new(Integer::one(), Integer::from(2_i64)).expect("nonzero");
         let text_type =
             TextType::new(0, 10, crate::text::TextProfile::UnicodeScalars).expect("bounds");
-        let text = crate::text::admit_text(
+        let text = admitted_text_for_test(
             &crate::text::TextPayload::from_utf8(b"hi").expect("UTF-8"),
             &text_type,
-            &mut generous_meter(),
-        )
-        .completed()
-        .expect("admitted text");
+        );
         let others = vec![
             Value::Boolean(true),
             Value::Integer(Integer::one()),
@@ -4815,13 +4918,10 @@ mod tests {
     fn existing_kind_controls_remain_admitted_and_keyed() {
         let text_type =
             TextType::new(0, 10, crate::text::TextProfile::UnicodeScalars).expect("bounds");
-        let text = crate::text::admit_text(
+        let text = admitted_text_for_test(
             &crate::text::TextPayload::from_utf8(b"hi").expect("UTF-8"),
             &text_type,
-            &mut generous_meter(),
-        )
-        .completed()
-        .expect("admitted text");
+        );
         let object_type = EffectiveId::fixture(6);
         let reference = ObjectReference::new(
             crate::identity::UniverseId::fixture(5),
@@ -5877,7 +5977,9 @@ mod tests {
         } else {
             0
         };
-        let expected_work = expected_prepare_work + 1 + task_visits + capacity_blocks + 2;
+        // The map's key and value type chains are preflighted in one summed
+        // envelope, so their former separate visit grants are gone.
+        let expected_work = expected_prepare_work + 1 + task_visits + capacity_blocks;
         let outcome = evaluate_record_v2_with_funding(
             &shape,
             NodeKey::fixture(2),
@@ -5942,6 +6044,60 @@ mod tests {
             cursor.snapshot().consumed(LimitKind::ResultUnits),
             Some(occurrences + 1)
         );
+    }
+
+    /// A map key's type bounds join its values chain before bulk selection.
+    /// The key's enum census alone crosses the 256-update boundary.
+    #[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[test]
+    fn map_key_type_work_selects_bulk_from_the_summed_envelope() {
+        let variants = (0..160)
+            .map(|index| {
+                let declaration = NodeKey::new(
+                    "map-key",
+                    alloc::vec![crate::PathSegment::Text(format!("v{index:03}"))],
+                    0,
+                )
+                .expect("declaration key");
+                VariantId::new(declaration, "Case").expect("variant")
+            })
+            .collect::<Vec<_>>();
+        let key_type = ValueType::Enum(EnumShape::new(false, variants));
+        let map_type = MapType::new(key_type, ValueType::Boolean, None).expect("leaf map key");
+        let left = ValueType::Map(Arc::new(map_type.clone()));
+        let right = ValueType::Map(Arc::new(map_type));
+        let mut account = SelectedAccount::new(
+            cursor_limits(0, u64::MAX, u64::MAX),
+            cursor_descriptor(EventKind::Span, 0, None),
+        )
+        .expect("test account");
+        let mut cursor = account.cursor();
+        let shared = RefCell::new(&mut cursor);
+        let mut next_capacity_block = 0;
+        let mut next_prepare_block = 0;
+        let result: Result<(), CursorEvaluationError<Infallible>> = preflight_type_node(
+            &left,
+            Some(&right),
+            None,
+            &shared,
+            &mut |ordinal| cursor_descriptor(EventKind::Span, ordinal, None),
+            &mut next_capacity_block,
+            &mut next_prepare_block,
+        );
+
+        let record = match result {
+            Err(CursorEvaluationError::Preflight(PreflightStop::Denied(record)))
+            | Err(CursorEvaluationError::Admission(AdmissionResult::Denied(record))) => record,
+            other => panic!(
+                "the key-only envelope must select a denied bulk compute grant: {other:?}"
+            ),
+        };
+        assert_eq!(
+            record.event.kind,
+            EventKind::BulkCompute(BulkPhase::CompositePrepare)
+        );
+        assert_eq!(record.event.phase_block, Some(0));
+        assert_eq!(record.denied.counter, Counter::Work);
     }
 
     /// Compute-driven census bulk still prepays the known 320-byte header
@@ -6780,13 +6936,10 @@ mod tests {
         let half = Rational::new(Integer::one(), Integer::from(2_i64)).expect("non-zero");
         let text_type =
             TextType::new(0, 10, crate::text::TextProfile::UnicodeScalars).expect("bounds");
-        let text = crate::text::admit_text(
+        let text = admitted_text_for_test(
             &crate::text::TextPayload::from_utf8(b"hi").expect("utf-8"),
             &text_type,
-            &mut generous_meter(),
-        )
-        .completed()
-        .expect("admitted");
+        );
         let reference = ObjectReference::new(
             crate::identity::UniverseId::fixture(5),
             EffectiveId::fixture(6),

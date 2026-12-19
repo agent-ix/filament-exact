@@ -5,7 +5,7 @@
 //! sequences are the profile's normal form and the comparison reads them
 //! directly: it neither re-admits the text nor normalizes again, and it
 //! allocates nothing. The compared relation is that of
-//! [`compare_text`](crate::compare_text): the profile order of the two
+//! [`compare_text_v2`](crate::compare_text_v2): the profile order of the two
 //! retained sequences.
 
 // The shared accounting stop types are large, as in `text.rs`.
@@ -398,18 +398,7 @@ mod tests {
     use super::*;
     use crate::accounting::ScalarLimits;
     use crate::accounting_v2::{EventLocus, SelectedAccount};
-    use crate::reservation::Unlimited;
-    use crate::text::{admit_text, admit_text_reserved, admit_text_v2, TextPayload, TextType};
-    use crate::Meter;
-
-    const PROFILES: [TextProfile; 6] = [
-        TextProfile::UnicodeScalars,
-        TextProfile::BinaryUtf8,
-        TextProfile::Nfc,
-        TextProfile::Nfd,
-        TextProfile::Nfkc,
-        TextProfile::Nfkd,
-    ];
+    use crate::text::{admit_text_v2, TextPayload, TextType};
 
     const VALUES: [&str; 6] = [
         "",
@@ -442,46 +431,6 @@ mod tests {
     }
 
     /// The count taken at admission equals a scan of the retained sequence
-    /// for every construction route: the Meter, reserved and native-funded
-    /// admissions, the ordinary cursor admission and a copy.
-    #[test]
-    #[trace("FR-418-AC-2")]
-    fn the_retained_scalar_count_matches_a_scan_for_every_construction_route() {
-        for profile in PROFILES {
-            let text_type = TextType::new(0, 1000, profile).expect("bounds");
-            for value in VALUES {
-                let how = alloc::format!("{profile:?} {value:?}");
-                let payload = TextPayload::from_source_literal(value, value);
-
-                let mut meter = Meter::new(open_limits());
-                let metered = admit_text(&payload, &text_type, &mut meter)
-                    .completed()
-                    .expect("metered admission");
-                assert_counted(&metered, &how);
-
-                let mut meter = Meter::new(open_limits());
-                let reserved =
-                    admit_text_reserved(payload.clone(), &text_type, &mut meter, &mut Unlimited)
-                        .expect("reservation")
-                        .completed()
-                        .expect("reserved admission");
-                assert_counted(&reserved, &how);
-
-                let funded =
-                    crate::text::text_from_str_with_funding(value, &text_type, &mut |_| {
-                        Ok::<(), core::convert::Infallible>(())
-                    })
-                    .expect("funding")
-                    .completed()
-                    .expect("funded admission");
-                assert_counted(&funded, &how);
-
-                assert_counted(&metered.clone(), &how);
-                assert_counted(&funded.clone(), &how);
-            }
-        }
-    }
-
     #[test]
     #[trace("FR-418-AC-2")]
     fn the_ordinary_cursor_admission_counts_its_scalars() {
@@ -502,7 +451,7 @@ mod tests {
                 let mut cursor = account.cursor();
                 let next = EventDescriptor {
                     kind: EventKind::Span,
-                    stream_ordinal: 1,
+                    stream_ordinal: 2,
                     phase_block: None,
                     locus: EventLocus::RoutePosition {
                         route: 1,
@@ -548,14 +497,33 @@ mod tests {
             (TextProfile::BinaryUtf8, &wide, 1 << 19, 1 << 20),
         ] {
             let text_type = TextType::new(0, 1 << 21, profile).expect("bounds");
-            let mut meter = Meter::new(open_limits());
-            let text = admit_text(
-                &TextPayload::from_source_literal(value.as_str(), "literal"),
+            let first = EventDescriptor {
+                kind: EventKind::ScalarSize,
+                stream_ordinal: 0,
+                phase_block: None,
+                locus: EventLocus::RoutePosition {
+                    route: 1,
+                    ordinal: 0,
+                },
+            };
+            let mut account = SelectedAccount::new(open_limits(), first).expect("account");
+            let text = admit_text_v2(
+                TextPayload::from_source_literal(value.as_str(), "literal"),
                 &text_type,
-                &mut meter,
+                &mut account.cursor(),
+                EventDescriptor {
+                    kind: EventKind::Span,
+                    stream_ordinal: 2,
+                    phase_block: None,
+                    locus: EventLocus::RoutePosition {
+                        route: 1,
+                        ordinal: 1,
+                    },
+                },
             )
+            .expect("admitted")
             .completed()
-            .expect("admitted");
+            .expect("within declared bounds");
             assert_eq!(text.retained_scalar_count(), scalars);
             assert_eq!(text.retained().len() as u64, bytes);
             let schedule = compare_text_v2_schedule(&text, &text).expect("schedule");

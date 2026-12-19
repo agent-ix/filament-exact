@@ -34,9 +34,9 @@ fn account(work: u64) -> SelectedAccount {
             projection_bytes: u64::MAX,
         },
         EventDescriptor {
-            kind: EventKind::Span,
+            kind: EventKind::BulkCapacity(BulkPhase::MultiplyCapacity),
             stream_ordinal: 0,
-            phase_block: None,
+            phase_block: Some(0),
             locus: EventLocus::Checked(location()),
         },
     )
@@ -58,7 +58,7 @@ fn real_allocation(digits: usize) -> Result<Vec<u32>, ()> {
 #[trace("FR-371-AC-1")]
 fn denied_block_does_not_depend_on_physical_chunk_width() {
     let (left, right) = (limb_sized(1000), limb_sized(1000));
-    for limit in [1_u64, 2, 3, 4, 3939] {
+    for limit in [1_u64, 2, 3, 4, 3938] {
         let mut observed = Vec::new();
         for width in [1_usize, 7, 256] {
             let mut account = account(limit);
@@ -92,7 +92,7 @@ fn denied_block_does_not_depend_on_physical_chunk_width() {
 #[trace("FR-371-AC-1")]
 fn allocation_failure_at_1000_by_1000_keeps_the_capacity_prefix_and_a_fresh_cursor_succeeds() {
     let (left, right) = (limb_sized(1000), limb_sized(1000));
-    let mut failed = account(3940);
+    let mut failed = account(3939);
     let mut cursor = failed.cursor();
     let failure = evaluate_integer_multiply_v2_with_allocator(
         &left,
@@ -109,15 +109,15 @@ fn allocation_failure_at_1000_by_1000_keeps_the_capacity_prefix_and_a_fresh_curs
         failure,
         IntegerV2Error::Kernel(crate::integer::IntegerReserveError::Allocation { requested: 8004 })
     ));
-    // The span and 16 capacity grants are paid; initialization is pending.
-    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(17));
+    // The 16 capacity grants are paid; initialization is pending.
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(16));
     assert_eq!(
         cursor.pending().kind,
         EventKind::BulkCompute(BulkPhase::MultiplyInitialization)
     );
     assert_eq!(cursor.pending().phase_block, Some(0));
 
-    let mut fresh = account(3940);
+    let mut fresh = account(3939);
     let mut cursor = fresh.cursor();
     let product = evaluate_integer_multiply_v2_with_allocator(
         &left,
@@ -133,7 +133,7 @@ fn allocation_failure_at_1000_by_1000_keeps_the_capacity_prefix_and_a_fresh_curs
         product,
         Integer::from(2_i64).pow(&Integer::from(32_u64 * 2000 - 2))
     );
-    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(3940));
+    assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(3939));
 }
 
 #[test]
@@ -141,7 +141,7 @@ fn allocation_failure_at_1000_by_1000_keeps_the_capacity_prefix_and_a_fresh_curs
 fn cancellation_after_capacity_grants_keeps_the_prefix_and_never_allocates() {
     let (left, right) = (limb_sized(1000), limb_sized(1000));
     let cancel = Cancel::new();
-    let mut cancelled = account(3940).with_cancel(cancel.clone());
+    let mut cancelled = account(3939).with_cancel(cancel.clone());
     let mut cursor = cancelled.cursor();
     let failure = evaluate_integer_multiply_v2_with_allocator(
         &left,
@@ -155,14 +155,22 @@ fn cancellation_after_capacity_grants_keeps_the_prefix_and_never_allocates() {
     .expect_err("cancellation yields no value");
     assert!(matches!(failure, IntegerV2Error::CancellationObserved));
     let evidence = cursor.observe_cancellation().unwrap();
-    assert_eq!(evidence.paid.consumed(LimitKind::WorkUnits), Some(17));
+    assert_eq!(evidence.paid.consumed(LimitKind::WorkUnits), Some(16));
     assert_eq!(
         evidence.pending.kind,
         EventKind::BulkCompute(BulkPhase::MultiplyInitialization)
     );
 
-    let mut fresh = account(3940);
+    let mut fresh = account(3939);
     let mut cursor = fresh.cursor();
-    evaluate_integer_multiply_v2(&left, &right, &mut cursor, &location())
+    evaluate_integer_multiply_v2_with_allocator(
+        &left,
+        &right,
+        &mut cursor,
+        &location(),
+        256,
+        || {},
+        real_allocation,
+    )
         .expect("a fresh cursor admits the same multiply");
 }

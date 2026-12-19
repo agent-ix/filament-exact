@@ -22,13 +22,15 @@
 //!   mismatches at the second pair and the second field is never reached.
 
 use filament_exact::accounting_v2::{
-    AdmissionResult, EventDescriptor, EventKind, EventLocus, PreflightStop, SelectedAccount,
+    AdmissionResult, BulkPhase, EventDescriptor, EventKind, EventLocus, PreflightStop,
+    SelectedAccount,
 };
 use filament_exact::{
-    from_admitted_slots, planned_equality_unretained_v2_with_funding,
-    planned_equality_v2_with_funding, Cancel, CancelCause, EqualityV2Error, FieldValue, IeeeValue,
-    Integer, LimitKind, Location, NodeKey, Origin, PathSegment, Role, ScalarLimits, V2Funded,
-    Value, ValueFundingRequest,
+    from_admitted_map, from_admitted_slots, planned_equality_unretained_v2_with_funding,
+    planned_equality_v2_with_funding, text_from_str_with_funding, Cancel, CancelCause,
+    EqualityV2Error, FieldValue, IeeeValue, Integer, LimitKind, Location, MapType, NodeKey, Origin,
+    PathSegment, Role, ScalarLimits, TextProfile, TextType, V2Funded, Value, ValueFundingRequest,
+    ValueType,
 };
 use ix_trace_rs::trace;
 
@@ -461,4 +463,129 @@ fn a_cancelled_cursor_consumes_nothing() {
         assert!(ended.seen.is_empty());
         assert_eq!((ended.work, ended.results, ended.pending), (0, 0, 0));
     }
+}
+
+/// Denying the first child visit bounds preparation by the pending frame,
+/// even when a composite has thousands of fields.
+#[test]
+#[trace("FR-418-AC-2")]
+fn wide_composite_denial_does_not_materialize_every_child_pair() {
+    let wide = composite(93, (0..4096).map(integer));
+    let ended = walk(account(0, 1), true, &wide, &wide, None);
+
+    assert!(ended.result.is_err());
+    assert_eq!((ended.work, ended.pending), (0, 0));
+    assert!(
+        ended.seen.len() < 64,
+        "bounded pending-frame requests: {}",
+        ended.seen.len()
+    );
+}
+
+/// A zero-visit map comparison denies before sorting or key-matching either
+/// complete map.
+#[test]
+#[trace("FR-418-AC-2")]
+fn map_denial_precedes_key_sort_and_matching() {
+    let map_type = MapType::new(ValueType::String, ValueType::Integer, None).unwrap();
+    let left = map_value(map_type.clone(), false);
+    let right = map_value(map_type, true);
+    let ended = walk(account(0, 1), true, &left, &right, None);
+
+    let Err(V2Funded::Accounting(EqualityV2Error::Admission(AdmissionResult::Denied(record)))) =
+        ended.result
+    else {
+        panic!("map workspace denial must be the first logical event");
+    };
+    assert_eq!(
+        record.event.kind,
+        EventKind::BulkCapacity(BulkPhase::CompositeCapacity)
+    );
+    assert_eq!(record.event.phase_block, Some(0));
+    assert_eq!((ended.work, ended.pending), (0, 0));
+    assert!(
+        ended.seen.len() < 64,
+        "pre-sort request count: {}",
+        ended.seen.len()
+    );
+
+    let ended = walk(account(4, 1), true, &left, &right, None);
+    let Err(V2Funded::Accounting(EqualityV2Error::Admission(AdmissionResult::Denied(record)))) =
+        ended.result
+    else {
+        panic!("one-short map workspace denial must precede sorting");
+    };
+    assert_eq!(
+        record.event.kind,
+        EventKind::BulkCapacity(BulkPhase::CompositeCapacity)
+    );
+    assert_eq!(record.event.phase_block, Some(4));
+    assert_eq!((ended.work, ended.pending), (4, 4));
+}
+
+/// Map key storage order does not alter the reference schedule: key matching
+/// is preparation, and only the matched value pair pays CollectionVisit.
+#[test]
+#[trace("FR-418-AC-2")]
+fn equal_maps_in_different_storage_orders_pay_identical_work() {
+    let map_type = MapType::new(ValueType::String, ValueType::Integer, None).unwrap();
+    let left = map_value(map_type.clone(), false);
+    let right = map_value(map_type, true);
+    let left_run = walk(account(32, 1), true, &left, &right, None);
+    let right_run = walk(account(32, 1), true, &right, &left, None);
+
+    assert_eq!(left_run.result, Ok(true));
+    assert_eq!(right_run.result, Ok(true));
+    assert_eq!(left_run.work, 13); // five map-task capacity blocks and eight value visits
+    assert_eq!(left_run.work, right_run.work);
+    assert_eq!(left_run.pending, right_run.pending);
+}
+
+fn map_value(map_type: MapType, reverse: bool) -> Value {
+    let entries = if reverse {
+        (0..8).rev().collect::<Vec<_>>()
+    } else {
+        (0..8).collect::<Vec<_>>()
+    };
+    from_admitted_map(
+        map_type,
+        entries
+            .into_iter()
+            .map(|index| (Value::String(format!("k{index:03}")), integer(index)))
+            .collect(),
+    )
+    .expect("unique map keys")
+}
+
+/// Text equality in the structural walk uses native funding without routing
+/// construction or comparison through the removed Meter text schedule.
+#[test]
+#[trace("FR-418-AC-2")]
+fn text_equality_uses_the_cursor_walk() {
+    let text_type = TextType::new(0, 8, TextProfile::Nfc).expect("valid text bounds");
+    let text = |source: &str| {
+        Value::Text(
+            text_from_str_with_funding(source, &text_type, &mut |_| {
+                Ok::<(), core::convert::Infallible>(())
+            })
+            .expect("funded text constructor accepts requests")
+            .completed()
+            .expect("text admitted"),
+        )
+    };
+    let left = text("é");
+    let right = text("e\u{301}");
+    let location = location();
+    let mut account = account(0, 1);
+    let result = planned_equality_v2_with_funding(
+        &left,
+        &right,
+        &mut account.cursor(),
+        |ordinal| pending(&location, ordinal),
+        &mut |_| Ok::<(), ()>(()),
+    );
+
+    assert_eq!(result, Ok(true));
+    assert_eq!(consumed(&mut account, LimitKind::WorkUnits), 0);
+    assert_eq!(consumed(&mut account, LimitKind::ResultUnits), 1);
 }

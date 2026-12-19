@@ -4,9 +4,27 @@
 
 use filament_exact::KERNEL_VERSION;
 use ix_trace_rs::trace;
+mod common;
 
 /// Usable in a const context from an integration test.
 const VERSION_IN_CONST: u32 = KERNEL_VERSION;
+
+#[test]
+fn text_compare_v2_preserves_prefix_ordering() {
+    use filament_exact::{ComparisonOperator, TextPayload, TextProfile, TextType};
+
+    let text_type = TextType::new(0, 8, TextProfile::Nfc).unwrap();
+    let prefix = common::admit_text(&TextPayload::from_utf8(b"ab").unwrap(), &text_type)
+        .completed()
+        .unwrap();
+    let longer = common::admit_text(&TextPayload::from_utf8(b"abc").unwrap(), &text_type)
+        .completed()
+        .unwrap();
+    assert!(common::compare_text(ComparisonOperator::Less, &prefix, &longer)
+        .unwrap()
+        .completed()
+        .unwrap());
+}
 
 #[trace("TC-954", "FR-406-AC-1")]
 #[test]
@@ -20,7 +38,7 @@ mod golden {
     use std::fmt::Debug;
 
     use filament_exact::{
-        admit_text, build_typed_prestate, compare_quantity, compare_text, divide, evaluate_decimal,
+        build_typed_prestate, compare_quantity, divide, evaluate_decimal,
         evaluate_ieee, evaluate_integer_arithmetic, evaluate_native_decimal,
         evaluate_native_integer_arithmetic, evaluate_native_integer_division,
         evaluate_native_integer_ordering, evaluate_rational_arithmetic, form_collection, modulo,
@@ -30,7 +48,7 @@ mod golden {
         LimitKind, Meter, NativeDecimal, NativeDecimalOperation, NativeDecimalType, NativeInteger,
         NativeIntegerOperands, NativeIntegerOperation, NativeIntegerPlan, NodeKey, ObjectId,
         OrderingOperator, OriginalDeclarationKey, PathSegment, Quantity, Rational,
-        RationalArithmetic, RoundingMode, ScalarLimits, TextPayload, TextProfile, TextType, UnitId,
+        RationalArithmetic, RoundingMode, ScalarLimits, UnitId,
         Value, ValueType,
     };
     use ix_trace_rs::trace;
@@ -335,21 +353,6 @@ mod golden {
                 RoundingMode::NearestEven,
                 m,
             )
-        }));
-
-        let text_type = TextType::new(0, 8, TextProfile::Nfc).unwrap();
-        let admit = |bytes: &[u8]| {
-            admit_text(
-                &TextPayload::from_utf8(bytes).unwrap(),
-                &text_type,
-                &mut meter(),
-            )
-            .completed()
-            .unwrap()
-        };
-        let (prefix, longer) = (admit(b"ab"), admit(b"abc"));
-        grid.push(case("text.compare.prefix", limits(u64::MAX), |m| {
-            compare_text(ComparisonOperator::Less, &prefix, &longer, m)
         }));
 
         let sequence = CollectionType::new(

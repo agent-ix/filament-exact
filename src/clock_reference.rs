@@ -987,8 +987,29 @@ mod tests {
     /// A Text value holding `A`.
     fn text_value() -> Value {
         let payload = crate::TextPayload::from_utf8(A.as_bytes()).expect("UTF-8");
+        let first = crate::accounting_v2::EventDescriptor {
+            kind: crate::accounting_v2::EventKind::ScalarSize,
+            stream_ordinal: 0,
+            phase_block: None,
+            locus: crate::accounting_v2::EventLocus::RoutePosition {
+                route: 1,
+                ordinal: 0,
+            },
+        };
+        let next = crate::accounting_v2::EventDescriptor {
+            kind: crate::accounting_v2::EventKind::Span,
+            stream_ordinal: 2,
+            phase_block: None,
+            locus: crate::accounting_v2::EventLocus::RoutePosition {
+                route: 1,
+                ordinal: 1,
+            },
+        };
+        let mut account = crate::accounting_v2::SelectedAccount::new(limits(), first)
+            .expect("test account");
         Value::Text(
-            crate::admit_text(&payload, &text_type(), &mut Meter::new(limits()))
+            crate::admit_text_v2(payload, &text_type(), &mut account.cursor(), next)
+                .expect("text admission")
                 .completed()
                 .expect("admitted text"),
         )
