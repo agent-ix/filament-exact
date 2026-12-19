@@ -369,7 +369,7 @@ enum IntegerRepr {
     LargeDigits {
         sign: Sign,
         limbs: Vec<u32>,
-        storage: Option<crate::StorageLease>,
+        _storage: Option<crate::StorageLease>,
         cache: once_cell::race::OnceBox<BigInt>,
     },
 }
@@ -402,7 +402,7 @@ impl Integer {
                 Self(IntegerRepr::LargeDigits {
                     sign,
                     limbs,
-                    storage: None,
+                    _storage: None,
                     cache: once_cell::race::OnceBox::new(),
                 })
             }
@@ -525,7 +525,7 @@ impl Integer {
         Ok(Self(IntegerRepr::LargeDigits {
             sign,
             limbs: copy,
-            storage: None,
+            _storage: None,
             cache: once_cell::race::OnceBox::new(),
         }))
     }
@@ -693,7 +693,7 @@ impl Clone for Integer {
             IntegerRepr::LargeDigits { sign, limbs, .. } => Self(IntegerRepr::LargeDigits {
                 sign: *sign,
                 limbs: limbs.clone(),
-                storage: None,
+                _storage: None,
                 cache: once_cell::race::OnceBox::new(),
             }),
         }
@@ -973,16 +973,9 @@ impl Integer {
             IntegerRepr::Small128 { value, .. } => {
                 u64::from((128 - value.unsigned_abs().leading_zeros()).max(1))
             }
-            IntegerRepr::LargeDigits { limbs, .. } => {
-                let used = limbs
-                    .iter()
-                    .rposition(|limb| *limb != 0)
-                    .map_or(0, |at| at + 1);
-                match limbs[..used].last() {
-                    Some(top) => (used as u64 - 1) * 32 + u64::from(32 - top.leading_zeros()),
-                    None => 1,
-                }
-            }
+            IntegerRepr::LargeDigits { limbs, .. } => limbs.last().map_or(1, |top| {
+                (limbs.len() as u64 - 1) * 32 + u64::from(32 - top.leading_zeros())
+            }),
         }
     }
 
@@ -1041,12 +1034,6 @@ impl Integer {
     #[implements("FR-396-AC-9")]
     pub fn abs(&self) -> Self {
         self.abs_unlimited()
-    }
-
-    /// `self^|exponent|`. Callers bound the result size before calling.
-    #[implements("FR-396-AC-10")]
-    pub fn pow(&self, exponent: &Self) -> Self {
-        self.pow_unlimited(exponent)
     }
 
     /// `(self / 2^k, k)` for the greatest `k <= limit` with `2^k | self`.

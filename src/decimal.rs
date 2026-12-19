@@ -147,13 +147,24 @@ impl DecimalRepresentation {
         Ok(Self::new(coefficient, scale))
     }
 
-    /// The exact mathematical value. `scale` is caller-supplied and
-    /// unmetered: a caller charges or bounds it before calling, the same
-    /// discipline [`crate::rational::Rational::divided_by_power_of_ten`]
-    /// documents for its own caller-supplied exponent.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn to_rational(&self) -> Rational {
-        crate::value_funding::permitting(|funding| self.to_rational_funded(funding))
+    /// Convert the authored coefficient and scale after admitting the expansion.
+    #[implements("FR-418-AC-5")]
+    pub fn to_rational(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Rational, crate::Stop> {
+        bounds.poll()?;
+        bounds.check(LimitKind::ScaleExpansion, u64::from(self.scale))?;
+        bounds.check(LimitKind::IntegerBits, self.coefficient.magnitude_bits())?;
+        let mut reservation = crate::reservation::BoundedReservation::new(bounds, storage);
+        let denominator = Integer::from(10_i64)
+            .pow_reserved(&Integer::from(u64::from(self.scale)), &mut reservation);
+        let denominator = reservation.finish(denominator)?;
+        let result = Rational::new_reserved(&self.coefficient, &denominator, &mut reservation);
+        let result = reservation.finish_rational(result)?;
+        bounds.check(LimitKind::IntegerBits, result.max_part_bits())?;
+        Ok(result)
     }
 
     /// Convert the authored pair to its reduced exact value with caller funding.
@@ -486,34 +497,51 @@ impl DecimalLoss {
         &self.exact.numerator
     }
 
-    /// Reduced positive exact denominator. This unmetered accessor
-    /// materializes the denominator, including any power of ten contributed by
-    /// a large working scale.
-    ///
-    /// The scale driving `self.exact.fives`/`self.exact.twos` is bounded
-    /// only by `DecimalType::new`'s `smax <= u32::MAX`, so this is the same
-    /// class of unmetered materialization as
-    /// [`Rational::divided_by_power_of_ten`](crate::rational::Rational::divided_by_power_of_ten)
-    /// and [`DecimalRepresentation::to_rational`]: a caller charges or
-    /// bounds the scale before calling. `evaluate_decimal` itself already
-    /// charges `decimal.scale-expansion` and `decimal.arithmetic`'s
-    /// `decimal_digits` amount on the same scale expansion that produces a
-    /// `DecimalLoss` in the first place, so a realistic meter refuses the
-    /// operation long before a loss with a dangerous `max_scale` could exist.
-    pub fn exact_denominator(&self) -> Integer {
-        let fives = Integer::from(5_i64).pow(&Integer::from(self.exact.fives));
-        self.exact
-            .cofactor
-            .mul(&fives)
-            .shifted_left(self.exact.twos)
+    /// Materialize the positive reduced denominator after admitting both
+    /// scale exponents and a decisive lower bound on its bit length.
+    #[implements("FR-418-AC-5")]
+    pub fn exact_denominator(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Integer, crate::Stop> {
+        bounds.poll()?;
+        bounds.check(
+            LimitKind::ScaleExpansion,
+            self.exact.twos.max(self.exact.fives),
+        )?;
+        bounds.check(LimitKind::IntegerBits, self.exact.cofactor.magnitude_bits())?;
+        let lower = u128::from(self.exact.cofactor.magnitude_bits())
+            + u128::from(self.exact.twos)
+            + 2 * u128::from(self.exact.fives);
+        let needed =
+            u64::try_from(lower).map_or(crate::Needed::Unrepresentable, crate::Needed::AtLeast);
+        bounds.check_needed(LimitKind::IntegerBits, needed)?;
+        let fives = Integer::from(5_i64).pow(&Integer::from(self.exact.fives), bounds, storage)?;
+        let twos = Integer::from(2_i64).pow(&Integer::from(self.exact.twos), bounds, storage)?;
+        let mut reservation = crate::reservation::BoundedReservation::new(bounds, storage);
+        let part = self.exact.cofactor.mul_reserved(&fives, &mut reservation);
+        let part = reservation.finish(part)?;
+        let denominator = part.mul_reserved(&twos, &mut reservation);
+        let denominator = reservation.finish(denominator)?;
+        bounds.check(LimitKind::IntegerBits, denominator.magnitude_bits())?;
+        Ok(denominator)
     }
 
-    /// The exact mathematical value, materialized as for
-    /// [`DecimalLoss::exact_denominator`]: a caller charges or bounds the
-    /// scale before calling.
-    pub fn exact(&self) -> Rational {
-        Rational::new(self.exact.numerator.clone(), self.exact_denominator())
-            .expect("a loss denominator is a product of positive factors")
+    /// Materialize the exact mathematical loss value within the supplied bounds.
+    pub fn exact(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Rational, crate::Stop> {
+        bounds.check(
+            LimitKind::IntegerBits,
+            self.exact.numerator.magnitude_bits(),
+        )?;
+        let denominator = self.exact_denominator(bounds, storage)?;
+        let mut reservation = crate::reservation::BoundedReservation::new(bounds, storage);
+        let result = Rational::new_reserved(&self.exact.numerator, &denominator, &mut reservation);
+        reservation.finish_rational(result)
     }
 
     /// Pre-normalized rounded coefficient.

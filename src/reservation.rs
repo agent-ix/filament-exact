@@ -157,6 +157,19 @@ impl<'a> BoundedReservation<'a> {
         }
     }
 
+    pub(crate) fn finish_rational(
+        &mut self,
+        result: Result<crate::Rational, crate::RationalReserveError>,
+    ) -> Result<crate::Rational, crate::Stop> {
+        match result {
+            Ok(value) => Ok(value),
+            Err(crate::RationalReserveError::Reserve(error)) => self.finish(Err(error)),
+            Err(crate::RationalReserveError::ZeroDenominator(_)) => Err(crate::Stop::Semantic(
+                crate::SemanticStop::Undefined(crate::Undefined::DivisionByZero),
+            )),
+        }
+    }
+
     fn retain_error<T>(&mut self, result: Result<T, crate::Stop>) -> Result<T, ReservationDenied> {
         result.map_err(|error| {
             self.failure = Some(error);

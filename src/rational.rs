@@ -241,18 +241,27 @@ impl Rational {
         self.denominator == Integer::one()
     }
 
-    /// The exact value `self / 10^exponent`. Callers bound or charge
-    /// `exponent` before calling.
-    pub fn divided_by_power_of_ten(&self, exponent: u64) -> Self {
-        let denominator = self.denominator.mul(&Integer::power_of_ten(exponent));
-        let divisor = self.numerator.gcd(&denominator);
-        // The positive denominator times 10^exponent stays positive, so its
-        // gcd is nonzero even when the numerator is zero.
-        let divisor = NonZeroInteger::from_proven_nonzero(&divisor);
-        Self {
-            numerator: self.numerator.exact_div(divisor),
-            denominator: denominator.exact_div(divisor),
-        }
+    /// The exact value `self / 10^exponent`. The scale is admitted before
+    /// power construction and the reduced result is checked before return.
+    #[implements("FR-418-AC-5")]
+    pub fn divided_by_power_of_ten(
+        &self,
+        exponent: u64,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        bounds.poll()?;
+        bounds.check(crate::LimitKind::ScaleExpansion, exponent)?;
+        bounds.check(crate::LimitKind::IntegerBits, self.max_part_bits())?;
+        let mut reservation = crate::reservation::BoundedReservation::new(bounds, storage);
+        let power = Integer::from(10_i64).pow_reserved(&Integer::from(exponent), &mut reservation);
+        let power = reservation.finish(power)?;
+        let denominator = self.denominator.mul_reserved(&power, &mut reservation);
+        let denominator = reservation.finish(denominator)?;
+        let result = Self::new_reserved(&self.numerator, &denominator, &mut reservation);
+        let result = reservation.finish_rational(result)?;
+        bounds.check(crate::LimitKind::IntegerBits, result.max_part_bits())?;
+        Ok(result)
     }
 
     /// Whether the value is zero.
