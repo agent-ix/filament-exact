@@ -240,9 +240,9 @@ producer and mapping criteria.
   carrier's ownership, `None` mapping and population-specific cause.
 - [TC-917](../test-cases/TC-917-typed-checked-invariant-causes.md) covers the
   kernel mapping and public shape. RT FR-273/TC-194 must test explicit frames,
-  `work_units` exhaustion and the absence of a depth-specific outcome; RT's
-  typed-producer tests must retain unknown name, foreign expression and meter
-  borrow through the shared type. RT's
+  bounded Stop propagation and cancellation with the original cause. RT's
+  typed-producer tests must retain unknown-name and foreign-expression causes
+  through the shared type. RT's
   collection/equality/composite/quantity cases need matching tagged tests.
   [QSV FR-122](ix://agent-ix/filament-semantic-value/FR-122) owns the corresponding QSV internal-fault controls; [RT FR-278](ix://agent-ix/filament-contract-runtime/FR-278) and [CG FR-042](ix://agent-ix/filament-contract-codegen/FR-042) own their producer controls.
   CG FR-018/FR-021 must migrate generated constructors and replay consumers;
