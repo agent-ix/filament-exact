@@ -33,7 +33,7 @@ The constant is a hand-bumped integer, not a digest of source files. A content h
 | ID | Criteria | Verification |
 | --- | --- | --- |
 | FR-406-AC-1 | `filament_exact::KERNEL_VERSION` is a public `u32` const reachable from the crate root in default and `no_std` builds, defined as an integer literal, usable in a const context, with a doc comment stating the bump rule. | Test (TC-954) |
-| FR-406-AC-2 | The golden test evaluates the grid of Behavior 5, with the `test-support` feature enabled, and passes on the unchanged source. | Test (TC-954) |
+| FR-406-AC-2 | The golden test evaluates the grid of Behavior 5, with the bounded value-operation fixtures, and passes on the unchanged source. | Test (TC-954) |
 | FR-406-AC-3 | A fixture in which one expected outcome is altered makes the golden comparison report a difference. | Test (TC-954) |
 | FR-406-AC-4 | The doc comment names the change classes of Behavior 3 that do and do not require a bump, including the verification-cost class. | Inspection (TC-954) |
 | FR-406-AC-5 | In the history of a change that alters an operation outcome, a bump of `KERNEL_VERSION` accompanies it, and no change lowers the value. | Inspection (TC-954) |
