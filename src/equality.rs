@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Occurrence-pair equality planning.
 //!
-//! The module holds the operand-agnostic occurrence-pair plan: [`plan_pairs`],
-//! [`plan_equality`], `planned_equality`, [`EqualityPlan`] and
-//! [`EqualityEvaluation`]. Anything that
+//! The module evaluates the operand-agnostic relation in `planned_equality`. Anything that
 //! needs a declaration registry or a unit graph is the caller's, not the
 //! kernel's: selecting and running the top-level text/enum/quantity schedules
 //! ahead of the generic occurrence-pair plan is done above the kernel with the
@@ -33,7 +31,7 @@ use crate::integer::Integer;
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop};
 use crate::scalar_funding::Failure;
 use crate::value::{FieldValue, Value};
-#[cfg(test)]
+#[cfg(any(test, kani))]
 use crate::value_funding::permitting;
 use crate::value_funding::Funding;
 use alloc::vec::Vec;
@@ -44,13 +42,12 @@ use ix_trace_rs::implements;
 #[doc(hidden)]
 pub mod kani_equality;
 
-// These are the leaf decisions inside pair planning. Funding and pair counts
-// stay in traversal order even after an earlier pair has compared unequal.
+// Leaf decisions remain in traversal order even after an earlier pair compares unequal.
 fn integer_equal<E>(
     left: &Integer,
     right: &Integer,
     funding: &mut Funding<'_, E>,
-) -> Result<bool, crate::ValueFundingError<E>> {
+) -> Result<bool, crate::OperationError<E>> {
     Ok(left.compare_funded(right, funding)?.is_eq())
 }
 
@@ -58,7 +55,7 @@ fn retained_text_equal<E>(
     left: &str,
     right: &str,
     funding: &mut Funding<'_, E>,
-) -> Result<bool, crate::ValueFundingError<E>> {
+) -> Result<bool, crate::OperationError<E>> {
     Ok(funding.bytes(left.as_bytes(), right.as_bytes())?.is_eq())
 }
 
@@ -70,110 +67,26 @@ fn fold_equal(prefix: bool, leaf: bool) -> bool {
     prefix && leaf
 }
 
-/// The complete occurrence-pair plan of one planned equality.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct EqualityPlan {
-    pair_events: Integer,
-}
-
-impl EqualityPlan {
-    /// Wrap an already-computed pair count. `pub`, not merely a private
-    /// struct literal: `EqualityPlan` is a plain data holder with no
-    /// invariant beyond "this many pairs were planned", so it carries no
-    /// accounting admission of its own; a caller's own occurrence-pair walk (over its
-    /// own `Value`, a distinct type from this crate's) needs this to build
-    /// one from a count it computed itself, the same way this module's own
-    /// [`plan_equality`] does internally.
-    pub fn new(pair_events: Integer) -> Self {
-        Self { pair_events }
-    }
-
-    /// The exact number of planned `equality.pair` events.
-    pub fn pair_events(&self) -> &Integer {
-        &self.pair_events
-    }
-}
-
-/// The result and pair-event count produced by one completed metered equality.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct EqualityEvaluation {
-    equal: bool,
-    plan: EqualityPlan,
-}
-
-impl EqualityEvaluation {
-    /// The exact equality relation from the formed plan.
-    pub fn equal(&self) -> bool {
-        self.equal
-    }
-
-    /// The exact pair-event plan used by this evaluation.
-    pub fn plan(&self) -> &EqualityPlan {
-        &self.plan
-    }
-}
-
-/// Form an equality plan using the same bounded traversal as evaluation.
-pub fn plan_equality(
-    left: &Value,
-    right: &Value,
-    bounds: &Bounds,
-    storage: &crate::StorageBudget,
-) -> Result<EqualityPlan, Stop> {
-    planned_equality_with_plan(left, right, bounds, storage)
-        .into_stop()
-        .map(|result| result.plan)
-}
-
-/// The equality schedule over completed operands of one type: charges
-/// `equality.plan-form`, `equality.plan`, one `equality.pair` per planned
-/// occurrence-path pair and `equality.result-retain`.
+/// Evaluate the exact equality relation with admitted operand and traversal storage.
 pub fn planned_equality(
     left: &Value,
     right: &Value,
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Outcome<bool> {
-    match planned_equality_with_plan(left, right, bounds, storage) {
-        Outcome::Completed(result) => Outcome::Completed(result.equal()),
-        Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Undefined(reason))) => {
-            Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Undefined(reason)))
-        }
-        Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(reason))) => {
-            Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(reason)))
-        }
-        Outcome::Stopped(record) => Outcome::Stopped(record),
-    }
-}
-
-/// Evaluate equality and return the relation and pair count from the same plan.
-/// The returned record exists only after every scheduled bounds admission succeeds.
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub fn planned_equality_with_plan(
-    left: &Value,
-    right: &Value,
-    bounds: &Bounds,
-    storage: &crate::StorageBudget,
-) -> Outcome<EqualityEvaluation> {
     crate::value_funding::bounded(bounds, storage, |funding| {
         crate::scalar_funding::finish(planned_equality_funded(left, right, bounds, funding))
     })
 }
 
-/// Form the native equality plan and retain its relation and pair count using
-/// the original Bounds schedule and caller mechanical admission.
-/// Funding failure preserves the original callback error separately from Outcome.
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub fn planned_equality_with_plan_with_funding<E>(
+#[cfg(test)]
+pub(crate) fn plan_equality(
     left: &Value,
     right: &Value,
     bounds: &Bounds,
     storage: &crate::StorageBudget,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Outcome<EqualityEvaluation>, crate::ValueFundingError<E>> {
-    let mut funding = Funding::new(before);
-    funding.storage(storage);
-    crate::scalar_funding::finish(planned_equality_funded(left, right, bounds, &mut funding))
+) -> Result<bool, Stop> {
+    planned_equality(left, right, bounds, storage).into_stop()
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -182,19 +95,13 @@ fn planned_equality_funded<E>(
     right: &Value,
     bounds: &Bounds,
     funding: &mut Funding<'_, E>,
-) -> Result<EqualityEvaluation, Failure<E>> {
+) -> Result<bool, Failure<E>> {
     funding.observe(bounds.cancel().clone());
     bounds.poll()?;
     let left_occ = left.occ_funded(funding)?;
     let right_occ = right.occ_funded(funding)?;
     admit_plan_form_funded(&left_occ, &right_occ, bounds, funding)?;
-    let plan = plan_pairs_funded(left, right, LeafRelation::Ordinary, Some(bounds), funding)?;
-    Ok(EqualityEvaluation {
-        equal: plan.equal,
-        plan: EqualityPlan {
-            pair_events: plan.pairs,
-        },
-    })
+    plan_pairs_funded(left, right, LeafRelation::Ordinary, Some(bounds), funding)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -219,12 +126,6 @@ fn admit_plan_form_funded<E>(
     Ok(())
 }
 
-/// A formed plan: its pair count and the relation's Boolean.
-pub(crate) struct PlannedPairs {
-    pub(crate) pairs: Integer,
-    pub(crate) equal: bool,
-}
-
 /// One node of the occurrence-pair tree still to be formed.
 #[derive(Clone, Copy)]
 enum Pair<'a> {
@@ -244,7 +145,7 @@ type MapEntryMatch<'a> = (&'a Value, &'a Value, &'a Value, &'a Value);
 /// kinds are malformed, and refuse with the checked invariant.
 #[implements("FR-418-AC-9")]
 #[cfg(test)]
-pub(crate) fn plan_pairs(left: &Value, right: &Value) -> Result<PlannedPairs, Refusal> {
+pub(crate) fn plan_pairs(left: &Value, right: &Value) -> Result<bool, Refusal> {
     plan_pairs_with_relation(left, right, LeafRelation::Ordinary)
 }
 
@@ -260,7 +161,7 @@ fn plan_pairs_with_relation(
     left: &Value,
     right: &Value,
     relation: LeafRelation,
-) -> Result<PlannedPairs, Refusal> {
+) -> Result<bool, Refusal> {
     permitting(|funding| {
         match crate::scalar_funding::split(plan_pairs_funded(left, right, relation, None, funding))?
         {
@@ -278,10 +179,9 @@ pub(crate) fn plan_pairs_funded<E>(
     relation: LeafRelation,
     bounds: Option<&Bounds>,
     funding: &mut Funding<'_, E>,
-) -> Result<PlannedPairs, Failure<E>> {
+) -> Result<bool, Failure<E>> {
     let (_, _left_payload) = left.retained_bytes_funded(bounds, funding)?;
     let (_, _right_payload) = right.retained_bytes_funded(bounds, funding)?;
-    let mut pairs = Integer::zero();
     let mut equal = true;
     let mut pending = crate::value_funding::Worklist::new();
     funding.push_pending(&mut pending, Pair::Values(left, right, relation))?;
@@ -303,7 +203,6 @@ pub(crate) fn plan_pairs_funded<E>(
                 }
                 Pair::Slots(FieldValue::Absent, FieldValue::Absent, _)
                 | Pair::Slots(FieldValue::Null, FieldValue::Null, _) => {
-                    pairs = funding.add(&pairs, &Integer::one())?;
                     continue;
                 }
                 Pair::Slots(
@@ -311,7 +210,6 @@ pub(crate) fn plan_pairs_funded<E>(
                     _,
                     _,
                 ) => {
-                    pairs = funding.add(&pairs, &Integer::one())?;
                     equal = false;
                     continue;
                 }
@@ -320,7 +218,6 @@ pub(crate) fn plan_pairs_funded<E>(
                 }
             }
         };
-        pairs = funding.add(&pairs, &Integer::one())?;
         funding.poll()?;
         let leaf = match (left, right) {
             (Value::Float(l), Value::Float(r)) if l.width() == r.width() => match relation {
@@ -506,7 +403,7 @@ pub(crate) fn plan_pairs_funded<E>(
         };
         equal = fold_equal(equal, leaf);
     }
-    Ok(PlannedPairs { pairs, equal })
+    Ok(equal)
 }
 
 #[implements("FR-410-AC-6", "FR-418-AC-2", "FR-418-AC-9")]
@@ -642,33 +539,10 @@ mod tests {
         let changed_keys = make_map(&[("a", 1), ("c", 2)]);
         let changed_count = make_map(&[("a", 1)]);
 
-        assert_eq!(
-            plan_equality(
-                &first,
-                &reordered,
-                &crate::Bounds::new(
-                    crate::ValueLimits {
-                        integer_bits: u64::MAX,
-                        decimal_digits: u64::MAX,
-                        scale_expansion: u64::MAX,
-                        text_input_bytes: u64::MAX,
-                        text_scalars: u64::MAX,
-                        normalized_scalars: u64::MAX,
-                        unit_edges: u64::MAX,
-                        value_occurrences: u64::MAX
-                    },
-                    crate::Cancel::new()
-                ),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-            )
-            .unwrap()
-            .pair_events(),
-            &Integer::from(5_i64)
-        );
-        assert!(plan_pairs(&first, &reordered).unwrap().equal);
-        assert!(!plan_pairs(&first, &changed).unwrap().equal);
-        assert!(!plan_pairs(&first, &changed_keys).unwrap().equal);
-        assert!(!plan_pairs(&first, &changed_count).unwrap().equal);
+        assert!(plan_pairs(&first, &reordered).unwrap());
+        assert!(!plan_pairs(&first, &changed).unwrap());
+        assert!(!plan_pairs(&first, &changed_keys).unwrap());
+        assert!(!plan_pairs(&first, &changed_count).unwrap());
         let bounded_type = MapType::new(
             ValueType::String,
             ValueType::Integer,
@@ -702,7 +576,7 @@ mod tests {
             &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
-        assert!(!plan_pairs(&first, &bounded).unwrap().equal);
+        assert!(!plan_pairs(&first, &bounded).unwrap());
         assert!(ValueType::map(map_type.clone()).admits(&first));
         assert!(!ValueType::map(
             MapType::new(ValueType::String, ValueType::Boolean, None).unwrap()
@@ -912,7 +786,7 @@ mod tests {
         .unwrap();
         let (plan, comparisons) =
             crate::key::observe_key_comparisons(|| plan_pairs(&left_map, &right_map));
-        assert!(plan.unwrap().equal);
+        assert!(plan.unwrap());
         assert!(
             comparisons >= ENTRY_COUNT,
             "matching both maps reaches their actual key owner"
@@ -1223,7 +1097,7 @@ mod tests {
             &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
-        assert!(plan_pairs(&outer_left, &outer_right).unwrap().equal);
+        assert!(plan_pairs(&outer_left, &outer_right).unwrap());
         assert_eq!(
             compare_keys(&outer_left, &outer_right),
             Some(Ordering::Equal)
@@ -1270,7 +1144,7 @@ mod tests {
         let negative_zero = map_for(0x8000_0000_0000_0000);
         let positive_zero = map_for(0);
 
-        assert!(plan_pairs(&negative_zero, &positive_zero).unwrap().equal);
+        assert!(plan_pairs(&negative_zero, &positive_zero).unwrap());
         assert_ne!(
             compare_keys(&negative_zero, &positive_zero),
             Some(Ordering::Equal)
@@ -1338,7 +1212,7 @@ mod tests {
     /// `plan_equality` reports the exact pair count of two equal
     /// integers without charging.
     #[test]
-    fn plan_equality_reports_pairs_without_charge() {
+    fn equality_decides_equal_integers() {
         let left = Value::Integer(Integer::one());
         let right = Value::Integer(Integer::one());
         let plan = plan_equality(
@@ -1360,7 +1234,7 @@ mod tests {
             &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
-        assert_eq!(plan.pair_events(), &Integer::one());
+        assert!(plan);
     }
 
     /// Structural equality uses IEEE numeric equality at float leaves: NaN is
@@ -1390,19 +1264,6 @@ mod tests {
                 &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .expect("same-width float equality has a plan")
-            .pair_events()
-                == &Integer::one()
-                && {
-                    let mut meter = generous_meter();
-                    planned_equality(
-                        &Value::Float(left),
-                        &Value::Float(right),
-                        &mut meter,
-                        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-                    )
-                    .completed()
-                    .expect("meter admits one pair")
-                }
         };
         assert!(equal(
             IeeeValue::binary64(0),
@@ -1544,33 +1405,29 @@ mod tests {
         assert!(!compare(&bytes, &changed));
         assert!(!compare(&bytes, &extended));
         assert!(!compare(&empty, &zero));
-        assert_eq!(
-            plan_equality(
-                &bytes,
-                &equal,
-                &crate::Bounds::new(
-                    crate::ValueLimits {
-                        integer_bits: u64::MAX,
-                        decimal_digits: u64::MAX,
-                        scale_expansion: u64::MAX,
-                        text_input_bytes: u64::MAX,
-                        text_scalars: u64::MAX,
-                        normalized_scalars: u64::MAX,
-                        unit_edges: u64::MAX,
-                        value_occurrences: u64::MAX
-                    },
-                    crate::Cancel::new()
-                ),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-            )
-            .unwrap()
-            .pair_events(),
-            &Integer::one()
-        );
         assert!(matches!(
             plan_equality(
                 &bytes,
-                &Value::JsonObject(JsonObject::from_json_text("[]").unwrap()),
+                &Value::JsonObject(
+                    JsonObject::from_json_text(
+                        "[]",
+                        &crate::Bounds::new(
+                            crate::ValueLimits {
+                                integer_bits: 8192,
+                                decimal_digits: 4096,
+                                scale_expansion: 4096,
+                                text_input_bytes: 16384,
+                                text_scalars: 8192,
+                                normalized_scalars: 8192,
+                                unit_edges: 1024,
+                                value_occurrences: 8192
+                            },
+                            crate::Cancel::new()
+                        ),
+                        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24)
+                    )
+                    .unwrap()
+                ),
                 &crate::Bounds::new(
                     crate::ValueLimits {
                         integer_bits: u64::MAX,
@@ -1599,7 +1456,28 @@ mod tests {
     #[test]
     #[cfg(feature = "json-object")]
     fn native_json_object_equality_compares_canonical_payloads() {
-        let json = |text| Value::JsonObject(JsonObject::from_json_text(text).unwrap());
+        let json = |text| {
+            Value::JsonObject(
+                JsonObject::from_json_text(
+                    text,
+                    &crate::Bounds::new(
+                        crate::ValueLimits {
+                            integer_bits: 8192,
+                            decimal_digits: 4096,
+                            scale_expansion: 4096,
+                            text_input_bytes: 16384,
+                            text_scalars: 8192,
+                            normalized_scalars: 8192,
+                            unit_edges: 1024,
+                            value_occurrences: 8192,
+                        },
+                        crate::Cancel::new(),
+                    ),
+                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24),
+                )
+                .unwrap(),
+            )
+        };
         let object = json("{\"a\":1,\"b\":[true,null]}");
         let same = json("{\"a\":1,\"b\":[true,null]}");
         let reversed_array = json("{\"a\":1,\"b\":[null,true]}");
@@ -1631,8 +1509,26 @@ mod tests {
         let inserted_a_first = json("{\"a\":2,\"b\":1}");
         assert!(compare(&inserted_b_first, &inserted_a_first));
         assert_eq!(
-            JsonObject::from_json_text("not JSON"),
-            Err(JsonObjectError::InvalidJson)
+            JsonObject::from_json_text(
+                "not JSON",
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: 8192,
+                        decimal_digits: 4096,
+                        scale_expansion: 4096,
+                        text_input_bytes: 16384,
+                        text_scalars: 8192,
+                        normalized_scalars: 8192,
+                        unit_edges: 1024,
+                        value_occurrences: 8192
+                    },
+                    crate::Cancel::new()
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24)
+            ),
+            Err(crate::Stop::Semantic(crate::SemanticStop::JsonObject(
+                JsonObjectError::InvalidJson
+            )))
         );
         let Value::JsonObject(inserted_b_first) = inserted_b_first else {
             unreachable!();
@@ -1643,29 +1539,6 @@ mod tests {
         assert_eq!(
             inserted_b_first, inserted_a_first,
             "member insertion order canonicalizes to the same payload"
-        );
-        assert_eq!(
-            plan_equality(
-                &object,
-                &same,
-                &crate::Bounds::new(
-                    crate::ValueLimits {
-                        integer_bits: u64::MAX,
-                        decimal_digits: u64::MAX,
-                        scale_expansion: u64::MAX,
-                        text_input_bytes: u64::MAX,
-                        text_scalars: u64::MAX,
-                        normalized_scalars: u64::MAX,
-                        unit_edges: u64::MAX,
-                        value_occurrences: u64::MAX
-                    },
-                    crate::Cancel::new()
-                ),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-            )
-            .unwrap()
-            .pair_events(),
-            &Integer::one()
         );
         assert!(matches!(
             plan_equality(
@@ -1737,7 +1610,7 @@ mod tests {
     fn absent_null_and_mismatched_slot_pairs_count_one_pair_each() {
         let declaration = crate::node::NodeKey::fixture(43);
         let one = || FieldValue::Present(Value::Integer(Integer::one()));
-        let pair_events = |left: FieldValue, right: FieldValue| {
+        let equal = |left: FieldValue, right: FieldValue| {
             let node = |tail: FieldValue| {
                 crate::value::from_admitted_slots(
                     declaration.clone(),
@@ -1763,16 +1636,15 @@ mod tests {
                 &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .unwrap();
-            plan.pair_events().clone()
+            plan
         };
-        let three = Integer::from(3_u64);
-        for (left, right) in [
-            (FieldValue::Absent, FieldValue::Absent),
-            (FieldValue::Null, FieldValue::Null),
-            (one(), FieldValue::Absent),
-            (FieldValue::Absent, FieldValue::Null),
+        for (left, right, expected) in [
+            (FieldValue::Absent, FieldValue::Absent, true),
+            (FieldValue::Null, FieldValue::Null, true),
+            (one(), FieldValue::Absent, false),
+            (FieldValue::Absent, FieldValue::Null, false),
         ] {
-            assert_eq!(pair_events(left, right), three);
+            assert_eq!(equal(left, right), expected);
         }
     }
 
@@ -1784,8 +1656,7 @@ mod tests {
         let left = Value::Integer(Integer::one());
         let right = Value::Integer(Integer::one());
         let plan = plan_pairs(&left, &right).unwrap();
-        assert_eq!(plan.pairs, Integer::one());
-        assert!(plan.equal);
+        assert!(plan);
     }
 
     /// TC-297 (FR-089-AC-6): a population pair is not an equality operand

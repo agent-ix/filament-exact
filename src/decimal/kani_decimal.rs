@@ -255,7 +255,7 @@ fn unexpected_reduction<E>(
     _: u64,
     _: u32,
     _: &mut Funding<'_, E>,
-) -> Result<TargetUnits, crate::ValueFundingError<E>> {
+) -> Result<TargetUnits, crate::OperationError<E>> {
     panic!("unexpected scale reduction")
 }
 impl<'a, E> Funding<'a, E> {
@@ -263,14 +263,14 @@ impl<'a, E> Funding<'a, E> {
         &mut self,
         _: &Integer,
         _: crate::NonZeroInteger<'_>,
-    ) -> Result<(Integer, Integer), crate::ValueFundingError<E>> {
+    ) -> Result<(Integer, Integer), crate::OperationError<E>> {
         panic!("unexpected division")
     }
     fn unexpected_power(
         &mut self,
         _: &Integer,
         _: u64,
-    ) -> Result<Integer, crate::ValueFundingError<E>> {
+    ) -> Result<Integer, crate::OperationError<E>> {
         panic!("unexpected Decimal scale expansion")
     }
 }
@@ -286,7 +286,7 @@ fn unexpected_interval<E>(
     _: &DecimalType,
     _: &Decimal,
     _: &mut Funding<'_, E>,
-) -> Result<bool, crate::ValueFundingError<E>> {
+) -> Result<bool, crate::OperationError<E>> {
     panic!("unexpected scale interval membership")
 }
 
@@ -305,7 +305,7 @@ fn unexpected_alignment<E>(
     _: u64,
     _: &Integer,
     _: &mut Funding<'_, E>,
-) -> Result<Ordering, crate::ValueFundingError<E>> {
+) -> Result<Ordering, crate::OperationError<E>> {
     panic!("unexpected aligned Decimal comparison")
 }
 

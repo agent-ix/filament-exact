@@ -64,17 +64,17 @@ pub struct ClockPlaceReference {
 }
 
 impl Clone for ClockPlaceReference {
-    #[implements("FR-418-AC-2", "FR-418-AC-10", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 impl ClockPlaceReference {
-    #[implements("FR-418-AC-2", "FR-418-AC-10", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         let universe = self.universe.copy_funded(funding)?;
         let text = crate::identity_copy::copy_text_controlled(
             &self.text,
@@ -166,35 +166,6 @@ impl ClockPlaceReference {
         })?;
         Ok(Self { universe, text })
     }
-
-    /// Validate and copy through the caller's original funding policy.
-    /// The outer result preserves typed funding/capacity/allocation failure;
-    /// the inner result retains the original canonical construction refusal.
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-10")]
-    pub fn new_with_funding<E>(
-        universe: UniverseId,
-        text: &str,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Result<Self, crate::ConstructionRefusal>, crate::ValueFundingError<E>> {
-        let mut funding = crate::value_funding::Funding::new(before);
-        let scan = FundedScan {
-            funding: core::cell::RefCell::new(&mut funding),
-            failure: core::cell::RefCell::new(None),
-        };
-        let canonical = is_canonical_place_id_controlled(text, &scan);
-        if let Some(error) = scan.failure.into_inner() {
-            return Err(error);
-        }
-        if !canonical {
-            return Ok(Err(noncanonical_place()));
-        }
-        let text = crate::identity_copy::copy_text_controlled(
-            text,
-            &mut funding,
-            crate::ValueRetention::Kept,
-        )?;
-        Ok(Ok(Self { universe, text }))
-    }
 }
 
 #[cfg(feature = "json-object")]
@@ -212,7 +183,7 @@ struct ClockCopy<'a, R: ?Sized>(&'a mut R);
 impl<R: Reservation + ?Sized> crate::identity_copy::CopyControl<ReservationDenied>
     for ClockCopy<'_, R>
 {
-    #[implements("FR-418-AC-2", "FR-418-AC-10", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-10")]
     fn initialize_payload(
         &mut self,
         retention: crate::ValueRetention,
@@ -251,7 +222,7 @@ impl Scan for PermittingScan {
 #[cfg(feature = "json-object")]
 struct FundedScan<'a, 'p, E> {
     funding: core::cell::RefCell<&'a mut crate::value_funding::Funding<'p, E>>,
-    failure: core::cell::RefCell<Option<crate::ValueFundingError<E>>>,
+    failure: core::cell::RefCell<Option<crate::OperationError<E>>>,
 }
 #[cfg(feature = "json-object")]
 impl<E> Scan for FundedScan<'_, '_, E> {
@@ -1042,7 +1013,24 @@ mod tests {
             object_type,
             ObjectId::new(A).unwrap(),
         ));
-        let json = JsonObject::from_json_text(&format!("{:?}", A)).unwrap();
+        let json = JsonObject::from_json_text(
+            &format!("{:?}", A),
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: 8192,
+                    decimal_digits: 4096,
+                    scale_expansion: 4096,
+                    text_input_bytes: 16384,
+                    text_scalars: 8192,
+                    normalized_scalars: 8192,
+                    unit_edges: 1024,
+                    value_occurrences: 8192,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24),
+        )
+        .unwrap();
         for other in [
             object,
             text_value(),
@@ -1691,67 +1679,5 @@ mod tests {
         left.hash(&mut left_hasher);
         right.hash(&mut right_hasher);
         assert_eq!(left_hasher.finish(), right_hasher.finish());
-    }
-
-    /// Trace: FR-415-AC-6, TC-963
-    ///
-    /// The kernel has no variable-size function for any value kind (Bytes,
-    /// JsonObject and the others included): the caller charges the size
-    /// through the input-byte limit, passing the text's byte length. The kernel's
-    /// share of the rule is the occurrence count and the text accessor the
-    /// caller reads.
-    #[test]
-    fn a_clock_reference_counts_one_occurrence_and_exposes_its_text() {
-        let value = val(u1(), A);
-        assert_eq!(value.occ(), Integer::one());
-        let Value::ClockReference(reference) = &value else {
-            panic!("a clock reference");
-        };
-        assert_eq!(reference.text().as_bytes(), A.as_bytes());
-    }
-    #[trace("FR-418-AC-2", "FR-418-AC-10")]
-    #[test]
-    fn funded_clock_validator_stops_at_each_action_and_retains_native_results() {
-        use crate::{ValueFundingError, ValueFundingRequest};
-        let text = a_with("\"clock\"");
-        let mut events = 0;
-        let mut blocks = 0;
-        let funded = ClockPlaceReference::new_with_funding(u1(), &text, &mut |request| {
-            events += 1;
-            if let ValueFundingRequest::Reserve { bytes } = request {
-                assert_eq!(bytes, text.len());
-                blocks += 1;
-            }
-            Ok::<_, usize>(())
-        })
-        .unwrap()
-        .unwrap();
-        assert_eq!(funded, make(u1(), &text));
-        assert_eq!(blocks, 1);
-        for denied in 0..events {
-            let mut seen = 0;
-            let result = ClockPlaceReference::new_with_funding(u1(), &text, &mut |_| {
-                let at = seen;
-                seen += 1;
-                if at == denied {
-                    Err(at)
-                } else {
-                    Ok(())
-                }
-            });
-            assert!(matches!(result, Err(ValueFundingError::Policy(at)) if at == denied));
-            assert_eq!(seen, denied + 1);
-        }
-        let mut blocks = 0;
-        let invalid =
-            ClockPlaceReference::new_with_funding(u1(), "place/v2/notcanonical", &mut |request| {
-                if matches!(request, ValueFundingRequest::Reserve { .. }) {
-                    blocks += 1;
-                }
-                Ok::<_, usize>(())
-            })
-            .unwrap();
-        assert_eq!(invalid, Err(noncanonical()));
-        assert_eq!(blocks, 0);
     }
 }

@@ -6,7 +6,7 @@
 //! unbounded collection's construction never refuses for cardinality: it
 //! still charges `collection.bound`, and stops only when the caller's bounds
 //! does. Construction
-//! charges the `filament.value.accounting/v1` collection family: one
+//! charges the `bounded execution` collection family: one
 //! `collection.element` before each element expression; for a set, bag or
 //! ordered set, one `collection.member-walk` and `collection.member-test`
 //! per membership comparison against the members retained so far, in
@@ -150,18 +150,18 @@ pub struct CollectionType {
 }
 
 impl Clone for CollectionType {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 
 impl CollectionType {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         funding.poll()?;
         Ok(Self {
             kind: self.kind,
@@ -175,7 +175,7 @@ impl CollectionType {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         funding.poll()?;
         Ok(self.kind == other.kind && self.bound == other.bound)
     }
@@ -185,7 +185,7 @@ impl CollectionType {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         Ok(self.same_outer_funded(other, funding)?
             && self.element.equal_funded(&other.element, funding)?)
     }
@@ -339,7 +339,7 @@ impl MapType {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         funding.poll()?;
         Ok(self.key.equal_funded(&other.key, funding)? && self.bound == other.bound)
     }
@@ -349,7 +349,7 @@ impl MapType {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         Ok(self.same_outer_funded(other, funding)?
             && self.values.equal_funded(&other.values, funding)?)
     }
@@ -400,7 +400,7 @@ impl MapType {
 /// Materialize a map from entries whose count and key/value types the caller
 /// has already checked. Refuses duplicate keys under the canonical key
 /// relation and retains the supplied entry order.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn from_admitted_map(
     map_type: MapType,
     entries: Vec<(Value, Value)>,
@@ -410,26 +410,6 @@ pub fn from_admitted_map(
     crate::value_funding::bounded(bounds, storage, |funding| {
         crate::scalar_funding::split(from_admitted_map_funded(map_type, entries, bounds, funding))
     })
-}
-
-/// Admit source storage, key validation, sorting, and retained occurrences.
-#[implements("FR-418-AC-20")]
-pub fn from_admitted_map_with_funding<E>(
-    map_type: MapType,
-    entries: Vec<(Value, Value)>,
-    bounds: &Bounds,
-    storage: &crate::StorageBudget,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Result<Value, Stop>, crate::ValueFundingError<E>> {
-    let mut funding = Funding::new(before);
-    funding.storage(storage);
-    funding.observe(bounds.cancel().clone());
-    crate::scalar_funding::split(from_admitted_map_funded(
-        map_type,
-        entries,
-        bounds,
-        &mut funding,
-    ))
 }
 
 #[implements("FR-418-AC-20", "FR-421-AC-2")]
@@ -529,7 +509,7 @@ fn from_admitted_map_funded<E>(
         occ.to_u64()
             .map_or(crate::Needed::Unrepresentable, crate::Needed::Exact),
     )?;
-    
+
     bounds.poll()?;
     Ok(Value::Map(value_arc_funded(
         MapValue {
@@ -620,8 +600,8 @@ impl Drop for CollectionValue {
 /// `collection.result-retain` against this same bounds and already checked
 /// its own declared maximum, and `elements` must already be the
 /// collection's exact canonical-key order with no duplicate.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn from_admitted(collection_type: CollectionType, elements: Vec<Value>) -> Value {
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub(crate) fn from_admitted(collection_type: CollectionType, elements: Vec<Value>) -> Value {
     crate::value_funding::permitting(|funding| {
         from_admitted_funded(collection_type, elements, funding)
     })
@@ -660,25 +640,11 @@ pub fn from_admitted_small_ints(
     }))
 }
 
-/// Move already-admitted collection inputs through the original capability.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn from_admitted_with_funding<E>(
-    collection_type: CollectionType,
-    elements: Vec<Value>,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Value, crate::ValueFundingError<E>> {
-    from_admitted_funded(
-        collection_type,
-        elements,
-        &mut crate::value_funding::Funding::new(before),
-    )
-}
-
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn elements_occ_funded<E>(
     elements: &[Value],
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Integer, crate::ValueFundingError<E>> {
+) -> Result<Integer, crate::OperationError<E>> {
     let mut occ = funding.integer_units(1)?;
     for element in elements {
         funding.poll()?;
@@ -688,12 +654,12 @@ fn elements_occ_funded<E>(
     Ok(occ)
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn from_admitted_funded<E>(
     collection_type: CollectionType,
     elements: Vec<Value>,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Value, crate::ValueFundingError<E>> {
+) -> Result<Value, crate::OperationError<E>> {
     let occ = elements_occ_funded(&elements, funding)?;
     value_arc_funded(
         CollectionValue {
@@ -786,7 +752,10 @@ pub fn form_collection(
 }
 
 fn construction(component: Component, cause: ConstructionCause) -> Stop {
-    Stop::Semantic(crate::SemanticStop::Construction(ConstructionRefusal { component, cause }))
+    Stop::Semantic(crate::SemanticStop::Construction(ConstructionRefusal {
+        component,
+        cause,
+    }))
 }
 
 fn check_element<E>(
@@ -801,7 +770,9 @@ fn check_element<E>(
         _ => collection_type.element.admits_funded(value, funding)?,
     };
     if !admitted {
-        return Err(construction(Component::Element(index), ConstructionCause::TypeMismatch).into());
+        return Err(
+            construction(Component::Element(index), ConstructionCause::TypeMismatch).into(),
+        );
     }
     Ok(())
 }
@@ -813,7 +784,11 @@ fn preflight_value<E>(
 ) -> Result<(), Failure<E>> {
     funding.poll()?;
     let occ = value.occ_funded(funding)?;
-    bounds.check_needed(LimitKind::ValueOccurrences, occ.to_u64().map_or(crate::Needed::Unrepresentable, crate::Needed::Exact))?;
+    bounds.check_needed(
+        LimitKind::ValueOccurrences,
+        occ.to_u64()
+            .map_or(crate::Needed::Unrepresentable, crate::Needed::Exact),
+    )?;
     let (_, _payload) = value.retained_bytes_funded(Some(bounds), funding)?;
     Ok(())
 }
@@ -833,7 +808,8 @@ fn check_authorized_elements<E>(
         check_element(collection_type, value, index, funding)?;
         if !matches!(value, Value::UnavailableSequenceOccurrence) {
             bounds.poll()?;
-            authority(&collection_type.element, value).map_err(|cause| construction(Component::Element(index), cause))?;
+            authority(&collection_type.element, value)
+                .map_err(|cause| construction(Component::Element(index), cause))?;
             bounds.poll()?;
         }
     }
@@ -852,7 +828,12 @@ pub fn build_typed_prestate(
         crate::scalar_funding::split((|| {
             bounds.poll()?;
             let lease = funding.workspace(occurrences.capacity(), core::mem::size_of::<Value>())?;
-            let authority = authority.ok_or_else(|| construction(Component::Value, ConstructionCause::MissingAdmissionAuthority))?;
+            let authority = authority.ok_or_else(|| {
+                construction(
+                    Component::Value,
+                    ConstructionCause::MissingAdmissionAuthority,
+                )
+            })?;
             check_authorized_elements(collection_type, &occurrences, bounds, authority, funding)?;
             form_admitted_funded(collection_type, occurrences, bounds, lease, funding)
         })())
@@ -874,37 +855,72 @@ pub fn inspect_typed_poststate<'a>(
                 return Err(construction(Component::Value, ConstructionCause::TypeMismatch).into());
             };
             let elements = collection.elements();
-            let _source_lease = funding.workspace(collection.elements_capacity(), core::mem::size_of::<Value>())?;
-            if !collection.collection_type().equal_funded(collection_type, funding)? {
+            let _source_lease = funding.workspace(
+                collection.elements_capacity(),
+                core::mem::size_of::<Value>(),
+            )?;
+            if !collection
+                .collection_type()
+                .equal_funded(collection_type, funding)?
+            {
                 return Err(construction(Component::Value, ConstructionCause::TypeMismatch).into());
             }
-            let authority = authority.ok_or_else(|| construction(Component::Value, ConstructionCause::MissingAdmissionAuthority))?;
+            let authority = authority.ok_or_else(|| {
+                construction(
+                    Component::Value,
+                    ConstructionCause::MissingAdmissionAuthority,
+                )
+            })?;
             check_authorized_elements(collection_type, elements, bounds, authority, funding)?;
             if collection_type.kind == CollectionKind::OrderedSet {
-                let order = funding.sorted_indices::<Failure<_>>(elements.len(), |left, right, funding| {
-                    compare_membership_keys_funded(&elements[left], &elements[right], funding)?.ok_or_else(|| {
-                        Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant { cause: CheckedInvariantCause::CanonicalKeyUnavailable })).into()
-                    })
-                })?;
+                let order = funding.sorted_indices::<Failure<_>>(
+                    elements.len(),
+                    |left, right, funding| {
+                        compare_membership_keys_funded(&elements[left], &elements[right], funding)?
+                            .ok_or_else(|| {
+                                Stop::Semantic(crate::SemanticStop::Refused(
+                                    Refusal::CheckedInvariant {
+                                        cause: CheckedInvariantCause::CanonicalKeyUnavailable,
+                                    },
+                                ))
+                                .into()
+                            })
+                    },
+                )?;
                 let mut duplicate = None;
                 for pair in order.windows(2) {
                     funding.poll()?;
-                    if compare_membership_keys_funded(&elements[pair[0]], &elements[pair[1]], funding)? == Some(Ordering::Equal) {
+                    if compare_membership_keys_funded(
+                        &elements[pair[0]],
+                        &elements[pair[1]],
+                        funding,
+                    )? == Some(Ordering::Equal)
+                    {
                         let index = pair[0].max(pair[1]);
                         duplicate = Some(duplicate.map_or(index, |old: usize| old.min(index)));
                     }
                 }
                 if let Some(index) = duplicate {
-                    return Err(construction(Component::Element(index), ConstructionCause::DuplicateMember).into());
+                    return Err(construction(
+                        Component::Element(index),
+                        ConstructionCause::DuplicateMember,
+                    )
+                    .into());
                 }
             }
             let count = length_amount(elements.len());
             bounds.check(LimitKind::ValueOccurrences, count)?;
             if let Some(bound) = collection_type.bound {
                 if let Some(violation) = bound.violation(count) {
-                    return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CardinalityOutOfBound {
-                        violation, kind: collection_type.kind, bound, count
-                    })).into());
+                    return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                        Refusal::CardinalityOutOfBound {
+                            violation,
+                            kind: collection_type.kind,
+                            bound,
+                            count,
+                        },
+                    ))
+                    .into());
                 }
             }
             preflight_value(value, bounds, funding)?;
@@ -943,7 +959,7 @@ pub fn form(
     ))
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn form_stop(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
@@ -962,28 +978,7 @@ fn form_stop(
     })
 }
 
-/// Form caller-admitted occurrences with the native schedule and original
-/// mechanical funding capability. No new semantic arithmetic charges are added.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn form_with_funding<E>(
-    collection_type: &CollectionType,
-    occurrences: Vec<Value>,
-    bounds: &Bounds,
-    storage: &crate::StorageBudget,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Outcome<Value>, crate::ValueFundingError<E>> {
-    let mut funding = Funding::new(before);
-    funding.storage(storage);
-    crate::scalar_funding::finish(form_funded(
-        collection_type,
-        occurrences,
-        bounds,
-        None,
-        &mut funding,
-    ))
-}
-
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-20")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-20")]
 fn form_funded<E>(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
@@ -1054,7 +1049,7 @@ pub fn form_grouped(
     ))
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn form_grouped_stop(
     collection_type: &CollectionType,
     elements: Vec<Value>,
@@ -1071,26 +1066,7 @@ fn form_grouped_stop(
     })
 }
 
-/// Form already grouped occurrences through the native funded owner.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn form_grouped_with_funding<E>(
-    collection_type: &CollectionType,
-    elements: Vec<Value>,
-    bounds: &Bounds,
-    storage: &crate::StorageBudget,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Outcome<Value>, crate::ValueFundingError<E>> {
-    let mut funding = Funding::new(before);
-    funding.storage(storage);
-    crate::scalar_funding::finish(form_grouped_funded(
-        collection_type,
-        elements,
-        bounds,
-        &mut funding,
-    ))
-}
-
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn form_grouped_funded<E>(
     collection_type: &CollectionType,
     elements: Vec<Value>,
@@ -1107,7 +1083,7 @@ fn form_grouped_funded<E>(
     bound_and_retain_funded(collection_type, elements, count, lease, bounds, funding)
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn bound_and_retain_funded<E>(
     collection_type: &CollectionType,
     mut elements: Vec<Value>,
@@ -1160,7 +1136,7 @@ fn bound_and_retain_funded<E>(
 }
 
 /// Retention-order membership and multiplicity use one shared engine.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-20")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-20")]
 fn coalesce_funded<E>(
     kind: CollectionKind,
     occurrences: Vec<Value>,
@@ -1247,7 +1223,7 @@ fn coalesce_funded<E>(
 }
 
 /// One charged membership comparison; float leaves retain bit identity.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn member_equal(
     candidate: &Value,
     member: &Value,
@@ -1259,21 +1235,7 @@ pub fn member_equal(
     })
 }
 
-/// Compare collection members through the original semantic bounds and funding.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn member_equal_with_funding<E>(
-    candidate: &Value,
-    member: &Value,
-    bounds: &Bounds,
-    storage: &crate::StorageBudget,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Outcome<bool>, crate::ValueFundingError<E>> {
-    let mut funding = Funding::new(before);
-    funding.storage(storage);
-    crate::scalar_funding::finish(member_equal_funded(candidate, member, bounds, &mut funding))
-}
-
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn member_equal_stop(
     candidate: &Value,
     member: &Value,
@@ -1285,7 +1247,7 @@ fn member_equal_stop(
     })
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn member_equal_funded<E>(
     candidate: &Value,
     member: &Value,
@@ -1315,11 +1277,11 @@ fn member_equal_funded<E>(
         Some(bounds),
         funding,
     )?;
-    Ok(plan.equal)
+    Ok(plan)
 }
 
 /// Stable ascending canonical order; all index storage is admitted natively.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-13")]
 fn sort_by_key_funded<E>(
     elements: &mut [Value],
     funding: &mut Funding<'_, E>,
@@ -1456,9 +1418,13 @@ mod tests {
                 vec![Value::unavailable_sequence_occurrence()],
                 &mut generous_meter(),
                 &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-            ).into_stop()
+            )
+            .into_stop()
             .expect_err("a non-sequence collection cannot carry an unavailable member");
-            assert_eq!(refusal, construction(Component::Element(0), ConstructionCause::TypeMismatch));
+            assert_eq!(
+                refusal,
+                construction(Component::Element(0), ConstructionCause::TypeMismatch)
+            );
         }
     }
 

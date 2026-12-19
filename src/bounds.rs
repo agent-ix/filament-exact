@@ -100,6 +100,10 @@ pub enum SemanticStop {
     Refused(Refusal),
     /// A construction check refused its originating component.
     Construction(crate::ConstructionRefusal),
+    /// The integer spelling is not canonical.
+    IntegerSpelling,
+    /// JSON input failed its canonical construction rule.
+    JsonObject(crate::JsonObjectError),
 }
 
 /// The owner of storage governed by a live byte bound.
@@ -423,7 +427,12 @@ mod tests {
         assert_eq!(bounds.poll(), Ok(()));
         handle.cancel(CancelCause::Requested);
         bounds.cancel().cancel(CancelCause::Deadline);
-        assert_eq!(bounds.poll(), Err(Stop::Cancelled { cause: CancelCause::Requested }));
+        assert_eq!(
+            bounds.poll(),
+            Err(Stop::Cancelled {
+                cause: CancelCause::Requested
+            })
+        );
         assert_eq!(handle.tripped(), Some(CancelCause::Requested));
     }
 }

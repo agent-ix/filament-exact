@@ -23,19 +23,12 @@ pub struct ObjectReference {
 impl ObjectReference {
     /// Copy the original reference triple through the caller's work and
     /// storage policy. Structural NodeKey payload remains shared.
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
-    pub fn try_clone_with_funding<E>(
-        &self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
-        self.copy_funded(&mut crate::value_funding::Funding::new(before))
-    }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         funding.poll()?;
         Ok(Self {
             universe: self.universe.copy_funded(funding)?,
@@ -44,23 +37,12 @@ impl ObjectReference {
         })
     }
 
-    /// Compare the original borrowed identity through the caller's work and
-    /// native-storage policy, preserving the native order and typed refusal.
-    #[implements("FR-418-AC-2", "FR-418-AC-6")]
-    pub fn compare_with_funding<E>(
-        &self,
-        other: &Self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
-        self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
-    }
-
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         let order = self.universe.compare_funded(&other.universe, funding)?;
         if order.is_ne() {
             return Ok(order);

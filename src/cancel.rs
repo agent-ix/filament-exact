@@ -67,7 +67,8 @@ impl Cancel {
 
     /// A live handle that calls `observer` at every poll made under
     /// it, before the poll reads the handle.
-    pub fn observing(observer: impl Fn() + Send + Sync + 'static) -> Self {
+    #[cfg(test)]
+    pub(crate) fn observing(observer: impl Fn() + Send + Sync + 'static) -> Self {
         Self::with_observer(Some(Box::new(observer)))
     }
 

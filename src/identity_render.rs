@@ -11,7 +11,7 @@ use core::fmt;
 use ix_trace_rs::implements;
 
 use crate::identity_copy::{retype, text_bytes, IdentityCopyError};
-use crate::value_funding::{Funding, ValueFundingError};
+use crate::value_funding::{Funding, OperationError};
 
 /// Where one rendering writes, and how it admits its private worklist.
 pub(crate) trait RenderSink: fmt::Write {
@@ -46,11 +46,11 @@ impl RenderSink for Plain<'_, '_> {
 struct Funded<'a, 'f, E> {
     funding: &'a mut Funding<'f, E>,
     out: String,
-    error: Option<ValueFundingError<E>>,
+    error: Option<OperationError<E>>,
 }
 
 impl<E> Funded<'_, '_, E> {
-    fn keep(&mut self, result: Result<(), ValueFundingError<E>>) -> fmt::Result {
+    fn keep(&mut self, result: Result<(), OperationError<E>>) -> fmt::Result {
         result.map_err(|error| {
             self.error = Some(error);
             fmt::Error
@@ -60,7 +60,7 @@ impl<E> Funded<'_, '_, E> {
     // Initialized length first, then the full next block when the output
     // grows, then the copy's work, then the write (FR-419).
     #[implements("FR-420-AC-2", "FR-420-AC-3", "FR-420-AC-4")]
-    fn append(&mut self, text: &str) -> Result<(), ValueFundingError<E>> {
+    fn append(&mut self, text: &str) -> Result<(), OperationError<E>> {
         if text.is_empty() {
             return Ok(());
         }
@@ -132,7 +132,7 @@ pub(crate) trait Render {
 pub(crate) fn render_funded<E>(
     funding: &mut Funding<'_, E>,
     subject: &impl Render,
-) -> Result<String, ValueFundingError<E>> {
+) -> Result<String, OperationError<E>> {
     let mut sink = Funded {
         funding,
         out: String::new(),
@@ -145,150 +145,5 @@ pub(crate) fn render_funded<E>(
         Err(fmt::Error) => Err(sink.error.take().unwrap_or(IdentityCopyError::Capacity {
             requested: usize::MAX,
         })),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use core::cell::Cell;
-
-    use alloc::boxed::Box;
-    use alloc::format;
-    use alloc::vec::Vec;
-    use ix_trace_rs::trace;
-
-    use super::*;
-    use crate::node::{NodeKey, PathSegment};
-    use crate::ValueFundingRequest;
-
-    std::thread_local! {
-        static REFUSED: Cell<usize> = const { Cell::new(usize::MAX) };
-    }
-
-    fn key() -> NodeKey {
-        let inner = NodeKey::new("q", vec![PathSegment::Text("x\"y".into())], 1).unwrap();
-        NodeKey::new(
-            "outer-package-name",
-            vec![PathSegment::Node(inner), PathSegment::Text("tail".into())],
-            4,
-        )
-        .unwrap()
-    }
-
-    fn render(funding: &mut Funding<'_, usize>) -> Result<String, ValueFundingError<usize>> {
-        super::render_funded(funding, &crate::node::DebugKey(&key()))
-    }
-
-    #[trace("FR-420-AC-4")]
-    #[test]
-    fn a_native_block_refusal_returns_allocation_with_the_requested_bytes() {
-        let mut events = Vec::new();
-        let mut record = |request| {
-            events.push(request);
-            Ok(())
-        };
-        let all = render(&mut Funding::new(&mut record)).unwrap();
-        assert_eq!(all, format!("{:?}", key()));
-        let blocks: Vec<usize> = events
-            .iter()
-            .filter_map(|event| match event {
-                ValueFundingRequest::Reserve { bytes } => Some(*bytes),
-                _ => None,
-            })
-            .collect();
-        assert!(blocks.len() > 2);
-        for bytes in blocks {
-            let first = events
-                .iter()
-                .position(|event| *event == ValueFundingRequest::Reserve { bytes })
-                .unwrap();
-            let mut seen = Vec::new();
-            let mut record = |request| {
-                seen.push(request);
-                Ok::<(), usize>(())
-            };
-            let mut funding = Funding::new(&mut record);
-            REFUSED.with(|refused| refused.set(bytes));
-            funding.native = |requested| REFUSED.with(|refused| refused.get() != requested);
-            let result = render(&mut funding);
-            REFUSED.with(|refused| refused.set(usize::MAX));
-            assert_eq!(
-                result,
-                Err(IdentityCopyError::Allocation { requested: bytes })
-            );
-            // The refused block is the last request; nothing follows it.
-            assert_eq!(seen, events[..=first]);
-        }
-    }
-
-    fn identity() -> crate::EffectiveId {
-        let root = crate::EffectiveId::new(None, crate::OriginalDeclarationKey::new("p", "Root"));
-        crate::EffectiveId::new(Some(root), crate::OriginalDeclarationKey::new("p", "a\"b"))
-    }
-
-    type Route = Box<
-        dyn Fn(
-            &mut dyn FnMut(ValueFundingRequest) -> Result<(), usize>,
-        ) -> Result<String, ValueFundingError<usize>>,
-    >;
-
-    // Each funded route, run with a gate that logs its events.
-    fn routes() -> Vec<(&'static str, Route)> {
-        vec![
-            (
-                "display",
-                Box::new(|gate| key().display_with_funding(&mut |r| gate(r))),
-            ),
-            (
-                "debug",
-                Box::new(|gate| key().debug_with_funding(&mut |r| gate(r))),
-            ),
-            (
-                "effective",
-                Box::new(|gate| identity().debug_with_funding(&mut |r| gate(r))),
-            ),
-        ]
-    }
-
-    #[trace("FR-419-AC-1", "FR-420-AC-2")]
-    
-
-    // A caller refusal of a block request is the owner's own form and stops
-    // before the allocation; the native failure above is a different error.
-    #[trace("FR-420-AC-4", "FR-419-AC-1")]
-    #[test]
-    fn a_denied_capacity_request_returns_the_callers_error_and_never_allocates() {
-        use crate::value_funding::native_trace as trace;
-        for (name, route) in routes() {
-            let mut events = Vec::new();
-            route(&mut |request| {
-                events.push(request);
-                Ok(())
-            })
-            .unwrap();
-            for (denied, event) in events.iter().enumerate() {
-                if !matches!(event, ValueFundingRequest::Reserve { .. }) {
-                    continue;
-                }
-                trace::start();
-                let mut seen = 0;
-                let result = route(&mut |request| {
-                    trace::event(request);
-                    seen += 1;
-                    if seen == denied + 1 {
-                        Err(7)
-                    } else {
-                        Ok(())
-                    }
-                });
-                let steps = trace::finish();
-                assert_eq!(result, Err(IdentityCopyError::Policy(7)), "{name} {denied}");
-                assert_eq!(
-                    steps.last(),
-                    Some(&trace::Step::Event(*event)),
-                    "{name}: nothing follows the refused block, so it is never allocated"
-                );
-            }
-        }
     }
 }

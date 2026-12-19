@@ -3,7 +3,7 @@
 
 use super::{append, Failure, Parser, Result};
 use crate::value_funding::NumericReservation;
-use crate::{Integer, IntegerParseError, ValueFundingError};
+use crate::{Integer, IntegerParseError, OperationError};
 use alloc::string::String;
 use ix_trace_rs::implements;
 
@@ -42,7 +42,7 @@ impl<E> Parser<'_, '_, '_, E> {
                 (coefficient, self.funding.integer_units(1)?)
             } else {
                 let power = u64::try_from(exponent.unsigned_abs()).map_err(|_| {
-                    ValueFundingError::Capacity {
+                    OperationError::Capacity {
                         requested: usize::MAX,
                     }
                 })?;

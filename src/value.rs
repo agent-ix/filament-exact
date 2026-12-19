@@ -93,21 +93,13 @@ pub struct UnionMember {
 
 impl UnionMember {
     /// Compare this borrowed binding through the caller's original policy.
-    #[implements("FR-418-AC-2", "FR-418-AC-6")]
-    pub fn same_with_funding<E>(
-        &self,
-        other: &Self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
-        self.same_funded(other, &mut crate::value_funding::Funding::new(before))
-    }
 
     #[implements("FR-418-AC-2", "FR-418-AC-6")]
     fn same_funded<E>(
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         if self
             .declaration
             .compare_funded(&other.declaration, funding)?
@@ -178,32 +170,19 @@ impl UnionValue {
     /// for a caller-admitted payload, including a conforming descendant: it
     /// checks nothing. The caller owns membership, arity, reference
     /// validation and any construction admission (FR-378).
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn from_admitted(member: UnionMember, payload: Vec<Value>) -> Value {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn from_admitted(member: UnionMember, payload: Vec<Value>) -> Value {
         crate::value_funding::permitting(|funding| {
             Self::from_admitted_funded(member, payload, funding)
         })
     }
 
-    /// Move admitted union inputs through the original caller capability.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn from_admitted_with_funding<E>(
-        member: UnionMember,
-        payload: Vec<Value>,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Value, crate::ValueFundingError<E>> {
-        Self::from_admitted_funded(
-            member,
-            payload,
-            &mut crate::value_funding::Funding::new(before),
-        )
-    }
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn from_admitted_funded<E>(
         member: UnionMember,
         payload: Vec<Value>,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Value, crate::ValueFundingError<E>> {
+    ) -> Result<Value, crate::OperationError<E>> {
         let mut occ = funding.integer_units(1)?;
         for value in &payload {
             funding.poll()?;
@@ -273,8 +252,8 @@ impl fmt::Debug for UnionValue {
 /// payload is refused. It does not check registry membership or reference
 /// conformance. A caller-admitted payload goes through
 /// [`UnionValue::from_admitted`] (FR-378).
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn union(
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub(crate) fn union(
     shape: &[ValueType],
     member: UnionMember,
     payload: Vec<Value>,
@@ -282,28 +261,13 @@ pub fn union(
     crate::value_funding::permitting(|funding| union_funded(shape, member, payload, funding))
 }
 
-/// Construct the original union payload under native caller admission.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn union_with_funding<E>(
-    shape: &[ValueType],
-    member: UnionMember,
-    payload: Vec<Value>,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Result<Value, ConstructionRefusal>, crate::ValueFundingError<E>> {
-    union_funded(
-        shape,
-        member,
-        payload,
-        &mut crate::value_funding::Funding::new(before),
-    )
-}
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn union_funded<E>(
     shape: &[ValueType],
     member: UnionMember,
     payload: Vec<Value>,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Result<Value, ConstructionRefusal>, crate::ValueFundingError<E>> {
+) -> Result<Result<Value, ConstructionRefusal>, crate::OperationError<E>> {
     funding.poll()?;
     if let Err(error) = check_union_arity(shape, payload.len()) {
         return Ok(Err(error));
@@ -377,18 +341,18 @@ pub struct EnumShape {
 }
 
 impl Clone for EnumShape {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 
 impl EnumShape {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-13")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         funding.poll()?;
         let mut variants = funding.vector(crate::ValueRetention::Kept, self.variants.len())?;
         for variant in &self.variants {
@@ -406,7 +370,7 @@ impl EnumShape {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         funding.poll()?;
         let order = self.ordered.cmp(&other.ordered);
         if order.is_ne() {
@@ -426,7 +390,7 @@ impl EnumShape {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         self.compare_funded(other, funding)
             .map(core::cmp::Ordering::is_eq)
     }
@@ -491,17 +455,17 @@ pub struct EnumMember {
 }
 
 impl Clone for EnumMember {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 impl EnumMember {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         Ok(Self {
             variant: self.variant.copy_funded(funding)?,
             rank: self.rank,
@@ -641,21 +605,8 @@ impl ValueType {
     /// value is admitted by its exact declared `MapType`. A collection admits
     /// an unavailable occurrence marker only when its kind is `Sequence`.
     #[implements("FSpec-FR-144-AC-29", "FR-410-AC-4", "FR-418-AC-1")]
-    pub fn admits(&self, value: &Value) -> bool {
+    pub(crate) fn admits(&self, value: &Value) -> bool {
         crate::value_funding::permitting(|funding| self.admits_funded(value, funding))
-    }
-
-    /// Exact membership, admitting each traversal, retained-type comparison,
-    /// numeric step and actual temporary block through the supplied callback.
-    /// The callback uses its original consumed scope and cancellation handle;
-    /// a refusal is returned unchanged, with no later request or denied action.
-    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-5")]
-    pub fn admits_with_funding<E>(
-        &self,
-        value: &Value,
-        funding: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
-        self.admits_funded(value, &mut crate::value_funding::Funding::new(funding))
     }
 
     #[implements("FR-410-AC-4", "FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
@@ -663,7 +614,7 @@ impl ValueType {
         &'a self,
         value: &'a Value,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         enum Task<'a> {
             Value(&'a ValueType, &'a Value),
             Entries(&'a MapType, &'a [(Value, Value)], usize, bool),
@@ -686,8 +637,10 @@ impl ValueType {
                         {
                             return Ok(false);
                         }
-                        funding
-                            .push_pending(&mut tasks, Task::Entries(declared, map.entries(), 0, false))?;
+                        funding.push_pending(
+                            &mut tasks,
+                            Task::Entries(declared, map.entries(), 0, false),
+                        )?;
                     } else if !declared.admits_leaf_funded(value, funding)? {
                         return Ok(false);
                     }
@@ -727,7 +680,7 @@ impl ValueType {
         &self,
         value: &Value,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         funding.poll()?;
         Ok(match (self, value) {
             (Self::Boolean, Value::Boolean(_)) | (Self::Integer, Value::Integer(_)) => true,
@@ -930,14 +883,14 @@ pub enum Value {
 }
 
 impl Clone for Value {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 
 impl Value {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-13")]
     /// Owned leaf payloads whose native copy does not carry its own lease.
     pub(crate) fn unleased_copy_bytes(&self) -> usize {
         match self {
@@ -954,7 +907,7 @@ impl Value {
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         funding.poll()?;
         Ok(match self {
             Self::UnavailableSequenceOccurrence => Self::UnavailableSequenceOccurrence,
@@ -1007,7 +960,7 @@ impl Value {
     /// increase the estimate. The walk is iterative for arbitrarily deep
     /// values and saturates on arithmetic overflow.
     #[implements("FR-379-AC-8")]
-    pub fn retained_bytes(&self) -> usize {
+    pub(crate) fn retained_bytes(&self) -> usize {
         crate::value_funding::permitting(|funding| {
             match self.retained_bytes_funded(None, funding) {
                 Ok((bytes, _)) => Ok(bytes),
@@ -1016,6 +969,20 @@ impl Value {
                     unreachable!("no bounds supplied")
                 }
             }
+        })
+    }
+
+    /// Estimate retained graph bytes with bounded traversal and operand admission.
+    pub fn checked_retained_bytes(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<usize, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split(
+                self.retained_bytes_funded(Some(bounds), funding)
+                    .map(|(bytes, _)| bytes),
+            )
         })
     }
 
@@ -1317,20 +1284,20 @@ impl Value {
         Ok(())
     }
 
-    /// `occ(v)` of `filament.value.accounting/v1`: one for the value itself plus
+    /// `occ(v)` of `bounded execution`: one for the value itself plus
     /// every nested occurrence, with `absent` and `null` slots counting zero
     /// and a bag occurrence counted once per multiplicity. The unavailable
     /// sequence marker contributes zero because it carries no value.
     #[implements("FSpec-FR-144-AC-29")]
-    pub fn occ(&self) -> Integer {
+    pub(crate) fn occ(&self) -> Integer {
         crate::value_funding::permitting(|funding| self.occ_funded(funding))
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn occ_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Integer, crate::ValueFundingError<E>> {
+    ) -> Result<Integer, crate::OperationError<E>> {
         funding.poll()?;
         Ok(match self {
             Self::Option(option) => funding.copy_integer(&option.occ)?,
@@ -1368,7 +1335,11 @@ pub(crate) enum ValueChildren {
     Single(Option<Value>),
     Values(Vec<Value>, Option<crate::StorageLease>),
     Slots(Vec<FieldValue>),
-    Entries(Vec<(Value, Value)>, Option<Value>, Option<crate::StorageLease>),
+    Entries(
+        Vec<(Value, Value)>,
+        Option<Value>,
+        Option<crate::StorageLease>,
+    ),
 }
 
 impl crate::drop_queue::PendingDrop for ValueChildren {
@@ -1433,11 +1404,11 @@ fn retained_value_arc_bytes<T>() -> usize {
         >())
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn value_arc_funded<T: FramedValue, E>(
     mut value: T,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<ValueArc<T>, crate::ValueFundingError<E>> {
+) -> Result<ValueArc<T>, crate::OperationError<E>> {
     let layout = value_arc_layout::<T>().map_err(|_| crate::IdentityCopyError::Capacity {
         requested: usize::MAX,
     })?;
@@ -1448,7 +1419,10 @@ pub(crate) fn value_arc_funded<T: FramedValue, E>(
         crate::ValueRetention::Kept,
         core::mem::size_of::<crate::drop_queue::DropFrame<ValueChildren>>(),
     )?;
-    let frame_lease = funding.workspace(1, core::mem::size_of::<crate::drop_queue::DropFrame<ValueChildren>>())?;
+    let frame_lease = funding.workspace(
+        1,
+        core::mem::size_of::<crate::drop_queue::DropFrame<ValueChildren>>(),
+    )?;
     let frame = funding.boxed(crate::drop_queue::DropFrame {
         pending: ValueChildren::Empty,
         next: None,
@@ -1891,54 +1865,30 @@ pub struct OptionValue {
 
 impl OptionValue {
     /// `none` of `Option<payload_type>`.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn none(payload_type: ValueType) -> Value {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn none(payload_type: ValueType) -> Value {
         crate::value_funding::permitting(|funding| {
             Self::from_admitted_funded(payload_type, None, funding)
         })
     }
 
-    /// Create an empty option through the original caller capability.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn none_with_funding<E>(
-        payload_type: ValueType,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Value, crate::ValueFundingError<E>> {
-        Self::from_admitted_funded(
-            payload_type,
-            None,
-            &mut crate::value_funding::Funding::new(before),
-        )
-    }
-
     /// A present payload, preserving the existing strict admission rule.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn present(payload_type: ValueType, payload: Value) -> Result<Value, ConstructionRefusal> {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn present(
+        payload_type: ValueType,
+        payload: Value,
+    ) -> Result<Value, ConstructionRefusal> {
         crate::value_funding::permitting(|funding| {
             Self::present_funded(payload_type, payload, funding)
         })
     }
 
-    /// Check and create a present option, separating the original construction
-    /// refusal from callback/capacity/native allocation failure.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn present_with_funding<E>(
-        payload_type: ValueType,
-        payload: Value,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Result<Value, ConstructionRefusal>, crate::ValueFundingError<E>> {
-        Self::present_funded(
-            payload_type,
-            payload,
-            &mut crate::value_funding::Funding::new(before),
-        )
-    }
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn present_funded<E>(
         payload_type: ValueType,
         payload: Value,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Result<Value, ConstructionRefusal>, crate::ValueFundingError<E>> {
+    ) -> Result<Result<Value, ConstructionRefusal>, crate::OperationError<E>> {
         if !payload_type.admits_funded(&payload, funding)? {
             return Ok(Err(ConstructionRefusal {
                 component: Component::Payload,
@@ -1949,32 +1899,19 @@ impl OptionValue {
     }
 
     /// Move already-admitted option inputs without another admission check.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn from_admitted(payload_type: ValueType, payload: Option<Value>) -> Value {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn from_admitted(payload_type: ValueType, payload: Option<Value>) -> Value {
         crate::value_funding::permitting(|funding| {
             Self::from_admitted_funded(payload_type, payload, funding)
         })
     }
 
-    /// Move already-admitted option inputs using the original capability.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn from_admitted_with_funding<E>(
-        payload_type: ValueType,
-        payload: Option<Value>,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Value, crate::ValueFundingError<E>> {
-        Self::from_admitted_funded(
-            payload_type,
-            payload,
-            &mut crate::value_funding::Funding::new(before),
-        )
-    }
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn from_admitted_funded<E>(
         payload_type: ValueType,
         payload: Option<Value>,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Value, crate::ValueFundingError<E>> {
+    ) -> Result<Value, crate::OperationError<E>> {
         let mut occ = funding.integer_units(1)?;
         if let Some(value) = &payload {
             let child = value.occ_funded(funding)?;
@@ -2094,8 +2031,8 @@ impl FieldDeclaration {
 /// Construct a record from its declared `shape` (looked up by the caller's
 /// own declaration registry -- not the kernel).
 /// An omitted `?` field is `absent`.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn record(
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub(crate) fn record(
     shape: &[FieldDeclaration],
     declaration: NodeKey,
     fields: Vec<(MemberId, FieldValue)>,
@@ -2103,28 +2040,13 @@ pub fn record(
     crate::value_funding::permitting(|funding| record_funded(shape, declaration, fields, funding))
 }
 
-/// Construct declaration-ordered record slots with native caller admission.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn record_with_funding<E>(
-    shape: &[FieldDeclaration],
-    declaration: NodeKey,
-    fields: Vec<(MemberId, FieldValue)>,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Result<Value, ConstructionRefusal>, crate::ValueFundingError<E>> {
-    record_funded(
-        shape,
-        declaration,
-        fields,
-        &mut crate::value_funding::Funding::new(before),
-    )
-}
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn record_funded<E>(
     shape: &[FieldDeclaration],
     declaration: NodeKey,
     fields: Vec<(MemberId, FieldValue)>,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Result<Value, ConstructionRefusal>, crate::ValueFundingError<E>> {
+) -> Result<Result<Value, ConstructionRefusal>, crate::OperationError<E>> {
     match fill_slots_funded(shape, fields, funding)? {
         Ok(slots) => composite_funded(declaration, slots, funding).map(Ok),
         Err(error) => Ok(Err(error)),
@@ -2132,8 +2054,8 @@ fn record_funded<E>(
 }
 
 /// Construct a tuple of exactly the declared arity.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn tuple(
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub(crate) fn tuple(
     shape: &[ValueType],
     declaration: NodeKey,
     positions: Vec<Value>,
@@ -2141,28 +2063,13 @@ pub fn tuple(
     crate::value_funding::permitting(|funding| tuple_funded(shape, declaration, positions, funding))
 }
 
-/// Construct a tuple through native admission, retaining arity/type refusal.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn tuple_with_funding<E>(
-    shape: &[ValueType],
-    declaration: NodeKey,
-    positions: Vec<Value>,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Result<Value, ConstructionRefusal>, crate::ValueFundingError<E>> {
-    tuple_funded(
-        shape,
-        declaration,
-        positions,
-        &mut crate::value_funding::Funding::new(before),
-    )
-}
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-13")]
 fn tuple_funded<E>(
     shape: &[ValueType],
     declaration: NodeKey,
     positions: Vec<Value>,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Result<Value, ConstructionRefusal>, crate::ValueFundingError<E>> {
+) -> Result<Result<Value, ConstructionRefusal>, crate::OperationError<E>> {
     funding.poll()?;
     if shape.len() != positions.len() {
         return Ok(refuse(
@@ -2195,7 +2102,7 @@ fn tuple_funded<E>(
 /// expressions then run in declaration order, whatever the source order; the
 /// first one that does not complete becomes the outcome and no later one
 /// runs. A completed record charges `composite.result-retain`.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn evaluate_record(
     shape: &[FieldDeclaration],
     declaration: NodeKey,
@@ -2314,27 +2221,14 @@ pub fn retain_composite(value: Value, bounds: &Bounds) -> Outcome<Value> {
     Outcome::from_stop(retain_composite_stop(value, bounds))
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn retain_composite_stop(value: Value, bounds: &Bounds) -> Result<Value, Stop> {
     crate::value_funding::permitting(|funding| {
         crate::scalar_funding::split(retain_composite_funded(value, bounds, funding))
     })
 }
 
-/// Retain an existing composite under the original semantic bounds and funding.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn retain_composite_with_funding<E>(
-    value: Value,
-    bounds: &Bounds,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Outcome<Value>, crate::ValueFundingError<E>> {
-    crate::scalar_funding::finish(retain_composite_funded(
-        value,
-        bounds,
-        &mut crate::value_funding::Funding::new(before),
-    ))
-}
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn retain_composite_funded<E>(
     value: Value,
     bounds: &Bounds,
@@ -2418,7 +2312,7 @@ fn refuse<T>(component: Component, cause: ConstructionCause) -> Result<T, Constr
 
 /// Index supplied entries by declared member, refusing an undeclared or
 /// repeated member.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn match_members<T>(
     declared: &[FieldDeclaration],
     supplied: Vec<(MemberId, T)>,
@@ -2426,12 +2320,12 @@ fn match_members<T>(
     crate::value_funding::permitting(|funding| match_members_funded(declared, supplied, funding))
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-13")]
 fn match_members_funded<T, E>(
     declared: &[FieldDeclaration],
     supplied: Vec<(MemberId, T)>,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Result<Vec<Option<T>>, ConstructionRefusal>, crate::ValueFundingError<E>> {
+) -> Result<Result<Vec<Option<T>>, ConstructionRefusal>, crate::OperationError<E>> {
     let mut by_member =
         funding.vector::<Option<T>>(crate::ValueRetention::Temporary, declared.len())?;
     for _ in declared {
@@ -2467,20 +2361,20 @@ fn match_members_funded<T, E>(
 }
 
 /// Declaration-ordered slots of a record from supplied fields.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn fill_slots(
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub(crate) fn fill_slots(
     declared: &[FieldDeclaration],
     supplied: Vec<(MemberId, FieldValue)>,
 ) -> Result<Box<[FieldValue]>, ConstructionRefusal> {
     crate::value_funding::permitting(|funding| fill_slots_funded(declared, supplied, funding))
         .map(Vec::into_boxed_slice)
 }
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-13")]
 fn fill_slots_funded<E>(
     declared: &[FieldDeclaration],
     supplied: Vec<(MemberId, FieldValue)>,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Result<Vec<FieldValue>, ConstructionRefusal>, crate::ValueFundingError<E>> {
+) -> Result<Result<Vec<FieldValue>, ConstructionRefusal>, crate::OperationError<E>> {
     let mut by_member = match match_members_funded(declared, supplied, funding)? {
         Ok(entries) => entries,
         Err(error) => return Ok(Err(error)),
@@ -2516,11 +2410,11 @@ fn fill_slots_funded<E>(
 }
 
 /// Count every present slot through the native numeric owner.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn slots_occ_funded<E>(
     slots: &[FieldValue],
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Integer, crate::ValueFundingError<E>> {
+) -> Result<Integer, crate::OperationError<E>> {
     let mut occ = funding.integer_units(1)?;
     for slot in slots {
         funding.poll()?;
@@ -2532,19 +2426,19 @@ fn slots_occ_funded<E>(
     Ok(occ)
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn composite(declaration: NodeKey, slots: Box<[FieldValue]>) -> Value {
     crate::value_funding::permitting(|funding| {
         composite_funded(declaration, slots.into_vec(), funding)
     })
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn composite_funded<E>(
     declaration: NodeKey,
     slots: Vec<FieldValue>,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Value, crate::ValueFundingError<E>> {
+) -> Result<Value, crate::OperationError<E>> {
     let occ = slots_occ_funded(&slots, funding)?;
     value_arc_funded(
         CompositeValue {
@@ -2560,23 +2454,8 @@ pub(crate) fn composite_funded<E>(
 
 /// Move already-admitted boxed slots, preserving the original public shape.
 #[implements("FR-418-AC-9")]
-pub fn from_admitted_slots(declaration: NodeKey, slots: Box<[FieldValue]>) -> Value {
+pub(crate) fn from_admitted_slots(declaration: NodeKey, slots: Box<[FieldValue]>) -> Value {
     composite(declaration, slots)
-}
-
-/// Move the original boxed slots without a shrink/copy allocation, admitting
-/// count work, drop metadata and the native shared-node block before action.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn from_admitted_slots_with_funding<E>(
-    declaration: NodeKey,
-    slots: Box<[FieldValue]>,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Value, crate::ValueFundingError<E>> {
-    composite_funded(
-        declaration,
-        slots.into_vec(),
-        &mut crate::value_funding::Funding::new(before),
-    )
 }
 
 /// A record or tuple value.
@@ -2781,53 +2660,6 @@ mod tests {
         assert_eq!(retained_capacity_bytes::<Value>(usize::MAX), usize::MAX);
     }
 
-    #[trace("FR-418-AC-13")]
-    #[test]
-    fn copied_byte_value_keeps_its_initialization_and_stops_before_physical_reserve() {
-        let source = Value::Bytes(vec![1, 2, 3]);
-        let kept = crate::ValueFundingRequest::InitializePayload {
-            retention: crate::ValueRetention::Kept,
-            initialized_bytes: 3,
-        };
-        let mut requests = Vec::new();
-        let copied = source
-            .copy_funded(&mut crate::value_funding::Funding::new(&mut |request| {
-                requests.push(request);
-                Ok::<_, &'static str>(())
-            }))
-            .unwrap();
-        assert!(matches!(copied, Value::Bytes(ref bytes) if bytes == &[1, 2, 3]));
-        let init = requests
-            .iter()
-            .position(|request| *request == kept)
-            .expect("returned byte buffer is kept");
-        assert_eq!(
-            requests[init + 1..]
-                .iter()
-                .find_map(|request| match request {
-                    crate::ValueFundingRequest::Reserve { bytes } => Some(*bytes),
-                    _ => None,
-                }),
-            Some(3),
-            "physical capacity permission remains its own request"
-        );
-
-        let mut denied_prefix = Vec::new();
-        let denied = source.copy_funded(&mut crate::value_funding::Funding::new(&mut |request| {
-            denied_prefix.push(request);
-            if request == kept {
-                Err("kept-byte denial")
-            } else {
-                Ok(())
-            }
-        }));
-        assert!(matches!(
-            denied,
-            Err(crate::ValueFundingError::Policy("kept-byte denial"))
-        ));
-        assert_eq!(denied_prefix, requests[..=init]);
-    }
-
     /// Native types admit their own payload and reject existing and crossed kinds.
     #[trace("TC-918", "FR-370-AC-1", "FR-370-AC-5")]
     #[test]
@@ -2872,8 +2704,26 @@ mod tests {
     #[cfg(feature = "json-object")]
     fn bytes_and_json_object_admission_is_kind_specific() {
         let bytes = Value::Bytes(vec![0x00, 0xff]);
-        let json_object =
-            Value::JsonObject(JsonObject::from_json_text("{\"a\":1}").expect("valid JSON value"));
+        let json_object = Value::JsonObject(
+            JsonObject::from_json_text(
+                "{\"a\":1}",
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: 8192,
+                        decimal_digits: 4096,
+                        scale_expansion: 4096,
+                        text_input_bytes: 16384,
+                        text_scalars: 8192,
+                        normalized_scalars: 8192,
+                        unit_edges: 1024,
+                        value_occurrences: 8192,
+                    },
+                    crate::Cancel::new(),
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24),
+            )
+            .expect("valid JSON value"),
+        );
 
         assert!(ValueType::Bytes.admits(&bytes));
         assert!(ValueType::JsonObject.admits(&json_object));
@@ -3047,7 +2897,7 @@ mod tests {
                 &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .expect("same kind");
-            assert_eq!(plan.pair_events(), &Integer::one());
+            assert!(!plan);
             let mut meter = generous_meter();
             assert!(!crate::equality::planned_equality(
                 &left,
@@ -3087,7 +2937,7 @@ mod tests {
                 &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .expect("same kind");
-            assert_eq!(plan.pair_events(), &Integer::one());
+            assert!(plan);
             let mut meter = generous_meter();
             assert!(crate::equality::planned_equality(
                 &value,

@@ -56,7 +56,7 @@ impl QuantityResultInterval {
     fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         Ok(Self {
             unit: funding.copy_unit(&self.unit)?,
             min: funding.copy_rational(&self.min)?,
@@ -102,29 +102,13 @@ pub fn admit_quantity_result(
     })
 }
 
-/// Admit a converted result through the original Bounds and caller funding.
-/// Ill-typed unit mismatch retains its separate original result channel.
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-pub fn admit_quantity_result_with_funding<E>(
-    result: Quantity,
-    target: &QuantityResultInterval,
-    bounds: &Bounds,
-    storage: &crate::StorageBudget,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Result<Outcome<Quantity>, IllTyped>, crate::ValueFundingError<E>> {
-    let mut funding = crate::value_funding::Funding::new(before);
-    funding.storage(storage);
-    funding.observe(bounds.cancel().clone());
-    admit_result_funded(result, target, bounds, &mut funding)
-}
-
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn admit_result_funded<E>(
     result: Quantity,
     target: &QuantityResultInterval,
     bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Result<Outcome<Quantity>, IllTyped>, crate::ValueFundingError<E>> {
+) -> Result<Result<Outcome<Quantity>, IllTyped>, crate::OperationError<E>> {
     if !result.unit.equal_funded(&target.unit, funding)? {
         return Ok(Err(IllTyped {
             cause: IllTypedCause::DistinctUnits,
@@ -186,7 +170,7 @@ impl CarriedQuantityType {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         Ok(self.unit.equal_funded(&other.unit, funding)?
             && self.carrier.equal_funded(&other.carrier, funding)?)
     }
@@ -215,7 +199,7 @@ impl Quantity {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         Ok(self.magnitude.equal_funded(&other.magnitude, funding)?
             && self.unit.equal_funded(&other.unit, funding)?)
     }
@@ -236,7 +220,7 @@ impl Quantity {
 
     /// Copy the original magnitude and unit identity through a caller budget.
     #[implements("FR-390-AC-10")]
-    pub fn try_clone_with_budget(
+    pub(crate) fn try_clone_with_budget(
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
@@ -279,7 +263,7 @@ impl BoundedQuantityType {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         if !self.unit.equal_funded(&other.unit, funding)? {
             return Ok(false);
         }
@@ -340,7 +324,7 @@ impl BoundedQuantityType {
         &self,
         quantity: &Quantity,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         if !quantity.unit().equal_funded(&self.unit, funding)? {
             return Ok(false);
         }
@@ -453,7 +437,7 @@ pub fn compare_quantity(
     })
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn order_rationals_funded<E>(
     left: &Rational,
     right: &Rational,
@@ -480,7 +464,7 @@ impl QuantityCarrier {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         funding.poll()?;
         match (self, other) {
             (Self::Decimal(left), Self::Decimal(right)) => left.equal_funded(right, funding),

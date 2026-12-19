@@ -340,7 +340,7 @@ fn positive_denominator(d: i64) -> Result<(), NativeRationalRefusal> {
 
 /// Raw quotient of two admitted signed machine pairs. A zero divisor is
 /// undefined. Pass completed parts, including the sign of the denominator,
-/// to [`crate::finish_rational_arithmetic_with_funding`] after the operand
+/// to [`crate::finish_rational_arithmetic`] after the operand
 /// and arithmetic charges. Input membership belongs to the caller.
 pub fn rational_divide_parts_i64(
     (a, p): (i64, i64),

@@ -7,7 +7,7 @@ use alloc::boxed::Box;
 use vstd::prelude::{int, SpecNeg};
 
 use crate::bounds::{Bounds, LimitKind, SizeChecks};
-use crate::division::{self, DivisionMember, DivisionProfile, DivisionSchedule};
+use crate::division::{self, DivisionMember, DivisionProfile};
 use crate::integer::{Integer, IntegerInterval};
 use crate::numeric::OrderingOperator;
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop, Undefined};
@@ -401,7 +401,7 @@ pub struct AdmittedNativeIntegerOperation {
 impl AdmittedNativeIntegerOperation {
     /// Select the checked arithmetic route for addition, subtraction,
     /// multiplication or negation. Division and modulo have a separate
-    /// admission schedule and do not produce this capability.
+    /// admission is_modulo and do not produce this capability.
     #[implements("FR-384-AC-1")]
     pub const fn into_non_division(self) -> Option<AdmittedNativeIntegerNonDivision> {
         match self.plan.operation {
@@ -437,12 +437,12 @@ impl AdmittedNativeIntegerOperation {
     }
 }
 
-/// An admitted native operation with the ordinary arithmetic admission schedule.
+/// An admitted native operation with the ordinary arithmetic admission is_modulo.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AdmittedNativeIntegerNonDivision(AdmittedNativeIntegerOperation);
 
 /// Evaluate checked addition, subtraction, multiplication or negation using
-/// the ordinary native arithmetic schedule.
+/// the ordinary native arithmetic is_modulo.
 #[implements("FR-384-AC-3")]
 pub fn evaluate_native_integer_non_division(
     operation: AdmittedNativeIntegerNonDivision,
@@ -451,7 +451,7 @@ pub fn evaluate_native_integer_non_division(
     Outcome::from_stop(native_non_division(operation.0, bounds))
 }
 
-/// Evaluate one admitted operation with the actual production Bounds schedule.
+/// Evaluate one admitted operation with the actual production Bounds is_modulo.
 pub fn evaluate_native_integer_arithmetic(
     operation: AdmittedNativeIntegerOperation,
     bounds: &Bounds,
@@ -493,20 +493,18 @@ fn plan_division(
     let NativeIntegerOperands::Binary { left, right } = operation.operands else {
         return None;
     };
-    let (schedule, profile, member) = match operation.plan.operation {
+    let (is_modulo, profile, member) = match operation.plan.operation {
         NativeIntegerOperation::Divide {
             profile, member, ..
-        } => (DivisionSchedule::Division, profile, member),
-        NativeIntegerOperation::Modulo { .. } => (
-            DivisionSchedule::Modulus,
-            DivisionProfile::Euclidean,
-            DivisionMember::Remainder,
-        ),
+        } => (false, profile, member),
+        NativeIntegerOperation::Modulo { .. } => {
+            (true, DivisionProfile::Euclidean, DivisionMember::Remainder)
+        }
         _ => return None,
     };
     Some(
         native_division(
-            schedule,
+            is_modulo,
             profile,
             member,
             left,
@@ -733,13 +731,7 @@ pub fn evaluate_native_integer_division(
     bounds: &Bounds,
 ) -> Outcome<NativeInteger> {
     Outcome::from_stop(native_division(
-        DivisionSchedule::Division,
-        profile,
-        member,
-        dividend,
-        divisor,
-        domain,
-        bounds,
+        false, profile, member, dividend, divisor, domain, bounds,
     ))
 }
 
@@ -753,7 +745,7 @@ pub fn evaluate_native_integer_modulo(
     bounds: &Bounds,
 ) -> Outcome<NativeInteger> {
     Outcome::from_stop(native_division(
-        DivisionSchedule::Modulus,
+        true,
         DivisionProfile::Euclidean,
         DivisionMember::Remainder,
         dividend,
@@ -764,7 +756,7 @@ pub fn evaluate_native_integer_modulo(
 }
 
 fn native_division(
-    schedule: DivisionSchedule,
+    is_modulo: bool,
     profile: DivisionProfile,
     member: DivisionMember,
     dividend: NativeInteger,
@@ -773,19 +765,17 @@ fn native_division(
     bounds: &Bounds,
 ) -> Result<NativeInteger, Stop> {
     let bits = native_division_bits(dividend, divisor);
-    division::admit_operands(schedule, bits, bounds)?;
+    division::admit_operands(bits, bounds)?;
     if divisor.0 == 0 {
         return Err(Stop::Semantic(crate::SemanticStop::Undefined(
             Undefined::DivisionByZero,
         )));
     }
-    division::admit_arithmetic(schedule, bits, bounds)?;
     let (quotient, remainder) = native_div_rem(profile, dividend.0, divisor.0);
     let exposed = match member {
         DivisionMember::Quotient => quotient,
         DivisionMember::Remainder => Some(remainder),
     };
-    division::admit_domain(schedule, bounds)?;
     let result = match (exposed, domain) {
         (Some(value), None) => NativeInteger(value),
         (Some(value), Some(domain)) if domain.contains(NativeInteger(value)) => {
@@ -803,19 +793,18 @@ fn native_division(
         (_, Some(domain)) => {
             let domain = Box::new(domain.to_integer_interval());
             return Err(Stop::Semantic(crate::SemanticStop::Refused(
-                match schedule {
-                    DivisionSchedule::Division => Refusal::DivisionOutOfDomain { domain, member },
-                    DivisionSchedule::Modulus => Refusal::ModuloOutOfDomain { domain },
+                match is_modulo {
+                    false => Refusal::DivisionOutOfDomain { domain, member },
+                    true => Refusal::ModuloOutOfDomain { domain },
                 },
             )));
         }
     };
     bounds.check(LimitKind::IntegerBits, result.bits())?;
-    division::admit_result_retain(schedule, bounds)?;
     Ok(result)
 }
 
-/// Decide native integer equality with the `equality.*` schedule
+/// Decide native integer equality with the `equality.*` is_modulo
 /// [`crate::planned_equality`] charges for a pair of `Integer` values:
 /// `plan-form`, `plan`, one `pair`, `result-retain`.
 pub fn evaluate_native_integer_equality(
@@ -830,7 +819,7 @@ pub fn evaluate_native_integer_equality(
     )
 }
 
-/// Decide native Boolean equality with the `equality.*` schedule
+/// Decide native Boolean equality with the `equality.*` is_modulo
 /// [`crate::planned_equality`] charges for a pair of `Boolean` values:
 /// `plan-form`, `plan`, one `pair`, `result-retain`. It makes the same four
 /// charges as [`evaluate_native_integer_equality`] because a `Boolean` is one
@@ -864,7 +853,7 @@ fn admit_ordering_schedule(
     bounds.poll()
 }
 
-/// Order native values under the ordinary three-point integer ordering schedule.
+/// Order native values under the ordinary three-point integer ordering is_modulo.
 pub fn evaluate_native_integer_ordering(
     operator: OrderingOperator,
     left: NativeInteger,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Metered exact numeric kernels: `Integer`/`Int[..]` arithmetic,
 //! `Rational[..]` arithmetic, numeric ordering and Boolean connectives, in the
-//! `filament.value.accounting/v1` admission order.
+//! `bounded execution` admission order.
 //!
 //! Every size amount is derived before the value it measures is retained; no
 //! power of ten is allocated to measure an aligned decimal coefficient.
@@ -92,23 +92,7 @@ pub fn order_numbers(
     })
 }
 
-/// Order exact numbers using the original Bounds and caller-funded native work
-/// and storage, including decimal size measurement and rational products.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-pub fn order_numbers_with_funding<E>(
-    operator: OrderingOperator,
-    operands: OrderedOperands<'_>,
-    bounds: &Bounds,
-    storage: &crate::StorageBudget,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Outcome<bool>, crate::ValueFundingError<E>> {
-    let mut funding = crate::value_funding::Funding::new(before);
-    funding.storage(storage);
-    funding.observe(bounds.cancel().clone());
-    crate::scalar_funding::finish(order(operator, operands, bounds, &mut funding))
-}
-
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
 fn order<E>(
     operator: OrderingOperator,
     operands: OrderedOperands<'_>,
@@ -148,7 +132,7 @@ fn order<E>(
     Ok(operator.holds(ordering))
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub(crate) fn admit_decimal_order<E>(
     left: &Decimal,
     right: &Decimal,
@@ -195,22 +179,22 @@ pub(crate) fn admit_decimal_order<E>(
 // changes in exactly one place. Every amount derives from operand sizes.
 
 /// `bits(n)` as a newly initialized exact amount.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn bits_funded<E>(
     value: &Integer,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Integer, crate::ValueFundingError<E>> {
+) -> Result<Integer, crate::OperationError<E>> {
     funding.poll()?;
     funding.integer_units(value.magnitude_bits())
 }
 
 /// Move the larger sizing amount, retaining the native max tie choice.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn max_size_funded<E>(
     left: Integer,
     right: Integer,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Integer, crate::ValueFundingError<E>> {
+) -> Result<Integer, crate::OperationError<E>> {
     Ok(if left.compare_funded(&right, funding)?.is_gt() {
         left
     } else {
@@ -219,24 +203,24 @@ fn max_size_funded<E>(
 }
 
 /// The shared native `max(bits(a)+bits(d), bits(c)+bits(b))` owner.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn rational_ordering_bits_funded<E>(
     left: &Rational,
     right: &Rational,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Integer, crate::ValueFundingError<E>> {
+) -> Result<Integer, crate::OperationError<E>> {
     let first = cross_bits_funded(left, right, funding)?;
     let second = cross_bits_funded(right, left, funding)?;
     max_size_funded(first, second, funding)
 }
 
 /// `bits(a)+bits(d)` for `a/b` and `c/d`.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn cross_bits_funded<E>(
     left: &Rational,
     right: &Rational,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Integer, crate::ValueFundingError<E>> {
+) -> Result<Integer, crate::OperationError<E>> {
     let numerator = bits_funded(left.numerator(), funding)?;
     let denominator = bits_funded(right.denominator(), funding)?;
     funding.add(&numerator, &denominator)
@@ -246,27 +230,16 @@ fn cross_bits_funded<E>(
 /// and `c/d`: `max(N,D)`, with `N` and `D` bounding the unreduced parts, and
 /// `max(bits(a),bits(b))` for unary `-`. A caller's
 /// `unit.rational-arithmetic` admission can reuse it, sized before the event.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn rational_arithmetic_bits(operation: RationalArithmetic<'_>) -> Integer {
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub(crate) fn rational_arithmetic_bits(operation: RationalArithmetic<'_>) -> Integer {
     crate::value_funding::permitting(|funding| rational_arithmetic_bits_funded(operation, funding))
 }
 
-/// Derive the raw Rational arithmetic size through the original caller.
-/// This admits sizing work and initialized numeric temporaries without a Bounds
-/// or semantic admission, so a unit operation can retain its own admission schedule.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn rational_arithmetic_bits_with_funding<E>(
-    operation: RationalArithmetic<'_>,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Integer, crate::ValueFundingError<E>> {
-    rational_arithmetic_bits_funded(operation, &mut crate::value_funding::Funding::new(before))
-}
-
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn rational_arithmetic_bits_funded<E>(
     operation: RationalArithmetic<'_>,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Integer, crate::ValueFundingError<E>> {
+) -> Result<Integer, crate::OperationError<E>> {
     funding.poll()?;
     let (numerator, denominator) = match operation {
         RationalArithmetic::Multiply(left, right) => {
@@ -324,21 +297,6 @@ pub fn evaluate_integer_arithmetic(
     crate::value_funding::bounded(bounds, storage, |funding| {
         crate::scalar_funding::finish(integer_arithmetic(operation, bound, bounds, funding))
     })
-}
-
-/// Evaluate native integer arithmetic with the original semantic Bounds and
-/// caller funding for actual work, output and refusal storage.
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-pub fn evaluate_integer_arithmetic_with_funding<E>(
-    operation: IntegerArithmetic<'_>,
-    bound: Option<&IntegerInterval>,
-    bounds: &Bounds,
-    storage: &crate::StorageBudget,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Outcome<Integer>, crate::ValueFundingError<E>> {
-    let mut funding = crate::value_funding::Funding::new(before);
-    funding.storage(storage);
-    crate::scalar_funding::finish(integer_arithmetic(operation, bound, bounds, &mut funding))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-17")]
@@ -426,28 +384,7 @@ pub fn evaluate_rational_arithmetic(
     })
 }
 
-/// Evaluate rational arithmetic through the original scalar Bounds and caller
-/// funding, retaining semantic outcomes separately from funding failure.
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-pub fn evaluate_rational_arithmetic_with_funding<E>(
-    operation: RationalArithmetic<'_>,
-    domain: Option<&RationalDomain>,
-    bounds: &Bounds,
-    storage: &crate::StorageBudget,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Outcome<Rational>, crate::ValueFundingError<E>> {
-    let mut funding = crate::value_funding::Funding::new(before);
-    funding.storage(storage);
-    crate::scalar_funding::finish(rational_arithmetic(operation, domain, bounds, &mut funding))
-}
-
-#[implements(
-    "FR-418-AC-2",
-    "FR-418-AC-4",
-    "FR-418-AC-9",
-    "FR-418-AC-11",
-    "FR-418-AC-17"
-)]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-17")]
 fn rational_arithmetic<E>(
     operation: RationalArithmetic<'_>,
     domain: Option<&RationalDomain>,
@@ -486,26 +423,25 @@ fn rational_arithmetic<E>(
 /// the reduced value against the domain, then charges retention on success.
 /// A zero denominator is undefined. Caller denials stay on the funding channel.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-pub fn finish_rational_arithmetic_with_funding<E>(
+pub fn finish_rational_arithmetic(
     numerator: i128,
     denominator: i128,
     domain: Option<&RationalDomain>,
     bounds: &Bounds,
     storage: &crate::StorageBudget,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Outcome<Rational>, crate::ValueFundingError<E>> {
-    let mut funding = crate::value_funding::Funding::new(before);
-    funding.storage(storage);
-    crate::scalar_funding::finish(finish_rational_funded(
-        &Integer::from(numerator),
-        &Integer::from(denominator),
-        domain,
-        bounds,
-        &mut funding,
-    ))
+) -> Outcome<Rational> {
+    crate::value_funding::bounded(bounds, storage, |funding| {
+        crate::scalar_funding::finish(finish_rational_funded(
+            &Integer::from(numerator),
+            &Integer::from(denominator),
+            domain,
+            bounds,
+            funding,
+        ))
+    })
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn finish_rational_funded<E>(
     numerator: &Integer,
     denominator: &Integer,
@@ -545,81 +481,19 @@ pub enum BooleanConnective {
     Not(bool),
 }
 
-/// Decide a connective, then admission `boolean.result-retain`.
+/// Check one Boolean occurrence and decide the connective.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn evaluate_boolean(connective: BooleanConnective, bounds: &Bounds) -> Outcome<bool> {
-    crate::value_funding::permitting(|funding| {
-        crate::scalar_funding::finish(evaluate_boolean_funded(connective, bounds, funding))
-    })
-}
-
-/// Decide the connective and admit actual result-retention metadata through
-/// the original caller, keeping the existing Boolean semantic admission.
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub fn evaluate_boolean_with_funding<E>(
-    connective: BooleanConnective,
-    bounds: &Bounds,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Outcome<bool>, crate::ValueFundingError<E>> {
-    crate::scalar_funding::finish(evaluate_boolean_funded(
-        connective,
-        bounds,
-        &mut crate::value_funding::Funding::new(before),
-    ))
-}
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn evaluate_boolean_funded<E>(
-    connective: BooleanConnective,
-    bounds: &Bounds,
-    funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<bool, crate::scalar_funding::Failure<E>> {
-    funding.poll()?;
-    let result = match connective {
-        BooleanConnective::And(left, right) => left && right,
-        BooleanConnective::Or(left, right) => left || right,
-        BooleanConnective::Implies(left, right) => !left || right,
-        BooleanConnective::Not(operand) => !operand,
-    };
-    retain_boolean_funded(result, bounds, funding)
-}
-
-/// SizeChecks `boolean.result-retain` for a decided connective result.
-///
-/// `pub`, not `pub(crate)`: a caller's own `and`/`or` short-circuit
-/// evaluation, which
-/// cannot call the full [`evaluate_boolean`] dispatch because it may not
-/// have evaluated its second operand, retains its already-decided `bool`
-/// through this function directly -- the same `OrderingOperator::holds`/
-/// `TextProfile::length` reasoning already applied: a pure
-/// metering admission over an already-decided value, so widening it exposes no
-/// unmetered computation.
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub fn retain_boolean(result: bool, bounds: &Bounds) -> Result<bool, Stop> {
-    bounds.admit(SizeChecks::new())?;
-    Ok(result)
-}
-
-/// Retain an already-decided Boolean, admitting native Bounds capture storage.
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub fn retain_boolean_with_funding<E>(
-    result: bool,
-    bounds: &Bounds,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Result<bool, Stop>, crate::ValueFundingError<E>> {
-    crate::scalar_funding::stopped(retain_boolean_funded(
-        result,
-        bounds,
-        &mut crate::value_funding::Funding::new(before),
-    ))
-}
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn retain_boolean_funded<E>(
-    result: bool,
-    bounds: &Bounds,
-    funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<bool, crate::scalar_funding::Failure<E>> {
-    Bounds::admit_funded(bounds, SizeChecks::new(), funding)?;
-    Ok(result)
+    Outcome::from_stop(
+        bounds
+            .admit(SizeChecks::one(LimitKind::ValueOccurrences, 1))
+            .map(|()| match connective {
+                BooleanConnective::And(left, right) => left && right,
+                BooleanConnective::Or(left, right) => left || right,
+                BooleanConnective::Implies(left, right) => !left || right,
+                BooleanConnective::Not(operand) => !operand,
+            }),
+    )
 }
 
 #[cfg(test)]

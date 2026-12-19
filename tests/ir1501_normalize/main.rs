@@ -6,7 +6,10 @@
 mod generator;
 mod scan;
 
-use filament_exact::{admit_text, compare_text, normalize_text, ComparisonOperator, Bounds, NormalizationForm, NormalizeRefusal, ValueLimits, TextPayload, TextProfile, TextType};
+use filament_exact::{
+    compare_text, normalize_text, Bounds, ComparisonOperator, NormalizationForm, NormalizeRefusal,
+    TextProfile, TextType, ValueLimits,
+};
 use ix_trace_rs::trace;
 use unicode_normalization::char::{
     canonical_combining_class, compose, decompose_canonical, decompose_compatible,
@@ -276,12 +279,16 @@ fn an_admitted_scalar_fits_the_ratio_and_four_bytes_per_scalar() {
         }
     }
     // The admission of the owner agrees on the attaining scalar.
-    let payload = TextPayload::from_utf8("\u{1F82}".as_bytes()).unwrap();
     let text_type = TextType::new(0, 1, TextProfile::Nfc).unwrap();
     let mut meter = Bounds::new(limits(), filament_exact::Cancel::new());
-    assert!(admit_text(&payload, &text_type, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
-        .completed()
-        .is_some());
+    assert!(filament_exact::text_from_str(
+        "\u{1F82}",
+        &text_type,
+        &mut meter,
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
+    )
+    .completed()
+    .is_some());
 }
 
 fn limits() -> ValueLimits {
@@ -332,10 +339,14 @@ fn normalization_allocates_nothing() {
 
 fn admitted(profile: TextProfile, text: &str) -> filament_exact::Text {
     let text_type = TextType::new(0, 64, profile).unwrap();
-    let payload = TextPayload::from_utf8(text.as_bytes()).unwrap();
-    admit_text(&payload, &text_type, &mut Bounds::new(limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
-        .completed()
-        .expect("admitted under Text[0,64]")
+    filament_exact::text_from_str(
+        text,
+        &text_type,
+        &mut Bounds::new(limits(), filament_exact::Cancel::new()),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+    )
+    .completed()
+    .expect("admitted under Text[0,64]")
 }
 
 /// Every ordered pair of the AC-1 payloads whose buffers fit, for every
@@ -360,15 +371,22 @@ fn order_matches_the_shipped_compare() {
                 let order = left_out.as_bytes().cmp(right_out.as_bytes());
                 for operator in ComparisonOperator::ALL {
                     let outcome = compare_text(
-                        operator, owner_left, owner_right,
+                        operator,
+                        owner_left,
+                        owner_right,
                         &Bounds::new(limits(), filament_exact::Cancel::new()),
-                        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
-                    ).unwrap().completed().unwrap();
+                        &filament_exact::StorageBudget::new(
+                            filament_exact::StorageClass::Workspace,
+                            1 << 30,
+                        ),
+                    )
+                    .unwrap()
+                    .completed()
+                    .unwrap();
                     assert_eq!(outcome, operator.holds(order), "{form:?} {left_out:?}");
                 }
             }
         }
-
     }
 }
 

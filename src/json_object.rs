@@ -42,7 +42,7 @@ impl JsonObject {
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         crate::identity_copy::copy_text_controlled(&self.0, funding, crate::ValueRetention::Kept)
             .map(Self)
     }
@@ -55,36 +55,25 @@ impl JsonObject {
     /// [`JsonObjectError::Allocation`] if output storage cannot be reserved.
     #[cfg(feature = "json-object")]
     #[implements("FR-385-AC-8", "FR-385-AC-10")]
-    pub fn from_json_text(text: &str) -> Result<Self, JsonObjectError> {
-        let mut policy = |_| Ok::<(), core::convert::Infallible>(());
-        match Self::from_json_text_with_funding(text, &mut policy) {
-            Err(crate::IdentityCopyError::Cancelled(_))
-            | Err(crate::IdentityCopyError::Storage(_)) => {
-                unreachable!("unbounded JSON construction has no evaluation context")
-            }
-            Ok(result) => result,
-            Err(crate::ValueFundingError::Policy(never)) => match never {},
-            Err(
-                crate::ValueFundingError::Capacity { .. }
-                | crate::ValueFundingError::Allocation { .. },
-            ) => Err(JsonObjectError::Allocation),
-        }
-    }
-
-    /// Parse and canonicalize JSON using the original caller's mechanical policy.
-    /// Semantic invalid JSON is the inner refusal; no partial value is published.
-    ///
-    /// # Errors
-    /// The outer error retains the original policy refusal, impossible capacity,
-    /// or admitted native allocation failure. The inner error is invalid JSON.
-    #[cfg(feature = "json-object")]
-    #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10", "FR-418-AC-13")]
-    pub fn from_json_text_with_funding<E>(
+    pub fn from_json_text(
         text: &str,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Result<Self, JsonObjectError>, crate::ValueFundingError<E>> {
-        funded::construct(text, &mut crate::value_funding::Funding::new(before))
-            .map(|result| result.map(Self))
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                bounds.check(
+                    crate::LimitKind::TextInputBytes,
+                    crate::length_amount(text.len()),
+                )?;
+                bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+                let result = funded::construct(text, funding)?;
+                result.map(Self).map_err(|error| {
+                    crate::Stop::Semantic(crate::SemanticStop::JsonObject(error)).into()
+                })
+            })())
+        })
     }
 
     /// The canonical RFC 8785 spelling.
@@ -103,8 +92,6 @@ impl JsonObject {
 #[cfg(feature = "json-object")]
 mod funded;
 #[cfg(all(test, feature = "json-object"))]
-mod funding_tests;
-#[cfg(all(test, feature = "json-object"))]
 mod legacy_oracle;
 
 #[cfg(all(test, feature = "json-object"))]
@@ -117,16 +104,70 @@ mod tests {
     #[test]
     #[trace("FR-385-AC-8")]
     fn canonical_text_orders_keys_and_normalizes_json_spelling() {
-        let object = JsonObject::from_json_text(r#"{"":1,"𐀀":-0.0,"escaped":"/\n"}"#)
-            .expect("valid JSON value");
+        let object = JsonObject::from_json_text(
+            r#"{"":1,"𐀀":-0.0,"escaped":"/\n"}"#,
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: 8192,
+                    decimal_digits: 4096,
+                    scale_expansion: 4096,
+                    text_input_bytes: 16384,
+                    text_scalars: 8192,
+                    normalized_scalars: 8192,
+                    unit_edges: 1024,
+                    value_occurrences: 8192,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24),
+        )
+        .expect("valid JSON value");
         assert_eq!(object.canonical_text(), r#"{"escaped":"/\n","𐀀":0,"":1}"#);
         assert_eq!(
-            JsonObject::from_json_text("{").unwrap_err(),
-            JsonObjectError::InvalidJson
+            JsonObject::from_json_text(
+                "{",
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: 8192,
+                        decimal_digits: 4096,
+                        scale_expansion: 4096,
+                        text_input_bytes: 16384,
+                        text_scalars: 8192,
+                        normalized_scalars: 8192,
+                        unit_edges: 1024,
+                        value_occurrences: 8192
+                    },
+                    crate::Cancel::new()
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24)
+            )
+            .unwrap_err(),
+            crate::Stop::Semantic(crate::SemanticStop::JsonObject(
+                JsonObjectError::InvalidJson
+            ))
         );
         assert_eq!(
-            JsonObject::from_json_text(r#"{"a":1,"a":2}"#).unwrap_err(),
-            JsonObjectError::InvalidJson
+            JsonObject::from_json_text(
+                r#"{"a":1,"a":2}"#,
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: 8192,
+                        decimal_digits: 4096,
+                        scale_expansion: 4096,
+                        text_input_bytes: 16384,
+                        text_scalars: 8192,
+                        normalized_scalars: 8192,
+                        unit_edges: 1024,
+                        value_occurrences: 8192
+                    },
+                    crate::Cancel::new()
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24)
+            )
+            .unwrap_err(),
+            crate::Stop::Semantic(crate::SemanticStop::JsonObject(
+                JsonObjectError::InvalidJson
+            ))
         );
     }
 }

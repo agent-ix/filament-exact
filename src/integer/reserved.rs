@@ -815,9 +815,11 @@ impl Integer {
         for bit in (0..exponent.magnitude_bits()).rev() {
             bounds.poll()?;
             result = capped_positive_product(&result, &result, bounds, &mut reservation)?;
-            let at = usize::try_from(bit / 32).map_err(|_| crate::Stop::Physical(crate::PhysicalStop::Capacity {
-                requested: Needed::Unrepresentable,
-            }))?;
+            let at = usize::try_from(bit / 32).map_err(|_| {
+                crate::Stop::Physical(crate::PhysicalStop::Capacity {
+                    requested: Needed::Unrepresentable,
+                })
+            })?;
             if exponent_limbs.as_slice()[at] & (1_u32 << (bit % 32)) != 0 {
                 result = capped_positive_product(&result, &base, bounds, &mut reservation)?;
             }
@@ -830,7 +832,7 @@ impl Integer {
         Ok(result)
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn inline_reserved(
         value: i128,
         reservation: &mut (impl Reservation + ?Sized),
@@ -855,7 +857,10 @@ fn capped_positive_product(
     let upper = u128::from(left.magnitude_bits()) + u128::from(right.magnitude_bits());
     let maximum = bounds.limits().integer_bits;
     let lower = upper - 1;
-    bounds.check_needed(LimitKind::IntegerBits, u64::try_from(lower).map_or(Needed::Unrepresentable, Needed::AtLeast))?;
+    bounds.check_needed(
+        LimitKind::IntegerBits,
+        u64::try_from(lower).map_or(Needed::Unrepresentable, Needed::AtLeast),
+    )?;
     if upper > u128::from(maximum) {
         // At most a one-bit ambiguity remains. For inline operands avoid
         // allocating a threshold or forming a product even in this case.
@@ -873,7 +878,9 @@ fn capped_positive_product(
             return Err(Stop::ValueLimit {
                 limit: LimitKind::IntegerBits,
                 bound: maximum,
-                needed: maximum.checked_add(1).map_or(Needed::Unrepresentable, Needed::AtLeast),
+                needed: maximum
+                    .checked_add(1)
+                    .map_or(Needed::Unrepresentable, Needed::AtLeast),
             });
         }
     }
@@ -887,9 +894,11 @@ fn fits_large_product(
     maximum: u64,
     reservation: &mut crate::reservation::BoundedReservation<'_>,
 ) -> Result<bool, crate::Stop> {
-    let count = usize::try_from(maximum.div_ceil(32)).map_err(|_| crate::Stop::Physical(crate::PhysicalStop::Capacity {
-        requested: crate::Needed::Unrepresentable,
-    }))?;
+    let count = usize::try_from(maximum.div_ceil(32)).map_err(|_| {
+        crate::Stop::Physical(crate::PhysicalStop::Capacity {
+            requested: crate::Needed::Unrepresentable,
+        })
+    })?;
     let block = limb_block(count, reservation);
     let mut block = reservation.finish(block)?;
     for limb in block.iter_mut() {
@@ -903,7 +912,8 @@ fn fits_large_product(
     }
     let mask = Integer::from_limbs(false, block, reservation);
     let mask = reservation.finish(mask)?;
-    let divided = mask.div_mod_floor_reserved(NonZeroInteger::from_proven_nonzero(right), reservation);
+    let divided =
+        mask.div_mod_floor_reserved(NonZeroInteger::from_proven_nonzero(right), reservation);
     let (quotient, _) = reservation.finish(divided)?;
     let left = left.magnitude();
     let quotient = quotient.magnitude();
@@ -953,7 +963,7 @@ impl Integer {
     /// [`IntegerReserveError`] if the reservation denies the block (no value is
     /// returned) or the allocator refuses it.
     #[implements("FR-396-AC-2")]
-    pub fn add_reserved(
+    pub(crate) fn add_reserved(
         &self,
         other: &Self,
         reservation: &mut (impl Reservation + ?Sized),
@@ -964,7 +974,7 @@ impl Integer {
     /// `self - other`, asking the same exact result-block reservation as
     /// [`add_reserved`](Self::add_reserved) before requesting storage.
     #[implements("FR-396-AC-9")]
-    pub fn sub_reserved(
+    pub(crate) fn sub_reserved(
         &self,
         other: &Self,
         reservation: &mut (impl Reservation + ?Sized),
@@ -1031,7 +1041,7 @@ impl Integer {
     /// `|self|`, reserving the copied magnitude when it cannot be represented
     /// inline. Native values other than `i128::MIN` require no storage.
     #[implements("FR-396-AC-9", "FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub fn abs_reserved(
+    pub(crate) fn abs_reserved(
         &self,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
@@ -1055,7 +1065,7 @@ impl Integer {
         "FR-418-AC-7",
         "FR-418-AC-9"
     )]
-    pub fn pow_reserved(
+    pub(crate) fn pow_reserved(
         &self,
         exponent: &Self,
         reservation: &mut (impl Reservation + ?Sized),
@@ -1101,7 +1111,7 @@ impl Integer {
         "FR-418-AC-8",
         "FR-418-AC-9"
     )]
-    pub fn div_mod_floor_reserved(
+    pub(crate) fn div_mod_floor_reserved(
         &self,
         divisor: NonZeroInteger<'_>,
         reservation: &mut (impl Reservation + ?Sized),
@@ -1226,7 +1236,7 @@ impl Integer {
     /// [`IntegerReserveError`] if the reservation denies a block (no value is
     /// returned) or the allocator refuses it.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7", "FR-418-AC-9")]
-    pub fn mul_reserved(
+    pub(crate) fn mul_reserved(
         &self,
         other: &Self,
         reservation: &mut (impl Reservation + ?Sized),
@@ -1271,7 +1281,7 @@ impl Integer {
     /// [`IntegerReserveError`] if the reservation denies a block (no value is
     /// returned) or the allocator refuses it.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub fn exact_div_reserved(
+    pub(crate) fn exact_div_reserved(
         &self,
         divisor: NonZeroInteger<'_>,
         reservation: &mut (impl Reservation + ?Sized),
@@ -1319,7 +1329,7 @@ impl Integer {
     /// [`IntegerReserveError`] if the reservation denies a block (no value is
     /// returned) or the allocator refuses it.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub fn gcd_reserved(
+    pub(crate) fn gcd_reserved(
         &self,
         other: &Self,
         reservation: &mut (impl Reservation + ?Sized),
@@ -1383,9 +1393,45 @@ impl Integer {
     ///
     /// [`IntegerParseError::NonCanonical`] for any other spelling, before any
     /// storage request (mechanical scanning may stop earlier); [`IntegerParseError::Reserve`] if the block is denied (no value
+    /// Parse canonical integer text with checked input and magnitude bounds.
+    pub fn parse_canonical(
+        spelling: &str,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        bounds.poll()?;
+        bounds.check(
+            crate::LimitKind::TextInputBytes,
+            crate::length_amount(spelling.len()),
+        )?;
+        bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+        let digits = spelling.strip_prefix('-').unwrap_or(spelling);
+        bounds.check(
+            crate::LimitKind::DecimalDigits,
+            crate::length_amount(digits.len()),
+        )?;
+        let lower_bits = u128::from(crate::length_amount(digits.len()).saturating_sub(1)) * 3;
+        bounds.check_needed(
+            crate::LimitKind::IntegerBits,
+            u64::try_from(lower_bits)
+                .map_or(crate::Needed::Unrepresentable, crate::Needed::AtLeast),
+        )?;
+        let mut reservation = crate::reservation::BoundedReservation::new(bounds, storage);
+        let result = Self::parse_reserved(spelling, &mut reservation);
+        let value = match result {
+            Ok(value) => value,
+            Err(IntegerParseError::NonCanonical(_)) => {
+                return Err(crate::Stop::Semantic(crate::SemanticStop::IntegerSpelling))
+            }
+            Err(IntegerParseError::Reserve(error)) => return reservation.finish(Err(error)),
+        };
+        bounds.check(crate::LimitKind::IntegerBits, value.magnitude_bits())?;
+        Ok(value)
+    }
+
     /// is returned) or refused by the allocator.
     #[implements("FR-418-AC-2", "FR-418-AC-4")]
-    pub fn parse_reserved(
+    pub(crate) fn parse_reserved(
         spelling: &str,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, IntegerParseError> {

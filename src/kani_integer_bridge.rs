@@ -9,7 +9,7 @@ impl Integer {
         &self,
         other: &Self,
         _: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         Ok(self.native().unwrap().cmp(&other.native().unwrap()))
     }
 }
@@ -403,17 +403,11 @@ fn scalar_equality(left: Value, right: Value, native: Outcome<bool>) -> bool {
     let left = ManuallyDrop::new(left);
     let right = ManuallyDrop::new(right);
     let native = ManuallyDrop::new(native);
-    let planned = ManuallyDrop::new(planned_equality_with_plan_with_funding(
-        &left,
-        &right,
-        &mut meter(),
-        &mut |_| Ok::<(), core::convert::Infallible>(()),
-    ));
-    let (Ok(Outcome::Completed(result)), Outcome::Completed(equal)) = (&*planned, &*native) else {
+    let planned = ManuallyDrop::new(planned_equality(&left, &right, &mut meter()));
+    let (Outcome::Completed(result), Outcome::Completed(equal)) = (&*planned, &*native) else {
         panic!("admitted scalar equality must complete")
     };
-    assert!(result.plan().pair_events().native() == Some(1));
-    assert!(result.equal() == *equal);
+    assert!(*result == *equal);
     *equal
 }
 

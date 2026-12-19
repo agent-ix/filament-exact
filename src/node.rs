@@ -132,7 +132,7 @@ pub enum PathSegment {
 
 impl PathSegment {
     /// Copy this segment, refusing if any storage reservation fails.
-    pub fn try_clone(&self) -> Result<Self, InvalidNodeKey> {
+    pub(crate) fn try_clone(&self) -> Result<Self, InvalidNodeKey> {
         self.try_clone_legacy_with(&mut |_| Ok(()))
     }
 
@@ -453,7 +453,7 @@ impl<'a> CompareCursor<'a> {
     fn next_part<E>(
         &mut self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Option<(ComparePart<'a>, Option<&'a NodeKey>)>, crate::ValueFundingError<E>> {
+    ) -> Result<Option<(ComparePart<'a>, Option<&'a NodeKey>)>, crate::OperationError<E>> {
         funding.poll()?;
         if let Some(child) = self.pending_child.take() {
             if self.frames.is_full() {
@@ -517,7 +517,7 @@ fn compare_streaming_funded<E>(
     left: &NodeKey,
     right: &NodeKey,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Option<Ordering>, crate::ValueFundingError<E>> {
+) -> Result<Option<Ordering>, crate::OperationError<E>> {
     let mut a = CompareCursor::new(left);
     let mut b = CompareCursor::new(right);
     loop {
@@ -545,7 +545,7 @@ fn compare_part_at<'a, E>(
     mut node: &'a NodeKey,
     mut index: usize,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<ComparePart<'a>, crate::ValueFundingError<E>> {
+) -> Result<ComparePart<'a>, crate::OperationError<E>> {
     loop {
         funding.poll()?;
         if index == 0 {
@@ -599,7 +599,7 @@ fn largest_matching_child_funded<'a, E>(
     left: &'a NodeKey,
     right: &'a NodeKey,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Option<(usize, &'a NodeKey, &'a NodeKey)>, crate::ValueFundingError<E>> {
+) -> Result<Option<(usize, &'a NodeKey, &'a NodeKey)>, crate::OperationError<E>> {
     #[cfg(test)]
     construction_probe::compare_visit();
     let mut largest = None;
@@ -627,7 +627,7 @@ fn compare_indexed_funded<E>(
     left: &NodeKey,
     right: &NodeKey,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Ordering, crate::ValueFundingError<E>> {
+) -> Result<Ordering, crate::OperationError<E>> {
     funding.poll()?;
     if Arc::ptr_eq(&left.inner, &right.inner) {
         return Ok(Ordering::Equal);
@@ -652,7 +652,7 @@ fn compare_parts<E>(
     a: &ComparePart<'_>,
     b: &ComparePart<'_>,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Ordering, crate::ValueFundingError<E>> {
+) -> Result<Ordering, crate::OperationError<E>> {
     funding.poll()?;
     match (a, b) {
         (ComparePart::Package(a), ComparePart::Package(b))
@@ -664,21 +664,13 @@ fn compare_parts<E>(
 impl NodeKey {
     /// Compare the original borrowed identity through the caller's work and
     /// native-storage policy, preserving the native order and typed refusal.
-    #[implements("FR-418-AC-2", "FR-418-AC-6")]
-    pub fn compare_with_funding<E>(
-        &self,
-        other: &Self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
-        self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
-    }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5", "FR-418-AC-6")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<Ordering, crate::OperationError<E>> {
         compare_structural_descent_funded(self, other, true, funding)
     }
 }
@@ -688,7 +680,7 @@ fn path_segments_order<E>(
     left: &[FlatSegment],
     right: &[FlatSegment],
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Ordering, crate::ValueFundingError<E>> {
+) -> Result<Ordering, crate::OperationError<E>> {
     funding.poll()?;
     for (left_segment, right_segment) in left.iter().zip(right) {
         funding.poll()?;
@@ -845,7 +837,7 @@ fn compare_structural_descent_funded<E>(
     other: &NodeKey,
     use_equal_cache: bool,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Ordering, crate::ValueFundingError<E>> {
+) -> Result<Ordering, crate::OperationError<E>> {
     funding.poll()?;
     if Arc::ptr_eq(&self_key.inner, &other.inner) {
         return Ok(Ordering::Equal);
@@ -1137,7 +1129,7 @@ impl NodeKey {
         let frame = trybox::or_drop(DropFrame {
             pending: Vec::new(),
             next: None,
-                storage: None,
+            storage: None,
         })
         .map_err(|_| {
             NodeKeyConstructionError::Construction(InvalidNodeKey::Allocation {
@@ -1202,7 +1194,7 @@ impl NodeKey {
 
     /// Copy this identity with a fallible reservation for every owned string
     /// and flat path token; nested identity depth does not grow the call stack.
-    pub fn try_clone(&self) -> Result<Self, InvalidNodeKey> {
+    pub(crate) fn try_clone(&self) -> Result<Self, InvalidNodeKey> {
         self.try_clone_legacy_with(&mut |_| Ok(()))
     }
 
@@ -1210,7 +1202,7 @@ impl NodeKey {
     /// request to `before_reserve` before attempting its native reservation.
     /// The caller's refusal is returned unchanged inside [`IdentityCopyError::Policy`].
     /// Count and layout incapacity remain distinct from allocator denial.
-    pub fn try_clone_with<E>(
+    pub(crate) fn try_clone_with<E>(
         &self,
         before_reserve: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Self, IdentityCopyError<E>> {
@@ -1451,39 +1443,6 @@ impl NodeKey {
         sink.write_str("NodeKey(")?;
         self.render_display(sink)?;
         sink.write_str(")")
-    }
-
-    /// Render the original `Display` form under the caller's funding.
-    ///
-    /// The bytes equal `to_string()`. Each worklist pop requests `Work`. Each
-    /// worklist push requests `Work`, the initialized length, then any block
-    /// growth. Each output write requests the initialized length, then any
-    /// block growth, then the copy's `Work` after the allocation and before
-    /// the write. The caller's first refusal returns as `Policy` and no later
-    /// request follows.
-    #[implements("FR-420-AC-1", "FR-420-AC-2", "FR-420-AC-3", "FR-420-AC-4")]
-    pub fn display_with_funding<E>(
-        &self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<String, crate::ValueFundingError<E>> {
-        render_funded(
-            &mut crate::value_funding::Funding::new(before),
-            &DisplayKey(self),
-        )
-    }
-
-    /// Render the original `Debug` form under the caller's funding; the bytes
-    /// equal `format!("{:?}")` and the requests follow
-    /// [`display_with_funding`](Self::display_with_funding).
-    #[implements("FR-420-AC-1", "FR-420-AC-2", "FR-420-AC-3", "FR-420-AC-4")]
-    pub fn debug_with_funding<E>(
-        &self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<String, crate::ValueFundingError<E>> {
-        render_funded(
-            &mut crate::value_funding::Funding::new(before),
-            &DebugKey(self),
-        )
     }
 }
 

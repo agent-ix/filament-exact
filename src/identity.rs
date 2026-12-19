@@ -30,7 +30,7 @@ impl OriginalDeclarationKey {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         let order = funding.bytes(self.package.as_bytes(), other.package.as_bytes())?;
         if order.is_ne() {
             return Ok(order);
@@ -78,23 +78,6 @@ impl EffectiveId {
     fn render_debug<S: RenderSink>(&self, sink: &mut S) -> fmt::Result {
         write!(sink, "EffectiveId({:?})", self.chain)
     }
-
-    /// Render the original `Debug` form under the caller's funding.
-    ///
-    /// The bytes equal `format!("{:?}")`. Each output write requests the
-    /// initialized length, then any block growth, then the copy's `Work` after
-    /// the allocation and before the write. The caller's first refusal returns
-    /// as `Policy` and no later request follows.
-    #[implements("FR-420-AC-1", "FR-420-AC-2", "FR-420-AC-3", "FR-420-AC-4")]
-    pub fn debug_with_funding<E>(
-        &self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<String, crate::ValueFundingError<E>> {
-        render_funded(
-            &mut crate::value_funding::Funding::new(before),
-            &DebugId(self),
-        )
-    }
 }
 
 struct DebugId<'a>(&'a EffectiveId);
@@ -115,21 +98,13 @@ impl fmt::Debug for EffectiveId {
 impl EffectiveId {
     /// Compare the original borrowed identity through the caller's work and
     /// native-storage policy, preserving the native order and typed refusal.
-    #[implements("FR-418-AC-2", "FR-418-AC-6")]
-    pub fn compare_with_funding<E>(
-        &self,
-        other: &Self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
-        self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
-    }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         // Recursive owner identity reaches the null owner first: depth wins
         // before the root-to-leaf original declaration components.
         funding.poll()?;
@@ -161,7 +136,7 @@ impl EffectiveId {
     }
 
     /// Copy every owned component through fallible reservations, without a caller policy.
-    pub fn try_clone(&self) -> Result<Self, IdentityCopyError<core::convert::Infallible>> {
+    pub(crate) fn try_clone(&self) -> Result<Self, IdentityCopyError<core::convert::Infallible>> {
         self.try_clone_with(&mut |_| Ok(()))
     }
 
@@ -181,22 +156,11 @@ impl EffectiveId {
     /// Copy this identity, presenting each actual additional payload-byte request
     /// to `before_reserve` before attempting its native reservation.
     /// A caller refusal remains its original type inside [`IdentityCopyError::Policy`].
-    pub fn try_clone_with<E>(
+    pub(crate) fn try_clone_with<E>(
         &self,
         before_reserve: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Self, IdentityCopyError<E>> {
         self.try_clone_with_native_hook(before_reserve, &mut |_| true)
-    }
-
-    /// Copy the original flat identity chain through the caller's mechanical
-    /// work, initialized-length and native block admission. The reserve-only
-    /// copy method retains its storage-only callback contract.
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6", "FR-418-AC-11")]
-    pub fn try_clone_with_funding<E>(
-        &self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
-        self.copy_controlled(&mut crate::value_funding::Funding::new(before))
     }
 
     #[implements("FR-418-AC-6")]
@@ -292,7 +256,7 @@ impl UniverseId {
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         funding.poll()?;
         let root = self.root_type().clone();
         funding.boxed(root).map(Self)
@@ -303,7 +267,7 @@ impl UniverseId {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         self.0.compare_funded(&other.0, funding)
     }
 }
@@ -362,31 +326,13 @@ impl fmt::Debug for UnitId {
 
 impl UnitId {
     /// Compare borrowed unit identities through the original caller policy.
-    #[implements("FR-418-AC-2", "FR-418-AC-6")]
-    pub fn same_with_funding<E>(
-        &self,
-        other: &Self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
-        self.equal_funded(other, &mut crate::value_funding::Funding::new(before))
-    }
-
-    /// Borrowed native unit ordering through the original caller capability.
-    #[implements("FR-418-AC-2", "FR-418-AC-6")]
-    pub fn compare_with_funding<E>(
-        &self,
-        other: &Self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
-        self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
-    }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         use core::cmp::Ordering;
         funding.poll()?;
         match (self, other) {
@@ -414,7 +360,7 @@ impl UnitId {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         self.compare_funded(other, funding)
             .map(core::cmp::Ordering::is_eq)
     }
@@ -435,7 +381,7 @@ impl UnitId {
     /// Copy this unit identity through a caller budget without changing its
     /// declared node or the order and contents of its compound terms.
     #[implements("FR-390-AC-10")]
-    pub fn try_clone_with_budget(
+    pub(crate) fn try_clone_with_budget(
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
@@ -536,33 +482,22 @@ impl fmt::Debug for VariantId {
 }
 
 impl Clone for VariantId {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 
 impl VariantId {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         funding.poll()?;
         let owner = self.owner.clone();
         let case = copy_text_controlled(&self.case, funding, crate::ValueRetention::Kept)?;
         Ok(Self { owner, case })
-    }
-
-    /// Compare the original borrowed identity through the caller's work and
-    /// native-storage policy, preserving the native order and typed refusal.
-    #[implements("FR-418-AC-2", "FR-418-AC-6")]
-    pub fn compare_with_funding<E>(
-        &self,
-        other: &Self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
-        self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
@@ -570,7 +505,7 @@ impl VariantId {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         let order = self.owner.compare_funded(&other.owner, funding)?;
         if order.is_ne() {
             return Ok(order);
@@ -582,7 +517,7 @@ impl VariantId {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         self.compare_funded(other, funding)
             .map(core::cmp::Ordering::is_eq)
     }
@@ -678,7 +613,7 @@ impl MemberOwner {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         funding.poll()?;
         match (self, other) {
             (Self::Node(left), Self::Node(right)) => left
@@ -697,7 +632,7 @@ impl MemberId {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         if !self.owner.same_funded(&other.owner, funding)? {
             return Ok(false);
         }
@@ -708,17 +643,17 @@ impl MemberId {
 }
 
 impl Clone for MemberOwner {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 impl MemberOwner {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6")]
     fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         funding.poll()?;
         Ok(match self {
             Self::Node(node) => Self::Node(node.clone()),
@@ -727,17 +662,17 @@ impl MemberOwner {
     }
 }
 impl Clone for MemberId {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 impl MemberId {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         let owner = self.owner.copy_funded(funding)?;
         let member = copy_text_controlled(&self.member, funding, crate::ValueRetention::Kept)?;
         Ok(Self { owner, member })
@@ -814,7 +749,7 @@ impl ObjectId {
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         copy_text_controlled(self.as_str(), funding, crate::ValueRetention::Kept).map(Self)
     }
 
@@ -823,7 +758,7 @@ impl ObjectId {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         funding.bytes(self.0.as_bytes(), other.0.as_bytes())
     }
 }
@@ -1041,7 +976,7 @@ impl Clone for ObjectId {
 }
 
 impl Clone for UnitId {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| funding.copy_unit(self))
     }

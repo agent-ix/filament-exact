@@ -8,17 +8,17 @@ use ix_trace_rs::implements;
 
 use super::JsonObjectError;
 use crate::value_funding::Funding;
-use crate::ValueFundingError;
+use crate::OperationError;
 
 mod number;
 
 pub(super) enum Failure<E> {
     Invalid,
-    Funding(ValueFundingError<E>),
+    Funding(OperationError<E>),
 }
-impl<E> From<ValueFundingError<E>> for Failure<E> {
+impl<E> From<OperationError<E>> for Failure<E> {
     #[implements("FR-385-AC-9", "FR-418-AC-13")]
-    fn from(original: ValueFundingError<E>) -> Self {
+    fn from(original: OperationError<E>) -> Self {
         Self::Funding(original)
     }
 }
@@ -51,7 +51,7 @@ pub(super) fn append<E>(
         funding.poll()?;
         funding.block(capacity)?;
         out.try_reserve_exact(capacity - out.len())
-            .map_err(|_| ValueFundingError::Allocation {
+            .map_err(|_| OperationError::Allocation {
                 requested: capacity,
             })?;
     }
@@ -64,13 +64,13 @@ pub(super) fn append<E>(
 pub(super) fn append_length<E>(
     current: usize,
     additional: usize,
-) -> core::result::Result<usize, ValueFundingError<E>> {
+) -> core::result::Result<usize, OperationError<E>> {
     let required = current
         .checked_add(additional)
-        .ok_or(ValueFundingError::Capacity {
+        .ok_or(OperationError::Capacity {
             requested: usize::MAX,
         })?;
-    core::alloc::Layout::array::<u8>(required).map_err(|_| ValueFundingError::Capacity {
+    core::alloc::Layout::array::<u8>(required).map_err(|_| OperationError::Capacity {
         requested: required,
     })?;
     Ok(required)
@@ -438,7 +438,7 @@ fn quote<E>(output: &mut String, value: &str, funding: &mut Funding<'_, E>) -> R
 pub(super) fn construct<E>(
     text: &str,
     funding: &mut Funding<'_, E>,
-) -> core::result::Result<core::result::Result<String, JsonObjectError>, ValueFundingError<E>> {
+) -> core::result::Result<core::result::Result<String, JsonObjectError>, OperationError<E>> {
     funding.poll()?;
     let result = Parser {
         text,

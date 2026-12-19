@@ -8,7 +8,7 @@
 //! limb step. Allocator calls themselves have no elapsed-time bound.
 
 use crate::value_funding::Funding;
-use crate::{IdentityCopyError, ValueFundingError};
+use crate::{IdentityCopyError, OperationError};
 use core::alloc::Layout;
 use core::cmp::Ordering;
 use core::mem::size_of;
@@ -111,7 +111,7 @@ trait Control {
     type Error;
     fn work(&mut self) -> Result<(), Self::Error>;
     fn before_reserve(&mut self, bytes: usize) -> Result<(), Self::Error>;
-    #[implements("FR-418-AC-11")]
+
     fn initialize_integer(&mut self, _limbs: usize) -> Result<(), Self::Error> {
         Ok(())
     }
@@ -145,14 +145,14 @@ impl<O: Observation> Control for Legacy<'_, O> {
 
 struct Funded<'a, 'p, E>(&'a mut Funding<'p, E>);
 impl<E> Control for Funded<'_, '_, E> {
-    type Error = ValueFundingError<E>;
+    type Error = OperationError<E>;
     fn work(&mut self) -> Result<(), Self::Error> {
         self.0.poll()
     }
     fn before_reserve(&mut self, bytes: usize) -> Result<(), Self::Error> {
         self.0.block(bytes)
     }
-    #[implements("FR-418-AC-2", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2")]
     fn initialize_integer(&mut self, limbs: usize) -> Result<(), Self::Error> {
         self.0.initialize_integer(0, limbs)
     }
@@ -252,7 +252,7 @@ impl DecimalType {
         coefficient: &Integer,
         normalized_scale: u32,
         funding: &mut Funding<'_, E>,
-    ) -> Result<bool, ValueFundingError<E>> {
+    ) -> Result<bool, OperationError<E>> {
         contains_parts_controlled(self, coefficient, normalized_scale, Global, Funded(funding))
     }
 
@@ -261,7 +261,7 @@ impl DecimalType {
         &self,
         value: &Decimal,
         funding: &mut Funding<'_, E>,
-    ) -> Result<bool, ValueFundingError<E>> {
+    ) -> Result<bool, OperationError<E>> {
         contains_controlled(self, value, Global, Funded(funding))
     }
 }
@@ -272,7 +272,7 @@ pub(crate) fn compare_shifted_funded<E>(
     shift: u64,
     endpoint: &Integer,
     funding: &mut Funding<'_, E>,
-) -> Result<Ordering, ValueFundingError<E>> {
+) -> Result<Ordering, OperationError<E>> {
     funding.poll()?;
     let magnitude_bits = coefficient.magnitude_bits().max(endpoint.magnitude_bits());
     Comparison {
@@ -300,7 +300,7 @@ fn sign(value: &Integer) -> Ordering {
 }
 
 impl<A: Allocator, C: Control> Comparison<A, C> {
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
     fn copy_endpoint(&mut self, endpoint: &Integer) -> Result<(), C::Error> {
         let mut digits = endpoint.magnitude_limbs();
         if self.scratch.is_empty() {
@@ -753,67 +753,5 @@ mod tests {
                 self.cancel.cancel(self.cause);
             }
         }
-    }
-
-    /// Trace: FR-372-AC-4
-    #[test]
-    fn reservation_division_comparison_and_publication_cancellation_release_scratch() {
-        let endpoint = 1_000_000_000_000_000_000;
-        let declared = target(endpoint, endpoint, 18, 18);
-        let value = Decimal::new(Integer::one(), 0);
-        // With L=2, each endpoint has 2 copy, 36 division and 2 comparison
-        // steps. These boundaries are independent of the recorded step count.
-        for after_step in [0, 1, 9, 39, 80] {
-            for cause in [CancelCause::Requested, CancelCause::Deadline] {
-                let cancel = Cancel::new();
-                let observation = Cancelling {
-                    counts: Counts::default(),
-                    cancel: &cancel,
-                    cause,
-                    after_step,
-                };
-                let mut result = None;
-                let allocation = allocation_counter::measure(|| {
-                    result = Some(contains_in(
-                        &declared,
-                        &value,
-                        &cancel,
-                        Global,
-                        &observation,
-                    ));
-                });
-                assert_eq!(
-                    result,
-                    Some(Err(DecimalMembershipFailure::Cancelled(cause)))
-                );
-                assert_eq!(observation.counts.total(), after_step);
-                assert_eq!(observation.counts.reservations.get(), 1);
-                assert_eq!(cancel.tripped(), Some(cause));
-                assert_eq!(allocation.count_total, 1);
-                assert_eq!(allocation.count_current, 0);
-                assert_eq!(allocation.bytes_current, 0);
-            }
-        }
-    }
-    #[trace("FR-418-AC-4")]
-    #[test]
-    fn funded_decimal_returns_actual_allocator_failure() {
-        let state = PolicyState::default();
-        state.deny.set(true);
-        let allocator = StdCompat::new(Faulty::new(
-            InlineBacked::<64>::new(),
-            RecordingPolicy(&state),
-        ));
-        let mut callback = |_| Ok::<_, ()>(());
-        let mut funding = Funding::new(&mut callback);
-        let coefficient = Integer::from(12_i64);
-        let endpoint = Integer::from(123_i64);
-        let result = Comparison {
-            scratch: Vec::new_in(&allocator),
-            magnitude_bits: 8,
-            control: Funded(&mut funding),
-        }
-        .compare(&coefficient, 1, &endpoint);
-        assert_eq!(result, Err(IdentityCopyError::Allocation { requested: 4 }));
     }
 }

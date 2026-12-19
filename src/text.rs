@@ -84,16 +84,16 @@ const _: () = assert!(
 /// A valid UTF-8 scalar has exactly one byte that is not a continuation byte.
 /// Callers pass `&str`, so every byte sequence counted here is validated UTF-8.
 #[cfg(test)]
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn scalar_count(text: &str) -> usize {
     crate::value_funding::permitting(|funding| scalar_count_funded(text, funding))
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn scalar_count_funded<E>(
     text: &str,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<usize, crate::ValueFundingError<E>> {
+) -> Result<usize, crate::OperationError<E>> {
     let mut scalars = text.chars();
     let mut count = 0;
     loop {
@@ -176,17 +176,17 @@ impl TextProfile {
     /// directly. It is a pure counted
     /// length over an already-retained sequence, so widening it charges or
     /// bounds nothing that was not already the caller's job.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn length(self, retained: &str) -> u64 {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn length(self, retained: &str) -> u64 {
         crate::value_funding::permitting(|funding| self.length_funded(retained, funding))
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn length_funded<E>(
         self,
         retained: &str,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<u64, crate::ValueFundingError<E>> {
+    ) -> Result<u64, crate::OperationError<E>> {
         funding.poll()?;
         let count = match self {
             Self::BinaryUtf8 => retained.len(),
@@ -200,18 +200,18 @@ impl TextProfile {
     /// `pub`, not `fn`-private: a caller's own text comparison calls it
     /// directly, the same reasoning as
     /// [`Self::length`] above.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn order(self, left: &str, right: &str) -> Ordering {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn order(self, left: &str, right: &str) -> Ordering {
         crate::value_funding::permitting(|funding| self.order_funded(left, right, funding))
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn order_funded<E>(
         self,
         left: &str,
         right: &str,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<Ordering, crate::OperationError<E>> {
         funding.poll()?;
         match self {
             Self::BinaryUtf8 => funding.bytes(left.as_bytes(), right.as_bytes()),
@@ -340,17 +340,17 @@ impl TextType {
     /// `pub`, not `fn`-private: a caller's own length check calls it
     /// directly, the same reasoning as
     /// [`TextProfile::length`].
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn admits(&self, retained: &str) -> bool {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn admits(&self, retained: &str) -> bool {
         crate::value_funding::permitting(|funding| self.admits_funded(retained, funding))
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn admits_funded<E>(
         &self,
         retained: &str,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         let length = self.profile.length_funded(retained, funding)?;
         funding.poll()?;
         Ok((self.min..=self.max).contains(&length))
@@ -385,7 +385,7 @@ pub struct TextPayload {
 
 impl TextPayload {
     /// Read runtime payload bytes; invalid UTF-8 refuses before any profile.
-    pub fn from_utf8(bytes: &[u8]) -> Result<Self, InvalidUtf8> {
+    pub(crate) fn from_utf8(bytes: &[u8]) -> Result<Self, InvalidUtf8> {
         match Self::from_utf8_reserved(bytes, &mut Unlimited) {
             Ok(payload) => Ok(payload),
             Err(TextPayloadError::InvalidUtf8(error)) => Err(error),
@@ -402,8 +402,8 @@ impl TextPayload {
 
     /// Read runtime payload bytes, reserving the full owned String capacity
     /// before copying valid UTF-8.
-    #[implements("FR-417-AC-1", "FR-418-AC-11")]
-    pub fn from_utf8_reserved(
+    #[implements("FR-417-AC-1")]
+    pub(crate) fn from_utf8_reserved(
         bytes: &[u8],
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, TextPayloadError> {
@@ -419,8 +419,8 @@ impl TextPayload {
     /// The general byte constructor still owns its InvalidUtf8 decision;
     /// this typed route performs no redundant byte validation. It retains
     /// the same TextPayloadError family and Runtime provenance.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-417-AC-1")]
-    pub fn from_str_reserved(
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-417-AC-1")]
+    pub(crate) fn from_str_reserved(
         text: &str,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, TextPayloadError> {
@@ -439,7 +439,10 @@ impl TextPayload {
     /// doc -- this constructor takes the already-decoded `text`, so no
     /// decode step or fallible path exists here. A caller calls this after it validates and decodes a literal's escapes
     /// itself.
-    pub fn from_source_literal(text: impl Into<Box<str>>, spelling: impl Into<Box<str>>) -> Self {
+    pub(crate) fn from_source_literal(
+        text: impl Into<Box<str>>,
+        spelling: impl Into<Box<str>>,
+    ) -> Self {
         let text: Box<str> = text.into();
         Self {
             text: String::from(text),
@@ -504,7 +507,7 @@ impl Text {
 
     /// The retained sequence: normalized under a normalizing profile, the
     /// payload otherwise.
-    #[implements("FR-418-AC-11")]
+
     pub fn retained(&self) -> &str {
         self.retained_storage()
             .unwrap_or_else(|| self.payload.as_str())
@@ -513,13 +516,13 @@ impl Text {
     /// The actual separately owned retained buffer, when present. None means
     /// the retained sequence aliases the payload. Profile and content do not
     /// establish this ownership distinction.
-    #[implements("FR-418-AC-11")]
+
     pub fn retained_storage(&self) -> Option<&str> {
         self.retained.as_deref()
     }
 
     /// Profile length of the retained sequence.
-    pub fn length(&self) -> u64 {
+    pub(crate) fn length(&self) -> u64 {
         self.text_type.profile.length(self.retained())
     }
 
@@ -531,7 +534,7 @@ impl Text {
     }
 }
 
-/// Admit `payload` into `text_type` under `filament.value.accounting/v1`.
+/// Admit `payload` into `text_type` under `bounded execution`.
 pub fn admit_text(
     payload: &TextPayload,
     text_type: &TextType,
@@ -551,18 +554,16 @@ pub fn admit_text(
 ///
 /// Returns the original policy error, native capacity failure or allocation
 /// failure. Length-domain refusal remains an inner semantic [`Outcome`].
-#[implements("FR-417-AC-5", "FR-417-AC-6", "FR-418-AC-13")]
-pub fn text_from_str_with_funding<E>(
+#[implements("FR-417-AC-5", "FR-418-AC-17")]
+pub fn text_from_str(
     text: &str,
     text_type: &TextType,
     bounds: &Bounds,
     storage: &crate::StorageBudget,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Outcome<Text>, crate::ValueFundingError<E>> {
-    let mut funding = crate::value_funding::Funding::new(before);
-    funding.storage(storage);
-    funding.observe(bounds.cancel().clone());
-    crate::scalar_funding::finish(construct_text_funded(text, text_type, bounds, &mut funding))
+) -> Outcome<Text> {
+    crate::value_funding::bounded(bounds, storage, |funding| {
+        crate::scalar_funding::finish(construct_text_funded(text, text_type, bounds, funding))
+    })
 }
 
 #[implements("FR-417-AC-5", "FR-417-AC-6", "FR-418-AC-13")]
@@ -612,59 +613,7 @@ fn construct_text_funded<E>(
     })
 }
 
-/// Admit an owned payload while reserving every normalization workspace and
-/// output buffer before it grows. The payload and its provenance move into the
-/// returned `Text`; scalar bounds outcomes remain `Outcome` values, while caller
-/// storage denial is returned separately.
-#[implements("FR-417-AC-2", "FR-418-AC-11", "FR-418-AC-12")]
-pub fn admit_text_reserved(
-    payload: TextPayload,
-    text_type: &TextType,
-    bounds: &Bounds,
-    storage: &crate::StorageBudget,
-    reservation: &mut (impl Reservation + ?Sized),
-) -> Result<Outcome<Text>, TextReservationError> {
-    let payload_lease = match storage.reserve(length_amount(payload.retained_bytes())) {
-        Ok(lease) => lease,
-        Err(stop) => return Ok(Outcome::Stopped(stop)),
-    };
-    let (retained, mut lease) = match prepare_admission_reserved(
-        text_type.profile,
-        &payload,
-        Some(text_type),
-        bounds,
-        storage,
-        reservation,
-    ) {
-        Ok(retained) => retained,
-        Err(ReservedTextFailure::Bounds(stop)) => {
-            return Ok(Outcome::from_stop(Err(stop)));
-        }
-        Err(ReservedTextFailure::Storage(error)) => return Err(error),
-    };
-    match with_text_reservation(reservation, |funding| {
-        bounds.admit_funded(SizeChecks::new(), funding)
-    }) {
-        Ok(()) => {}
-        Err(ReservedTextFailure::Bounds(stop)) => return Ok(Outcome::from_stop(Err(stop))),
-        Err(ReservedTextFailure::Storage(error)) => return Err(error),
-    }
-    if let Some(existing) = &mut lease {
-        existing
-            .merge(payload_lease)
-            .expect("the text result has one storage owner");
-    } else {
-        lease = Some(payload_lease);
-    }
-    Ok(Outcome::Completed(Text {
-        text_type: *text_type,
-        payload,
-        retained,
-        _storage: lease,
-    }))
-}
-
-#[implements("FR-417-AC-1", "FR-418-AC-2", "FR-418-AC-11")]
+#[implements("FR-417-AC-1", "FR-418-AC-2")]
 fn copy_text_reserved(
     text: &str,
     reservation: &mut (impl Reservation + ?Sized),
@@ -691,7 +640,7 @@ fn copy_text_reserved(
 }
 
 #[cfg(test)]
-#[implements("FR-417-AC-4", "FR-418-AC-2", "FR-418-AC-11")]
+#[implements("FR-417-AC-4", "FR-418-AC-2")]
 fn push_text_reserved(
     buffer: &mut String,
     scalar: char,
@@ -712,7 +661,7 @@ enum TextGrowth {
     Geometric,
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-13")]
 #[cfg(test)]
 fn push_text_with_growth(
     buffer: &mut String,
@@ -762,76 +711,9 @@ fn push_text_with_growth(
     Ok(())
 }
 
-#[implements("FR-417-AC-2", "FR-417-AC-3", "FR-418-AC-11", "FR-418-AC-13")]
-enum ReservedTextFailure {
-    Bounds(Stop),
-    Storage(TextReservationError),
-}
-
-fn with_text_reservation<T>(
-    reservation: &mut (impl Reservation + ?Sized),
-    operation: impl FnOnce(
-        &mut crate::value_funding::Funding<'_, ReservationDenied>,
-    ) -> Result<T, crate::scalar_funding::Failure<ReservationDenied>>,
-) -> Result<T, ReservedTextFailure> {
-    let mut before = |request| match request {
-        crate::ValueFundingRequest::Reserve { bytes } => reservation.reserve(bytes),
-        crate::ValueFundingRequest::InitializePayload {
-            retention,
-            initialized_bytes,
-        } => reservation.initialize_payload(retention, initialized_bytes),
-        crate::ValueFundingRequest::InitializeInteger {
-            previous_limbs32,
-            initialized_limbs32,
-        } => reservation.initialize_integer(previous_limbs32, initialized_limbs32),
-    };
-    operation(&mut crate::value_funding::Funding::new(&mut before)).map_err(|error| match error {
-        crate::scalar_funding::Failure::Semantic(stop) => ReservedTextFailure::Bounds(stop),
-        crate::scalar_funding::Failure::Funding(crate::IdentityCopyError::Cancelled(cause)) => {
-            ReservedTextFailure::Bounds(crate::Stop::Cancelled { cause })
-        }
-        crate::scalar_funding::Failure::Funding(crate::IdentityCopyError::Storage(cause)) => {
-            ReservedTextFailure::Bounds(crate::Stop::Physical(cause))
-        }
-        crate::scalar_funding::Failure::Funding(crate::IdentityCopyError::Policy(_)) => {
-            ReservedTextFailure::Storage(TextReservationError::Denied)
-        }
-        crate::scalar_funding::Failure::Funding(
-            crate::IdentityCopyError::Capacity { requested }
-            | crate::IdentityCopyError::Allocation { requested },
-        ) => ReservedTextFailure::Storage(TextReservationError::Allocation { requested }),
-    })
-}
-
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-12")]
-fn prepare_admission_reserved(
-    profile: TextProfile,
-    payload: &TextPayload,
-    bound: Option<&TextType>,
-    bounds: &Bounds,
-    storage: &crate::StorageBudget,
-    reservation: &mut (impl Reservation + ?Sized),
-) -> Result<(Option<String>, Option<crate::StorageLease>), ReservedTextFailure> {
-    with_text_reservation(reservation, |funding| {
-        funding.storage(storage);
-        let PreparedText {
-            sequences: [retained],
-            lease,
-        } = prepare_selected_funded(
-            profile,
-            [payload],
-            bound,
-            Some(bounds),
-            funding,
-            TextPreparation::BorrowNonnormal,
-        )?;
-        Ok((retained, lease))
-    })
-}
-
 /// Compare two text values. Operands of different profiles are ill-typed and
 /// consume nothing.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-12")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
 pub fn compare_text(
     operator: ComparisonOperator,
     left: &Text,
@@ -844,31 +726,14 @@ pub fn compare_text(
     })
 }
 
-/// Compare through Exact-owned work/storage boundaries and the original Bounds.
-/// Normalizing profiles admit their decomposition workspace, canonical
-/// reordering, composition work, and output storage through the same callback.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-12")]
-pub fn compare_text_with_funding<E>(
-    operator: ComparisonOperator,
-    left: &Text,
-    right: &Text,
-    bounds: &Bounds,
-    storage: &crate::StorageBudget,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Result<Outcome<bool>, IllTyped>, crate::ValueFundingError<E>> {
-    let mut funding = crate::value_funding::Funding::new(before);
-    funding.storage(storage);
-    compare_text_funded(operator, left, right, bounds, &mut funding)
-}
-
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-12")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
 fn compare_text_funded<E>(
     operator: ComparisonOperator,
     left: &Text,
     right: &Text,
     bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Result<Outcome<bool>, IllTyped>, crate::ValueFundingError<E>> {
+) -> Result<Result<Outcome<bool>, IllTyped>, crate::OperationError<E>> {
     funding.poll()?;
     let profile = left.text_type.profile;
     if profile != right.text_type.profile {
@@ -968,7 +833,6 @@ enum TextPreparation {
 #[implements(
     "FR-418-AC-2",
     "FR-418-AC-9",
-    "FR-418-AC-11",
     "FR-418-AC-12",
     "FR-417-AC-5",
     "FR-417-AC-6",
@@ -1085,7 +949,7 @@ fn prepare_selected_funded<const N: usize, E>(
 }
 
 /// Refuse a retained sequence outside an admission's declared length bounds.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn check_length_funded<E>(
     bound: Option<&TextType>,
     sequences: &[&str],
@@ -1106,17 +970,17 @@ fn check_length_funded<E>(
 }
 
 impl Clone for TextProvenance {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 impl TextProvenance {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         funding.poll()?;
         Ok(match self {
             Self::Runtime => Self::Runtime,
@@ -1134,17 +998,17 @@ impl TextProvenance {
     }
 }
 impl Clone for TextPayload {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 impl TextPayload {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         let text = crate::identity_copy::copy_text_controlled(
             &self.text,
             funding,
@@ -1155,17 +1019,17 @@ impl TextPayload {
     }
 }
 impl Clone for Text {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 impl Text {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         funding.poll()?;
         let text_type = self.text_type;
         let lease = funding.workspace(self.retained_bytes(), 1)?;
@@ -1253,219 +1117,6 @@ mod tests {
         )
     }
 
-    #[test]
-    #[trace(
-        "FR-417-AC-1",
-        "FR-417-AC-2",
-        "FR-417-AC-3",
-        "FR-417-AC-4",
-        "FR-418-AC-12"
-    )]
-    fn reserved_payload_and_admission_preserve_text_and_normalization_storage() {
-        let mut reservation = Recorder::new();
-        assert!(matches!(
-            TextPayload::from_utf8_reserved(&[0x80], &mut reservation),
-            Err(TextPayloadError::InvalidUtf8(_))
-        ));
-        assert!(reservation.requests.is_empty());
-        let empty = TextPayload::from_utf8_reserved(b"", &mut reservation).expect("empty UTF-8");
-        assert!(reservation.requests.is_empty());
-        drop(empty);
-
-        let _ = allocation_counter::measure(|| {
-            let _ = String::from("warm");
-        });
-        let mut payload_result = None;
-        let input_info = allocation_counter::measure(|| {
-            payload_result = Some(
-                TextPayload::from_utf8_reserved("é".as_bytes(), &mut reservation)
-                    .expect("valid UTF-8"),
-            );
-        });
-        let payload = payload_result.expect("payload result");
-        assert_eq!(payload.as_str(), "é");
-        assert_eq!(reservation.requests, [2]);
-        assert_eq!(
-            input_info.bytes_total,
-            reservation.requests.iter().sum::<usize>() as u64
-        );
-        let original = TextPayload::from_source_literal("é", "\"é\"");
-        let text_type = TextType::new(2, 2, TextProfile::Nfd).expect("valid bounds");
-        let mut meter = generous_meter();
-        let mut admission = Recorder::new();
-        let mut admitted_result = None;
-        let output_info = allocation_counter::measure(|| {
-            admitted_result = Some(
-                admit_text_reserved(
-                    original,
-                    &text_type,
-                    &mut meter,
-                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-                    &mut admission,
-                )
-                .expect("storage admitted")
-                .completed()
-                .expect("scalar meter admitted"),
-            );
-        });
-        let admitted = admitted_result.expect("admission result");
-        assert_eq!(admitted.retained(), "e\u{301}");
-        assert_eq!(admitted.payload().as_str(), "é");
-        assert_eq!(
-            admitted.payload().provenance(),
-            &TextProvenance::SourceLiteral(Box::from("\"é\""))
-        );
-        assert_eq!(admission.requests.last(), Some(&3));
-        assert_eq!(admission.requests.last(), Some(&3));
-        assert_eq!(
-            output_info.bytes_total,
-            admission.requests.iter().sum::<usize>() as u64,
-            "{output_info:?}"
-        );
-
-        let total: usize = admission.requests.iter().sum();
-        let payload = TextPayload::from_source_literal("é", "\"é\"");
-        let mut exact_meter = generous_meter();
-        let mut exact = Recorder::limited(total);
-        assert!(admit_text_reserved(
-            payload,
-            &text_type,
-            &mut exact_meter,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-            &mut exact
-        )
-        .expect("exact storage admitted")
-        .completed()
-        .is_some());
-        assert_eq!(exact.requests, admission.requests);
-        assert_eq!(exact.remaining, Some(0));
-
-        let payload = TextPayload::from_source_literal("é", "\"é\"");
-        let mut short_meter = generous_meter();
-        let mut one_byte_short = Recorder::limited(total - 1);
-        let mut short_result = None;
-        let short_info = allocation_counter::measure(|| {
-            short_result = Some(admit_text_reserved(
-                payload,
-                &text_type,
-                &mut short_meter,
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-                &mut one_byte_short,
-            ));
-        });
-        assert!(matches!(
-            short_result,
-            Some(Err(TextReservationError::Denied))
-        ));
-        assert_eq!(
-            one_byte_short.requests,
-            admission.requests[..admission.requests.len() - 1]
-        );
-        assert_eq!(
-            one_byte_short.remaining,
-            Some(
-                total
-                    - 1
-                    - admission.requests[..admission.requests.len() - 1]
-                        .iter()
-                        .sum::<usize>()
-            )
-        );
-        assert_eq!(short_info.count_total, admission.requests.len() as u64 - 1);
-        assert_eq!(
-            short_info.bytes_total,
-            admission.requests[..admission.requests.len() - 1]
-                .iter()
-                .sum::<usize>() as u64
-        );
-
-        for denied_request in 0..admission.requests.len() {
-            let mut denied = Recorder {
-                requests: Vec::with_capacity(16),
-                deny_at: Some(denied_request),
-                remaining: None,
-            };
-            let payload = TextPayload::from_source_literal("é", "\"é\"");
-            let mut meter = generous_meter();
-            assert!(matches!(
-                admit_text_reserved(
-                    payload,
-                    &text_type,
-                    &mut meter,
-                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-                    &mut denied
-                ),
-                Err(TextReservationError::Denied)
-            ));
-            assert_eq!(denied.requests, admission.requests[..denied_request]);
-        }
-
-        let payload = TextPayload::from_source_literal("é", "\"é\"");
-        let mut limits = *generous_meter().limits();
-        limits.text_scalars = 0;
-        let mut meter = Bounds::new(limits, crate::Cancel::new());
-        let mut no_storage = Recorder::new();
-        assert!(matches!(
-            admit_text_reserved(
-                payload,
-                &text_type,
-                &mut meter,
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-                &mut no_storage
-            ),
-            Ok(Outcome::Stopped(_))
-        ));
-        assert!(no_storage.requests.is_empty());
-    }
-
-    #[test]
-    #[trace("FR-417-AC-2", "FR-417-AC-3", "FR-417-AC-4", "FR-418-AC-12")]
-    fn reserved_admission_normalization_matches_existing_profiles_for_both_provenances() {
-        for profile in TextProfile::ALL {
-            let text_type = TextType::new(0, u64::MAX, profile).expect("valid bounds");
-            for source_literal in [false, true] {
-                let payload = if source_literal {
-                    TextPayload::from_source_literal("e\u{301}", "\"e\\u0301\"")
-                } else {
-                    TextPayload::from_utf8("e\u{301}".as_bytes()).expect("valid UTF-8")
-                };
-                let baseline_payload = payload.clone();
-                let mut baseline_meter = generous_meter();
-                let baseline = admit_text(
-                    &baseline_payload,
-                    &text_type,
-                    &mut baseline_meter,
-                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-                );
-                let mut meter = generous_meter();
-                let mut reservation = Recorder::new();
-                let outcome = admit_text_reserved(
-                    payload,
-                    &text_type,
-                    &mut meter,
-                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-                    &mut reservation,
-                )
-                .expect("all storage admitted");
-                let baseline = baseline.completed().expect("within maximum");
-                let outcome = outcome.completed().expect("within maximum");
-                assert_eq!(outcome.retained(), baseline.retained(), "{profile:?}");
-                assert_eq!(outcome.payload().as_str(), baseline.payload().as_str());
-                assert_eq!(
-                    outcome.payload().provenance(),
-                    baseline.payload().provenance()
-                );
-                assert_eq!(outcome.length(), baseline.length(), "{profile:?}");
-
-                if profile.normalization().is_none() {
-                    assert!(reservation.requests.is_empty(), "{profile:?}");
-                } else {
-                    assert!(!reservation.requests.is_empty(), "{profile:?}");
-                }
-            }
-        }
-    }
-
     /// a runtime UTF-8 payload within its declared length bounds is
     /// admitted unchanged.
     #[test]
@@ -1532,7 +1183,7 @@ mod tests {
         }
     }
 
-    #[trace("FR-418-AC-2", "FR-418-AC-11")]
+    #[trace("FR-418-AC-2")]
     #[test]
     fn initialized_text_lengths_include_spare_capacity_and_deny_before_append() {
         struct Logical {
@@ -1578,135 +1229,31 @@ mod tests {
         assert_eq!(owner.reserves, 0);
     }
 
-    #[trace(
-        "FR-418-AC-11",
-        "FR-418-AC-12",
-        "FR-418-AC-13",
-        "FR-417-AC-1",
-        "FR-417-AC-2"
-    )]
-    #[test]
-    fn reserved_text_initializes_input_once_and_only_distinct_normalized_output() {
-        struct Logical(Vec<(crate::ValueRetention, usize)>);
-        impl Reservation for Logical {
-            fn reserve(&mut self, _: usize) -> Result<(), ReservationDenied> {
-                Ok(())
-            }
-            fn initialize_payload(
-                &mut self,
-                retention: crate::ValueRetention,
-                bytes: usize,
-            ) -> Result<(), ReservationDenied> {
-                self.0.push((retention, bytes));
-                Ok(())
-            }
-        }
-        for profile in [
-            TextProfile::BinaryUtf8,
-            TextProfile::UnicodeScalars,
-            TextProfile::Nfd,
-        ] {
-            let mut owner = Logical(Vec::new());
-            let mut borrowed = &mut owner;
-            let payload = TextPayload::from_utf8_reserved("é".as_bytes(), &mut borrowed).unwrap();
-            let target = TextType::new(0, 4, profile).unwrap();
-            let mut meter = generous_meter();
-            let result = admit_text_reserved(
-                payload,
-                &target,
-                &mut meter,
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-                &mut borrowed,
-            )
-            .unwrap()
-            .completed()
-            .unwrap();
-
-            if profile == TextProfile::Nfd {
-                assert_eq!(owner.0.first(), Some(&(crate::ValueRetention::Kept, 2)));
-                assert_eq!(owner.0.len(), 5);
-                assert!(owner.0[1..3].iter().all(|(retention, bytes)| {
-                    *retention == crate::ValueRetention::Temporary && *bytes > 0
-                }));
-                assert_eq!(
-                    &owner.0[3..],
-                    &[
-                        (crate::ValueRetention::Kept, 1),
-                        (crate::ValueRetention::Kept, 2)
-                    ]
-                );
-                assert_eq!(result.retained(), "e\u{301}");
-            } else {
-                assert_eq!(
-                    owner.0,
-                    [(crate::ValueRetention::Kept, 2)],
-                    "moving an aliasing payload does not initialize a second buffer"
-                );
-                assert_eq!(result.retained(), "é");
-            }
-        }
-    }
-    #[trace("FR-418-AC-11")]
-    #[test]
-    fn borrowed_text_storage_view_distinguishes_equal_legacy_and_reserved_buffers() {
-        for profile in [TextProfile::BinaryUtf8, TextProfile::UnicodeScalars] {
-            let target = TextType::new(0, 4, profile).unwrap();
-            let payload = TextPayload::from_utf8(b"same").unwrap();
-            let legacy = admit_text(
-                &payload,
-                &target,
-                &mut generous_meter(),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-            )
-            .completed()
-            .unwrap();
-            let reserved = admit_text_reserved(
-                payload,
-                &target,
-                &mut generous_meter(),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-                &mut crate::reservation::Unlimited,
-            )
-            .unwrap()
-            .completed()
-            .unwrap();
-            assert_eq!(legacy.retained(), reserved.retained());
-            assert_eq!(legacy.text_type(), reserved.text_type());
-            assert_eq!(legacy.retained_storage(), Some("same"));
-            assert_eq!(reserved.retained_storage(), None);
-            assert_eq!(legacy.clone().retained_storage(), Some("same"));
-            assert_eq!(reserved.clone().retained_storage(), None);
-        }
-    }
-
     #[test]
     #[trace("FR-417-AC-6", "FR-418-AC-13")]
     fn native_literal_text_preserves_admitted_allocator_failure() {
         let declared = TextType::new(0, 8, TextProfile::Nfc).unwrap();
-        let mut events = Vec::new();
-        let mut policy = |event| {
-            events.push(event);
-            Ok::<_, &'static str>(())
-        };
-        let mut funding = crate::value_funding::Funding::new(&mut policy);
-        funding.native = |_| false;
-        let result = construct_text_funded("é", &declared, &generous_meter(), &mut funding);
+        let owner = crate::StorageBudget::new(crate::StorageClass::Workspace, 16);
+        let mut context = crate::value_funding::Funding::<core::convert::Infallible>::new();
+        context.storage(&owner);
+        context.native = |_| false;
+        let result = crate::scalar_funding::split(construct_text_funded(
+            "é",
+            &declared,
+            &generous_meter(),
+            &mut context,
+        ))
+        .unwrap();
+        assert_eq!(
+            result.unwrap_err(),
+            crate::Stop::Physical(crate::PhysicalStop::Allocation { requested_bytes: 2 })
+        );
+        assert_eq!(owner.live(), 0);
+        let capacity = context.worklist_with_capacity::<u64>(isize::MAX as usize / 8 + 1);
         assert!(matches!(
-            result,
-            Err(crate::scalar_funding::Failure::Funding(
-                crate::ValueFundingError::Allocation { requested: 2 }
-            ))
+            capacity,
+            Err(crate::OperationError::Capacity { .. })
         ));
-        assert_eq!(
-            events.last(),
-            Some(&crate::ValueFundingRequest::Reserve { bytes: 2 })
-        );
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| matches!(event, crate::ValueFundingRequest::Reserve { .. }))
-                .count(),
-            1
-        );
+        assert_eq!(owner.live(), 0);
     }
 }

@@ -126,7 +126,7 @@ impl Timestamp {
         self,
         bytes: &'a mut [u8; 40],
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<&'a [u8], crate::ValueFundingError<E>> {
+    ) -> Result<&'a [u8], crate::OperationError<E>> {
         // Every i128 magnitude has at most 39 decimal digits, plus one sign.
         // The same fixed buffer handles MIN through unsigned_abs, without an
         // allocating formatter or an integer-image cache.
@@ -154,7 +154,7 @@ impl Timestamp {
         self,
         other: Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         let (mut left, mut right) = ([0; 40], [0; 40]);
         let left = self.key_bytes(&mut left, funding)?;
         let right = other.key_bytes(&mut right, funding)?;

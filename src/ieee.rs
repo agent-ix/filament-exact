@@ -370,11 +370,11 @@ impl<'a> From<&'a Decimal> for ExactScalar<'a> {
 impl ExactScalar<'_> {
     /// `ieee.operands` size of the source: `bits(n)`, `maxparts`, or
     /// `max(bits(coefficient), bits(10^scale))` of the retained decimal.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn operand_bits_funded<E>(
         self,
         funding: &mut Funding<'_, E>,
-    ) -> Result<u64, crate::ValueFundingError<E>> {
+    ) -> Result<u64, crate::OperationError<E>> {
         funding.poll()?;
         Ok(match self {
             Self::Integer(value) => value.magnitude_bits(),
@@ -395,11 +395,11 @@ impl ExactScalar<'_> {
         })
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn exact_value_funded<E>(
         self,
         funding: &mut Funding<'_, E>,
-    ) -> Result<Rational, crate::ValueFundingError<E>> {
+    ) -> Result<Rational, crate::OperationError<E>> {
         match self {
             Self::Integer(value) => {
                 let value = funding.copy_integer(value)?;
@@ -726,29 +726,13 @@ pub fn evaluate_ieee<'a, O: Into<IeeeOperand<'a>>>(
     })
 }
 
-/// Evaluate IEEE arithmetic with original scalar Bounds and caller funding.
-/// The inner result retains the existing ill-typed channel.
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub fn evaluate_ieee_with_funding<'a, E, O: Into<IeeeOperand<'a>>>(
-    operation: IeeeOperation<O>,
-    rounding: RoundingMode,
-    bounds: &Bounds,
-    storage: &crate::StorageBudget,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Result<Outcome<IeeeResult>, IllTyped>, crate::ValueFundingError<E>> {
-    let mut funding = crate::value_funding::Funding::new(before);
-    funding.storage(storage);
-    funding.observe(bounds.cancel().clone());
-    evaluate_ieee_funded(operation, rounding, bounds, &mut funding)
-}
-
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn evaluate_ieee_funded<'a, E, O: Into<IeeeOperand<'a>>>(
     operation: IeeeOperation<O>,
     rounding: RoundingMode,
     bounds: &Bounds,
     funding: &mut Funding<'_, E>,
-) -> Result<Result<Outcome<IeeeResult>, IllTyped>, crate::ValueFundingError<E>> {
+) -> Result<Result<Outcome<IeeeResult>, IllTyped>, crate::OperationError<E>> {
     // The closed operation carries at most three fixed-size operands; mapping
     // and checking their kind/width performs no heap allocation.
     funding.poll()?;
@@ -778,23 +762,6 @@ pub fn compare_ieee<'a>(
     })
 }
 
-/// Compare IEEE values using original Bounds and caller funding, preserving
-/// the existing ill-typed result independently from caller refusal.
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub fn compare_ieee_with_funding<'a, E>(
-    comparison: IeeeComparison,
-    left: impl Into<IeeeOperand<'a>>,
-    right: impl Into<IeeeOperand<'a>>,
-    bounds: &Bounds,
-    storage: &crate::StorageBudget,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Result<Outcome<bool>, IllTyped>, crate::ValueFundingError<E>> {
-    let mut funding = crate::value_funding::Funding::new(before);
-    funding.storage(storage);
-    funding.observe(bounds.cancel().clone());
-    compare_ieee_funded(comparison, left, right, bounds, &mut funding)
-}
-
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn compare_ieee_funded<'a, E>(
     comparison: IeeeComparison,
@@ -802,7 +769,7 @@ fn compare_ieee_funded<'a, E>(
     right: impl Into<IeeeOperand<'a>>,
     bounds: &Bounds,
     funding: &mut Funding<'_, E>,
-) -> Result<Result<Outcome<bool>, IllTyped>, crate::ValueFundingError<E>> {
+) -> Result<Result<Outcome<bool>, IllTyped>, crate::OperationError<E>> {
     funding.poll()?;
     let (left, right) = match (ieee_operand(left), ieee_operand(right)) {
         (Ok(a), Ok(b)) => (a, b),
@@ -855,22 +822,6 @@ pub fn convert_ieee_width(
     })
 }
 
-/// Convert IEEE width through the original Bounds and caller funding.
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub fn convert_ieee_width_with_funding<E>(
-    value: IeeeValue,
-    target: IeeeWidth,
-    rounding: RoundingMode,
-    bounds: &Bounds,
-    storage: &crate::StorageBudget,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Outcome<IeeeResult>, crate::ValueFundingError<E>> {
-    let mut funding = crate::value_funding::Funding::new(before);
-    funding.storage(storage);
-    funding.observe(bounds.cancel().clone());
-    crate::scalar_funding::finish(convert_width(value, target, rounding, bounds, &mut funding))
-}
-
 /// Convert finite IEEE data to a rational domain, preserving signed-zero loss.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn ieee_to_exact(
@@ -882,21 +833,6 @@ pub fn ieee_to_exact(
     crate::value_funding::bounded(bounds, storage, |funding| {
         crate::scalar_funding::finish(to_exact(value, domain, bounds, funding))
     })
-}
-
-/// Convert IEEE data to an exact rational with original Bounds and funding.
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub fn ieee_to_exact_with_funding<E>(
-    value: IeeeValue,
-    domain: &RationalDomain,
-    bounds: &Bounds,
-    storage: &crate::StorageBudget,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Outcome<IeeeExact>, crate::ValueFundingError<E>> {
-    let mut funding = crate::value_funding::Funding::new(before);
-    funding.storage(storage);
-    funding.observe(bounds.cancel().clone());
-    crate::scalar_funding::finish(to_exact(value, domain, bounds, &mut funding))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -955,29 +891,6 @@ pub fn exact_to_ieee<'a>(
     })
 }
 
-/// Convert borrowed exact data through original Bounds and funding; no BigInt
-/// convenience image or private arithmetic allocation is used.
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub fn exact_to_ieee_with_funding<'a, E>(
-    source: impl Into<ExactScalar<'a>>,
-    width: IeeeWidth,
-    rounding: RoundingMode,
-    bounds: &Bounds,
-    storage: &crate::StorageBudget,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Outcome<IeeeResult>, crate::ValueFundingError<E>> {
-    let mut funding = crate::value_funding::Funding::new(before);
-    funding.storage(storage);
-    funding.observe(bounds.cancel().clone());
-    crate::scalar_funding::finish(from_exact(
-        source.into(),
-        width,
-        rounding,
-        bounds,
-        &mut funding,
-    ))
-}
-
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn from_exact<E>(
     source: ExactScalar<'_>,
@@ -1022,7 +935,7 @@ pub(crate) fn binary64_ratio_bits_funded<E>(
     denominator: &Integer,
     negative: bool,
     funding: &mut Funding<'_, E>,
-) -> Result<u64, crate::ValueFundingError<E>> {
+) -> Result<u64, crate::OperationError<E>> {
     funding.poll()?;
     let format = IeeeWidth::Binary64.format();
     let exact = if numerator.is_zero() {
@@ -1145,7 +1058,7 @@ impl Finite {
     fn to_rational_funded<E>(
         self,
         funding: &mut Funding<'_, E>,
-    ) -> Result<Rational, crate::ValueFundingError<E>> {
+    ) -> Result<Rational, crate::OperationError<E>> {
         funding.poll()?;
         let magnitude = i128::from(self.significand);
         let signed = Integer::from(if self.negative { -magnitude } else { magnitude });
@@ -1648,8 +1561,8 @@ impl Approximation {
         scaled: impl FnOnce(
             i64,
             &mut Funding<'_, E>,
-        ) -> Result<(Integer, bool), crate::ValueFundingError<E>>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+        ) -> Result<(Integer, bool), crate::OperationError<E>>,
+    ) -> Result<Self, crate::OperationError<E>> {
         funding.poll()?;
         let above = log2 - format.fraction() - format.quantum_min();
         let (quantum, index) = if above > 0 {
@@ -1699,7 +1612,7 @@ impl FiniteOperation {
         format: Format,
         rounding: RoundingMode,
         funding: &mut Funding<'_, E>,
-    ) -> Result<Exact, crate::ValueFundingError<E>> {
+    ) -> Result<Exact, crate::OperationError<E>> {
         funding.poll()?;
         match self {
             Self::Add(a, b) => sum(format, rounding, dyadic_term(a), dyadic_term(b), funding),
@@ -1768,7 +1681,7 @@ fn sum<E>(
     left: Term,
     right: Term,
     funding: &mut Funding<'_, E>,
-) -> Result<Exact, crate::ValueFundingError<E>> {
+) -> Result<Exact, crate::OperationError<E>> {
     funding.poll()?;
     if left.value.is_zero() && right.value.is_zero() {
         let negative = if left.negative == right.negative {
@@ -1799,7 +1712,7 @@ fn real_from<E>(
     value: Integer,
     exponent: i64,
     funding: &mut Funding<'_, E>,
-) -> Result<Exact, crate::ValueFundingError<E>> {
+) -> Result<Exact, crate::OperationError<E>> {
     funding.poll()?;
     if value.is_zero() {
         return Ok(Exact::Zero { negative });
@@ -1820,7 +1733,7 @@ fn approximate<E>(
     exponent: i64,
     format: Format,
     funding: &mut Funding<'_, E>,
-) -> Result<Approximation, crate::ValueFundingError<E>> {
+) -> Result<Approximation, crate::OperationError<E>> {
     funding.poll()?;
     let difference =
         i128::from(numerator.magnitude_bits()) - i128::from(denominator.magnitude_bits());
@@ -1867,7 +1780,7 @@ fn approximate<E>(
 fn tiny<E>(
     format: Format,
     funding: &mut Funding<'_, E>,
-) -> Result<Approximation, crate::ValueFundingError<E>> {
+) -> Result<Approximation, crate::OperationError<E>> {
     Approximation::on_grid(format, format.quantum_min() - 3, funding, |_, _| {
         Ok((Integer::zero(), false))
     })
@@ -1876,7 +1789,7 @@ fn tiny<E>(
 fn huge<E>(
     format: Format,
     funding: &mut Funding<'_, E>,
-) -> Result<Approximation, crate::ValueFundingError<E>> {
+) -> Result<Approximation, crate::OperationError<E>> {
     Approximation::on_grid(format, format.emax() + 2, funding, |_, _| {
         Ok((Integer::from(1_u64 << (format.fraction_bits + 2)), false))
     })
@@ -1886,7 +1799,7 @@ fn huge<E>(
 fn integer_square_root<E>(
     value: &Integer,
     funding: &mut Funding<'_, E>,
-) -> Result<Integer, crate::ValueFundingError<E>> {
+) -> Result<Integer, crate::OperationError<E>> {
     funding.poll()?;
     if value.is_zero() {
         return Ok(Integer::zero());
@@ -1911,7 +1824,7 @@ fn square_root<E>(
     format: Format,
     operand: Finite,
     funding: &mut Funding<'_, E>,
-) -> Result<Approximation, crate::ValueFundingError<E>> {
+) -> Result<Approximation, crate::OperationError<E>> {
     let radicand = Integer::from(operand.significand);
     let log2 = (bit_length(operand.significand) - 1 + operand.exponent).div_euclid(2);
     Approximation::on_grid(format, log2, funding, |target, funding| {

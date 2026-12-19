@@ -10,7 +10,7 @@ use ix_trace_rs::implements;
 
 use crate::identity_copy::IdentityCopyError;
 use crate::text::NormalizationForm;
-use crate::value_funding::{Funding, ValueFundingError};
+use crate::value_funding::{Funding, OperationError};
 
 mod tables;
 #[cfg(test)]
@@ -86,7 +86,7 @@ pub(crate) struct NormalizedScalar {
 #[derive(Debug)]
 pub(crate) enum NormalizeFailure<E> {
     Refusal(NormalizeRefusal),
-    Funding(ValueFundingError<E>),
+    Funding(OperationError<E>),
 }
 
 trait Workspace<E> {

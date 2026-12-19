@@ -2,12 +2,12 @@
 //! Preserve semantic scalar stops separately from original caller funding.
 
 use crate::outcome::Stop;
-use crate::{IdentityCopyError, Needed, Outcome, PhysicalStop, ValueFundingError};
+use crate::{IdentityCopyError, Needed, OperationError, Outcome, PhysicalStop};
 use ix_trace_rs::implements;
 
 pub(crate) enum Failure<E> {
     Semantic(Stop),
-    Funding(ValueFundingError<E>),
+    Funding(OperationError<E>),
 }
 
 impl<E> From<Stop> for Failure<E> {
@@ -16,9 +16,9 @@ impl<E> From<Stop> for Failure<E> {
         Self::Semantic(stop)
     }
 }
-impl<E> From<ValueFundingError<E>> for Failure<E> {
+impl<E> From<OperationError<E>> for Failure<E> {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn from(error: ValueFundingError<E>) -> Self {
+    fn from(error: OperationError<E>) -> Self {
         Self::Funding(error)
     }
 }
@@ -26,7 +26,7 @@ impl<E> From<ValueFundingError<E>> for Failure<E> {
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn split<T, E>(
     result: Result<T, Failure<E>>,
-) -> Result<Result<T, Stop>, ValueFundingError<E>> {
+) -> Result<Result<T, Stop>, OperationError<E>> {
     match result {
         Ok(value) => Ok(Ok(value)),
         Err(Failure::Semantic(stop)) => Ok(Err(stop)),
@@ -49,9 +49,7 @@ pub(crate) fn split<T, E>(
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub(crate) fn finish<T, E>(
-    result: Result<T, Failure<E>>,
-) -> Result<Outcome<T>, ValueFundingError<E>> {
+pub(crate) fn finish<T, E>(result: Result<T, Failure<E>>) -> Result<Outcome<T>, OperationError<E>> {
     split(result).map(Outcome::from_stop)
 }
 
@@ -59,6 +57,6 @@ pub(crate) fn finish<T, E>(
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn stopped<T, E>(
     result: Result<T, Failure<E>>,
-) -> Result<Result<T, Stop>, ValueFundingError<E>> {
+) -> Result<Result<T, Stop>, OperationError<E>> {
     split(result)
 }

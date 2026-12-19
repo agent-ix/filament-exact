@@ -17,7 +17,7 @@
 //! equality, keeping the native call stack bounded.
 
 use crate::value_funding::{permitting, Funding};
-use crate::ValueFundingError;
+use crate::OperationError;
 use alloc::{sync::Arc, vec::Vec};
 use core::fmt;
 use core::hash::{Hash, Hasher};
@@ -104,7 +104,7 @@ impl ValueType {
         &self,
         other: &Self,
         funding: &mut Funding<'_, E>,
-    ) -> Result<bool, ValueFundingError<E>> {
+    ) -> Result<bool, OperationError<E>> {
         funding.poll()?;
         Ok(match (self, other) {
             (Self::Boolean, Self::Boolean)
@@ -210,7 +210,7 @@ impl ValueType {
 impl Clone for ValueType {
     /// Copies this link: a nested type is shared, not copied, so the clone
     /// costs one `Arc` increment however deep the chain below it runs.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn clone(&self) -> Self {
         permitting(|funding| self.copy_funded(funding))
     }
@@ -224,22 +224,15 @@ impl ValueType {
     /// remain shared. Work, initialized lengths and native storage blocks are
     /// requested before their associated actions, using only `before`.
     ///
-    /// Returns the original caller error as `ValueFundingError::Policy` on the
+    /// Returns the original caller error as `OperationError::Policy` on the
     /// first refusal, without later requests; impossible count/layout and native
     /// allocator failures remain `Capacity` and `Allocation`, respectively.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn try_clone_with_funding<E>(
-        &self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Self, ValueFundingError<E>> {
-        self.copy_funded(&mut Funding::new(before))
-    }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut Funding<'_, E>,
-    ) -> Result<Self, ValueFundingError<E>> {
+    ) -> Result<Self, OperationError<E>> {
         funding.poll()?;
         Ok(match self {
             Self::Boolean => Self::Boolean,
@@ -274,14 +267,6 @@ impl ValueType {
     /// each link and numeric or structural component through the supplied
     /// caller callback. This is the same primitive used by `PartialEq` and
     /// funded membership, and preserves the original typed caller refusal.
-    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
-    pub fn same_with_funding<E>(
-        &self,
-        other: &Self,
-        funding: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<bool, ValueFundingError<E>> {
-        self.equal_funded(other, &mut Funding::new(funding))
-    }
 
     /// Compares the two chains link by link.
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
@@ -289,7 +274,7 @@ impl ValueType {
         &self,
         other: &Self,
         funding: &mut Funding<'_, E>,
-    ) -> Result<bool, ValueFundingError<E>> {
+    ) -> Result<bool, OperationError<E>> {
         let (mut left, mut right) = (self, other);
         loop {
             if !left.shallow_eq(right, funding)? {

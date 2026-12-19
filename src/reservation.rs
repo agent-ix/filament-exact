@@ -17,7 +17,7 @@ use crate::ValueRetention;
 ///
 /// The shape is identical to `quire-canonical`'s `Reservation`, so one caller
 /// meter implements both without this leaf depending on that crate.
-pub trait Reservation {
+pub(crate) trait Reservation {
     /// Admit or refuse `bytes` of heap.
     ///
     /// # Errors
@@ -43,7 +43,7 @@ pub trait Reservation {
 
     /// Admit the actual newly initialized base-2^32 numeric length, including
     /// high-zero temporary limbs. This is distinct from physical capacity.
-    #[implements("FR-418-AC-11")]
+
     fn initialize_integer(
         &mut self,
         _previous_limbs32: usize,
@@ -59,7 +59,7 @@ pub trait Reservation {
     ///
     /// Storage-only policies retain their behavior: the default permits
     /// without a counter, debit or cancellation poll.
-    #[implements("FR-418-AC-11", "FR-418-AC-13")]
+    #[implements("FR-418-AC-13")]
     fn initialize_payload(
         &mut self,
         _retention: ValueRetention,
@@ -83,7 +83,7 @@ impl<R: Reservation + ?Sized> Reservation for &mut R {
     fn poll(&mut self) -> Result<(), ReservationDenied> {
         (**self).poll()
     }
-    #[implements("FR-418-AC-11")]
+
     fn initialize_integer(
         &mut self,
         previous_limbs32: usize,
@@ -91,7 +91,7 @@ impl<R: Reservation + ?Sized> Reservation for &mut R {
     ) -> Result<(), ReservationDenied> {
         (**self).initialize_integer(previous_limbs32, initialized_limbs32)
     }
-    #[implements("FR-418-AC-11", "FR-418-AC-13")]
+    #[implements("FR-418-AC-13")]
     fn initialize_payload(
         &mut self,
         retention: ValueRetention,
@@ -214,3 +214,5 @@ impl Reservation for BoundedReservation<'_> {
         self.retain_error(self.bounds.poll())
     }
 }
+
+impl crate::IntegerDecimalBudget for BoundedReservation<'_> {}

@@ -90,7 +90,7 @@ fn skip_order_size<E>(
     _: &Rational,
     _: &Rational,
     _: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Integer, crate::ValueFundingError<E>> {
+) -> Result<Integer, crate::OperationError<E>> {
     Ok(Integer::one())
 }
 
@@ -160,7 +160,7 @@ fn normalization<E>(
     n: &Integer,
     d: &Integer,
     _: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Result<Rational, ZeroDenominator>, crate::ValueFundingError<E>> {
+) -> Result<Result<Rational, ZeroDenominator>, crate::OperationError<E>> {
     let step = REDUCE.take().unwrap();
     assert!(n.native() == Some(step.raw.0));
     assert!(d.native() == Some(step.raw.1));
@@ -173,7 +173,7 @@ fn normalization<E>(
 fn skip_arithmetic_size<E>(
     _: RationalArithmetic<'_>,
     _: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Integer, crate::ValueFundingError<E>> {
+) -> Result<Integer, crate::OperationError<E>> {
     Ok(Integer::one())
 }
 
@@ -208,16 +208,12 @@ fn finish() {
         .unwrap(),
     );
     let bounded: bool = kani::any();
-    let result = ManuallyDrop::new(
-        crate::finish_rational_arithmetic_with_funding(
-            raw.0,
-            raw.1,
-            bounded.then_some(&target),
-            &mut meter(),
-            &mut |_| Ok::<(), core::convert::Infallible>(()),
-        )
-        .unwrap(),
-    );
+    let result = ManuallyDrop::new(crate::finish_rational_arithmetic(
+        raw.0,
+        raw.1,
+        bounded.then_some(&target),
+        &mut meter(),
+    ));
     assert!(REDUCE.get().is_none());
     let inside = a <= n && n <= b && c <= d && d <= e;
     let agrees = match &*result {
