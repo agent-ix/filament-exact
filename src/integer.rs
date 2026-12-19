@@ -369,6 +369,7 @@ enum IntegerRepr {
     LargeDigits {
         sign: Sign,
         limbs: Vec<u32>,
+        storage: Option<crate::StorageLease>,
         cache: once_cell::race::OnceBox<BigInt>,
     },
 }
@@ -401,6 +402,7 @@ impl Integer {
                 Self(IntegerRepr::LargeDigits {
                     sign,
                     limbs,
+                    storage: None,
                     cache: once_cell::race::OnceBox::new(),
                 })
             }
@@ -523,6 +525,7 @@ impl Integer {
         Ok(Self(IntegerRepr::LargeDigits {
             sign,
             limbs: copy,
+            storage: None,
             cache: once_cell::race::OnceBox::new(),
         }))
     }
@@ -690,6 +693,7 @@ impl Clone for Integer {
             IntegerRepr::LargeDigits { sign, limbs, .. } => Self(IntegerRepr::LargeDigits {
                 sign: *sign,
                 limbs: limbs.clone(),
+                storage: None,
                 cache: once_cell::race::OnceBox::new(),
             }),
         }
@@ -1648,9 +1652,9 @@ impl Integer {
             IntegerRepr::Small128 { value, cache } => {
                 cache.get_or_init(|| alloc::boxed::Box::new(BigInt::from(*value)))
             }
-            IntegerRepr::LargeDigits { sign, limbs, cache } => {
-                cache.get_or_init(|| alloc::boxed::Box::new(BigInt::new(*sign, limbs.clone())))
-            }
+            IntegerRepr::LargeDigits {
+                sign, limbs, cache, ..
+            } => cache.get_or_init(|| alloc::boxed::Box::new(BigInt::new(*sign, limbs.clone()))),
         }
     }
 }

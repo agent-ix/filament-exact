@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Shared value limits and cancellation, independent of storage ownership.
+
+use ix_trace_rs::implements;
+
+use crate::{Cancel, CancelCause, LimitKind, Refusal, Undefined};
+
+/// The cause of a failed bounded kernel operation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Stop {
+    /// An operand, result or expansion exceeded its applicable limit.
+    ValueLimit {
+        /// The violated dimension and unit.
+        limit: LimitKind,
+        /// Maximum admitted amount.
+        bound: u64,
+        /// The exact or bounded amount needed.
+        needed: Needed,
+    },
+    /// Cancellation observed during the operation.
+    Cancelled {
+        /// The cause recorded by the shared handle.
+        cause: CancelCause,
+    },
+    /// An operation is mathematically undefined or semantically refused.
+    Semantic(SemanticStop),
+    /// Storage could not be acquired or represented.
+    Physical(PhysicalStop),
+}
+
+/// Typed semantic operation failures.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SemanticStop {
+    /// The operation has no mathematical value.
+    Undefined(Undefined),
+    /// The operation's defined value is inadmissible.
+    Refused(Refusal),
+}
+
+/// The owner of storage governed by a live byte bound.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StorageClass {
+    /// Temporary operation workspace.
+    Workspace,
+    /// Construction buffers and keys.
+    Builder,
+    /// Suspended work and pending operands.
+    Pending,
+    /// Retained mandatory data.
+    Retained,
+    /// Optional caches.
+    Cache,
+}
+
+/// Physical and live storage failures, distinct from semantic size refusals.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PhysicalStop {
+    /// A checked request exceeded the storage owner's byte bound.
+    WorkspaceLimit {
+        /// Owner of the storage.
+        class: StorageClass,
+        /// Maximum live bytes.
+        bound: u64,
+        /// Needed live bytes.
+        requested: Needed,
+    },
+    /// The allocator denied a representable admitted request.
+    Allocation {
+        /// Size in bytes of the failed allocation.
+        requested_bytes: usize,
+    },
+    /// The requested size or layout cannot be represented.
+    Capacity {
+        /// Needed bytes if representable.
+        requested: Needed,
+    },
+}
+
+/// The maxima of a single semantic value or raw expansion dimension.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ValueLimits {
+    /// Magnitude bits of an integer or rational part.
+    pub integer_bits: u64,
+    /// Decimal coefficient digits.
+    pub decimal_digits: u64,
+    /// Decimal-place expansion distance.
+    pub scale_expansion: u64,
+    /// Raw UTF-8 input bytes.
+    pub text_input_bytes: u64,
+    /// Decoded scalar count.
+    pub text_scalars: u64,
+    /// Normalized scalar count.
+    pub normalized_scalars: u64,
+    /// Number of unit path edges.
+    pub unit_edges: u64,
+    /// Number of semantic value occurrences.
+    pub value_occurrences: u64,
+}
+
+/// A size needed for a limit, in the unit of its associated limit kind.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Needed {
+    /// The exact size.
+    Exact(u64),
+    /// A lower bound on the size.
+    AtLeast(u64),
+    /// An amount greater than any representable size.
+    Unrepresentable,
+}
+
+impl Needed {
+    /// Construct an exact size from widened arithmetic.
+    pub fn from_size(amount: u128) -> Self {
+        match u64::try_from(amount) {
+            Ok(amount) => Self::Exact(amount),
+            Err(_) => Self::Unrepresentable,
+        }
+    }
+
+    fn exceeds(self, bound: u64) -> bool {
+        match self {
+            Self::Exact(amount) | Self::AtLeast(amount) => amount > bound,
+            Self::Unrepresentable => true,
+        }
+    }
+}
+
+/// Immutable value limits with a shared cancellation handle.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Bounds {
+    limits: ValueLimits,
+    cancel: Cancel,
+}
+
+impl Bounds {
+    /// Construct limits associated with a caller-owned cancellation handle.
+    #[implements("FR-359-AC-2", "FR-383-AC-1")]
+    pub fn new(limits: ValueLimits, cancel: Cancel) -> Self {
+        Self { limits, cancel }
+    }
+
+    /// Borrow the value limits.
+    pub fn limits(&self) -> &ValueLimits {
+        &self.limits
+    }
+
+    /// Borrow the handle observed by operations using these bounds.
+    pub fn cancel(&self) -> &Cancel {
+        &self.cancel
+    }
+
+    /// Poll the cancellation handle and preserve the observed cause.
+    #[implements("FR-421-AC-2", "FR-383-AC-1")]
+    pub fn poll(&self) -> Result<(), Stop> {
+        if self.cancel.poll() {
+            if let Some(cause) = self.cancel.cause() {
+                return Err(Stop::Cancelled { cause });
+            }
+        }
+        Ok(())
+    }
+
+    /// Check an exact count of the named value dimension.
+    #[implements("FR-359-AC-1", "FR-359-AC-2")]
+    pub(crate) fn check(&self, kind: LimitKind, size: u64) -> Result<(), Stop> {
+        self.check_needed(kind, Needed::Exact(size))
+    }
+
+    /// Check a known exact size or decisive lower bound.
+    #[implements("FR-359-AC-4")]
+    pub(crate) fn check_needed(&self, kind: LimitKind, needed: Needed) -> Result<(), Stop> {
+        let bound = match kind {
+            LimitKind::IntegerBits => self.limits.integer_bits,
+            LimitKind::DecimalDigits => self.limits.decimal_digits,
+            LimitKind::ScaleExpansion => self.limits.scale_expansion,
+            LimitKind::TextInputBytes => self.limits.text_input_bytes,
+            LimitKind::TextScalars => self.limits.text_scalars,
+            LimitKind::NormalizedScalars => self.limits.normalized_scalars,
+            LimitKind::UnitEdges => self.limits.unit_edges,
+            LimitKind::ValueOccurrences => self.limits.value_occurrences,
+            LimitKind::LiveOccurrences
+            | LimitKind::WorkUnits
+            | LimitKind::ResultUnits
+            | LimitKind::ProjectionBytes => unreachable!("not a value limit"),
+        };
+        if needed.exceeds(bound) {
+            return Err(Stop::ValueLimit {
+                limit: kind,
+                bound,
+                needed,
+            });
+        }
+        Ok(())
+    }
+}

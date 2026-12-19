@@ -98,9 +98,10 @@ use vstd::prelude::*;
 /// charge change inside its grid; it does not catch a change outside the grid,
 /// a change to verification cost, or re-recorded expectations without a bump,
 /// which review has to catch.
-pub const KERNEL_VERSION: u32 = 5;
+pub const KERNEL_VERSION: u32 = 6;
 
 mod accounting;
+mod bounds;
 mod cancel;
 mod clock_reference;
 mod collection;
@@ -159,6 +160,7 @@ mod rational;
 mod reference;
 mod reservation;
 mod scalar_funding;
+mod storage;
 mod text;
 mod value;
 mod value_funding;
@@ -194,6 +196,7 @@ pub use accounting::{
 };
 #[cfg(feature = "meter-profile")]
 pub use accounting::{MeterChargeProfile, MeterProfileScope};
+pub use bounds::{Bounds, Needed, PhysicalStop, SemanticStop, Stop, StorageClass, ValueLimits};
 pub use cancel::{Cancel, CancelCause, ChargeCount};
 pub use clock_reference::{
     ClockPlaceReference, ClockPlaceReferenceError, ClockPlaceReferenceReserveError,
@@ -308,6 +311,7 @@ pub use rational::{
 };
 pub use reference::ObjectReference;
 pub use reservation::{Reservation, ReservationDenied};
+pub use storage::{StorageBudget, StorageLease};
 pub use text::{
     admit_text, admit_text_reserved, compare_text, compare_text_with_funding,
     text_from_str_with_funding, EmptyTextBounds, InvalidUtf8, NormalizationForm, Text,

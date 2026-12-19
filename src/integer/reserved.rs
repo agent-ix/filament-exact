@@ -92,15 +92,38 @@ impl From<ReservationDenied> for IntegerParseError {
     }
 }
 
+/// A limb allocation and the lease that follows it.
+struct LimbBlock {
+    limbs: Vec<u32>,
+    lease: Option<crate::StorageLease>,
+}
+
+impl core::ops::Deref for LimbBlock {
+    type Target = Vec<u32>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.limbs
+    }
+}
+
+impl core::ops::DerefMut for LimbBlock {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.limbs
+    }
+}
+
 /// Request one zeroed block of `len` limbs, asking `reservation` first.
 #[implements("FR-418-AC-2")]
 fn limb_block(
     len: usize,
     reservation: &mut (impl Reservation + ?Sized),
-) -> Result<Vec<u32>, IntegerReserveError> {
+) -> Result<LimbBlock, IntegerReserveError> {
     let mut block = Vec::new();
     if len == 0 {
-        return Ok(block);
+        return Ok(LimbBlock {
+            limbs: block,
+            lease: None,
+        });
     }
     let Some(bytes) = len.checked_mul(LIMB_BYTES) else {
         return Err(IntegerReserveError::Allocation {
@@ -110,7 +133,7 @@ fn limb_block(
     let _ = core::alloc::Layout::array::<u32>(len)
         .map_err(|_| IntegerReserveError::Allocation { requested: bytes })?;
     reservation.initialize_integer(0, len)?;
-    reservation.reserve(bytes)?;
+    let lease = reservation.reserve_block(bytes)?;
     block
         .try_reserve_exact(len)
         .map_err(|_| IntegerReserveError::Allocation { requested: bytes })?;
@@ -118,7 +141,10 @@ fn limb_block(
         reservation.mechanical_work(1)?;
         block.push(0);
     }
-    Ok(block)
+    Ok(LimbBlock {
+        limbs: block,
+        lease,
+    })
 }
 
 /// `len` rounded up to a whole number of 64-bit digits, in limbs.
@@ -676,7 +702,7 @@ impl Integer {
     #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-8", "FR-418-AC-9")]
     fn from_limbs(
         negative: bool,
-        mut limbs: Vec<u32>,
+        mut limbs: LimbBlock,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
         trim_reserved(&mut limbs, reservation)?;
@@ -697,7 +723,8 @@ impl Integer {
         }
         Ok(Self(IntegerRepr::LargeDigits {
             sign: if negative { Sign::Minus } else { Sign::Plus },
-            limbs,
+            limbs: limbs.limbs,
+            storage: limbs.lease,
             cache: once_cell::race::OnceBox::new(),
         }))
     }
