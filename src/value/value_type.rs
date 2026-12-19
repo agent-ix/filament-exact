@@ -61,84 +61,8 @@ impl ValueType {
         bounds: &crate::Bounds,
         funding: &mut Funding<'_, E>,
     ) -> Result<(), crate::scalar_funding::Failure<E>> {
-        use crate::{LimitKind, QuantityCarrier};
-
-        fn interval(
-            bounds: &crate::Bounds,
-            domain: &crate::IntegerInterval,
-        ) -> Result<(), crate::Stop> {
-            for endpoint in [domain.lower(), domain.upper()] {
-                bounds.poll()?;
-                bounds.check(LimitKind::IntegerBits, endpoint.magnitude_bits())?;
-            }
-            Ok(())
-        }
-
-        fn rational(
-            bounds: &crate::Bounds,
-            domain: &crate::RationalDomain,
-        ) -> Result<(), crate::Stop> {
-            interval(bounds, domain.numerator())?;
-            interval(bounds, domain.denominator())
-        }
-
-        fn decimal<E>(
-            bounds: &crate::Bounds,
-            domain: &crate::DecimalType,
-            funding: &mut Funding<'_, E>,
-        ) -> Result<(), crate::scalar_funding::Failure<E>> {
-            for endpoint in [domain.lower(), domain.upper()] {
-                bounds.poll()?;
-                bounds.check(LimitKind::IntegerBits, endpoint.magnitude_bits())?;
-                bounds.check(
-                    LimitKind::DecimalDigits,
-                    endpoint.decimal_digits_funded(funding)?,
-                )?;
-            }
-            Ok(())
-        }
-
         bounds.poll()?;
-        match self {
-            Self::Int(domain) => interval(bounds, domain)?,
-            Self::Rational(domain) => rational(bounds, domain)?,
-            Self::Decimal(domain) => decimal(bounds, domain, funding)?,
-            Self::Float(domain) => {
-                bounds.check(LimitKind::IntegerBits, u64::from(domain.width().bits()))?
-            }
-            Self::Quantity(unit) => unit.admit_bounds(bounds)?,
-            Self::CarriedQuantity(quantity) => {
-                quantity.unit().admit_bounds(bounds)?;
-                match quantity.carrier() {
-                    QuantityCarrier::Decimal(domain) => decimal(bounds, domain, funding)?,
-                    QuantityCarrier::Integer { domain, .. } => interval(bounds, domain)?,
-                    QuantityCarrier::Rational(domain) => rational(bounds, domain)?,
-                }
-            }
-            Self::BoundedQuantity(quantity) => {
-                quantity.unit().admit_bounds(bounds)?;
-                for endpoint in [quantity.min(), quantity.max()].into_iter().flatten() {
-                    endpoint.unit().admit_bounds(bounds)?;
-                    bounds.check(LimitKind::IntegerBits, endpoint.magnitude().max_part_bits())?;
-                }
-            }
-            Self::Boolean
-            | Self::Integer
-            | Self::Text(_)
-            | Self::String
-            | Self::Bytes
-            | Self::JsonObject
-            | Self::ClockReference
-            | Self::Uuid
-            | Self::Timestamp
-            | Self::Enum(_)
-            | Self::Option(_)
-            | Self::Composite(_)
-            | Self::Collection(_)
-            | Self::Map(_)
-            | Self::Reference(_)
-            | Self::Population(_) => {}
-        }
+        self.node_measure(funding)?.check(bounds)?;
         Ok(())
     }
 }
@@ -185,7 +109,9 @@ impl ValueType {
     /// in turn.
     fn take_unshared_child(&mut self) -> Option<ValueType> {
         match self {
-            Self::Option(payload) => crate::StorageBox::get_mut(payload).map(take_type),
+            Self::Option(payload) => {
+                crate::StorageBox::get_mut(payload).map(|owned| take_type(owned.payload_mut()))
+            }
             Self::Collection(collection) => {
                 crate::StorageBox::get_mut(collection).map(|owned| take_type(owned.element_mut()))
             }

@@ -515,6 +515,47 @@ impl DecimalLoss {
         }
     }
 
+    /// Copy the loss record under the caller's bounds and live storage.
+    ///
+    /// Every integer is admitted against the integer-bits bound before it is
+    /// copied, and the copy retains its own storage lease.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-25")]
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                for integer in [
+                    &self.exact.numerator,
+                    &self.exact.cofactor,
+                    self.rounded.coefficient(),
+                ] {
+                    bounds.check(LimitKind::IntegerBits, integer.magnitude_bits())?;
+                }
+                bounds.check(
+                    LimitKind::ScaleExpansion,
+                    self.exact.twos.max(self.exact.fives),
+                )?;
+                let numerator = funding.copy_integer(&self.exact.numerator)?;
+                let cofactor = funding.copy_integer(&self.exact.cofactor)?;
+                let coefficient = funding.copy_integer(self.rounded.coefficient())?;
+                Ok(Self {
+                    exact: ExactLossValue {
+                        numerator,
+                        cofactor,
+                        twos: self.exact.twos,
+                        fives: self.exact.fives,
+                    },
+                    rounded: DecimalRepresentation::new(coefficient, self.rounded.scale()),
+                    mode: self.mode,
+                })
+            })())
+        })
+    }
+
     /// Reduced exact numerator.
     pub fn exact_numerator(&self) -> &Integer {
         &self.exact.numerator
@@ -867,6 +908,13 @@ impl DecimalResult {
     /// The loss record when a rounding step occurred.
     pub fn loss(&self) -> Option<&DecimalLoss> {
         self.loss.as_ref()
+    }
+
+    /// Move the result's value and its loss record out, retaining both
+    /// allocations without copying. A move needs no bounds.
+    #[implements("FR-418-AC-25")]
+    pub fn into_parts(self) -> (Decimal, Option<DecimalLoss>) {
+        (self.value, self.loss)
     }
 }
 
@@ -2084,5 +2132,174 @@ mod tests {
             exact,
             Rational::new(Integer::one(), Integer::from(3_u64)).unwrap()
         );
+    }
+
+    fn bounds_with(integer_bits: u64, scale_expansion: u64) -> Bounds {
+        Bounds::new(
+            ValueLimits {
+                integer_bits,
+                scale_expansion,
+                ..*generous_meter().limits()
+            },
+            crate::Cancel::new(),
+        )
+    }
+
+    fn storage(bytes: u64) -> crate::StorageBudget {
+        crate::StorageBudget::new(crate::StorageClass::Workspace, bytes)
+    }
+
+    fn rounded_third() -> DecimalResult {
+        let target = DecimalType::new(
+            Integer::zero().sub(&Integer::from(1_000_000_u64)),
+            Integer::from(1_000_000_u64),
+            0,
+            2,
+            RoundingMode::TowardZero,
+        )
+        .unwrap();
+        evaluate_decimal(
+            DecimalOperation::Divide(
+                &Decimal::new(Integer::one(), 0),
+                &Decimal::new(Integer::from(3_u64), 0),
+            ),
+            &target,
+            &generous_meter(),
+            &storage(1 << 30),
+        )
+        .completed()
+        .expect("within the generous target")
+    }
+
+    /// The loss of a rounded result moves out of it whole and its reads return
+    /// the values the operation rounded.
+    #[test]
+    #[trace("TC-909", "FR-418-AC-25")]
+    fn into_parts_returns_the_value_and_an_owned_loss() {
+        let (value, loss) = rounded_third().into_parts();
+        assert_eq!(value.representation().coefficient(), &integer(33));
+        assert_eq!(value.representation().scale(), 2);
+        let loss = loss.expect("1/3 rounds at scale 2");
+        let bounds = generous_meter();
+        let budget = storage(1 << 30);
+        assert_eq!(loss.exact_numerator(), &Integer::one());
+        assert_eq!(
+            loss.exact_denominator(&bounds, &budget).unwrap(),
+            Integer::from(3_u64)
+        );
+        assert_eq!(loss.rounded_coefficient(), &integer(33));
+        assert_eq!(loss.rounded_scale(), 2);
+        assert_eq!(loss.mode(), RoundingMode::TowardZero);
+        let exact = loss.exact(&bounds, &budget).unwrap();
+        assert_eq!(
+            exact,
+            Rational::new(Integer::one(), Integer::from(3_u64)).unwrap()
+        );
+    }
+
+    /// An exact result has no loss to move out.
+    #[test]
+    #[trace("TC-909", "FR-418-AC-25")]
+    fn into_parts_of_an_exact_result_has_no_loss() {
+        let target = generous_type();
+        let one = Decimal::new(Integer::one(), 0);
+        let (_, loss) = evaluate_decimal(
+            DecimalOperation::Add(&one, &one),
+            &target,
+            &generous_meter(),
+            &storage(1 << 30),
+        )
+        .completed()
+        .unwrap()
+        .into_parts();
+        assert!(loss.is_none());
+    }
+
+    /// Copying a loss admits its integers and storage: the smallest fitting
+    /// budget copies, one byte less refuses, and so does a narrower integer
+    /// bound.
+    #[test]
+    #[trace("TC-909", "FR-418-AC-25")]
+    fn loss_copy_admits_exact_fit_and_refuses_one_over() {
+        let (_, loss) = rounded_third().into_parts();
+        let loss = loss.unwrap();
+        let bounds = generous_meter();
+        let fit = (0..4096_u64)
+            .find(|bytes| loss.checked_copy(&bounds, &storage(*bytes)).is_ok())
+            .expect("a small budget fits");
+        let copy = loss.checked_copy(&bounds, &storage(fit)).unwrap();
+        assert_eq!(copy, loss);
+        assert!(fit > 0, "a copy retains bytes");
+        assert!(matches!(
+            loss.checked_copy(&bounds, &storage(fit - 1)),
+            Err(crate::Stop::Physical(_))
+        ));
+        let widest = loss.rounded_coefficient().magnitude_bits();
+        assert!(loss
+            .checked_copy(&bounds_with(widest, u64::MAX), &storage(1 << 20))
+            .is_ok());
+        assert!(matches!(
+            loss.checked_copy(&bounds_with(widest - 1, u64::MAX), &storage(1 << 20)),
+            Err(crate::Stop::ValueLimit {
+                limit: LimitKind::IntegerBits,
+                ..
+            })
+        ));
+    }
+
+    /// With the scale admitted, a storage budget too small for the power of
+    /// ten refuses with a physical stop before the power is built; the
+    /// budget that fits it reads the denominator.
+    #[test]
+    #[trace("TC-909", "FR-418-AC-25")]
+    fn loss_denominator_over_the_storage_bound_is_refused() {
+        let loss = DecimalLoss::from_factored(
+            (Integer::one(), Integer::one()),
+            (0, 4_096),
+            DecimalRepresentation::new(Integer::one(), 0),
+            RoundingMode::TowardZero,
+        );
+        let bounds = generous_meter();
+        let fit = (0..(1_u64 << 20))
+            .step_by(8)
+            .find(|bytes| loss.exact_denominator(&bounds, &storage(*bytes)).is_ok())
+            .expect("a modest budget holds 5^4096");
+        assert!(fit > 0);
+        assert!(matches!(
+            loss.exact_denominator(&bounds, &storage(fit - 8)),
+            Err(crate::Stop::Physical(_))
+        ));
+        assert!(matches!(
+            loss.exact_denominator(&bounds, &storage(0)),
+            Err(crate::Stop::Physical(_))
+        ));
+    }
+
+    /// The denominator a loss reads is bounded: its power of ten is admitted
+    /// before it is materialized.
+    #[test]
+    #[trace("TC-909", "FR-418-AC-25")]
+    fn loss_denominator_is_refused_before_it_is_materialized() {
+        let (_, loss) = rounded_third().into_parts();
+        let loss = loss.unwrap();
+        let tight = bounds_with(u64::MAX, 0);
+        let denominator = loss.exact_denominator(&tight, &storage(1 << 20));
+        assert!(
+            denominator.is_ok(),
+            "a cofactor-only denominator needs no scale"
+        );
+        let hostile = DecimalLoss::from_factored(
+            (Integer::one(), Integer::one()),
+            (0, 1 << 40),
+            DecimalRepresentation::new(Integer::one(), 0),
+            RoundingMode::TowardZero,
+        );
+        assert!(matches!(
+            hostile.exact_denominator(&bounds_with(u64::MAX, 1 << 20), &storage(1 << 20)),
+            Err(crate::Stop::ValueLimit {
+                limit: LimitKind::ScaleExpansion,
+                ..
+            })
+        ));
     }
 }

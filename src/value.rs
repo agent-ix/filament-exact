@@ -59,7 +59,7 @@ use crate::ieee::{FloatType, IeeeValue};
 use crate::integer::{Integer, IntegerInterval};
 use crate::node::NodeKey;
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop};
-use crate::quantity::{BoundedQuantityType, CarriedQuantityType, Quantity, QuantityCarrier};
+use crate::quantity::{BoundedQuantityType, CarriedQuantityType, Quantity};
 use crate::rational::{Rational, RationalDomain};
 use crate::reference::ObjectReference;
 use crate::text::{Text, TextType};
@@ -73,8 +73,10 @@ fn retained_arc_bytes<T>() -> usize {
 }
 
 mod fold;
+mod measure;
 mod native;
 mod value_type;
+pub(crate) use measure::Measure;
 pub use native::{NativeBytes, NativeString, Timestamp, Uuid};
 
 /// The admitted identity of one union member, retaining its case name
@@ -168,6 +170,7 @@ pub struct UnionValue {
     member: UnionMember,
     payload: Vec<Value>,
     occ: Integer,
+    measure: Measure,
     drop_frame: Option<Box<crate::drop_queue::DropFrame<ValueChildren>>>,
 }
 
@@ -219,11 +222,13 @@ impl UnionValue {
             let child = value.occ_funded(funding)?;
             occ = funding.add(&occ, &child)?;
         }
+        let measure = Self::measure_of(&member, &payload, payload.capacity(), &occ, funding)?;
         value_arc_funded(
             Self {
                 member,
                 payload,
                 occ,
+                measure,
                 drop_frame: None,
             },
             funding,
@@ -647,7 +652,7 @@ pub enum ValueType {
     /// An `Enum` type admitting exactly this inline variant set.
     Enum(EnumShape),
     /// `Option<T>`: `none` or a present `T`.
-    Option(crate::StorageBox<ValueType>),
+    Option(crate::StorageBox<OptionType>),
     /// The record, tuple or union declaration with this node key.
     Composite(NodeKey),
     /// A collection type `K<T>[min, max]`, or the unbounded `K<T>`.
@@ -665,6 +670,78 @@ pub enum ValueType {
     Population(Option<u64>),
 }
 
+/// The payload descriptor an option type's shared link holds. It reads as
+/// that payload type.
+pub struct OptionType {
+    payload: ValueType,
+    /// The measure of `payload`, recorded when a `ValueType` constructor
+    /// forms the shared link; a hand-built link leaves it unset and is
+    /// measured by walking the descriptor.
+    measure: Option<Measure>,
+}
+
+impl OptionType {
+    /// An option payload descriptor with no recorded measure.
+    pub fn new(payload: ValueType) -> Self {
+        Self {
+            payload,
+            measure: None,
+        }
+    }
+
+    /// The payload type.
+    pub fn payload(&self) -> &ValueType {
+        &self.payload
+    }
+
+    /// The payload type, for `ValueType`'s iterative walks to take in place.
+    pub(crate) fn payload_mut(&mut self) -> &mut ValueType {
+        &mut self.payload
+    }
+
+    pub(crate) fn recorded_measure(&self) -> Option<&Measure> {
+        self.measure.as_ref()
+    }
+}
+
+impl PartialEq for OptionType {
+    fn eq(&self, other: &Self) -> bool {
+        self.payload == other.payload
+    }
+}
+
+impl Eq for OptionType {}
+
+impl core::hash::Hash for OptionType {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.payload.hash(state);
+    }
+}
+
+impl fmt::Debug for OptionType {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.payload, formatter)
+    }
+}
+
+impl core::ops::Deref for OptionType {
+    type Target = ValueType;
+
+    fn deref(&self) -> &ValueType {
+        &self.payload
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for OptionType {
+    fn clone(&self) -> Self {
+        Self {
+            payload: self.payload.clone(),
+            measure: self.measure,
+        }
+    }
+}
+
 impl ValueType {
     /// Construct a collection type with its shared descriptor storage.
     pub fn collection(
@@ -673,12 +750,12 @@ impl ValueType {
         storage: &crate::StorageBudget,
     ) -> Result<Self, Stop> {
         crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split(
-                context
-                    .boxed(collection_type)
-                    .map(Self::Collection)
-                    .map_err(Into::into),
-            )
+            crate::scalar_funding::split((|| {
+                let measure = collection_type.element().graph_measure(context)?;
+                Ok(context
+                    .boxed(collection_type.with_measure(measure))
+                    .map(Self::Collection)?)
+            })())
         })
     }
 
@@ -721,7 +798,12 @@ impl ValueType {
         storage: &crate::StorageBudget,
     ) -> Result<Self, Stop> {
         crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split(context.boxed(map_type).map(Self::Map).map_err(Into::into))
+            crate::scalar_funding::split((|| {
+                let measure = map_type.link_measure(context)?;
+                Ok(context
+                    .boxed(map_type.with_measure(measure))
+                    .map(Self::Map)?)
+            })())
         })
     }
 
@@ -732,14 +814,24 @@ impl ValueType {
         storage: &crate::StorageBudget,
     ) -> Result<Self, Stop> {
         crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split(
-                context.boxed(payload).map(Self::Option).map_err(Into::into),
-            )
+            crate::scalar_funding::split((|| {
+                let measure = payload.graph_measure(context)?;
+                let link = OptionType {
+                    payload,
+                    measure: Some(measure),
+                };
+                Ok(context.boxed(link).map(Self::Option)?)
+            })())
         })
     }
 
     pub(crate) fn collection_fixture(collection_type: CollectionType) -> Self {
-        Self::Collection(crate::StorageBox::new(collection_type))
+        let measure = crate::value_funding::permitting(|funding| {
+            collection_type.element().graph_measure(funding)
+        });
+        Self::Collection(crate::StorageBox::new(
+            collection_type.with_measure(measure),
+        ))
     }
     pub(crate) fn bounded_quantity_fixture(bounded: BoundedQuantityType) -> Self {
         Self::BoundedQuantity(crate::StorageBox::new(bounded))
@@ -748,10 +840,15 @@ impl ValueType {
         Self::CarriedQuantity(crate::StorageBox::new(carried))
     }
     pub(crate) fn map_fixture(map_type: MapType) -> Self {
-        Self::Map(crate::StorageBox::new(map_type))
+        let measure = crate::value_funding::permitting(|funding| map_type.link_measure(funding));
+        Self::Map(crate::StorageBox::new(map_type.with_measure(measure)))
     }
     pub(crate) fn option_fixture(payload: Self) -> Self {
-        Self::Option(crate::StorageBox::new(payload))
+        let measure = crate::value_funding::permitting(|funding| payload.graph_measure(funding));
+        Self::Option(crate::StorageBox::new(OptionType {
+            payload,
+            measure: Some(measure),
+        }))
     }
 
     /// Evaluate exact type membership with operand and traversal admission.
@@ -1219,324 +1316,23 @@ impl Value {
         })
     }
 
+    /// Admit this value against `bounds` and reserve the bytes it retains.
+    ///
+    /// An aggregate carries its measure from when it was formed, so admitting
+    /// it costs one comparison however deep it nests.
+    #[implements("FR-379-AC-8", "FR-418-AC-23", "FR-418-AC-24")]
     pub(crate) fn retained_bytes_funded<E>(
         &self,
         bounds: Option<&crate::Bounds>,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<(usize, Option<crate::StorageLease>), crate::scalar_funding::Failure<E>> {
-        enum Task<'a> {
-            Value(&'a Value),
-            Type(&'a ValueType),
+        let measure = self.measure_funded(funding)?;
+        if let Some(bounds) = bounds {
+            measure.check(bounds)?;
         }
-
-        fn interval_bytes(interval: &IntegerInterval) -> usize {
-            interval
-                .lower()
-                .retained_bytes()
-                .saturating_add(interval.upper().retained_bytes())
-        }
-
-        fn rational_domain_bytes(domain: &RationalDomain) -> usize {
-            interval_bytes(domain.numerator()).saturating_add(interval_bytes(domain.denominator()))
-        }
-
-        fn decimal_type_bytes(decimal: &DecimalType) -> usize {
-            decimal
-                .lower()
-                .retained_bytes()
-                .saturating_add(decimal.upper().retained_bytes())
-        }
-
-        fn quantity_type_bytes<E>(
-            quantity: &BoundedQuantityType,
-            funding: &mut crate::value_funding::Funding<'_, E>,
-        ) -> Result<usize, crate::OperationError<E>> {
-            let mut bytes = quantity.unit().retained_bytes_funded(funding)?;
-            for bound in [quantity.min(), quantity.max()].into_iter().flatten() {
-                bytes = bytes.saturating_add(bound.retained_bytes());
-            }
-            Ok(bytes)
-        }
-
-        fn carried_quantity_bytes<E>(
-            quantity: &CarriedQuantityType,
-            funding: &mut crate::value_funding::Funding<'_, E>,
-        ) -> Result<usize, crate::OperationError<E>> {
-            let mut bytes = quantity.unit().retained_bytes_funded(funding)?;
-            match quantity.carrier() {
-                QuantityCarrier::Decimal(decimal) => {
-                    bytes = bytes.saturating_add(decimal_type_bytes(decimal));
-                }
-                QuantityCarrier::Integer { domain, .. } => {
-                    bytes = bytes.saturating_add(interval_bytes(domain));
-                }
-                QuantityCarrier::Rational(domain) => {
-                    bytes = bytes.saturating_add(rational_domain_bytes(domain));
-                }
-            }
-            Ok(bytes)
-        }
-
-        let mut bytes = core::mem::size_of::<Value>();
-        let mut payload = funding.workspace(bytes, 1)?;
-        let mut pending = crate::value_funding::Worklist::new();
-        funding.push_pending(&mut pending, Task::Value(self))?;
-        while let Some(task) = pending.pop() {
-            funding.poll()?;
-            let mut previous_bytes = bytes;
-            if matches!(task, Task::Type(_)) {
-                funding.grow_workspace(&mut payload, core::mem::size_of::<ValueType>())?;
-            }
-            if let (Some(bounds), Task::Type(value_type)) = (bounds, &task) {
-                value_type.admit_node(bounds, funding)?;
-            }
-            match task {
-                Task::Value(value) => {
-                    if let Some(bounds) = bounds {
-                        value.admit_leaf_bounds(bounds, funding)?;
-                    }
-                    match value {
-                        Self::Integer(integer) => {
-                            bytes = bytes.saturating_add(integer.retained_bytes());
-                        }
-                        Self::Rational(rational) => {
-                            bytes = bytes.saturating_add(rational.retained_bytes());
-                        }
-                        Self::Decimal(decimal) => {
-                            bytes = bytes.saturating_add(decimal.retained_bytes());
-                        }
-                        Self::Quantity(quantity) => {
-                            bytes = bytes
-                                .saturating_add(quantity.magnitude().retained_bytes())
-                                .saturating_add(quantity.unit().retained_bytes_funded(funding)?);
-                        }
-                        Self::Text(text) => {
-                            bytes = bytes.saturating_add(text.retained_bytes());
-                        }
-                        Self::String(text) => {
-                            bytes = bytes.saturating_add(text.capacity());
-                        }
-                        Self::Bytes(value) => {
-                            bytes = bytes.saturating_add(value.capacity());
-                        }
-                        Self::JsonObject(value) => {
-                            bytes = bytes.saturating_add(value.retained_bytes());
-                        }
-                        Self::ClockReference(value) => {
-                            bytes = bytes.saturating_add(value.retained_bytes());
-                        }
-                        Self::Enum(member) => {
-                            bytes = bytes.saturating_add(member.variant().retained_bytes());
-                        }
-                        Self::Population(population) => {
-                            bytes = bytes.saturating_add(population.retained_bytes());
-                        }
-                        Self::Reference(reference) => {
-                            bytes = bytes.saturating_add(reference.retained_bytes());
-                        }
-                        Self::Option(option) => {
-                            bytes = bytes.saturating_add(retained_value_arc_bytes::<OptionValue>());
-                            bytes = bytes.saturating_add(option.occ.retained_bytes());
-                            funding
-                                .push_pending(&mut pending, Task::Type(option.payload_type()))?;
-                            if let Some(payload) = option.payload() {
-                                funding.push_pending(&mut pending, Task::Value(payload))?;
-                            }
-                        }
-                        Self::Composite(composite) => {
-                            bytes = bytes
-                                .saturating_add(retained_value_arc_bytes::<CompositeValue>())
-                                .saturating_add(retained_capacity_bytes::<FieldValue>(
-                                    composite.slots.capacity(),
-                                ))
-                                .saturating_add(composite.declaration().retained_bytes())
-                                .saturating_add(composite.occ.retained_bytes());
-                            for slot in composite.slots() {
-                                if let FieldValue::Present(value) = slot {
-                                    funding.push_pending(&mut pending, Task::Value(value))?;
-                                }
-                            }
-                        }
-                        Self::Union(union) => {
-                            bytes = bytes
-                                .saturating_add(retained_value_arc_bytes::<UnionValue>())
-                                .saturating_add(retained_capacity_bytes::<Value>(
-                                    union.payload.capacity(),
-                                ))
-                                .saturating_add(union.member().declaration().retained_bytes())
-                                .saturating_add(union.member().variant().retained_bytes())
-                                .saturating_add(union.occ.retained_bytes());
-                            for value in union.payload() {
-                                funding.push_pending(&mut pending, Task::Value(value))?;
-                            }
-                        }
-                        Self::Collection(collection) => {
-                            bytes = bytes
-                                .saturating_add(retained_value_arc_bytes::<CollectionValue>())
-                                .saturating_add(retained_capacity_bytes::<Value>(
-                                    collection.elements_capacity(),
-                                ));
-                            funding.push_pending(
-                                &mut pending,
-                                Task::Type(collection.collection_type().element()),
-                            )?;
-                            for value in collection.elements() {
-                                funding.push_pending(&mut pending, Task::Value(value))?;
-                            }
-                            bytes = bytes.saturating_add(collection.occ().retained_bytes());
-                        }
-                        Self::Map(map) => {
-                            bytes = bytes
-                                .saturating_add(retained_value_arc_bytes::<MapValue>())
-                                .saturating_add(retained_capacity_bytes::<(Value, Value)>(
-                                    map.entries_capacity(),
-                                ));
-                            funding.push_pending(&mut pending, Task::Type(map.map_type().key()))?;
-                            funding
-                                .push_pending(&mut pending, Task::Type(map.map_type().values()))?;
-                            for (key, value) in map.entries() {
-                                funding.push_pending(&mut pending, Task::Value(key))?;
-                                funding.push_pending(&mut pending, Task::Value(value))?;
-                            }
-                            bytes = bytes.saturating_add(map.occ().retained_bytes());
-                        }
-                        Self::Boolean(_)
-                        | Self::Float(_)
-                        | Self::Uuid(_)
-                        | Self::Timestamp(_)
-                        | Self::UnavailableSequenceOccurrence => {}
-                    }
-                }
-                Task::Type(value_type) => match value_type {
-                    ValueType::Int(interval) => {
-                        bytes = bytes.saturating_add(interval_bytes(interval));
-                    }
-                    ValueType::Rational(domain) => {
-                        bytes = bytes.saturating_add(rational_domain_bytes(domain));
-                    }
-                    ValueType::Decimal(decimal) => {
-                        bytes = bytes.saturating_add(decimal_type_bytes(decimal));
-                    }
-                    ValueType::Quantity(unit) => {
-                        bytes = bytes.saturating_add(unit.retained_bytes_funded(funding)?);
-                    }
-                    ValueType::CarriedQuantity(quantity) => {
-                        bytes = bytes
-                            .saturating_add(retained_arc_bytes::<CarriedQuantityType>())
-                            .saturating_add(carried_quantity_bytes(quantity, funding)?);
-                    }
-                    ValueType::Enum(shape) => {
-                        bytes = bytes.saturating_add(retained_capacity_bytes::<VariantId>(
-                            shape.variants.capacity(),
-                        ));
-                        let variant_bytes =
-                            retained_capacity_bytes::<VariantId>(shape.variants.capacity());
-                        funding.grow_workspace(&mut payload, variant_bytes)?;
-                        previous_bytes = previous_bytes.saturating_add(variant_bytes);
-                        for variant in shape.variants() {
-                            funding.poll()?;
-                            bytes = bytes.saturating_add(variant.retained_bytes());
-                        }
-                    }
-                    ValueType::Option(payload) => {
-                        bytes = bytes.saturating_add(retained_arc_bytes::<ValueType>());
-                        funding.push_pending(&mut pending, Task::Type(payload))?;
-                    }
-                    ValueType::Composite(node) => {
-                        bytes = bytes.saturating_add(node.retained_bytes());
-                    }
-                    ValueType::Collection(collection) => {
-                        bytes = bytes.saturating_add(retained_arc_bytes::<CollectionType>());
-                        funding.push_pending(&mut pending, Task::Type(collection.element()))?;
-                    }
-                    ValueType::Map(map) => {
-                        bytes = bytes.saturating_add(retained_arc_bytes::<MapType>());
-                        funding.push_pending(&mut pending, Task::Type(map.key()))?;
-                        funding.push_pending(&mut pending, Task::Type(map.values()))?;
-                    }
-                    ValueType::BoundedQuantity(quantity) => {
-                        bytes = bytes
-                            .saturating_add(retained_arc_bytes::<BoundedQuantityType>())
-                            .saturating_add(quantity_type_bytes(quantity, funding)?);
-                    }
-                    ValueType::Reference(reference) => {
-                        bytes = bytes.saturating_add(reference.retained_bytes());
-                    }
-                    ValueType::Boolean
-                    | ValueType::Integer
-                    | ValueType::Float(_)
-                    | ValueType::Text(_)
-                    | ValueType::String
-                    | ValueType::Bytes
-                    | ValueType::JsonObject
-                    | ValueType::ClockReference
-                    | ValueType::Uuid
-                    | ValueType::Timestamp
-                    | ValueType::Population(_) => {}
-                },
-            }
-            funding.grow_workspace(&mut payload, bytes - previous_bytes)?;
-        }
+        let bytes = core::mem::size_of::<Value>().saturating_add(measure.bytes());
+        let payload = funding.workspace(bytes, 1)?;
         Ok((bytes, payload))
-    }
-
-    /// Admit each scalar payload before using it in a bounded equality walk.
-    #[implements("FR-418-AC-23")]
-    fn admit_leaf_bounds<E>(
-        &self,
-        bounds: &crate::Bounds,
-        funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<(), crate::scalar_funding::Failure<E>> {
-        use crate::LimitKind;
-        match self {
-            Self::Integer(value) => bounds.check(LimitKind::IntegerBits, value.magnitude_bits())?,
-            Self::Rational(value) => bounds.check(LimitKind::IntegerBits, value.max_part_bits())?,
-            Self::Quantity(value) => {
-                bounds.check(LimitKind::IntegerBits, value.magnitude().max_part_bits())?;
-                value.unit().admit_bounds(bounds)?;
-            }
-            Self::Decimal(value) => {
-                let coefficient = value.representation().coefficient();
-                bounds.check(LimitKind::IntegerBits, coefficient.magnitude_bits())?;
-                bounds.check(
-                    LimitKind::DecimalDigits,
-                    coefficient.decimal_digits_funded(funding)?,
-                )?;
-            }
-            Self::Float(value) => {
-                bounds.check(LimitKind::IntegerBits, u64::from(value.width().bits()))?
-            }
-            Self::String(text) => NativeString::admit(text, bounds)?,
-            Self::Bytes(bytes) => NativeBytes::admit(bytes, bounds)?,
-            Self::JsonObject(json) => bounds.check(
-                LimitKind::TextInputBytes,
-                crate::length_amount(json.canonical_text().len()),
-            )?,
-            Self::ClockReference(reference) => bounds.check(
-                LimitKind::TextInputBytes,
-                crate::length_amount(reference.text().len()),
-            )?,
-            Self::Text(text) => {
-                let input = text.payload().as_str();
-                bounds.check(LimitKind::TextInputBytes, crate::length_amount(input.len()))?;
-                let mut scalars = 0;
-                for _ in input.chars() {
-                    funding.poll()?;
-                    scalars += 1;
-                    bounds.check(LimitKind::TextScalars, scalars)?;
-                }
-                if text.text_type().profile().normalization().is_some() {
-                    let mut normalized = 0;
-                    for _ in text.retained().chars() {
-                        funding.poll()?;
-                        normalized += 1;
-                        bounds.check(LimitKind::NormalizedScalars, normalized)?;
-                    }
-                }
-            }
-            _ => {}
-        }
-        Ok(())
     }
 
     /// `occ(v)` of `bounded execution`: one for the value itself plus
@@ -2005,6 +1801,7 @@ fn schedule_value<'a>(stack: &mut Vec<Step<'a>>, value: &'a Value) {
                 payload_type,
                 payload,
                 occ,
+                measure: _,
                 drop_frame: _,
             } = &**option;
             return schedule_node(
@@ -2020,6 +1817,7 @@ fn schedule_value<'a>(stack: &mut Vec<Step<'a>>, value: &'a Value) {
                 declaration,
                 slots,
                 occ,
+                measure: _,
                 drop_frame: _,
             } = &**composite;
             return schedule_node(
@@ -2068,6 +1866,7 @@ fn schedule_union<'a>(stack: &mut Vec<Step<'a>>, union: &'a UnionValue) {
         member,
         payload,
         occ,
+        measure: _,
         drop_frame: _,
     } = union;
     schedule(
@@ -2163,6 +1962,7 @@ pub struct OptionValue {
     payload_type: ValueType,
     payload: Option<Value>,
     occ: Integer,
+    measure: Measure,
     drop_frame: Option<Box<crate::drop_queue::DropFrame<ValueChildren>>>,
 }
 
@@ -2281,11 +2081,13 @@ impl OptionValue {
             let child = value.occ_funded(funding)?;
             occ = funding.add(&occ, &child)?;
         }
+        let measure = Self::measure_of(&payload_type, payload.as_ref(), &occ, funding)?;
         value_arc_funded(
             Self {
                 payload_type,
                 payload,
                 occ,
+                measure,
                 drop_frame: None,
             },
             funding,
@@ -3017,11 +2819,14 @@ pub(crate) fn composite_funded<E>(
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Value, crate::OperationError<E>> {
     let occ = slots_occ_funded(&slots, funding)?;
+    let measure =
+        CompositeValue::measure_of(&declaration, &slots, slots.capacity(), &occ, funding)?;
     value_arc_funded(
         CompositeValue {
             declaration,
             slots,
             occ,
+            measure,
             drop_frame: None,
         },
         funding,
@@ -3052,6 +2857,7 @@ pub struct CompositeValue {
     declaration: NodeKey,
     slots: Vec<FieldValue>,
     occ: Integer,
+    measure: Measure,
     drop_frame: Option<Box<crate::drop_queue::DropFrame<ValueChildren>>>,
 }
 
@@ -4358,6 +4164,278 @@ mod tests {
             assert!(sink.open > DEEP);
             assert_eq!(sink.open, sink.close);
         });
+    }
+
+    fn deep_limits() -> ValueLimits {
+        ValueLimits {
+            value_occurrences: 2 * DEEP as u64,
+            ..*generous_meter().limits()
+        }
+    }
+
+    /// One record `Node { next: Node }` level over `child` through the bounded
+    /// constructor, with every poll made under `bounds` counted.
+    fn record_over(child: Value, bounds: &Bounds, storage: &crate::StorageBudget) -> Value {
+        from_admitted_slots(
+            NodeKey::fixture(7),
+            vec![FieldValue::Present(child)].into_boxed_slice(),
+            bounds,
+            storage,
+        )
+        .completed()
+        .expect("the record is admitted")
+    }
+
+    /// Admitting a record nested `DEEP` levels deep through the bounded
+    /// constructors completes on a 512 KiB stack: each level costs one
+    /// comparison, not a walk of everything below it.
+    #[trace("TC-909", "FR-418-AC-24")]
+    #[test]
+    fn a_deep_record_is_admitted_level_by_level_on_a_small_stack() {
+        on_small_stack(|| {
+            let bounds = Bounds::new(deep_limits(), crate::Cancel::new());
+            let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 40);
+            let mut value = from_admitted_slots_fixture(
+                NodeKey::fixture(7),
+                vec![FieldValue::Absent].into_boxed_slice(),
+            );
+            for _ in 1..DEEP {
+                value = record_over(value, &bounds, &storage);
+            }
+            let count = value.occ(&bounds, &storage).unwrap();
+            assert_eq!(count, Integer::from(DEEP as u64));
+            let bytes = value.checked_retained_bytes(&bounds, &storage).unwrap();
+            assert!(bytes > DEEP);
+        });
+    }
+
+    /// One more level over a deep child polls exactly as often as over a
+    /// shallow one: the child is not walked again.
+    #[trace("TC-909", "FR-418-AC-24")]
+    #[test]
+    fn admitting_a_level_does_not_walk_the_child_again() {
+        let polls = std::sync::Arc::new(AtomicUsize::new(0));
+        let observed = polls.clone();
+        let bounds = Bounds::new(
+            deep_limits(),
+            crate::Cancel::observing(move || {
+                observed.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            }),
+        );
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30);
+        let leaf = || {
+            from_admitted_slots_fixture(
+                NodeKey::fixture(7),
+                vec![FieldValue::Absent].into_boxed_slice(),
+            )
+        };
+        let mut shallow = leaf();
+        for _ in 0..4 {
+            shallow = record_over(shallow, &bounds, &storage);
+        }
+        let mut deep = leaf();
+        for _ in 0..2_000 {
+            deep = record_over(deep, &bounds, &storage);
+        }
+        let cost = |child: Value| {
+            let before = polls.load(core::sync::atomic::Ordering::Relaxed);
+            let _ = record_over(child, &bounds, &storage);
+            polls.load(core::sync::atomic::Ordering::Relaxed) - before
+        };
+        assert_eq!(cost(shallow), cost(deep));
+    }
+
+    /// Polls made under `polls` while `step` runs.
+    fn polled(polls: &std::sync::Arc<AtomicUsize>, step: impl FnOnce()) -> usize {
+        let before = polls.load(core::sync::atomic::Ordering::Relaxed);
+        step();
+        polls.load(core::sync::atomic::Ordering::Relaxed) - before
+    }
+
+    fn counting_bounds() -> (std::sync::Arc<AtomicUsize>, Bounds) {
+        let polls = std::sync::Arc::new(AtomicUsize::new(0));
+        let observed = polls.clone();
+        let bounds = Bounds::new(
+            deep_limits(),
+            crate::Cancel::observing(move || {
+                observed.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            }),
+        );
+        (polls, bounds)
+    }
+
+    /// One more option level over a deep nested option costs the polls it
+    /// costs over a shallow one: the payload descriptor is not walked again.
+    #[trace("TC-909", "FR-418-AC-24")]
+    #[test]
+    fn admitting_an_option_level_does_not_walk_the_payload_type_again() {
+        let (polls, bounds) = counting_bounds();
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30);
+        let nest = |levels: usize| {
+            let mut payload_type = ValueType::Boolean;
+            let mut value = Value::Boolean(true);
+            for _ in 0..levels {
+                value = OptionValue::construct_admitted(
+                    payload_type.clone(),
+                    Some(value),
+                    &bounds,
+                    &storage,
+                )
+                .completed()
+                .expect("the option is admitted");
+                payload_type = ValueType::option_fixture(payload_type);
+            }
+            (payload_type, value)
+        };
+        let cost = |(payload_type, value): (ValueType, Value)| {
+            polled(&polls, || {
+                let _ =
+                    OptionValue::construct_admitted(payload_type, Some(value), &bounds, &storage)
+                        .completed()
+                        .expect("the option is admitted");
+            })
+        };
+        assert_eq!(cost(nest(4)), cost(nest(1_000)));
+    }
+
+    /// One more list level over a deep list of lists costs the polls it costs
+    /// over a shallow one.
+    #[trace("TC-909", "FR-418-AC-24")]
+    #[test]
+    fn admitting_a_list_level_does_not_walk_the_element_type_again() {
+        let (polls, bounds) = counting_bounds();
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30);
+        let sequence = |element: ValueType| {
+            CollectionType::new(crate::collection::CollectionKind::Sequence, element, None)
+        };
+        let nest = |levels: usize| {
+            let mut element_type = ValueType::Boolean;
+            let mut value = Value::Boolean(true);
+            for _ in 0..levels {
+                value = crate::collection::form(
+                    &sequence(element_type.clone()),
+                    vec![value],
+                    &bounds,
+                    &storage,
+                )
+                .completed()
+                .expect("the list is admitted");
+                element_type = ValueType::collection_fixture(sequence(element_type));
+            }
+            (element_type, value)
+        };
+        let cost = |(element_type, value): (ValueType, Value)| {
+            polled(&polls, || {
+                let _ = crate::collection::form(
+                    &sequence(element_type),
+                    vec![value],
+                    &bounds,
+                    &storage,
+                )
+                .completed()
+                .expect("the list is admitted");
+            })
+        };
+        assert_eq!(cost(nest(4)), cost(nest(1_000)));
+    }
+
+    /// A descriptor link built from public parts records no measure, so its
+    /// nested descriptor is walked: a wide decimal type inside it still
+    /// refuses under a narrower integer-bits bound and is charged storage.
+    #[trace("TC-909", "FR-418-AC-23", "FR-418-AC-24")]
+    #[test]
+    fn a_hand_built_link_is_measured_by_walking_its_descriptor() {
+        let loose = Bounds::new(deep_limits(), crate::Cancel::new());
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30);
+        let wide = DecimalType::new(
+            Integer::zero(),
+            Integer::from_big(num_bigint::BigInt::from(1_u8) << 200_u32),
+            0,
+            2,
+            crate::decimal::RoundingMode::Exact,
+        )
+        .unwrap();
+        let link = crate::StorageBox::admitted(
+            OptionType::new(ValueType::Decimal(wide)),
+            &loose,
+            &storage,
+        )
+        .expect("the link is admitted");
+        let hand_built = ValueType::Option(link);
+        let narrow = Bounds::new(
+            ValueLimits {
+                integer_bits: 100,
+                ..deep_limits()
+            },
+            crate::Cancel::new(),
+        );
+        let none = OptionValue::construct_admitted(hand_built.clone(), None, &loose, &storage)
+            .completed()
+            .expect("a none option is admitted");
+        let refused = from_admitted_slots(
+            NodeKey::fixture(7),
+            vec![FieldValue::Present(none)].into_boxed_slice(),
+            &narrow,
+            &storage,
+        );
+        assert!(matches!(
+            refused,
+            Outcome::Stopped(Stop::ValueLimit {
+                limit: LimitKind::IntegerBits,
+                ..
+            })
+        ));
+        let (_, bytes) = crate::value_funding::bounded(&loose, &storage, |funding| {
+            crate::scalar_funding::split(
+                hand_built
+                    .graph_measure(funding)
+                    .map(|measure| (0, measure.bytes()))
+                    .map_err(Into::into),
+            )
+        })
+        .unwrap();
+        assert!(bytes > core::mem::size_of::<ValueType>());
+    }
+
+    /// A bound a leaf deep in the record exceeds refuses the parent, however
+    /// deep the leaf sits.
+    #[trace("TC-909", "FR-418-AC-24")]
+    #[test]
+    fn a_deep_leaf_over_the_bound_refuses_the_parent() {
+        let wide = Value::Integer(Integer::from_big(num_bigint::BigInt::from(1_u8) << 200_u32));
+        let loose = Bounds::new(deep_limits(), crate::Cancel::new());
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30);
+        let mut value = from_admitted_slots(
+            NodeKey::fixture(7),
+            vec![FieldValue::Present(wide)].into_boxed_slice(),
+            &loose,
+            &storage,
+        )
+        .completed()
+        .unwrap();
+        for _ in 0..50 {
+            value = record_over(value, &loose, &storage);
+        }
+        let narrow = Bounds::new(
+            ValueLimits {
+                integer_bits: 100,
+                ..deep_limits()
+            },
+            crate::Cancel::new(),
+        );
+        let refused = from_admitted_slots(
+            NodeKey::fixture(7),
+            vec![FieldValue::Present(value)].into_boxed_slice(),
+            &narrow,
+            &storage,
+        );
+        assert!(matches!(
+            refused,
+            Outcome::Stopped(Stop::ValueLimit {
+                limit: LimitKind::IntegerBits,
+                ..
+            })
+        ));
     }
 
     /// `admits` decides a value nested `DEEP` levels deep on a 512 KiB stack:

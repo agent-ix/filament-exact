@@ -39,6 +39,7 @@ use crate::quantity::QuantityResultInterval;
 use crate::rational::RationalDomain;
 use crate::text::TextType;
 use alloc::boxed::Box;
+use ix_trace_rs::implements;
 
 /// Either a completed value or a typed stop.
 ///
@@ -384,6 +385,32 @@ pub enum InexactTarget {
     Integer(crate::StorageBox<IntegerInterval>),
 }
 
+impl InexactTarget {
+    /// Place an integer target: copy `interval` under the caller's bounds and
+    /// live storage and retain it in its own shared allocation.
+    ///
+    /// # Errors
+    /// Returns the cancellation, integer-bits, storage-limit or allocation
+    /// stop; a refusal retains nothing.
+    #[implements("FR-418-AC-2", "FR-418-AC-15", "FR-418-AC-26")]
+    pub fn integer(
+        interval: &IntegerInterval,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        let copy = crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                for endpoint in [interval.lower(), interval.upper()] {
+                    bounds.check(crate::LimitKind::IntegerBits, endpoint.magnitude_bits())?;
+                }
+                Ok(interval.copy_funded(funding)?)
+            })())
+        })?;
+        crate::StorageBox::admitted(copy, bounds, storage).map(Self::Integer)
+    }
+}
+
 /// The side of a cardinality bound a formed collection violates.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum BoundViolation {
@@ -633,5 +660,54 @@ mod tests {
         assert!(matches!(&plain, Refusal::RationalOutOfDomain { target } if **target == domain));
         assert_eq!(plain.code(), Some("rational_out_of_domain"));
         assert_eq!(plain.cause(), Some("outside-domain"));
+    }
+
+    /// A placed integer target retains its interval, refuses a storage budget
+    /// one byte under the smallest fit, and refuses an integer-bits bound the
+    /// interval exceeds.
+    #[trace("TC-909", "FR-418-AC-26")]
+    #[test]
+    fn integer_target_placement_is_bounded() {
+        let limits = |integer_bits| crate::ValueLimits {
+            integer_bits,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+        };
+        let bounds = |integer_bits| crate::Bounds::new(limits(integer_bits), crate::Cancel::new());
+        let storage = |bytes| crate::StorageBudget::new(crate::StorageClass::Workspace, bytes);
+        let interval = IntegerInterval::spanning(
+            crate::Integer::from(-1_000_i64),
+            crate::Integer::from(1_000_i64),
+        );
+        let fit = (0..4096_u64)
+            .find(|bytes| {
+                InexactTarget::integer(&interval, &bounds(u64::MAX), &storage(*bytes)).is_ok()
+            })
+            .expect("a small budget fits");
+        let InexactTarget::Integer(placed) =
+            InexactTarget::integer(&interval, &bounds(u64::MAX), &storage(fit)).unwrap()
+        else {
+            panic!("an integer target");
+        };
+        assert_eq!(*placed, interval);
+        assert!(fit > 0);
+        assert!(matches!(
+            InexactTarget::integer(&interval, &bounds(u64::MAX), &storage(fit - 1)),
+            Err(crate::Stop::Physical(_))
+        ));
+        let bits = crate::Integer::from(1_000_i64).magnitude_bits();
+        assert!(InexactTarget::integer(&interval, &bounds(bits), &storage(fit)).is_ok());
+        assert!(matches!(
+            InexactTarget::integer(&interval, &bounds(bits - 1), &storage(fit)),
+            Err(crate::Stop::ValueLimit {
+                limit: crate::LimitKind::IntegerBits,
+                ..
+            })
+        ));
     }
 }

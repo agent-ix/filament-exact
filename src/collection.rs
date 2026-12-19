@@ -120,11 +120,26 @@ impl CardinalityBound {
 /// (QSpec FR-144-AC-13).
 ///
 /// An absent bound means unbounded, never "unspecified".
-#[derive(Debug, Eq)]
+#[derive(Eq)]
 pub struct CollectionType {
     kind: CollectionKind,
     element: ValueType,
     bound: Option<CardinalityBound>,
+    /// The measure of `element`, recorded when a `ValueType` constructor
+    /// forms the shared link; a hand-built link leaves it unset and is
+    /// measured by walking the descriptor.
+    measure: Option<crate::value::Measure>,
+}
+
+impl core::fmt::Debug for CollectionType {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("CollectionType")
+            .field("kind", &self.kind)
+            .field("element", &self.element)
+            .field("bound", &self.bound)
+            .finish()
+    }
 }
 
 impl CollectionType {
@@ -169,6 +184,7 @@ impl CollectionType {
             kind: self.kind,
             element: self.element.copy_funded(funding)?,
             bound: self.bound,
+            measure: self.measure,
         })
     }
 
@@ -201,7 +217,19 @@ impl CollectionType {
             kind,
             element,
             bound,
+            measure: None,
         }
+    }
+
+    /// Record the measure of the element descriptor for the shared link.
+    pub(crate) fn with_measure(mut self, measure: crate::value::Measure) -> Self {
+        self.measure = Some(measure);
+        self
+    }
+
+    /// The recorded measure of the element descriptor, if a constructor set it.
+    pub(crate) fn recorded_measure(&self) -> Option<&crate::value::Measure> {
+        self.measure.as_ref()
     }
 
     /// The kind.
@@ -228,6 +256,7 @@ impl CollectionType {
             kind,
             element,
             bound,
+            measure: _,
         } = self;
         (kind, element, bound)
     }
@@ -259,11 +288,24 @@ fn admits_element(collection_type: &CollectionType, value: &Value) -> bool {
 /// key type, the value type and the bound are equal, and bound presence is
 /// part of that identity, as for [`CollectionType`].
 #[cfg_attr(any(test, kani), derive(Clone))]
-#[derive(Debug, Eq)]
+#[derive(Eq)]
 pub struct MapType {
     key: ValueType,
     values: ValueType,
     bound: Option<CardinalityBound>,
+    /// The measure of `key` and `values`; see [`CollectionType`].
+    measure: Option<crate::value::Measure>,
+}
+
+impl core::fmt::Debug for MapType {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("MapType")
+            .field("key", &self.key)
+            .field("values", &self.values)
+            .field("bound", &self.bound)
+            .finish()
+    }
 }
 
 /// A completed map value with its admitted entries retained in input order.
@@ -271,6 +313,7 @@ pub struct MapValue {
     map_type: MapType,
     entries: Vec<(Value, Value)>,
     occ: Integer,
+    measure: crate::value::Measure,
     _storage: Option<crate::StorageLease>,
     drop_frame: Option<Box<crate::drop_queue::DropFrame<ValueChildren>>>,
 }
@@ -286,9 +329,8 @@ impl MapValue {
         &self.entries
     }
 
-    #[implements("FR-379-AC-8")]
-    pub(crate) fn entries_capacity(&self) -> usize {
-        self.entries.capacity()
+    pub(crate) fn measure(&self) -> &crate::value::Measure {
+        &self.measure
     }
 
     /// `occ` of the map.
@@ -303,6 +345,7 @@ impl MapValue {
             map_type,
             entries,
             occ,
+            measure: _,
             _storage: _,
             drop_frame: _,
         } = self;
@@ -347,6 +390,7 @@ impl MapType {
             key: self.key.checked_copy(bounds, storage)?,
             values: self.values.checked_copy(bounds, storage)?,
             bound: self.bound,
+            measure: None,
         })
     }
 }
@@ -356,6 +400,7 @@ impl MapType {
             key: self.key.clone(),
             values: self.values.clone(),
             bound: self.bound,
+            measure: self.measure,
         }
     }
 }
@@ -390,7 +435,23 @@ impl MapType {
         if !key.is_leaf() {
             return Err(NestedMapKey);
         }
-        Ok(Self { key, values, bound })
+        Ok(Self {
+            key,
+            values,
+            bound,
+            measure: None,
+        })
+    }
+
+    /// Record the measure of the key and value descriptors for the shared link.
+    pub(crate) fn with_measure(mut self, measure: crate::value::Measure) -> Self {
+        self.measure = Some(measure);
+        self
+    }
+
+    /// The recorded measure of the key and value descriptors, if set.
+    pub(crate) fn recorded_measure(&self) -> Option<&crate::value::Measure> {
+        self.measure.as_ref()
     }
 
     /// The key type.
@@ -413,7 +474,12 @@ impl MapType {
     /// layout. Destructured whole, so a new field is a compile error until
     /// `Debug` prints it.
     pub(crate) fn debug_fields(&self) -> (&ValueType, &ValueType, &Option<CardinalityBound>) {
-        let Self { key, values, bound } = self;
+        let Self {
+            key,
+            values,
+            bound,
+            measure: _,
+        } = self;
         (key, values, bound)
     }
 
@@ -537,11 +603,13 @@ fn from_admitted_map_funded<E>(
     )?;
 
     bounds.poll()?;
+    let measure = MapValue::measure_of(&map_type, &entries, entries.capacity(), &occ, funding)?;
     Ok(Value::Map(value_arc_funded(
         MapValue {
             map_type,
             entries,
             occ,
+            measure,
             _storage: lease,
             drop_frame: None,
         },
@@ -554,6 +622,7 @@ pub struct CollectionValue {
     collection_type: CollectionType,
     elements: Vec<Value>,
     occ: Integer,
+    measure: crate::value::Measure,
     _storage: Option<crate::StorageLease>,
     drop_frame: Option<Box<crate::drop_queue::DropFrame<ValueChildren>>>,
 }
@@ -571,6 +640,10 @@ impl CollectionValue {
     /// their position and do not carry an element value.
     pub fn elements(&self) -> &[Value] {
         &self.elements
+    }
+
+    pub(crate) fn measure(&self) -> &crate::value::Measure {
+        &self.measure
     }
 
     #[implements("FR-379-AC-8")]
@@ -592,6 +665,7 @@ impl CollectionValue {
             collection_type,
             elements,
             occ,
+            measure: _,
             _storage: _,
             drop_frame: _,
         } = self;
@@ -682,11 +756,19 @@ fn from_admitted_funded<E>(
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Value, crate::OperationError<E>> {
     let occ = elements_occ_funded(&elements, funding)?;
+    let measure = CollectionValue::measure_of(
+        &collection_type,
+        &elements,
+        elements.capacity(),
+        &occ,
+        funding,
+    )?;
     value_arc_funded(
         CollectionValue {
             collection_type,
             elements,
             occ,
+            measure,
             _storage: None,
             drop_frame: None,
         },
@@ -1113,11 +1195,19 @@ fn bound_and_retain_funded<E>(
         funding,
     )?;
     let collection_type = collection_type.copy_funded(funding)?;
+    let measure = CollectionValue::measure_of(
+        &collection_type,
+        &elements,
+        elements.capacity(),
+        &occ,
+        funding,
+    )?;
     Ok(Value::Collection(value_arc_funded(
         CollectionValue {
             collection_type,
             elements,
             occ,
+            measure,
             _storage: lease,
             drop_frame: None,
         },
