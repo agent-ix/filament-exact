@@ -577,11 +577,11 @@ mod tests {
         )
         .unwrap();
         assert!(!plan_pairs(&first, &bounded).unwrap());
-        assert!(ValueType::map_fixture(map_type.clone()).admits(&first));
+        assert!(ValueType::map_fixture(map_type.clone()).admits_fixture(&first));
         assert!(!ValueType::map_fixture(
             MapType::new(ValueType::String, ValueType::Boolean, None).unwrap()
         )
-        .admits(&first));
+        .admits_fixture(&first));
         let Value::Map(empty) = empty else {
             panic!("empty map constructor returns Value::Map");
         };
@@ -860,7 +860,7 @@ mod tests {
             &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
-        assert!(declared.admits(&one));
+        assert!(declared.admits_fixture(&one));
 
         let two = from_admitted_map(
             bounded_type.clone(),
@@ -890,7 +890,7 @@ mod tests {
             &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
-        assert!(!declared.admits(&two));
+        assert!(!declared.admits_fixture(&two));
 
         let unbounded = from_admitted_map(
             MapType::new(ValueType::String, ValueType::Integer, None).unwrap(),
@@ -911,7 +911,7 @@ mod tests {
             &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
-        assert!(!declared.admits(&unbounded));
+        assert!(!declared.admits_fixture(&unbounded));
 
         let wrong_values = from_admitted_map(
             bounded_type.clone(),
@@ -932,13 +932,13 @@ mod tests {
             &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
-        assert!(!declared.admits(&wrong_values));
+        assert!(!declared.admits_fixture(&wrong_values));
 
         let sequence = from_admitted(
             CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None),
             vec![Value::Integer(1_i64.into())],
         );
-        assert!(!declared.admits(&sequence));
+        assert!(!declared.admits_fixture(&sequence));
         let wrong_map_type = from_admitted_map(
             MapType::new(
                 ValueType::String,
@@ -963,7 +963,7 @@ mod tests {
             &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
-        assert!(!declared.admits(&wrong_map_type));
+        assert!(!declared.admits_fixture(&wrong_map_type));
         let map = from_admitted_map(
             bounded_type,
             vec![(Value::String("a".to_owned()), Value::Integer(1_i64.into()))],
@@ -989,7 +989,7 @@ mod tests {
                 ValueType::Integer,
                 None,
             ))
-            .admits(&map));
+            .admits_fixture(&map));
         }
     }
 

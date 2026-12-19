@@ -787,7 +787,7 @@ fn exact_paths_refuse_a_descendant_and_accept_the_declared_type() {
             })
         ))
     ));
-    assert!(!element.admits(&c100()));
+    assert!(!element.admits_fixture(&c100()));
     assert_eq!(
         OptionValue::present(element.clone(), c100()).unwrap_err(),
         ConstructionRefusal {
@@ -826,7 +826,7 @@ fn exact_paths_refuse_a_descendant_and_accept_the_declared_type() {
     )
     .completed()
     .is_some());
-    assert!(element.admits(&p100()));
+    assert!(element.admits_fixture(&p100()));
     assert!(OptionValue::present(element, p100()).is_ok());
     assert!(evaluate_record_fixture(
         &record_shape(),
@@ -866,11 +866,11 @@ fn collections_are_not_covariant_and_stored_collections_behave() {
             None,
         ))
     };
-    assert!(type_of(P).admits(&set_p));
-    assert!(!type_of(C).admits(&set_p));
+    assert!(type_of(P).admits_fixture(&set_p));
+    assert!(!type_of(C).admits_fixture(&set_p));
     let set_c = set_of(C, vec![c100()]);
-    assert!(type_of(C).admits(&set_c));
-    assert!(!type_of(P).admits(&set_c));
+    assert!(type_of(C).admits_fixture(&set_c));
+    assert!(!type_of(P).admits_fixture(&set_c));
 
     let cloned = set_p.clone();
     assert!(pairs(&cloned, &set_p).unwrap());

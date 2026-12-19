@@ -798,7 +798,7 @@ impl DecimalType {
 }
 
 /// Compare `value × 10^shift` with `bound` without materializing the power.
-pub(crate) fn compare_shifted(
+pub fn compare_shifted(
     value: &Integer,
     shift: u64,
     bound: &Integer,

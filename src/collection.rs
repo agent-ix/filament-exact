@@ -243,7 +243,7 @@ impl CollectionType {
 fn admits_element(collection_type: &CollectionType, value: &Value) -> bool {
     match value {
         Value::UnavailableSequenceOccurrence => collection_type.kind == CollectionKind::Sequence,
-        _ => collection_type.element.admits(value),
+        _ => collection_type.element.admits_fixture(value),
     }
 }
 
@@ -1372,7 +1372,7 @@ mod tests {
         let collection_type =
             CollectionType::new(CollectionKind::Sequence, ValueType::Integer, Some(bound));
         let unavailable = Value::unavailable_sequence_occurrence();
-        assert!(!ValueType::Integer.admits(&unavailable));
+        assert!(!ValueType::Integer.admits_fixture(&unavailable));
         let value = form_collection(
             &collection_type,
             vec![Value::Integer(Integer::one()), unavailable],
@@ -1390,7 +1390,7 @@ mod tests {
             [Value::Integer(_), Value::UnavailableSequenceOccurrence]
         ));
         assert_eq!(collection.occ(), &Integer::from(2_i64));
-        assert!(ValueType::collection_fixture(collection_type).admits(&value));
+        assert!(ValueType::collection_fixture(collection_type).admits_fixture(&value));
     }
 
     /// The marker is a sequence position, never a set member value.

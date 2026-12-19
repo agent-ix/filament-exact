@@ -96,9 +96,9 @@ fn union_construction_keeps_identity_positions_and_occurrences() {
     assert_eq!(rect.member().identifier(), "Rect");
     assert!(equal(&rect.payload()[0], &integer(2)));
     assert!(equal(&rect.payload()[1], &integer(3)));
-    assert!(ValueType::Composite(declaration()).admits(&nullary));
-    assert!(!ValueType::Composite(key(7)).admits(&nullary));
-    assert!(!ValueType::Integer.admits(&nullary));
+    assert!(ValueType::Composite(declaration()).admits_fixture(&nullary));
+    assert!(!ValueType::Composite(key(7)).admits_fixture(&nullary));
+    assert!(!ValueType::Integer.admits_fixture(&nullary));
 }
 
 #[trace("FR-379-AC-2")]
@@ -546,7 +546,7 @@ fn ten_thousand_union_levels_clone_compare_format_and_drop_on_small_stack() {
             assert_eq!(left.occ_fixture(), Integer::from(20_001_u64));
             assert!(equal(&left, &right));
             assert_eq!(compare_keys_fixture(&left, &right), Some(Ordering::Equal));
-            assert!(ValueType::Composite(declaration()).admits(&left));
+            assert!(ValueType::Composite(declaration()).admits_fixture(&left));
             let mut sink = Brackets::default();
             write!(&mut sink, "{left:?}").unwrap();
             assert!(sink.open >= 20_001);

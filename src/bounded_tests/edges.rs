@@ -1103,8 +1103,8 @@ fn caller_admitted_descendant_construction_keeps_distinct_semantics() {
     let p = composite(parent.clone());
     let c = composite(child.clone());
     let ty = ValueType::Composite(parent.clone());
-    assert!(!ty.checked_admits(&c, &bounds, &owner).unwrap());
-    assert!(ty.checked_admits(&p, &bounds, &owner).unwrap());
+    assert!(!ty.admits(&c, &bounds, &owner).unwrap());
+    assert!(ty.admits(&p, &bounds, &owner).unwrap());
     assert!(matches!(
         crate::OptionValue::construct(ty.clone(), Some(c.clone()), &bounds, &owner),
         Outcome::Stopped(Stop::Semantic(SemanticStop::Construction(_)))
@@ -1186,10 +1186,8 @@ fn caller_admitted_descendant_construction_keeps_distinct_semantics() {
         &owner,
     )
     .unwrap();
-    assert!(parent_type
-        .checked_admits(&stored, &bounds, &owner)
-        .unwrap());
-    assert!(!child_type.checked_admits(&stored, &bounds, &owner).unwrap());
+    assert!(parent_type.admits(&stored, &bounds, &owner).unwrap());
+    assert!(!child_type.admits(&stored, &bounds, &owner).unwrap());
     let copied = stored.checked_copy(&bounds, &owner).unwrap();
     assert_eq!(
         planned_equality(&stored, &copied, &bounds, &owner),

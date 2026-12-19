@@ -1135,7 +1135,7 @@ mod tests {
     fn only_the_clock_reference_type_admits_a_clock_reference() {
         let clock = val(u1(), A);
         let object_type = EffectiveId::fixture(6);
-        assert!(ValueType::ClockReference.admits(&clock));
+        assert!(ValueType::ClockReference.admits_fixture(&clock));
         for other in [
             ValueType::Reference(object_type.clone()),
             ValueType::String,
@@ -1143,7 +1143,7 @@ mod tests {
             ValueType::JsonObject,
             ValueType::Text(text_type()),
         ] {
-            assert!(!other.admits(&clock));
+            assert!(!other.admits_fixture(&clock));
         }
         let object = Value::Reference(ObjectReference::new(
             u1(),
@@ -1175,7 +1175,7 @@ mod tests {
             Value::Bytes(A.as_bytes().to_vec()),
             Value::JsonObject(json),
         ] {
-            assert!(!ValueType::ClockReference.admits(&other));
+            assert!(!ValueType::ClockReference.admits_fixture(&other));
         }
         assert_eq!(ValueType::ClockReference, ValueType::ClockReference);
         assert_ne!(ValueType::ClockReference, ValueType::JsonObject);
@@ -1187,7 +1187,7 @@ mod tests {
         let clock = val(u1(), A);
         let option =
             crate::OptionValue::from_admitted(ValueType::ClockReference, Some(clock.clone()));
-        assert!(ValueType::option_fixture(ValueType::ClockReference).admits(&option));
+        assert!(ValueType::option_fixture(ValueType::ClockReference).admits_fixture(&option));
 
         let sequence_type = CollectionType::new(
             CollectionKind::Sequence,
@@ -1195,7 +1195,7 @@ mod tests {
             Some(CardinalityBound::new(0, 3).unwrap()),
         );
         let sequence = from_admitted(sequence_type.clone(), vec![clock.clone()]);
-        assert!(ValueType::collection_fixture(sequence_type).admits(&sequence));
+        assert!(ValueType::collection_fixture(sequence_type).admits_fixture(&sequence));
 
         let values_type = MapType::new(ValueType::String, ValueType::ClockReference, None).unwrap();
         let by_string = from_admitted_map(
@@ -1217,7 +1217,7 @@ mod tests {
             &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
-        assert!(ValueType::map_fixture(values_type).admits(&by_string));
+        assert!(ValueType::map_fixture(values_type).admits_fixture(&by_string));
 
         let map_type = MapType::new(ValueType::ClockReference, ValueType::Integer, None)
             .expect("a clock reference is a leaf key type");
@@ -1241,7 +1241,7 @@ mod tests {
             &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
-        assert!(ValueType::map_fixture(map_type).admits(&map));
+        assert!(ValueType::map_fixture(map_type).admits_fixture(&map));
         let Value::Map(map) = map else {
             panic!("a map value");
         };

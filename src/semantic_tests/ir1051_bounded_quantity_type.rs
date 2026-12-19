@@ -373,21 +373,21 @@ fn admission_is_the_inclusive_range_check() {
     let u = unit(1);
     let closed = bounded(u.clone(), Some(0), Some(100));
     for magnitude in [0, 50, 100] {
-        assert!(closed.admits(&quantity_value(magnitude, u.clone())));
+        assert!(closed.admits_fixture(&quantity_value(magnitude, u.clone())));
     }
     for magnitude in [-1, 101] {
-        assert!(!closed.admits(&quantity_value(magnitude, u.clone())));
+        assert!(!closed.admits_fixture(&quantity_value(magnitude, u.clone())));
     }
     let from_one = bounded(u.clone(), Some(1), Some(100));
-    assert!(!from_one.admits(&Value::Quantity(amount(1, 2, u.clone()))));
-    assert!(from_one.admits(&Value::Quantity(amount(3, 2, u.clone()))));
+    assert!(!from_one.admits_fixture(&Value::Quantity(amount(1, 2, u.clone()))));
+    assert!(from_one.admits_fixture(&Value::Quantity(amount(3, 2, u.clone()))));
 
     let open_above = bounded(u.clone(), Some(0), None);
-    assert!(open_above.admits(&quantity_value(1_000_000, u.clone())));
-    assert!(!open_above.admits(&quantity_value(-1, u.clone())));
+    assert!(open_above.admits_fixture(&quantity_value(1_000_000, u.clone())));
+    assert!(!open_above.admits_fixture(&quantity_value(-1, u.clone())));
     let open_below = bounded(u.clone(), None, Some(100));
-    assert!(open_below.admits(&quantity_value(-1_000_000, u.clone())));
-    assert!(!open_below.admits(&quantity_value(101, u.clone())));
+    assert!(open_below.admits_fixture(&quantity_value(-1_000_000, u.clone())));
+    assert!(!open_below.admits_fixture(&quantity_value(101, u.clone())));
 }
 
 #[test]
@@ -401,10 +401,10 @@ fn admission_refuses_other_units_and_non_quantities_unlike_the_unbounded_type() 
         Value::Boolean(true),
         option_value(),
     ] {
-        assert!(!closed.admits(&value));
+        assert!(!closed.admits_fixture(&value));
     }
-    assert!(ValueType::Quantity(u.clone()).admits(&quantity_value(101, u.clone())));
-    assert!(!closed.admits(&quantity_value(101, u.clone())));
+    assert!(ValueType::Quantity(u.clone()).admits_fixture(&quantity_value(101, u.clone())));
+    assert!(!closed.admits_fixture(&quantity_value(101, u.clone())));
 }
 
 #[test]
@@ -448,7 +448,7 @@ fn an_inverted_type_is_a_valid_empty_type_that_keeps_both_bounds() {
     assert_eq!(inverted.max(), Some(&whole(3, u.clone())));
     let empty = ValueType::bounded_quantity_fixture(inverted);
     for magnitude in [2, 3, 4, 5, 100] {
-        assert!(!empty.admits(&quantity_value(magnitude, u.clone())));
+        assert!(!empty.admits_fixture(&quantity_value(magnitude, u.clone())));
     }
     for value in [
         quantity_value(4, other.clone()),
@@ -456,7 +456,7 @@ fn an_inverted_type_is_a_valid_empty_type_that_keeps_both_bounds() {
         Value::Boolean(true),
         option_value(),
     ] {
-        assert!(!empty.admits(&value));
+        assert!(!empty.admits_fixture(&value));
     }
 
     let same = bounded(u.clone(), Some(5), Some(3));

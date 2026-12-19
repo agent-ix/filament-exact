@@ -740,7 +740,7 @@ impl ValueType {
     }
 
     /// Evaluate exact type membership with operand and traversal admission.
-    pub fn checked_admits(
+    pub fn admits(
         &self,
         value: &Value,
         bounds: &Bounds,
@@ -771,7 +771,7 @@ impl ValueType {
     /// value is admitted by its exact declared `MapType`. A collection admits
     /// an unavailable occurrence marker only when its kind is `Sequence`.
     #[implements("FSpec-FR-144-AC-29", "FR-410-AC-4", "FR-418-AC-1")]
-    pub(crate) fn admits(&self, value: &Value) -> bool {
+    pub(crate) fn admits_fixture(&self, value: &Value) -> bool {
         crate::value_funding::permitting(|funding| self.admits_funded(value, funding))
     }
 
@@ -2738,7 +2738,7 @@ impl core::fmt::Debug for FieldExpression<'_> {
 /// guarantees is a member of `value_type`.
 fn admitted(value_type: &ValueType, outcome: Outcome<Value>) -> Result<Value, Stop> {
     let value = outcome.into_stop()?;
-    if value_type.admits(&value) {
+    if value_type.admits_fixture(&value) {
         Ok(value)
     } else {
         Err(Stop::Semantic(crate::SemanticStop::Refused(
@@ -3257,13 +3257,13 @@ mod tests {
     fn native_type_admission_has_no_alias() {
         let uuid = uuid("00112233-4455-6677-8899-aabbccddeeff");
         let timestamp = timestamp("1");
-        assert!(ValueType::Uuid.admits(&uuid));
-        assert!(ValueType::Timestamp.admits(&timestamp));
-        assert!(!ValueType::Uuid.admits(&timestamp));
-        assert!(!ValueType::Timestamp.admits(&uuid));
-        assert!(!ValueType::Integer.admits(&timestamp));
-        assert!(!ValueType::Uuid.admits(&Value::Integer(Integer::one())));
-        assert!(!ValueType::Timestamp.admits(&Value::Integer(Integer::one())));
+        assert!(ValueType::Uuid.admits_fixture(&uuid));
+        assert!(ValueType::Timestamp.admits_fixture(&timestamp));
+        assert!(!ValueType::Uuid.admits_fixture(&timestamp));
+        assert!(!ValueType::Timestamp.admits_fixture(&uuid));
+        assert!(!ValueType::Integer.admits_fixture(&timestamp));
+        assert!(!ValueType::Uuid.admits_fixture(&Value::Integer(Integer::one())));
+        assert!(!ValueType::Timestamp.admits_fixture(&Value::Integer(Integer::one())));
         let text_type =
             TextType::new(0, 10, crate::text::TextProfile::UnicodeScalars).expect("bounds");
         let text = crate::text::admit_text(
@@ -3275,18 +3275,18 @@ mod tests {
         .completed()
         .expect("admitted text");
         let text = Value::Text(text);
-        assert!(!ValueType::Uuid.admits(&text));
-        assert!(!ValueType::Timestamp.admits(&text));
-        assert!(ValueType::Text(text_type).admits(&text));
+        assert!(!ValueType::Uuid.admits_fixture(&text));
+        assert!(!ValueType::Timestamp.admits_fixture(&text));
+        assert!(ValueType::Text(text_type).admits_fixture(&text));
         let object_type = EffectiveId::fixture(6);
         let reference = Value::Reference(ObjectReference::new(
             crate::identity::UniverseId::fixture(5),
             object_type.clone(),
             crate::identity::ObjectId::new("o-1").expect("non-empty"),
         ));
-        assert!(!ValueType::Uuid.admits(&reference));
-        assert!(!ValueType::Timestamp.admits(&reference));
-        assert!(ValueType::Reference(object_type).admits(&reference));
+        assert!(!ValueType::Uuid.admits_fixture(&reference));
+        assert!(!ValueType::Timestamp.admits_fixture(&reference));
+        assert!(ValueType::Reference(object_type).admits_fixture(&reference));
     }
 
     /// FR-149-AC-23/24: Bytes and JsonObject are distinct admitted scalar kinds.
@@ -3316,12 +3316,12 @@ mod tests {
             .expect("valid JSON value"),
         );
 
-        assert!(ValueType::Bytes.admits(&bytes));
-        assert!(ValueType::JsonObject.admits(&json_object));
-        assert!(!ValueType::Bytes.admits(&json_object));
-        assert!(!ValueType::JsonObject.admits(&bytes));
-        assert!(!ValueType::String.admits(&bytes));
-        assert!(!ValueType::Bytes.admits(&Value::String("00ff".to_owned())));
+        assert!(ValueType::Bytes.admits_fixture(&bytes));
+        assert!(ValueType::JsonObject.admits_fixture(&json_object));
+        assert!(!ValueType::Bytes.admits_fixture(&json_object));
+        assert!(!ValueType::JsonObject.admits_fixture(&bytes));
+        assert!(!ValueType::String.admits_fixture(&bytes));
+        assert!(!ValueType::Bytes.admits_fixture(&Value::String("00ff".to_owned())));
         assert_eq!(ValueType::Bytes, ValueType::Bytes.clone());
         assert_ne!(ValueType::Bytes, ValueType::JsonObject);
         assert_eq!(bytes.occ_fixture(), Integer::one());
@@ -3345,9 +3345,9 @@ mod tests {
         .completed()
         .expect("NFC text admission normalizes its payload");
 
-        assert!(ValueType::String.admits(&value));
-        assert!(!ValueType::String.admits(&Value::Text(text.clone())));
-        assert!(!ValueType::Text(text_type).admits(&value));
+        assert!(ValueType::String.admits_fixture(&value));
+        assert!(!ValueType::String.admits_fixture(&Value::Text(text.clone())));
+        assert!(!ValueType::Text(text_type).admits_fixture(&value));
         assert_eq!(format!("{:?}", ValueType::String), "String");
         assert_eq!(format!("{:?}", value), format!("String({:?})", "e\u{301}"),);
         assert_eq!(text.retained(), "é");
@@ -3672,7 +3672,7 @@ mod tests {
             ),
         ];
         for (value_type, value, expected_occ, _expected_charges) in controls {
-            assert!(value_type.admits(&value));
+            assert!(value_type.admits_fixture(&value));
             assert_eq!(value.occ_fixture(), expected_occ);
             assert_eq!(
                 crate::key::compare_keys_fixture(&value, &value),
@@ -3761,8 +3761,8 @@ mod tests {
     /// a value of another kind.
     #[test]
     fn admits_checks_the_matching_variant_only() {
-        assert!(ValueType::Boolean.admits(&Value::Boolean(true)));
-        assert!(!ValueType::Boolean.admits(&Value::Integer(Integer::one())));
+        assert!(ValueType::Boolean.admits_fixture(&Value::Boolean(true)));
+        assert!(!ValueType::Boolean.admits_fixture(&Value::Integer(Integer::one())));
     }
 
     /// TC-297 (FR-089-AC-6): kernel `admits` refuses every population pair;
@@ -3770,9 +3770,8 @@ mod tests {
     #[trace("TC-297", "FR-089-AC-6")]
     #[test]
     fn admits_refuses_a_population_pair() {
-        assert!(
-            !ValueType::Population(Some(5)).admits(&Value::Population(PopulationId::fixture(1)))
-        );
+        assert!(!ValueType::Population(Some(5))
+            .admits_fixture(&Value::Population(PopulationId::fixture(1))));
     }
 
     /// an `Enum` shape admits a `Value::Enum` of a variant it
@@ -3787,9 +3786,9 @@ mod tests {
         let in_shape = VariantId::new(NodeKey::fixture(1), "Case").unwrap();
         let out_of_shape = VariantId::new(NodeKey::fixture(2), "Case").unwrap();
         let shape = ValueType::Enum(EnumShape::new(false, [in_shape.clone()]));
-        assert!(shape.admits(&Value::Enum(EnumMember::new(in_shape.clone(), 0))));
-        assert!(!shape.admits(&Value::Enum(EnumMember::new(out_of_shape, 0))));
-        assert!(!ValueType::Boolean.admits(&Value::Enum(EnumMember::new(in_shape, 0))));
+        assert!(shape.admits_fixture(&Value::Enum(EnumMember::new(in_shape.clone(), 0))));
+        assert!(!shape.admits_fixture(&Value::Enum(EnumMember::new(out_of_shape, 0))));
+        assert!(!ValueType::Boolean.admits_fixture(&Value::Enum(EnumMember::new(in_shape, 0))));
     }
 
     /// A well-formed variant paired with the *wrong*
@@ -3805,10 +3804,10 @@ mod tests {
         let first = VariantId::fixture(1);
         let second = VariantId::fixture(2);
         let shape = ValueType::Enum(EnumShape::new(true, [first.clone(), second.clone()]));
-        assert!(shape.admits(&Value::Enum(EnumMember::new(first.clone(), 0))));
-        assert!(shape.admits(&Value::Enum(EnumMember::new(second.clone(), 1))));
-        assert!(!shape.admits(&Value::Enum(EnumMember::new(first, 1))));
-        assert!(!shape.admits(&Value::Enum(EnumMember::new(second, 0))));
+        assert!(shape.admits_fixture(&Value::Enum(EnumMember::new(first.clone(), 0))));
+        assert!(shape.admits_fixture(&Value::Enum(EnumMember::new(second.clone(), 1))));
+        assert!(!shape.admits_fixture(&Value::Enum(EnumMember::new(first, 1))));
+        assert!(!shape.admits_fixture(&Value::Enum(EnumMember::new(second, 0))));
     }
 
     /// The shape's own rank lookup is exactly the variant's index in
@@ -4319,8 +4318,8 @@ mod tests {
     fn a_deep_value_is_admitted_on_a_small_stack() {
         on_small_stack(|| {
             let (node_type, value) = deep_value();
-            assert!(node_type.admits(&value));
-            assert!(!ValueType::Boolean.admits(&value));
+            assert!(node_type.admits_fixture(&value));
+            assert!(!ValueType::Boolean.admits_fixture(&value));
         });
     }
 
@@ -4456,7 +4455,7 @@ mod tests {
         on_small_stack(|| {
             use core::hash::{Hash, Hasher};
             let (value_type, value) = deep_typed_value(DEEP);
-            assert!(value_type.admits(&value));
+            assert!(value_type.admits_fixture(&value));
             assert!(type_nodes(&value) <= 2 * DEEP);
 
             let clone = value_type.clone();

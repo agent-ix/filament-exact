@@ -84,12 +84,39 @@ pub const MAX_NODE_ORDINAL: u64 = 9_007_199_254_740_991;
 /// Whether `text` is `^[A-Za-z_][A-Za-z0-9_]*$`: the one definition of this
 /// character class, which every identifier-shaped field and [`Identifier`]
 /// validate against.
-pub(crate) fn is_identifier(text: &str) -> bool {
+pub(crate) fn is_identifier_fixture(text: &str) -> bool {
     let mut bytes = text.bytes();
     bytes
         .next()
         .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+/// Test the exact lexical identifier class under the caller's bounds and cancellation.
+pub fn is_identifier(
+    text: &str,
+    bounds: &crate::Bounds,
+    _storage: &crate::StorageBudget,
+) -> Result<bool, crate::Stop> {
+    bounds.poll()?;
+    bounds.check(
+        crate::LimitKind::TextInputBytes,
+        crate::length_amount(text.len()),
+    )?;
+    let mut bytes = text.bytes();
+    if !bytes
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
+    {
+        return Ok(false);
+    }
+    for byte in bytes {
+        bounds.poll()?;
+        if !byte.is_ascii_alphanumeric() && byte != b'_' {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// An identifier-shaped name segment (`^[A-Za-z_][A-Za-z0-9_]*$`). An
@@ -108,7 +135,7 @@ impl Identifier {
     /// `^[A-Za-z_][A-Za-z0-9_]*$`.
     pub(crate) fn new(value: impl Into<String>) -> Result<Self, InvalidIdentifier> {
         let value = value.into();
-        if is_identifier(&value) {
+        if is_identifier_fixture(&value) {
             Ok(Self(crate::StorageBox::new(value)))
         } else {
             Err(InvalidIdentifier)
@@ -121,27 +148,10 @@ impl Identifier {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        bounds.poll()?;
-        bounds.check(
-            crate::LimitKind::TextInputBytes,
-            crate::length_amount(value.len()),
-        )?;
-        let mut chars = value.bytes();
-        let valid = chars
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_');
-        if !valid {
+        if !is_identifier(&value, bounds, storage)? {
             return Err(crate::Stop::Semantic(
                 crate::SemanticStop::InvalidIdentifier,
             ));
-        }
-        for c in chars {
-            bounds.poll()?;
-            if !c.is_ascii_alphanumeric() && c != b'_' {
-                return Err(crate::Stop::Semantic(
-                    crate::SemanticStop::InvalidIdentifier,
-                ));
-            }
         }
         crate::value_funding::bounded(bounds, storage, |context| {
             crate::scalar_funding::split(
