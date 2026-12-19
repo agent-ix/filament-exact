@@ -19,7 +19,7 @@ use ix_trace_rs::implements;
 use crate::identity_copy::{array_bytes, retype, IdentityCopyError};
 
 /// A rank table failed at the caller's policy or at a native reservation.
-pub type RankError<PolicyRefusal> = IdentityCopyError<PolicyRefusal>;
+pub(crate) type RankError<PolicyRefusal> = IdentityCopyError<PolicyRefusal>;
 
 /// The storage a rank-table reservation grows.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -30,6 +30,10 @@ pub enum RankReservation {
     Addresses,
     /// The traversal worklist of nodes waiting for their nested nodes.
     Worklist,
+    Poll,
+    ReleaseEntries,
+    ReleaseAddresses,
+    ReleaseWorklist,
 }
 
 /// One reservation a rank table is about to make.
@@ -118,6 +122,7 @@ pub struct NodeRankTable<'k, N: ?Sized> {
     root: Index,
     address_root: Index,
     head: Index,
+    _storage: Option<crate::StorageLease>,
 }
 
 /// A dense rank, usable only with the table view that produced it.
@@ -176,7 +181,7 @@ pub struct NodeRanks<'r, 't, N: ?Sized> {
 /// assert_eq!(indices, [0, 1, 2]);
 /// ```
 #[implements("FR-389-AC-16")]
-pub fn with_node_ranks<'k, N, P, E, R>(
+pub(crate) fn with_node_ranks<'k, N, P, E, R>(
     inputs: impl IntoIterator<Item = &'k N>,
     capacity: usize,
     policy: &mut P,
@@ -196,7 +201,7 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
     /// reservation's kind and minimum additional bytes before it is made; its
     /// refusal is returned unchanged, and no table is built.
     #[implements("FR-389-AC-16")]
-    pub fn build<P, E>(
+    pub(crate) fn build<P, E>(
         inputs: impl IntoIterator<Item = &'k N>,
         capacity: usize,
         policy: &mut P,
@@ -230,7 +235,7 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
     /// no identity equals it. Only the probe's nodes whose storage is not in
     /// the table are visited; `policy` sees each reservation first.
     #[implements("FR-389-AC-16")]
-    pub fn rank_probe_index<P, E>(
+    pub(crate) fn rank_probe_index<P, E>(
         &self,
         probe: &N,
         policy: &mut P,
@@ -280,7 +285,7 @@ impl<'t, N: RankedNode + ?Sized> NodeRanks<'_, 't, N> {
     /// The rank of the table identity equal to `probe`, or `None` when no
     /// identity equals it. See [`NodeRankTable::rank_probe_index`].
     #[implements("FR-389-AC-17")]
-    pub fn rank_probe<P, E>(
+    pub(crate) fn rank_probe<P, E>(
         &self,
         probe: &N,
         policy: &mut P,
@@ -344,12 +349,39 @@ fn work(steps: usize) {
 }
 
 /// Compare two strings, counting the bytes a comparison may read.
-fn compare_text(left: &str, right: &str) -> Ordering {
+fn compare_text(left: &str, right: &str, poll: &mut impl FnMut() -> bool) -> Option<Ordering> {
     work(left.len().min(right.len()));
-    left.cmp(right)
+    for (a, b) in left.bytes().zip(right.bytes()) {
+        if !poll() {
+            return None;
+        }
+        let order = a.cmp(&b);
+        if order.is_ne() {
+            return Some(order);
+        }
+    }
+    Some(left.len().cmp(&right.len()))
 }
 
-/// Reserve `additional` items in `list`, presenting the request first.
+fn checkpoint<E>(
+    policy: &mut impl FnMut(RankRequest) -> Result<(), E>,
+) -> Result<(), RankError<E>> {
+    policy(RankRequest {
+        kind: RankReservation::Poll,
+        bytes: 0,
+    })
+    .map_err(IdentityCopyError::Policy)
+}
+
+fn release_kind(kind: RankReservation) -> RankReservation {
+    match kind {
+        RankReservation::Entries => RankReservation::ReleaseEntries,
+        RankReservation::Addresses => RankReservation::ReleaseAddresses,
+        RankReservation::Worklist => RankReservation::ReleaseWorklist,
+        _ => unreachable!("allocation kind"),
+    }
+}
+
 #[implements("FR-389-AC-16")]
 fn reserve<T, E>(
     list: &mut Vec<T>,
@@ -358,16 +390,33 @@ fn reserve<T, E>(
     policy: &mut impl FnMut(RankRequest) -> Result<(), E>,
     native: &mut impl FnMut(usize) -> bool,
 ) -> Result<(), RankError<E>> {
-    let bytes = array_bytes::<T>(additional).map_err(retype)?;
+    checkpoint(policy)?;
+    let capacity = list.len().checked_add(additional).ok_or_else(too_many)?;
+    let bytes = array_bytes::<T>(capacity).map_err(retype)?;
+    let old_bytes = array_bytes::<T>(list.capacity()).map_err(retype)?;
     policy(RankRequest { kind, bytes }).map_err(IdentityCopyError::Policy)?;
     if !native(bytes) {
         return Err(IdentityCopyError::Allocation { requested: bytes });
     }
-    list.try_reserve_exact(additional)
-        .map_err(|_| IdentityCopyError::Allocation { requested: bytes })
+    let mut replacement = Vec::new();
+    replacement
+        .try_reserve_exact(capacity)
+        .map_err(|_| IdentityCopyError::Allocation { requested: bytes })?;
+    for item in core::mem::take(list) {
+        checkpoint(policy)?;
+        replacement.push(item);
+    }
+    *list = replacement;
+    if old_bytes != 0 {
+        policy(RankRequest {
+            kind: release_kind(kind),
+            bytes: old_bytes,
+        })
+        .map_err(IdentityCopyError::Policy)?;
+    }
+    Ok(())
 }
 
-/// Push `item`, doubling the reservation from four when the list is full.
 fn push<T, E>(
     list: &mut Vec<T>,
     kind: RankReservation,
@@ -375,6 +424,7 @@ fn push<T, E>(
     policy: &mut impl FnMut(RankRequest) -> Result<(), E>,
     native: &mut impl FnMut(usize) -> bool,
 ) -> Result<(), RankError<E>> {
+    checkpoint(policy)?;
     if list.len() == list.capacity() {
         let additional = list.capacity().max(MINIMUM_CAPACITY);
         reserve(list, kind, additional, policy, native)?;
@@ -612,12 +662,33 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
         policy: &mut impl FnMut(RankRequest) -> Result<(), E>,
         native: &mut impl FnMut(usize) -> bool,
     ) -> Result<Self, RankError<E>> {
+        Self::build_controlled(
+            inputs,
+            capacity,
+            &mut |request| match request.kind {
+                RankReservation::Poll
+                | RankReservation::ReleaseEntries
+                | RankReservation::ReleaseAddresses
+                | RankReservation::ReleaseWorklist => Ok(()),
+                _ => policy(request),
+            },
+            native,
+        )
+    }
+
+    fn build_controlled<E>(
+        inputs: impl IntoIterator<Item = &'k N>,
+        capacity: usize,
+        policy: &mut impl FnMut(RankRequest) -> Result<(), E>,
+        native: &mut impl FnMut(usize) -> bool,
+    ) -> Result<Self, RankError<E>> {
         let mut table = Self {
             entries: Vec::new(),
             addresses: Vec::new(),
             root: NONE,
             address_root: NONE,
             head: NONE,
+            _storage: None,
         };
         // At most 2³² − 1 records: a capacity that does not fit an index.
         if Index::try_from(capacity).is_err() {
@@ -641,6 +712,7 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
         }
         let mut pending: Vec<(&'k N, bool)> = Vec::new();
         for input in inputs {
+            checkpoint(policy)?;
             if table.find(input).is_some() {
                 continue;
             }
@@ -652,6 +724,7 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
                 native,
             )?;
             while let Some((node, finish)) = pending.pop() {
+                checkpoint(policy)?;
                 if table.find(node).is_some() {
                     continue;
                 }
@@ -675,6 +748,7 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
                     native,
                 )?;
                 for segment in node.segments() {
+                    checkpoint(policy)?;
                     work(1);
                     if let RankedSegment::Child(child) = segment {
                         if table.find(child).is_none() {
@@ -693,6 +767,7 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
         // Dense ranks replace the labels; they keep the same order.
         let (mut index, mut rank) = (table.head, 0);
         while index != NONE {
+            checkpoint(policy)?;
             work(1);
             let entry = &mut table.entries[at(index)];
             entry.label = rank;
@@ -720,15 +795,22 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
         node: &N,
         index: Index,
         resolve: &impl Fn(&N) -> Option<u64>,
+        poll: &mut impl FnMut() -> bool,
     ) -> Option<Ordering> {
+        if !poll() {
+            return None;
+        }
         work(1);
         let other = self.entries[at(index)].node;
-        let package = compare_text(node.package(), other.package());
+        let package = compare_text(node.package(), other.package(), poll)?;
         if package.is_ne() {
             return Some(package);
         }
         let (mut left, mut right) = (node.segments(), other.segments());
         loop {
+            if !poll() {
+                return None;
+            }
             work(1);
             let order = match (left.next(), right.next()) {
                 (None, None) => return Some(node.ordinal().cmp(&other.ordinal())),
@@ -746,7 +828,14 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
                             text: y,
                             number: n,
                         },
-                    ) => a.cmp(&b).then_with(|| compare_text(x, y)).then(m.cmp(&n)),
+                    ) => {
+                        let kind = a.cmp(&b);
+                        if kind.is_ne() {
+                            kind
+                        } else {
+                            compare_text(x, y, poll)?.then(m.cmp(&n))
+                        }
+                    }
                     (RankedSegment::Leaf { kind, .. }, RankedSegment::Child(_)) => {
                         kind.cmp(&N::CHILD_KIND).then(Ordering::Less)
                     }
@@ -771,6 +860,7 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
         &self,
         node: &N,
         resolve: &impl Fn(&N) -> Option<u64>,
+        poll: &mut impl FnMut() -> bool,
     ) -> Option<Result<Index, Slot>> {
         let mut slot = Slot {
             path: Path::new(),
@@ -779,7 +869,7 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
         };
         let mut index = self.root;
         while index != NONE {
-            let left = match self.compare(node, index, resolve)? {
+            let left = match self.compare(node, index, resolve, poll)? {
                 Ordering::Equal => return Some(Ok(index)),
                 Ordering::Less => {
                     slot.next = index;
@@ -805,9 +895,22 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
         policy: &mut impl FnMut(RankRequest) -> Result<(), E>,
         native: &mut impl FnMut(usize) -> bool,
     ) -> Result<Index, RankError<E>> {
-        let found = self
-            .search(node, &|child| self.label_of(child))
-            .expect("a node enters the table after its nested nodes");
+        let mut failure = None;
+        let found = self.search(
+            node,
+            &|child| self.label_of(child),
+            &mut || match checkpoint(policy) {
+                Ok(()) => true,
+                Err(error) => {
+                    failure = Some(error);
+                    false
+                }
+            },
+        );
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        let found = found.expect("a node enters the table after its nested nodes");
         let slot = match found {
             Ok(entry) => return Ok(entry),
             Err(slot) => slot,
@@ -834,7 +937,18 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
         if slot.next != NONE {
             self.entries[at(slot.next)].previous = entry;
         }
-        if self.label(entry).is_none() {
+        let mut failure = None;
+        let labelled = self.label(entry, &mut || match checkpoint(policy) {
+            Ok(()) => true,
+            Err(error) => {
+                failure = Some(error);
+                false
+            }
+        });
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        if labelled.is_none() {
             return Err(too_many());
         }
         attach(&mut self.entries, &mut self.root, &slot.path, entry);
@@ -845,7 +959,7 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
     /// the labels of the smallest sparse enclosing range when they touch.
     /// `None` when the label space is exhausted.
     #[implements("FR-389-AC-16")]
-    fn label(&mut self, entry: Index) -> Option<()> {
+    fn label(&mut self, entry: Index, poll: &mut impl FnMut() -> bool) -> Option<()> {
         let previous = self.entries[at(entry)].previous;
         let next = self.entries[at(entry)].next;
         let low = if previous == NONE {
@@ -867,11 +981,17 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
         // in 32.32 fixed point.
         let mut density: u128 = 1 << 32;
         for bits in 1..=63_u32 {
+            if !poll() {
+                return None;
+            }
             density = density * 8 / 5;
             let size = 1_u64 << bits;
             let base = low & !(size - 1);
             let (start, end) = (base.max(1), base + size);
             loop {
+                if !poll() {
+                    return None;
+                }
                 let before = self.entries[at(first)].previous;
                 if before == NONE || self.entries[at(before)].label < start {
                     break;
@@ -881,6 +1001,9 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
                 count += 1;
             }
             loop {
+                if !poll() {
+                    return None;
+                }
                 let after = self.entries[at(last)].next;
                 if after == NONE || self.entries[at(after)].label >= end {
                     break;
@@ -894,6 +1017,9 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
                 let spacing = span / count;
                 let (mut index, mut label) = (first, start);
                 loop {
+                    if !poll() {
+                        return None;
+                    }
                     work(1);
                     self.entries[at(index)].label = label;
                     if index == last {
@@ -930,6 +1056,7 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
             native,
         )?;
         while let Some((node, finish)) = pending.pop() {
+            checkpoint(policy)?;
             let here = address(node);
             if self.find(node).is_some() || find_address(&local, local_root, here).is_some() {
                 continue;
@@ -943,7 +1070,18 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
                     };
                     Some(self.entries[at(entry)].label)
                 };
-                let entry = match self.search(node, &resolve) {
+                let mut failure = None;
+                let found = self.search(node, &resolve, &mut || match checkpoint(policy) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        failure = Some(error);
+                        false
+                    }
+                });
+                if let Some(error) = failure {
+                    return Err(error);
+                }
+                let entry = match found {
                     Some(Ok(entry)) => entry,
                     Some(Err(_)) | None => NONE,
                 };
@@ -958,6 +1096,7 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
                 native,
             )?;
             for segment in node.segments() {
+                checkpoint(policy)?;
                 work(1);
                 if let RankedSegment::Child(child) = segment {
                     if self.find(child).is_none()
@@ -984,13 +1123,145 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
         native: &mut impl FnMut(usize) -> bool,
     ) -> Result<Option<usize>, RankError<E>> {
         Ok(self
-            .probe(probe, policy, native)?
+            .probe(
+                probe,
+                &mut |request| match request.kind {
+                    RankReservation::Poll
+                    | RankReservation::ReleaseEntries
+                    | RankReservation::ReleaseAddresses
+                    | RankReservation::ReleaseWorklist => Ok(()),
+                    _ => policy(request),
+                },
+                native,
+            )?
             .map(|entry| self.rank_of(entry)))
     }
 
     fn rank_of(&self, entry: Index) -> usize {
         // Ranks are below `MAX_NODES`, so they fit `usize` on every target.
         self.entries[at(entry)].label as usize
+    }
+}
+
+struct RankStorage<'a> {
+    bounds: &'a crate::Bounds,
+    storage: &'a crate::StorageBudget,
+    leases: [Option<crate::StorageLease>; 3],
+}
+impl<'a> RankStorage<'a> {
+    fn new(bounds: &'a crate::Bounds, storage: &'a crate::StorageBudget) -> Self {
+        Self {
+            bounds,
+            storage,
+            leases: [None, None, None],
+        }
+    }
+    fn apply(&mut self, request: RankRequest) -> Result<(), crate::Stop> {
+        self.bounds.poll()?;
+        let (index, release) = match request.kind {
+            RankReservation::Entries => (0, false),
+            RankReservation::Addresses => (1, false),
+            RankReservation::Worklist => (2, false),
+            RankReservation::ReleaseEntries => (0, true),
+            RankReservation::ReleaseAddresses => (1, true),
+            RankReservation::ReleaseWorklist => (2, true),
+            RankReservation::Poll => return Ok(()),
+        };
+        let bytes = crate::length_amount(request.bytes);
+        if release {
+            let lease = self.leases[index]
+                .as_mut()
+                .expect("released rank block was admitted");
+            return lease.resize(lease.bytes() - bytes);
+        }
+        let next = self.storage.reserve(bytes)?;
+        match self.leases[index].as_mut() {
+            Some(existing) => existing.merge(next).expect("same rank owner"),
+            None => self.leases[index] = Some(next),
+        }
+        Ok(())
+    }
+    fn retained(&mut self) -> Option<crate::StorageLease> {
+        let mut entries = self.leases[0].take();
+        if let Some(addresses) = self.leases[1].take() {
+            match entries.as_mut() {
+                Some(existing) => existing.merge(addresses).expect("same rank owner"),
+                None => entries = Some(addresses),
+            }
+        }
+        entries
+    }
+}
+
+fn rank_stop(error: RankError<crate::Stop>) -> crate::Stop {
+    match error {
+        IdentityCopyError::Policy(stop) => stop,
+        IdentityCopyError::Cancelled(cause) => crate::Stop::Cancelled { cause },
+        IdentityCopyError::Storage(cause) => crate::Stop::Physical(cause),
+        IdentityCopyError::Allocation { requested } => {
+            crate::Stop::Physical(crate::PhysicalStop::Allocation {
+                requested_bytes: requested,
+            })
+        }
+        IdentityCopyError::Capacity { requested } => {
+            crate::Stop::Physical(crate::PhysicalStop::Capacity {
+                requested: crate::Needed::from_size(requested as u128),
+            })
+        }
+    }
+}
+
+impl<'k> NodeRankTable<'k, crate::NodeKey> {
+    /// Rank pointer-distinct reachable structural nodes under live storage and cancellation.
+    pub fn build_bounded(
+        inputs: &[&'k crate::NodeKey],
+        capacity: usize,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        bounds.poll()?;
+        let mut owner = RankStorage::new(bounds, storage);
+        let mut result = Self::build_controlled(
+            inputs.iter().copied(),
+            capacity,
+            &mut |request| owner.apply(request),
+            &mut |_| true,
+        )
+        .map_err(rank_stop)?;
+        result._storage = owner.retained();
+        Ok(result)
+    }
+    /// Find the dense rank of an independently built probe, with temporary traversal storage.
+    pub fn rank_probe_bounded(
+        &self,
+        probe: &crate::NodeKey,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Option<usize>, crate::Stop> {
+        bounds.poll()?;
+        let mut owner = RankStorage::new(bounds, storage);
+        self.probe(probe, &mut |request| owner.apply(request), &mut |_| true)
+            .map(|index| index.map(|index| self.rank_of(index)))
+            .map_err(rank_stop)
+    }
+}
+
+impl<'t> NodeRanks<'_, 't, crate::NodeKey> {
+    /// Find a probe's rank in this branded scope using a bounded owner.
+    pub fn rank_probe_bounded(
+        &self,
+        probe: &crate::NodeKey,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Option<Rank<'t>>, crate::Stop> {
+        self.table
+            .rank_probe_bounded(probe, bounds, storage)
+            .map(|index| {
+                index.map(|index| Rank {
+                    index,
+                    brand: PhantomData,
+                })
+            })
     }
 }
 
@@ -1005,6 +1276,93 @@ mod tests {
 
     use super::*;
     use crate::node::{construction_probe, NodeKey, PathSegment};
+
+    #[test]
+    #[trace("FR-389-AC-16", "FR-389-AC-17", "FR-418-AC-15", "FR-421-AC-1")]
+    fn bounded_rank_storage_and_cancellation() {
+        use std::sync::{
+            atomic::{AtomicU64, Ordering as AtomicOrdering},
+            Arc, OnceLock,
+        };
+        let package = "a".repeat(2048);
+        let first = key(&package, vec![text("a")], 0);
+        let second = key(&package, vec![text("b")], 0);
+        let equal = key(&package, vec![text("a")], 0);
+        let missing = key(&package, vec![text("c")], 0);
+        let limits = crate::ValueLimits {
+            integer_bits: 64,
+            decimal_digits: 64,
+            scale_expansion: 64,
+            text_input_bytes: 4096,
+            text_scalars: 4096,
+            normalized_scalars: 4096,
+            unit_edges: 64,
+            value_occurrences: 3,
+        };
+        let owner = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
+        let peak = Arc::new(AtomicU64::new(0));
+        let measured = peak.clone();
+        let measured_owner = owner.clone();
+        let bounds = crate::Bounds::new(
+            limits,
+            crate::Cancel::observing(move || {
+                measured.fetch_max(measured_owner.live(), AtomicOrdering::Relaxed);
+            }),
+        );
+        let roots = [&second, &first];
+        let table = NodeRankTable::build_bounded(&roots, 2, &bounds, &owner).unwrap();
+        assert_eq!(table.rank_index(&first), Some(0));
+        assert_eq!(table.rank_index(&second), Some(1));
+        let maximum = peak.load(AtomicOrdering::Relaxed).max(owner.live());
+        assert!(maximum > 0);
+        let probe_owner = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
+        assert_eq!(
+            table
+                .rank_probe_bounded(&equal, &bounds, &probe_owner)
+                .unwrap(),
+            Some(0)
+        );
+        assert_eq!(
+            table
+                .rank_probe_bounded(&missing, &bounds, &probe_owner)
+                .unwrap(),
+            None
+        );
+        assert_eq!(probe_owner.live(), 0);
+        drop(table);
+        assert_eq!(owner.live(), 0);
+        let exact = crate::StorageBudget::new(crate::StorageClass::Workspace, maximum);
+        let ordinary = crate::Bounds::new(limits, crate::Cancel::new());
+        drop(NodeRankTable::build_bounded(&roots, 2, &ordinary, &exact).unwrap());
+        assert_eq!(exact.live(), 0);
+        let short = crate::StorageBudget::new(crate::StorageClass::Workspace, maximum - 1);
+        assert!(matches!(
+            NodeRankTable::build_bounded(&roots, 2, &ordinary, &short),
+            Err(crate::Stop::Physical(
+                crate::PhysicalStop::WorkspaceLimit { .. }
+            ))
+        ));
+        assert_eq!(short.live(), 0);
+        work_probe::reset();
+        let slot = Arc::new(OnceLock::<crate::Cancel>::new());
+        let observed = slot.clone();
+        let cancel = crate::Cancel::observing(move || {
+            if work_probe::snapshot() > 100 {
+                observed
+                    .get()
+                    .unwrap()
+                    .cancel(crate::CancelCause::Requested);
+            }
+        });
+        slot.set(cancel.clone()).unwrap();
+        assert!(matches!(
+            NodeRankTable::build_bounded(&roots, 2, &crate::Bounds::new(limits, cancel), &owner),
+            Err(crate::Stop::Cancelled {
+                cause: crate::CancelCause::Requested
+            })
+        ));
+        assert_eq!(owner.live(), 0);
+    }
 
     /// The constant of FR-389-AC-16's linear work bound in the counted units
     /// described in TC-967.

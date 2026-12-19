@@ -228,46 +228,76 @@ fn poll_gap_on_new_routes_at_explicit_fixture_limits() {
 #[test]
 #[trace("TC-969", "FR-421-AC-1", "FR-421-AC-2")]
 fn cancellation_inside_limb_copy_add_gcd_and_sort() {
+    use crate::integer::reserved::phase_probe::{self, Phase};
     use crate::reservation::BoundedReservation;
     use crate::value_funding::Funding;
     use core::convert::Infallible;
-    let large: Integer = "12345678901234567891".repeat(100).parse().unwrap();
-    let other: Integer = "98765432109876543213".repeat(100).parse().unwrap();
+    let large: Integer = "12345678901234567891".repeat(400).parse().unwrap();
+    let other: Integer = "98765432109876543213".repeat(400).parse().unwrap();
     let owner = storage();
     for cause in [CancelCause::Deadline, CancelCause::Requested] {
-        let check = |result: Result<Integer, Stop>| {
-            assert_eq!(result, Err(Stop::Cancelled { cause }));
+        for phase in [Phase::Copy, Phase::Add, Phase::Gcd] {
+            phase_probe::reset();
+            let slot = Arc::new(std::sync::OnceLock::<Cancel>::new());
+            let observed = slot.clone();
+            let cancel = Cancel::observing(move || {
+                if phase_probe::count(phase) == 2 {
+                    observed.get().unwrap().cancel(cause);
+                }
+            });
+            slot.set(cancel.clone()).unwrap();
+            let bounds = Bounds::new(limits(), cancel);
+            let mut reservation = BoundedReservation::new(&bounds, &owner);
+            let result = match phase {
+                Phase::Copy => large.copy_reserved(&mut reservation),
+                Phase::Add => large.add_reserved(&other, &mut reservation),
+                Phase::Gcd => large.gcd_reserved(&other, &mut reservation),
+            };
+            assert_eq!(reservation.finish(result), Err(Stop::Cancelled { cause }));
+            assert_eq!(phase_probe::count(phase), 2);
+            drop(reservation);
             assert_eq!(owner.live(), 0);
-        };
-        {
-            let (bounds, _handle) = cancelling(50, cause);
-            let mut reservation = BoundedReservation::new(&bounds, &owner);
-            let result = large.copy_reserved(&mut reservation);
-            check(reservation.finish(result));
         }
-        {
-            let (bounds, _handle) = cancelling(50, cause);
-            let mut reservation = BoundedReservation::new(&bounds, &owner);
-            let result = large.add_reserved(&other, &mut reservation);
-            check(reservation.finish(result));
-        }
-        {
-            let (bounds, _handle) = cancelling(50, cause);
-            let mut reservation = BoundedReservation::new(&bounds, &owner);
-            let result = large.gcd_reserved(&other, &mut reservation);
-            check(reservation.finish(result));
-        }
-
-        let (bounds, _handle) = cancelling(100, cause);
+        let cancel = Cancel::new();
         let mut context = Funding::<Infallible>::new();
-        context.observe(bounds.cancel().clone());
+        context.observe(cancel.clone());
         context.storage(&owner);
+        let mut compares = 0;
         let sorted =
             context.sorted_indices::<crate::OperationError<Infallible>>(1024, |a, b, context| {
+                compares += 1;
+                if compares == 2 {
+                    cancel.cancel(cause);
+                }
                 context.poll()?;
                 Ok(b.cmp(&a))
             });
-        assert!(matches!(sorted, Err(crate::OperationError::Cancelled(actual)) if actual == cause));
+        assert_eq!(compares, 2);
+        assert!(matches!(sorted,Err(crate::OperationError::Cancelled(actual)) if actual==cause));
+        assert_eq!(owner.live(), 0);
+    }
+}
+
+#[test]
+#[trace("TC-969", "FR-421-AC-1", "FR-421-AC-2")]
+fn cancellation_during_duplicate_bag_bytes_copy_releases_storage() {
+    for cause in [CancelCause::Requested, CancelCause::Deadline] {
+        crate::value::BYTES_COPY_CHUNKS.with(|count| count.set(0));
+        let slot = Arc::new(std::sync::OnceLock::<Cancel>::new());
+        let observed = slot.clone();
+        let cancel = Cancel::observing(move || {
+            if crate::value::BYTES_COPY_CHUNKS.with(|count| count.get()) == 1 {
+                observed.get().unwrap().cancel(cause);
+            }
+        });
+        slot.set(cancel.clone()).unwrap();
+        let owner = storage();
+        let ty = CollectionType::new(CollectionKind::Bag, ValueType::Bytes, None);
+        let source = vec![Value::Bytes(vec![7; 2048]), Value::Bytes(vec![7; 2048])];
+        assert!(
+            matches!(crate::form(&ty,source,&Bounds::new(limits(),cancel),&owner),Outcome::Stopped(Stop::Cancelled{cause:actual}) if actual==cause)
+        );
+        assert_eq!(crate::value::BYTES_COPY_CHUNKS.with(|count| count.get()), 1);
         assert_eq!(owner.live(), 0);
     }
 }

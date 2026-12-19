@@ -225,19 +225,19 @@ pub enum Refusal {
     /// The normalized decimal coefficient is outside the target domain.
     DecimalOutOfDomain {
         /// The declared `Decimal[..]` target.
-        target: Box<DecimalType>,
+        target: crate::StorageBox<DecimalType>,
     },
     /// The member `div` or `rem` exposes is outside the consumer domain.
     DivisionOutOfDomain {
         /// The bounded consumer's `Int[..]` domain.
-        domain: Box<IntegerInterval>,
+        domain: crate::StorageBox<IntegerInterval>,
         /// Which member was exposed and outside.
         member: DivisionMember,
     },
     /// The Euclidean `mod` remainder is outside the consumer domain.
     ModuloOutOfDomain {
         /// The bounded consumer's `Int[..]` domain.
-        domain: Box<IntegerInterval>,
+        domain: crate::StorageBox<IntegerInterval>,
     },
     /// The profile length (scalars, or bytes for `binary-utf8`) is outside
     /// the declared `Text[min,max; profile]` bounds.
@@ -249,18 +249,18 @@ pub enum Refusal {
     /// integer domain.
     IntegerOutOfDomain {
         /// The target `Int[..]` domain.
-        target: Box<IntegerInterval>,
+        target: crate::StorageBox<IntegerInterval>,
     },
     /// An exact rational arithmetic result is outside its `Rational[..]`
     /// result domain.
     RationalOutOfDomain {
         /// The `Rational[..]` result domain.
-        target: Box<RationalDomain>,
+        target: crate::StorageBox<RationalDomain>,
     },
     /// An exact converted quantity is outside its inclusive result interval.
     BoundedQuantityOutOfDomain {
         /// The target unit and exact inclusive magnitudes.
-        target: Box<QuantityResultInterval>,
+        target: crate::StorageBox<QuantityResultInterval>,
     },
     /// Strict IEEE `exact` found an inexact, overflowing or tiny-and-inexact
     /// result; only its would-be flags are reported, never rounded bits.
@@ -281,7 +281,7 @@ pub enum Refusal {
     /// `Rational[..]` target domain.
     IeeeRationalOutOfDomain {
         /// The grammar-named `Rational[..]` conversion target.
-        target: Box<RationalDomain>,
+        target: crate::StorageBox<RationalDomain>,
     },
     /// A comparison met two references of different universes: code
     /// `foreign_reference`, cause `foreign-universe`. `required` is the universe
@@ -380,10 +380,10 @@ impl Refusal {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum InexactTarget {
     /// A declared `Decimal[lo, hi; smin, smax]` target or carrier.
-    Decimal(Box<DecimalType>),
+    Decimal(crate::StorageBox<DecimalType>),
     /// An integer target (scale zero), rendered as its declared `Int[lo, hi]`
     /// domain or carrier.
-    Integer(Box<IntegerInterval>),
+    Integer(crate::StorageBox<IntegerInterval>),
 }
 
 /// The side of a cardinality bound a formed collection violates.
@@ -451,9 +451,10 @@ mod tests {
         use crate::integer::Integer;
         use crate::text::TextProfile;
 
-        let interval = || Box::new(IntegerInterval::spanning(Integer::zero(), Integer::one()));
+        let interval =
+            || crate::StorageBox::new(IntegerInterval::spanning(Integer::zero(), Integer::one()));
         let rational = || {
-            Box::new(
+            crate::StorageBox::new(
                 RationalDomain::new(
                     IntegerInterval::spanning(Integer::zero(), Integer::one()),
                     IntegerInterval::spanning(Integer::one(), Integer::one()),
@@ -462,7 +463,7 @@ mod tests {
             )
         };
         let decimal = || {
-            Box::new(
+            crate::StorageBox::new(
                 DecimalType::new(
                     Integer::zero(),
                     Integer::one(),
@@ -614,7 +615,7 @@ mod tests {
 
         let bound = Rational::from_integer(Integer::one());
         let quantity = Refusal::BoundedQuantityOutOfDomain {
-            target: Box::new(QuantityResultInterval::new(
+            target: crate::StorageBox::new(QuantityResultInterval::new(
                 crate::identity::UnitId::declared(crate::node::NodeKey::fixture(1)),
                 bound.neg(),
                 bound,
@@ -629,7 +630,7 @@ mod tests {
         )
         .expect("positive denominators");
         let plain = Refusal::RationalOutOfDomain {
-            target: Box::new(domain.clone()),
+            target: crate::StorageBox::new(domain.clone()),
         };
         assert!(matches!(&plain, Refusal::RationalOutOfDomain { target } if **target == domain));
         assert_eq!(plain.code(), Some("rational_out_of_domain"));

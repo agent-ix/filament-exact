@@ -32,7 +32,7 @@ pub struct Role(String);
 
 impl Role {
     /// Wrap an already-known role string.
-    pub fn new(role: impl Into<String>) -> Self {
+    pub(crate) fn new(role: impl Into<String>) -> Self {
         Self(role.into())
     }
 
@@ -73,7 +73,7 @@ pub struct Origin {
 
 impl Origin {
     /// Name a source occurrence by role and ordinal.
-    pub fn new(role: Role, ordinal: u64) -> Self {
+    pub(crate) fn new(role: Role, ordinal: u64) -> Self {
         Self { role, ordinal }
     }
 
@@ -102,7 +102,7 @@ pub struct Location {
 
 impl Location {
     /// Name a location by node and occurrence.
-    pub fn new(node: NodeKey, occurrence: Origin) -> Self {
+    pub(crate) fn new(node: NodeKey, occurrence: Origin) -> Self {
         Self { node, occurrence }
     }
 

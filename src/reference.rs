@@ -32,7 +32,7 @@ impl ObjectReference {
         funding.poll()?;
         Ok(Self {
             universe: self.universe.copy_funded(funding)?,
-            object_type: self.object_type.copy_controlled(funding)?,
+            object_type: self.object_type.clone(),
             object: self.object.copy_funded(funding)?,
         })
     }
@@ -60,12 +60,24 @@ impl ObjectReference {
 impl ObjectReference {
     /// The reference `(universe, object_type, object)` supplied by a bound
     /// model snapshot.
-    pub fn new(universe: UniverseId, object_type: EffectiveId, object: ObjectId) -> Self {
+    pub(crate) fn new(universe: UniverseId, object_type: EffectiveId, object: ObjectId) -> Self {
         Self {
             universe,
             object_type,
             object,
         }
+    }
+
+    /// Carry the three already admitted identity components.
+    pub fn construct(
+        universe: UniverseId,
+        object_type: EffectiveId,
+        object: ObjectId,
+        bounds: &crate::Bounds,
+        _storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        bounds.poll()?;
+        Ok(Self::new(universe, object_type, object))
     }
 
     /// The universe identity.
@@ -95,7 +107,11 @@ impl ObjectReference {
 impl Clone for ObjectReference {
     #[implements("FR-418-AC-6")]
     fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        Self {
+            universe: self.universe.clone(),
+            object_type: self.object_type.clone(),
+            object: self.object.clone(),
+        }
     }
 }
 

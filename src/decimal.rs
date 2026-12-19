@@ -93,7 +93,8 @@ fn fixed_range<E>(
 
 /// An authored or computed `(coefficient, scale)` pair denoting
 /// `coefficient × 10^-scale`.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug, Eq, Hash, PartialEq)]
 pub struct DecimalRepresentation {
     coefficient: Integer,
     scale: u32,
@@ -414,7 +415,8 @@ impl RoundingMode {
 
 /// `DecimalLoss { exact_numerator, exact_denominator, rounded_coefficient,
 /// rounded_scale, mode }`. The exact value is a canonical rational.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug, Eq, Hash, PartialEq)]
 pub struct DecimalLoss {
     exact: ExactLossValue,
     rounded: DecimalRepresentation,
@@ -428,7 +430,8 @@ pub struct DecimalLoss {
 /// equality. Evaluation never charges the power of ten a working scale adds
 /// to the denominator, so it keeps that power as exponents; only the
 /// consumer-side accessors materialize it.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug, Eq, Hash, PartialEq)]
 struct ExactLossValue {
     numerator: Integer,
     cofactor: Integer,
@@ -778,7 +781,8 @@ pub enum DecimalOperation<'a> {
 }
 
 /// A completed decimal result.
-#[derive(Clone, Debug)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug)]
 pub struct DecimalResult {
     value: Decimal,
     loss: Option<DecimalLoss>,
@@ -1870,7 +1874,7 @@ mod tests {
         assert_eq!(
             placed.admit().unwrap_err(),
             Refusal::DecimalOutOfDomain {
-                target: Box::new(target.clone())
+                target: crate::StorageBox::new(target.clone())
             }
         );
 

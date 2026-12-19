@@ -149,7 +149,7 @@ fn admit_divisor(divisor: &Integer) -> Result<NonZeroInteger<'_>, Stop> {
 fn refused_interval<E>(
     domain: &IntegerDomain,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Box<IntegerInterval>, crate::scalar_funding::Failure<E>> {
+) -> Result<crate::StorageBox<IntegerInterval>, crate::scalar_funding::Failure<E>> {
     match domain {
         IntegerDomain::Bounded(interval) => {
             let target = interval.copy_funded(funding)?;
@@ -164,8 +164,7 @@ fn refused_interval<E>(
     }
 }
 
-/// SizeChecks, compute and admit the exposed member. Membership is decided after
-/// `integer-division.domain` and before `integer-division.result-retain`.
+/// Check operands, compute and admit the exposed member.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn member_of<E>(
     profile: DivisionProfile,
@@ -268,7 +267,7 @@ mod tests {
         let interval = IntegerInterval::new(int(0), int(1)).unwrap();
         assert_eq!(
             refused(&IntegerDomain::Bounded(interval.clone())),
-            Ok(Box::new(interval))
+            Ok(crate::StorageBox::new(interval))
         );
     }
 

@@ -170,6 +170,21 @@ impl<'a> BoundedReservation<'a> {
         }
     }
 
+    /// Transfer a block admitted through the temporary owner to returned storage.
+    pub(crate) fn transfer_output(&mut self, bytes: usize) -> Result<StorageLease, crate::Stop> {
+        let bytes = u64::try_from(bytes).map_err(|_| {
+            crate::Stop::Physical(crate::PhysicalStop::Capacity {
+                requested: crate::Needed::Unrepresentable,
+            })
+        })?;
+        self.temporary
+            .as_mut()
+            .and_then(|lease| lease.split(bytes))
+            .ok_or(crate::Stop::Physical(crate::PhysicalStop::Capacity {
+                requested: crate::Needed::Exact(bytes),
+            }))
+    }
+
     fn retain_error<T>(&mut self, result: Result<T, crate::Stop>) -> Result<T, ReservationDenied> {
         result.map_err(|error| {
             self.failure = Some(error);

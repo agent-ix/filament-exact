@@ -133,3 +133,107 @@ impl Drop for StorageLease {
         self.budget.release(self.bytes);
     }
 }
+
+/// A shared retained payload. Its storage reservation follows the last owner;
+/// cloning shares the payload and lease without allocating.
+pub struct StorageBox<T>(triomphe::Arc<StorageBoxInner<T>>);
+
+struct StorageBoxInner<T> {
+    value: T,
+    _storage: Option<StorageLease>,
+}
+
+impl<T> StorageBox<T> {
+    pub(crate) fn new(value: T) -> Self {
+        Self(triomphe::Arc::new(StorageBoxInner {
+            value,
+            _storage: None,
+        }))
+    }
+
+    pub(crate) fn try_unwrap(self) -> Result<(T, Option<StorageLease>), Self> {
+        triomphe::Arc::try_unwrap(self.0)
+            .map(|inner| (inner.value, inner._storage))
+            .map_err(Self)
+    }
+
+    pub(crate) fn allocation_bytes() -> Result<usize, core::alloc::LayoutError> {
+        core::alloc::Layout::new::<core::sync::atomic::AtomicUsize>()
+            .extend(core::alloc::Layout::new::<StorageBoxInner<T>>())
+            .map(|(layout, _)| layout.pad_to_align().size())
+    }
+
+    pub(crate) fn try_new(value: T, storage: Option<StorageLease>) -> Result<Self, ()> {
+        triomphe::Arc::try_new(StorageBoxInner {
+            value,
+            _storage: storage,
+        })
+        .map(Self)
+        .map_err(|_| ())
+    }
+}
+impl<T> Clone for StorageBox<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+impl<T> core::ops::Deref for StorageBox<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0.value
+    }
+}
+impl<T> AsRef<T> for StorageBox<T> {
+    fn as_ref(&self) -> &T {
+        self
+    }
+}
+impl<T: core::fmt::Debug> core::fmt::Debug for StorageBox<T> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.value.fmt(formatter)
+    }
+}
+impl<T: PartialEq> PartialEq for StorageBox<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.value == other.0.value
+    }
+}
+impl<T: Eq> Eq for StorageBox<T> {}
+impl<T: core::hash::Hash> core::hash::Hash for StorageBox<T> {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.0.value.hash(state);
+    }
+}
+impl<T: PartialOrd> PartialOrd for StorageBox<T> {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        self.0.value.partial_cmp(&other.0.value)
+    }
+}
+impl<T: Ord> Ord for StorageBox<T> {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        self.0.value.cmp(&other.0.value)
+    }
+}
+
+impl<'a, T> IntoIterator for &'a StorageBox<alloc::vec::Vec<T>> {
+    type Item = &'a T;
+    type IntoIter = core::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+#[cfg(test)]
+impl<T: Clone> core::ops::DerefMut for StorageBox<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        if triomphe::Arc::get_mut(&mut self.0).is_none() {
+            self.0 = triomphe::Arc::new(StorageBoxInner {
+                value: self.0.value.clone(),
+                _storage: None,
+            });
+        }
+        &mut triomphe::Arc::get_mut(&mut self.0)
+            .expect("unique test copy")
+            .value
+    }
+}

@@ -170,7 +170,7 @@ mod verus_std_specs;
 // behind selective `pub use` re-exports) rather than `pub mod` wholesale.
 // High-level bounded operations below accept immutable value bounds, the
 // original cancellation handle, and a live storage owner for growing buffers.
-// Low-level arithmetic and structural accessors remain caller-owned primitives.
+// Structural accessors borrow admitted payloads.
 pub use bounds::{
     length_amount, Bounds, LimitKind, Needed, PhysicalStop, SemanticStop, Stop, StorageClass,
     ValueLimits,
@@ -205,7 +205,7 @@ pub use ieee::{
     IeeeValue, IeeeWidth, IEEE_DEFINITION,
 };
 pub use integer::{
-    BoundedInteger, EmptyInterval, Integer, IntegerCopyError, IntegerCopyFootprint,
+    BoundedInteger, DecimalText, EmptyInterval, Integer, IntegerCopyError, IntegerCopyFootprint,
     IntegerDecimalBudgetError, IntegerDecimalError, IntegerDomain, IntegerInterval,
     IntegerParseError, IntegerReserveError, NonCanonicalInteger, NonZeroInteger, OutOfDomain,
     ZeroDivisor,
@@ -246,14 +246,13 @@ pub use native_text::{
     NormalizeRefusal, NormalizedSize, NATIVE_TEXT_CAPACITY,
 };
 pub use node::{
-    is_identifier, Identifier, InvalidIdentifier, InvalidNodeKey, NodeKey,
-    NodeKeyConstructionError, NodeKeySegments, NodeKeyView, NodePathIter, PathSegment,
-    PathSegmentView, MAX_NODE_ORDINAL,
+    Identifier, InvalidIdentifier, InvalidNodeKey, NodeKey, NodeKeySegments, NodeKeyView,
+    NodePathIter, PathSegment, PathSegmentView, MAX_NODE_ORDINAL,
 };
-pub use node_rank::{
-    with_node_ranks, NodeRankTable, NodeRanks, Rank, RankError, RankRequest, RankReservation,
-    RankedNode, RankedSegment,
+pub(crate) use node_rank::{
+    with_node_ranks, RankError, RankRequest, RankReservation, RankedNode, RankedSegment,
 };
+pub use node_rank::{NodeRankTable, NodeRanks, Rank};
 pub use numeric::{
     evaluate_boolean, evaluate_integer_arithmetic, evaluate_rational_arithmetic,
     finish_rational_arithmetic, order_numbers, ArithmeticOperator, BooleanConnective,
@@ -273,7 +272,7 @@ pub use rational::{
 };
 pub use reference::ObjectReference;
 pub(crate) use reservation::{Reservation, ReservationDenied};
-pub use storage::{StorageBudget, StorageLease};
+pub use storage::{StorageBox, StorageBudget, StorageLease};
 pub use text::{
     admit_text, compare_text, text_from_str, EmptyTextBounds, InvalidUtf8, NormalizationForm, Text,
     TextNotAdmittedCause, TextPayload, TextPayloadError, TextProfile, TextProvenance,
@@ -316,3 +315,5 @@ pub(crate) use value::{
     evaluate_record_fixture, evaluate_tuple_fixture, evaluate_union_fixture,
     retain_composite_fixture,
 };
+
+pub(crate) use node::NodeKeyConstructionError;

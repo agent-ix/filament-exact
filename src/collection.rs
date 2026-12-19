@@ -663,33 +663,35 @@ fn construct(
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Result<Value, Stop> {
-    bounds.poll()?;
-    let bytes = elements
-        .len()
-        .checked_mul(core::mem::size_of::<Value>())
-        .ok_or(Stop::Physical(crate::PhysicalStop::Capacity {
-            requested: crate::Needed::Unrepresentable,
-        }))?;
-    let lease = storage.reserve(length_amount(bytes))?;
-    let mut occurrences = Vec::new();
-    occurrences.try_reserve_exact(elements.len()).map_err(|_| {
-        Stop::Physical(crate::PhysicalStop::Allocation {
-            requested_bytes: bytes,
-        })
-    })?;
-    for element in elements {
-        bounds.admit(SizeChecks::new())?;
-        let value = element(bounds).into_stop()?;
-        if !admits_element(collection_type, &value) {
-            return Err(Stop::Semantic(crate::SemanticStop::Refused(
-                Refusal::CheckedInvariant {
-                    cause: CheckedInvariantCause::CollectionElementNotAdmitted,
-                },
-            )));
-        }
-        occurrences.push(value);
-    }
-    form_stop(collection_type, occurrences, bounds, storage, Some(lease))
+    crate::value_funding::bounded(bounds, storage, |funding| {
+        crate::scalar_funding::split((|| {
+            bounds.poll()?;
+            let _deferred_lease =
+                funding.workspace(elements.capacity(), core::mem::size_of::<Deferred<'_>>())?;
+            let source_lease = funding.workspace(elements.len(), core::mem::size_of::<Value>())?;
+            let mut occurrences = funding.vector(crate::ValueRetention::Kept, elements.len())?;
+            for (index, element) in elements.into_iter().enumerate() {
+                bounds.poll()?;
+                let value = element(bounds).into_stop()?;
+                preflight_value(&value, bounds, funding)?;
+                if let Err(error) = check_element(collection_type, &value, index, funding) {
+                    return Err(match error {
+                        Failure::Semantic(Stop::Semantic(crate::SemanticStop::Construction(_))) => {
+                            Stop::Semantic(crate::SemanticStop::Refused(
+                                Refusal::CheckedInvariant {
+                                    cause: CheckedInvariantCause::CollectionElementNotAdmitted,
+                                },
+                            ))
+                            .into()
+                        }
+                        other => other,
+                    });
+                }
+                occurrences.push(value);
+            }
+            form_admitted_funded(collection_type, occurrences, bounds, source_lease, funding)
+        })())
+    })
 }
 
 /// Form a collection while preserving declared membership, cardinality and canonical order.

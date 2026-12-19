@@ -5,7 +5,7 @@
 //! A [`NativeRational`] is a canonical fraction of two `i128` (lowest terms,
 //! positive denominator, zero as `0/1`), `Copy` and without a heap type. The
 //! operations refine the owner's `evaluate_rational_arithmetic`,
-//! `order_numbers` and equality path on the Bounds charges and on the exact
+//! `order_numbers` and equality path on the Bounds checks and on the exact
 //! value wherever the formed integers fit `i128`; where one does not, the
 //! operation returns a typed [`NativeRationalCapacity`] refusal before any
 //! admission. The proof-path bodies use fixed-width arithmetic only: no loop,
@@ -248,8 +248,7 @@ fn arithmetic(
     ))
 }
 
-/// `a/p + c/q`: `rational-arithmetic.operands`, `.arithmetic`, `.normalize`,
-/// then `.result-retain`.
+/// Compute `a/p + c/q` with bounded operands and normalized result.
 pub fn native_rational_add(
     left: &NativeRational,
     right: &NativeRational,
@@ -288,8 +287,7 @@ fn admit_ordering(
     bounds.poll()
 }
 
-/// Order two carriers: `ordering.operands`, `ordering.arithmetic`, then
-/// `ordering.result-retain`. The Boolean compares `a q` with `c p`.
+/// Order two admitted carriers. The Boolean compares `a q` with `c p`.
 pub fn native_rational_order(
     operator: OrderingOperator,
     left: &NativeRational,
@@ -341,7 +339,7 @@ fn positive_denominator(d: i64) -> Result<(), NativeRationalRefusal> {
 /// Raw quotient of two admitted signed machine pairs. A zero divisor is
 /// undefined. Pass completed parts, including the sign of the denominator,
 /// to [`crate::finish_rational_arithmetic`] after the operand
-/// and arithmetic charges. Input membership belongs to the caller.
+/// admission. Input membership belongs to the caller.
 pub fn rational_divide_parts_i64(
     (a, p): (i64, i64),
     (c, q): (i64, i64),

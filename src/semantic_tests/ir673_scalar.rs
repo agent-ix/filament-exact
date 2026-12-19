@@ -74,7 +74,7 @@ fn rational_domain_refuses_denominator_outside_interval() {
         ),
         Outcome::Stopped(filament_exact::Stop::Semantic(
             filament_exact::SemanticStop::Refused(Refusal::RationalOutOfDomain {
-                target: Box::new(target.clone())
+                target: crate::StorageBox::new(target.clone())
             })
         ))
     );

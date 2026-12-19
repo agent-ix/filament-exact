@@ -88,7 +88,6 @@ pub use native::{Timestamp, Uuid};
 pub struct UnionMember {
     declaration: NodeKey,
     variant: VariantId,
-    identifier: String,
 }
 
 impl UnionMember {
@@ -110,23 +109,34 @@ impl UnionMember {
         if !self.variant.equal_funded(&other.variant, funding)? {
             return Ok(false);
         }
-        funding
-            .bytes(self.identifier.as_bytes(), other.identifier.as_bytes())
-            .map(core::cmp::Ordering::is_eq)
+        Ok(true)
     }
 
     /// Retain an admitted union declaration and exact member name.
     /// The caller checks that this member belongs to the declaration.
-    pub fn from_admitted(
+    pub(crate) fn from_admitted(
         declaration: NodeKey,
         identifier: impl Into<String>,
     ) -> Result<Self, EmptyVariantName> {
         let identifier = identifier.into();
-        let variant = VariantId::new(declaration.clone(), identifier.clone())?;
+        let variant = VariantId::new(declaration.clone(), identifier)?;
         Ok(Self {
             declaration,
             variant,
-            identifier,
+        })
+    }
+
+    /// Retain a checked member identity without a second copy of its name.
+    pub fn construct(
+        declaration: NodeKey,
+        identifier: String,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        let variant = VariantId::construct(declaration.clone(), identifier, bounds, storage)?;
+        Ok(Self {
+            declaration,
+            variant,
         })
     }
 
@@ -142,7 +152,7 @@ impl UnionMember {
 
     /// The admitted case name, whose UTF-8 bytes define key order.
     pub fn identifier(&self) -> &str {
-        &self.identifier
+        self.variant.case()
     }
 }
 
@@ -156,7 +166,8 @@ impl PartialEq for UnionMember {
 /// One completed union member with positional payload values. Cloning shares
 /// immutable children, just as [`CompositeValue`] does; dropping uses the
 /// same iterative worklist. Member lists and position types stay in SV.
-#[derive(Clone)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+
 pub struct UnionValue {
     member: UnionMember,
     payload: Vec<Value>,
@@ -165,6 +176,29 @@ pub struct UnionValue {
 }
 
 impl UnionValue {
+    /// Retain positions admitted by the caller's declaration and conformance
+    /// environment, without replacing descendant declarations.
+    pub fn construct_admitted(
+        member: UnionMember,
+        payload: Vec<Value>,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Outcome<Value> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::finish((|| {
+                bounds.poll()?;
+                bounds.check(LimitKind::ValueOccurrences, 1)?;
+                let lease = context.workspace(payload.capacity(), core::mem::size_of::<Value>())?;
+                let mut occurrences = 1;
+                for value in &payload {
+                    preflight_component(value, bounds, context, &mut occurrences)?;
+                }
+                let result = Self::from_admitted_funded(member, payload, context)?;
+                Ok(attach_composite_storage(result, lease))
+            })())
+        })
+    }
+
     /// Materialize payload values already admitted against this member's
     /// declared positions by the caller's type environment. This is the path
     /// for a caller-admitted payload, including a conforming descendant: it
@@ -335,13 +369,16 @@ fn check_union_arity(shape: &[ValueType], supplied: usize) -> Result<(), Constru
 #[derive(Debug, Eq)]
 pub struct EnumShape {
     ordered: bool,
-    variants: Vec<VariantId>,
+    variants: crate::StorageBox<Vec<VariantId>>,
 }
 
 impl Clone for EnumShape {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        Self {
+            ordered: self.ordered,
+            variants: self.variants.clone(),
+        }
     }
 }
 
@@ -352,15 +389,7 @@ impl EnumShape {
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
         funding.poll()?;
-        let mut variants = funding.vector(crate::ValueRetention::Kept, self.variants.len())?;
-        for variant in &self.variants {
-            funding.poll()?;
-            variants.push(variant.copy_funded(funding)?);
-        }
-        Ok(Self {
-            ordered: self.ordered,
-            variants,
-        })
+        Ok(self.clone())
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
@@ -398,11 +427,62 @@ impl EnumShape {
     /// The enum shape admitting exactly `variants`, supplied already in QSpec-FR-141
     /// canonical order (declaration order when `ordered`, case-identifier byte
     /// order otherwise): the caller's responsibility at admission.
-    pub fn new(ordered: bool, variants: impl IntoIterator<Item = VariantId>) -> Self {
+    pub(crate) fn new(ordered: bool, variants: impl IntoIterator<Item = VariantId>) -> Self {
         Self {
             ordered,
-            variants: variants.into_iter().collect(),
+            variants: crate::StorageBox::new(variants.into_iter().collect()),
         }
+    }
+
+    /// Build the canonical variant list from caller-admitted member identities.
+    pub fn construct(
+        ordered: bool,
+        variants: Vec<VariantId>,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                let lease =
+                    context.workspace(variants.capacity(), core::mem::size_of::<VariantId>())?;
+                if variants.len() > u32::MAX as usize {
+                    return Err(Stop::Physical(crate::PhysicalStop::Capacity {
+                        requested: crate::Needed::from_size(variants.len() as u128),
+                    })
+                    .into());
+                }
+                Ok(Self {
+                    ordered,
+                    variants: context.boxed_with_storage(variants, lease)?,
+                })
+            })())
+        })
+    }
+
+    /// Query the retained canonical member rank under shared cancellation.
+    pub fn checked_rank(
+        &self,
+        variant: &VariantId,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Option<u32>, Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                for (index, candidate) in self.variants.iter().enumerate() {
+                    bounds.poll()?;
+                    if candidate.equal_funded(variant, context)? {
+                        return Ok(Some(u32::try_from(index).map_err(|_| {
+                            Stop::Physical(crate::PhysicalStop::Capacity {
+                                requested: crate::Needed::Unrepresentable,
+                            })
+                        })?));
+                    }
+                }
+                Ok(None)
+            })())
+        })
     }
 
     /// Whether the declaration this shape describes selects `ordered enum`
@@ -413,13 +493,13 @@ impl EnumShape {
     }
 
     /// Whether `variant` is one of this shape's admitted variants.
-    pub fn contains(&self, variant: &VariantId) -> bool {
+    pub(crate) fn contains(&self, variant: &VariantId) -> bool {
         self.rank(variant).is_some()
     }
 
     /// `variant`'s zero-based index in this shape's canonical member list, or
     /// `None` when `variant` is not one of this shape's admitted variants.
-    pub fn rank(&self, variant: &VariantId) -> Option<u32> {
+    pub(crate) fn rank(&self, variant: &VariantId) -> Option<u32> {
         self.variants
             .iter()
             .position(|candidate| candidate == variant)
@@ -473,7 +553,7 @@ impl EnumMember {
     /// Pair a variant identity with its claimed canonical rank. This
     /// constructor performs no validation of its own -- [`ValueType::admits`]
     /// is where a mismatched pair is caught.
-    pub fn new(variant: VariantId, rank: u32) -> Self {
+    pub(crate) fn new(variant: VariantId, rank: u32) -> Self {
         Self { variant, rank }
     }
 
@@ -880,11 +960,23 @@ pub enum Value {
     Reference(ObjectReference),
 }
 
-impl Clone for Value {
+impl Value {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn clone(&self) -> Self {
+    pub(crate) fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for Value {
+    fn clone(&self) -> Self {
+        Value::clone(self)
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static BYTES_COPY_CHUNKS: core::cell::Cell<usize> = const {core::cell::Cell::new(0)};
 }
 
 impl Value {
@@ -900,6 +992,28 @@ impl Value {
             Self::Reference(value) => value.retained_bytes(),
             _ => 0,
         }
+    }
+
+    /// Copy the admitted value, retaining both its leaf storage and shared frame.
+    pub fn checked_copy(
+        &self,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<crate::StorageBox<Self>, Stop> {
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split((|| {
+                let (_, _payload) = self.retained_bytes_funded(Some(bounds), funding)?;
+                let count = self.occ_funded(funding)?.to_u64().ok_or(Stop::ValueLimit {
+                    limit: LimitKind::ValueOccurrences,
+                    bound: bounds.limits().value_occurrences,
+                    needed: crate::Needed::Unrepresentable,
+                })?;
+                bounds.check(LimitKind::ValueOccurrences, count)?;
+                let lease = funding.workspace(self.unleased_copy_bytes(), 1)?;
+                let value = self.copy_funded(funding)?;
+                Ok(funding.boxed_with_storage(value, lease)?)
+            })())
+        })
     }
 
     pub(crate) fn copy_funded<E>(
@@ -926,6 +1040,8 @@ impl Value {
                 for chunk in value.chunks(256) {
                     funding.poll()?;
                     copied.extend_from_slice(chunk);
+                    #[cfg(test)]
+                    BYTES_COPY_CHUNKS.with(|count| count.set(count.get() + 1));
                 }
                 Self::Bytes(copied)
             }
@@ -1019,16 +1135,22 @@ impl Value {
                 .saturating_add(decimal.upper().retained_bytes())
         }
 
-        fn quantity_type_bytes(quantity: &BoundedQuantityType) -> usize {
-            let mut bytes = quantity.unit().retained_bytes();
+        fn quantity_type_bytes<E>(
+            quantity: &BoundedQuantityType,
+            funding: &mut crate::value_funding::Funding<'_, E>,
+        ) -> Result<usize, crate::OperationError<E>> {
+            let mut bytes = quantity.unit().retained_bytes_funded(funding)?;
             for bound in [quantity.min(), quantity.max()].into_iter().flatten() {
                 bytes = bytes.saturating_add(bound.retained_bytes());
             }
-            bytes
+            Ok(bytes)
         }
 
-        fn carried_quantity_bytes(quantity: &CarriedQuantityType) -> usize {
-            let mut bytes = quantity.unit().retained_bytes();
+        fn carried_quantity_bytes<E>(
+            quantity: &CarriedQuantityType,
+            funding: &mut crate::value_funding::Funding<'_, E>,
+        ) -> Result<usize, crate::OperationError<E>> {
+            let mut bytes = quantity.unit().retained_bytes_funded(funding)?;
             match quantity.carrier() {
                 QuantityCarrier::Decimal(decimal) => {
                     bytes = bytes.saturating_add(decimal_type_bytes(decimal));
@@ -1040,7 +1162,7 @@ impl Value {
                     bytes = bytes.saturating_add(rational_domain_bytes(domain));
                 }
             }
-            bytes
+            Ok(bytes)
         }
 
         let mut bytes = core::mem::size_of::<Value>();
@@ -1069,7 +1191,9 @@ impl Value {
                             bytes = bytes.saturating_add(decimal.retained_bytes());
                         }
                         Self::Quantity(quantity) => {
-                            bytes = bytes.saturating_add(quantity.retained_bytes());
+                            bytes = bytes
+                                .saturating_add(quantity.magnitude().retained_bytes())
+                                .saturating_add(quantity.unit().retained_bytes_funded(funding)?);
                         }
                         Self::Text(text) => {
                             bytes = bytes.saturating_add(text.retained_bytes());
@@ -1126,7 +1250,6 @@ impl Value {
                                 ))
                                 .saturating_add(union.member().declaration().retained_bytes())
                                 .saturating_add(union.member().variant().retained_bytes())
-                                .saturating_add(union.member().identifier.capacity())
                                 .saturating_add(union.occ.retained_bytes());
                             for value in union.payload() {
                                 funding.push_pending(&mut pending, Task::Value(value))?;
@@ -1180,12 +1303,12 @@ impl Value {
                         bytes = bytes.saturating_add(decimal_type_bytes(decimal));
                     }
                     ValueType::Quantity(unit) => {
-                        bytes = bytes.saturating_add(unit.retained_bytes());
+                        bytes = bytes.saturating_add(unit.retained_bytes_funded(funding)?);
                     }
                     ValueType::CarriedQuantity(quantity) => {
                         bytes = bytes
                             .saturating_add(retained_arc_bytes::<CarriedQuantityType>())
-                            .saturating_add(carried_quantity_bytes(quantity));
+                            .saturating_add(carried_quantity_bytes(quantity, funding)?);
                     }
                     ValueType::Enum(shape) => {
                         bytes = bytes.saturating_add(retained_capacity_bytes::<VariantId>(
@@ -1219,7 +1342,7 @@ impl Value {
                     ValueType::BoundedQuantity(quantity) => {
                         bytes = bytes
                             .saturating_add(retained_arc_bytes::<BoundedQuantityType>())
-                            .saturating_add(quantity_type_bytes(quantity));
+                            .saturating_add(quantity_type_bytes(quantity, funding)?);
                     }
                     ValueType::Reference(reference) => {
                         bytes = bytes.saturating_add(reference.retained_bytes());
@@ -1428,10 +1551,15 @@ pub(crate) fn value_arc_funded<T: FramedValue, E>(
         1,
         core::mem::size_of::<crate::drop_queue::DropFrame<ValueChildren>>(),
     )?;
-    let frame = funding.boxed(crate::drop_queue::DropFrame {
+    let frame_bytes = core::mem::size_of::<crate::drop_queue::DropFrame<ValueChildren>>();
+    funding.block(frame_bytes)?;
+    let frame = trybox::or_drop(crate::drop_queue::DropFrame {
         pending: ValueChildren::Empty,
         next: None,
         storage: frame_lease,
+    })
+    .map_err(|_| crate::IdentityCopyError::Allocation {
+        requested: frame_bytes,
     })?;
     *value.frame() = Some(frame);
     funding.poll()?;
@@ -1860,7 +1988,8 @@ impl fmt::Write for Indented<'_> {
 }
 
 /// `none` or a present value of one declared payload type.
-#[derive(Clone)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+
 pub struct OptionValue {
     payload_type: ValueType,
     payload: Option<Value>,
@@ -1869,6 +1998,67 @@ pub struct OptionValue {
 }
 
 impl OptionValue {
+    /// Construct a typed option, checking a present payload and admitting the
+    /// result's occurrences and storage before publishing its shared owner.
+    #[implements("FR-418-AC-2", "FR-418-AC-15", "FR-359-AC-2")]
+    pub fn construct(
+        payload_type: ValueType,
+        payload: Option<Value>,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Outcome<Value> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::finish((|| {
+                bounds.poll()?;
+                bounds.check(LimitKind::ValueOccurrences, 1)?;
+                if let Some(value) = &payload {
+                    let count = value.occ_funded(context)?;
+                    let count = count.to_u64().ok_or(Stop::ValueLimit {
+                        limit: LimitKind::ValueOccurrences,
+                        bound: bounds.limits().value_occurrences,
+                        needed: crate::Needed::Unrepresentable,
+                    })?;
+                    bounds.check_needed(
+                        LimitKind::ValueOccurrences,
+                        crate::Needed::from_size(u128::from(count) + 1),
+                    )?;
+                    let (_, _payload_lease) = value.retained_bytes_funded(Some(bounds), context)?;
+                    if !payload_type.admits_funded(value, context)? {
+                        return Err(Stop::Semantic(crate::SemanticStop::Construction(
+                            ConstructionRefusal {
+                                component: Component::Payload,
+                                cause: ConstructionCause::TypeMismatch,
+                            },
+                        ))
+                        .into());
+                    }
+                }
+                Ok(Self::from_admitted_funded(payload_type, payload, context)?)
+            })())
+        })
+    }
+
+    /// Retain caller-admitted conformance, including a more specific
+    /// declaration than the option's declared payload type.
+    pub fn construct_admitted(
+        payload_type: ValueType,
+        payload: Option<Value>,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Outcome<Value> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::finish((|| {
+                bounds.poll()?;
+                bounds.check(LimitKind::ValueOccurrences, 1)?;
+                let mut occurrences = 1;
+                if let Some(value) = &payload {
+                    preflight_component(value, bounds, context, &mut occurrences)?;
+                }
+                Ok(Self::from_admitted_funded(payload_type, payload, context)?)
+            })())
+        })
+    }
+
     /// `none` of `Option<payload_type>`.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn none(payload_type: ValueType) -> Value {
@@ -1972,7 +2162,8 @@ pub enum Presence {
 }
 
 /// The state of one field slot.
-#[derive(Clone, Debug)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug)]
 pub enum FieldValue {
     /// A present value.
     Present(Value),
@@ -1990,7 +2181,7 @@ pub enum FieldValue {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FieldDeclaration {
     member: MemberId,
-    name: String,
+    name: crate::StorageBox<String>,
     value_type: ValueType,
     presence: Presence,
 }
@@ -1998,7 +2189,7 @@ pub struct FieldDeclaration {
 impl FieldDeclaration {
     /// The field `member` (`name: value_type` or `name: value_type?`, where
     /// `name` is a display label only -- see the struct doc comment).
-    pub fn new(
+    pub(crate) fn new(
         member: MemberId,
         name: impl Into<String>,
         value_type: ValueType,
@@ -2006,10 +2197,31 @@ impl FieldDeclaration {
     ) -> Self {
         Self {
             member,
-            name: name.into(),
+            name: crate::StorageBox::new(name.into()),
             value_type,
             presence,
         }
+    }
+
+    /// Construct an admitted field declaration and retain its display label.
+    pub fn construct(
+        member: MemberId,
+        name: String,
+        value_type: ValueType,
+        presence: Presence,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                Ok(Self {
+                    member,
+                    name: crate::identity::retain_identity_text(name, bounds, context)?,
+                    value_type,
+                    presence,
+                })
+            })())
+        })
     }
 
     /// The structural member identity dispatch keys on.
@@ -2324,6 +2536,25 @@ fn evaluate_component<E>(
     bounds.poll()?;
     let value = expression(bounds).into_stop()?;
     bounds.poll()?;
+    preflight_component(&value, bounds, context, occurrences)?;
+    if !value_type.admits_funded(&value, context)? {
+        return Err(
+            Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
+                cause: CheckedInvariantCause::DeferredResultNotAdmitted,
+            }))
+            .into(),
+        );
+    }
+    Ok(value)
+}
+
+fn preflight_component<E>(
+    value: &Value,
+    bounds: &Bounds,
+    context: &mut crate::value_funding::Funding<'_, E>,
+    occurrences: &mut u128,
+) -> Result<(), crate::scalar_funding::Failure<E>> {
+    bounds.poll()?;
     let count = value.occ_funded(context)?;
     let count = count.to_u64().ok_or_else(|| Stop::ValueLimit {
         limit: LimitKind::ValueOccurrences,
@@ -2336,15 +2567,7 @@ fn evaluate_component<E>(
         crate::Needed::from_size(*occurrences),
     )?;
     let (_, _payload) = value.retained_bytes_funded(Some(bounds), context)?;
-    if !value_type.admits_funded(&value, context)? {
-        return Err(
-            Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
-                cause: CheckedInvariantCause::DeferredResultNotAdmitted,
-            }))
-            .into(),
-        );
-    }
-    Ok(value)
+    Ok(())
 }
 
 fn attach_composite_storage(mut value: Value, lease: Option<crate::StorageLease>) -> Value {
@@ -2643,7 +2866,8 @@ pub(crate) fn from_admitted_slots(declaration: NodeKey, slots: Box<[FieldValue]>
 }
 
 /// A record or tuple value.
-#[derive(Clone)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+
 pub struct CompositeValue {
     declaration: NodeKey,
     slots: Vec<FieldValue>,
@@ -2653,6 +2877,32 @@ pub struct CompositeValue {
 
 impl CompositeValue {
     /// The declaration node key.
+    /// Retain already-conforming slots supplied in declared order.
+    pub fn construct_admitted(
+        declaration: NodeKey,
+        slots: Vec<FieldValue>,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Outcome<Value> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::finish((|| {
+                bounds.poll()?;
+                bounds.check(LimitKind::ValueOccurrences, 1)?;
+                let lease =
+                    context.workspace(slots.capacity(), core::mem::size_of::<FieldValue>())?;
+                let mut occurrences = 1;
+                for slot in &slots {
+                    bounds.poll()?;
+                    if let FieldValue::Present(value) = slot {
+                        preflight_component(value, bounds, context, &mut occurrences)?;
+                    }
+                }
+                let result = composite_funded(declaration, slots, context)?;
+                Ok(attach_composite_storage(result, lease))
+            })())
+        })
+    }
+
     pub fn declaration(&self) -> &NodeKey {
         &self.declaration
     }

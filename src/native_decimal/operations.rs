@@ -178,7 +178,7 @@ struct Sizes {
     arithmetic_digits: u64,
 }
 
-/// What admission decided for the operation after the charges.
+/// The mathematical outcome of the admitted operation.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Tail {
@@ -858,7 +858,7 @@ pub(super) enum Settled {
     Completed(NativeDecimalResult, Retain),
 }
 
-/// The placed coefficient and its lift, for the `decimal.result-retain` admission.
+/// The placed coefficient and its lift for result admission.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Retain {
@@ -1028,8 +1028,7 @@ pub(super) fn order_values(left: NativeDecimal, right: NativeDecimal) -> Orderin
     }
 }
 
-/// SizeChecks `ordering.operands`, `ordering.arithmetic` and
-/// `ordering.result-retain`, then decide.
+/// Admit operand magnitudes and compute the ordering.
 pub(super) fn order(
     operator: OrderingOperator,
     left: NativeDecimal,

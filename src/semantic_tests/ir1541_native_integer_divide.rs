@@ -497,7 +497,9 @@ fn independent_literals_zero_divisor_and_out_of_domain_payloads() {
     }
     // Out-of-domain payloads: 100 div 3 is 33 and 100 rem 3 is 1.
     let payload = |low: i128, high: i128| {
-        Box::new(IntegerInterval::new(Integer::from(low), Integer::from(high)).unwrap())
+        crate::StorageBox::new(
+            IntegerInterval::new(Integer::from(low), Integer::from(high)).unwrap(),
+        )
     };
     assert_eq!(
         eval(

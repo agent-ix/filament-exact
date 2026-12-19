@@ -2332,7 +2332,7 @@ mod rational_target_ieee {
                     ),
                     Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
                         Refusal::IeeeRationalOutOfDomain {
-                            target: alloc::boxed::Box::new(domain.clone()),
+                            target: crate::StorageBox::new(domain.clone()),
                         }
                     )))
                 );

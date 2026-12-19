@@ -34,6 +34,31 @@ const DIGIT_CHUNK: usize = 19;
 const KARATSUBA_LIMBS: usize = 64;
 const COPY_STRIDE: usize = 256;
 
+#[cfg(test)]
+pub(crate) mod phase_probe {
+    use core::cell::Cell;
+    #[derive(Clone, Copy)]
+    pub(crate) enum Phase {
+        Copy,
+        Add,
+        Gcd,
+    }
+    std::thread_local! {static COUNTS:Cell<[usize;3]>=const{Cell::new([0;3])};}
+    pub(crate) fn reset() {
+        COUNTS.with(|counts| counts.set([0; 3]));
+    }
+    pub(crate) fn hit(phase: Phase) {
+        COUNTS.with(|counts| {
+            let mut value = counts.get();
+            value[phase as usize] += 1;
+            counts.set(value);
+        });
+    }
+    pub(crate) fn count(phase: Phase) -> usize {
+        COUNTS.with(|counts| counts.get()[phase as usize])
+    }
+}
+
 fn copy_limbs(
     target: &mut [u32],
     source: &[u32],
@@ -43,6 +68,8 @@ fn copy_limbs(
         .chunks_mut(COPY_STRIDE)
         .zip(source.chunks(COPY_STRIDE))
     {
+        #[cfg(test)]
+        phase_probe::hit(phase_probe::Phase::Copy);
         reservation.poll()?;
         target.copy_from_slice(source);
     }
@@ -286,6 +313,8 @@ fn add_assign(
     let (head, tail) = dst.split_at_mut(src.len());
     let mut carry = 0_u64;
     for (d, s) in head.iter_mut().zip(src) {
+        #[cfg(test)]
+        phase_probe::hit(phase_probe::Phase::Add);
         reservation.poll()?;
         let sum = u64::from(*d) + u64::from(*s) + carry;
         *d = sum as u32;
@@ -737,6 +766,20 @@ impl Integer {
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
         copy_reserved(self, reservation)
+    }
+
+    /// Copy the admitted integer, retaining the live allocation's owner.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        bounds.poll()?;
+        bounds.check(crate::LimitKind::IntegerBits, self.magnitude_bits())?;
+        bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+        let mut reservation = crate::reservation::BoundedReservation::new(bounds, storage);
+        let result = self.copy_reserved(&mut reservation);
+        reservation.finish(result)
     }
 
     /// `self^|exponent|` after checking semantic operands and the result's
@@ -1360,6 +1403,8 @@ impl Integer {
         shift_right_digits(&mut x, x_twos, reservation)?;
         shift_right_digits(&mut y, y_twos, reservation)?;
         loop {
+            #[cfg(test)]
+            phase_probe::hit(phase_probe::Phase::Gcd);
             match compare_magnitudes_reserved(
                 trimmed(&x, reservation)?,
                 trimmed(&y, reservation)?,

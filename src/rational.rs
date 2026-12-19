@@ -493,6 +493,7 @@ impl PartialOrd for Rational {
     }
 }
 
+#[cfg(any(test, kani))]
 impl fmt::Display for Rational {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}/{}", self.numerator, self.denominator)

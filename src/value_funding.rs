@@ -246,15 +246,24 @@ impl<'a, E> Funding<'a, E> {
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub(crate) fn boxed<T>(&mut self, value: T) -> Result<alloc::boxed::Box<T>, OperationError<E>> {
-        let bytes = core::mem::size_of::<T>();
-        self.poll()?;
-        // The already initialized value moves into Box; this is not another
-        // initialization or adoption of its payload.
-        if bytes != 0 {
-            self.block(bytes)?;
-        }
-        trybox::or_drop(value).map_err(|_| IdentityCopyError::Allocation { requested: bytes })
+    pub(crate) fn boxed<T>(&mut self, value: T) -> Result<crate::StorageBox<T>, OperationError<E>> {
+        self.boxed_with_storage(value, None)
+    }
+
+    pub(crate) fn boxed_with_storage<T>(
+        &mut self,
+        value: T,
+        mut lease: Option<crate::StorageLease>,
+    ) -> Result<crate::StorageBox<T>, OperationError<E>> {
+        let bytes = crate::StorageBox::<T>::allocation_bytes().map_err(|_| {
+            IdentityCopyError::Capacity {
+                requested: usize::MAX,
+            }
+        })?;
+        self.grow_workspace(&mut lease, bytes)?;
+        self.block(bytes)?;
+        crate::StorageBox::try_new(value, lease)
+            .map_err(|_| IdentityCopyError::Allocation { requested: bytes })
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
@@ -436,6 +445,7 @@ impl<'a, E> Funding<'a, E> {
         // Admit that finite copy bound before asking for the new block.
         self.poll()?;
         self.poll()?;
+        #[cfg(test)]
         if !(self.native)(bytes) {
             return Err(IdentityCopyError::Allocation { requested: bytes });
         }

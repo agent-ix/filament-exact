@@ -525,9 +525,7 @@ fn plan_division(
     )
 }
 
-/// The `integer-arithmetic.operands` and `integer-arithmetic.arithmetic`
-/// charges of one native operation, shared by every arithmetic entry and by
-/// the corresponding checked arithmetic path.
+/// Admit the operand magnitudes and occurrence before native arithmetic.
 fn admit_arithmetic_prefix(
     _kind: NativeIntegerOperationKind,
     operands: NativeIntegerOperands,
@@ -548,7 +546,7 @@ fn admit_arithmetic_retain(bounds: &Bounds) -> Result<(), Stop> {
     Ok(())
 }
 
-/// Capacity check, optional semantic-domain refusal, then result-retain.
+/// Check physical capacity, mathematical membership and result magnitude.
 fn finish_arithmetic(
     calculated: Option<NativeInteger>,
     capacity: NativeIntegerInterval,
@@ -566,7 +564,7 @@ fn finish_arithmetic(
     if let Some(domain) = result_domain.filter(|domain| !domain.contains(result)) {
         return Err(Stop::Semantic(crate::SemanticStop::Refused(
             Refusal::IntegerOutOfDomain {
-                target: Box::new(domain.to_integer_interval()),
+                target: crate::StorageBox::new(domain.to_integer_interval()),
             },
         )));
     }
@@ -586,8 +584,8 @@ const I64_RANGE: NativeIntegerInterval = NativeIntegerInterval {
 /// fit signed 64-bit, which holds for every pair within
 /// `[-3037000499, 3037000499]` and fails for `3037000500` squared. A pair
 /// outside that capacity is a typed admission failure returned before any
-/// admission, never a wrapped or saturated product. Charges, result-domain
-/// refusal and result-retain are exactly those of
+/// arithmetic, never a wrapped or saturated product. Failure precedence and
+/// result admission match those of
 /// [`evaluate_native_integer_arithmetic`] and
 /// [`crate::evaluate_integer_arithmetic`] for `Multiply`.
 pub fn evaluate_native_integer_multiply_i64(
@@ -726,8 +724,7 @@ pub fn evaluate_native_integer_division(
 }
 
 /// Evaluate `mod` on native operands: always the Euclidean remainder,
-/// charged at the four `integer-modulus.*` points exactly as
-/// [`crate::modulo`] charges the same values, with the same refusals.
+/// with the same operand/result admission and failure precedence as [`crate::modulo`].
 pub fn evaluate_native_integer_modulo(
     dividend: NativeInteger,
     divisor: NativeInteger,
@@ -781,7 +778,7 @@ fn native_division(
         // A bounded domain excludes the member, including the quotient
         // outside i128, which no native interval contains.
         (_, Some(domain)) => {
-            let domain = Box::new(domain.to_integer_interval());
+            let domain = crate::StorageBox::new(domain.to_integer_interval());
             return Err(Stop::Semantic(crate::SemanticStop::Refused(
                 match is_modulo {
                     false => Refusal::DivisionOutOfDomain { domain, member },

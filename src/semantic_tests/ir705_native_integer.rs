@@ -462,7 +462,7 @@ fn formula_meter(
         if result < BigInt::from(domain.lower()) || result > BigInt::from(domain.upper()) {
             return Outcome::Stopped(filament_exact::Stop::Semantic(
                 filament_exact::SemanticStop::Refused(Refusal::IntegerOutOfDomain {
-                    target: Box::new(
+                    target: crate::StorageBox::new(
                         IntegerInterval::new(
                             Integer::from(domain.lower()),
                             Integer::from(domain.upper()),

@@ -32,3 +32,6 @@ mod reserved_rational;
 mod typed_collection_state;
 mod union;
 mod union_declarations;
+
+mod ir262_native_enum;
+mod structural_identity_public;

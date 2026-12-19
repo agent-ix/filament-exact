@@ -55,6 +55,38 @@ pub enum IntegerCopyError {
     },
 }
 
+/// An admitted canonical decimal spelling whose output lease follows the text.
+pub struct DecimalText {
+    text: String,
+    _storage: crate::StorageLease,
+}
+
+impl DecimalText {
+    /// The canonical spelling.
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+}
+
+impl core::ops::Deref for DecimalText {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for DecimalText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl fmt::Debug for DecimalText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.text.fmt(formatter)
+    }
+}
+
 /// Refusal to render an integer as bounded canonical decimal text.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum IntegerDecimalError {
@@ -531,14 +563,20 @@ impl Integer {
         &self,
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
-    ) -> Result<String, crate::Stop> {
+    ) -> Result<DecimalText, crate::Stop> {
         bounds.poll()?;
         bounds.check(crate::LimitKind::IntegerBits, self.magnitude_bits())?;
         let mut budget = crate::reservation::BoundedReservation::new(bounds, storage);
         let max = usize::try_from(bounds.limits().text_input_bytes).unwrap_or(usize::MAX);
         let result = self.try_to_decimal_string_with_budget(max, &mut budget);
         match result {
-            Ok(value) => Ok(value),
+            Ok(value) => {
+                let lease = budget.transfer_output(value.capacity())?;
+                Ok(DecimalText {
+                    text: value,
+                    _storage: lease,
+                })
+            }
             Err(IntegerDecimalBudgetError::Denied) => {
                 budget.finish(Err(IntegerReserveError::Denied))
             }
@@ -696,8 +734,8 @@ impl Default for Integer {
     }
 }
 
-impl Clone for Integer {
-    fn clone(&self) -> Self {
+impl Integer {
+    pub(crate) fn clone(&self) -> Self {
         match &self.0 {
             IntegerRepr::Small64 { value, .. } => Self::small64(*value),
             IntegerRepr::Small128 { value, .. } => Self::small128(*value),
@@ -708,6 +746,13 @@ impl Clone for Integer {
                 cache: once_cell::race::OnceBox::new(),
             }),
         }
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for Integer {
+    fn clone(&self) -> Self {
+        Integer::clone(self)
     }
 }
 
@@ -812,10 +857,25 @@ impl Iterator for MagnitudeLimbs<'_> {
 }
 impl fmt::Debug for Integer {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_tuple("Integer")
-            .field(self.as_big())
-            .finish()
+        if let Some(value) = self.native() {
+            formatter.debug_tuple("Integer").field(&value).finish()
+        } else {
+            #[cfg(any(test, kani))]
+            {
+                return formatter
+                    .debug_tuple("Integer")
+                    .field(self.as_big())
+                    .finish();
+            }
+            #[cfg(not(any(test, kani)))]
+            {
+                formatter
+                    .debug_struct("Integer")
+                    .field("negative", &self.is_negative())
+                    .field("magnitude_bits", &self.magnitude_bits())
+                    .finish()
+            }
+        }
     }
 }
 
@@ -1404,11 +1464,16 @@ impl From<u64> for Integer {
     }
 }
 
+#[cfg(any(test, kani))]
 impl fmt::Display for Integer {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.native() {
             Some(value) => fmt::Display::fmt(&value, formatter),
-            None => fmt::Display::fmt(self.as_big(), formatter),
+            None => formatter.write_str(
+                &self
+                    .try_to_decimal_string(usize::MAX)
+                    .map_err(|_| fmt::Error)?,
+            ),
         }
     }
 }
@@ -1571,7 +1636,8 @@ impl IntegerInterval {
 pub struct OutOfDomain;
 
 /// An integer admitted into an explicit inclusive domain.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug, Eq, PartialEq)]
 pub struct BoundedInteger {
     value: Integer,
     domain: IntegerInterval,
@@ -1633,7 +1699,7 @@ impl Integer {
     /// A large value built by [`from_big`](Self::from_big) already retains its
     /// `BigInt`. Later borrows return the same object for the lifetime of
     /// `self`.
-    pub fn as_big(&self) -> &BigInt {
+    pub(crate) fn as_big(&self) -> &BigInt {
         match &self.0 {
             IntegerRepr::Small64 { value, cache } => {
                 cache.get_or_init(|| alloc::boxed::Box::new(BigInt::from(*value)))

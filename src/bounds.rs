@@ -102,6 +102,19 @@ pub enum SemanticStop {
     Construction(crate::ConstructionRefusal),
     /// The integer spelling is not canonical.
     IntegerSpelling,
+    /// A member identity has an empty name.
+    EmptyVariantName,
+    /// A declared field identity has an empty name.
+    EmptyMemberName,
+    /// An authored object identity is empty.
+    EmptyObjectIdentity,
+    /// Fixed-capacity text parts do not meet their admission contract.
+    NativeText(crate::NativeTextRefusal),
+    /// The structural node identity has an invalid shape.
+    NodeKey(crate::InvalidNodeKey),
+    /// The node identity wire spelling has an invalid shape.
+    #[cfg(feature = "json")]
+    NodeWire(crate::node_wire::NodeWireError),
     /// JSON input failed its canonical construction rule.
     JsonObject(crate::JsonObjectError),
 }

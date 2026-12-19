@@ -390,6 +390,33 @@ fn loss_denominator_and_conversion_scale_boundaries() {
             ..
         })
     ));
+    let thirds = crate::DecimalLoss::from_factored(
+        (Integer::one(), integer(3)),
+        (0, 0),
+        crate::DecimalRepresentation::new(Integer::zero(), 0),
+        RoundingMode::TowardZero,
+    );
+    let two_bits = bounded(ValueLimits {
+        integer_bits: 2,
+        ..limits()
+    });
+    let one_bit = bounded(ValueLimits {
+        integer_bits: 1,
+        ..limits()
+    });
+    assert_eq!(thirds.exact_denominator(&two_bits, &owner), Ok(integer(3)));
+    assert!(matches!(
+        thirds.exact_denominator(&one_bit, &owner),
+        Err(Stop::ValueLimit {
+            limit: LimitKind::IntegerBits,
+            bound: 1,
+            ..
+        })
+    ));
+    assert_eq!(
+        Integer::power_of_ten(0, &one_bit, &owner),
+        Ok(Integer::one())
+    );
     assert_eq!(owner.live(), 0);
 }
 
@@ -578,7 +605,8 @@ fn deferred_composite_storage_and_operand_admission() {
     "FR-362-AC-20",
     "FR-361-AC-1",
     "FR-361-AC-3",
-    "FR-361-AC-7"
+    "FR-361-AC-7",
+    "FR-371-AC-3"
 )]
 fn remaining_scalar_criteria_use_actual_bounds_and_independent_expected_values() {
     use crate::{
@@ -782,6 +810,18 @@ fn remaining_scalar_criteria_use_actual_bounds_and_independent_expected_values()
             cause: CancelCause::Requested
         })
     );
+    let reference = num_bigint::BigInt::from(3u64) << 200usize;
+    let source: Integer = reference.to_string().parse().unwrap();
+    let expected: Integer = (&reference + &reference).to_string().parse().unwrap();
+    assert_eq!(
+        evaluate_integer_arithmetic(
+            IntegerArithmetic::Add(&source, &source),
+            None,
+            &ample,
+            &owner
+        ),
+        Outcome::Completed(expected)
+    );
     let large = integer(2).pow(&integer(500), &ample, &owner).unwrap();
     assert!(matches!(
         evaluate_integer_arithmetic(
@@ -950,4 +990,304 @@ fn native_equality_applies_the_same_operand_bit_admission() {
             expected
         );
     }
+}
+
+#[test]
+#[trace("FR-418-AC-4", "FR-418-AC-15", "FR-418-AC-16", "FR-390-AC-10")]
+fn boxed_refusal_decimal_text_and_compound_copy_own_storage() {
+    use crate::{evaluate_integer_arithmetic, IntegerArithmetic};
+    let bounds = bounded(limits());
+    let one = integer(1);
+    let target = crate::IntegerInterval::new(integer(0), one.clone()).unwrap();
+    let size = crate::StorageBox::<crate::IntegerInterval>::allocation_bytes().unwrap() as u64;
+    let short = StorageBudget::new(StorageClass::Workspace, size - 1);
+    assert!(matches!(
+        evaluate_integer_arithmetic(
+            IntegerArithmetic::Add(&one, &one),
+            Some(&target),
+            &bounds,
+            &short
+        ),
+        Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+    ));
+    assert_eq!(short.live(), 0);
+    let exact = StorageBudget::new(StorageClass::Workspace, size);
+    let refusal = evaluate_integer_arithmetic(
+        IntegerArithmetic::Add(&one, &one),
+        Some(&target),
+        &bounds,
+        &exact,
+    );
+    assert!(matches!(
+        &refusal,
+        Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(
+            crate::Refusal::IntegerOutOfDomain { .. }
+        )))
+    ));
+    assert_eq!(exact.live(), size);
+    drop(refusal);
+    assert_eq!(exact.live(), 0);
+
+    let owner = storage();
+    let text = integer(42).to_decimal_text(&bounds, &owner).unwrap();
+    assert_eq!(text.as_str(), "42");
+    assert_eq!(owner.live(), 2);
+    drop(text);
+    assert_eq!(owner.live(), 0);
+
+    let unit = crate::UnitId::from_compound_terms(
+        vec![(crate::NodeKey::fixture(5), integer(2))],
+        &bounds,
+        &owner,
+    )
+    .unwrap();
+    assert!(owner.live() > 0);
+    let peak = crate::StorageBox::<Vec<(crate::NodeKey, Integer)>>::allocation_bytes().unwrap()
+        as u64
+        + core::mem::size_of::<(crate::NodeKey, Integer)>() as u64;
+    let copy_owner = StorageBudget::new(StorageClass::Workspace, peak);
+    let mut context = crate::value_funding::Funding::<core::convert::Infallible>::new();
+    context.storage(&copy_owner);
+    context.observe(bounds.cancel().clone());
+    let copy = context.copy_unit(&unit).unwrap();
+    assert_eq!(copy, unit);
+    assert_eq!(copy_owner.live(), peak);
+    drop(copy);
+    assert_eq!(copy_owner.live(), 0);
+    let denied = StorageBudget::new(StorageClass::Workspace, peak - 1);
+    context.storage(&denied);
+    assert!(matches!(
+        context.copy_unit(&unit),
+        Err(crate::OperationError::Storage(
+            PhysicalStop::WorkspaceLimit { .. }
+        ))
+    ));
+    assert_eq!(denied.live(), 0);
+    drop(unit);
+    assert_eq!(owner.live(), 0);
+}
+
+#[test]
+#[trace(
+    "FR-378-AC-2",
+    "FR-378-AC-3",
+    "FR-378-AC-4",
+    "FR-378-AC-5",
+    "FR-378-AC-8"
+)]
+fn caller_admitted_descendant_construction_keeps_distinct_semantics() {
+    let owner = storage();
+    let bounds = bounded(limits());
+    let parent = crate::NodeKey::fixture(71);
+    let child = crate::NodeKey::fixture(72);
+    let declaration = crate::NodeKey::fixture(73);
+    let composite = |key| {
+        crate::CompositeValue::construct_admitted(
+            key,
+            vec![crate::FieldValue::Present(value(1))],
+            &bounds,
+            &owner,
+        )
+        .completed()
+        .unwrap()
+    };
+    let p = composite(parent.clone());
+    let c = composite(child.clone());
+    let ty = ValueType::Composite(parent.clone());
+    assert!(matches!(
+        crate::OptionValue::construct(ty.clone(), Some(c.clone()), &bounds, &owner),
+        Outcome::Stopped(Stop::Semantic(SemanticStop::Construction(_)))
+    ));
+    let option =
+        crate::OptionValue::construct_admitted(ty.clone(), Some(c.clone()), &bounds, &owner)
+            .completed()
+            .unwrap();
+    let Value::Option(option) = option else {
+        panic!("option")
+    };
+    assert!(
+        matches!(option.payload(),Some(Value::Composite(value)) if value.declaration()==&child)
+    );
+    let record = crate::CompositeValue::construct_admitted(
+        declaration.clone(),
+        vec![crate::FieldValue::Present(c.clone())],
+        &bounds,
+        &owner,
+    )
+    .completed()
+    .unwrap();
+    let Value::Composite(record) = record else {
+        panic!("record")
+    };
+    assert!(
+        matches!(&record.slots()[0],crate::FieldValue::Present(Value::Composite(value)) if value.declaration()==&child)
+    );
+    let member =
+        crate::UnionMember::construct(declaration, "case".into(), &bounds, &owner).unwrap();
+    let union = crate::UnionValue::construct_admitted(member, vec![c.clone()], &bounds, &owner)
+        .completed()
+        .unwrap();
+    let Value::Union(union) = union else {
+        panic!("union")
+    };
+    assert!(matches!(&union.payload()[0],Value::Composite(value) if value.declaration()==&child));
+    let set = crate::form(
+        &CollectionType::new(CollectionKind::Set, ty, None),
+        vec![c, p],
+        &bounds,
+        &owner,
+    )
+    .completed()
+    .unwrap();
+    let Value::Collection(set) = set else {
+        panic!("set")
+    };
+    assert_eq!(set.elements().len(), 2);
+    let declarations: Vec<_> = set
+        .elements()
+        .iter()
+        .map(|value| match value {
+            Value::Composite(value) => value.declaration(),
+            _ => panic!("composite"),
+        })
+        .collect();
+    let mut expected = vec![&parent, &child];
+    expected.sort();
+    assert_eq!(declarations, expected);
+    drop((option, record, union, set));
+    assert_eq!(owner.live(), 0);
+}
+
+#[test]
+#[trace("FR-418-AC-21", "FR-359-AC-2", "FR-404-AC-3")]
+fn native_text_constructor_matches_general_value_limits() {
+    let owner = storage();
+    let ty = TextType::new(0, 10, TextProfile::Nfd).unwrap();
+    let exact = bounded(ValueLimits {
+        text_input_bytes: 2,
+        text_scalars: 1,
+        normalized_scalars: 2,
+        ..limits()
+    });
+    let native =
+        NativeText::construct(ty, "é".as_bytes(), "e\u{301}".as_bytes(), &exact, &owner).unwrap();
+    let general = crate::text_from_str("é", &ty, &exact, &owner)
+        .completed()
+        .unwrap();
+    assert_eq!(native.retained(), general.retained().as_bytes());
+    drop(general);
+    for values in [
+        ValueLimits {
+            text_input_bytes: 1,
+            ..*exact.limits()
+        },
+        ValueLimits {
+            normalized_scalars: 1,
+            ..*exact.limits()
+        },
+    ] {
+        let configured = bounded(values);
+        let native = NativeText::construct(
+            ty,
+            "é".as_bytes(),
+            "e\u{301}".as_bytes(),
+            &configured,
+            &owner,
+        );
+        let general = crate::text_from_str("é", &ty, &configured, &owner).into_stop();
+        let Err(native) = native else {
+            panic!("native refusal")
+        };
+        let Err(general) = general else {
+            panic!("general refusal")
+        };
+        assert_eq!(native, general);
+    }
+    assert_eq!(owner.live(), 0);
+}
+
+#[test]
+#[trace("FR-418-AC-2", "FR-418-AC-15", "FR-418-AC-16", "FR-421-AC-1")]
+fn wide_deep_single_occurrence_identity_admission() {
+    use std::sync::{
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Arc, OnceLock,
+    };
+    let values = ValueLimits {
+        value_occurrences: 1,
+        ..limits()
+    };
+    let bounds = bounded(values);
+    let identities = storage();
+    let make = || {
+        let mut node = crate::NodeKey::construct(
+            "package".into(),
+            vec![crate::PathSegment::Text("root".repeat(64)); 32],
+            0,
+            &bounds,
+            &identities,
+        )
+        .unwrap();
+        for level in 0..32 {
+            node = crate::NodeKey::construct(
+                "package".into(),
+                vec![crate::PathSegment::Node(node)],
+                level,
+                &bounds,
+                &identities,
+            )
+            .unwrap();
+        }
+        crate::CompositeValue::construct_admitted(node, vec![], &bounds, &identities)
+            .completed()
+            .unwrap()
+    };
+    let left = make();
+    let right = make();
+    let owner = storage();
+    let peak = Arc::new(AtomicU64::new(0));
+    let observed = peak.clone();
+    let measured_owner = owner.clone();
+    let measured = Bounds::new(
+        values,
+        Cancel::observing(move || {
+            observed.fetch_max(measured_owner.live(), Ordering::Relaxed);
+        }),
+    );
+    assert_eq!(
+        planned_equality(&left, &right, &measured, &owner),
+        Outcome::Completed(true)
+    );
+    let maximum = peak.load(Ordering::Relaxed);
+    assert!(maximum > 0);
+    assert_eq!(owner.live(), 0);
+    let exact = StorageBudget::new(StorageClass::Workspace, maximum);
+    assert_eq!(
+        planned_equality(&left, &right, &bounds, &exact),
+        Outcome::Completed(true)
+    );
+    let short = StorageBudget::new(StorageClass::Workspace, maximum - 1);
+    assert!(matches!(
+        planned_equality(&left, &right, &bounds, &short),
+        Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+    ));
+    assert_eq!(short.live(), 0);
+    let slot = Arc::new(OnceLock::<Cancel>::new());
+    let observed = slot.clone();
+    let polls = AtomicUsize::new(0);
+    let cancel = Cancel::observing(move || {
+        if polls.fetch_add(1, Ordering::Relaxed) == 100 {
+            observed.get().unwrap().cancel(CancelCause::Requested);
+        }
+    });
+    slot.set(cancel.clone()).unwrap();
+    assert_eq!(
+        planned_equality(&left, &right, &Bounds::new(values, cancel), &owner),
+        Outcome::Stopped(Stop::Cancelled {
+            cause: CancelCause::Requested
+        })
+    );
+    assert_eq!(owner.live(), 0);
+    drop((left, right));
+    assert_eq!(identities.live(), 0);
 }

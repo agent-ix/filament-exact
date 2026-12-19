@@ -53,7 +53,7 @@ pub(crate) fn finish<T, E>(result: Result<T, Failure<E>>) -> Result<Outcome<T>, 
     split(result).map(Outcome::from_stop)
 }
 
-/// Keep the semantic-only incomplete channel of native charge helpers.
+/// Return the typed Stop from a bounded operation.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn stopped<T, E>(
     result: Result<T, Failure<E>>,

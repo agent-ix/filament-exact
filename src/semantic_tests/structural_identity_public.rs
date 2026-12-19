@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Public structural identity constructors and borrowed read paths (TC-938).
+//! Crate-local structural identity constructors and borrowed read paths (TC-938).
 //! Selected components follow QSpec TC-233 SI-02..SI-06; no vector copy lives here.
 
 use filament_exact::{
@@ -7,10 +7,11 @@ use filament_exact::{
     PopulationId, UnitId, UniverseId, VariantId,
 };
 use ix_trace_rs::trace;
+use std::prelude::v1::*;
 
 #[trace("TC-938", "FR-389-AC-7")]
 #[test]
-fn public_identities_keep_admitted_components_without_digest_bytes() {
+fn identities_keep_admitted_components_without_digest_bytes() {
     let declaration =
         NodeKey::new("acme/shapes", vec![PathSegment::Text("Shape".into())], 0).unwrap();
     let original = OriginalDeclarationKey::new("acme/orders", "Order");
