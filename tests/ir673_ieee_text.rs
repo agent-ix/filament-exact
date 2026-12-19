@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Public IEEE and text owner evidence for IR-673.
 
-use filament_exact::{
-    admit_text, compare_ieee, compare_text, convert_ieee_width, evaluate_ieee, ieee_to_exact,
-    ComparisonOperator, IeeeComparison, IeeeExactLoss, IeeeFlag, IeeeFlags, IeeeOperation,
-    IeeeValue, IeeeWidth, IllTyped, IllTypedCause, Integer, IntegerInterval, LimitKind, Bounds,
-    Outcome, Rational, RationalDomain, Refusal, RoundingMode, ValueLimits, TextPayload,
-    TextProfile, TextType,
-};
+use filament_exact::{admit_text, compare_ieee, compare_text, convert_ieee_width, evaluate_ieee, ieee_to_exact, ComparisonOperator, IeeeComparison, IeeeExactLoss, IeeeFlag, IeeeFlags, IeeeOperation, IeeeValue, IeeeWidth, IllTyped, IllTypedCause, Integer, IntegerInterval, LimitKind, Bounds, Outcome, Rational, RationalDomain, Refusal, RoundingMode, ValueLimits, TextPayload, TextProfile, TextType};
 
 fn limits() -> ValueLimits {
     ValueLimits {

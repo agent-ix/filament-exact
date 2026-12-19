@@ -832,12 +832,7 @@ mod tests {
 
     use super::{ClockPlaceReference, ClockPlaceReferenceError, ClockPlaceReferenceReserveError};
     use crate::reservation::{Reservation, ReservationDenied, Unlimited};
-    use crate::{
-        compare_keys, form, from_admitted, from_admitted_map, plan_equality, planned_equality,
-        CardinalityBound, CheckedInvariantCause, CollectionKind, CollectionType, Component,
-        ConstructionCause, ConstructionRefusal, EffectiveId, Integer, JsonObject, MapType, Bounds,
-        ObjectId, ObjectReference, Outcome, Refusal, ValueLimits, UniverseId, Value, ValueType,
-    };
+    use crate::{compare_keys, form, from_admitted, from_admitted_map, plan_equality, planned_equality, CardinalityBound, CheckedInvariantCause, CollectionKind, CollectionType, Component, ConstructionCause, ConstructionRefusal, EffectiveId, Integer, JsonObject, MapType, Bounds, ObjectId, ObjectReference, Outcome, Refusal, ValueLimits, UniverseId, Value, ValueType};
 
     const P: &str = r#"["source","a","i","ix://i/calls"]"#;
     const S: &str = r#"["source","a","i","ix://i/C"]"#;

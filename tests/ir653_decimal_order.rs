@@ -3,10 +3,7 @@
 
 use core::num::NonZeroU64;
 
-use filament_exact::{
-    order_numbers, ChargePoint, Decimal, InjectedDenial, Integer, LimitKind, Bounds,
-    OrderedOperands, OrderingOperator, Outcome, ValueLimits,
-};
+use filament_exact::{order_numbers, Decimal, Integer, LimitKind, Bounds, OrderedOperands, OrderingOperator, Outcome, ValueLimits};
 
 fn limits() -> ValueLimits {
     ValueLimits {
@@ -86,7 +83,7 @@ fn huge_retained_scale_refuses_analytically_before_comparison() {
         outcome = Some(compare(OrderingOperator::Less, &left, &right, &mut meter));
     });
     let denial = match outcome.expect("the measured call returned") {
-        Outcome::Incomplete(record) => record,
+        Outcome::Stopped(record) => record,
         _ => panic!("large alignment must refuse at arithmetic"),
     };
     // Total requested bytes bound every individual request in this thread.

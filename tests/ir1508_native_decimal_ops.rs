@@ -1,14 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The native Decimal operations against independent literals and the owner
 //! route (FR-403, TC-951).
-use filament_exact::{
-    evaluate_decimal, evaluate_native_decimal, order_native_decimals, order_numbers, ChargeEvent,
-    ChargePoint, Decimal, DecimalOperation, DecimalResult, DecimalType, InexactTarget, Integer,
-    IntegerInterval, LimitKind, Bounds, NativeDecimal as D, NativeDecimalCapacityQuantity as Q,
-    NativeDecimalCapacityRefusal, NativeDecimalOperation as Nop, NativeDecimalType as T,
-    OrderedOperands, OrderingOperator as O, Outcome, Rational, Refusal, RoundingMode as M,
-    ValueLimits, Undefined,
-};
+use filament_exact::{evaluate_decimal, evaluate_native_decimal, order_native_decimals, order_numbers, Decimal, DecimalOperation, DecimalResult, DecimalType, InexactTarget, Integer, IntegerInterval, LimitKind, Bounds, NativeDecimal as D, NativeDecimalCapacityQuantity as Q, NativeDecimalCapacityRefusal, NativeDecimalOperation as Nop, NativeDecimalType as T, OrderedOperands, OrderingOperator as O, Outcome, Rational, Refusal, RoundingMode as M, ValueLimits, Undefined};
 use ix_trace_rs::trace;
 
 const MAX: i128 = i128::MAX;
@@ -126,9 +119,6 @@ fn get(limits: &ValueLimits, kind: LimitKind) -> u64 {
         LimitKind::NormalizedScalars => limits.normalized_scalars,
         LimitKind::UnitEdges => limits.unit_edges,
         LimitKind::ValueOccurrences => limits.value_occurrences,
-        LimitKind::WorkUnits => limits.work_units,
-        LimitKind::ResultUnits => limits.result_units,
-        LimitKind::ProjectionBytes => limits.projection_bytes,
         LimitKind::LiveOccurrences => unreachable!("session limits are not scalar limits"),
     }
 }
@@ -143,9 +133,6 @@ fn set(limits: &mut ValueLimits, kind: LimitKind, value: u64) {
         LimitKind::NormalizedScalars => limits.normalized_scalars = value,
         LimitKind::UnitEdges => limits.unit_edges = value,
         LimitKind::ValueOccurrences => limits.value_occurrences = value,
-        LimitKind::WorkUnits => limits.work_units = value,
-        LimitKind::ResultUnits => limits.result_units = value,
-        LimitKind::ProjectionBytes => limits.projection_bytes = value,
         LimitKind::LiveOccurrences => unreachable!("session limits are not scalar limits"),
     }
 }
@@ -180,7 +167,7 @@ fn read_out(outcome: Outcome<filament_exact::NativeDecimalResult>) -> Outcome<De
         Outcome::Completed(result) => Outcome::Completed(result.to_decimal_result()),
         Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(reason))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(reason))),
         Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(refusal))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(refusal))),
-        Outcome::Incomplete(record) => Outcome::Incomplete(record),
+        Outcome::Stopped(record) => Outcome::Stopped(record),
     }
 }
 
@@ -1074,7 +1061,7 @@ fn the_boundary_set_agrees_at_exact_and_one_less_limits() {
                         let (result, _) = run_native(t, op, limits).unwrap();
                         if matches!(
                             result,
-                            Res::Arith(Outcome::Incomplete(_)) | Res::Ord(Outcome::Incomplete(_))
+                            Res::Arith(Outcome::Stopped(_)) | Res::Ord(Outcome::Stopped(_))
                         ) {
                             stopped += 1;
                         }

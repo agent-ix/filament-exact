@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Focused budgeted-copy controls for exact composite values (FR-390-AC-10).
 
-use filament_exact::{
-    Decimal, DecimalRepresentation, Integer, IntegerDecimalBudget, IntegerReserveError, NodeKey,
-    PathSegment, Quantity, Rational, Reservation, ReservationDenied, UnitId,
-};
+use filament_exact::{Decimal, DecimalRepresentation, Integer, IntegerDecimalBudget, IntegerReserveError, NodeKey, PathSegment, Quantity, Rational, Reservation, ReservationDenied, UnitId};
 use ix_trace_rs::trace;
 
 #[derive(Default)]

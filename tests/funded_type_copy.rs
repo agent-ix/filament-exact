@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The public retained-type copy uses the original native owner (FR-418).
 
-use filament_exact::{
-    Cancel, CancelCause, DecimalType, EffectiveId, EnumShape, Integer, IntegerInterval, MapType,
-    NodeKey, OriginalDeclarationKey, PathSegment, RationalDomain, RoundingMode, UnitId,
-    ValueFundingError, ValueFundingRequest, ValueRetention, ValueType, VariantId,
-};
+use filament_exact::{Cancel, CancelCause, DecimalType, EffectiveId, EnumShape, Integer, IntegerInterval, MapType, NodeKey, OriginalDeclarationKey, PathSegment, RationalDomain, RoundingMode, UnitId, ValueFundingError, ValueFundingRequest, ValueRetention, ValueType, VariantId};
 use ix_trace_rs::trace;
 use std::sync::Arc;
 

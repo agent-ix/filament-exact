@@ -11,10 +11,7 @@
 //! `serde_json` drops a `Value` recursively: release one with
 //! [`discard_node_json`] rather than by `drop` when its depth is untrusted.
 
-use crate::{
-    IntegerDecimalBudget, InvalidNodeKey, NodeKey, NodeKeyConstructionError, NodeKeyView,
-    NodePathIter, PathSegment, PathSegmentView, Reservation, ReservationDenied,
-};
+use crate::{IntegerDecimalBudget, InvalidNodeKey, NodeKey, NodeKeyConstructionError, NodeKeyView, NodePathIter, PathSegment, PathSegmentView, Reservation, ReservationDenied};
 use alloc::string::String;
 use alloc::vec::Vec;
 use serde_json::{Map, Number, Value};

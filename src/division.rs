@@ -427,9 +427,9 @@ mod tests {
         };
         assert_eq!(
             refused(&IntegerDomain::Mathematical),
-            Err(Stop::Refused(Refusal::CheckedInvariant {
+            Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
                 cause: CheckedInvariantCause::BoundedDivisionExpected,
-            }))
+            })))
         );
         let interval = IntegerInterval::new(int(0), int(1)).unwrap();
         assert_eq!(

@@ -3,11 +3,7 @@
 
 use std::cmp::Ordering;
 
-use filament_exact::{
-    evaluate_decimal, order_numbers, Decimal, DecimalOperation, DecimalType, InexactTarget,
-    Integer, LimitKind, Bounds, OrderedOperands, OrderingOperator, Outcome, Refusal, RoundingMode,
-    ValueLimits,
-};
+use filament_exact::{evaluate_decimal, order_numbers, Decimal, DecimalOperation, DecimalType, InexactTarget, Integer, LimitKind, Bounds, OrderedOperands, OrderingOperator, Outcome, Refusal, RoundingMode, ValueLimits};
 
 fn limits() -> ValueLimits {
     ValueLimits {

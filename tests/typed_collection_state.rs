@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Public checked collection state boundary (TC-941).
 
-use filament_exact::{
-    build_typed_prestate, from_admitted, from_admitted_slots, inspect_typed_poststate,
-    BoundViolation, CardinalityBound, ChargePoint, CollectionKind, CollectionType, Component,
-    ConstructionCause, ConstructionRefusal, FieldValue, InjectedDenial, Integer, Bounds, NodeKey,
-    Outcome, PathSegment, Refusal, ValueLimits, Value, ValueType,
-};
+use filament_exact::{build_typed_prestate, from_admitted, from_admitted_slots, inspect_typed_poststate, BoundViolation, CardinalityBound, CollectionKind, CollectionType, Component, ConstructionCause, ConstructionRefusal, FieldValue, Integer, Bounds, NodeKey, Outcome, PathSegment, Refusal, ValueLimits, Value, ValueType};
 use ix_trace_rs::trace;
 use std::num::NonZeroU64;
 

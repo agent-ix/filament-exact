@@ -1388,7 +1388,7 @@ mod tests {
         let mut no_storage = Recorder::new();
         assert!(matches!(
             admit_text_reserved(payload, &text_type, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30), &mut no_storage),
-            Ok(Outcome::Incomplete(_))
+            Ok(Outcome::Stopped(_))
         ));
         assert!(no_storage.requests.is_empty());
         assert_eq!(

@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Public IEEE sign negation and native meter evidence.
 
-use filament_exact::{
-    evaluate_ieee, IeeeOperation, IeeeOperationKind, IeeeValue, IeeeWidth, Bounds, RoundingMode,
-    ValueLimits,
-};
-use filament_exact::{ChargePoint, Integer, LimitKind, Outcome};
+use filament_exact::{evaluate_ieee, IeeeOperation, IeeeOperationKind, IeeeValue, IeeeWidth, Bounds, RoundingMode, ValueLimits};
+use filament_exact::{Integer, LimitKind, Outcome};
 
 fn limits(width: u64, work: u64) -> ValueLimits {
     ValueLimits {

@@ -570,7 +570,7 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
-    use crate::accounting::{InjectedDenial, ValueLimits};
+    use crate::ValueLimits;
     use crate::collection::{
         form, from_admitted, from_admitted_map, CardinalityBound, CollectionKind, CollectionType,
         MapType,
@@ -1217,7 +1217,7 @@ mod tests {
     /// `planned_equality` completes true for two equal integers
     /// under a generous meter, and a meter with no `value_occurrences` left
     /// cannot admit `equality.plan-form`, so the identical comparison
-    /// returns `Outcome::Incomplete` instead.
+    /// returns `Outcome::Stopped` instead.
     #[test]
     fn planned_equality_charges_and_a_tight_meter_is_incomplete() {
         let left = Value::Integer(Integer::one());
@@ -1232,7 +1232,7 @@ mod tests {
             ..generous_limits()
         }, crate::Cancel::new());
         let outcome = planned_equality(&left, &right, &mut tight, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30));
-        assert!(matches!(outcome, Outcome::Incomplete(_)));
+        assert!(matches!(outcome, Outcome::Stopped(_)));
     }
 
     #[trace("TC-932", "FR-375-AC-9")]

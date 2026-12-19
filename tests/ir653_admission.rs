@@ -7,12 +7,7 @@
 
 use core::num::NonZeroU64;
 
-use filament_exact::{
-    divide, evaluate_decimal, evaluate_integer_arithmetic, evaluate_rational_arithmetic, modulo,
-    ChargePoint, Decimal, DecimalOperation, DecimalType, DivisionMember, DivisionProfile,
-    InjectedDenial, Integer, IntegerArithmetic, IntegerDomain, LimitKind, Bounds, Outcome, Rational,
-    RationalArithmetic, RoundingMode, ValueLimits,
-};
+use filament_exact::{divide, evaluate_decimal, evaluate_integer_arithmetic, evaluate_rational_arithmetic, modulo, Decimal, DecimalOperation, DecimalType, DivisionMember, DivisionProfile, Integer, IntegerArithmetic, IntegerDomain, LimitKind, Bounds, Outcome, Rational, RationalArithmetic, RoundingMode, ValueLimits};
 
 const LARGE_BITS: u64 = 65_536;
 const DECIMAL_SHIFT: u32 = 1 << 20;
@@ -30,16 +25,7 @@ fn limits() -> ValueLimits {
     }
 }
 
-fn denial<T>(outcome: Outcome<T>, point: ChargePoint, kind: LimitKind, amount: Integer) {
-    match outcome {
-        Outcome::Incomplete(record) => {
-            assert_eq!(record.charge_point, point);
-            assert_eq!(record.limit_kind, kind);
-            assert_eq!(record.next_charge, amount);
-        }
-        _ => panic!("expected a denied charge"),
-    }
-}
+
 
 fn measure<T>(call: impl FnOnce() -> T) -> (T, u64) {
     let mut outcome = None;
@@ -118,7 +104,7 @@ fn large_floor_quotient_completes_at_exact_operand_bit_limit_and_denies_below() 
             &mut meter,
         )
     });
-    let Outcome::Incomplete(stop) = outcome else {
+    let Outcome::Stopped(stop) = outcome else {
         panic!("operand charge must stop")
     };
     
@@ -144,7 +130,7 @@ fn huge_decimal_target_denies_retain_before_power_allocation() {
     let (outcome, bytes) = measure(|| {
         evaluate_decimal(DecimalOperation::Multiply(&left, &right), &target, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
     });
-    let Outcome::Incomplete(stop) = outcome else {
+    let Outcome::Stopped(stop) = outcome else {
         panic!("result retention must stop")
     };
     

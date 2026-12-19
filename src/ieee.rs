@@ -2208,11 +2208,7 @@ mod rational_target_ieee {
     use core::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
-    use crate::{
-        ieee_to_exact, Cancel, CancelCause, Charge, ChargePoint, IeeeExact, IeeeExactLoss,
-        IeeeValue, Incomplete, InjectedDenial, Integer, IntegerInterval, LimitKind, Bounds, Outcome,
-        Rational, RationalDomain, Refusal, ValueLimits, Undefined,
-    };
+    use crate::{ieee_to_exact, Cancel, CancelCause, IeeeExact, IeeeExactLoss, IeeeValue, Integer, IntegerInterval, LimitKind, Bounds, Outcome, Rational, RationalDomain, Refusal, ValueLimits, Undefined};
 
     const POINTS: [ChargePoint; 3] = [
         ChargePoint::IeeeOperands,
@@ -2314,7 +2310,7 @@ mod rational_target_ieee {
     ) {
         assert_eq!(
             outcome,
-            Outcome::Incomplete(Incomplete {
+            Outcome::Stopped(Incomplete {
                 limit_kind: kind,
                 limit,
                 consumed,
@@ -2484,7 +2480,7 @@ mod rational_target_ieee {
             for cause in [CancelCause::Requested, CancelCause::Deadline] {
                 let cancel = Cancel::new();
                 cancel.cancel(cause);
-                let mut meter = Bounds::new(limits(), crate::Cancel::new()).with_cancel(cancel.clone());
+                let mut meter = Bounds::new(limits(), cancel.clone());
                 assert_incomplete(
                     ieee_to_exact(value, &domain, &mut meter),
                     POINTS[0],
@@ -2497,7 +2493,7 @@ mod rational_target_ieee {
                 assert_eq!(cancel.tripped(), Some(cause));
                 for (poll, admitted, point, work) in [(2, 1, POINTS[1], 1), (3, 2, POINTS[2], 2)] {
                     let (cancel, _keep_observer) = cancel_at(poll, cause);
-                    let mut meter = Bounds::new(limits(), crate::Cancel::new()).with_cancel(cancel.clone());
+                    let mut meter = Bounds::new(limits(), cancel.clone());
                     assert_incomplete(
                         ieee_to_exact(value, &domain, &mut meter),
                         point,
@@ -2511,7 +2507,7 @@ mod rational_target_ieee {
                 }
             }
             let cancel = Cancel::new();
-            let mut meter = Bounds::new(limits(), crate::Cancel::new()).with_cancel(cancel.clone());
+            let mut meter = Bounds::new(limits(), cancel.clone());
             assert_value(ieee_to_exact(value, &domain, &mut meter), 3, 2, None);
             assert_prefix(&meter, width, 3, false);
             assert_eq!(cancel.tripped(), None);

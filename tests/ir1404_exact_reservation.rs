@@ -7,9 +7,7 @@
 
 use core::str::FromStr;
 
-use filament_exact::{
-    Integer, IntegerParseError, IntegerReserveError, NonZeroInteger, Reservation, ReservationDenied,
-};
+use filament_exact::{Integer, IntegerParseError, IntegerReserveError, NonZeroInteger, Reservation, ReservationDenied};
 use ix_trace_rs::trace;
 use num_bigint::BigInt;
 use num_integer::Integer as BigInteger;

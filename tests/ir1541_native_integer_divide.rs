@@ -2,19 +2,10 @@
 //! The native integer `Divide` and `Modulo` plan against `divide` and `modulo`
 //! over `Integer`, the plan-free evaluators and independent literals
 //! (FR-409, TC-957).
-use filament_exact::{
-    charge_native_integer_schedule, divide, evaluate_native_integer_arithmetic,
-    evaluate_native_integer_division, evaluate_native_integer_modulo, modulo, ChargeEvent,
-    ChargePoint, DivisionMember, DivisionProfile, Integer, IntegerDomain, IntegerInterval,
-    LimitKind, Bounds, NativeInteger as N, NativeIntegerAdmissionError as Error,
-    NativeIntegerInterval as Range, NativeIntegerOperandPosition as Position,
-    NativeIntegerOperands as Args, NativeIntegerOperation as Op,
-    NativeIntegerOperationKind as Kind, NativeIntegerPlan as Plan, NativeIntegerSchedule as Sched,
-    Outcome, Refusal, ValueLimits, Undefined,
-};
+use filament_exact::{divide, evaluate_native_integer_arithmetic, evaluate_native_integer_division, evaluate_native_integer_modulo, modulo, DivisionMember, DivisionProfile, Integer, IntegerDomain, IntegerInterval, LimitKind, Bounds, NativeInteger as N, NativeIntegerAdmissionError as Error, NativeIntegerInterval as Range, NativeIntegerOperandPosition as Position, NativeIntegerOperands as Args, NativeIntegerOperation as Op, NativeIntegerOperationKind as Kind, NativeIntegerPlan as Plan, NativeIntegerSchedule as Sched, Outcome, Refusal, ValueLimits, Undefined};
 use ix_trace_rs::trace;
 
-const KINDS: [LimitKind; 10] = [
+const KINDS: [LimitKind; 8] = [
     LimitKind::IntegerBits,
     LimitKind::DecimalDigits,
     LimitKind::ScaleExpansion,
@@ -23,14 +14,10 @@ const KINDS: [LimitKind; 10] = [
     LimitKind::NormalizedScalars,
     LimitKind::UnitEdges,
     LimitKind::ValueOccurrences,
-    LimitKind::WorkUnits,
-    LimitKind::ResultUnits,
 ];
-const TIGHTENED: [LimitKind; 4] = [
+const TIGHTENED: [LimitKind; 2] = [
     LimitKind::IntegerBits,
     LimitKind::ValueOccurrences,
-    LimitKind::WorkUnits,
-    LimitKind::ResultUnits,
 ];
 
 /// The grid of TC-957, as independent literals.
@@ -68,9 +55,6 @@ fn limited(kind: LimitKind, value: u64) -> ValueLimits {
     match kind {
         LimitKind::IntegerBits => l.integer_bits = value,
         LimitKind::ValueOccurrences => l.value_occurrences = value,
-        LimitKind::WorkUnits => l.work_units = value,
-        LimitKind::ResultUnits => l.result_units = value,
-        LimitKind::ProjectionBytes => l.projection_bytes = value,
         _ => {}
     }
     l
@@ -117,7 +101,7 @@ fn abstracted(value: Outcome<N>) -> Outcome<Integer> {
         Outcome::Completed(v) => Outcome::Completed(v.to_integer()),
         Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))),
         Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))),
-        Outcome::Incomplete(v) => Outcome::Incomplete(v),
+        Outcome::Stopped(v) => Outcome::Stopped(v),
     }
 }
 
@@ -571,7 +555,7 @@ fn the_schedule_over_an_admitted_division_equals_the_division_schedule() {
                         Outcome::Completed(()) => Outcome::Completed(Integer::from(0_i128)),
                         Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))),
                         Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))),
-                        Outcome::Incomplete(v) => Outcome::Incomplete(v),
+                        Outcome::Stopped(v) => Outcome::Stopped(v),
                     }
                 };
                 same(

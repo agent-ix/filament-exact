@@ -4,11 +4,7 @@
 use core::num::NonZeroU64;
 use core::str::FromStr;
 
-use filament_exact::{
-    divide, modulo, ChargePoint, DivisionMember, DivisionProfile, Incomplete, InjectedDenial,
-    Integer, IntegerDomain, IntegerInterval, LimitKind, Bounds, NonZeroInteger, Outcome, Refusal,
-    ValueLimits, Undefined, ZeroDivisor,
-};
+use filament_exact::{divide, modulo, DivisionMember, DivisionProfile, Integer, IntegerDomain, IntegerInterval, LimitKind, Bounds, NonZeroInteger, Outcome, Refusal, ValueLimits, Undefined, ZeroDivisor};
 
 fn int(value: i64) -> Integer {
     Integer::from(value)
@@ -171,45 +167,4 @@ impl Evaluation {
             Self::Modulo => modulo(&int(a), &int(b), domain, meter),
         }
     }
-}
-
-fn assert_counters(
-    meter: &Bounds,
-    bits: u64,
-    occurrences: u64,
-    work: u64,
-    results: u64,
-    count: u64,
-) {
-    for kind in LimitKind::ALL {
-        let expected = match kind {
-            LimitKind::IntegerBits => bits,
-            LimitKind::ValueOccurrences => occurrences,
-            LimitKind::WorkUnits => work,
-            LimitKind::ResultUnits => results,
-            _ => 0,
-        };
-        assert_eq!(meter.consumed(kind), expected, "{kind:?}");
-    }
-    assert_eq!(meter.admission_count(), count);
-}
-
-fn assert_prefix(meter: &Bounds, prefix: &[(ChargePoint, Option<u64>, Option<u64>)]) {
-    use filament_exact::AdmittedCharge;
-    let expected: Vec<_> = prefix
-        .iter()
-        .map(|&(point, integer_bits, value_occurrences)| AdmittedCharge {
-            point,
-            integer_bits,
-            value_occurrences,
-            decimal_digits: None,
-            scale_expansion: None,
-            text_input_bytes: None,
-            text_scalars: None,
-            normalized_scalars: None,
-            unit_edges: None,
-        })
-        .collect();
-    assert_eq!(meter.admitted_charges(), expected);
-    assert!(!meter.charge_log_truncated());
 }

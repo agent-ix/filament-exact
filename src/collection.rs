@@ -1661,7 +1661,7 @@ mod tests {
             (Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(actual))), Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(expected)))) => {
                 assert_eq!(actual, expected, "{context}");
             }
-            (Outcome::Incomplete(actual), Outcome::Incomplete(expected)) => {
+            (Outcome::Stopped(actual), Outcome::Stopped(expected)) => {
                 assert_eq!(actual, expected, "{context}");
             }
             (actual, expected) => {
@@ -1835,7 +1835,6 @@ mod tests {
 mod float_membership_tests {
     use super::tests::generous_meter as meter;
     use super::*;
-    use crate::accounting::InjectedDenial;
     use crate::ieee::{FloatType, IeeeValue, IeeeWidth};
     use crate::value::OptionValue;
     use core::num::NonZeroU64;

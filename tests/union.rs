@@ -6,13 +6,7 @@ use filament_exact::ValueArc as Arc;
 use std::cmp::Ordering;
 use std::fmt::{self, Write};
 
-use filament_exact::{
-    compare_keys, evaluate_union, form_collection, form_grouped, from_admitted_slots,
-    plan_equality, planned_equality, union, ChargePoint, CheckedInvariantCause, CollectionKind,
-    CollectionType, Component, ConstructionCause, ConstructionRefusal, Deferred, EnumMember,
-    FieldValue, IeeeValue, Integer, LimitKind, Bounds, NodeKey, OptionValue, Outcome, PathSegment,
-    Refusal, ValueLimits, Undefined, UnionMember, UnionValue, Value, ValueType, VariantId,
-};
+use filament_exact::{compare_keys, evaluate_union, form_collection, form_grouped, from_admitted_slots, plan_equality, planned_equality, union, CheckedInvariantCause, CollectionKind, CollectionType, Component, ConstructionCause, ConstructionRefusal, Deferred, EnumMember, FieldValue, IeeeValue, Integer, LimitKind, Bounds, NodeKey, OptionValue, Outcome, PathSegment, Refusal, ValueLimits, Undefined, UnionMember, UnionValue, Value, ValueType, VariantId};
 use ix_trace_rs::trace;
 
 fn circle() -> UnionMember {

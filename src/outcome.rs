@@ -593,7 +593,7 @@ mod tests {
             target: InexactTarget::Integer(interval()),
         };
         assert_eq!(
-            Outcome::<()>::from_stop(Err(Stop::Refused(refusal.clone()))),
+            Outcome::<()>::from_stop(Err(Stop::Semantic(crate::SemanticStop::Refused(refusal.clone())))),
             Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(refusal)))
         );
     }

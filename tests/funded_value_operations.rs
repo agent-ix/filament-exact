@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Public caller-funded value operation contracts (FR-418).
 
-use filament_exact::{
-    compare_keys, compare_keys_with_funding, from_admitted_map, Cancel, CancelCause,
-    CardinalityBound, Charge, ChargePoint, Decimal, DecimalType, FloatType, IeeeValue, IeeeWidth,
-    Integer, IntegerInterval, MapType, Rational, RoundingMode, ValueLimits, Value,
-    ValueFundingError, ValueFundingRequest, ValueType, WorkScope,
-};
+use filament_exact::{compare_keys, compare_keys_with_funding, from_admitted_map, Cancel, CancelCause, CardinalityBound, Decimal, DecimalType, FloatType, IeeeValue, IeeeWidth, Integer, IntegerInterval, MapType, Rational, RoundingMode, ValueLimits, Value, ValueFundingError, ValueFundingRequest, ValueType};
 use ix_trace_rs::trace;
 use std::cmp::Ordering;
 
@@ -446,10 +441,7 @@ fn timestamp_keys_preserve_spelling_order_without_hidden_format_allocations() {
 #[trace("FR-418-AC-1", "FR-418-AC-2")]
 #[test]
 fn independently_built_structural_retained_types_and_nested_membership() {
-    use filament_exact::{
-        BoundedQuantityType, CarriedQuantityType, EffectiveId, EnumShape, NodeKey, OptionValue,
-        OriginalDeclarationKey, PathSegment, Quantity, QuantityCarrier, UnitId, VariantId,
-    };
+    use filament_exact::{BoundedQuantityType, CarriedQuantityType, EffectiveId, EnumShape, NodeKey, OptionValue, OriginalDeclarationKey, PathSegment, Quantity, QuantityCarrier, UnitId, VariantId};
     let node = |name: &str| NodeKey::new("p", vec![PathSegment::Text(name.into())], 0).unwrap();
     let effective = |name: &str| EffectiveId::new(None, OriginalDeclarationKey::new("p", name));
     let shape = |owner: &str, case: &str| {
@@ -595,10 +587,7 @@ fn independently_built_structural_retained_types_and_nested_membership() {
 #[trace("FR-418-AC-1")]
 #[test]
 fn shared_identity_owner_preserves_depth_component_and_term_order() {
-    use filament_exact::{
-        EffectiveId, NodeKey, ObjectId, ObjectReference, OriginalDeclarationKey, PathSegment,
-        UnitId, UniverseId, VariantId,
-    };
+    use filament_exact::{EffectiveId, NodeKey, ObjectId, ObjectReference, OriginalDeclarationKey, PathSegment, UnitId, UniverseId, VariantId};
     let key = |name: &str| NodeKey::new("p", vec![PathSegment::Text(name.into())], 0).unwrap();
     let effective = |name: &str| EffectiveId::new(None, OriginalDeclarationKey::new("p", name));
     let shallow = effective("z");

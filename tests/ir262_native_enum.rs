@@ -2,11 +2,7 @@
 //! The native enum carrier (FR-407, TC-955) through the public kernel API.
 //! The differential against the owner's `compare_enum` (FR-407-AC-7) lives in
 //! filament-semantic-value.
-use filament_exact::{
-    compare_native_enum, ChargePoint, ComparisonOperator, EnumMember, EnumShape, IllTyped,
-    IllTypedCause, Integer, LimitKind, Bounds, NativeEnum, NativeEnumRefusal, NodeKey, Outcome,
-    PathSegment, ValueLimits, VariantId,
-};
+use filament_exact::{compare_native_enum, ComparisonOperator, EnumMember, EnumShape, IllTyped, IllTypedCause, Integer, LimitKind, Bounds, NativeEnum, NativeEnumRefusal, NodeKey, Outcome, PathSegment, ValueLimits, VariantId};
 use ix_trace_rs::trace;
 
 fn limits(value_occurrences: u64, result_units: u64) -> ValueLimits {

@@ -2,10 +2,7 @@
 //! Exact retained-storage admission for clock-place references (FR-415).
 #![cfg(feature = "json-object")]
 
-use filament_exact::{
-    ClockPlaceReference, ClockPlaceReferenceError, NodeKey, PathSegment, Reservation,
-    ReservationDenied, UniverseId,
-};
+use filament_exact::{ClockPlaceReference, ClockPlaceReferenceError, NodeKey, PathSegment, Reservation, ReservationDenied, UniverseId};
 use ix_trace_rs::trace;
 use std::string::String;
 

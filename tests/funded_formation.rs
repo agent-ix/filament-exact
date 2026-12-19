@@ -1,13 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Native formation owners, physical blocks and actual release observations.
-use filament_exact::{
-    form, form_with_funding, from_admitted_map_with_funding, from_admitted_slots_with_funding,
-    record_with_funding, tuple_with_funding, CardinalityBound, CollectionKind, CollectionType,
-    Component, ConstructionCause, FieldDeclaration, FieldValue, Integer, MapType, MemberId,
-    MemberOwner, Bounds, NodeKey, OptionValue, Outcome, PathSegment, Presence, ValueLimits,
-    UnionMember, UnionValue, Value, ValueArc, ValueFundingError, ValueFundingRequest,
-    ValueRetention, ValueType,
-};
+use filament_exact::{form, form_with_funding, from_admitted_map_with_funding, from_admitted_slots_with_funding, record_with_funding, tuple_with_funding, CardinalityBound, CollectionKind, CollectionType, Component, ConstructionCause, FieldDeclaration, FieldValue, Integer, MapType, MemberId, MemberOwner, Bounds, NodeKey, OptionValue, Outcome, PathSegment, Presence, ValueLimits, UnionMember, UnionValue, Value, ValueArc, ValueFundingError, ValueFundingRequest, ValueRetention, ValueType};
 use ix_trace_rs::trace;
 
 // Allocation counters are thread-local; isolate this process's shared native

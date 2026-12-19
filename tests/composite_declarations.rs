@@ -4,15 +4,7 @@
 
 use std::cmp::Ordering;
 
-use filament_exact::{
-    compare_keys, construct_collection, evaluate_record, form, form_collection, form_grouped,
-    from_admitted_slots, member_equal, plan_equality, planned_equality, planned_equality_with_plan,
-    retain_composite, CheckedInvariantCause, CollectionKind, CollectionType, CollectionValue,
-    Component, ConstructionCause, ConstructionRefusal, Deferred, EffectiveId, FieldDeclaration,
-    FieldExpression, FieldValue, IeeeValue, Integer, LimitKind, MemberId, MemberOwner, Bounds,
-    NodeKey, ObjectId, ObjectReference, OptionValue, OriginalDeclarationKey, Outcome, PathSegment,
-    PopulationId, Presence, Refusal, ValueLimits, UniverseId, Value, ValueType,
-};
+use filament_exact::{compare_keys, construct_collection, evaluate_record, form, form_collection, form_grouped, from_admitted_slots, member_equal, plan_equality, planned_equality, planned_equality_with_plan, retain_composite, CheckedInvariantCause, CollectionKind, CollectionType, CollectionValue, Component, ConstructionCause, ConstructionRefusal, Deferred, EffectiveId, FieldDeclaration, FieldExpression, FieldValue, IeeeValue, Integer, LimitKind, MemberId, MemberOwner, Bounds, NodeKey, ObjectId, ObjectReference, OptionValue, OriginalDeclarationKey, Outcome, PathSegment, PopulationId, Presence, Refusal, ValueLimits, UniverseId, Value, ValueType};
 use ix_trace_rs::trace;
 
 fn meter() -> Bounds {

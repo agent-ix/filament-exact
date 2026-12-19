@@ -1,14 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Raw quantity-conversion stages retain their native order and funding owner.
-use filament_exact::{
-    power_of_ten_bits, power_of_ten_bits_with_funding, rational_arithmetic_bits,
-    rational_arithmetic_bits_with_funding, sbits, sbits_with_funding, sdigits,
-    sdigits_with_funding, Admitted, Cancel, CancelCause, Charge, ChargePoint,
-    DecimalRepresentation, DecimalResult, DecimalType, IllTypedCause, InexactTarget, Integer,
-    IntegerInterval, LimitKind, Bounds, Placed, Placement, Rational, RationalArithmetic,
-    RationalDomain, Refusal, RoundingMode, ValueLimits, ValueFundingError, ValueFundingRequest,
-    WorkScope,
-};
+use filament_exact::{power_of_ten_bits, power_of_ten_bits_with_funding, rational_arithmetic_bits, rational_arithmetic_bits_with_funding, sbits, sbits_with_funding, sdigits, sdigits_with_funding, Admitted, Cancel, CancelCause, DecimalRepresentation, DecimalResult, DecimalType, IllTypedCause, InexactTarget, Integer, IntegerInterval, LimitKind, Bounds, Placed, Placement, Rational, RationalArithmetic, RationalDomain, Refusal, RoundingMode, ValueLimits, ValueFundingError, ValueFundingRequest};
 use ix_trace_rs::trace;
 
 fn n(value: i64) -> Integer {

@@ -3,10 +3,7 @@
 use filament_exact::funding_replay::{
     assert_deny_each, assert_limit_sweep, record_all_permit, Gate,
 };
-use filament_exact::{
-    EffectiveId, NodeKey, OriginalDeclarationKey, PathSegment, ValueFundingError,
-    ValueFundingRequest,
-};
+use filament_exact::{EffectiveId, NodeKey, OriginalDeclarationKey, PathSegment, ValueFundingError, ValueFundingRequest};
 use ix_trace_rs::trace;
 
 type Funded = Result<String, ValueFundingError<usize>>;

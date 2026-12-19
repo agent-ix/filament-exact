@@ -6,10 +6,7 @@
 mod generator;
 mod scan;
 
-use filament_exact::{
-    admit_text, compare_text, normalize_text, ComparisonOperator,
-    Bounds, NormalizationForm, NormalizeRefusal, ValueLimits, TextPayload, TextProfile, TextType,
-};
+use filament_exact::{admit_text, compare_text, normalize_text, ComparisonOperator, Bounds, NormalizationForm, NormalizeRefusal, ValueLimits, TextPayload, TextProfile, TextType};
 use ix_trace_rs::trace;
 use unicode_normalization::char::{
     canonical_combining_class, compose, decompose_canonical, decompose_compatible,

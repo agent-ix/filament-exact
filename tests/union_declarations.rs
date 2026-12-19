@@ -6,13 +6,7 @@
 
 use std::cmp::Ordering;
 
-use filament_exact::{
-    compare_keys, evaluate_union, form, from_admitted_slots, plan_equality, planned_equality,
-    union, CheckedInvariantCause, CollectionKind, CollectionType, Component, ConstructionCause,
-    ConstructionRefusal, Deferred, EffectiveId, FieldValue, Integer, Bounds, NodeKey, ObjectId,
-    ObjectReference, OptionValue, OriginalDeclarationKey, Outcome, PathSegment, Refusal,
-    ValueLimits, UnionMember, UnionValue, UniverseId, Value, ValueType,
-};
+use filament_exact::{compare_keys, evaluate_union, form, from_admitted_slots, plan_equality, planned_equality, union, CheckedInvariantCause, CollectionKind, CollectionType, Component, ConstructionCause, ConstructionRefusal, Deferred, EffectiveId, FieldValue, Integer, Bounds, NodeKey, ObjectId, ObjectReference, OptionValue, OriginalDeclarationKey, Outcome, PathSegment, Refusal, ValueLimits, UnionMember, UnionValue, UniverseId, Value, ValueType};
 use ix_trace_rs::trace;
 
 const P: u8 = 1;

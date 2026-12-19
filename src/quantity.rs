@@ -699,7 +699,7 @@ mod tests {
         let result = Quantity::new(Rational::from_integer(Integer::one()), metres);
         assert!(matches!(
             admit_quantity_result(result, &target, &mut meter),
-            Ok(Outcome::Incomplete(_))
+            Ok(Outcome::Stopped(_))
         ));
     }
 
@@ -737,7 +737,7 @@ mod tests {
 
     /// same-unit quantities compare under a generous meter, and a
     /// meter with no `integer_bits` left cannot admit `ordering.operands`,
-    /// so the same comparison returns `Outcome::Incomplete` instead
+    /// so the same comparison returns `Outcome::Stopped` instead
     /// (the metering, proved end to end).
     #[trace("QSpec-TC-187", "QSpec-FR-142-AC-7")]
     #[test]
@@ -757,6 +757,6 @@ mod tests {
         }, crate::Cancel::new());
         let outcome = compare_quantity(ComparisonOperator::Less, &left, &right, &mut tight)
             .expect("same unit");
-        assert!(matches!(outcome, Outcome::Incomplete(_)));
+        assert!(matches!(outcome, Outcome::Stopped(_)));
     }
 }

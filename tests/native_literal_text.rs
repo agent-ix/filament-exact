@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Native literal construction preserves semantics and original policy stops.
 
-use filament_exact::{
-    admit_text, text_from_str_with_funding, Cancel, CancelCause, Bounds, Outcome, ValueLimits,
-    Text, TextPayload, TextProfile, TextProvenance, TextType, ValueFundingError,
-    ValueFundingRequest, ValueRetention,
-};
+use filament_exact::{admit_text, text_from_str_with_funding, Cancel, CancelCause, Bounds, Outcome, ValueLimits, Text, TextPayload, TextProfile, TextProvenance, TextType, ValueFundingError, ValueFundingRequest, ValueRetention};
 use ix_trace_rs::trace;
 
 type Snapshot = Outcome<(TextType, String, TextProvenance, String)>;
@@ -20,7 +16,7 @@ fn snapshot(outcome: Outcome<Text>) -> Snapshot {
         )),
         Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(reason))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(reason))),
         Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(reason))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(reason))),
-        Outcome::Incomplete(reason) => Outcome::Incomplete(reason),
+        Outcome::Stopped(reason) => Outcome::Stopped(reason),
     }
 }
 

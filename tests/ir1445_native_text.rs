@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The native Text carrier against the shipped `compare_text` and an
 //! independent reference (FR-404, TC-952).
-use filament_exact::{
-    admit_text, compare_native_text, compare_text, ComparisonOperator, IllTyped, IllTypedCause,
-    LimitKind, Bounds, NativeText, NativeTextRefusal, NormalizationForm, Outcome, ValueLimits,
-    Text, TextNotAdmittedCause, TextPayload, TextProfile, TextType, NATIVE_TEXT_CAPACITY as C,
-};
+use filament_exact::{admit_text, compare_native_text, compare_text, ComparisonOperator, IllTyped, IllTypedCause, LimitKind, Bounds, NativeText, NativeTextRefusal, NormalizationForm, Outcome, ValueLimits, Text, TextNotAdmittedCause, TextPayload, TextProfile, TextType, NATIVE_TEXT_CAPACITY as C};
 use ix_trace_rs::trace;
 use std::cmp::Ordering;
 
@@ -32,9 +28,6 @@ fn set(mut base: ValueLimits, kind: LimitKind, value: u64) -> ValueLimits {
         LimitKind::NormalizedScalars => base.normalized_scalars = value,
         LimitKind::UnitEdges => base.unit_edges = value,
         LimitKind::ValueOccurrences => base.value_occurrences = value,
-        LimitKind::WorkUnits => base.work_units = value,
-        LimitKind::ResultUnits => base.result_units = value,
-        LimitKind::ProjectionBytes => base.projection_bytes = value,
         LimitKind::LiveOccurrences => unreachable!("session limits are not scalar limits"),
     }
     base

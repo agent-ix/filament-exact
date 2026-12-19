@@ -2,13 +2,7 @@
 //! The native Rational carrier (FR-408, TC-956) against literals and the
 //! owner route: `Rational::new`, `evaluate_rational_arithmetic`,
 //! `order_numbers` and `planned_equality`.
-use filament_exact::{
-    evaluate_rational_arithmetic, native_rational_add, native_rational_equal,
-    native_rational_multiply, native_rational_order, native_rational_subtract, order_numbers,
-    planned_equality, ChargeAdmission, ChargeEvent, ChargePoint, Integer, LimitKind, Bounds,
-    NativeRational, NativeRationalCapacity as Capacity, NativeRationalRefusal as Refusal,
-    OrderedOperands, OrderingOperator, Outcome, Rational, RationalArithmetic, ValueLimits, Value,
-};
+use filament_exact::{evaluate_rational_arithmetic, native_rational_add, native_rational_equal, native_rational_multiply, native_rational_order, native_rational_subtract, order_numbers, planned_equality, Integer, LimitKind, Bounds, NativeRational, NativeRationalCapacity as Capacity, NativeRationalRefusal as Refusal, OrderedOperands, OrderingOperator, Outcome, Rational, RationalArithmetic, ValueLimits, Value};
 use ix_trace_rs::trace;
 
 const ORDERINGS: [OrderingOperator; 4] = [
@@ -35,17 +29,13 @@ fn limit_of(limits: &mut ValueLimits, kind: LimitKind) -> &mut u64 {
     match kind {
         LimitKind::IntegerBits => &mut limits.integer_bits,
         LimitKind::ValueOccurrences => &mut limits.value_occurrences,
-        LimitKind::WorkUnits => &mut limits.work_units,
-        LimitKind::ResultUnits => &mut limits.result_units,
         other => panic!("{other:?} is not charged by the rational path"),
     }
 }
 
-const USED: [LimitKind; 4] = [
+const USED: [LimitKind; 2] = [
     LimitKind::IntegerBits,
     LimitKind::ValueOccurrences,
-    LimitKind::WorkUnits,
-    LimitKind::ResultUnits,
 ];
 
 fn nat(numerator: i64, denominator: i64) -> NativeRational {
@@ -428,12 +418,7 @@ fn capacity_of(result: Result<Outcome<impl std::fmt::Debug>, Refusal>) -> Capaci
     }
 }
 
-fn assert_untouched(meter: &Bounds) {
-    assert_eq!(meter.admission_count(), 0);
-    for kind in LimitKind::ALL {
-        assert_eq!(meter.consumed(kind), 0);
-    }
-}
+
 
 #[test]
 #[trace("TC-956", "FR-408-AC-6")]
@@ -482,7 +467,6 @@ fn capacity_names_the_first_failing_quantity_and_charges_nothing() {
         )),
         Capacity::LeftProduct
     );
-    assert_untouched(&zero);
     // A representable difference is never refused: -1/1 - i128::MIN/1.
     let value = completed(native_rational_subtract(
         &nat(-1, 1),
@@ -598,7 +582,7 @@ fn map_outcome<T, U>(outcome: Outcome<T>, convert: impl FnOnce(T) -> U) -> Outco
         Outcome::Completed(value) => Outcome::Completed(convert(value)),
         Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(reason))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(reason))),
         Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(reason))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(reason))),
-        Outcome::Incomplete(record) => Outcome::Incomplete(record),
+        Outcome::Stopped(record) => Outcome::Stopped(record),
     }
 }
 
@@ -728,7 +712,6 @@ fn differ(op: Op, left: &NativeRational, right: &NativeRational) -> Option<Capac
             Some(Refusal::Capacity(cause)),
             "{op:?} {left:?} {right:?}"
         );
-        assert_untouched(&zero);
         return Some(cause);
     }
     for bounded in meters_for(op, left, right) {

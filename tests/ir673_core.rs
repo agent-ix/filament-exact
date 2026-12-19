@@ -3,11 +3,7 @@
 
 use std::{collections::HashSet, num::NonZeroU64};
 
-use filament_exact::{
-    divide, form_collection, modulo, BoundViolation, CardinalityBound, Charge, ChargePoint,
-    CollectionKind, CollectionType, DivisionMember, DivisionProfile, InjectedDenial, Integer,
-    IntegerDomain, LimitKind, Bounds, Outcome, Refusal, ValueLimits, Value, ValueType,
-};
+use filament_exact::{divide, form_collection, modulo, BoundViolation, CardinalityBound, CollectionKind, CollectionType, DivisionMember, DivisionProfile, Integer, IntegerDomain, LimitKind, Bounds, Outcome, Refusal, ValueLimits, Value, ValueType};
 use ix_trace_rs::trace;
 
 fn limits() -> ValueLimits {

@@ -4,12 +4,7 @@
 use core::num::NonZeroU64;
 use core::str::FromStr;
 
-use filament_exact::{
-    evaluate_boolean, evaluate_integer_arithmetic, evaluate_rational_arithmetic, order_numbers,
-    retain_boolean, BooleanConnective, ChargePoint, Incomplete, InjectedDenial, Integer,
-    IntegerArithmetic, LimitKind, Bounds, OrderedOperands, OrderingOperator, Outcome, Rational,
-    RationalArithmetic, ValueLimits, Undefined,
-};
+use filament_exact::{evaluate_boolean, evaluate_integer_arithmetic, evaluate_rational_arithmetic, order_numbers, retain_boolean, BooleanConnective, Integer, IntegerArithmetic, LimitKind, Bounds, OrderedOperands, OrderingOperator, Outcome, Rational, RationalArithmetic, ValueLimits, Undefined};
 
 fn limits() -> ValueLimits {
     ValueLimits {
@@ -241,77 +236,6 @@ fn integer_and_rational_ordering_match_checked_oracle() {
                 order_numbers(operator, operands, &mut meter()).completed(),
                 Some(expected)
             );
-        }
-    }
-}
-
-fn assert_charges(meter: &Bounds, points: &[ChargePoint], bits: u64, occurrences: u64) {
-    assert_eq!(
-        meter
-            .admitted_charges()
-            .iter()
-            .map(|charge| charge.point)
-            .collect::<Vec<_>>(),
-        points
-    );
-    assert_eq!(meter.consumed(LimitKind::IntegerBits), bits);
-    for kind in [
-        LimitKind::DecimalDigits,
-        LimitKind::ScaleExpansion,
-        LimitKind::TextInputBytes,
-        LimitKind::TextScalars,
-        LimitKind::NormalizedScalars,
-        LimitKind::UnitEdges,
-    ] {
-        assert_eq!(meter.consumed(kind), 0, "{kind:?}");
-    }
-    assert_eq!(meter.consumed(LimitKind::ValueOccurrences), occurrences);
-    assert_eq!(meter.consumed(LimitKind::WorkUnits), points.len() as u64);
-    assert_eq!(meter.consumed(LimitKind::ResultUnits), 1);
-}
-
-
-
-
-
-
-
-fn assert_denials<T>(points: &[ChargePoint], mut call: impl FnMut(&mut Bounds) -> Outcome<T>) {
-    for (index, &point) in points.iter().enumerate() {
-        let mut meter = meter().with_injected_denial(InjectedDenial {
-            point,
-            occurrence: NonZeroU64::new(1).unwrap(),
-        });
-        let denial = call(&mut meter).map_incomplete();
-        let admitted = u64::try_from(index).unwrap();
-        assert_eq!(denial.charge_point, point);
-        assert_eq!(denial.limit_kind, LimitKind::WorkUnits);
-        assert_eq!(
-            (denial.limit, denial.consumed, denial.next_charge),
-            (admitted, admitted, Integer::one())
-        );
-        assert_eq!(meter.admission_count(), admitted);
-        assert_eq!(meter.consumed(LimitKind::ResultUnits), 0);
-        assert_eq!(
-            meter
-                .admitted_charges()
-                .iter()
-                .map(|charge| charge.point)
-                .collect::<Vec<_>>(),
-            &points[..index]
-        );
-    }
-}
-
-trait IncompleteOutcome {
-    fn map_incomplete(self) -> filament_exact::Incomplete;
-}
-
-impl<T> IncompleteOutcome for Outcome<T> {
-    fn map_incomplete(self) -> filament_exact::Incomplete {
-        match self {
-            Outcome::Incomplete(record) => record,
-            _ => panic!("expected an incomplete outcome"),
         }
     }
 }

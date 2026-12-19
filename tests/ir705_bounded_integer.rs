@@ -6,12 +6,7 @@ use ix_trace_rs::trace;
 use num_bigint::BigInt;
 use std::{str::FromStr, string::ToString};
 
-use filament_exact::Charge;
-use filament_exact::{
-    evaluate_integer_arithmetic, order_numbers, ChargePoint, InjectedDenial, Integer,
-    IntegerArithmetic, IntegerInterval, LimitKind, Bounds, OrderedOperands, OrderingOperator,
-    Outcome, ValueLimits,
-};
+use filament_exact::{evaluate_integer_arithmetic, order_numbers, Integer, IntegerArithmetic, IntegerInterval, LimitKind, Bounds, OrderedOperands, OrderingOperator, Outcome, ValueLimits};
 
 fn limits() -> ValueLimits {
     ValueLimits {
@@ -611,37 +606,3 @@ fn parsed_values_keep_observations_and_borrows_across_materialization_and_clone(
         assert!(core::ptr::eq(borrowed, parsed.as_big()));
     }
 }
-
-
-
-
-
-fn assert_metered_counters(
-    meter: &Bounds,
-    integer_bits: u64,
-    occurrences: u64,
-) {
-    for kind in LimitKind::ALL {
-        let expected = match kind {
-            LimitKind::IntegerBits => integer_bits,
-            LimitKind::ValueOccurrences => occurrences,
-            LimitKind::WorkUnits => work_units,
-            LimitKind::ResultUnits => result_units,
-            _ => 0,
-        };
-        assert_eq!(meter.consumed(kind), expected, "{kind:?}");
-    }
-}
-
-fn assert_points(meter: &Bounds, expected: &[ChargePoint]) {
-    assert_eq!(
-        meter
-            .admitted_charges()
-            .iter()
-            .map(|charge| charge.point)
-            .collect::<Vec<_>>(),
-        expected
-    );
-}
-
-fn assert_points(_meter: &Bounds, _expected: &[ChargePoint]) {}

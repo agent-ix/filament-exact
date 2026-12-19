@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Public checked-invariant carrier controls for FR-369.
 
-use filament_exact::{
-    form_grouped, from_admitted_slots, CheckedInvariantCause, CollectionKind, CollectionType,
-    FieldValue, IllTypedCause, Integer, Bounds, NodeKey, Outcome, PathSegment, Refusal,
-    ValueLimits, Value, ValueType,
-};
+use filament_exact::{form_grouped, from_admitted_slots, CheckedInvariantCause, CollectionKind, CollectionType, FieldValue, IllTypedCause, Integer, Bounds, NodeKey, Outcome, PathSegment, Refusal, ValueLimits, Value, ValueType};
 use ix_trace_rs::trace;
 
 // Independently authored exhaustive expectations, rather than a production list.

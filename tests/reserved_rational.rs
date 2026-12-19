@@ -2,10 +2,7 @@
 //! Reserved Rational construction (FR-416), with independent BigInt arithmetic
 //! and allocator measurements outside fixture and oracle construction.
 
-use filament_exact::{
-    Integer, IntegerReserveError, Rational, RationalReserveError, Reservation, ReservationDenied,
-    ZeroDenominator,
-};
+use filament_exact::{Integer, IntegerReserveError, Rational, RationalReserveError, Reservation, ReservationDenied, ZeroDenominator};
 use ix_trace_rs::trace;
 use num_bigint::BigInt;
 use num_integer::Integer as _;

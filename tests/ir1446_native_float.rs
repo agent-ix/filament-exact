@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The native float carrier against the shipped `evaluate_ieee` and
 //! `compare_ieee` and independent literals (FR-405, TC-953).
-use filament_exact::{
-    compare_ieee, compare_native_float, evaluate_ieee, evaluate_native_float, IeeeComparison,
-    IeeeFlag, IeeeFlags, IeeeOperation, IeeeValue, IeeeWidth, IllTyped, IllTypedCause, LimitKind,
-    Bounds, NativeFloat, NativeFloatOperation, NativeFloatRefusal, NativeFloatResult, Outcome,
-    Refusal, RoundingMode, ValueLimits,
-};
+use filament_exact::{compare_ieee, compare_native_float, evaluate_ieee, evaluate_native_float, IeeeComparison, IeeeFlag, IeeeFlags, IeeeOperation, IeeeValue, IeeeWidth, IllTyped, IllTypedCause, LimitKind, Bounds, NativeFloat, NativeFloatOperation, NativeFloatRefusal, NativeFloatResult, Outcome, Refusal, RoundingMode, ValueLimits};
 use ix_trace_rs::trace;
 
 // ---- helpers -------------------------------------------------------------------
@@ -34,9 +29,6 @@ fn set(mut base: ValueLimits, kind: LimitKind, value: u64) -> ValueLimits {
         LimitKind::NormalizedScalars => base.normalized_scalars = value,
         LimitKind::UnitEdges => base.unit_edges = value,
         LimitKind::ValueOccurrences => base.value_occurrences = value,
-        LimitKind::WorkUnits => base.work_units = value,
-        LimitKind::ResultUnits => base.result_units = value,
-        LimitKind::ProjectionBytes => base.projection_bytes = value,
         LimitKind::LiveOccurrences => unreachable!("session limits are not scalar limits"),
     }
     base
@@ -209,7 +201,7 @@ fn owner_outcome(
         }
         Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(reason))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(reason))),
         Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(reason))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(reason))),
-        Outcome::Incomplete(record) => Outcome::Incomplete(record),
+        Outcome::Stopped(record) => Outcome::Stopped(record),
     })
 }
 
@@ -224,11 +216,9 @@ fn agree(operation: NativeFloatOperation, rounding: RoundingMode, limits: ValueL
     assert_eq!(native_meter, owner_meter, "{operation:?} {rounding:?}");
 }
 
-const KINDS: [LimitKind; 4] = [
+const KINDS: [LimitKind; 2] = [
     LimitKind::IntegerBits,
     LimitKind::ValueOccurrences,
-    LimitKind::WorkUnits,
-    LimitKind::ResultUnits,
 ];
 
 /// A sufficient, an exact and a one-less limit for every kind the owner

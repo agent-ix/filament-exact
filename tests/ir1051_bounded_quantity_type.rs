@@ -4,11 +4,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::fmt::{self, Write};
 use std::hash::{Hash, Hasher};
 
-use filament_exact::{
-    admit_text, BoundedQuantityType, CollectionKind, CollectionType, IllTyped, IllTypedCause,
-    Integer, IntegerInterval, MapType, Bounds, NodeKey, OptionValue, Quantity, Rational,
-    RationalDomain, ValueLimits, TextPayload, TextProfile, TextType, UnitId, Value, ValueType,
-};
+use filament_exact::{admit_text, BoundedQuantityType, CollectionKind, CollectionType, IllTyped, IllTypedCause, Integer, IntegerInterval, MapType, Bounds, NodeKey, OptionValue, Quantity, Rational, RationalDomain, ValueLimits, TextPayload, TextProfile, TextType, UnitId, Value, ValueType};
 use ix_trace_rs::trace;
 
 /// Levels of nesting in the deep types.

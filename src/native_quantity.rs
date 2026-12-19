@@ -11,10 +11,7 @@
 //! and one body for host and `cfg(kani)` builds.
 //!
 //! ```
-//! # use filament_exact::{
-//! #     CarriedQuantityType, Integer, IntegerInterval, NativeQuantity, NodeKey, PathSegment,
-//! #     QuantityBindings, QuantityCarrier, RoundingMode, UnitId,
-//! # };
+//! # use filament_exact::{//! #     CarriedQuantityType, Integer, IntegerInterval, NativeQuantity, NodeKey, PathSegment, //! #     QuantityBindings, QuantityCarrier, RoundingMode, UnitId, //! #};
 //! # let key = NodeKey::new("test", vec![PathSegment::Text("cm".into())], 0).unwrap();
 //! let ty = CarriedQuantityType::new(
 //!     UnitId::declared(key),

@@ -4,22 +4,10 @@
 //! charge event.
 use std::fmt::Debug;
 
-use filament_exact::{
-    charge_native_integer_schedule, divide, evaluate_boolean, evaluate_integer_arithmetic,
-    evaluate_native_boolean_equality, evaluate_native_integer_arithmetic,
-    evaluate_native_integer_division, evaluate_native_integer_equality,
-    evaluate_native_integer_modulo, evaluate_native_integer_multiply_i64,
-    evaluate_native_integer_ordering, modulo, planned_equality, BooleanConnective, ChargeEvent,
-    ChargePoint, CheckedInvariantCause, DivisionMember, DivisionProfile, Integer,
-    IntegerArithmetic, IntegerDomain, IntegerInterval, LimitKind, Bounds, NativeInteger as N,
-    NativeIntegerAdmissionError as Error, NativeIntegerInterval as Range,
-    NativeIntegerOperands as Args, NativeIntegerOperation as Op,
-    NativeIntegerOperationKind as Kind, NativeIntegerPlan as Plan, NativeIntegerSchedule as Sched,
-    OrderingOperator, Outcome, Refusal, ValueLimits, Undefined, Value,
-};
+use filament_exact::{divide, evaluate_boolean, evaluate_integer_arithmetic, evaluate_native_boolean_equality, evaluate_native_integer_arithmetic, evaluate_native_integer_division, evaluate_native_integer_equality, evaluate_native_integer_modulo, evaluate_native_integer_multiply_i64, evaluate_native_integer_ordering, modulo, planned_equality, BooleanConnective, CheckedInvariantCause, DivisionMember, DivisionProfile, Integer, IntegerArithmetic, IntegerDomain, IntegerInterval, LimitKind, Bounds, NativeInteger as N, NativeIntegerAdmissionError as Error, NativeIntegerInterval as Range, NativeIntegerOperands as Args, NativeIntegerOperation as Op, NativeIntegerOperationKind as Kind, NativeIntegerPlan as Plan, NativeIntegerSchedule as Sched, OrderingOperator, Outcome, Refusal, ValueLimits, Undefined, Value};
 use ix_trace_rs::trace;
 
-const KINDS: [LimitKind; 10] = [
+const KINDS: [LimitKind; 8] = [
     LimitKind::IntegerBits,
     LimitKind::DecimalDigits,
     LimitKind::ScaleExpansion,
@@ -28,13 +16,9 @@ const KINDS: [LimitKind; 10] = [
     LimitKind::NormalizedScalars,
     LimitKind::UnitEdges,
     LimitKind::ValueOccurrences,
-    LimitKind::WorkUnits,
-    LimitKind::ResultUnits,
 ];
-const TIGHTENED: [LimitKind; 3] = [
+const TIGHTENED: [LimitKind; 1] = [
     LimitKind::IntegerBits,
-    LimitKind::WorkUnits,
-    LimitKind::ResultUnits,
 ];
 
 fn limits() -> ValueLimits {
@@ -53,9 +37,6 @@ fn limited(kind: LimitKind, value: u64) -> ValueLimits {
     let mut l = limits();
     match kind {
         LimitKind::IntegerBits => l.integer_bits = value,
-        LimitKind::WorkUnits => l.work_units = value,
-        LimitKind::ResultUnits => l.result_units = value,
-        LimitKind::ProjectionBytes => l.projection_bytes = value,
         _ => {}
     }
     l
@@ -103,7 +84,7 @@ fn abstracted(value: Outcome<N>) -> Outcome<Integer> {
         Outcome::Completed(v) => Outcome::Completed(v.to_integer()),
         Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))),
         Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))),
-        Outcome::Incomplete(v) => Outcome::Incomplete(v),
+        Outcome::Stopped(v) => Outcome::Stopped(v),
     }
 }
 fn unit<T>(value: Outcome<T>) -> Outcome<()> {
@@ -111,7 +92,7 @@ fn unit<T>(value: Outcome<T>) -> Outcome<()> {
         Outcome::Completed(_) => Outcome::Completed(()),
         Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))),
         Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))),
-        Outcome::Incomplete(v) => Outcome::Incomplete(v),
+        Outcome::Stopped(v) => Outcome::Stopped(v),
     }
 }
 fn interval(a: i128, b: i128) -> (Range, IntegerInterval) {
@@ -197,7 +178,7 @@ fn division_and_modulus_match_the_integer_path() {
                                     let l = limited(kind, bound);
                                     let (n, ne, nc) = run(l, &native);
                                     let (g, ge, gc) = run(l, &existing);
-                                    if matches!(n, Outcome::Incomplete(_)) {
+                                    if matches!(n, Outcome::Stopped(_)) {
                                         assert_eq!((n, ne, nc), (g, ge, gc), "{label} {kind:?}");
                                     } else {
                                         assert_eq!(ne[..], ge[..ne.len()], "{label} {kind:?}");

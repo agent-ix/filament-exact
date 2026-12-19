@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The reached typed UTF-8 owner shares reserved copy without byte validation.
-use filament_exact::{
-    Reservation, ReservationDenied, TextPayload, TextPayloadError, TextProvenance,
-    TextReservationError,
-};
+use filament_exact::{Reservation, ReservationDenied, TextPayload, TextPayloadError, TextProvenance, TextReservationError};
 use ix_trace_rs::trace;
 
 #[derive(Default)]

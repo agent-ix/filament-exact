@@ -3,12 +3,7 @@
 
 use std::num::NonZeroU64;
 
-use filament_exact::{
-    evaluate_integer_arithmetic as integer_op, evaluate_rational_arithmetic as rational_op,
-    order_numbers, ChargePoint, InjectedDenial, Integer, IntegerArithmetic, IntegerInterval,
-    LimitKind, Bounds, OrderedOperands, OrderingOperator, Outcome, Rational, RationalArithmetic,
-    RationalDomain, Refusal, ValueLimits, Undefined,
-};
+use filament_exact::{evaluate_integer_arithmetic as integer_op, evaluate_rational_arithmetic as rational_op, order_numbers, Integer, IntegerArithmetic, IntegerInterval, LimitKind, Bounds, OrderedOperands, OrderingOperator, Outcome, Rational, RationalArithmetic, RationalDomain, Refusal, ValueLimits, Undefined};
 
 fn limits() -> ValueLimits {
     ValueLimits {
@@ -52,7 +47,7 @@ fn denied<T>(
     consumed: u64,
     next: u64,
 ) {
-    let Outcome::Incomplete(incomplete) = outcome else {
+    let Outcome::Stopped(incomplete) = outcome else {
         panic!("expected Incomplete")
     };
     assert_eq!(
@@ -84,11 +79,7 @@ fn denied<T>(
     assert_eq!(meter.consumed(LimitKind::ResultUnits), 0);
 }
 
-fn assert_exact_counters(meter: &Bounds, expected: [u64; 10]) {
-    for (kind, amount) in LimitKind::ALL.into_iter().zip(expected) {
-        assert_eq!(meter.consumed(kind), amount, "{kind:?}");
-    }
-}
+
 
 
 

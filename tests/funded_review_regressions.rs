@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Public regressions for native initialization and the original shared prefix.
-use filament_exact::{
-    compare_keys_with_funding, from_admitted_map, Charge, ChargePoint, Decimal, DecimalType,
-    Integer, LimitKind, MapType, RoundingMode, ValueLimits, Value, ValueFundingError,
-    ValueFundingRequest, ValueType, WorkScope,
-};
+use filament_exact::{compare_keys_with_funding, from_admitted_map, Decimal, DecimalType, Integer, LimitKind, MapType, RoundingMode, ValueLimits, Value, ValueFundingError, ValueFundingRequest, ValueType};
 use ix_trace_rs::trace;
 use std::cmp::Ordering;
 

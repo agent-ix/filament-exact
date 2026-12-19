@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Borrowed owner boundaries, including an independent native-block oracle.
 
-use filament_exact::{
-    compare_bytes_with_funding, EffectiveId, Integer, IntegerInterval, NodeKey, ObjectId,
-    ObjectReference, OriginalDeclarationKey, PathSegment, Rational, RationalDomain, UnionMember,
-    UnitId, UniverseId, ValueFundingError, ValueFundingRequest, VariantId,
-};
+use filament_exact::{compare_bytes_with_funding, EffectiveId, Integer, IntegerInterval, NodeKey, ObjectId, ObjectReference, OriginalDeclarationKey, PathSegment, Rational, RationalDomain, UnionMember, UnitId, UniverseId, ValueFundingError, ValueFundingRequest, VariantId};
 use ix_trace_rs::trace;
 use std::cmp::Ordering;
 
@@ -325,9 +321,7 @@ fn scalar_limits() -> filament_exact::ValueLimits {
 #[trace("FR-418-AC-9")]
 #[test]
 fn funded_native_integer_arithmetic_preserves_values_and_domain_refusal() {
-    use filament_exact::{
-        evaluate_integer_arithmetic_with_funding, IntegerArithmetic, Bounds, Outcome,
-    };
+    use filament_exact::{evaluate_integer_arithmetic_with_funding, IntegerArithmetic, Bounds, Outcome};
     let a = Integer::one().shifted_left(160);
     let b = Integer::from(3_i64);
     for (operation, expected) in [
@@ -382,9 +376,7 @@ fn native_integer_arithmetic_stops_at_each_actual_action_and_refusal_copy() {
 #[trace("FR-418-AC-9")]
 #[test]
 fn native_rational_operations_keep_independent_reduced_answers_and_zero_division() {
-    use filament_exact::{
-        evaluate_rational_arithmetic_with_funding, Bounds, Outcome, RationalArithmetic,
-    };
+    use filament_exact::{evaluate_rational_arithmetic_with_funding, Bounds, Outcome, RationalArithmetic};
     let a = Rational::new(Integer::one(), Integer::from(2_i64)).unwrap();
     let b = Rational::new(Integer::one(), Integer::from(3_i64)).unwrap();
     for (operation, n, d) in [
@@ -451,9 +443,7 @@ fn native_rational_normalization_stops_at_each_original_funding_event() {
 #[trace("FR-418-AC-9")]
 #[test]
 fn funded_numeric_ordering_preserves_independent_integer_rational_decimal_relations() {
-    use filament_exact::{
-        order_numbers_with_funding, Decimal, Bounds, OrderedOperands, OrderingOperator,
-    };
+    use filament_exact::{order_numbers_with_funding, Decimal, Bounds, OrderedOperands, OrderingOperator};
     let a = Integer::from(-2_i64);
     let b = Integer::from(3_i64);
     let x = Rational::new(Integer::one(), Integer::from(3_i64)).unwrap();
@@ -489,10 +479,7 @@ fn funded_numeric_ordering_preserves_independent_integer_rational_decimal_relati
 #[trace("FR-418-AC-9")]
 #[test]
 fn funded_integer_division_retains_each_native_law_and_independent_modulus() {
-    use filament_exact::{
-        divide_with_funding, modulo_with_funding, DivisionMember, DivisionProfile, IntegerDomain,
-        Bounds,
-    };
+    use filament_exact::{divide_with_funding, modulo_with_funding, DivisionMember, DivisionProfile, IntegerDomain, Bounds};
     for (profile, a, b, q, r) in [
         (DivisionProfile::Floor, -7_i64, 3_i64, -3_i64, 2_i64),
         (DivisionProfile::Truncating, -7, 3, -2, -1),
@@ -533,9 +520,7 @@ fn funded_integer_division_retains_each_native_law_and_independent_modulus() {
 #[trace("FR-418-AC-9")]
 #[test]
 fn funded_quantity_result_keeps_unit_typing_and_interval_answers() {
-    use filament_exact::{
-        admit_quantity_result_with_funding, Bounds, Outcome, Quantity, QuantityResultInterval,
-    };
+    use filament_exact::{admit_quantity_result_with_funding, Bounds, Outcome, Quantity, QuantityResultInterval};
     let target = QuantityResultInterval::new(
         UnitId::declared(node("u")),
         Rational::from_integer(Integer::zero()),
@@ -596,11 +581,7 @@ fn shared_power_bit_sizing_matches_independent_small_exact_powers() {
 #[trace("FR-418-AC-9")]
 #[test]
 fn funded_ieee_operations_preserve_independent_bits_flags_and_conversion_answers() {
-    use filament_exact::{
-        compare_ieee_with_funding, convert_ieee_width_with_funding, evaluate_ieee_with_funding,
-        exact_to_ieee_with_funding, ieee_to_exact_with_funding, Decimal, IeeeComparison,
-        IeeeOperation, IeeeValue, IeeeWidth, Bounds, RoundingMode,
-    };
+    use filament_exact::{compare_ieee_with_funding, convert_ieee_width_with_funding, evaluate_ieee_with_funding, exact_to_ieee_with_funding, ieee_to_exact_with_funding, Decimal, IeeeComparison, IeeeOperation, IeeeValue, IeeeWidth, Bounds, RoundingMode};
     let one = IeeeValue::binary64(0x3ff0_0000_0000_0000);
     let two = IeeeValue::binary64(0x4000_0000_0000_0000);
     let four = IeeeValue::binary64(0x4010_0000_0000_0000);
@@ -694,9 +675,7 @@ fn funded_ieee_operations_preserve_independent_bits_flags_and_conversion_answers
 #[trace("FR-418-AC-2", "FR-418-AC-9")]
 #[test]
 fn funded_ieee_arithmetic_stops_at_each_actual_work_or_storage_request() {
-    use filament_exact::{
-        evaluate_ieee_with_funding, IeeeOperation, IeeeValue, Bounds, RoundingMode,
-    };
+    use filament_exact::{evaluate_ieee_with_funding, IeeeOperation, IeeeValue, Bounds, RoundingMode};
     let operation = IeeeOperation::SquareRoot(IeeeValue::binary64(0x4010_0000_0000_0000));
     let mut events = 0;
     let _ = evaluate_ieee_with_funding(
@@ -733,10 +712,7 @@ fn funded_ieee_arithmetic_stops_at_each_actual_work_or_storage_request() {
 #[trace("FR-418-AC-9")]
 #[test]
 fn funded_decimal_operations_preserve_independent_exact_and_rounded_loss_results() {
-    use filament_exact::{
-        evaluate_decimal_with_funding, Decimal, DecimalOperation, DecimalType, Bounds, Outcome,
-        Refusal, RoundingMode,
-    };
+    use filament_exact::{evaluate_decimal_with_funding, Decimal, DecimalOperation, DecimalType, Bounds, Outcome, Refusal, RoundingMode};
     let a = Decimal::new(Integer::from(120_i64), 2);
     let b = Decimal::new(Integer::from(230_i64), 2);
     let target = DecimalType::new(
@@ -796,9 +772,7 @@ fn funded_decimal_operations_preserve_independent_exact_and_rounded_loss_results
 #[trace("FR-418-AC-2", "FR-418-AC-9")]
 #[test]
 fn funded_decimal_rounding_and_loss_stop_at_every_original_event() {
-    use filament_exact::{
-        evaluate_decimal_with_funding, Decimal, DecimalOperation, DecimalType, Bounds, RoundingMode,
-    };
+    use filament_exact::{evaluate_decimal_with_funding, Decimal, DecimalOperation, DecimalType, Bounds, RoundingMode};
     let one = Decimal::new(Integer::one(), 0);
     let three = Decimal::new(Integer::from(3_i64), 0);
     let target = DecimalType::new(
@@ -834,10 +808,7 @@ fn funded_decimal_rounding_and_loss_stop_at_every_original_event() {
 #[trace("FR-418-AC-9")]
 #[test]
 fn funded_text_comparison_preserves_non_normalizing_profile_results() {
-    use filament_exact::{
-        admit_text, compare_text_with_funding, ComparisonOperator, Bounds, TextPayload, TextProfile,
-        TextType,
-    };
+    use filament_exact::{admit_text, compare_text_with_funding, ComparisonOperator, Bounds, TextPayload, TextProfile, TextType};
     for profile in [TextProfile::BinaryUtf8, TextProfile::UnicodeScalars] {
         let target = TextType::new(0, 20, profile).unwrap();
         let make = |value: &str| {
@@ -867,10 +838,7 @@ fn funded_text_comparison_preserves_non_normalizing_profile_results() {
 #[trace("FR-418-AC-2", "FR-418-AC-9")]
 #[test]
 fn funded_text_non_normalizing_copy_and_compare_stop_at_each_event() {
-    use filament_exact::{
-        admit_text, compare_text_with_funding, ComparisonOperator, Bounds, TextPayload, TextProfile,
-        TextType,
-    };
+    use filament_exact::{admit_text, compare_text_with_funding, ComparisonOperator, Bounds, TextPayload, TextProfile, TextType};
     let target = TextType::new(0, 20, TextProfile::UnicodeScalars).unwrap();
     let text = admit_text(&TextPayload::from_utf8("aé".as_bytes()).unwrap(), &target, &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
     .completed()
@@ -1050,10 +1018,7 @@ fn numeric_copy_reports_actual_limb_length_before_physical_capacity() {
 #[trace("FR-418-AC-2", "FR-418-AC-9")]
 #[test]
 fn funded_planned_equality_preserves_nested_map_plan_and_first_callback_failure() {
-    use filament_exact::{
-        from_admitted_map, planned_equality_with_plan_with_funding, MapType, Bounds, Value,
-        ValueType,
-    };
+    use filament_exact::{from_admitted_map, planned_equality_with_plan_with_funding, MapType, Bounds, Value, ValueType};
     let map_type = MapType::new(ValueType::Integer, ValueType::String, None).unwrap();
     let make = |reversed: bool, changed: bool| {
         let mut entries = vec![
@@ -1106,10 +1071,7 @@ fn funded_planned_equality_preserves_nested_map_plan_and_first_callback_failure(
 #[trace("FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
 #[test]
 fn planned_equality_has_prior_permission_for_each_actual_native_block() {
-    use filament_exact::{
-        from_admitted_map, planned_equality_with_plan_with_funding, MapType, Bounds, Value,
-        ValueType,
-    };
+    use filament_exact::{from_admitted_map, planned_equality_with_plan_with_funding, MapType, Bounds, Value, ValueType};
     let make = |reverse: bool| {
         let mut entries: Vec<_> = (0_i64..16)
             .map(|n| (Value::Integer(n.into()), Value::String(n.to_string())))
@@ -1249,11 +1211,7 @@ fn effective_identity_copy_exposes_each_real_chain_slot_string_and_block_before_
 #[trace("FR-418-AC-9")]
 #[test]
 fn rational_signed_parts_use_the_public_reduction_and_domain() {
-    use filament_exact::{
-        evaluate_rational_arithmetic, finish_rational_arithmetic_with_funding,
-        rational_divide_parts_i64 as divide, rational_negate_parts_i64 as negate, Bounds,
-        NativeRationalRefusal, Outcome, RationalArithmetic, Refusal, Undefined,
-    };
+    use filament_exact::{evaluate_rational_arithmetic, finish_rational_arithmetic_with_funding, rational_divide_parts_i64 as divide, rational_negate_parts_i64 as negate, Bounds, NativeRationalRefusal, Outcome, RationalArithmetic, Refusal, Undefined};
     let singleton = |v: i64| IntegerInterval::new(v.into(), v.into()).unwrap();
     let left = Rational::new(2_i64.into(), 4_i64.into()).unwrap();
     let right = Rational::new((-3_i64).into(), 6_i64.into()).unwrap();
