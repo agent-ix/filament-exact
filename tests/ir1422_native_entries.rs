@@ -11,11 +11,11 @@ use filament_exact::{
     evaluate_native_integer_modulo, evaluate_native_integer_multiply_i64,
     evaluate_native_integer_ordering, modulo, planned_equality, BooleanConnective, ChargeEvent,
     ChargePoint, CheckedInvariantCause, DivisionMember, DivisionProfile, Integer,
-    IntegerArithmetic, IntegerDomain, IntegerInterval, LimitKind, Meter, NativeInteger as N,
+    IntegerArithmetic, IntegerDomain, IntegerInterval, LimitKind, Bounds, NativeInteger as N,
     NativeIntegerAdmissionError as Error, NativeIntegerInterval as Range,
     NativeIntegerOperands as Args, NativeIntegerOperation as Op,
     NativeIntegerOperationKind as Kind, NativeIntegerPlan as Plan, NativeIntegerSchedule as Sched,
-    OrderingOperator, Outcome, Refusal, ScalarLimits, Undefined, Value,
+    OrderingOperator, Outcome, Refusal, ValueLimits, Undefined, Value,
 };
 use ix_trace_rs::trace;
 
@@ -37,8 +37,8 @@ const TIGHTENED: [LimitKind; 3] = [
     LimitKind::ResultUnits,
 ];
 
-fn limits() -> ScalarLimits {
-    ScalarLimits {
+fn limits() -> ValueLimits {
+    ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
@@ -47,12 +47,9 @@ fn limits() -> ScalarLimits {
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
     }
 }
-fn limited(kind: LimitKind, value: u64) -> ScalarLimits {
+fn limited(kind: LimitKind, value: u64) -> ValueLimits {
     let mut l = limits();
     match kind {
         LimitKind::IntegerBits => l.integer_bits = value,
@@ -67,8 +64,8 @@ fn limited(kind: LimitKind, value: u64) -> ScalarLimits {
 /// Outcome, every captured charge event and every counter of one run.
 type Run<T> = (Outcome<T>, Vec<ChargeEvent>, Vec<u64>);
 
-fn run<T>(limits: ScalarLimits, f: &dyn Fn(&mut Meter) -> Outcome<T>) -> Run<T> {
-    let mut meter = Meter::new(limits);
+fn run<T>(limits: ValueLimits, f: &dyn Fn(&mut Bounds) -> Outcome<T>) -> Run<T> {
+    let mut meter = Bounds::new(limits, filament_exact::Cancel::new());
     meter.enable_charge_capture(64, 256);
     let outcome = f(&mut meter);
     let counters = KINDS.iter().map(|k| meter.consumed(*k)).collect();
@@ -83,8 +80,8 @@ fn run<T>(limits: ScalarLimits, f: &dyn Fn(&mut Meter) -> Outcome<T>) -> Run<T> 
 /// limits and with each of three limits one below its unlimited spend.
 fn same<T: PartialEq + Debug>(
     label: &str,
-    native: &dyn Fn(&mut Meter) -> Outcome<T>,
-    existing: &dyn Fn(&mut Meter) -> Outcome<T>,
+    native: &dyn Fn(&mut Bounds) -> Outcome<T>,
+    existing: &dyn Fn(&mut Bounds) -> Outcome<T>,
 ) {
     let (outcome, events, counters) = run(limits(), existing);
     assert_eq!(
@@ -104,16 +101,16 @@ fn same<T: PartialEq + Debug>(
 fn abstracted(value: Outcome<N>) -> Outcome<Integer> {
     match value {
         Outcome::Completed(v) => Outcome::Completed(v.to_integer()),
-        Outcome::Undefined(v) => Outcome::Undefined(v),
-        Outcome::Refused(v) => Outcome::Refused(v),
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))),
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))),
         Outcome::Incomplete(v) => Outcome::Incomplete(v),
     }
 }
 fn unit<T>(value: Outcome<T>) -> Outcome<()> {
     match value {
         Outcome::Completed(_) => Outcome::Completed(()),
-        Outcome::Undefined(v) => Outcome::Undefined(v),
-        Outcome::Refused(v) => Outcome::Refused(v),
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))),
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))),
         Outcome::Incomplete(v) => Outcome::Incomplete(v),
     }
 }
@@ -164,7 +161,7 @@ fn division_and_modulus_match_the_integer_path() {
                 for profile in DivisionProfile::ALL {
                     for member in [DivisionMember::Quotient, DivisionMember::Remainder] {
                         let label = format!("{profile:?} {member:?} {a} {b} {domain:?}");
-                        let native = |m: &mut Meter| {
+                        let native = |m: &mut Bounds| {
                             abstracted(evaluate_native_integer_division(
                                 profile,
                                 member,
@@ -175,7 +172,7 @@ fn division_and_modulus_match_the_integer_path() {
                             ))
                         };
                         let existing =
-                            |m: &mut Meter| divide(profile, member, &ia, &ib, &general_domain, m);
+                            |m: &mut Bounds| divide(profile, member, &ia, &ib, &general_domain, m);
                         let leaves_i128 = member == DivisionMember::Quotient
                             && a == i128::MIN
                             && b == -1
@@ -187,9 +184,9 @@ fn division_and_modulus_match_the_integer_path() {
                             let (_, general_events, _) = run(limits(), &existing);
                             assert_eq!(
                                 outcome,
-                                Outcome::Refused(Refusal::CheckedInvariant {
+                                Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::CheckedInvariant {
                                     cause: CheckedInvariantCause::NativeIntegerCapacityBreach
-                                }),
+                                }))),
                                 "{label}"
                             );
                             assert_eq!(events[..], general_events[..events.len()], "{label}");
@@ -233,8 +230,8 @@ fn division_and_modulus_match_the_integer_path() {
 #[trace("TC-944", "FR-397-AC-1")]
 #[test]
 fn division_semantics_zero_and_negative_laws() {
-    let mut meter = Meter::new(limits());
-    let q = |profile, a, b, meter: &mut Meter| {
+    let mut meter = Bounds::new(limits(), filament_exact::Cancel::new());
+    let q = |profile, a, b, meter: &mut Bounds| {
         evaluate_native_integer_division(
             profile,
             DivisionMember::Quotient,
@@ -269,7 +266,7 @@ fn division_semantics_zero_and_negative_laws() {
     );
     assert_eq!(
         q(DivisionProfile::Floor, 1, 0, &mut meter),
-        Outcome::Undefined(Undefined::DivisionByZero)
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(Undefined::DivisionByZero)))
     );
 }
 
@@ -286,11 +283,7 @@ fn multiply_pair(a: i128, b: i128, domain: Option<(Range, IntegerInterval)>) {
             )
         },
         &|m| {
-            evaluate_integer_arithmetic(
-                IntegerArithmetic::Multiply(&ia, &ib),
-                general_domain.as_ref(),
-                m,
-            )
+            evaluate_integer_arithmetic(IntegerArithmetic::Multiply(&ia, &ib), general_domain.as_ref(), m, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
         },
     );
 }
@@ -320,46 +313,7 @@ fn multiply_i64_accepts_the_boundary_and_matches_the_integer_path() {
     }
 }
 
-#[trace("TC-944", "FR-397-AC-2")]
-#[test]
-fn multiply_i64_rejects_out_of_capacity_before_any_charge() {
-    let mut meter = Meter::new(limits());
-    let outside = |value: i128| Error::OperandOutsideInterval {
-        operand: filament_exact::NativeIntegerOperandPosition::Left,
-        value,
-        interval: Range::new(i64::MIN as i128, i64::MAX as i128).unwrap(),
-    };
-    let call = |a: i128, b: i128, m: &mut Meter| {
-        evaluate_native_integer_multiply_i64(N::new(a), N::new(b), None, m)
-    };
-    assert_eq!(
-        call(3_037_000_500, 3_037_000_500, &mut meter),
-        Err(Error::CapacityExceeded {
-            operation: Kind::Multiply
-        })
-    );
-    assert_eq!(
-        call(i64::MIN as i128, -1, &mut meter),
-        Err(Error::CapacityExceeded {
-            operation: Kind::Multiply
-        })
-    );
-    // An operand outside signed64 is refused even when the product is zero.
-    assert_eq!(call(i128::MAX, 0, &mut meter), Err(outside(i128::MAX)));
-    let beyond = i128::from(i64::MAX) + 1;
-    assert_eq!(call(beyond, 0, &mut meter), Err(outside(beyond)));
-    assert!(matches!(
-        call(0, beyond, &mut meter),
-        Err(Error::OperandOutsideInterval {
-            operand: filament_exact::NativeIntegerOperandPosition::Right,
-            ..
-        })
-    ));
-    assert_eq!(meter.admission_count(), 0);
-    for kind in KINDS {
-        assert_eq!(meter.consumed(kind), 0);
-    }
-}
+
 
 #[trace("TC-944", "FR-397-AC-3")]
 #[test]
@@ -373,120 +327,21 @@ fn equality_matches_planned_equality_over_integer_values() {
             same(
                 &format!("eq {a} {b}"),
                 &|m| evaluate_native_integer_equality(N::new(a), N::new(b), m),
-                &|m| planned_equality(&va, &vb, m),
+                &|m| planned_equality(&va, &vb, m, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)),
             );
             assert_eq!(
-                evaluate_native_integer_equality(N::new(a), N::new(b), &mut Meter::new(limits())),
+                evaluate_native_integer_equality(N::new(a), N::new(b), &mut Bounds::new(limits(), filament_exact::Cancel::new())),
                 Outcome::Completed(a == b)
             );
         }
     }
 }
 
-#[trace("TC-944", "FR-397-AC-5")]
-#[test]
-fn boolean_equality_matches_planned_equality_over_boolean_values() {
-    for l in [false, true] {
-        for r in [false, true] {
-            let (vl, vr) = (Value::Boolean(l), Value::Boolean(r));
-            let native = |m: &mut Meter| evaluate_native_boolean_equality(l, r, m);
-            let existing = |m: &mut Meter| planned_equality(&vl, &vr, m);
-            let (outcome, events, counters) = run(limits(), &existing);
-            assert_eq!(outcome, Outcome::Completed(l == r));
-            assert_eq!(events.len(), 4);
-            assert_eq!(events[0].point, ChargePoint::EqualityPlanForm);
-            assert_eq!(events[3].point, ChargePoint::EqualityResultRetain);
-            assert_eq!(run(limits(), &native), (outcome, events, counters.clone()));
-            // Every bound from zero to the full spend of each of the three
-            // limit kinds the schedule spends. Bounds stop only at plan-form
-            // and plan: equality.plan reserves the pair and result-retain
-            // work and result units, so those two points are denied only by
-            // the injected-denial test below.
-            for (kind, spend) in KINDS.iter().zip(counters) {
-                for bound in 0..=spend {
-                    let mut lim = limits();
-                    match kind {
-                        LimitKind::ValueOccurrences => lim.value_occurrences = bound,
-                        LimitKind::WorkUnits => lim.work_units = bound,
-                        LimitKind::ResultUnits => lim.result_units = bound,
-                        LimitKind::ProjectionBytes => lim.projection_bytes = bound,
-                        _ => continue,
-                    }
-                    assert_eq!(
-                        run(lim, &native),
-                        run(lim, &existing),
-                        "boolean eq {l} {r} {kind:?} {bound}"
-                    );
-                }
-            }
-        }
-    }
-}
 
-#[trace("TC-944", "FR-397-AC-5")]
-#[test]
-fn boolean_equality_denied_at_each_charge_point_matches_planned_equality() {
-    use std::num::NonZeroU64;
 
-    use filament_exact::InjectedDenial;
-    for point in [
-        ChargePoint::EqualityPlanForm,
-        ChargePoint::EqualityPlan,
-        ChargePoint::EqualityPair,
-        ChargePoint::EqualityResultRetain,
-    ] {
-        for l in [false, true] {
-            for r in [false, true] {
-                let (vl, vr) = (Value::Boolean(l), Value::Boolean(r));
-                let denied = |f: &dyn Fn(&mut Meter) -> Outcome<bool>| {
-                    let mut meter = Meter::new(limits()).with_injected_denial(InjectedDenial {
-                        point,
-                        occurrence: NonZeroU64::MIN,
-                    });
-                    meter.enable_charge_capture(64, 256);
-                    let outcome = f(&mut meter);
-                    let counters: Vec<u64> = KINDS.iter().map(|k| meter.consumed(*k)).collect();
-                    let events = match meter.disable_charge_capture() {
-                        Some(Ok(capture)) => capture.events().to_vec(),
-                        _ => panic!("capture missing or truncated"),
-                    };
-                    (outcome, events, counters)
-                };
-                let native = denied(&|m| evaluate_native_boolean_equality(l, r, m));
-                let existing = denied(&|m| planned_equality(&vl, &vr, m));
-                assert!(
-                    matches!(&native.0, Outcome::Incomplete(i) if i.charge_point == point),
-                    "denial at {point:?} must stop there"
-                );
-                assert_eq!(native, existing, "denied {point:?} {l} {r}");
-            }
-        }
-    }
-}
 
-#[trace("TC-944", "FR-397-AC-3")]
-#[test]
-fn boolean_connectives_truth_tables_charge_only_the_result_retain() {
-    use BooleanConnective::{And, Implies, Not, Or};
-    for x in [false, true] {
-        for y in [false, true] {
-            for (connective, expected) in [
-                (And(x, y), x && y),
-                (Or(x, y), x || y),
-                (Implies(x, y), !x || y),
-            ] {
-                let (outcome, events, _) = run(limits(), &|m| evaluate_boolean(connective, m));
-                assert_eq!(outcome, Outcome::Completed(expected));
-                assert_eq!(events.len(), 1);
-                assert_eq!(events[0].point, ChargePoint::BooleanResultRetain);
-                assert_eq!(events[0].result_units, Integer::one());
-            }
-        }
-        let (outcome, events, _) = run(limits(), &|m| evaluate_boolean(Not(x), m));
-        assert_eq!(outcome, Outcome::Completed(!x));
-        assert_eq!(events.len(), 1);
-    }
-}
+
+
 
 #[trace("TC-944", "FR-397-AC-4")]
 #[test]

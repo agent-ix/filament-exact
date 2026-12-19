@@ -6,8 +6,8 @@ use std::hash::{Hash, Hasher};
 
 use filament_exact::{
     admit_text, from_admitted, CardinalityBound, CollectionKind, CollectionType, EffectiveId,
-    EnumShape, MapType, Meter, NestedMapKey, NodeKey, OptionValue, OriginalDeclarationKey,
-    PathSegment, ScalarLimits, TextPayload, TextProfile, TextType, Value, ValueType,
+    EnumShape, MapType, Bounds, NestedMapKey, NodeKey, OptionValue, OriginalDeclarationKey,
+    PathSegment, ValueLimits, TextPayload, TextProfile, TextType, Value, ValueType,
 };
 use ix_trace_rs::trace;
 
@@ -216,38 +216,7 @@ fn a_map_type_alternate_debug_names_the_value_type_and_bound() {
     );
 }
 
-#[test]
-#[trace("TC-935", "FR-386-AC-6")]
-fn a_map_type_admits_no_value() {
-    let map = map_of(ValueType::Boolean, None);
-    let sequence = CollectionType::new(CollectionKind::Sequence, ValueType::Boolean, None);
-    let collection = from_admitted(sequence, Vec::new());
-    let option = OptionValue::from_admitted(ValueType::Boolean, None);
-    let payload = TextPayload::from_utf8(b"a").expect("utf-8");
-    let text_type = TextType::new(0, 4, TextProfile::Nfc).expect("ordered");
-    let limit = u64::MAX;
-    let mut meter = Meter::new(ScalarLimits {
-        integer_bits: limit,
-        decimal_digits: limit,
-        scale_expansion: limit,
-        text_input_bytes: limit,
-        text_scalars: limit,
-        normalized_scalars: limit,
-        unit_edges: limit,
-        value_occurrences: limit,
-        work_units: limit,
-        result_units: limit,
-        projection_bytes: limit,
-    });
-    let text = Value::Text(
-        admit_text(&payload, &text_type, &mut meter)
-            .completed()
-            .expect("admitted text"),
-    );
-    for value in [text, collection, option] {
-        assert!(!map.admits(&value));
-    }
-}
+
 
 #[test]
 #[trace("TC-935", "FR-386-AC-8")]

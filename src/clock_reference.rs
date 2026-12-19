@@ -835,8 +835,8 @@ mod tests {
     use crate::{
         compare_keys, form, from_admitted, from_admitted_map, plan_equality, planned_equality,
         CardinalityBound, CheckedInvariantCause, CollectionKind, CollectionType, Component,
-        ConstructionCause, ConstructionRefusal, EffectiveId, Integer, JsonObject, MapType, Meter,
-        ObjectId, ObjectReference, Outcome, Refusal, ScalarLimits, UniverseId, Value, ValueType,
+        ConstructionCause, ConstructionRefusal, EffectiveId, Integer, JsonObject, MapType, Bounds,
+        ObjectId, ObjectReference, Outcome, Refusal, ValueLimits, UniverseId, Value, ValueType,
     };
 
     const P: &str = r#"["source","a","i","ix://i/calls"]"#;
@@ -967,8 +967,8 @@ mod tests {
         assert!(malformed.requests.is_empty());
     }
 
-    fn limits() -> ScalarLimits {
-        ScalarLimits {
+    fn limits() -> ValueLimits {
+        ValueLimits {
             integer_bits: u64::MAX,
             decimal_digits: u64::MAX,
             scale_expansion: u64::MAX,
@@ -977,9 +977,6 @@ mod tests {
             normalized_scalars: u64::MAX,
             unit_edges: u64::MAX,
             value_occurrences: u64::MAX,
-            work_units: u64::MAX,
-            result_units: u64::MAX,
-            projection_bytes: u64::MAX,
         }
     }
 
@@ -991,7 +988,7 @@ mod tests {
     fn text_value() -> Value {
         let payload = crate::TextPayload::from_utf8(A.as_bytes()).expect("UTF-8");
         Value::Text(
-            crate::admit_text(&payload, &text_type(), &mut Meter::new(limits()))
+            crate::admit_text(&payload, &text_type(), &mut Bounds::new(limits(), crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
                 .completed()
                 .expect("admitted text"),
         )
@@ -1005,7 +1002,7 @@ mod tests {
     }
 
     fn equal(left: &Value, right: &Value) -> Outcome<bool> {
-        planned_equality(left, right, &mut Meter::new(limits()))
+        planned_equality(left, right, &mut Bounds::new(limits(), crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
     }
 
     /// The fixture text is the FSL FR-230-AC-43 literal.
@@ -1229,7 +1226,7 @@ mod tests {
     #[trace("FR-415-AC-4")]
     #[test]
     fn equality_is_by_place_text_including_across_universes() {
-        let boolean_plan = plan_equality(&Value::Boolean(true), &Value::Boolean(true));
+        let boolean_plan = plan_equality(&Value::Boolean(true), &Value::Boolean(true), &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30));
         let base = val(u1(), A);
         let other_member = A.replacen(&hex(r#"ix://i/C/x"#), &hex(r#"ix://i/C/y"#), 1);
         assert_ne!(other_member, A);
@@ -1244,15 +1241,15 @@ mod tests {
         for text in [a_with(r#""c/e""#), other_member, other_population] {
             let other = val(u1(), &text);
             assert_eq!(equal(&base, &other), Outcome::Completed(false));
-            assert_eq!(plan_equality(&base, &other), boolean_plan);
+            assert_eq!(plan_equality(&base, &other, &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)), boolean_plan);
         }
-        assert_eq!(plan_equality(&base, &base), boolean_plan);
+        assert_eq!(plan_equality(&base, &base, &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)), boolean_plan);
         let elsewhere = val(u2(), &a_with(r#""c/e""#));
         assert_eq!(equal(&base, &elsewhere), Outcome::Completed(false));
-        assert_eq!(plan_equality(&base, &elsewhere), boolean_plan);
+        assert_eq!(plan_equality(&base, &elsewhere, &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)), boolean_plan);
 
         let same_text_elsewhere = val(u2(), A);
-        assert_eq!(plan_equality(&base, &same_text_elsewhere), boolean_plan);
+        assert_eq!(plan_equality(&base, &same_text_elsewhere, &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)), boolean_plan);
         assert_eq!(equal(&base, &same_text_elsewhere), Outcome::Completed(true));
     }
 
@@ -1311,7 +1308,7 @@ mod tests {
         );
 
         let set_type = CollectionType::new(CollectionKind::Set, ValueType::ClockReference, None);
-        let set = form(&set_type, vec![left, right], &mut Meter::new(limits()))
+        let set = form(&set_type, vec![left, right], &mut Bounds::new(limits(), crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
             .completed()
             .expect("cross-universe equal references coalesce in a set");
         let Value::Collection(set) = set else {
@@ -1355,8 +1352,8 @@ mod tests {
             ObjectId::new(A).unwrap(),
         ));
         for other in [object, text_value(), Value::String(String::from(A))] {
-            assert_eq!(plan_equality(&base, &other), Err(mismatch.clone()));
-            assert_eq!(plan_equality(&other, &base), Err(mismatch.clone()));
+            assert_eq!(plan_equality(&base, &other, &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)), Err(mismatch.clone()));
+            assert_eq!(plan_equality(&other, &base, &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)), Err(mismatch.clone()));
         }
     }
 
@@ -1405,7 +1402,7 @@ mod tests {
         ];
         for order in [[0, 1, 2], [2, 0, 1], [1, 2, 0]] {
             let members = order.iter().map(|&i| ordered[i].clone()).collect();
-            let set = form(&set_type, members, &mut Meter::new(limits()))
+            let set = form(&set_type, members, &mut Bounds::new(limits(), crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
                 .completed()
                 .expect("a set forms");
             let Value::Collection(set) = set else {
@@ -1429,11 +1426,7 @@ mod tests {
             assert_eq!(held, expected);
         }
 
-        let cross_universe = form(
-            &set_type,
-            vec![val(u1(), A), val(u2(), A)],
-            &mut Meter::new(limits()),
-        )
+        let cross_universe = form(&set_type, vec![val(u1(), A), val(u2(), A)], &mut Bounds::new(limits(), crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
         .completed()
         .expect("equal text across universes coalesces");
         let Value::Collection(cross_universe) = cross_universe else {

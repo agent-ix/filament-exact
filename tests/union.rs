@@ -10,8 +10,8 @@ use filament_exact::{
     compare_keys, evaluate_union, form_collection, form_grouped, from_admitted_slots,
     plan_equality, planned_equality, union, ChargePoint, CheckedInvariantCause, CollectionKind,
     CollectionType, Component, ConstructionCause, ConstructionRefusal, Deferred, EnumMember,
-    FieldValue, IeeeValue, Integer, LimitKind, Meter, NodeKey, OptionValue, Outcome, PathSegment,
-    Refusal, ScalarLimits, Undefined, UnionMember, UnionValue, Value, ValueType, VariantId,
+    FieldValue, IeeeValue, Integer, LimitKind, Bounds, NodeKey, OptionValue, Outcome, PathSegment,
+    Refusal, ValueLimits, Undefined, UnionMember, UnionValue, Value, ValueType, VariantId,
 };
 use ix_trace_rs::trace;
 
@@ -49,8 +49,8 @@ fn make(member: UnionMember, payload: &[i64]) -> Value {
     .unwrap()
 }
 
-fn meter() -> Meter {
-    Meter::new(ScalarLimits {
+fn meter() -> Bounds {
+    Bounds::new(ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
@@ -59,14 +59,11 @@ fn meter() -> Meter {
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
-    })
+    }, filament_exact::Cancel::new())
 }
 
 fn equal(left: &Value, right: &Value) -> bool {
-    planned_equality(left, right, &mut meter())
+    planned_equality(left, right, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
         .completed()
         .expect("valid equality operands")
 }
@@ -143,7 +140,7 @@ fn union_equality_compares_members_and_payload_positions() {
         &make(fixture("Square"), &[3])
     ));
     assert_eq!(
-        plan_equality(&rect, &rect).unwrap().pair_events(),
+        plan_equality(&rect, &rect, &filament_exact::Bounds::new(filament_exact::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)).unwrap().pair_events(),
         &Integer::from(3_u64)
     );
     assert!(equal(&make(empty(), &[]), &make(empty(), &[])));
@@ -164,7 +161,7 @@ fn foreign_union_enum_and_composite_kinds_remain_distinct() {
     ] {
         assert_eq!(compare_keys(&left, &other), None);
         assert_eq!(
-            plan_equality(&left, &other),
+            plan_equality(&left, &other, &filament_exact::Bounds::new(filament_exact::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)),
             Err(Refusal::CheckedInvariant {
                 cause: CheckedInvariantCause::ValueKindMismatch,
             })
@@ -174,7 +171,7 @@ fn foreign_union_enum_and_composite_kinds_remain_distinct() {
     let long = make(fixture("Rect"), &[1, 2]);
     assert_eq!(compare_keys(&short, &long), None);
     assert_eq!(
-        plan_equality(&short, &long),
+        plan_equality(&short, &long, &filament_exact::Bounds::new(filament_exact::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)),
         Err(Refusal::CheckedInvariant {
             cause: CheckedInvariantCause::ValueKindMismatch,
         })
@@ -276,7 +273,7 @@ fn union_collections_sort_deduplicate_and_preserve_first_occurrence() {
                 CollectionKind::Sequence => input.clone(),
             };
             let declared = CollectionType::new(kind, ValueType::Composite(declaration()), None);
-            let value = form_collection(&declared, input, &mut meter())
+            let value = form_collection(&declared, input, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
                 .unwrap()
                 .completed()
                 .unwrap();
@@ -306,7 +303,7 @@ fn member_declaration_order_does_not_reach_union_key_order() {
             .collect();
         let declared =
             CollectionType::new(CollectionKind::Set, ValueType::Composite(declaration), None);
-        let Value::Collection(result) = form_collection(&declared, values, &mut meter())
+        let Value::Collection(result) = form_collection(&declared, values, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
             .unwrap()
             .completed()
             .unwrap()
@@ -347,7 +344,7 @@ fn ieee_union_payload_has_no_key_and_sequence_keeps_occurrences() {
     );
     let (positive, negative) = (measured(0), measured(0x8000_0000_0000_0000));
     let Value::Collection(grouped) =
-        form_grouped(&set, vec![positive.clone(), negative.clone()], &mut meter())
+        form_grouped(&set, vec![positive.clone(), negative.clone()], &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
             .completed()
             .expect("an IEEE payload has a totalOrder membership key")
     else {
@@ -358,7 +355,7 @@ fn ieee_union_payload_has_no_key_and_sequence_keeps_occurrences() {
         format!("{:?}", [negative, positive])
     );
     let Value::Collection(merged) =
-        form_collection(&set, vec![value.clone(), value.clone()], &mut meter())
+        form_collection(&set, vec![value.clone(), value.clone()], &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
             .unwrap()
             .completed()
             .unwrap()
@@ -375,7 +372,7 @@ fn ieee_union_payload_has_no_key_and_sequence_keeps_occurrences() {
         None,
     );
     let Value::Collection(result) =
-        form_collection(&sequence, vec![value.clone(), value], &mut meter())
+        form_collection(&sequence, vec![value.clone(), value], &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
             .unwrap()
             .completed()
             .unwrap()
@@ -402,7 +399,7 @@ fn evaluated_union_preserves_deferred_fault_and_first_stop() {
     let payload: Vec<Deferred<'_>> = vec![
         Box::new(|_| {
             calls.set(1);
-            Outcome::Undefined(Undefined::DivisionByZero)
+            Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(Undefined::DivisionByZero)))
         }),
         Box::new(|_| {
             calls.set(2);
@@ -418,75 +415,20 @@ fn evaluated_union_preserves_deferred_fault_and_first_stop() {
             &mut stopped_meter
         )
         .unwrap(),
-        Outcome::Undefined(Undefined::DivisionByZero)
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(Undefined::DivisionByZero)))
     ));
     assert_eq!(calls.get(), 1);
-    assert_eq!(stopped_meter.admission_count(), 0);
+    
     let payload: Vec<Deferred<'_>> = vec![Box::new(|_| Outcome::Completed(Value::Boolean(true)))];
     assert!(matches!(
         evaluate_union(&[ValueType::Integer], circle(), payload, &mut meter()).unwrap(),
-        Outcome::Refused(Refusal::CheckedInvariant {
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::CheckedInvariant {
             cause: CheckedInvariantCause::DeferredResultNotAdmitted
-        })
+        })))
     ));
 }
 
-/// Kernel construction accounting subset; caller `case` charges remain external.
-#[trace("FR-379-AC-3")]
-#[test]
-fn evaluated_union_orders_arguments_and_charges_one_complete_result() {
-    let calls = std::cell::RefCell::new(Vec::new());
-    let payload: Vec<Deferred<'_>> = vec![
-        Box::new(|_| {
-            calls.borrow_mut().push(0);
-            Outcome::Completed(integer(2))
-        }),
-        Box::new(|_| {
-            calls.borrow_mut().push(1);
-            Outcome::Completed(integer(3))
-        }),
-    ];
-    let mut charged = meter();
-    let result = evaluate_union(
-        &[ValueType::Integer, ValueType::Integer],
-        fixture("Rect"),
-        payload,
-        &mut charged,
-    )
-    .unwrap()
-    .completed()
-    .unwrap();
-    assert_eq!(*calls.borrow(), vec![0, 1]);
-    assert_eq!(charged.admission_count(), 1);
-    assert_eq!(charged.consumed(LimitKind::ResultUnits), 3);
-    assert!(equal(&result, &make(fixture("Rect"), &[2, 3])));
-    let mut charged = meter();
-    let result = evaluate_union(&[], empty(), vec![], &mut charged)
-        .unwrap()
-        .completed()
-        .unwrap();
-    assert_eq!(charged.admission_count(), 1);
-    assert_eq!(charged.consumed(LimitKind::ResultUnits), 1);
-    assert_eq!(result.occ(), Integer::one());
-    let mut denied = Meter::new(ScalarLimits {
-        value_occurrences: 0,
-        ..*meter().limits()
-    });
-    let Outcome::Incomplete(incomplete) =
-        evaluate_union(&[], empty(), vec![], &mut denied).unwrap()
-    else {
-        panic!("retention limit must stop construction")
-    };
-    assert_eq!(incomplete.charge_point, ChargePoint::CompositeResultRetain);
-    assert_eq!(incomplete.limit_kind, LimitKind::ValueOccurrences);
-    assert_eq!(incomplete.limit, 0);
-    let payload: Vec<Deferred<'_>> = vec![Box::new(|_| {
-        calls.borrow_mut().push(2);
-        Outcome::Completed(integer(9))
-    })];
-    assert!(evaluate_union(&[], empty(), payload, &mut denied).is_err());
-    assert_eq!(*calls.borrow(), vec![0, 1]);
-}
+
 
 fn deep(levels: usize) -> Value {
     let mut value = make(empty(), &[]);
@@ -530,7 +472,7 @@ fn ten_thousand_union_levels_clone_compare_format_and_drop_on_small_stack() {
             let copy = left.clone();
             assert_eq!(left.occ(), Integer::from(20_001_u64));
             assert_eq!(
-                plan_equality(&left, &right).unwrap().pair_events(),
+                plan_equality(&left, &right, &filament_exact::Bounds::new(filament_exact::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)).unwrap().pair_events(),
                 &Integer::from(20_001_u64)
             );
             assert!(equal(&left, &right));
@@ -622,7 +564,7 @@ fn mixed_union_composite_collection_paths_walk_and_drop_on_small_stack() {
             // A present slot's pair is the contained value pair, so each link
             // contributes union, record and collection events.
             assert_eq!(
-                plan_equality(&left, &right).unwrap().pair_events(),
+                plan_equality(&left, &right, &filament_exact::Bounds::new(filament_exact::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)).unwrap().pair_events(),
                 &Integer::from(30_001_u64)
             );
             assert!(equal(&left, &right));

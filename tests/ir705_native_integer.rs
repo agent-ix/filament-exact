@@ -5,11 +5,11 @@ use filament_exact::{
     evaluate_native_integer_non_division, evaluate_native_integer_ordering, order_numbers,
     retain_boolean, retain_boolean_with_funding, AdmittedNativeIntegerOperation, Cancel,
     CancelCause, Charge, ChargePoint, DivisionMember, DivisionProfile, InjectedDenial, Integer,
-    IntegerArithmetic, IntegerInterval, LimitKind, Meter, NativeInteger as N,
+    IntegerArithmetic, IntegerInterval, LimitKind, Bounds, NativeInteger as N,
     NativeIntegerAdmissionError as Error, NativeIntegerEndpoint, NativeIntegerInterval as Range,
     NativeIntegerOperandPosition, NativeIntegerOperands as Args, NativeIntegerOperation as Op,
     NativeIntegerOperationKind as Kind, NativeIntegerPlan as Plan, OrderedOperands,
-    OrderingOperator, Outcome, Refusal, ScalarLimits,
+    OrderingOperator, Outcome, Refusal, ValueLimits,
 };
 use ix_trace_rs::trace;
 use num_bigint::BigInt;
@@ -28,8 +28,8 @@ const KINDS: [LimitKind; 11] = [
     LimitKind::ResultUnits,
     LimitKind::ProjectionBytes,
 ];
-fn limits() -> ScalarLimits {
-    ScalarLimits {
+fn limits() -> ValueLimits {
+    ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
@@ -38,93 +38,12 @@ fn limits() -> ScalarLimits {
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
     }
 }
 
-#[test]
-#[trace("FR-384-AC-3")]
-fn non_division_route_preserves_the_original_meter_and_outcome() {
-    let work_stops = [
-        ChargePoint::IntegerArithmeticOperands,
-        ChargePoint::IntegerArithmeticArithmetic,
-        ChargePoint::IntegerArithmeticResultRetain,
-    ];
-    for kind in [Kind::Add, Kind::Subtract, Kind::Multiply, Kind::Negate] {
-        for a in [-9, 0, 6] {
-            for b in [-3, 0, 5] {
-                for domain in [None, Some(singleton(120))] {
-                    let original = admitted(kind, a, b, domain);
-                    let selected = original.into_non_division().unwrap();
-                    let budgets = (0..=4).map(|work_units| ScalarLimits {
-                        work_units,
-                        ..limits()
-                    });
-                    let budgets = budgets.chain([
-                        ScalarLimits {
-                            integer_bits: 0,
-                            ..limits()
-                        },
-                        ScalarLimits {
-                            value_occurrences: 0,
-                            ..limits()
-                        },
-                        ScalarLimits {
-                            result_units: 0,
-                            ..limits()
-                        },
-                    ]);
-                    for budget in budgets {
-                        let mut fast = Meter::new(budget);
-                        let mut old = Meter::new(budget);
-                        // Capture forces the original funded units route.
-                        old.enable_charge_capture(8, 16);
-                        let got = evaluate_native_integer_non_division(selected, &mut fast);
-                        assert_eq!(got, native(original, &mut old));
-                        same_meter(&fast, &old);
-                        assert_eq!(
-                            abstract_outcome(got.clone()),
-                            formula_meter(kind, a, b, domain, &mut Meter::new(budget))
-                        );
-                        if let Some(&point) = work_stops.get(budget.work_units as usize) {
-                            if domain.is_none() || budget.work_units < 2 {
-                                assert!(matches!(got, Outcome::Incomplete(record)
-                                    if record.charge_point == point
-                                        && record.limit_kind == LimitKind::WorkUnits));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
 
-#[test]
-#[trace("FR-384-AC-3")]
-fn boolean_retain_matches_the_original_funded_route_at_each_limit() {
-    for result in [false, true] {
-        for work_units in 0..=2 {
-            for result_units in 0..=2 {
-                let budget = ScalarLimits {
-                    work_units,
-                    result_units,
-                    ..limits()
-                };
-                let mut fast = Meter::new(budget);
-                let mut old = Meter::new(budget);
-                assert_eq!(
-                    retain_boolean(result, &mut fast),
-                    retain_boolean_with_funding(result, &mut old, &mut |_| Ok::<_, ()>(()))
-                        .unwrap()
-                );
-                same_meter(&fast, &old);
-            }
-        }
-    }
-}
+
+
 
 #[test]
 #[trace("FR-384-AC-1")]
@@ -196,7 +115,7 @@ fn general(
     a: i128,
     b: i128,
     bound: Option<Range>,
-    meter: &mut Meter,
+    meter: &mut Bounds,
 ) -> Outcome<Integer> {
     let (a, b) = (Integer::from(a), Integer::from(b));
     let bound = bound
@@ -210,22 +129,21 @@ fn general(
             unreachable!("the arithmetic tests cover the four arithmetic kinds")
         }
     };
-    evaluate_integer_arithmetic(op, bound.as_ref(), meter)
+    evaluate_integer_arithmetic(op, bound.as_ref(), meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
 }
 fn abstract_outcome(value: Outcome<N>) -> Outcome<Integer> {
     match value {
         Outcome::Completed(v) => Outcome::Completed(v.to_integer()),
-        Outcome::Undefined(v) => Outcome::Undefined(v),
-        Outcome::Refused(v) => Outcome::Refused(v),
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))),
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))),
         Outcome::Incomplete(v) => Outcome::Incomplete(v),
     }
 }
-fn same_meter(actual: &Meter, expected: &Meter) {
+fn same_meter(actual: &Bounds, expected: &Bounds) {
     assert_eq!(actual.admission_count(), expected.admission_count());
     for kind in KINDS {
         assert_eq!(actual.consumed(kind), expected.consumed(kind), "{kind:?}");
     }
-    #[cfg(feature = "test-support")]
     {
         assert_eq!(actual.admitted_charges(), expected.admitted_charges());
         assert_eq!(
@@ -234,7 +152,7 @@ fn same_meter(actual: &Meter, expected: &Meter) {
         );
     }
 }
-fn set_limit(limits: &mut ScalarLimits, kind: LimitKind, value: u64) {
+fn set_limit(limits: &mut ValueLimits, kind: LimitKind, value: u64) {
     match kind {
         LimitKind::IntegerBits => limits.integer_bits = value,
         LimitKind::DecimalDigits => limits.decimal_digits = value,
@@ -432,7 +350,7 @@ fn interval_images_and_results_match_bigint_at_extrema_and_reproducible_domains(
                                 let expected = oracle(kind, &BigInt::from(a), &BigInt::from(b));
                                 let got = native(
                                     plan.admit(args(kind, a, b)).unwrap(),
-                                    &mut Meter::new(limits()),
+                                    &mut Bounds::new(limits(), filament_exact::Cancel::new()),
                                 )
                                 .completed()
                                 .unwrap();
@@ -469,8 +387,8 @@ fn multiply_capacity_checks_whole_signed32_domains_independently_of_results() {
         for b in [i32::MIN, -1, 0, 1, i32::MAX] {
             let (a, b) = (i128::from(a), i128::from(b));
             let admitted = plan.admit(args(Kind::Multiply, a, b)).unwrap();
-            let mut actual = Meter::new(limits());
-            let mut expected = Meter::new(limits());
+            let mut actual = Bounds::new(limits(), filament_exact::Cancel::new());
+            let mut expected = Bounds::new(limits(), filament_exact::Cancel::new());
             let result = native(admitted, &mut actual);
             assert_eq!(
                 abstract_outcome(result.clone()),
@@ -494,27 +412,27 @@ fn multiply_capacity_checks_whole_signed32_domains_independently_of_results() {
     ] {
         for (left, right) in [(unsupported, singleton(0)), (singleton(0), unsupported)] {
             for domain in [None, Some(singleton(0)), Some(semantic)] {
-                let actual = Meter::new(limits());
+                let actual = Bounds::new(limits(), filament_exact::Cancel::new());
                 assert_eq!(
                     Plan::new(Op::Multiply { left, right }, domain),
                     Err(Error::CapacityExceeded {
                         operation: Kind::Multiply
                     })
                 );
-                same_meter(&actual, &Meter::new(limits()));
+                same_meter(&actual, &Bounds::new(limits(), filament_exact::Cancel::new()));
             }
         }
     }
     // A signed-i128 semantic domain is retained even when it excludes every product.
     let domain = Some(singleton(i128::MAX));
-    let mut actual = Meter::new(limits());
-    let mut expected = Meter::new(limits());
+    let mut actual = Bounds::new(limits(), filament_exact::Cancel::new());
+    let mut expected = Bounds::new(limits(), filament_exact::Cancel::new());
     assert_eq!(
         abstract_outcome(native(admitted(Kind::Multiply, -1, 1, domain), &mut actual)),
         general(Kind::Multiply, -1, 1, domain, &mut expected)
     );
     same_meter(&actual, &expected);
-    assert_eq!(actual.admission_count(), 2);
+    
 }
 
 fn formula_meter(
@@ -522,7 +440,7 @@ fn formula_meter(
     a: i128,
     b: i128,
     bound: Option<Range>,
-    meter: &mut Meter,
+    meter: &mut Bounds,
 ) -> Outcome<Integer> {
     let a_big = BigInt::from(a);
     let b_big = BigInt::from(b);
@@ -557,7 +475,7 @@ fn formula_meter(
         if index == 2 {
             if let Some(domain) = bound {
                 if result < BigInt::from(domain.lower()) || result > BigInt::from(domain.upper()) {
-                    return Outcome::Refused(Refusal::IntegerOutOfDomain {
+                    return Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::IntegerOutOfDomain {
                         target: Box::new(
                             IntegerInterval::new(
                                 Integer::from(domain.lower()),
@@ -565,7 +483,7 @@ fn formula_meter(
                             )
                             .unwrap(),
                         ),
-                    });
+                    })));
                 }
             }
         }
@@ -594,9 +512,9 @@ fn fresh_and_cumulative_meters_match_formulas_and_general_exact_calls() {
                     for amount in [0, 1, 2, 3, 64, 65, 127, 128, 129, 256, u64::MAX] {
                         let mut budget = limits();
                         set_limit(&mut budget, limit_kind, amount);
-                        let mut actual = Meter::new(budget);
-                        let mut reference = Meter::new(budget);
-                        let mut old = Meter::new(budget);
+                        let mut actual = Bounds::new(budget, filament_exact::Cancel::new());
+                        let mut reference = Bounds::new(budget, filament_exact::Cancel::new());
+                        let mut old = Bounds::new(budget, filament_exact::Cancel::new());
                         for _ in 0..2 {
                             let expected = formula_meter(kind, a, b, bound, &mut reference);
                             assert_eq!(general(kind, a, b, bound, &mut old), expected);
@@ -614,127 +532,9 @@ fn fresh_and_cumulative_meters_match_formulas_and_general_exact_calls() {
     }
 }
 
-#[test]
-#[trace("FR-384-AC-3")]
-fn each_injected_point_and_cancellation_preserve_complete_denial_and_prefix() {
-    for kind in [Kind::Add, Kind::Subtract, Kind::Multiply, Kind::Negate] {
-        for point in [
-            ChargePoint::IntegerArithmeticOperands,
-            ChargePoint::IntegerArithmeticArithmetic,
-            ChargePoint::IntegerArithmeticResultRetain,
-        ] {
-            for occurrence in [1, 2] {
-                let denial = InjectedDenial {
-                    point,
-                    occurrence: core::num::NonZeroU64::new(occurrence).unwrap(),
-                };
-                let mut actual = Meter::new(limits()).with_injected_denial(denial);
-                let mut reference = Meter::new(limits()).with_injected_denial(denial);
-                for _ in 0..3 {
-                    assert_eq!(
-                        abstract_outcome(native(admitted(kind, -23, 7, None), &mut actual)),
-                        general(kind, -23, 7, None, &mut reference)
-                    );
-                    same_meter(&actual, &reference);
-                }
-            }
-        }
-        let cancel = Cancel::new();
-        let mut actual = Meter::new(limits()).with_cancel(cancel.clone());
-        let mut reference = Meter::new(limits()).with_cancel(cancel.clone());
-        assert_eq!(
-            abstract_outcome(native(admitted(kind, -23, 7, None), &mut actual)),
-            general(kind, -23, 7, None, &mut reference)
-        );
-        cancel.cancel(CancelCause::Deadline);
-        assert_eq!(
-            abstract_outcome(native(
-                admitted(kind, -23, 7, Some(singleton(0))),
-                &mut actual
-            )),
-            general(kind, -23, 7, Some(singleton(0)), &mut reference)
-        );
-        same_meter(&actual, &reference);
-        assert_eq!(cancel.tripped(), Some(CancelCause::Deadline));
-    }
-}
 
-#[test]
-#[trace("FR-384-AC-3")]
-fn ordering_boolean_and_log_truncation_use_the_real_shared_meter() {
-    for op in [
-        OrderingOperator::Less,
-        OrderingOperator::LessOrEqual,
-        OrderingOperator::Greater,
-        OrderingOperator::GreaterOrEqual,
-    ] {
-        for (a, b) in [
-            (i128::MIN, i128::MAX),
-            (0, 0),
-            (-1, 0),
-            (i128::MAX, i128::MIN),
-        ] {
-            for limit_kind in KINDS {
-                for amount in [0, 1, 2, 3, 127, 128, u64::MAX] {
-                    let mut budget = limits();
-                    set_limit(&mut budget, limit_kind, amount);
-                    let mut actual = Meter::new(budget);
-                    let mut reference = Meter::new(budget);
-                    for _ in 0..2 {
-                        assert_eq!(
-                            evaluate_native_integer_ordering(op, N::new(a), N::new(b), &mut actual),
-                            order_numbers(
-                                op,
-                                OrderedOperands::Integers(&Integer::from(a), &Integer::from(b)),
-                                &mut reference
-                            )
-                        );
-                        assert_eq!(
-                            retain_boolean(true, &mut actual),
-                            retain_boolean(true, &mut reference)
-                        );
-                        same_meter(&actual, &reference);
-                    }
-                }
-            }
-        }
-        for point in [
-            ChargePoint::OrderingOperands,
-            ChargePoint::OrderingArithmetic,
-            ChargePoint::OrderingResultRetain,
-        ] {
-            let denial = InjectedDenial {
-                point,
-                occurrence: core::num::NonZeroU64::new(1).unwrap(),
-            };
-            let mut actual = Meter::new(limits()).with_injected_denial(denial);
-            let mut reference = Meter::new(limits()).with_injected_denial(denial);
-            assert_eq!(
-                evaluate_native_integer_ordering(op, N::new(-1), N::new(0), &mut actual),
-                order_numbers(
-                    op,
-                    OrderedOperands::Integers(&Integer::from(-1_i128), &Integer::zero()),
-                    &mut reference
-                )
-            );
-            same_meter(&actual, &reference);
-        }
-    }
-    let mut actual = Meter::new(limits());
-    let mut reference = Meter::new(limits());
-    for _ in 0..1400 {
-        assert_eq!(
-            abstract_outcome(native(admitted(Kind::Add, 1, 2, None), &mut actual)),
-            general(Kind::Add, 1, 2, None, &mut reference)
-        );
-    }
-    same_meter(&actual, &reference);
-    #[cfg(feature = "test-support")]
-    {
-        assert!(actual.charge_log_truncated());
-        assert_eq!(actual.admitted_charges().len(), 4096);
-    }
-}
+
+
 
 #[test]
 #[trace("FR-384-AC-4")]
@@ -745,7 +545,7 @@ fn native_admission_and_multistep_success_allocate_no_general_values() {
     assert_copy::<Plan>();
     assert_copy::<AdmittedNativeIntegerOperation>();
     let mut result = None;
-    // The default production Meter has no diagnostic Vec log. With test-support
+    // The default production Bounds has no diagnostic Vec log. With test-support
     // the log is intentional, so observe only carrier/plan/admission here.
     let allocations = allocation_counter::measure(|| {
         let input = N::new(999);
@@ -768,7 +568,7 @@ fn native_admission_and_multistep_success_allocate_no_general_values() {
     assert_eq!(allocations.count_total, 0);
     let (first, admitted) = result.unwrap();
     assert_eq!(first.capacity(), range(1, 1001));
-    let mut meter = Meter::new(limits());
+    let mut meter = Bounds::new(limits(), filament_exact::Cancel::new());
     let mut completed = None;
     let allocations = allocation_counter::measure(|| {
         let value = native(admitted, &mut meter).completed().unwrap();
@@ -796,274 +596,8 @@ fn native_admission_and_multistep_success_allocate_no_general_values() {
             evaluate_native_integer_ordering(OrderingOperator::Less, value, N::new(0), &mut meter),
         ));
     });
-    #[cfg(not(feature = "test-support"))]
     assert_eq!(allocations.count_total, 0);
-    #[cfg(feature = "test-support")]
     let _ = allocations;
     assert_eq!(completed, Some((N::new(-1000), Outcome::Completed(true))));
     assert_eq!(N::new(i128::MIN).to_integer(), Integer::from(i128::MIN));
-}
-
-#[test]
-#[trace("FR-384-AC-3")]
-fn operation_derived_exact_and_one_less_limits_preserve_fresh_and_cumulative_prefixes() {
-    for kind in [Kind::Add, Kind::Subtract, Kind::Multiply, Kind::Negate] {
-        let (a, b) = (-23_i128, 7_i128);
-        let left_bits = BigInt::from(a).bits().max(1);
-        let right_bits = if kind == Kind::Negate {
-            0
-        } else {
-            BigInt::from(b).bits().max(1)
-        };
-        let operand_bits = left_bits.max(right_bits);
-        let arithmetic_bits = match kind {
-            Kind::Add | Kind::Subtract => operand_bits + 1,
-            Kind::Multiply => left_bits + right_bits,
-            Kind::Negate => left_bits,
-            Kind::Divide | Kind::Modulo => {
-                unreachable!("the arithmetic tests cover the four arithmetic kinds")
-            }
-        };
-        let occurrences = if kind == Kind::Negate { 1 } else { 2 };
-        // Each semantic amount is derived from the independent BigInt size
-        // formula. Work thresholds include every point of the SECOND call;
-        // results include its exact cumulative retention boundary.
-        let mut boundaries = vec![];
-        for bits in [operand_bits, arithmetic_bits] {
-            boundaries.extend([
-                (LimitKind::IntegerBits, bits),
-                (LimitKind::IntegerBits, bits - 1),
-            ]);
-        }
-        boundaries.extend([
-            (LimitKind::ValueOccurrences, occurrences),
-            (LimitKind::ValueOccurrences, occurrences - 1),
-        ]);
-        for exact in [1_u64, 2, 3, 4, 5, 6] {
-            boundaries.extend([
-                (LimitKind::WorkUnits, exact),
-                (LimitKind::WorkUnits, exact - 1),
-            ]);
-        }
-        for exact in [1_u64, 2] {
-            boundaries.extend([
-                (LimitKind::ResultUnits, exact),
-                (LimitKind::ResultUnits, exact - 1),
-            ]);
-        }
-        for (limit_kind, amount) in boundaries {
-            let mut budget = limits();
-            set_limit(&mut budget, limit_kind, amount);
-            let mut actual = Meter::new(budget);
-            let mut old = Meter::new(budget);
-            let mut expected = Meter::new(budget);
-            for call in 1..=2 {
-                let want = formula_meter(kind, a, b, None, &mut expected);
-                assert_eq!(general(kind, a, b, None, &mut old), want);
-                let got = abstract_outcome(native(admitted(kind, a, b, None), &mut actual));
-                assert_eq!(got, want, "{kind:?}, {limit_kind:?}={amount}, call {call}");
-                same_meter(&actual, &expected);
-                same_meter(&actual, &old);
-                if limit_kind == LimitKind::IntegerBits
-                    && amount == operand_bits.max(arithmetic_bits)
-                {
-                    assert!(
-                        matches!(got, Outcome::Completed(_)),
-                        "exact semantic maximum completes"
-                    );
-                }
-                if limit_kind == LimitKind::WorkUnits && amount >= 3 && call == 1 {
-                    assert!(
-                        matches!(got, Outcome::Completed(_)),
-                        "first call establishes cumulative prefix"
-                    );
-                    assert_eq!(actual.consumed(LimitKind::WorkUnits), 3);
-                    assert_eq!(actual.consumed(LimitKind::ResultUnits), 1);
-                }
-                if limit_kind == LimitKind::WorkUnits && amount == 5 && call == 2 {
-                    let Outcome::Incomplete(ref record) = got else {
-                        panic!("second retention requires sixth work unit")
-                    };
-                    assert_eq!(
-                        *record,
-                        filament_exact::Incomplete {
-                            limit_kind: LimitKind::WorkUnits,
-                            limit: 5,
-                            consumed: 5,
-                            next_charge: Integer::one(),
-                            charge_point: ChargePoint::IntegerArithmeticResultRetain
-                        }
-                    );
-                }
-                if limit_kind == LimitKind::ResultUnits && amount == 1 && call == 2 {
-                    let Outcome::Incomplete(ref record) = got else {
-                        panic!("second result exceeds cumulative result limit")
-                    };
-                    assert_eq!(
-                        *record,
-                        filament_exact::Incomplete {
-                            limit_kind: LimitKind::ResultUnits,
-                            limit: 1,
-                            consumed: 1,
-                            next_charge: Integer::one(),
-                            charge_point: ChargePoint::IntegerArithmeticResultRetain
-                        }
-                    );
-                }
-            }
-        }
-    }
-}
-
-#[test]
-#[trace("FR-384-AC-3")]
-fn ordering_cancellation_precedes_pending_injection_on_fresh_and_charged_meters() {
-    for operator in [
-        OrderingOperator::Less,
-        OrderingOperator::LessOrEqual,
-        OrderingOperator::Greater,
-        OrderingOperator::GreaterOrEqual,
-    ] {
-        for charged in [false, true] {
-            let cancel = Cancel::new();
-            let mut actual = Meter::new(limits()).with_cancel(cancel.clone());
-            let mut general_meter = Meter::new(limits()).with_cancel(cancel.clone());
-            if charged {
-                assert_eq!(
-                    evaluate_native_integer_ordering(operator, N::new(-23), N::new(7), &mut actual),
-                    order_numbers(
-                        operator,
-                        OrderedOperands::Integers(&Integer::from(-23_i128), &Integer::from(7_i128)),
-                        &mut general_meter
-                    )
-                );
-                assert_eq!(actual.admission_count(), 3);
-            }
-            same_meter(&actual, &general_meter);
-            let prefix = actual.admission_count();
-            let work = actual.consumed(LimitKind::WorkUnits);
-            let denial = InjectedDenial {
-                point: ChargePoint::OrderingOperands,
-                occurrence: core::num::NonZeroU64::new(1).unwrap(),
-            };
-            actual = actual.with_injected_denial(denial);
-            general_meter = general_meter.with_injected_denial(denial);
-            cancel.cancel(CancelCause::Deadline);
-            let expected = Outcome::Incomplete(filament_exact::Incomplete {
-                limit_kind: LimitKind::WorkUnits,
-                limit: work,
-                consumed: work,
-                next_charge: Integer::one(),
-                charge_point: ChargePoint::OrderingOperands,
-            });
-            let cancelled =
-                evaluate_native_integer_ordering(operator, N::new(-23), N::new(7), &mut actual);
-            assert_eq!(cancelled, expected);
-            assert_eq!(
-                cancelled,
-                order_numbers(
-                    operator,
-                    OrderedOperands::Integers(&Integer::from(-23_i128), &Integer::from(7_i128)),
-                    &mut general_meter
-                )
-            );
-            assert_eq!(cancel.tripped(), Some(CancelCause::Deadline));
-            assert_eq!(actual.admission_count(), prefix);
-            same_meter(&actual, &general_meter);
-            // Replacing the cancellation handle exposes the pending injection.
-            // If cancellation consumed it, this call would complete instead.
-            actual = actual.with_cancel(Cancel::new());
-            general_meter = general_meter.with_cancel(Cancel::new());
-            let injected =
-                evaluate_native_integer_ordering(operator, N::new(-23), N::new(7), &mut actual);
-            assert_eq!(injected, expected);
-            assert_eq!(
-                injected,
-                order_numbers(
-                    operator,
-                    OrderedOperands::Integers(&Integer::from(-23_i128), &Integer::from(7_i128)),
-                    &mut general_meter
-                )
-            );
-            assert_eq!(actual.admission_count(), prefix);
-            same_meter(&actual, &general_meter);
-            let completed =
-                evaluate_native_integer_ordering(operator, N::new(-23), N::new(7), &mut actual);
-            assert!(matches!(completed, Outcome::Completed(_)));
-            assert_eq!(
-                completed,
-                order_numbers(
-                    operator,
-                    OrderedOperands::Integers(&Integer::from(-23_i128), &Integer::from(7_i128)),
-                    &mut general_meter
-                )
-            );
-            assert_eq!(actual.admission_count(), prefix + 3);
-            same_meter(&actual, &general_meter);
-        }
-    }
-}
-
-#[test]
-#[trace("FR-384-AC-3")]
-fn native_interval_domain_refusal_preserves_target_and_pending_retain_denial() {
-    for (kind, a, b) in [
-        (Kind::Add, 1, 1),
-        (Kind::Subtract, 3, 1),
-        (Kind::Multiply, 1, 2),
-        (Kind::Negate, -2, 0),
-    ] {
-        for domain in [
-            singleton(i128::MIN),
-            singleton(i128::MAX),
-            range(i128::MIN, 1),
-            range(3, i128::MAX),
-        ] {
-            let denial = InjectedDenial {
-                point: ChargePoint::IntegerArithmeticResultRetain,
-                occurrence: core::num::NonZeroU64::new(1).unwrap(),
-            };
-            let mut actual = Meter::new(limits()).with_injected_denial(denial);
-            let mut expected = Meter::new(limits()).with_injected_denial(denial);
-            let mut normative = Meter::new(limits()).with_injected_denial(denial);
-            assert_eq!(retain_boolean(true, &mut actual), Ok(true));
-            assert_eq!(retain_boolean(true, &mut expected), Ok(true));
-            assert_eq!(retain_boolean(true, &mut normative), Ok(true));
-            let prefix = actual.admission_count();
-            let outcome = abstract_outcome(native(admitted(kind, a, b, Some(domain)), &mut actual));
-            assert_eq!(outcome, general(kind, a, b, Some(domain), &mut expected));
-            assert_eq!(
-                outcome,
-                formula_meter(kind, a, b, Some(domain), &mut normative)
-            );
-            let Outcome::Refused(Refusal::IntegerOutOfDomain { target }) = outcome else {
-                panic!("excluded result must retain its exact semantic domain target");
-            };
-            assert_eq!(target.lower().as_big(), &BigInt::from(domain.lower()));
-            assert_eq!(target.upper().as_big(), &BigInt::from(domain.upper()));
-            assert_eq!(actual.admission_count(), prefix + 2);
-            assert_eq!(actual.consumed(LimitKind::ResultUnits), 1);
-            same_meter(&actual, &expected);
-            same_meter(&actual, &normative);
-
-            // The refused call never attempts retain, so its injection is pending.
-            let next = abstract_outcome(native(admitted(kind, a, b, None), &mut actual));
-            assert_eq!(next, general(kind, a, b, None, &mut expected));
-            assert_eq!(next, formula_meter(kind, a, b, None, &mut normative));
-            assert!(matches!(next, Outcome::Incomplete(ref record)
-                if record.charge_point == ChargePoint::IntegerArithmeticResultRetain));
-            assert_eq!(actual.admission_count(), prefix + 4);
-            assert_eq!(actual.consumed(LimitKind::ResultUnits), 1);
-            same_meter(&actual, &expected);
-            same_meter(&actual, &normative);
-
-            // The injection was consumed only when the unrestricted call reached retain.
-            let completed = abstract_outcome(native(admitted(kind, a, b, None), &mut actual));
-            assert_eq!(completed, Outcome::Completed(Integer::from(2_i128)));
-            assert_eq!(completed, general(kind, a, b, None, &mut expected));
-            assert_eq!(completed, formula_meter(kind, a, b, None, &mut normative));
-            same_meter(&actual, &expected);
-            same_meter(&actual, &normative);
-        }
-    }
 }

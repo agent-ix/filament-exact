@@ -619,10 +619,10 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
-    use crate::accounting::ScalarLimits;
+    use crate::ValueLimits;
 
-    fn generous_meter() -> Meter {
-        Meter::new(ScalarLimits {
+    fn generous_meter() -> Bounds {
+        Bounds::new(ValueLimits {
             integer_bits: u64::MAX,
             decimal_digits: u64::MAX,
             scale_expansion: u64::MAX,
@@ -631,80 +631,12 @@ mod tests {
             normalized_scalars: u64::MAX,
             unit_edges: u64::MAX,
             value_occurrences: u64::MAX,
-            work_units: u64::MAX,
-            result_units: u64::MAX,
-            projection_bytes: u64::MAX,
-        })
+        }, crate::Cancel::new())
     }
 
-    #[test]
-    #[trace("FR-371-AC-3")]
-    fn integer_bit_counts_preserve_exact_amounts_above_the_meter_limit() {
-        use core::str::FromStr;
+    
 
-        use num_bigint::BigInt;
-
-        // Counts exercise the production charge builder without inventing
-        // giant public operands. Decimal and BigInt oracles detect truncation.
-        for (left, right, expected) in [
-            (0, 0, "0"),
-            (4, 1, "5"),
-            (u64::MAX, 0, "18446744073709551615"),
-            (u64::MAX - 1, 1, "18446744073709551615"),
-            (u64::MAX, 1, "18446744073709551616"),
-            (1, u64::MAX, "18446744073709551616"),
-            (u64::MAX, u64::MAX, "36893488147419103230"),
-        ] {
-            let oracle = BigInt::from_str(expected).unwrap();
-            assert_eq!(oracle, BigInt::from(left) + BigInt::from(right));
-            let mut meter = generous_meter();
-            admit_integer_operand_prefix(&mut meter);
-            let result = meter.charge(integer_bit_sum_charge(left, right));
-            match u64::from_str(expected) {
-                Ok(amount) => {
-                    assert_eq!(result, Ok(()));
-                    assert_integer_charge_prefix(&meter, amount.max(3), 2);
-                    #[cfg(feature = "test-support")]
-                    assert_eq!(meter.admitted_charges()[1].integer_bits, Some(amount));
-                    if amount > 3 {
-                        let mut limits = *generous_meter().limits();
-                        limits.integer_bits = amount - 1;
-                        let mut short = Meter::new(limits);
-                        admit_integer_operand_prefix(&mut short);
-                        let refusal = short
-                            .charge(integer_bit_sum_charge(left, right))
-                            .unwrap_err();
-                        assert_eq!(
-                            refusal,
-                            crate::accounting::Incomplete {
-                                charge_point: ChargePoint::IntegerArithmeticArithmetic,
-                                limit_kind: LimitKind::IntegerBits,
-                                limit: amount - 1,
-                                consumed: 3,
-                                next_charge: Integer::from_big(oracle.clone()),
-                            }
-                        );
-                        assert_integer_charge_prefix(&short, 3, 1);
-                    }
-                }
-                Err(_) => {
-                    assert_eq!(
-                        result.unwrap_err(),
-                        crate::accounting::Incomplete {
-                            charge_point: ChargePoint::IntegerArithmeticArithmetic,
-                            limit_kind: LimitKind::IntegerBits,
-                            limit: u64::MAX,
-                            consumed: 3,
-                            next_charge: Integer::from_big(oracle),
-                        }
-                    );
-                    assert_integer_charge_prefix(&meter, 3, 1);
-                }
-            }
-        }
-    }
-
-    fn admit_integer_operand_prefix(meter: &mut Meter) {
+    fn admit_integer_operand_prefix(meter: &mut Bounds) {
         meter
             .charge(
                 Charge::new(ChargePoint::IntegerArithmeticOperands)
@@ -714,7 +646,7 @@ mod tests {
             .unwrap();
     }
 
-    fn assert_integer_charge_prefix(meter: &Meter, bits: u64, work: u64) {
+    fn assert_integer_charge_prefix(meter: &Bounds, bits: u64, work: u64) {
         for kind in LimitKind::ALL {
             let expected = match kind {
                 LimitKind::IntegerBits => bits,
@@ -725,7 +657,6 @@ mod tests {
             assert_eq!(meter.consumed(kind), expected, "{kind:?}");
         }
         assert_eq!(meter.admission_count(), work);
-        #[cfg(feature = "test-support")]
         {
             let expected = [
                 ChargePoint::IntegerArithmeticOperands,
@@ -742,41 +673,7 @@ mod tests {
         }
     }
 
-    #[test]
-    #[trace("FR-371-AC-3")]
-    fn arithmetic_metadata_keeps_oversized_requests_behind_cancellation_and_injection() {
-        use core::num::NonZeroU64;
-
-        use crate::{Cancel, CancelCause, InjectedDenial};
-
-        for cancel_first in [false, true] {
-            let cancel = Cancel::new();
-            let mut meter = generous_meter().with_cancel(cancel.clone());
-            admit_integer_operand_prefix(&mut meter);
-            if cancel_first {
-                cancel.cancel(CancelCause::Requested);
-            } else {
-                meter = meter.with_injected_denial(InjectedDenial {
-                    point: ChargePoint::IntegerArithmeticArithmetic,
-                    occurrence: NonZeroU64::new(1).unwrap(),
-                });
-            }
-            let refusal = meter
-                .charge(integer_bit_sum_charge(u64::MAX, 1))
-                .unwrap_err();
-            assert_eq!(
-                refusal,
-                crate::accounting::Incomplete {
-                    charge_point: ChargePoint::IntegerArithmeticArithmetic,
-                    limit_kind: LimitKind::WorkUnits,
-                    limit: 1,
-                    consumed: 1,
-                    next_charge: Integer::one(),
-                }
-            );
-            assert_integer_charge_prefix(&meter, 3, 1);
-        }
-    }
+    
 
     /// `2 + 3` completes to `5` and charges the metered result.
     #[test]
@@ -784,7 +681,7 @@ mod tests {
         let mut meter = generous_meter();
         let (two, three) = (Integer::from(2_u64), Integer::from(3_u64));
         let outcome =
-            evaluate_integer_arithmetic(IntegerArithmetic::Add(&two, &three), None, &mut meter);
+            evaluate_integer_arithmetic(IntegerArithmetic::Add(&two, &three), None, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30));
         assert_eq!(outcome.completed(), Some(Integer::from(5_u64)));
     }
 

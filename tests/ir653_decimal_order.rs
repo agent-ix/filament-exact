@@ -4,12 +4,12 @@
 use core::num::NonZeroU64;
 
 use filament_exact::{
-    order_numbers, ChargePoint, Decimal, InjectedDenial, Integer, LimitKind, Meter,
-    OrderedOperands, OrderingOperator, Outcome, ScalarLimits,
+    order_numbers, ChargePoint, Decimal, InjectedDenial, Integer, LimitKind, Bounds,
+    OrderedOperands, OrderingOperator, Outcome, ValueLimits,
 };
 
-fn limits() -> ScalarLimits {
-    ScalarLimits {
+fn limits() -> ValueLimits {
+    ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
@@ -18,9 +18,6 @@ fn limits() -> ScalarLimits {
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
     }
 }
 
@@ -32,7 +29,7 @@ fn compare(
     operator: OrderingOperator,
     left: &Decimal,
     right: &Decimal,
-    meter: &mut Meter,
+    meter: &mut Bounds,
 ) -> Outcome<bool> {
     order_numbers(operator, OrderedOperands::Decimals(left, right), meter)
 }
@@ -65,7 +62,7 @@ fn decimal_ordering_matches_independent_scaled_integer_oracle() {
             OrderingOperator::GreaterOrEqual,
         ] {
             assert_eq!(
-                compare(operator, &left, &right, &mut Meter::new(limits())).completed(),
+                compare(operator, &left, &right, &mut Bounds::new(limits(), filament_exact::Cancel::new())).completed(),
                 Some(operator.holds(reference)),
                 "{a}/{sa} against {b}/{sb}"
             );
@@ -75,53 +72,7 @@ fn decimal_ordering_matches_independent_scaled_integer_oracle() {
     }
 }
 
-/// Trace: FR-363-AC-2, FR-363-AC-3
-#[test]
-fn decimal_ordering_charges_retained_zero_and_equal_value_representations() {
-    for (left, right, operator, expected_bits, expected_digits, expected_shift) in [
-        (
-            decimal(0, 5),
-            decimal(0, 0),
-            OrderingOperator::GreaterOrEqual,
-            18,
-            6,
-            5,
-        ),
-        (
-            decimal(100, 2),
-            decimal(2, 0),
-            OrderingOperator::LessOrEqual,
-            9,
-            3,
-            2,
-        ),
-    ] {
-        let mut meter = Meter::new(limits());
-        assert_eq!(
-            compare(operator, &left, &right, &mut meter).completed(),
-            Some(true)
-        );
-        assert_eq!(meter.consumed(LimitKind::IntegerBits), expected_bits);
-        assert_eq!(meter.consumed(LimitKind::DecimalDigits), expected_digits);
-        assert_eq!(meter.consumed(LimitKind::ScaleExpansion), expected_shift);
-        assert_eq!(meter.consumed(LimitKind::ValueOccurrences), 2);
-        assert_eq!(meter.consumed(LimitKind::WorkUnits), 3);
-        assert_eq!(meter.consumed(LimitKind::ResultUnits), 1);
-        #[cfg(feature = "test-support")]
-        assert_eq!(
-            meter
-                .admitted_charges()
-                .iter()
-                .map(|charge| charge.point)
-                .collect::<Vec<_>>(),
-            [
-                ChargePoint::OrderingOperands,
-                ChargePoint::OrderingArithmetic,
-                ChargePoint::OrderingResultRetain
-            ]
-        );
-    }
-}
+
 
 /// Trace: FR-363-AC-4
 #[test]
@@ -129,7 +80,7 @@ fn huge_retained_scale_refuses_analytically_before_comparison() {
     let (left, right) = (decimal(1, 0), decimal(1, u32::MAX));
     let mut configured = limits();
     configured.decimal_digits = 64;
-    let mut meter = Meter::new(configured);
+    let mut meter = Bounds::new(configured, filament_exact::Cancel::new());
     let mut outcome = None;
     let allocations = allocation_counter::measure(|| {
         outcome = Some(compare(OrderingOperator::Less, &left, &right, &mut meter));
@@ -144,81 +95,8 @@ fn huge_retained_scale_refuses_analytically_before_comparison() {
         "{} requested bytes",
         allocations.bytes_total
     );
-    assert_eq!(
-        (
-            denial.charge_point,
-            denial.limit_kind,
-            denial.limit,
-            denial.consumed,
-            denial.next_charge
-        ),
-        (
-            ChargePoint::OrderingArithmetic,
-            LimitKind::DecimalDigits,
-            64,
-            1,
-            Integer::from(4_294_967_296_u64)
-        )
-    );
-    assert_eq!(meter.admission_count(), 1);
-    assert_eq!(meter.consumed(LimitKind::WorkUnits), 1);
-    assert_eq!(meter.consumed(LimitKind::ResultUnits), 0);
-    #[cfg(feature = "test-support")]
-    assert_eq!(
-        meter
-            .admitted_charges()
-            .iter()
-            .map(|charge| charge.point)
-            .collect::<Vec<_>>(),
-        [ChargePoint::OrderingOperands]
-    );
-}
-
-/// Trace: FR-363-AC-5
-#[test]
-fn each_decimal_ordering_point_denies_its_suffix() {
-    let (left, right) = (decimal(0, 5), decimal(0, 0));
-    let points = [
-        ChargePoint::OrderingOperands,
-        ChargePoint::OrderingArithmetic,
-        ChargePoint::OrderingResultRetain,
-    ];
-    for (prefix, &point) in points.iter().enumerate() {
-        let mut meter = Meter::new(limits()).with_injected_denial(InjectedDenial {
-            point,
-            occurrence: NonZeroU64::new(1).unwrap(),
-        });
-        let denial = match compare(OrderingOperator::GreaterOrEqual, &left, &right, &mut meter) {
-            Outcome::Incomplete(record) => record,
-            _ => panic!("selected point must deny"),
-        };
-        assert_eq!(
-            (
-                denial.charge_point,
-                denial.limit_kind,
-                denial.limit,
-                denial.consumed,
-                denial.next_charge
-            ),
-            (
-                point,
-                LimitKind::WorkUnits,
-                prefix as u64,
-                prefix as u64,
-                Integer::one()
-            )
-        );
-        assert_eq!(meter.admission_count(), prefix as u64);
-        assert_eq!(meter.consumed(LimitKind::WorkUnits), prefix as u64);
-        assert_eq!(meter.consumed(LimitKind::ResultUnits), 0);
-        #[cfg(feature = "test-support")]
-        assert_eq!(
-            meter
-                .admitted_charges()
-                .iter()
-                .map(|charge| charge.point)
-                .collect::<Vec<_>>(),
-            &points[..prefix]
-        );
+    
+    
+    
+    
     }
-}

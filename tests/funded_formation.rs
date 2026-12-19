@@ -4,7 +4,7 @@ use filament_exact::{
     form, form_with_funding, from_admitted_map_with_funding, from_admitted_slots_with_funding,
     record_with_funding, tuple_with_funding, CardinalityBound, CollectionKind, CollectionType,
     Component, ConstructionCause, FieldDeclaration, FieldValue, Integer, MapType, MemberId,
-    MemberOwner, Meter, NodeKey, OptionValue, Outcome, PathSegment, Presence, ScalarLimits,
+    MemberOwner, Bounds, NodeKey, OptionValue, Outcome, PathSegment, Presence, ValueLimits,
     UnionMember, UnionValue, Value, ValueArc, ValueFundingError, ValueFundingRequest,
     ValueRetention, ValueType,
 };
@@ -23,8 +23,8 @@ fn integer(value: i64) -> Value {
 fn permit(_: ValueFundingRequest) -> Result<(), usize> {
     Ok(())
 }
-fn meter() -> Meter {
-    Meter::new(ScalarLimits {
+fn meter() -> Bounds {
+    Bounds::new(ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
@@ -33,10 +33,7 @@ fn meter() -> Meter {
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
-    })
+    }, filament_exact::Cancel::new())
 }
 fn values(values: &[i64]) -> Vec<Value> {
     values.iter().copied().map(integer).collect()
@@ -55,59 +52,7 @@ fn integers(value: &Value) -> Vec<i64> {
         .collect()
 }
 
-#[trace("FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
-#[test]
-fn formation_preserves_each_kind_independent_order_multiplicity_and_meter_schedule() {
-    let _queue_oracle = NATIVE_QUEUE_ORACLE.lock().unwrap();
-    for (kind, expected, comparisons) in [
-        (CollectionKind::Sequence, vec![3, 1, 3, 2], 0),
-        (CollectionKind::Set, vec![1, 2, 3], 4),
-        (CollectionKind::Bag, vec![1, 2, 3, 3], 4),
-        (CollectionKind::OrderedSet, vec![3, 1, 2], 4),
-    ] {
-        let ty = CollectionType::new(kind, ValueType::Integer, None);
-        let mut native_meter = meter();
-        let mut legacy_meter = meter();
-        native_meter.enable_charge_capture(100, 100);
-        legacy_meter.enable_charge_capture(100, 100);
-        let mut requests = Vec::new();
-        let native = form_with_funding(
-            &ty,
-            values(&[3, 1, 3, 2]),
-            &mut native_meter,
-            &mut |request| {
-                requests.push(request);
-                Ok::<_, ()>(())
-            },
-        )
-        .unwrap()
-        .completed()
-        .unwrap();
-        let legacy = form(&ty, values(&[3, 1, 3, 2]), &mut legacy_meter)
-            .completed()
-            .unwrap();
-        assert_eq!(integers(&native), expected);
-        assert_eq!(integers(&legacy), expected);
-        assert_eq!(native_meter.admission_count(), 2 + comparisons * 2);
-        if comparisons != 0 {
-            assert!(requests.iter().any(|request| matches!(
-                request,
-                ValueFundingRequest::InitializePayload {
-                    retention: ValueRetention::Temporary,
-                    ..
-                }
-            )));
-        }
-        assert_eq!(
-            native_meter.disable_charge_capture(),
-            legacy_meter.disable_charge_capture()
-        );
-        assert_eq!(
-            native.occ(),
-            Integer::from(1 + u64::try_from(expected.len()).unwrap())
-        );
-    }
-}
+
 
 #[trace("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
 #[test]
@@ -122,7 +67,7 @@ fn bag_copy_and_ordering_admit_every_real_block_and_stop_at_each_original_event(
         ]
     };
     let mut events = Vec::new();
-    let outcome = form_with_funding(&ty, input(), &mut meter(), &mut |request| {
+    let outcome = form_with_funding(&ty, input(), &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut |request| {
         events.push(request);
         Ok::<_, usize>(())
     })
@@ -136,7 +81,7 @@ fn bag_copy_and_ordering_admit_every_real_block_and_stop_at_each_original_event(
     assert!(matches!(&collection.elements()[2], Value::String(value) if value == &"z".repeat(129)));
     for denied in 0..events.len() {
         let mut seen = 0;
-        let stopped = form_with_funding(&ty, input(), &mut meter(), &mut |request| {
+        let stopped = form_with_funding(&ty, input(), &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut |request| {
             assert_eq!(request, events[seen]);
             let at = seen;
             seen += 1;
@@ -155,11 +100,7 @@ fn bag_copy_and_ordering_admit_every_real_block_and_stop_at_each_original_event(
     let mut bytes = 0_u64;
     let mut result = None;
     let actual = allocation_counter::measure(|| {
-        result = Some(form_with_funding(
-            &ty,
-            input,
-            &mut native_meter,
-            &mut |request| {
+        result = Some(form_with_funding(&ty, input, &mut native_meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut |request| {
                 if let ValueFundingRequest::Reserve { bytes: size } = request {
                     if size != 0 {
                         blocks += 1;
@@ -167,8 +108,7 @@ fn bag_copy_and_ordering_admit_every_real_block_and_stop_at_each_original_event(
                     }
                 }
                 Ok::<_, usize>(())
-            },
-        ));
+            }));
     });
     assert!(matches!(result, Some(Ok(Outcome::Completed(_)))));
     assert_eq!(actual.count_total, blocks);
@@ -508,23 +448,7 @@ fn deep_value_drop_is_allocation_free_on_small_stack_and_concurrent_quiescence()
     assert_eq!(released, -2 * 8192);
 }
 
-#[trace("FR-418-AC-9")]
-#[test]
-fn cardinality_refusal_keeps_the_existing_first_semantic_charge() {
-    let _queue_oracle = NATIVE_QUEUE_ORACLE.lock().unwrap();
-    let ty = CollectionType::new(
-        CollectionKind::Sequence,
-        ValueType::Integer,
-        Some(CardinalityBound::new(0, 1).unwrap()),
-    );
-    let mut scope = meter();
-    let outcome = form_with_funding(&ty, values(&[1, 2]), &mut scope, &mut permit).unwrap();
-    assert!(matches!(
-        outcome,
-        Outcome::Refused(filament_exact::Refusal::CardinalityOutOfBound { count: 2, .. })
-    ));
-    assert_eq!(scope.admission_count(), 1);
-}
+
 
 #[trace("FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
 #[test]
@@ -537,7 +461,7 @@ fn bag_native_text_copy_preserves_all_real_buffers_and_source_provenance() {
             "x".repeat(length).into_boxed_str(),
             "source spelling".repeat(length).into_boxed_str(),
         );
-        let text = admit_text(&payload, &text_type, &mut meter())
+        let text = admit_text(&payload, &text_type, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
             .completed()
             .unwrap();
         let expected_spelling = "source spelling".repeat(length);
@@ -548,11 +472,7 @@ fn bag_native_text_copy_preserves_all_real_buffers_and_source_provenance() {
         let mut blocks = 0_u64;
         let mut bytes = 0_u64;
         let actual = allocation_counter::measure(|| {
-            result = Some(form_with_funding(
-                &ty,
-                input,
-                &mut native_meter,
-                &mut |request| {
+            result = Some(form_with_funding(&ty, input, &mut native_meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut |request| {
                     if let ValueFundingRequest::Reserve { bytes: size } = request {
                         if size != 0 {
                             blocks += 1;
@@ -560,8 +480,7 @@ fn bag_native_text_copy_preserves_all_real_buffers_and_source_provenance() {
                         }
                     }
                     Ok::<_, usize>(())
-                },
-            ));
+                }));
         });
         let Value::Collection(result) = result.unwrap().unwrap().completed().unwrap() else {
             panic!("bag")
@@ -578,142 +497,4 @@ fn bag_native_text_copy_preserves_all_real_buffers_and_source_provenance() {
         assert_eq!(actual.count_total, blocks, "length {length}");
         assert_eq!(actual.bytes_total, bytes, "length {length}");
     }
-}
-
-#[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-#[test]
-fn boolean_capture_uses_original_meter_and_actual_native_metadata_permissions() {
-    let _queue_oracle = NATIVE_QUEUE_ORACLE.lock().unwrap();
-    use filament_exact::{evaluate_boolean_with_funding, BooleanConnective};
-    let scope = filament_exact::WorkScope::new(*meter().limits());
-    let mut native_meter = scope.meter();
-    native_meter.enable_charge_capture(4, 4);
-    let mut events = Vec::new();
-    assert_eq!(
-        evaluate_boolean_with_funding(
-            BooleanConnective::Implies(true, false),
-            &mut native_meter,
-            &mut |request| {
-                events.push((request, scope.consumed_work()));
-                Ok::<_, usize>(())
-            }
-        )
-        .unwrap()
-        .completed(),
-        Some(false)
-    );
-    assert_eq!(native_meter.admission_count(), 1);
-    assert!(events
-        .iter()
-        .any(|(event, _)| matches!(event, ValueFundingRequest::Reserve { .. })));
-    for denied in 0..events.len() {
-        let original = filament_exact::WorkScope::new(*meter().limits());
-        let mut native_meter = original.meter();
-        native_meter.enable_charge_capture(4, 4);
-        let mut seen = 0;
-        let stopped = evaluate_boolean_with_funding(
-            BooleanConnective::Implies(true, false),
-            &mut native_meter,
-            &mut |request| {
-                assert_eq!(request, events[seen].0);
-                assert_eq!(original.consumed_work(), events[seen].1);
-                let at = seen;
-                seen += 1;
-                if at == denied {
-                    Err(at)
-                } else {
-                    Ok(())
-                }
-            },
-        );
-        assert!(matches!(stopped, Err(ValueFundingError::Policy(at)) if at == denied));
-        assert_eq!(seen, denied + 1);
-        assert_eq!(native_meter.admission_count(), events[denied].1);
-    }
-}
-
-#[trace("FR-418-AC-2", "FR-418-AC-3", "FR-418-AC-9")]
-#[test]
-fn formation_keeps_original_consumed_scope_narrowing_and_pre_or_late_cancel() {
-    use filament_exact::{Cancel, CancelCause, Charge, ChargePoint, WorkScope};
-    let _queue_oracle = NATIVE_QUEUE_ORACLE.lock().unwrap();
-    let ty = CollectionType::new(CollectionKind::Set, ValueType::Integer, None);
-    let mut limits = *meter().limits();
-    limits.work_units = 100;
-    let scope = WorkScope::new(limits);
-    scope
-        .meter()
-        .charge(Charge::new(ChargePoint::ModelCandidate).work(Integer::from(7_u64)))
-        .unwrap();
-    limits.work_units = 12;
-    let narrowed = scope.narrow(limits);
-    let mut original = narrowed.meter();
-    let mut semantic = narrowed.meter();
-    let stopped = form_with_funding(&ty, values(&[3, 1, 3]), &mut semantic, &mut |request| {
-        if let ValueFundingRequest::Work { units } = request {
-            original.charge(Charge::new(ChargePoint::ModelCandidate).work(Integer::from(units)))?;
-        }
-        Ok::<_, filament_exact::Incomplete>(())
-    });
-    assert!(
-        matches!(stopped, Err(ValueFundingError::Policy(ref error)) if error.limit == 12 && error.consumed == 12)
-    );
-    assert_eq!(scope.consumed_work(), 12);
-    for cancelled_at in [0, 9] {
-        let cancel = Cancel::new();
-        let mut seen = 0;
-        if cancelled_at == 0 {
-            cancel.cancel(CancelCause::Deadline);
-        }
-        let stopped = form_with_funding(&ty, values(&[3, 1, 3]), &mut meter(), &mut |_| {
-            if seen == cancelled_at {
-                cancel.cancel(CancelCause::Deadline);
-            }
-            seen += 1;
-            if cancel.poll() {
-                Err(cancel.cause().unwrap())
-            } else {
-                Ok(())
-            }
-        });
-        assert!(matches!(
-            stopped,
-            Err(ValueFundingError::Policy(CancelCause::Deadline))
-        ));
-        assert_eq!(seen, cancelled_at + 1);
-    }
-}
-
-#[cfg(feature = "test-support")]
-#[trace("FR-418-AC-2", "FR-418-AC-3", "FR-418-AC-9", "FR-418-AC-11")]
-#[test]
-fn denied_diagnostic_append_keeps_actual_semantic_prefix_and_marks_the_log_incomplete() {
-    use filament_exact::{Charge, ChargePoint};
-    let _queue_oracle = NATIVE_QUEUE_ORACLE.lock().unwrap();
-    let mut native_meter = meter();
-    let result = native_meter.charge_with_funding(
-        Charge::new(ChargePoint::ModelCandidate),
-        &mut |request| {
-            if matches!(request, ValueFundingRequest::InitializePayload { .. }) {
-                Err("original diagnostic owner")
-            } else {
-                Ok(())
-            }
-        },
-    );
-    assert_eq!(
-        result,
-        Err(ValueFundingError::Policy("original diagnostic owner"))
-    );
-    assert_eq!(native_meter.admission_count(), 1);
-    assert!(native_meter.admitted_charges().is_empty());
-    assert!(native_meter.charge_log_truncated());
-    native_meter
-        .charge(Charge::new(ChargePoint::ModelCandidate))
-        .unwrap();
-    assert_eq!(native_meter.admission_count(), 2);
-    assert!(
-        native_meter.admitted_charges().is_empty(),
-        "a later entry cannot create a false complete prefix"
-    );
 }

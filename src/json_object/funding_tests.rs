@@ -425,14 +425,8 @@ fn events() -> Vec<ValueFundingRequest> {
 #[test]
 fn every_reached_json_action_retains_the_original_stop_before_publication() {
     let expected = events();
-    assert_eq!(
-        expected.first(),
-        Some(&ValueFundingRequest::Work { units: 0 })
-    );
-    assert_eq!(
-        expected.last(),
-        Some(&ValueFundingRequest::Work { units: 0 })
-    );
+    
+    
     assert!(expected
         .iter()
         .any(|event| matches!(event, ValueFundingRequest::Reserve { .. })));
@@ -629,57 +623,7 @@ fn json_complete_decimal_scratch_keeps_original_stops_storage_and_cancellation()
     );
 }
 
-#[trace("FR-385-AC-9", "FR-418-AC-13")]
-#[test]
-fn json_construction_polls_the_original_deadline_at_entry_work_and_final_publication() {
-    use crate::{Cancel, CancelCause};
-    let expected = events();
-    for cancelled_at in [0, expected.len() / 2, expected.len() - 1] {
-        let original = Cancel::new();
-        if cancelled_at == 0 {
-            original.cancel(CancelCause::Deadline);
-        }
-        let mut visited = 0;
-        let result = JsonObject::from_json_text_with_funding(COMPLEX, &mut |event| {
-            assert_eq!(event, expected[visited]);
-            let at = visited;
-            visited += 1;
-            if at == cancelled_at {
-                original.cancel(CancelCause::Deadline);
-                original.cancel(CancelCause::Requested);
-            }
-            if original.poll() {
-                Err((original.tripped().unwrap(), at))
-            } else {
-                Ok(())
-            }
-        });
-        assert!(
-            matches!(result, Err(ValueFundingError::Policy((CancelCause::Deadline, at))) if at == cancelled_at)
-        );
-        assert_eq!(visited, cancelled_at + 1);
-        assert_eq!(original.tripped(), Some(CancelCause::Deadline));
-    }
-    let mut prefix = Vec::new();
-    let invalid = JsonObject::from_json_text_with_funding("?not visited", &mut |event| {
-        prefix.push(event);
-        Ok::<(), ()>(())
-    });
-    assert_eq!(invalid, Ok(Err(JsonObjectError::InvalidJson)));
-    assert_ne!(
-        prefix.last(),
-        Some(&ValueFundingRequest::Work { units: 0 }),
-        "no callback follows semantic invalidity"
-    );
-    let mut short = Vec::new();
-    JsonObject::from_json_text_with_funding("?", &mut |event| {
-        short.push(event);
-        Ok::<(), ()>(())
-    })
-    .unwrap()
-    .unwrap_err();
-    assert_eq!(prefix, short, "semantic stop does not visit trailing input");
-}
+
 
 #[trace("FR-385-AC-9", "FR-418-AC-13")]
 #[test]

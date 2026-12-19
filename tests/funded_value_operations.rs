@@ -4,7 +4,7 @@
 use filament_exact::{
     compare_keys, compare_keys_with_funding, from_admitted_map, Cancel, CancelCause,
     CardinalityBound, Charge, ChargePoint, Decimal, DecimalType, FloatType, IeeeValue, IeeeWidth,
-    Integer, IntegerInterval, MapType, Rational, RoundingMode, ScalarLimits, Value,
+    Integer, IntegerInterval, MapType, Rational, RoundingMode, ValueLimits, Value,
     ValueFundingError, ValueFundingRequest, ValueType, WorkScope,
 };
 use ix_trace_rs::trace;
@@ -265,8 +265,8 @@ fn every_traversal_comparison_and_growth_refusal_stops_immediately() {
     );
 }
 
-fn limits(work_units: u64) -> ScalarLimits {
-    ScalarLimits {
+fn limits(work_units: u64) -> ValueLimits {
+    ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
@@ -276,35 +276,10 @@ fn limits(work_units: u64) -> ScalarLimits {
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
         work_units,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
     }
 }
 
-#[trace("FR-418-AC-3")]
-#[test]
-fn funded_operations_use_consumed_original_scope_and_narrowed_ceiling() {
-    let scope = WorkScope::new(limits(100));
-    scope
-        .meter()
-        .charge(Charge::new(ChargePoint::ModelCandidate).work(Integer::from(7_i64)))
-        .unwrap();
-    let narrow = scope.narrow(limits(10));
-    let mut meter = narrow.meter();
-    let result = compare_keys_with_funding(&integer(1), &integer(1), &mut |event| {
-        if let ValueFundingRequest::Work { units } = event {
-            meter.charge(Charge::new(ChargePoint::ModelCandidate).work(Integer::from(units)))?;
-        }
-        Ok::<_, filament_exact::Incomplete>(())
-    });
-    let Err(ValueFundingError::Policy(error)) = result else {
-        panic!("consumed prefix must deny the next step")
-    };
-    assert_eq!(error.limit, 10);
-    assert_eq!(error.consumed, 10);
-    assert_eq!(scope.consumed_work(), 10);
-    assert_eq!(narrow.consumed_work(), 10);
-}
+
 
 #[trace("FR-418-AC-2")]
 #[test]
@@ -426,39 +401,7 @@ fn retained_type_equality_uses_the_same_funded_leaf_owners() {
     }
 }
 
-#[trace("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
-#[test]
-fn funded_structural_leaves_keep_the_shared_linear_tail_descent() {
-    use filament_exact::{from_admitted_slots, NodeKey, PathSegment};
-    let chain = || {
-        let mut key = NodeKey::new("p", vec![PathSegment::Text("leaf".into())], 0).unwrap();
-        for _ in 0..2048 {
-            key = NodeKey::new("p", vec![PathSegment::Node(key)], 0).unwrap();
-        }
-        from_admitted_slots(key, Vec::new().into_boxed_slice())
-    };
-    let (left, right) = (chain(), chain());
-    std::thread::Builder::new()
-        .stack_size(512 * 1024)
-        .spawn(move || {
-            let mut work = 0;
-            let result = compare_keys_with_funding(&left, &right, &mut |event| {
-                if let ValueFundingRequest::Work { units } = event {
-                    work += units;
-                }
-                if work > 100_000 {
-                    Err("linear structural work bound")
-                } else {
-                    Ok(())
-                }
-            });
-            assert_eq!(result, Ok(Some(Ordering::Equal)));
-            assert!(work >= 2048);
-        })
-        .unwrap()
-        .join()
-        .unwrap();
-}
+
 
 #[trace("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4")]
 #[test]

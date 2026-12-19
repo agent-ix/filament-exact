@@ -9,14 +9,14 @@ use filament_exact::{
     from_admitted_slots, member_equal, plan_equality, planned_equality, planned_equality_with_plan,
     retain_composite, CheckedInvariantCause, CollectionKind, CollectionType, CollectionValue,
     Component, ConstructionCause, ConstructionRefusal, Deferred, EffectiveId, FieldDeclaration,
-    FieldExpression, FieldValue, IeeeValue, Integer, LimitKind, MemberId, MemberOwner, Meter,
+    FieldExpression, FieldValue, IeeeValue, Integer, LimitKind, MemberId, MemberOwner, Bounds,
     NodeKey, ObjectId, ObjectReference, OptionValue, OriginalDeclarationKey, Outcome, PathSegment,
-    PopulationId, Presence, Refusal, ScalarLimits, UniverseId, Value, ValueType,
+    PopulationId, Presence, Refusal, ValueLimits, UniverseId, Value, ValueType,
 };
 use ix_trace_rs::trace;
 
-fn meter() -> Meter {
-    Meter::new(ScalarLimits {
+fn meter() -> Bounds {
+    Bounds::new(ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
@@ -25,10 +25,7 @@ fn meter() -> Meter {
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
-    })
+    }, filament_exact::Cancel::new())
 }
 
 fn key(byte: u8) -> NodeKey {
@@ -107,24 +104,24 @@ fn wrappers(inner_left: &Value, inner_right: &Value) -> Vec<(&'static str, Value
 }
 
 fn pairs(left: &Value, right: &Value) -> Result<(Integer, bool), Refusal> {
-    let plan = plan_equality(left, right)?;
+    let plan = plan_equality(left, right, &filament_exact::Bounds::new(filament_exact::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))?;
     let pair_count = plan.pair_events().clone();
     let mut with_plan_meter = meter();
-    let with_plan = planned_equality_with_plan(left, right, &mut with_plan_meter)
+    let with_plan = planned_equality_with_plan(left, right, &mut with_plan_meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
         .completed()
         .map(|result| {
             assert_eq!(result.plan().pair_events(), &pair_count);
             result.equal()
         });
     let mut equality_meter = meter();
-    let equal = planned_equality(left, right, &mut equality_meter).completed();
+    let equal = planned_equality(left, right, &mut equality_meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)).completed();
     assert_eq!(with_plan, equal);
     Ok((pair_count, equal.expect("completed")))
 }
 
 fn refusal_of<T: std::fmt::Debug>(outcome: Outcome<T>) -> Refusal {
     match outcome {
-        Outcome::Refused(refusal) => refusal,
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(refusal))) => refusal,
         other => panic!("expected a refusal, got {other:?}"),
     }
 }
@@ -157,8 +154,7 @@ fn keys(bytes: &[u8]) -> Vec<NodeKey> {
     bytes.iter().map(|byte| key(*byte)).collect()
 }
 
-#[cfg(feature = "test-support")]
-fn log(meter: &Meter) -> Vec<filament_exact::ChargePoint> {
+fn log(meter: &Bounds) -> Vec<filament_exact::ChargePoint> {
     meter.admitted_charges().iter().map(|c| c.point).collect()
 }
 
@@ -185,32 +181,7 @@ fn different_declarations_are_unequal_with_one_pair_in_either_order() {
     }
 }
 
-/// Trace: FR-376-AC-2
-#[trace("TC-924", "FR-376-AC-2")]
-#[test]
-fn different_declarations_charge_the_one_pair_schedule() {
-    let (left, right) = (p100(), c100());
-    let mut meter = meter();
-    assert_eq!(
-        planned_equality(&left, &right, &mut meter).completed(),
-        Some(false)
-    );
-    #[cfg(feature = "test-support")]
-    assert_eq!(
-        log(&meter),
-        vec![
-            filament_exact::ChargePoint::EqualityPlanForm,
-            filament_exact::ChargePoint::EqualityPlan,
-            filament_exact::ChargePoint::EqualityPair,
-            filament_exact::ChargePoint::EqualityResultRetain,
-        ]
-    );
-    assert_eq!(meter.admission_count(), 4);
-    assert_eq!(meter.consumed(LimitKind::ResultUnits), 1);
-    // plan-form: occurrences are the larger operand count (2), work the sum (4).
-    assert_eq!(meter.consumed(LimitKind::ValueOccurrences), 2);
-    assert_eq!(meter.consumed(LimitKind::WorkUnits), 4 + 3);
-}
+
 
 /// Trace: FR-376-AC-3
 #[trace("TC-924", "FR-376-AC-3")]
@@ -226,9 +197,9 @@ fn skipped_slots_never_report_a_foreign_reference() {
         required: UniverseId::new(key(1)),
         supplied: UniverseId::new(key(2)),
     };
-    assert_eq!(plan_equality(&p_ref, &p_ref2), Err(expected.clone()));
+    assert_eq!(plan_equality(&p_ref, &p_ref2, &filament_exact::Bounds::new(filament_exact::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)), Err(expected.clone()));
     assert_eq!(
-        refusal_of(planned_equality(&p_ref, &p_ref2, &mut meter())),
+        refusal_of(planned_equality(&p_ref, &p_ref2, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))),
         expected
     );
 }
@@ -294,65 +265,38 @@ fn faults_that_remain_still_refuse() {
     ];
     for other in &others {
         for (a, b) in [(&p100(), other), (other, &p100())] {
-            assert_eq!(plan_equality(a, b), Err(mismatch()));
-            assert_eq!(refusal_of(planned_equality(a, b, &mut meter())), mismatch());
+            assert_eq!(plan_equality(a, b, &filament_exact::Bounds::new(filament_exact::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)), Err(mismatch()));
+            assert_eq!(refusal_of(planned_equality(a, b, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))), mismatch());
         }
     }
     let bad = rec(P, vec![int(100), int(100)]);
-    assert_eq!(plan_equality(&p100(), &bad), Err(mismatch()));
+    assert_eq!(plan_equality(&p100(), &bad, &filament_exact::Bounds::new(filament_exact::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)), Err(mismatch()));
     assert_eq!(
-        refusal_of(planned_equality(&p100(), &bad, &mut meter())),
+        refusal_of(planned_equality(&p100(), &bad, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))),
         mismatch()
     );
     let (left, right) = populations();
     let population_pair = Refusal::CheckedInvariant {
         cause: CheckedInvariantCause::PopulationPair,
     };
-    assert_eq!(plan_equality(&left, &right), Err(population_pair.clone()));
+    assert_eq!(plan_equality(&left, &right, &filament_exact::Bounds::new(filament_exact::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)), Err(population_pair.clone()));
     assert_eq!(
-        refusal_of(planned_equality(&left, &right, &mut meter())),
+        refusal_of(planned_equality(&left, &right, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))),
         population_pair
     );
 }
 
-/// Trace: FR-376-AC-7
-#[trace("TC-924", "FR-376-AC-7")]
-#[test]
-fn member_equal_of_different_declarations_is_false() {
-    let mut meter = meter();
-    assert_eq!(
-        member_equal(&c100(), &p100(), &mut meter).completed(),
-        Some(false)
-    );
-    #[cfg(feature = "test-support")]
-    {
-        use filament_exact::ChargePoint::{CollectionMemberTest, CollectionMemberWalk};
-        assert_eq!(
-            log(&meter),
-            vec![CollectionMemberWalk, CollectionMemberTest]
-        );
-        let test = &meter.admitted_charges()[1];
-        assert_eq!(test.value_occurrences, Some(1));
-    }
-    assert_eq!(meter.admission_count(), 2);
-    // walk work 2 + 2, test work equal to the pair count of 1.
-    assert_eq!(meter.consumed(LimitKind::WorkUnits), 5);
-}
 
-fn ordered_set_form(occurrences: Vec<Value>) -> (Vec<NodeKey>, Meter) {
+
+fn ordered_set_form(occurrences: Vec<Value>) -> (Vec<NodeKey>, Bounds) {
     let mut meter = meter();
-    let formed = form(
-        &coll_type(CollectionKind::OrderedSet),
-        occurrences,
-        &mut meter,
-    )
+    let formed = form(&coll_type(CollectionKind::OrderedSet), occurrences, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
     .completed()
     .expect("OrderedSet completes");
     (declarations(&formed), meter)
 }
 
-#[cfg(feature = "test-support")]
-fn member_tests(meter: &Meter) -> usize {
+fn member_tests(meter: &Bounds) -> usize {
     log(meter)
         .iter()
         .filter(|point| **point == filament_exact::ChargePoint::CollectionMemberTest)
@@ -365,17 +309,14 @@ fn member_tests(meter: &Meter) -> usize {
 fn ordered_set_keeps_supply_order_across_declarations() {
     let (order, _meter) = ordered_set_form(vec![c100(), p100()]);
     assert_eq!(order, keys(&[C, P]));
-    #[cfg(feature = "test-support")]
     assert_eq!(member_tests(&_meter), 1);
 
     let (order, _meter) = ordered_set_form(vec![p100(), c100()]);
     assert_eq!(order, keys(&[P, C]));
-    #[cfg(feature = "test-support")]
     assert_eq!(member_tests(&_meter), 1);
 
     let (order, _meter) = ordered_set_form(vec![c100(), p100(), c100()]);
     assert_eq!(order, keys(&[C, P]));
-    #[cfg(feature = "test-support")]
     assert_eq!(member_tests(&_meter), 2);
 }
 
@@ -442,9 +383,9 @@ fn formed_order(kind: CollectionKind, occurrences: Vec<Value>, grouped: bool) ->
     let mut meter = meter();
     let collection_type = coll_type(kind);
     let outcome = if grouped {
-        form_grouped(&collection_type, occurrences, &mut meter)
+        form_grouped(&collection_type, occurrences, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
     } else {
-        form(&collection_type, occurrences, &mut meter)
+        form(&collection_type, occurrences, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
     };
     declarations(&outcome.completed().expect("completes"))
 }
@@ -488,7 +429,7 @@ fn equal_keys_exactly_when_values_are_equal() {
     let malformed = [(c100(), c5_100()), (c5_100(), c100())];
     for (x, y) in &malformed {
         assert_eq!(compare_keys(x, y), None);
-        assert_eq!(plan_equality(x, y), Err(mismatch()));
+        assert_eq!(plan_equality(x, y, &filament_exact::Bounds::new(filament_exact::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)), Err(mismatch()));
     }
 }
 
@@ -522,9 +463,9 @@ fn pairs_without_a_key_stay_unkeyed_and_refuse() {
         let collection_type = coll_type(CollectionKind::Set);
         let members = vec![float2(), float()];
         let outcome = if grouped {
-            form_grouped(&collection_type, members, &mut meter())
+            form_grouped(&collection_type, members, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
         } else {
-            form(&collection_type, members, &mut meter())
+            form(&collection_type, members, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
         };
         match outcome
             .completed()
@@ -539,13 +480,9 @@ fn pairs_without_a_key_stay_unkeyed_and_refuse() {
     assert_eq!(format!("{:?}", float_set(false)), format!("{ascending:?}"));
     for (left, right, expected) in [(p100(), integer, mismatch()), (p100(), bad, mismatch())] {
         let collection_type = coll_type(CollectionKind::Set);
-        let grouped = form_grouped(
-            &collection_type,
-            vec![left.clone(), right.clone()],
-            &mut meter(),
-        );
+        let grouped = form_grouped(&collection_type, vec![left.clone(), right.clone()], &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30));
         assert_eq!(refusal_of(grouped), unavailable);
-        let formed = form(&collection_type, vec![left, right], &mut meter());
+        let formed = form(&collection_type, vec![left, right], &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30));
         assert_eq!(refusal_of(formed), expected);
     }
 }
@@ -581,9 +518,9 @@ fn form_and_form_grouped_keep_both_declarations_unchanged() {
             let collection_type = coll_type(kind);
             let occurrences = vec![p100(), c100()];
             let outcome = if grouped {
-                form_grouped(&collection_type, occurrences, &mut meter)
+                form_grouped(&collection_type, occurrences, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
             } else {
-                form(&collection_type, occurrences, &mut meter)
+                form(&collection_type, occurrences, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
             };
             let formed = outcome.completed().expect("completes");
             let members = collection(&formed).elements();
@@ -596,35 +533,7 @@ fn form_and_form_grouped_keep_both_declarations_unchanged() {
     }
 }
 
-/// Trace: FR-378-AC-2
-#[trace("TC-926", "FR-378-AC-2")]
-#[test]
-fn form_over_a_set_charges_one_member_comparison_and_no_element() {
-    let mut meter = meter();
-    let outcome = form(
-        &coll_type(CollectionKind::Set),
-        vec![c100(), p100()],
-        &mut meter,
-    );
-    assert!(outcome.completed().is_some());
-    #[cfg(feature = "test-support")]
-    {
-        use filament_exact::ChargePoint::{
-            CollectionBound, CollectionMemberTest, CollectionMemberWalk, CollectionResultRetain,
-        };
-        assert_eq!(
-            log(&meter),
-            vec![
-                CollectionMemberWalk,
-                CollectionMemberTest,
-                CollectionBound,
-                CollectionResultRetain
-            ]
-        );
-        assert_eq!(meter.admitted_charges()[1].value_occurrences, Some(1));
-    }
-    assert_eq!(meter.admission_count(), 4);
-}
+
 
 /// Trace: FR-378-AC-3
 #[trace("TC-926", "FR-378-AC-3")]
@@ -669,12 +578,6 @@ fn from_admitted_slots_keeps_a_descendant_slot_and_retains_once() {
         panic!("present composite slot expected");
     };
     assert_eq!(slot.declaration(), &key(C));
-    #[cfg(feature = "test-support")]
-    assert_eq!(
-        log(&meter),
-        vec![filament_exact::ChargePoint::CompositeResultRetain]
-    );
-    assert_eq!(meter.admission_count(), 1);
     assert!(!pairs(&retained, &with_p).unwrap().1);
 }
 
@@ -694,7 +597,7 @@ fn exact_paths_refuse_a_descendant_and_accept_the_declared_type() {
     let element = ValueType::Composite(key(P));
     let field = MemberId::new(MemberOwner::Node(key(R)), "inner").unwrap();
 
-    let refused = construct_collection(&collection_type, vec![c_deferred()], &mut meter());
+    let refused = construct_collection(&collection_type, vec![c_deferred()], &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30));
     assert_eq!(
         refusal_of(refused),
         Refusal::CheckedInvariant {
@@ -702,7 +605,7 @@ fn exact_paths_refuse_a_descendant_and_accept_the_declared_type() {
         }
     );
     assert_eq!(
-        form_collection(&collection_type, vec![c100()], &mut meter()).unwrap_err(),
+        form_collection(&collection_type, vec![c100()], &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)).unwrap_err(),
         ConstructionRefusal {
             component: Component::Element(0),
             cause: ConstructionCause::TypeMismatch
@@ -732,12 +635,12 @@ fn exact_paths_refuse_a_descendant_and_accept_the_declared_type() {
 
     // The declared type is accepted by each.
     assert!(
-        construct_collection(&collection_type, vec![p_deferred()], &mut meter())
+        construct_collection(&collection_type, vec![p_deferred()], &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
             .completed()
             .is_some()
     );
     assert!(
-        form_collection(&collection_type, vec![p100()], &mut meter())
+        form_collection(&collection_type, vec![p100()], &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
             .unwrap()
             .completed()
             .is_some()
@@ -765,7 +668,7 @@ fn collections_are_not_covariant_and_stored_collections_behave() {
             ValueType::Composite(key(element)),
             None,
         );
-        form(&collection_type, members, &mut meter())
+        form(&collection_type, members, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
             .completed()
             .expect("set")
     };

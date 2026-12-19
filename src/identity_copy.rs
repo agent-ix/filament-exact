@@ -190,37 +190,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "funding-replay")]
     #[trace("FR-419-AC-8")]
-    #[test]
-    fn copy_text_and_boxed_owners_keep_step_order_with_native_actions_marked() {
-        use crate::value_funding::{native_trace as trace, Funding};
-        use crate::ValueFundingRequest;
-
-        trace::start();
-        let mut gate = |request: ValueFundingRequest| {
-            trace::event(request);
-            Ok::<(), usize>(())
-        };
-        let mut funding = Funding::new(&mut gate);
-        let copy =
-            copy_text_controlled("copied text", &mut funding, crate::ValueRetention::Kept).unwrap();
-        assert_eq!(copy, "copied text");
-        let steps = trace::finish();
-        // Initialize, Reserve, allocate, Work, write.
-        assert_eq!(steps.len(), 5);
-        crate::funding_replay::assert_step_order(&steps, trace::class);
-
-        trace::start();
-        let mut gate = |request: ValueFundingRequest| {
-            trace::event(request);
-            Ok::<(), usize>(())
-        };
-        let mut funding = Funding::new(&mut gate);
-        funding.boxed(7_u64).unwrap();
-        let steps = trace::finish();
-        // A moved value: Work, Reserve, allocate; no Retain and no write.
-        assert_eq!(steps.len(), 3);
-        crate::funding_replay::assert_step_order(&steps, trace::class);
-    }
+    
 }

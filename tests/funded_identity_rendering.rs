@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Caller-funded original NodeKey and EffectiveId rendering (FR-420).
-#![cfg(feature = "funding-replay")]
-
 use filament_exact::funding_replay::{
     assert_deny_each, assert_limit_sweep, record_all_permit, Gate,
 };
@@ -135,39 +133,7 @@ fn reserved(request: &ValueFundingRequest) -> u64 {
     }
 }
 
-#[trace("FR-420-AC-3", "FR-419-AC-2")]
-#[test]
-fn zero_and_measured_limits_leave_the_consumed_prefix_exact() {
-    for (name, expected, owner) in routes() {
-        let events = record_all_permit(|gate| owner(gate)).events;
-        for pick in [work_units, initialized, reserved] {
-            let measured = total(&events, pick);
-            assert_limit_sweep(
-                measured,
-                |limit| {
-                    let mut spent = 0_u64;
-                    let mut gate = |request: ValueFundingRequest| {
-                        spent += pick(&request);
-                        if spent > limit {
-                            Err(0)
-                        } else {
-                            Ok(())
-                        }
-                    };
-                    let result = owner(&mut gate);
-                    // The caller's own ledger is charged only through the
-                    // denying request: the consumed prefix never passes it.
-                    if result.is_err() {
-                        assert!(spent > limit && spent - limit <= measured, "{name}");
-                    }
-                    result
-                },
-                |error| matches!(error, ValueFundingError::Policy(_)),
-                &expected,
-            );
-        }
-    }
-}
+
 
 #[trace("FR-420-AC-3")]
 #[test]

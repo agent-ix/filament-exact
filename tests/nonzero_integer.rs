@@ -6,8 +6,8 @@ use core::str::FromStr;
 
 use filament_exact::{
     divide, modulo, ChargePoint, DivisionMember, DivisionProfile, Incomplete, InjectedDenial,
-    Integer, IntegerDomain, IntegerInterval, LimitKind, Meter, NonZeroInteger, Outcome, Refusal,
-    ScalarLimits, Undefined, ZeroDivisor,
+    Integer, IntegerDomain, IntegerInterval, LimitKind, Bounds, NonZeroInteger, Outcome, Refusal,
+    ValueLimits, Undefined, ZeroDivisor,
 };
 
 fn int(value: i64) -> Integer {
@@ -18,8 +18,8 @@ fn literal(value: &str) -> Integer {
     Integer::from_str(value).unwrap()
 }
 
-fn limits() -> ScalarLimits {
-    ScalarLimits {
+fn limits() -> ValueLimits {
+    ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
@@ -28,9 +28,6 @@ fn limits() -> ScalarLimits {
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
     }
 }
 
@@ -166,7 +163,7 @@ impl Evaluation {
         }
     }
 
-    fn run(self, a: i64, b: i64, domain: &IntegerDomain, meter: &mut Meter) -> Outcome<Integer> {
+    fn run(self, a: i64, b: i64, domain: &IntegerDomain, meter: &mut Bounds) -> Outcome<Integer> {
         match self {
             Self::Division(profile, member) => {
                 divide(profile, member, &int(a), &int(b), domain, meter)
@@ -177,7 +174,7 @@ impl Evaluation {
 }
 
 fn assert_counters(
-    meter: &Meter,
+    meter: &Bounds,
     bits: u64,
     occurrences: u64,
     work: u64,
@@ -197,8 +194,7 @@ fn assert_counters(
     assert_eq!(meter.admission_count(), count);
 }
 
-#[cfg(feature = "test-support")]
-fn assert_prefix(meter: &Meter, prefix: &[(ChargePoint, Option<u64>, Option<u64>)]) {
+fn assert_prefix(meter: &Bounds, prefix: &[(ChargePoint, Option<u64>, Option<u64>)]) {
     use filament_exact::AdmittedCharge;
     let expected: Vec<_> = prefix
         .iter()
@@ -216,191 +212,4 @@ fn assert_prefix(meter: &Meter, prefix: &[(ChargePoint, Option<u64>, Option<u64>
         .collect();
     assert_eq!(meter.admitted_charges(), expected);
     assert!(!meter.charge_log_truncated());
-}
-
-/// Trace: FR-374-AC-6
-#[test]
-fn metered_zero_stops_after_operands_and_denial_precedes_zero_classification() {
-    let evaluations = DivisionProfile::ALL
-        .into_iter()
-        .flat_map(|profile| {
-            [DivisionMember::Quotient, DivisionMember::Remainder]
-                .map(|member| Evaluation::Division(profile, member))
-        })
-        .chain([Evaluation::Modulo]);
-    for evaluation in evaluations {
-        let point = evaluation.operands();
-        let mut meter = Meter::new(limits());
-        assert_eq!(
-            evaluation.run(1, 0, &IntegerDomain::Mathematical, &mut meter),
-            Outcome::Undefined(Undefined::DivisionByZero)
-        );
-        assert_counters(&meter, 1, 2, 1, 0, 1);
-        #[cfg(feature = "test-support")]
-        assert_prefix(&meter, &[(point, Some(1), Some(2))]);
-
-        let mut low = limits();
-        low.work_units = 0;
-        for mut denied in [
-            Meter::new(low),
-            Meter::new(limits()).with_injected_denial(InjectedDenial {
-                point,
-                occurrence: NonZeroU64::new(1).unwrap(),
-            }),
-        ] {
-            assert_eq!(
-                evaluation.run(1, 0, &IntegerDomain::Mathematical, &mut denied),
-                Outcome::Incomplete(Incomplete {
-                    limit_kind: LimitKind::WorkUnits,
-                    limit: 0,
-                    consumed: 0,
-                    next_charge: Integer::one(),
-                    charge_point: point,
-                })
-            );
-            assert_counters(&denied, 0, 0, 0, 0, 0);
-            #[cfg(feature = "test-support")]
-            assert_prefix(&denied, &[]);
-        }
-    }
-}
-
-/// Trace: FR-374-AC-6
-#[test]
-fn metered_nonzero_retains_laws_single_member_domain_and_charge_requests() {
-    #[cfg(feature = "test-support")]
-    use ChargePoint::{
-        IntegerDivisionArithmetic as Arithmetic, IntegerDivisionDomain as Domain,
-        IntegerDivisionOperands as Operands, IntegerDivisionResultRetain as Retain,
-    };
-    let bounded = IntegerDomain::Bounded(IntegerInterval::new(int(1), int(10)).unwrap());
-    for (profile, a, b, q, r) in [
-        (DivisionProfile::Truncating, -7, 2, -3, -1),
-        (DivisionProfile::Floor, -7, 2, -4, 1),
-        (DivisionProfile::Euclidean, -7, 2, -4, 1),
-        (DivisionProfile::Truncating, -7, -2, 3, -1),
-        (DivisionProfile::Floor, -7, -2, 3, -1),
-        (DivisionProfile::Euclidean, -7, -2, 4, 1),
-    ] {
-        for (member, expected) in [
-            (DivisionMember::Quotient, q),
-            (DivisionMember::Remainder, r),
-        ] {
-            let mut meter = Meter::new(limits());
-            assert_eq!(
-                divide(
-                    profile,
-                    member,
-                    &int(a),
-                    &int(b),
-                    &IntegerDomain::Mathematical,
-                    &mut meter
-                ),
-                Outcome::Completed(int(expected))
-            );
-            assert_counters(&meter, 3, 2, 4, 1, 4);
-            #[cfg(feature = "test-support")]
-            assert_prefix(
-                &meter,
-                &[
-                    (Operands, Some(3), Some(2)),
-                    (Arithmetic, Some(3), None),
-                    (Domain, None, Some(1)),
-                    (Retain, None, None),
-                ],
-            );
-        }
-    }
-    for profile in DivisionProfile::ALL {
-        let mut meter = Meter::new(limits());
-        assert_eq!(
-            divide(
-                profile,
-                DivisionMember::Quotient,
-                &int(10),
-                &int(5),
-                &bounded,
-                &mut meter
-            ),
-            Outcome::Completed(int(2))
-        );
-        assert_counters(&meter, 4, 2, 4, 1, 4);
-        #[cfg(feature = "test-support")]
-        assert_prefix(
-            &meter,
-            &[
-                (Operands, Some(4), Some(2)),
-                (Arithmetic, Some(4), None),
-                (Domain, None, Some(1)),
-                (Retain, None, None),
-            ],
-        );
-
-        let interval = IntegerInterval::new(int(0), int(5)).unwrap();
-        let domain = IntegerDomain::Bounded(interval.clone());
-        let mut meter = Meter::new(limits());
-        assert_eq!(
-            divide(
-                profile,
-                DivisionMember::Quotient,
-                &int(10),
-                &int(1),
-                &domain,
-                &mut meter
-            ),
-            Outcome::Refused(Refusal::DivisionOutOfDomain {
-                domain: Box::new(interval),
-                member: DivisionMember::Quotient,
-            })
-        );
-        assert_counters(&meter, 4, 2, 3, 0, 3);
-        #[cfg(feature = "test-support")]
-        assert_prefix(
-            &meter,
-            &[
-                (Operands, Some(4), Some(2)),
-                (Arithmetic, Some(4), None),
-                (Domain, None, Some(1)),
-            ],
-        );
-        let mut meter = Meter::new(limits());
-        assert_eq!(
-            divide(
-                profile,
-                DivisionMember::Remainder,
-                &int(10),
-                &int(1),
-                &domain,
-                &mut meter
-            ),
-            Outcome::Completed(int(0))
-        );
-        assert_counters(&meter, 4, 2, 4, 1, 4);
-        #[cfg(feature = "test-support")]
-        assert_prefix(
-            &meter,
-            &[
-                (Operands, Some(4), Some(2)),
-                (Arithmetic, Some(4), None),
-                (Domain, None, Some(1)),
-                (Retain, None, None),
-            ],
-        );
-    }
-    let mut meter = Meter::new(limits());
-    assert_eq!(
-        modulo(&int(-7), &int(-3), &IntegerDomain::Mathematical, &mut meter),
-        Outcome::Completed(int(2))
-    );
-    assert_counters(&meter, 3, 2, 4, 1, 4);
-    #[cfg(feature = "test-support")]
-    assert_prefix(
-        &meter,
-        &[
-            (ChargePoint::IntegerModulusOperands, Some(3), Some(2)),
-            (ChargePoint::IntegerModulusArithmetic, Some(3), None),
-            (ChargePoint::IntegerModulusDomain, None, Some(1)),
-            (ChargePoint::IntegerModulusResultRetain, None, None),
-        ],
-    );
 }

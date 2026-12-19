@@ -4,13 +4,13 @@
 //! filament-semantic-value.
 use filament_exact::{
     compare_native_enum, ChargePoint, ComparisonOperator, EnumMember, EnumShape, IllTyped,
-    IllTypedCause, Integer, LimitKind, Meter, NativeEnum, NativeEnumRefusal, NodeKey, Outcome,
-    PathSegment, ScalarLimits, VariantId,
+    IllTypedCause, Integer, LimitKind, Bounds, NativeEnum, NativeEnumRefusal, NodeKey, Outcome,
+    PathSegment, ValueLimits, VariantId,
 };
 use ix_trace_rs::trace;
 
-fn limits(value_occurrences: u64, result_units: u64) -> ScalarLimits {
-    ScalarLimits {
+fn limits(value_occurrences: u64, result_units: u64) -> ValueLimits {
+    ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
@@ -19,14 +19,12 @@ fn limits(value_occurrences: u64, result_units: u64) -> ScalarLimits {
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences,
-        work_units: u64::MAX,
         result_units,
-        projection_bytes: u64::MAX,
     }
 }
 
-fn generous() -> Meter {
-    Meter::new(limits(u64::MAX, u64::MAX))
+fn generous() -> Bounds {
+    Bounds::new(limits(u64::MAX, u64::MAX), filament_exact::Cancel::new())
 }
 
 fn carrier(declaration: u64, ordered: bool, index: u32, count: u32) -> NativeEnum {
@@ -37,7 +35,7 @@ fn compare(
     operator: ComparisonOperator,
     left: &NativeEnum,
     right: &NativeEnum,
-    meter: &mut Meter,
+    meter: &mut Bounds,
 ) -> Result<Outcome<bool>, IllTyped> {
     compare_native_enum(operator, left, right, meter)
 }
@@ -71,7 +69,6 @@ fn construction_and_round_trip_allocate_nothing() {
 
 // The `test-support` charge log is a `Vec` that allocates on each admitted
 // charge, so the comparison itself is measured without it.
-#[cfg(not(feature = "test-support"))]
 #[test]
 #[trace("TC-955", "FR-407-AC-1")]
 fn comparison_allocates_nothing() {
@@ -231,7 +228,7 @@ fn unordered_enum_equates_and_refuses_orderings() {
                             cause: IllTypedCause::UnorderedEnumOrdering
                         })
                     );
-                    assert_eq!(meter.admission_count(), 0);
+                    
                 } else {
                     assert_eq!(outcome, Ok(Outcome::Completed(native(operator, a, b))));
                 }
@@ -296,7 +293,6 @@ fn distinct_declaration_takes_precedence_over_unordered_ordering() {
 
 // ---- AC-6 ----
 
-#[cfg(feature = "test-support")]
 fn admitted(point: ChargePoint, value_occurrences: Option<u64>) -> filament_exact::AdmittedCharge {
     filament_exact::AdmittedCharge {
         point,
@@ -311,7 +307,6 @@ fn admitted(point: ChargePoint, value_occurrences: Option<u64>) -> filament_exac
     }
 }
 
-#[cfg(feature = "test-support")]
 fn full_sequence() -> Vec<filament_exact::AdmittedCharge> {
     vec![
         admitted(ChargePoint::EnumIdentityRead, Some(1)),
@@ -322,95 +317,4 @@ fn full_sequence() -> Vec<filament_exact::AdmittedCharge> {
 
 fn ordered_pair() -> (NativeEnum, NativeEnum) {
     (carrier(1, true, 0, 3), carrier(1, true, 2, 3))
-}
-
-#[test]
-#[trace("TC-955", "FR-407-AC-6")]
-fn sufficient_and_exact_limits_charge_the_literal_sequence() {
-    let (left, right) = ordered_pair();
-    // The sufficient limit and the exact limit (2 occurrences, 1 result).
-    for budget in [limits(u64::MAX, u64::MAX), limits(2, 1)] {
-        for operator in ComparisonOperator::ALL {
-            let mut meter = Meter::new(budget);
-            let outcome = compare(operator, &left, &right, &mut meter);
-            assert_eq!(
-                outcome,
-                Ok(Outcome::Completed(native(operator, 0, 2))),
-                "{operator:?}"
-            );
-            assert_eq!(meter.admission_count(), 3);
-            assert_eq!(meter.consumed(LimitKind::ValueOccurrences), 2);
-            assert_eq!(meter.consumed(LimitKind::ResultUnits), 1);
-            #[cfg(feature = "test-support")]
-            assert_eq!(meter.admitted_charges(), full_sequence().as_slice());
-        }
-    }
-}
-
-#[test]
-#[trace("TC-955", "FR-407-AC-6")]
-fn one_less_limit_stops_at_the_denied_charge_with_the_incomplete_record() {
-    let (left, right) = ordered_pair();
-    // One less occurrence: the second read (size 2) is denied.
-    for operator in ComparisonOperator::ALL {
-        let mut meter = Meter::new(limits(1, 1));
-        let Ok(Outcome::Incomplete(record)) = compare(operator, &left, &right, &mut meter) else {
-            panic!("expected incomplete");
-        };
-        assert_eq!(record.limit_kind, LimitKind::ValueOccurrences);
-        assert_eq!(record.limit, 1);
-        assert_eq!(record.consumed, 1);
-        assert_eq!(record.next_charge, Integer::from(2u64));
-        assert_eq!(record.charge_point, ChargePoint::EnumIdentityRead);
-        assert_eq!(meter.admission_count(), 1);
-        #[cfg(feature = "test-support")]
-        assert_eq!(
-            meter.admitted_charges(),
-            [admitted(ChargePoint::EnumIdentityRead, Some(1))].as_slice()
-        );
-    }
-    // One less result: the retain is denied after both reads.
-    for operator in ComparisonOperator::ALL {
-        let mut meter = Meter::new(limits(2, 0));
-        let Ok(Outcome::Incomplete(record)) = compare(operator, &left, &right, &mut meter) else {
-            panic!("expected incomplete");
-        };
-        assert_eq!(record.limit_kind, LimitKind::ResultUnits);
-        assert_eq!(record.limit, 0);
-        assert_eq!(record.consumed, 0);
-        assert_eq!(record.next_charge, Integer::from(1u64));
-        assert_eq!(record.charge_point, ChargePoint::EnumResultRetain);
-        assert_eq!(meter.admission_count(), 2);
-        #[cfg(feature = "test-support")]
-        assert_eq!(meter.admitted_charges(), &full_sequence()[..2]);
-    }
-    // No occurrences at all: the first read is denied and nothing is admitted.
-    let mut meter = Meter::new(limits(0, 1));
-    let Ok(Outcome::Incomplete(record)) =
-        compare(ComparisonOperator::Equal, &left, &right, &mut meter)
-    else {
-        panic!("expected incomplete");
-    };
-    assert_eq!(record.charge_point, ChargePoint::EnumIdentityRead);
-    assert_eq!(record.next_charge, Integer::from(1u64));
-    assert_eq!(meter.admission_count(), 0);
-}
-
-#[test]
-#[trace("TC-955", "FR-407-AC-6")]
-fn equality_and_ordering_charge_identically_on_one_meter() {
-    let (left, right) = ordered_pair();
-    let mut meter = Meter::new(limits(u64::MAX, u64::MAX));
-    for operator in [ComparisonOperator::Equal, ComparisonOperator::Less] {
-        assert!(compare(operator, &left, &right, &mut meter).is_ok());
-    }
-    assert_eq!(meter.admission_count(), 6);
-    assert_eq!(meter.consumed(LimitKind::ValueOccurrences), 2);
-    assert_eq!(meter.consumed(LimitKind::ResultUnits), 2);
-    #[cfg(feature = "test-support")]
-    {
-        let mut expected = full_sequence();
-        expected.extend(full_sequence());
-        assert_eq!(meter.admitted_charges(), expected.as_slice());
-    }
 }

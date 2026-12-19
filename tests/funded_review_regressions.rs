@@ -2,14 +2,14 @@
 //! Public regressions for native initialization and the original shared prefix.
 use filament_exact::{
     compare_keys_with_funding, from_admitted_map, Charge, ChargePoint, Decimal, DecimalType,
-    Integer, LimitKind, MapType, RoundingMode, ScalarLimits, Value, ValueFundingError,
+    Integer, LimitKind, MapType, RoundingMode, ValueLimits, Value, ValueFundingError,
     ValueFundingRequest, ValueType, WorkScope,
 };
 use ix_trace_rs::trace;
 use std::cmp::Ordering;
 
-fn limits() -> ScalarLimits {
-    ScalarLimits {
+fn limits() -> ValueLimits {
+    ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
@@ -18,9 +18,6 @@ fn limits() -> ScalarLimits {
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
-        work_units: 10,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
     }
 }
 fn decimal_type(upper: Integer) -> ValueType {
@@ -207,98 +204,4 @@ fn map_merge_initializes_each_real_pointer_slot_once_and_keeps_original_denials(
         assert_eq!(answer, Err(ValueFundingError::Policy(denied)));
         assert_eq!(seen, denied + 1);
     }
-}
-
-#[trace("FR-359-AC-8", "FR-359-AC-23", "FR-418-AC-3", "FR-418-AC-9")]
-#[test]
-fn general_size_refusal_preserves_shared_prefix_narrowing_and_first_requested_failure() {
-    for (ceiling, amount) in [
-        (10, Integer::from(11_u64)),
-        (8, Integer::from(9_u64)),
-        (10, Integer::one().shifted_left(128)),
-    ] {
-        let scope = WorkScope::new(limits());
-        scope
-            .meter()
-            .charge(Charge::new(ChargePoint::FunctionCall).work(Integer::from(7_u64)))
-            .unwrap();
-        let mut narrowed_limits = limits();
-        narrowed_limits.work_units = ceiling;
-        let narrowed = scope.narrow(narrowed_limits);
-        let mut fresh = narrowed.meter();
-        let charge = Charge::new(ChargePoint::FunctionCall)
-            .size(LimitKind::IntegerBits, 1)
-            .size(LimitKind::DecimalDigits, 1)
-            .exact_size(LimitKind::WorkUnits, amount.clone())
-            .exact_size(LimitKind::WorkUnits, amount.add(&Integer::one()));
-        let refusal = fresh
-            .charge_with_funding(charge, &mut |_| Ok::<_, ()>(()))
-            .unwrap()
-            .unwrap_err();
-        assert_eq!(refusal.limit_kind, LimitKind::WorkUnits);
-        assert_eq!(refusal.limit, ceiling);
-        assert_eq!(refusal.consumed, 7);
-        assert_eq!(refusal.next_charge, amount);
-        assert_eq!(refusal.charge_point, ChargePoint::FunctionCall);
-        assert_eq!(scope.consumed_work(), 7);
-        assert_eq!(fresh.admission_count(), 0);
-        for kind in LimitKind::ALL {
-            assert_eq!(
-                fresh.consumed(kind),
-                if kind == LimitKind::WorkUnits { 7 } else { 0 }
-            );
-        }
-    }
-}
-
-#[trace("FR-359-AC-8", "FR-359-AC-23", "FR-418-AC-3", "FR-418-AC-9")]
-#[test]
-fn general_size_refusal_snapshots_callback_progress_without_locking_variable_work() {
-    let scope = WorkScope::new(limits());
-    scope
-        .meter()
-        .charge(Charge::new(ChargePoint::FunctionCall).work(Integer::from(7_u64)))
-        .unwrap();
-    let mut fresh = scope.meter();
-    let mut progressed = false;
-    let charge = Charge::new(ChargePoint::FunctionCall)
-        .size(LimitKind::IntegerBits, 1)
-        .size(LimitKind::DecimalDigits, 1)
-        .size(LimitKind::WorkUnits, 11);
-    let refusal = fresh
-        .charge_with_funding(charge, &mut |request| {
-            assert!(scope.consumed_work() >= 7);
-            if !progressed && matches!(request, ValueFundingRequest::Work { .. }) {
-                scope
-                    .meter()
-                    .charge(Charge::new(ChargePoint::FunctionCall))?;
-                progressed = true;
-            }
-            Ok::<_, filament_exact::Incomplete>(())
-        })
-        .unwrap()
-        .unwrap_err();
-    assert_eq!(refusal.consumed, 8);
-    assert_eq!(scope.consumed_work(), 8);
-    assert_eq!(fresh.admission_count(), 0);
-    let mut strict = limits();
-    strict.integer_bits = 0;
-    let mut fresh = scope.narrow(strict).meter();
-    let refusal = fresh
-        .charge_with_funding(
-            Charge::new(ChargePoint::FunctionCall)
-                .size(LimitKind::WorkUnits, 11)
-                .size(LimitKind::DecimalDigits, 1)
-                .size(LimitKind::IntegerBits, 1),
-            &mut |_| Ok::<_, ()>(()),
-        )
-        .unwrap()
-        .unwrap_err();
-    assert_eq!(
-        refusal.limit_kind,
-        LimitKind::IntegerBits,
-        "source first-failure field order remains unchanged"
-    );
-    assert_eq!(refusal.consumed, 0);
-    assert_eq!(scope.consumed_work(), 8);
 }

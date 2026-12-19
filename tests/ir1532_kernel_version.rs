@@ -15,7 +15,6 @@ fn kernel_version_is_a_public_u32_const() {
     assert!(as_u32 >= 1);
 }
 
-#[cfg(feature = "test-support")]
 mod golden {
     use std::fmt::Debug;
 
@@ -27,18 +26,18 @@ mod golden {
         AdmittedCharge, CardinalityBound, CollectionKind, CollectionType, ComparisonOperator,
         ConstructionCause, Decimal, DecimalOperation, DecimalType, DivisionMember, DivisionProfile,
         EffectiveId, IeeeOperation, IeeeValue, Integer, IntegerArithmetic, IntegerDomain,
-        LimitKind, Meter, NativeDecimal, NativeDecimalOperation, NativeDecimalType, NativeInteger,
+        LimitKind, Bounds, NativeDecimal, NativeDecimalOperation, NativeDecimalType, NativeInteger,
         NativeIntegerOperands, NativeIntegerOperation, NativeIntegerPlan, NodeKey, ObjectId,
         OrderingOperator, OriginalDeclarationKey, PathSegment, Quantity, Rational,
-        RationalArithmetic, RoundingMode, ScalarLimits, TextPayload, TextProfile, TextType, UnitId,
+        RationalArithmetic, RoundingMode, ValueLimits, TextPayload, TextProfile, TextType, UnitId,
         Value, ValueType,
     };
     use ix_trace_rs::trace;
 
     use super::KERNEL_VERSION;
 
-    fn limits(integer_bits: u64) -> ScalarLimits {
-        ScalarLimits {
+    fn limits(integer_bits: u64) -> ValueLimits {
+        ValueLimits {
             integer_bits,
             decimal_digits: u64::MAX,
             scale_expansion: u64::MAX,
@@ -47,14 +46,11 @@ mod golden {
             normalized_scalars: u64::MAX,
             unit_edges: u64::MAX,
             value_occurrences: u64::MAX,
-            work_units: u64::MAX,
-            result_units: u64::MAX,
-            projection_bytes: u64::MAX,
         }
     }
 
-    fn meter() -> Meter {
-        Meter::new(limits(u64::MAX))
+    fn meter() -> Bounds {
+        Bounds::new(limits(u64::MAX), filament_exact::Cancel::new())
     }
 
     fn n(value: i64) -> Integer {
@@ -88,7 +84,7 @@ mod golden {
     /// The ordered admitted charges, then the consumed total of every limit
     /// kind, so work and result units (which `AdmittedCharge` does not record)
     /// are part of the record.
-    fn charges(meter: &Meter) -> String {
+    fn charges(meter: &Bounds) -> String {
         let admitted = meter
             .admitted_charges()
             .iter()
@@ -134,8 +130,8 @@ mod golden {
         rendered
     }
 
-    fn case<T: Debug>(name: &str, limits: ScalarLimits, run: impl FnOnce(&mut Meter) -> T) -> Case {
-        let mut meter = Meter::new(limits);
+    fn case<T: Debug>(name: &str, limits: ValueLimits, run: impl FnOnce(&mut Bounds) -> T) -> Case {
+        let mut meter = Bounds::new(limits, filament_exact::Cancel::new());
         let outcome = run(&mut meter);
         Case {
             name: name.into(),
@@ -181,16 +177,16 @@ mod golden {
         let mathematical = IntegerDomain::Mathematical;
         let mut grid = vec![
             case("integer.add", limits(u64::MAX), |m| {
-                evaluate_integer_arithmetic(IntegerArithmetic::Add(&a, &b), None, m)
+                evaluate_integer_arithmetic(IntegerArithmetic::Add(&a, &b), None, m, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
             }),
             case("integer.subtract", limits(u64::MAX), |m| {
-                evaluate_integer_arithmetic(IntegerArithmetic::Subtract(&a, &b), None, m)
+                evaluate_integer_arithmetic(IntegerArithmetic::Subtract(&a, &b), None, m, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
             }),
             case("integer.multiply", limits(u64::MAX), |m| {
-                evaluate_integer_arithmetic(IntegerArithmetic::Multiply(&a, &b), None, m)
+                evaluate_integer_arithmetic(IntegerArithmetic::Multiply(&a, &b), None, m, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
             }),
             case("integer.negate", limits(u64::MAX), |m| {
-                evaluate_integer_arithmetic(IntegerArithmetic::Negate(&a), None, m)
+                evaluate_integer_arithmetic(IntegerArithmetic::Negate(&a), None, m, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
             }),
             case("integer.divide.truncating", limits(u64::MAX), |m| {
                 let minus = n(-7);
@@ -268,12 +264,12 @@ mod golden {
             Decimal::new(n(25), 1),
         );
         grid.push(case("decimal.multiply", limits(u64::MAX), |m| {
-            evaluate_decimal(DecimalOperation::Multiply(&x, &y), &decimal_type, m)
+            evaluate_decimal(DecimalOperation::Multiply(&x, &y), &decimal_type, m, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
         }));
         let to_integer =
             DecimalType::new(n(-1000), n(1000), 0, 0, RoundingMode::NearestEven).unwrap();
         grid.push(case("decimal.round-at-tie", limits(u64::MAX), |m| {
-            evaluate_decimal(DecimalOperation::Round(&tie), &to_integer, m)
+            evaluate_decimal(DecimalOperation::Round(&tie), &to_integer, m, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
         }));
 
         grid.push(native_integer_case(
@@ -319,7 +315,7 @@ mod golden {
 
         grid.push(case("rational.reduction", limits(u64::MAX), |m| {
             let (p, q) = (ratio(1, 6), ratio(1, 3));
-            evaluate_rational_arithmetic(RationalArithmetic::Add(&p, &q), None, m)
+            evaluate_rational_arithmetic(RationalArithmetic::Add(&p, &q), None, m, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
         }));
 
         grid.push(case("ieee.add.inexact-overflow", limits(u64::MAX), |m| {
@@ -339,17 +335,13 @@ mod golden {
 
         let text_type = TextType::new(0, 8, TextProfile::Nfc).unwrap();
         let admit = |bytes: &[u8]| {
-            admit_text(
-                &TextPayload::from_utf8(bytes).unwrap(),
-                &text_type,
-                &mut meter(),
-            )
+            admit_text(&TextPayload::from_utf8(bytes).unwrap(), &text_type, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
             .completed()
             .unwrap()
         };
         let (prefix, longer) = (admit(b"ab"), admit(b"abc"));
         grid.push(case("text.compare.prefix", limits(u64::MAX), |m| {
-            compare_text(ComparisonOperator::Less, &prefix, &longer, m)
+            compare_text(ComparisonOperator::Less, &prefix, &longer, m, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
         }));
 
         let sequence = CollectionType::new(
@@ -365,12 +357,12 @@ mod golden {
         grid.push(case(
             "collection.insert-past-bound",
             limits(u64::MAX),
-            |m| form_collection(&sequence, values(3), m),
+            |m| form_collection(&sequence, values(3), m, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)),
         ));
         grid.push(case("collection.typed-prestate", limits(u64::MAX), |m| {
             let mut admitted =
                 |_: &ValueType, _: &Value| -> Result<(), ConstructionCause> { Ok(()) };
-            build_typed_prestate(&sequence, values(2), m, Some(&mut admitted))
+            build_typed_prestate(&sequence, values(2), m, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), Some(&mut admitted))
         }));
 
         grid.push(Case {
@@ -386,7 +378,7 @@ mod golden {
         // Operand bits equal the limit, so the operands charge is admitted at
         // exactly the limit and the next charge is the one denied.
         grid.push(case("meter.denied-at-exact-limit", limits(4), |m| {
-            evaluate_integer_arithmetic(IntegerArithmetic::Add(&n(15), &n(1)), None, m)
+            evaluate_integer_arithmetic(IntegerArithmetic::Add(&n(15), &n(1)), None, m, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
         }));
         grid
     }

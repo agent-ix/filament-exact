@@ -2593,7 +2593,7 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
-    use crate::accounting::ScalarLimits;
+    use crate::ValueLimits;
 
     fn uuid(text: &str) -> Value {
         Value::Uuid(Uuid::from_canonical_text(text).expect("canonical UUID"))
@@ -2631,7 +2631,7 @@ mod tests {
         let payload = crate::text::TextPayload::from_source_literal("payload", "source spelling");
         let text_type = TextType::new(0, 100, crate::text::TextProfile::UnicodeScalars)
             .expect("nonempty bounds");
-        let text = crate::text::admit_text(&payload, &text_type, &mut generous_meter())
+        let text = crate::text::admit_text(&payload, &text_type, &mut generous_meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
             .completed()
             .expect("source payload is admitted");
         let text_bytes = Value::Text(text).retained_bytes();
@@ -2758,11 +2758,7 @@ mod tests {
         assert!(!ValueType::Timestamp.admits(&Value::Integer(Integer::one())));
         let text_type =
             TextType::new(0, 10, crate::text::TextProfile::UnicodeScalars).expect("bounds");
-        let text = crate::text::admit_text(
-            &crate::text::TextPayload::from_utf8(b"hi").expect("UTF-8"),
-            &text_type,
-            &mut generous_meter(),
-        )
+        let text = crate::text::admit_text(&crate::text::TextPayload::from_utf8(b"hi").expect("UTF-8"), &text_type, &mut generous_meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
         .completed()
         .expect("admitted text");
         let text = Value::Text(text);
@@ -2809,11 +2805,7 @@ mod tests {
         let value = Value::String("e\u{301}".to_owned());
         let text_type =
             TextType::new(0, 8, crate::text::TextProfile::Nfc).expect("valid text bounds");
-        let text = crate::text::admit_text(
-            &crate::text::TextPayload::from_utf8("e\u{301}".as_bytes()).expect("UTF-8"),
-            &text_type,
-            &mut generous_meter(),
-        )
+        let text = crate::text::admit_text(&crate::text::TextPayload::from_utf8("e\u{301}".as_bytes()).expect("UTF-8"), &text_type, &mut generous_meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
         .completed()
         .expect("NFC text admission normalizes its payload");
 
@@ -2856,11 +2848,7 @@ mod tests {
         let half = Rational::new(Integer::one(), Integer::from(2_i64)).expect("nonzero");
         let text_type =
             TextType::new(0, 10, crate::text::TextProfile::UnicodeScalars).expect("bounds");
-        let text = crate::text::admit_text(
-            &crate::text::TextPayload::from_utf8(b"hi").expect("UTF-8"),
-            &text_type,
-            &mut generous_meter(),
-        )
+        let text = crate::text::admit_text(&crate::text::TextPayload::from_utf8(b"hi").expect("UTF-8"), &text_type, &mut generous_meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
         .completed()
         .expect("admitted text");
         let others = vec![
@@ -2897,7 +2885,7 @@ mod tests {
                 }
                 for (first, second) in [(left, right), (right, left)] {
                     assert_eq!(
-                        crate::equality::plan_equality(first, second),
+                        crate::equality::plan_equality(first, second, &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)),
                         Err(Refusal::CheckedInvariant {
                             cause: CheckedInvariantCause::ValueKindMismatch,
                         })
@@ -2922,11 +2910,11 @@ mod tests {
         ];
         let mut baseline = None;
         for (left, right) in pairs {
-            let plan = crate::equality::plan_equality(&left, &right).expect("same kind");
+            let plan = crate::equality::plan_equality(&left, &right, &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)).expect("same kind");
             assert_eq!(plan.pair_events(), &Integer::one());
             let mut meter = generous_meter();
             assert!(
-                !crate::equality::planned_equality(&left, &right, &mut meter)
+                !crate::equality::planned_equality(&left, &right, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
                     .completed()
                     .expect("charged comparison")
             );
@@ -2938,21 +2926,17 @@ mod tests {
             }
         }
         let mut boolean_meter = generous_meter();
-        assert!(crate::equality::planned_equality(
-            &Value::Boolean(true),
-            &Value::Boolean(true),
-            &mut boolean_meter,
-        )
+        assert!(crate::equality::planned_equality(&Value::Boolean(true), &Value::Boolean(true), &mut boolean_meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
         .completed()
         .expect("charged Boolean control"));
         let equal_boolean_charges = equality_counters(&boolean_meter);
         assert_eq!(equal_boolean_charges, (4, 1, 5, 1));
         for value in [uuid("00000000-0000-0000-0000-000000000000"), timestamp("0")] {
-            let plan = crate::equality::plan_equality(&value, &value).expect("same kind");
+            let plan = crate::equality::plan_equality(&value, &value, &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)).expect("same kind");
             assert_eq!(plan.pair_events(), &Integer::one());
             let mut meter = generous_meter();
             assert!(
-                crate::equality::planned_equality(&value, &value, &mut meter)
+                crate::equality::planned_equality(&value, &value, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
                     .completed()
                     .expect("charged comparison")
             );
@@ -2992,18 +2976,10 @@ mod tests {
             ValueType::Timestamp,
             None,
         );
-        let first = crate::collection::form(
-            &set_type,
-            vec![timestamp("2"), timestamp("10")],
-            &mut generous_meter(),
-        )
+        let first = crate::collection::form(&set_type, vec![timestamp("2"), timestamp("10")], &mut generous_meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
         .completed()
         .expect("formed set");
-        let reversed = crate::collection::form(
-            &set_type,
-            vec![timestamp("10"), timestamp("2")],
-            &mut generous_meter(),
-        )
+        let reversed = crate::collection::form(&set_type, vec![timestamp("10"), timestamp("2")], &mut generous_meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
         .completed()
         .expect("formed set");
         assert_eq!(
@@ -3030,11 +3006,7 @@ mod tests {
     fn existing_kind_controls_remain_admitted_and_keyed() {
         let text_type =
             TextType::new(0, 10, crate::text::TextProfile::UnicodeScalars).expect("bounds");
-        let text = crate::text::admit_text(
-            &crate::text::TextPayload::from_utf8(b"hi").expect("UTF-8"),
-            &text_type,
-            &mut generous_meter(),
-        )
+        let text = crate::text::admit_text(&crate::text::TextPayload::from_utf8(b"hi").expect("UTF-8"), &text_type, &mut generous_meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
         .completed()
         .expect("admitted text");
         let object_type = EffectiveId::fixture(6);
@@ -3096,7 +3068,7 @@ mod tests {
             );
             let mut meter = generous_meter();
             assert!(
-                crate::equality::planned_equality(&value, &value, &mut meter)
+                crate::equality::planned_equality(&value, &value, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
                     .completed()
                     .expect("charged comparison")
             );
@@ -3104,8 +3076,8 @@ mod tests {
         }
     }
 
-    fn generous_meter() -> Meter {
-        Meter::new(ScalarLimits {
+    fn generous_meter() -> Bounds {
+        Bounds::new(ValueLimits {
             integer_bits: u64::MAX,
             decimal_digits: u64::MAX,
             scale_expansion: u64::MAX,
@@ -3114,14 +3086,11 @@ mod tests {
             normalized_scalars: u64::MAX,
             unit_edges: u64::MAX,
             value_occurrences: u64::MAX,
-            work_units: u64::MAX,
-            result_units: u64::MAX,
-            projection_bytes: u64::MAX,
-        })
+        }, crate::Cancel::new())
     }
 
     /// Admission count, maximum value occurrence size, work, and retained result units.
-    fn equality_counters(meter: &Meter) -> (u64, u64, u64, u64) {
+    fn equality_counters(meter: &Bounds) -> (u64, u64, u64, u64) {
         (
             meter.admission_count(),
             meter.consumed(LimitKind::ValueOccurrences),
@@ -3148,9 +3117,9 @@ mod tests {
             .expect("field shape is valid before deferred evaluation");
         assert!(matches!(
             outcome,
-            Outcome::Refused(Refusal::CheckedInvariant {
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
                 cause: CheckedInvariantCause::DeferredResultNotAdmitted,
-            })
+            })))
         ));
     }
 
@@ -3168,9 +3137,9 @@ mod tests {
         .expect("arity is valid before deferred evaluation");
         assert!(matches!(
             outcome,
-            Outcome::Refused(Refusal::CheckedInvariant {
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
                 cause: CheckedInvariantCause::DeferredResultNotAdmitted,
-            })
+            })))
         ));
     }
 
@@ -3251,10 +3220,10 @@ mod tests {
     /// Form the kernel set of `members` over `shape` and return the visited
     /// variants' ranks, in visiting order.
     fn set_visiting_ranks(shape: &EnumShape, members: &[VariantId]) -> Vec<u32> {
-        use crate::accounting::ScalarLimits;
+        use crate::ValueLimits;
         use crate::collection::{form_collection, CollectionKind, CollectionType};
 
-        let mut meter = Meter::new(ScalarLimits {
+        let mut meter = Bounds::new(ValueLimits {
             integer_bits: u64::MAX,
             decimal_digits: u64::MAX,
             scale_expansion: u64::MAX,
@@ -3263,10 +3232,7 @@ mod tests {
             normalized_scalars: u64::MAX,
             unit_edges: u64::MAX,
             value_occurrences: u64::MAX,
-            work_units: u64::MAX,
-            result_units: u64::MAX,
-            projection_bytes: u64::MAX,
-        });
+        }, crate::Cancel::new());
         let collection_type =
             CollectionType::new(CollectionKind::Set, ValueType::Enum(shape.clone()), None);
         let occurrences = members
@@ -3276,7 +3242,7 @@ mod tests {
                 Value::Enum(EnumMember::new(variant.clone(), rank))
             })
             .collect();
-        let value = form_collection(&collection_type, occurrences, &mut meter)
+        let value = form_collection(&collection_type, occurrences, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
             .expect("every member is admitted")
             .completed()
             .expect("the set forms");
@@ -3503,11 +3469,7 @@ mod tests {
         let half = Rational::new(Integer::one(), Integer::from(2_i64)).expect("non-zero");
         let text_type =
             TextType::new(0, 10, crate::text::TextProfile::UnicodeScalars).expect("bounds");
-        let text = crate::text::admit_text(
-            &crate::text::TextPayload::from_utf8(b"hi").expect("utf-8"),
-            &text_type,
-            &mut generous_meter(),
-        )
+        let text = crate::text::admit_text(&crate::text::TextPayload::from_utf8(b"hi").expect("utf-8"), &text_type, &mut generous_meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
         .completed()
         .expect("admitted");
         let reference = ObjectReference::new(
@@ -3739,8 +3701,8 @@ mod tests {
         on_small_stack(|| {
             let (_, left) = deep_value();
             let (_, right) = deep_value();
-            assert!(crate::equality::plan_equality(&left, &right).is_ok());
-            let outcome = crate::equality::planned_equality(&left, &right, &mut generous_meter());
+            assert!(crate::equality::plan_equality(&left, &right, &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)).is_ok());
+            let outcome = crate::equality::planned_equality(&left, &right, &mut generous_meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30));
             assert_eq!(outcome.completed(), Some(true));
         });
     }

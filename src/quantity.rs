@@ -586,11 +586,11 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
-    use crate::accounting::ScalarLimits;
+    use crate::ValueLimits;
     use crate::integer::Integer;
 
-    fn generous_meter() -> Meter {
-        Meter::new(ScalarLimits {
+    fn generous_meter() -> Bounds {
+        Bounds::new(ValueLimits {
             integer_bits: u64::MAX,
             decimal_digits: u64::MAX,
             scale_expansion: u64::MAX,
@@ -599,10 +599,7 @@ mod tests {
             normalized_scalars: u64::MAX,
             unit_edges: u64::MAX,
             value_occurrences: u64::MAX,
-            work_units: u64::MAX,
-            result_units: u64::MAX,
-            projection_bytes: u64::MAX,
-        })
+        }, crate::Cancel::new())
     }
 
     fn unit(byte: u8) -> UnitId {
@@ -635,12 +632,12 @@ mod tests {
         let outside = Quantity::new(Rational::from_integer(Integer::from(2_u64)), metres.clone());
         let refusal =
             admit_quantity_result(outside, &target, &mut generous_meter()).expect("same unit");
-        let Outcome::Refused(reason) = &refusal else {
+        let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(reason))) = &refusal else {
             panic!("outside result must refuse without a value");
         };
         assert_eq!(reason.code(), Some("rational_out_of_domain"));
         assert_eq!(reason.cause(), Some("outside-domain"));
-        let Outcome::Refused(Refusal::BoundedQuantityOutOfDomain { target: retained }) = refusal
+        let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(Refusal::BoundedQuantityOutOfDomain { target: retained }))) = refusal
         else {
             panic!("outside result must refuse without a value");
         };
@@ -651,7 +648,7 @@ mod tests {
         let lower = Quantity::new(Rational::from_integer(Integer::from(-2_i64)), metres);
         let refusal =
             admit_quantity_result(lower, &target, &mut generous_meter()).expect("same unit");
-        let Outcome::Refused(Refusal::BoundedQuantityOutOfDomain { target: retained }) = refusal
+        let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(Refusal::BoundedQuantityOutOfDomain { target: retained }))) = refusal
         else {
             panic!("lower outside result must refuse");
         };
@@ -676,7 +673,7 @@ mod tests {
             let result = Quantity::new(Rational::from_integer(value), metres.clone());
             let outcome =
                 admit_quantity_result(result, &target, &mut generous_meter()).expect("same unit");
-            let Outcome::Refused(Refusal::BoundedQuantityOutOfDomain { target: retained }) =
+            let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(Refusal::BoundedQuantityOutOfDomain { target: retained }))) =
                 outcome
             else {
                 panic!("empty target must refuse every value");
@@ -695,10 +692,10 @@ mod tests {
             Rational::from_integer(Integer::from(-1_i64)),
             Rational::from_integer(Integer::one()),
         );
-        let mut meter = Meter::new(ScalarLimits {
+        let mut meter = Bounds::new(ValueLimits {
             integer_bits: 0,
             ..*generous_meter().limits()
-        });
+        }, crate::Cancel::new());
         let result = Quantity::new(Rational::from_integer(Integer::one()), metres);
         assert!(matches!(
             admit_quantity_result(result, &target, &mut meter),
@@ -715,7 +712,7 @@ mod tests {
         let right = Quantity::new(Rational::from_integer(Integer::one()), metres.clone());
         let mut meter = generous_meter();
         let outcome =
-            evaluate_quantity_arithmetic(QuantityArithmetic::Add(&left, &right), &mut meter)
+            evaluate_quantity_arithmetic(QuantityArithmetic::Add(&left, &right), &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
                 .expect("same unit");
         let sum = outcome.completed().expect("charges available");
         assert_eq!(sum.unit(), &metres);
@@ -754,10 +751,10 @@ mod tests {
             .expect("same unit");
         assert!(outcome.completed().expect("charges available"));
 
-        let mut tight = Meter::new(ScalarLimits {
+        let mut tight = Bounds::new(ValueLimits {
             integer_bits: 0,
             ..*generous.limits()
-        });
+        }, crate::Cancel::new());
         let outcome = compare_quantity(ComparisonOperator::Less, &left, &right, &mut tight)
             .expect("same unit");
         assert!(matches!(outcome, Outcome::Incomplete(_)));

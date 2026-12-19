@@ -6,8 +6,8 @@ use std::hash::{Hash, Hasher};
 
 use filament_exact::{
     admit_text, BoundedQuantityType, CollectionKind, CollectionType, IllTyped, IllTypedCause,
-    Integer, IntegerInterval, MapType, Meter, NodeKey, OptionValue, Quantity, Rational,
-    RationalDomain, ScalarLimits, TextPayload, TextProfile, TextType, UnitId, Value, ValueType,
+    Integer, IntegerInterval, MapType, Bounds, NodeKey, OptionValue, Quantity, Rational,
+    RationalDomain, ValueLimits, TextPayload, TextProfile, TextType, UnitId, Value, ValueType,
 };
 use ix_trace_rs::trace;
 
@@ -74,7 +74,7 @@ fn text_value() -> Value {
     let payload = TextPayload::from_utf8(b"a").expect("utf-8");
     let text_type = TextType::new(0, 4, TextProfile::Nfc).expect("ordered");
     let limit = u64::MAX;
-    let mut meter = Meter::new(ScalarLimits {
+    let mut meter = Bounds::new(ValueLimits {
         integer_bits: limit,
         decimal_digits: limit,
         scale_expansion: limit,
@@ -83,12 +83,9 @@ fn text_value() -> Value {
         normalized_scalars: limit,
         unit_edges: limit,
         value_occurrences: limit,
-        work_units: limit,
-        result_units: limit,
-        projection_bytes: limit,
-    });
+    }, filament_exact::Cancel::new());
     Value::Text(
-        admit_text(&payload, &text_type, &mut meter)
+        admit_text(&payload, &text_type, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
             .completed()
             .expect("admitted text"),
     )

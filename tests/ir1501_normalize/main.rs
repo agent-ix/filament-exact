@@ -8,7 +8,7 @@ mod scan;
 
 use filament_exact::{
     admit_text, compare_text, normalize_text, ChargePoint, ComparisonOperator, Integer, LimitKind,
-    Meter, NormalizationForm, NormalizeRefusal, ScalarLimits, TextPayload, TextProfile, TextType,
+    Bounds, NormalizationForm, NormalizeRefusal, ValueLimits, TextPayload, TextProfile, TextType,
 };
 use ix_trace_rs::trace;
 use unicode_normalization::char::{
@@ -281,14 +281,14 @@ fn an_admitted_scalar_fits_the_ratio_and_four_bytes_per_scalar() {
     // The admission of the owner agrees on the attaining scalar.
     let payload = TextPayload::from_utf8("\u{1F82}".as_bytes()).unwrap();
     let text_type = TextType::new(0, 1, TextProfile::Nfc).unwrap();
-    let mut meter = Meter::new(limits());
-    assert!(admit_text(&payload, &text_type, &mut meter)
+    let mut meter = Bounds::new(limits(), filament_exact::Cancel::new());
+    assert!(admit_text(&payload, &text_type, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
         .completed()
         .is_some());
 }
 
-fn limits() -> ScalarLimits {
-    ScalarLimits {
+fn limits() -> ValueLimits {
+    ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
@@ -297,9 +297,6 @@ fn limits() -> ScalarLimits {
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
     }
 }
 
@@ -339,7 +336,7 @@ fn normalization_allocates_nothing() {
 fn admitted(profile: TextProfile, text: &str) -> filament_exact::Text {
     let text_type = TextType::new(0, 64, profile).unwrap();
     let payload = TextPayload::from_utf8(text.as_bytes()).unwrap();
-    admit_text(&payload, &text_type, &mut Meter::new(limits()))
+    admit_text(&payload, &text_type, &mut Bounds::new(limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
         .completed()
         .expect("admitted under Text[0,64]")
 }
@@ -350,9 +347,9 @@ fn output_amounts(
     left: &filament_exact::Text,
     right: &filament_exact::Text,
 ) -> (bool, Vec<Integer>) {
-    let mut meter = Meter::new(limits());
+    let mut meter = Bounds::new(limits(), filament_exact::Cancel::new());
     meter.enable_charge_capture(4096, 4096);
-    let outcome = compare_text(operator, left, right, &mut meter)
+    let outcome = compare_text(operator, left, right, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
         .unwrap()
         .completed()
         .unwrap();
@@ -397,8 +394,8 @@ fn order_and_counts_match_the_shipped_compare() {
                     let (outcome, amounts) = if index == 0 {
                         output_amounts(operator, owner_left, owner_right)
                     } else {
-                        let mut meter = Meter::new(limits());
-                        let outcome = compare_text(operator, owner_left, owner_right, &mut meter)
+                        let mut meter = Bounds::new(limits(), filament_exact::Cancel::new());
+                        let outcome = compare_text(operator, owner_left, owner_right, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
                             .unwrap()
                             .completed()
                             .unwrap();

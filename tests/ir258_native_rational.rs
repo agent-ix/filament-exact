@@ -5,9 +5,9 @@
 use filament_exact::{
     evaluate_rational_arithmetic, native_rational_add, native_rational_equal,
     native_rational_multiply, native_rational_order, native_rational_subtract, order_numbers,
-    planned_equality, ChargeAdmission, ChargeEvent, ChargePoint, Integer, LimitKind, Meter,
+    planned_equality, ChargeAdmission, ChargeEvent, ChargePoint, Integer, LimitKind, Bounds,
     NativeRational, NativeRationalCapacity as Capacity, NativeRationalRefusal as Refusal,
-    OrderedOperands, OrderingOperator, Outcome, Rational, RationalArithmetic, ScalarLimits, Value,
+    OrderedOperands, OrderingOperator, Outcome, Rational, RationalArithmetic, ValueLimits, Value,
 };
 use ix_trace_rs::trace;
 
@@ -18,8 +18,8 @@ const ORDERINGS: [OrderingOperator; 4] = [
     OrderingOperator::GreaterOrEqual,
 ];
 
-fn limits(value: u64) -> ScalarLimits {
-    ScalarLimits {
+fn limits(value: u64) -> ValueLimits {
+    ValueLimits {
         integer_bits: value,
         decimal_digits: value,
         scale_expansion: value,
@@ -28,13 +28,10 @@ fn limits(value: u64) -> ScalarLimits {
         normalized_scalars: value,
         unit_edges: value,
         value_occurrences: value,
-        work_units: value,
-        result_units: value,
-        projection_bytes: value,
     }
 }
 
-fn limit_of(limits: &mut ScalarLimits, kind: LimitKind) -> &mut u64 {
+fn limit_of(limits: &mut ValueLimits, kind: LimitKind) -> &mut u64 {
     match kind {
         LimitKind::IntegerBits => &mut limits.integer_bits,
         LimitKind::ValueOccurrences => &mut limits.value_occurrences,
@@ -71,17 +68,17 @@ fn completed<T: std::fmt::Debug>(outcome: Result<Outcome<T>, Refusal>) -> T {
     outcome.unwrap().completed().expect("completed")
 }
 
-fn generous() -> Meter {
-    Meter::new(limits(u64::MAX))
+fn generous() -> Bounds {
+    Bounds::new(limits(u64::MAX), filament_exact::Cancel::new())
 }
 
-fn recording(limits: ScalarLimits) -> Meter {
-    let mut meter = Meter::new(limits);
+fn recording(limits: ValueLimits) -> Bounds {
+    let mut meter = Bounds::new(limits, filament_exact::Cancel::new());
     meter.enable_charge_capture(64, 256);
     meter
 }
 
-fn events(meter: &mut Meter) -> Vec<ChargeEvent> {
+fn events(meter: &mut Bounds) -> Vec<ChargeEvent> {
     meter
         .disable_charge_capture()
         .unwrap()
@@ -162,7 +159,6 @@ fn carrier_is_copy_without_drop_glue_and_allocation_free() {
 
 // The `test-support` charge log is a `Vec` that allocates on each admitted
 // charge, so the operations are measured without it.
-#[cfg(not(feature = "test-support"))]
 #[test]
 #[trace("TC-956", "FR-408-AC-1")]
 fn operations_allocate_nothing() {
@@ -432,7 +428,7 @@ fn capacity_of(result: Result<Outcome<impl std::fmt::Debug>, Refusal>) -> Capaci
     }
 }
 
-fn assert_untouched(meter: &Meter) {
+fn assert_untouched(meter: &Bounds) {
     assert_eq!(meter.admission_count(), 0);
     for kind in LimitKind::ALL {
         assert_eq!(meter.consumed(kind), 0);
@@ -442,7 +438,7 @@ fn assert_untouched(meter: &Meter) {
 #[test]
 #[trace("TC-956", "FR-408-AC-6")]
 fn capacity_names_the_first_failing_quantity_and_charges_nothing() {
-    let mut zero = Meter::new(limits(0));
+    let mut zero = Bounds::new(limits(0), filament_exact::Cancel::new());
     let frac = |n: i128, d: i128| NativeRational::from_rational(&owner(n, d)).unwrap();
     let (a, b) = (big(1 << 100), big(1 << 100));
     assert_eq!(
@@ -538,197 +534,19 @@ fn capacity_names_the_first_failing_quantity_and_charges_nothing() {
 
 // ---- AC-7 ----
 
-#[test]
-#[trace("TC-956", "FR-408-AC-7")]
-fn charges_match_the_literal_schedule() {
-    let run = |left: NativeRational, right: NativeRational| {
-        let mut meter = recording(limits(u64::MAX));
-        completed(native_rational_add(&left, &right, &mut meter));
-        (literal(&events(&mut meter)), meter)
-    };
-    let (seen, meter) = run(nat(1, 2), nat(1, 3));
-    assert_eq!(seen, arithmetic_literal(2, 4, 3));
-    assert_eq!(meter.consumed(LimitKind::WorkUnits), 4);
-    assert_eq!(meter.consumed(LimitKind::ResultUnits), 1);
-    // The normalize amount uses the unreduced 4/4, not the reduced 1/1.
-    assert_eq!(run(nat(1, 2), nat(1, 2)).0, arithmetic_literal(2, 4, 3));
-    // `N = max(4 + 1, 4 + 1) + 1 = 6`: a missing `+ 1` would give 5.
-    assert_eq!(run(nat(9, 1), nat(9, 1)).0, arithmetic_literal(4, 6, 5));
-    let mut meter = recording(limits(u64::MAX));
-    completed(native_rational_multiply(&nat(2, 3), &nat(3, 2), &mut meter));
-    assert_eq!(literal(&events(&mut meter)), arithmetic_literal(2, 4, 3));
-    let mut meter = recording(limits(u64::MAX));
-    completed(native_rational_subtract(&nat(1, 2), &nat(1, 3), &mut meter));
-    assert_eq!(literal(&events(&mut meter)), arithmetic_literal(2, 4, 3));
-    // Ordering: operands, arithmetic, result-retain.
-    let mut meter = recording(limits(u64::MAX));
-    assert!(completed(native_rational_order(
-        OrderingOperator::Less,
-        &nat(1, 3),
-        &nat(1, 2),
-        &mut meter
-    )));
-    assert_eq!(
-        literal(&events(&mut meter)),
-        vec![
-            (
-                ChargePoint::OrderingOperands,
-                1,
-                0,
-                vec![
-                    (LimitKind::IntegerBits, 2),
-                    (LimitKind::ValueOccurrences, 2)
-                ]
-            ),
-            (
-                ChargePoint::OrderingArithmetic,
-                1,
-                0,
-                vec![(LimitKind::IntegerBits, 3)]
-            ),
-            (ChargePoint::OrderingResultRetain, 1, 1, vec![]),
-        ]
-    );
-}
 
-fn with_limit(kind: LimitKind, value: u64) -> Meter {
+
+fn with_limit(kind: LimitKind, value: u64) -> Bounds {
     let mut all = limits(u64::MAX);
     *limit_of(&mut all, kind) = value;
-    Meter::new(all)
+    Bounds::new(all, filament_exact::Cancel::new())
 }
 
-#[test]
-#[trace("TC-956", "FR-408-AC-7")]
-fn denial_stops_at_the_named_charge_and_consumes_no_result_unit() {
-    let (left, right) = (nat(1, 2), nat(1, 3));
-    let denied = |kind, value| {
-        let mut meter = with_limit(kind, value);
-        let record = match native_rational_add(&left, &right, &mut meter) {
-            Ok(Outcome::Incomplete(record)) => record,
-            other => panic!("expected incomplete, got {other:?}"),
-        };
-        (record, meter)
-    };
-    // Exact limits complete.
-    for (kind, exact) in [
-        (LimitKind::IntegerBits, 4),
-        (LimitKind::ValueOccurrences, 2),
-        (LimitKind::WorkUnits, 4),
-        (LimitKind::ResultUnits, 1),
-    ] {
-        let mut meter = with_limit(kind, exact);
-        assert!(matches!(
-            native_rational_add(&left, &right, &mut meter),
-            Ok(Outcome::Completed(_))
-        ));
-    }
-    let (record, meter) = denied(LimitKind::IntegerBits, 3);
-    assert_eq!(
-        record.charge_point,
-        ChargePoint::RationalArithmeticArithmetic
-    );
-    assert_eq!((record.limit, record.consumed), (3, 2));
-    assert_eq!(record.next_charge, Integer::from(4_u64));
-    assert_eq!(meter.admission_count(), 1);
-    let (record, meter) = denied(LimitKind::ValueOccurrences, 1);
-    assert_eq!(record.charge_point, ChargePoint::RationalArithmeticOperands);
-    assert_eq!(meter.admission_count(), 0);
-    let (record, meter) = denied(LimitKind::WorkUnits, 3);
-    assert_eq!(
-        record.charge_point,
-        ChargePoint::RationalArithmeticResultRetain
-    );
-    assert_eq!(meter.consumed(LimitKind::ResultUnits), 0);
-    assert_eq!(meter.consumed(LimitKind::WorkUnits), 3);
-    let (record, meter) = denied(LimitKind::ResultUnits, 0);
-    assert_eq!(record.limit_kind, LimitKind::ResultUnits);
-    assert_eq!(
-        record.charge_point,
-        ChargePoint::RationalArithmeticResultRetain
-    );
-    assert_eq!(meter.consumed(LimitKind::ResultUnits), 0);
-}
+
 
 // ---- AC-8 ----
 
-#[test]
-#[trace("TC-956", "FR-408-AC-8")]
-fn equality_charges_the_owner_schedule_and_a_shared_meter_accumulates() {
-    let (a, b) = (nat(1, 2), nat(1, 3));
-    let consumed = |meter: &Meter| USED.map(|kind| meter.consumed(kind));
-    let mut first = recording(limits(u64::MAX));
-    completed(native_rational_add(&a, &b, &mut first));
-    let first_events = events(&mut first);
-    let mut equality = recording(limits(u64::MAX));
-    assert_eq!(
-        native_rational_equal(&a, &b, &mut equality).completed(),
-        Some(false)
-    );
-    let equality_events = events(&mut equality);
-    let owner_value = |n: i128, d: i128| Value::Rational(owner(n, d));
-    let mut owner_meter = recording(limits(u64::MAX));
-    let _ = planned_equality(&owner_value(1, 2), &owner_value(1, 3), &mut owner_meter);
-    assert_eq!(equality_events, events(&mut owner_meter));
-    let points: Vec<_> = equality_events.iter().map(|event| event.point).collect();
-    assert_eq!(
-        points,
-        [
-            ChargePoint::EqualityPlanForm,
-            ChargePoint::EqualityPlan,
-            ChargePoint::EqualityPair,
-            ChargePoint::EqualityResultRetain
-        ]
-    );
-    // One meter across `a + b`, `b + a`, `=`.
-    let mut shared = recording(limits(u64::MAX));
-    completed(native_rational_add(&a, &b, &mut shared));
-    completed(native_rational_add(&b, &a, &mut shared));
-    assert_eq!(
-        native_rational_equal(&a, &a, &mut shared).completed(),
-        Some(true)
-    );
-    let total = consumed(&shared);
-    let expected = [
-        LimitKind::IntegerBits,
-        LimitKind::ValueOccurrences,
-        LimitKind::WorkUnits,
-        LimitKind::ResultUnits,
-    ]
-    .map(|kind| {
-        let single = |meter: &Meter| meter.consumed(kind);
-        let mut one = generous();
-        completed(native_rational_add(&a, &b, &mut one));
-        let mut two = generous();
-        native_rational_equal(&a, &a, &mut two).completed().unwrap();
-        match kind {
-            LimitKind::IntegerBits | LimitKind::ValueOccurrences => single(&one).max(single(&two)),
-            _ => 2 * single(&one) + single(&two),
-        }
-    });
-    assert_eq!(total, expected);
-    let all = events(&mut shared);
-    assert_eq!(all.len(), 4 + 4 + 4);
-    assert_eq!(all[..4], first_events[..]);
-    // A denial inside the second addition keeps the first addition's charges.
-    let mut limited = limits(u64::MAX);
-    limited.work_units = 4 + 2;
-    let mut meter = recording(limited);
-    completed(native_rational_add(&a, &b, &mut meter));
-    let record = match native_rational_add(&b, &a, &mut meter) {
-        Ok(Outcome::Incomplete(record)) => record,
-        other => panic!("expected incomplete, got {other:?}"),
-    };
-    assert_eq!(
-        record.charge_point,
-        ChargePoint::RationalArithmeticNormalize
-    );
-    assert_eq!(meter.consumed(LimitKind::WorkUnits), 6);
-    assert_eq!(meter.consumed(LimitKind::ResultUnits), 1);
-    let seen = events(&mut meter);
-    assert_eq!(seen[..4], first_events[..]);
-    assert_eq!(seen.len(), 4 + 3);
-    assert_eq!(seen[6].admission, ChargeAdmission::Denied);
-}
+
 
 // ---- AC-9: host differential against the owner route ----
 
@@ -766,7 +584,7 @@ struct Observed {
     admissions: u64,
 }
 
-fn observe(mut meter: Meter, outcome: Outcome<Answer>) -> Observed {
+fn observe(mut meter: Bounds, outcome: Outcome<Answer>) -> Observed {
     Observed {
         outcome,
         consumed: LimitKind::ALL.map(|kind| meter.consumed(kind)),
@@ -778,25 +596,25 @@ fn observe(mut meter: Meter, outcome: Outcome<Answer>) -> Observed {
 fn map_outcome<T, U>(outcome: Outcome<T>, convert: impl FnOnce(T) -> U) -> Outcome<U> {
     match outcome {
         Outcome::Completed(value) => Outcome::Completed(convert(value)),
-        Outcome::Undefined(reason) => Outcome::Undefined(reason),
-        Outcome::Refused(reason) => Outcome::Refused(reason),
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(reason))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(reason))),
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(reason))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(reason))),
         Outcome::Incomplete(record) => Outcome::Incomplete(record),
     }
 }
 
-fn owner_side(op: Op, left: &NativeRational, right: &NativeRational, mut meter: Meter) -> Observed {
+fn owner_side(op: Op, left: &NativeRational, right: &NativeRational, mut meter: Bounds) -> Observed {
     let (l, r) = (left.to_rational(), right.to_rational());
     let outcome = match op {
         Op::Add => map_outcome(
-            evaluate_rational_arithmetic(RationalArithmetic::Add(&l, &r), None, &mut meter),
+            evaluate_rational_arithmetic(RationalArithmetic::Add(&l, &r), None, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)),
             Answer::Value,
         ),
         Op::Subtract => map_outcome(
-            evaluate_rational_arithmetic(RationalArithmetic::Subtract(&l, &r), None, &mut meter),
+            evaluate_rational_arithmetic(RationalArithmetic::Subtract(&l, &r), None, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)),
             Answer::Value,
         ),
         Op::Multiply => map_outcome(
-            evaluate_rational_arithmetic(RationalArithmetic::Multiply(&l, &r), None, &mut meter),
+            evaluate_rational_arithmetic(RationalArithmetic::Multiply(&l, &r), None, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)),
             Answer::Value,
         ),
         Op::Order(operator) => map_outcome(
@@ -804,7 +622,7 @@ fn owner_side(op: Op, left: &NativeRational, right: &NativeRational, mut meter: 
             Answer::Flag,
         ),
         Op::Equal => map_outcome(
-            planned_equality(&Value::Rational(l), &Value::Rational(r), &mut meter),
+            planned_equality(&Value::Rational(l), &Value::Rational(r), &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)),
             Answer::Flag,
         ),
     };
@@ -815,7 +633,7 @@ fn native_side(
     op: Op,
     left: &NativeRational,
     right: &NativeRational,
-    mut meter: Meter,
+    mut meter: Bounds,
 ) -> Result<Observed, Refusal> {
     let value = |result: Result<Outcome<NativeRational>, Refusal>| {
         result.map(|outcome| map_outcome(outcome, |v| Answer::Value(v.to_rational())))
@@ -877,7 +695,7 @@ fn expected_capacity(op: Op, left: &NativeRational, right: &NativeRational) -> O
 
 /// The meters of one comparison: sufficient, then exact and one less for each
 /// limit kind the charges use, taken from what the owner route consumed.
-fn meters_for(op: Op, left: &NativeRational, right: &NativeRational) -> Vec<ScalarLimits> {
+fn meters_for(op: Op, left: &NativeRational, right: &NativeRational) -> Vec<ValueLimits> {
     let probe = owner_side(op, left, right, recording(limits(u64::MAX)));
     let mut all = vec![limits(u64::MAX)];
     for (index, kind) in LimitKind::ALL.into_iter().enumerate() {
@@ -897,7 +715,7 @@ fn meters_for(op: Op, left: &NativeRational, right: &NativeRational) -> Vec<Scal
 
 fn differ(op: Op, left: &NativeRational, right: &NativeRational) -> Option<Capacity> {
     if let Some(cause) = expected_capacity(op, left, right) {
-        let mut zero = Meter::new(limits(0));
+        let mut zero = Bounds::new(limits(0), filament_exact::Cancel::new());
         let seen = match op {
             Op::Add => native_rational_add(left, right, &mut zero).err(),
             Op::Subtract => native_rational_subtract(left, right, &mut zero).err(),

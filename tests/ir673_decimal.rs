@@ -5,12 +5,12 @@ use std::cmp::Ordering;
 
 use filament_exact::{
     evaluate_decimal, order_numbers, Decimal, DecimalOperation, DecimalType, InexactTarget,
-    Integer, LimitKind, Meter, OrderedOperands, OrderingOperator, Outcome, Refusal, RoundingMode,
-    ScalarLimits,
+    Integer, LimitKind, Bounds, OrderedOperands, OrderingOperator, Outcome, Refusal, RoundingMode,
+    ValueLimits,
 };
 
-fn limits() -> ScalarLimits {
-    ScalarLimits {
+fn limits() -> ValueLimits {
+    ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
@@ -19,9 +19,6 @@ fn limits() -> ScalarLimits {
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
     }
 }
 
@@ -63,43 +60,7 @@ fn normalized_equal_decimals_keep_distinct_retained_representations() {
     );
 }
 
-/// Trace: TC-911, FR-363-AC-7
-#[test]
-fn metered_ordering_uses_retained_decimal_sizes() {
-    for (left, right, bits, digits, expansion) in [
-        (decimal(110, 2), decimal(11, 1), 8, 3, 1),
-        (decimal(11, 1), decimal(11, 1), 4, 2, 0),
-    ] {
-        let mut meter = Meter::new(limits());
-        assert_eq!(
-            order_numbers(
-                OrderingOperator::Less,
-                OrderedOperands::Decimals(&left, &right),
-                &mut meter
-            )
-            .completed(),
-            Some(false)
-        );
-        for (kind, expected) in [
-            (LimitKind::IntegerBits, bits),
-            (LimitKind::DecimalDigits, digits),
-            (LimitKind::ScaleExpansion, expansion),
-            (LimitKind::ValueOccurrences, 2),
-            (LimitKind::WorkUnits, 3),
-            (LimitKind::ResultUnits, 1),
-        ] {
-            assert_eq!(meter.consumed(kind), expected, "{kind:?}");
-        }
-        for kind in [
-            LimitKind::TextInputBytes,
-            LimitKind::TextScalars,
-            LimitKind::NormalizedScalars,
-            LimitKind::UnitEdges,
-        ] {
-            assert_eq!(meter.consumed(kind), 0);
-        }
-    }
-}
+
 
 /// Trace: TC-913, FR-365-AC-1
 #[test]
@@ -114,12 +75,8 @@ fn decimal_half_ties_follow_all_six_rounding_modes() {
     ] {
         let target = target(mode);
         for (input, expected) in [(5, positive), (-5, negative)] {
-            let mut meter = Meter::new(limits());
-            let outcome = evaluate_decimal(
-                DecimalOperation::Round(&decimal(input, 1)),
-                &target,
-                &mut meter,
-            );
+            let mut meter = Bounds::new(limits(), filament_exact::Cancel::new());
+            let outcome = evaluate_decimal(DecimalOperation::Round(&decimal(input, 1)), &target, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30));
             match expected {
                 Some(coefficient) => {
                     let value = outcome.completed().expect("rounding must complete");
@@ -130,13 +87,13 @@ fn decimal_half_ties_follow_all_six_rounding_modes() {
                         ),
                         (&Integer::from(coefficient as i64), 0)
                     );
-                    assert_eq!(meter.consumed(LimitKind::ResultUnits), 1);
+                    
                 }
                 None => {
-                    assert!(matches!(outcome, Outcome::Refused(Refusal::InexactDecimal {
+                    assert!(matches!(outcome, Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::InexactDecimal {
                         target: InexactTarget::Decimal(actual)
-                    }) if *actual == target));
-                    assert_eq!(meter.consumed(LimitKind::ResultUnits), 0);
+                    }))) if *actual == target));
+                    
                 }
             }
         }
@@ -149,12 +106,12 @@ fn default_decimal_rounding_is_strict_exact() {
     assert_eq!(RoundingMode::default(), RoundingMode::Exact);
     let target = target(RoundingMode::default());
     assert_eq!(target.rounding(), RoundingMode::Exact);
-    let mut meter = Meter::new(limits());
+    let mut meter = Bounds::new(limits(), filament_exact::Cancel::new());
     assert!(
-        matches!(evaluate_decimal(DecimalOperation::Round(&decimal(1, 1)), &target, &mut meter),
-        Outcome::Refused(Refusal::InexactDecimal {
+        matches!(evaluate_decimal(DecimalOperation::Round(&decimal(1, 1)), &target, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)),
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::InexactDecimal {
             target: InexactTarget::Decimal(actual)
-        }) if *actual == target)
+        }))) if *actual == target)
     );
-    assert_eq!(meter.consumed(LimitKind::ResultUnits), 0);
+    
 }

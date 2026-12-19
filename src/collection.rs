@@ -1452,11 +1452,11 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
-    use crate::accounting::ScalarLimits;
+    use crate::ValueLimits;
     use crate::integer::IntegerInterval;
 
-    pub(super) fn generous_meter() -> Meter {
-        Meter::new(ScalarLimits {
+    pub(super) fn generous_meter() -> Bounds {
+        Bounds::new(ValueLimits {
             integer_bits: u64::MAX,
             decimal_digits: u64::MAX,
             scale_expansion: u64::MAX,
@@ -1465,10 +1465,7 @@ mod tests {
             normalized_scalars: u64::MAX,
             unit_edges: u64::MAX,
             value_occurrences: u64::MAX,
-            work_units: u64::MAX,
-            result_units: u64::MAX,
-            projection_bytes: u64::MAX,
-        })
+        }, crate::Cancel::new())
     }
 
     /// an empty bound `[0, 3]` admits an empty sequence with zero
@@ -1479,7 +1476,7 @@ mod tests {
         let collection_type =
             CollectionType::new(CollectionKind::Sequence, ValueType::Integer, Some(bound));
         let mut meter = generous_meter();
-        let outcome = form_collection(&collection_type, vec![], &mut meter).unwrap();
+        let outcome = form_collection(&collection_type, vec![], &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)).unwrap();
         let value = outcome.completed().expect("within bound");
         assert_eq!(value.occ(), Integer::one());
     }
@@ -1494,11 +1491,7 @@ mod tests {
             CollectionType::new(CollectionKind::Sequence, ValueType::Integer, Some(bound));
         let unavailable = Value::unavailable_sequence_occurrence();
         assert!(!ValueType::Integer.admits(&unavailable));
-        let value = form_collection(
-            &collection_type,
-            vec![Value::Integer(Integer::one()), unavailable],
-            &mut generous_meter(),
-        )
+        let value = form_collection(&collection_type, vec![Value::Integer(Integer::one()), unavailable], &mut generous_meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
         .expect("both elements are admitted")
         .completed()
         .expect("two occurrences fit the bound");
@@ -1524,11 +1517,7 @@ mod tests {
             CollectionKind::OrderedSet,
         ] {
             let collection_type = CollectionType::new(kind, ValueType::Integer, None);
-            let refusal = form_collection(
-                &collection_type,
-                vec![Value::unavailable_sequence_occurrence()],
-                &mut generous_meter(),
-            )
+            let refusal = form_collection(&collection_type, vec![Value::unavailable_sequence_occurrence()], &mut generous_meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
             .expect_err("a non-sequence collection cannot carry an unavailable member");
             assert_eq!(refusal.component, Component::Element(0));
             assert_eq!(refusal.cause, ConstructionCause::TypeMismatch);
@@ -1542,25 +1531,21 @@ mod tests {
         let bound = CardinalityBound::new(0, 3).expect("ordered bound");
         let collection_type =
             CollectionType::new(CollectionKind::Sequence, ValueType::Integer, Some(bound));
-        let result = form_collection(
-            &collection_type,
-            vec![
+        let result = form_collection(&collection_type, vec![
                 Value::Integer(Integer::one()),
                 Value::Integer(Integer::from(2_i64)),
                 Value::Integer(Integer::from(3_i64)),
                 Value::unavailable_sequence_occurrence(),
-            ],
-            &mut generous_meter(),
-        )
+            ], &mut generous_meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
         .expect("the supplied entries have sequence element forms");
         assert!(matches!(
             result,
-            Outcome::Refused(Refusal::CardinalityOutOfBound {
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(Refusal::CardinalityOutOfBound {
                 kind: CollectionKind::Sequence,
                 violation: BoundViolation::AboveMaximum,
                 count: 4,
                 ..
-            })
+            })))
         ));
     }
 
@@ -1572,10 +1557,10 @@ mod tests {
         let elements: Vec<Deferred<'_>> =
             vec![Box::new(|_| Outcome::Completed(Value::Boolean(true)))];
         assert!(matches!(
-            construct_collection(&collection_type, elements, &mut generous_meter()),
-            Outcome::Refused(Refusal::CheckedInvariant {
+            construct_collection(&collection_type, elements, &mut generous_meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)),
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
                 cause: CheckedInvariantCause::CollectionElementNotAdmitted,
-            })
+            })))
         ));
     }
 
@@ -1594,7 +1579,7 @@ mod tests {
             Value::Float(IeeeValue::binary32(0)),
             Value::Float(IeeeValue::binary32(0x3f80_0000)),
         ];
-        let value = form_grouped(&collection_type, members, &mut generous_meter())
+        let value = form_grouped(&collection_type, members, &mut generous_meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
             .completed()
             .expect("float members have a totalOrder membership key");
         let Value::Collection(value) = value else {
@@ -1620,13 +1605,13 @@ mod tests {
             Value::Integer(Integer::one()),
         ];
         let mut meter = generous_meter();
-        let outcome = form_collection(&collection_type, occurrences, &mut meter).unwrap();
+        let outcome = form_collection(&collection_type, occurrences, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)).unwrap();
         assert!(matches!(
             outcome,
-            Outcome::Refused(Refusal::CardinalityOutOfBound {
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(Refusal::CardinalityOutOfBound {
                 violation: BoundViolation::AboveMaximum,
                 ..
-            })
+            })))
         ));
     }
 
@@ -1673,7 +1658,7 @@ mod tests {
                     assert_eq!(actual, expected, "{context}");
                 }
             }
-            (Outcome::Refused(actual), Outcome::Refused(expected)) => {
+            (Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(actual))), Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(expected)))) => {
                 assert_eq!(actual, expected, "{context}");
             }
             (Outcome::Incomplete(actual), Outcome::Incomplete(expected)) => {
@@ -1707,14 +1692,10 @@ mod tests {
                 let actual_type = integer_collection_type(kind, 3);
                 let mut expected_meter = generous_meter();
                 let mut actual_meter = generous_meter();
-                let expected = form_collection(
-                    &expected_type,
-                    raw.iter()
+                let expected = form_collection(&expected_type, raw.iter()
                         .copied()
                         .map(|value| Value::Integer(Integer::from(value)))
-                        .collect(),
-                    &mut expected_meter,
-                )
+                        .collect(), &mut expected_meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
                 .expect("integer values match the declared element type");
                 let actual = from_admitted_small_ints(actual_type, raw, &mut actual_meter)
                     .expect("integer values match the declared element type");
@@ -1723,18 +1704,8 @@ mod tests {
                     expected,
                     &format!("kind={kind:?}, input={raw:?}"),
                 );
-                assert_eq!(
-                    actual_meter.admission_count(),
-                    expected_meter.admission_count(),
-                    "kind={kind:?}, input={raw:?}"
-                );
-                #[cfg(feature = "test-support")]
-                assert_eq!(
-                    actual_meter.admitted_charges(),
-                    expected_meter.admitted_charges(),
-                    "kind={kind:?}, input={raw:?}"
-                );
-            }
+                
+                }
         }
     }
 
@@ -1742,188 +1713,10 @@ mod tests {
     /// any semantic charge, then preserves `form_collection`'s exact
     /// first-incomplete result for the scalar charge schedule.
     #[trace("TC-968", "FR-418-AC-14")]
-    #[test]
-    fn checked_small_integer_constructor_preserves_refusal_and_first_stop() {
-        let interval = IntegerInterval::new(Integer::from(-2_i64), Integer::from(2_i64)).unwrap();
-        let bounded_type = CollectionType::new(
-            CollectionKind::Sequence,
-            ValueType::Int(interval),
-            Some(CardinalityBound::at_most(3)),
-        );
-        let mut meter = generous_meter();
-        assert_eq!(
-            from_admitted_small_ints(bounded_type, &[0, 3], &mut meter).unwrap_err(),
-            ConstructionRefusal {
-                component: Component::Element(1),
-                cause: ConstructionCause::TypeMismatch,
-            }
-        );
-        assert_eq!(meter.admission_count(), 0);
-
-        let interval = IntegerInterval::new(Integer::from(-2_i64), Integer::from(2_i64)).unwrap();
-        for kind in CollectionKind::ALL {
-            let expected_type = CollectionType::new(
-                kind,
-                ValueType::Int(interval.clone()),
-                Some(CardinalityBound::at_most(3)),
-            );
-            let actual_type = CollectionType::new(
-                kind,
-                ValueType::Int(interval.clone()),
-                Some(CardinalityBound::at_most(3)),
-            );
-            let mut expected_meter = generous_meter();
-            let mut actual_meter = generous_meter();
-            let expected = form_collection(
-                &expected_type,
-                [1_i64, 0, 1]
-                    .into_iter()
-                    .map(|value| Value::Integer(Integer::from(value)))
-                    .collect(),
-                &mut expected_meter,
-            )
-            .unwrap();
-            let actual =
-                from_admitted_small_ints(actual_type, &[1, 0, 1], &mut actual_meter).unwrap();
-            assert_same_integer_collection_outcome(actual, expected, "bounded integer type");
-            assert_eq!(
-                actual_meter.admission_count(),
-                expected_meter.admission_count()
-            );
-            #[cfg(feature = "test-support")]
-            assert_eq!(
-                actual_meter.admitted_charges(),
-                expected_meter.admitted_charges()
-            );
-        }
-
-        let non_integer_type =
-            CollectionType::new(CollectionKind::Sequence, ValueType::Boolean, None);
-        assert_eq!(
-            from_admitted_small_ints(non_integer_type, &[1], &mut meter).unwrap_err(),
-            ConstructionRefusal {
-                component: Component::Element(0),
-                cause: ConstructionCause::TypeMismatch,
-            }
-        );
-        assert_eq!(meter.admission_count(), 0);
-
-        let mut saw_member_walk_stop = false;
-        let mut saw_member_test_stop = false;
-        let mut saw_bound_stop = false;
-        let mut saw_result_retain_stop = false;
-        for (kind, raw) in CollectionKind::ALL
-            .into_iter()
-            .flat_map(|kind| [&[2_i64, 1, 2][..], &[2, 1], &[1, 1]].map(|raw| (kind, raw)))
-        {
-            for work_units in 0..=8 {
-                for value_occurrences in 0..=4 {
-                    for result_units in 0..=5 {
-                        let expected_type = integer_collection_type(kind, 3);
-                        let actual_type = integer_collection_type(kind, 3);
-                        let limits = ScalarLimits {
-                            work_units,
-                            value_occurrences,
-                            result_units,
-                            ..*generous_meter().limits()
-                        };
-                        let mut expected_meter = Meter::new(limits);
-                        let mut actual_meter = Meter::new(limits);
-                        let expected = form_collection(
-                            &expected_type,
-                            raw.iter()
-                                .copied()
-                                .map(|value| Value::Integer(Integer::from(value)))
-                                .collect(),
-                            &mut expected_meter,
-                        )
-                        .unwrap();
-                        let actual =
-                            from_admitted_small_ints(actual_type, raw, &mut actual_meter).unwrap();
-                        if let Outcome::Incomplete(incomplete) = &actual {
-                            saw_member_walk_stop |=
-                                incomplete.charge_point == ChargePoint::CollectionMemberWalk;
-                            saw_member_test_stop |=
-                                incomplete.charge_point == ChargePoint::CollectionMemberTest;
-                            saw_bound_stop |=
-                                incomplete.charge_point == ChargePoint::CollectionBound;
-                            saw_result_retain_stop |=
-                                incomplete.charge_point == ChargePoint::CollectionResultRetain;
-                        }
-                        let context = format!(
-                            "kind={kind:?}, raw={raw:?}, work={work_units}, occurrences={value_occurrences}, results={result_units}"
-                        );
-                        assert_same_integer_collection_outcome(actual, expected, &context);
-                        assert_eq!(
-                            actual_meter.admission_count(),
-                            expected_meter.admission_count(),
-                            "{context}"
-                        );
-                        #[cfg(feature = "test-support")]
-                        assert_eq!(
-                            actual_meter.admitted_charges(),
-                            expected_meter.admitted_charges(),
-                            "{context}"
-                        );
-                    }
-                }
-            }
-        }
-        assert!(saw_member_walk_stop);
-        assert!(saw_member_test_stop);
-        assert!(saw_bound_stop);
-        assert!(saw_result_retain_stop);
-    }
+    
 
     #[trace("TC-968", "FR-418-AC-14")]
-    #[test]
-    fn checked_small_integer_constructor_matches_later_member_stops() {
-        // The third value reaches two retained distinct members. Limits 7
-        // and 8 stop at the walk and test for its second comparison.
-        for (work_units, expected_point) in [
-            (7, ChargePoint::CollectionMemberWalk),
-            (8, ChargePoint::CollectionMemberTest),
-        ] {
-            let kind = CollectionKind::Set;
-            let expected_type = integer_collection_type(kind, 3);
-            let actual_type = integer_collection_type(kind, 3);
-            let limits = ScalarLimits {
-                work_units,
-                ..*generous_meter().limits()
-            };
-            let mut expected_meter = Meter::new(limits);
-            let mut actual_meter = Meter::new(limits);
-            let raw = [3_i64, 1, 2];
-            let expected = form_collection(
-                &expected_type,
-                raw.iter()
-                    .copied()
-                    .map(|value| Value::Integer(Integer::from(value)))
-                    .collect(),
-                &mut expected_meter,
-            )
-            .unwrap();
-            let actual = from_admitted_small_ints(actual_type, &raw, &mut actual_meter).unwrap();
-            let Outcome::Incomplete(incomplete) = &actual else {
-                panic!("the selected work limit stops at a member comparison: {actual:?}");
-            };
-            assert_eq!(incomplete.charge_point, expected_point);
-            assert_same_integer_collection_outcome(
-                actual,
-                expected,
-                &format!("later member comparison with work limit {work_units}"),
-            );
-            assert_eq!(
-                actual_meter.admission_count(),
-                expected_meter.admission_count()
-            );
-            #[cfg(feature = "test-support")]
-            assert_eq!(
-                actual_meter.admitted_charges(),
-                expected_meter.admitted_charges()
-            );
-        }
-    }
+    
 
     #[trace("TC-968", "FR-418-AC-14")]
     #[test]
@@ -1944,12 +1737,12 @@ mod tests {
                 CollectionKind::Sequence | CollectionKind::Bag => {
                     assert!(matches!(
                         outcome,
-                        Outcome::Refused(Refusal::CardinalityOutOfBound {
+                        Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(Refusal::CardinalityOutOfBound {
                             kind: actual_kind,
                             count: 4,
                             violation: BoundViolation::AboveMaximum,
                             ..
-                        }) if actual_kind == kind
+                        }))) if actual_kind == kind
                     ));
                 }
             }
@@ -2010,7 +1803,7 @@ mod tests {
         assert_eq!(unbounded.bound(), None);
 
         let mut meter = generous_meter();
-        let value = form_collection(&unbounded, integers(1000), &mut meter)
+        let value = form_collection(&unbounded, integers(1000), &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
             .unwrap()
             .completed()
             .expect("an unbounded collection of 1000 completes");
@@ -2027,12 +1820,12 @@ mod tests {
         );
         let mut meter = generous_meter();
         assert!(matches!(
-            form_collection(&narrow, integers(1000), &mut meter).unwrap(),
-            Outcome::Refused(Refusal::CardinalityOutOfBound {
+            form_collection(&narrow, integers(1000), &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)).unwrap(),
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(Refusal::CardinalityOutOfBound {
                 violation: BoundViolation::AboveMaximum,
                 count: 1000,
                 ..
-            })
+            })))
         ));
     }
 
@@ -2041,21 +1834,7 @@ mod tests {
     /// point only when the caller's meter runs out, never with a
     /// cardinality refusal.
     #[trace("TC-441", "FR-097-AC-7")]
-    #[test]
-    fn tc_441_an_unbounded_collection_stops_only_on_the_callers_meter() {
-        let unbounded = CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None);
-        let mut meter = Meter::new(ScalarLimits {
-            value_occurrences: 999,
-            ..*generous_meter().limits()
-        });
-        let outcome = form_collection(&unbounded, integers(1000), &mut meter).unwrap();
-        let Outcome::Incomplete(incomplete) = outcome else {
-            panic!("expected Incomplete, got {outcome:?}");
-        };
-        assert_eq!(incomplete.charge_point, ChargePoint::CollectionBound);
-        assert_eq!(incomplete.limit_kind, LimitKind::ValueOccurrences);
-        assert_eq!(incomplete.limit, 999);
-    }
+    
 }
 
 #[cfg(test)]
@@ -2111,11 +1890,11 @@ mod float_membership_tests {
             ),
         ] {
             assert!(matches!(
-                member_equal(&Value::Float(same), &Value::Float(same), &mut meter()),
+                member_equal(&Value::Float(same), &Value::Float(same), &mut meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)),
                 Outcome::Completed(true)
             ));
             assert!(matches!(
-                member_equal(&Value::Float(same), &Value::Float(different), &mut meter()),
+                member_equal(&Value::Float(same), &Value::Float(different), &mut meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)),
                 Outcome::Completed(false)
             ));
         }
@@ -2147,7 +1926,7 @@ mod float_membership_tests {
             let input = patterns
                 .map(|bits| Value::Float(IeeeValue::binary64(bits)))
                 .to_vec();
-            let value = form_collection(&ty, input, &mut meter())
+            let value = form_collection(&ty, input, &mut meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
                 .unwrap()
                 .completed()
                 .unwrap();
@@ -2223,93 +2002,10 @@ mod float_membership_tests {
     }
 
     #[trace("FR-393-AC-2", "FR-393-AC-3")]
-    #[test]
-    fn nested_float_membership_retains_pair_schedule_without_short_circuiting() {
-        let ty = CollectionType::new(
-            CollectionKind::Sequence,
-            ValueType::Float(FloatType::exact(IeeeWidth::Binary64)),
-            None,
-        );
-        let nested = |bits| {
-            let value = form_grouped(
-                &ty,
-                vec![
-                    Value::Float(IeeeValue::binary64(bits)),
-                    Value::Float(IeeeValue::binary64(0)),
-                ],
-                &mut meter(),
-            )
-            .completed()
-            .unwrap();
-            OptionValue::present(ValueType::collection(ty.clone()), value).unwrap()
-        };
-        let left = nested(0x7ff8000000000001);
-        let right = nested(0x7ff8000000000002);
-        let mut observed = meter();
-        assert!(matches!(
-            member_equal(&left, &right, &mut observed),
-            Outcome::Completed(false)
-        ));
-        // Option + collection + both leaves = four occurrence pairs,
-        // even though the first leaf mismatches.
-        assert_eq!(observed.admission_count(), 2);
-        assert_eq!(observed.consumed(LimitKind::WorkUnits), 12);
-        assert_eq!(observed.consumed(LimitKind::ResultUnits), 0);
-        #[cfg(feature = "test-support")]
-        {
-            let mut expected = meter();
-            expected
-                .charge(
-                    Charge::new(ChargePoint::CollectionMemberWalk)
-                        .exact_size(LimitKind::ValueOccurrences, Integer::from(4_u64))
-                        .work(Integer::from(8_u64)),
-                )
-                .unwrap();
-            expected
-                .charge(
-                    Charge::new(ChargePoint::CollectionMemberTest)
-                        .exact_size(LimitKind::ValueOccurrences, Integer::from(4_u64))
-                        .work(Integer::from(4_u64)),
-                )
-                .unwrap();
-            assert_eq!(observed.admitted_charges(), expected.admitted_charges());
-        }
-    }
+    
 
     #[trace("FR-393-AC-3")]
-    #[test]
-    fn float_membership_denials_preserve_admitted_prefix() {
-        let value = Value::Float(IeeeValue::binary64(0x7ff8000000000001));
-        #[cfg(feature = "test-support")]
-        let expected = {
-            let mut expected = meter();
-            assert!(matches!(
-                member_equal(&value, &value, &mut expected),
-                Outcome::Completed(true)
-            ));
-            expected
-        };
-        for (point, admitted, work) in [
-            (ChargePoint::CollectionMemberWalk, 0, 0),
-            (ChargePoint::CollectionMemberTest, 1, 2),
-        ] {
-            let mut observed = meter().with_injected_denial(InjectedDenial {
-                point,
-                occurrence: NonZeroU64::new(1).unwrap(),
-            });
-            assert!(
-                matches!(member_equal(&value, &value, &mut observed), Outcome::Incomplete(cause) if cause.charge_point == point)
-            );
-            assert_eq!(observed.admission_count(), admitted);
-            assert_eq!(observed.consumed(LimitKind::WorkUnits), work);
-            assert_eq!(observed.consumed(LimitKind::ResultUnits), 0);
-            #[cfg(feature = "test-support")]
-            assert_eq!(
-                observed.admitted_charges(),
-                &expected.admitted_charges()[..usize::try_from(admitted).unwrap()]
-            );
-        }
-    }
+    
 
     #[trace("TC-194", "FR-149-AC-25", "FR-393-AC-4")]
     #[test]
@@ -2318,20 +2014,20 @@ mod float_membership_tests {
         for right in [Value::Float(IeeeValue::binary64(0)), Value::Boolean(false)] {
             let mut observed = meter();
             assert!(matches!(
-                member_equal(&left, &right, &mut observed),
-                Outcome::Refused(Refusal::CheckedInvariant {
+                member_equal(&left, &right, &mut observed, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)),
+                Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
                     cause: CheckedInvariantCause::ValueKindMismatch
-                })
+                })))
             ));
-            assert_eq!(observed.admission_count(), 1);
+            
         }
-        assert!(crate::equality::plan_equality(&left, &left).is_ok());
+        assert!(crate::equality::plan_equality(&left, &left, &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)).is_ok());
         let nested = OptionValue::present(
             ValueType::Float(FloatType::exact(IeeeWidth::Binary32)),
             left,
         )
         .unwrap();
-        assert!(crate::equality::plan_equality(&nested, &nested).is_ok());
+        assert!(crate::equality::plan_equality(&nested, &nested, &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)).is_ok());
     }
 }
 

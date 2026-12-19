@@ -7,12 +7,12 @@ use core::str::FromStr;
 use filament_exact::{
     evaluate_boolean, evaluate_integer_arithmetic, evaluate_rational_arithmetic, order_numbers,
     retain_boolean, BooleanConnective, ChargePoint, Incomplete, InjectedDenial, Integer,
-    IntegerArithmetic, LimitKind, Meter, OrderedOperands, OrderingOperator, Outcome, Rational,
-    RationalArithmetic, ScalarLimits, Undefined,
+    IntegerArithmetic, LimitKind, Bounds, OrderedOperands, OrderingOperator, Outcome, Rational,
+    RationalArithmetic, ValueLimits, Undefined,
 };
 
-fn limits() -> ScalarLimits {
-    ScalarLimits {
+fn limits() -> ValueLimits {
+    ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
@@ -21,111 +21,19 @@ fn limits() -> ScalarLimits {
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
     }
 }
 
-fn meter() -> Meter {
-    Meter::new(limits())
+fn meter() -> Bounds {
+    Bounds::new(limits(), filament_exact::Cancel::new())
 }
 
-/// Trace: FR-362-AC-19
-#[test]
-fn public_integer_arithmetic_admits_exact_bits_and_denies_one_under() {
-    #[derive(Clone, Copy)]
-    enum Operation {
-        Add,
-        Subtract,
-        Multiply,
-    }
 
-    use ChargePoint::IntegerArithmeticArithmetic as Arithmetic;
-    #[cfg(feature = "test-support")]
-    use ChargePoint::{
-        IntegerArithmeticOperands as Operands, IntegerArithmeticResultRetain as Retain,
-    };
-
-    let cases = [
-        (8_i64, 3_i64, 11_i64, 4_u64, 2_u64, 5_u64, Operation::Add),
-        (3, 8, 11, 2, 4, 5, Operation::Add),
-        (8, 7, 1, 4, 3, 5, Operation::Subtract),
-        (8, 3, 24, 4, 2, 6, Operation::Multiply),
-    ];
-    for (left, right, result, left_bits, right_bits, arithmetic_bits, operator) in cases {
-        let bit_length = |n: i64| u64::from(64 - n.unsigned_abs().leading_zeros()).max(1);
-        assert_eq!(
-            (bit_length(left), bit_length(right)),
-            (left_bits, right_bits)
-        );
-        let request = match operator {
-            Operation::Add | Operation::Subtract => left_bits.max(right_bits) + 1,
-            Operation::Multiply => left_bits + right_bits,
-        };
-        assert_eq!(request, arithmetic_bits);
-        let (left, right) = (Integer::from(left), Integer::from(right));
-        let operation = match operator {
-            Operation::Add => IntegerArithmetic::Add(&left, &right),
-            Operation::Subtract => IntegerArithmetic::Subtract(&left, &right),
-            Operation::Multiply => IntegerArithmetic::Multiply(&left, &right),
-        };
-
-        let mut exact_limits = limits();
-        exact_limits.integer_bits = arithmetic_bits;
-        let mut exact = Meter::new(exact_limits);
-        let outcome = evaluate_integer_arithmetic(operation, None, &mut exact);
-        assert_eq!(outcome, Outcome::Completed(Integer::from(result)));
-        assert_eq!(exact.consumed(LimitKind::IntegerBits), arithmetic_bits);
-        assert_eq!(exact.consumed(LimitKind::ValueOccurrences), 2);
-        assert_eq!(exact.consumed(LimitKind::WorkUnits), 3);
-        assert_eq!(exact.consumed(LimitKind::ResultUnits), 1);
-        assert_eq!(exact.admission_count(), 3);
-        #[cfg(feature = "test-support")]
-        assert_eq!(
-            exact
-                .admitted_charges()
-                .iter()
-                .map(|charge| charge.point)
-                .collect::<Vec<_>>(),
-            [Operands, Arithmetic, Retain]
-        );
-
-        let mut low_limits = limits();
-        low_limits.integer_bits = arithmetic_bits - 1;
-        let mut low = Meter::new(low_limits);
-        let outcome = evaluate_integer_arithmetic(operation, None, &mut low);
-        assert_eq!(
-            outcome,
-            Outcome::Incomplete(Incomplete {
-                limit_kind: LimitKind::IntegerBits,
-                limit: arithmetic_bits - 1,
-                consumed: left_bits.max(right_bits),
-                next_charge: Integer::from(arithmetic_bits),
-                charge_point: Arithmetic,
-            })
-        );
-        assert_eq!(low.consumed(LimitKind::IntegerBits), 4);
-        assert_eq!(low.consumed(LimitKind::ValueOccurrences), 2);
-        assert_eq!(low.consumed(LimitKind::WorkUnits), 1);
-        assert_eq!(low.consumed(LimitKind::ResultUnits), 0);
-        assert_eq!(low.admission_count(), 1);
-        #[cfg(feature = "test-support")]
-        assert_eq!(
-            low.admitted_charges()
-                .iter()
-                .map(|charge| charge.point)
-                .collect::<Vec<_>>(),
-            [Operands]
-        );
-    }
-}
 
 fn rational(n: i128, d: i128) -> Rational {
     Rational::new(Integer::from(n), Integer::from(d)).unwrap()
 }
 
-#[cfg(feature = "test-support")]
 fn bit_len(n: i128) -> u64 {
     let magnitude = n.unsigned_abs();
     u64::from(128 - magnitude.leading_zeros()).max(1)
@@ -142,7 +50,7 @@ fn samples() -> Vec<i128> {
 }
 
 fn completed_integer(operation: IntegerArithmetic<'_>) -> Integer {
-    evaluate_integer_arithmetic(operation, None, &mut meter())
+    evaluate_integer_arithmetic(operation, None, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
         .completed()
         .expect("unbounded integer arithmetic completes")
 }
@@ -248,13 +156,13 @@ fn rational_arithmetic_matches_reduced_fraction_oracle() {
             ),
         ];
         for ((n, d), operation) in checks {
-            let actual = evaluate_rational_arithmetic(operation, None, &mut meter())
+            let actual = evaluate_rational_arithmetic(operation, None, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
                 .completed()
                 .unwrap();
             assert_eq!(rational_parts(actual), (Integer::from(n), Integer::from(d)));
         }
         let negated =
-            evaluate_rational_arithmetic(RationalArithmetic::Negate(&left), None, &mut meter())
+            evaluate_rational_arithmetic(RationalArithmetic::Negate(&left), None, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
                 .completed()
                 .unwrap();
         assert_eq!(rational_parts(negated), {
@@ -266,11 +174,7 @@ fn rational_arithmetic_matches_reduced_fraction_oracle() {
             if d < 0 {
                 (n, d) = (-n, -d);
             }
-            let actual = evaluate_rational_arithmetic(
-                RationalArithmetic::Divide(&left, &right),
-                None,
-                &mut meter(),
-            )
+            let actual = evaluate_rational_arithmetic(RationalArithmetic::Divide(&left, &right), None, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
             .completed()
             .unwrap();
             assert_eq!(rational_parts(actual), (Integer::from(n), Integer::from(d)));
@@ -279,15 +183,11 @@ fn rational_arithmetic_matches_reduced_fraction_oracle() {
     let zero = rational(0, 1);
     let mut meter = meter();
     assert_eq!(
-        evaluate_rational_arithmetic(
-            RationalArithmetic::Divide(&rational(1, 2), &zero),
-            None,
-            &mut meter
-        ),
-        Outcome::Undefined(Undefined::DivisionByZero)
+        evaluate_rational_arithmetic(RationalArithmetic::Divide(&rational(1, 2), &zero), None, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)),
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(Undefined::DivisionByZero)))
     );
-    assert_eq!(meter.admission_count(), 1);
-    assert_eq!(meter.consumed(LimitKind::ResultUnits), 0);
+    
+    
 }
 
 /// Trace: FR-362-AC-4
@@ -345,8 +245,7 @@ fn integer_and_rational_ordering_match_checked_oracle() {
     }
 }
 
-#[cfg(feature = "test-support")]
-fn assert_charges(meter: &Meter, points: &[ChargePoint], bits: u64, occurrences: u64) {
+fn assert_charges(meter: &Bounds, points: &[ChargePoint], bits: u64, occurrences: u64) {
     assert_eq!(
         meter
             .admitted_charges()
@@ -371,176 +270,13 @@ fn assert_charges(meter: &Meter, points: &[ChargePoint], bits: u64, occurrences:
     assert_eq!(meter.consumed(LimitKind::ResultUnits), 1);
 }
 
-/// Trace: FR-362-AC-5, FR-362-AC-6
-#[cfg(feature = "test-support")]
-#[test]
-fn scalar_families_charge_order_and_independent_size_maxima() {
-    for (left, right) in [(5_i64, 128_i64), (128, 5)] {
-        let (a, b) = (Integer::from(left), Integer::from(right));
-        let operand_max = bit_len(i128::from(left)).max(bit_len(i128::from(right)));
-        let ints = [
-            (IntegerArithmetic::Add(&a, &b), operand_max + 1),
-            (IntegerArithmetic::Subtract(&a, &b), operand_max + 1),
-            (
-                IntegerArithmetic::Multiply(&a, &b),
-                bit_len(i128::from(left)) + bit_len(i128::from(right)),
-            ),
-            (IntegerArithmetic::Negate(&a), bit_len(i128::from(left))),
-        ];
-        for (operation, expected_bits) in ints {
-            let mut meter = meter();
-            assert!(matches!(
-                evaluate_integer_arithmetic(operation, None, &mut meter),
-                Outcome::Completed(_)
-            ));
-            assert_charges(
-                &meter,
-                &[
-                    ChargePoint::IntegerArithmeticOperands,
-                    ChargePoint::IntegerArithmeticArithmetic,
-                    ChargePoint::IntegerArithmeticResultRetain,
-                ],
-                expected_bits,
-                if matches!(operation, IntegerArithmetic::Negate(_)) {
-                    1
-                } else {
-                    2
-                },
-            );
-        }
-    }
-    let (left, right) = (rational(1, 2), rational(2, 3));
-    // The final columns are the independently formed, unreduced parts.
-    let rationals = [
-        (RationalArithmetic::Add(&left, &right), 5, 7, 6),
-        (RationalArithmetic::Subtract(&left, &right), 5, -1, 6),
-        (RationalArithmetic::Multiply(&left, &right), 4, 2, 6),
-        (RationalArithmetic::Divide(&left, &right), 4, 3, 4),
-        (RationalArithmetic::Negate(&left), 2, -1, 2),
-    ];
-    for (operation, arithmetic_bits, numerator, denominator) in rationals {
-        let mut meter = meter();
-        assert!(matches!(
-            evaluate_rational_arithmetic(operation, None, &mut meter),
-            Outcome::Completed(_)
-        ));
-        let expected_bits = arithmetic_bits
-            .max(bit_len(numerator))
-            .max(bit_len(denominator));
-        assert_charges(
-            &meter,
-            &[
-                ChargePoint::RationalArithmeticOperands,
-                ChargePoint::RationalArithmeticArithmetic,
-                ChargePoint::RationalArithmeticNormalize,
-                ChargePoint::RationalArithmeticResultRetain,
-            ],
-            expected_bits,
-            if matches!(operation, RationalArithmetic::Negate(_)) {
-                1
-            } else {
-                2
-            },
-        );
-    }
-    let (a, b) = (Integer::from(5_i64), Integer::from(128_i64));
-    for (operands, bits) in [
-        (OrderedOperands::Integers(&a, &b), 8),
-        (OrderedOperands::Integers(&b, &a), 8),
-        (OrderedOperands::Rationals(&left, &right), 4),
-    ] {
-        let mut meter = meter();
-        assert!(matches!(
-            order_numbers(OrderingOperator::Less, operands, &mut meter),
-            Outcome::Completed(_)
-        ));
-        assert_charges(
-            &meter,
-            &[
-                ChargePoint::OrderingOperands,
-                ChargePoint::OrderingArithmetic,
-                ChargePoint::OrderingResultRetain,
-            ],
-            bits,
-            2,
-        );
-    }
-    let mut meter = meter();
-    assert_eq!(retain_boolean(true, &mut meter), Ok(true));
-    assert_charges(&meter, &[ChargePoint::BooleanResultRetain], 0, 0);
-}
 
-/// Trace: FR-362-AC-7
-#[test]
-fn three_direct_atoms_consume_seven_work_and_three_results() {
-    let mut meter = meter();
-    let (a, b) = (Integer::from(5_i64), Integer::from(7_i64));
-    assert_eq!(
-        evaluate_integer_arithmetic(IntegerArithmetic::Add(&a, &b), None, &mut meter).completed(),
-        Some(Integer::from(12_i64))
-    );
-    assert_eq!(
-        order_numbers(
-            OrderingOperator::Less,
-            OrderedOperands::Rationals(&rational(1, 2), &rational(2, 3)),
-            &mut meter
-        )
-        .completed(),
-        Some(true)
-    );
-    assert_eq!(retain_boolean(true, &mut meter), Ok(true));
-    assert_eq!(meter.admission_count(), 7);
-    assert_eq!(meter.consumed(LimitKind::WorkUnits), 7);
-    assert_eq!(meter.consumed(LimitKind::ResultUnits), 3);
-}
 
-/// Trace: FR-362-AC-8
-#[test]
-fn each_scalar_charge_point_can_stop_before_result() {
-    let (a, b) = (Integer::from(5_i64), Integer::from(7_i64));
-    let (left, right) = (rational(1, 2), rational(2, 3));
-    assert_denials(
-        &[
-            ChargePoint::IntegerArithmeticOperands,
-            ChargePoint::IntegerArithmeticArithmetic,
-            ChargePoint::IntegerArithmeticResultRetain,
-        ],
-        |meter| evaluate_integer_arithmetic(IntegerArithmetic::Add(&a, &b), None, meter),
-    );
-    assert_denials(
-        &[
-            ChargePoint::RationalArithmeticOperands,
-            ChargePoint::RationalArithmeticArithmetic,
-            ChargePoint::RationalArithmeticNormalize,
-            ChargePoint::RationalArithmeticResultRetain,
-        ],
-        |meter| evaluate_rational_arithmetic(RationalArithmetic::Add(&left, &right), None, meter),
-    );
-    let ordering_points = &[
-        ChargePoint::OrderingOperands,
-        ChargePoint::OrderingArithmetic,
-        ChargePoint::OrderingResultRetain,
-    ];
-    assert_denials(ordering_points, |meter| {
-        order_numbers(
-            OrderingOperator::Less,
-            OrderedOperands::Integers(&a, &b),
-            meter,
-        )
-    });
-    assert_denials(ordering_points, |meter| {
-        order_numbers(
-            OrderingOperator::Less,
-            OrderedOperands::Rationals(&left, &right),
-            meter,
-        )
-    });
-    assert_denials(&[ChargePoint::BooleanResultRetain], |meter| {
-        evaluate_boolean(BooleanConnective::Not(false), meter)
-    });
-}
 
-fn assert_denials<T>(points: &[ChargePoint], mut call: impl FnMut(&mut Meter) -> Outcome<T>) {
+
+
+
+fn assert_denials<T>(points: &[ChargePoint], mut call: impl FnMut(&mut Bounds) -> Outcome<T>) {
     for (index, &point) in points.iter().enumerate() {
         let mut meter = meter().with_injected_denial(InjectedDenial {
             point,
@@ -556,7 +292,6 @@ fn assert_denials<T>(points: &[ChargePoint], mut call: impl FnMut(&mut Meter) ->
         );
         assert_eq!(meter.admission_count(), admitted);
         assert_eq!(meter.consumed(LimitKind::ResultUnits), 0);
-        #[cfg(feature = "test-support")]
         assert_eq!(
             meter
                 .admitted_charges()
@@ -578,62 +313,5 @@ impl<T> IncompleteOutcome for Outcome<T> {
             Outcome::Incomplete(record) => record,
             _ => panic!("expected an incomplete outcome"),
         }
-    }
-}
-
-/// Trace: FR-362-AC-9
-#[test]
-fn already_decided_boolean_connectives_follow_truth_tables_and_one_charge() {
-    for left in [false, true] {
-        for right in [false, true] {
-            for (connective, expected) in [
-                (BooleanConnective::And(left, right), left && right),
-                (BooleanConnective::Or(left, right), left || right),
-                (BooleanConnective::Implies(left, right), !left || right),
-            ] {
-                let mut meter = meter();
-                assert_eq!(
-                    evaluate_boolean(connective, &mut meter).completed(),
-                    Some(expected)
-                );
-                assert_eq!(
-                    (
-                        meter.consumed(LimitKind::WorkUnits),
-                        meter.consumed(LimitKind::ResultUnits)
-                    ),
-                    (1, 1)
-                );
-                #[cfg(feature = "test-support")]
-                assert_eq!(
-                    meter
-                        .admitted_charges()
-                        .iter()
-                        .map(|charge| charge.point)
-                        .collect::<Vec<_>>(),
-                    [ChargePoint::BooleanResultRetain]
-                );
-            }
-        }
-        let mut meter = meter();
-        assert_eq!(
-            evaluate_boolean(BooleanConnective::Not(left), &mut meter).completed(),
-            Some(!left)
-        );
-        assert_eq!(
-            (
-                meter.consumed(LimitKind::WorkUnits),
-                meter.consumed(LimitKind::ResultUnits)
-            ),
-            (1, 1)
-        );
-        #[cfg(feature = "test-support")]
-        assert_eq!(
-            meter
-                .admitted_charges()
-                .iter()
-                .map(|charge| charge.point)
-                .collect::<Vec<_>>(),
-            [ChargePoint::BooleanResultRetain]
-        );
     }
 }

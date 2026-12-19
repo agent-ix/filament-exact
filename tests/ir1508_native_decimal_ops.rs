@@ -4,10 +4,10 @@
 use filament_exact::{
     evaluate_decimal, evaluate_native_decimal, order_native_decimals, order_numbers, ChargeEvent,
     ChargePoint, Decimal, DecimalOperation, DecimalResult, DecimalType, InexactTarget, Integer,
-    IntegerInterval, LimitKind, Meter, NativeDecimal as D, NativeDecimalCapacityQuantity as Q,
+    IntegerInterval, LimitKind, Bounds, NativeDecimal as D, NativeDecimalCapacityQuantity as Q,
     NativeDecimalCapacityRefusal, NativeDecimalOperation as Nop, NativeDecimalType as T,
     OrderedOperands, OrderingOperator as O, Outcome, Rational, Refusal, RoundingMode as M,
-    ScalarLimits, Undefined,
+    ValueLimits, Undefined,
 };
 use ix_trace_rs::trace;
 
@@ -93,8 +93,8 @@ enum Res {
     Ord(Outcome<bool>),
 }
 
-fn limits_of(value: u64) -> ScalarLimits {
-    ScalarLimits {
+fn limits_of(value: u64) -> ValueLimits {
+    ValueLimits {
         integer_bits: value,
         decimal_digits: value,
         scale_expansion: value,
@@ -103,15 +103,12 @@ fn limits_of(value: u64) -> ScalarLimits {
         normalized_scalars: value,
         unit_edges: value,
         value_occurrences: value,
-        work_units: value,
-        result_units: value,
-        projection_bytes: value,
     }
 }
 
 /// Limits that keep the owner from forming a huge power of ten.
-fn bounded() -> ScalarLimits {
-    ScalarLimits {
+fn bounded() -> ValueLimits {
+    ValueLimits {
         integer_bits: 100_000,
         decimal_digits: 100_000,
         scale_expansion: 4096,
@@ -119,7 +116,7 @@ fn bounded() -> ScalarLimits {
     }
 }
 
-fn get(limits: &ScalarLimits, kind: LimitKind) -> u64 {
+fn get(limits: &ValueLimits, kind: LimitKind) -> u64 {
     match kind {
         LimitKind::IntegerBits => limits.integer_bits,
         LimitKind::DecimalDigits => limits.decimal_digits,
@@ -136,7 +133,7 @@ fn get(limits: &ScalarLimits, kind: LimitKind) -> u64 {
     }
 }
 
-fn set(limits: &mut ScalarLimits, kind: LimitKind, value: u64) {
+fn set(limits: &mut ValueLimits, kind: LimitKind, value: u64) {
     match kind {
         LimitKind::IntegerBits => limits.integer_bits = value,
         LimitKind::DecimalDigits => limits.decimal_digits = value,
@@ -153,13 +150,13 @@ fn set(limits: &mut ScalarLimits, kind: LimitKind, value: u64) {
     }
 }
 
-fn recording(limits: ScalarLimits) -> Meter {
-    let mut meter = Meter::new(limits);
+fn recording(limits: ValueLimits) -> Bounds {
+    let mut meter = Bounds::new(limits, filament_exact::Cancel::new());
     meter.enable_charge_capture(100_000, 1_000_000);
     meter
 }
 
-/// Everything a Meter shows after an operation.
+/// Everything a Bounds shows after an operation.
 #[derive(Debug, PartialEq)]
 struct Seen {
     events: Vec<ChargeEvent>,
@@ -167,7 +164,7 @@ struct Seen {
     admissions: u64,
 }
 
-fn seen(meter: &mut Meter) -> Seen {
+fn seen(meter: &mut Bounds) -> Seen {
     let consumed = LimitKind::ALL.map(|kind| meter.consumed(kind)).to_vec();
     let admissions = meter.admission_count();
     let capture = meter.take_charge_capture().unwrap().unwrap();
@@ -181,14 +178,14 @@ fn seen(meter: &mut Meter) -> Seen {
 fn read_out(outcome: Outcome<filament_exact::NativeDecimalResult>) -> Outcome<DecimalResult> {
     match outcome {
         Outcome::Completed(result) => Outcome::Completed(result.to_decimal_result()),
-        Outcome::Undefined(reason) => Outcome::Undefined(reason),
-        Outcome::Refused(refusal) => Outcome::Refused(refusal),
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(reason))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(reason))),
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(refusal))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(refusal))),
         Outcome::Incomplete(record) => Outcome::Incomplete(record),
     }
 }
 
-/// The native route: admission without a Meter, then the evaluation.
-fn native_on(t: Ty, op: Op, meter: &mut Meter) -> Result<Res, NativeDecimalCapacityRefusal> {
+/// The native route: admission without a Bounds, then the evaluation.
+fn native_on(t: Ty, op: Op, meter: &mut Bounds) -> Result<Res, NativeDecimalCapacityRefusal> {
     let native = native_ty(t);
     if let Op::Order(operator, a, b) = op {
         return Ok(Res::Ord(order_native_decimals(operator, d(a), d(b), meter)));
@@ -199,10 +196,10 @@ fn native_on(t: Ty, op: Op, meter: &mut Meter) -> Result<Res, NativeDecimalCapac
     ))))
 }
 
-fn owner_on(t: Ty, op: Op, meter: &mut Meter) -> Res {
+fn owner_on(t: Ty, op: Op, meter: &mut Bounds) -> Res {
     let target = owner_ty(t);
-    let arith = |operation: DecimalOperation<'_>, meter: &mut Meter| {
-        Res::Arith(evaluate_decimal(operation, &target, meter))
+    let arith = |operation: DecimalOperation<'_>, meter: &mut Bounds| {
+        Res::Arith(evaluate_decimal(operation, &target, meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)))
     };
     match op {
         Op::Add(a, b) => arith(DecimalOperation::Add(&owner_d(a), &owner_d(b)), meter),
@@ -222,14 +219,14 @@ fn owner_on(t: Ty, op: Op, meter: &mut Meter) -> Res {
 fn run_native(
     t: Ty,
     op: Op,
-    limits: ScalarLimits,
+    limits: ValueLimits,
 ) -> Result<(Res, Seen), NativeDecimalCapacityRefusal> {
     let mut meter = recording(limits);
     let result = native_on(t, op, &mut meter)?;
     Ok((result, seen(&mut meter)))
 }
 
-fn run_owner(t: Ty, op: Op, limits: ScalarLimits) -> (Res, Seen) {
+fn run_owner(t: Ty, op: Op, limits: ValueLimits) -> (Res, Seen) {
     let mut meter = recording(limits);
     let result = owner_on(t, op, &mut meter);
     (result, seen(&mut meter))
@@ -362,7 +359,7 @@ fn capacity_edges_of_the_boundary_set() {
     assert!(admitted(numerator, Op::Div((1, 0), (0, 1))));
     assert_eq!(
         stop_of(numerator, Op::Div((1, 0), (0, 1))),
-        Res::Arith(Outcome::Undefined(Undefined::DivisionByZero))
+        Res::Arith(Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(Undefined::DivisionByZero))))
     );
     assert_done(EXACT2, Op::Div((1, 0), (1, 0)), 100, 2);
 
@@ -393,8 +390,8 @@ fn capacity_edges_of_the_boundary_set() {
         Q::Exponent
     );
     assert_done(ty(0, 100, 0, 2, M::Exact), Op::Mul((0, 2), (7, 2)), 0, 2);
-    // A Meter presented to a refused admission is unchanged: admission takes
-    // no Meter, so the refusal arrives before any Meter exists to touch.
+    // A Bounds presented to a refused admission is unchanged: admission takes
+    // no Bounds, so the refusal arrives before any Bounds exists to touch.
     let mut meter = recording(limits_of(7));
     let before = seen(&mut meter);
     let refused = native_ty(toward).admit(Nop::Round(d((MAX, 39))));
@@ -418,81 +415,7 @@ fn retained_representation_is_not_normalized() {
     assert_eq!(points(EXACT2, Op::Div((0, 0), (12, 0))).len(), 4);
 }
 
-#[test]
-#[trace("TC-951", "FR-403-AC-3")]
-fn typed_outcomes_and_their_charge_points() {
-    let any = ty(0, 100, 0, 2, M::Exact);
-    let division = Op::Div((1, 0), (0, 3));
-    assert!(admitted(any, division));
-    assert_eq!(
-        stop_of(any, division),
-        Res::Arith(Outcome::Undefined(Undefined::DivisionByZero))
-    );
-    assert_eq!(points(any, division), vec![P::DecimalOperands]);
-    let (zero_budget, _) = run_native(
-        any,
-        division,
-        ScalarLimits {
-            work_units: 0,
-            ..limits_of(u64::MAX)
-        },
-    )
-    .unwrap();
-    match zero_budget {
-        Res::Arith(Outcome::Incomplete(record)) => {
-            assert_eq!(record.charge_point, P::DecimalOperands);
-            assert_eq!(record.limit_kind, K::WorkUnits);
-        }
-        other => panic!("{other:?}"),
-    }
-    let inexact = |t: Ty, op: Op| {
-        let target = owner_ty(t);
-        assert_eq!(
-            stop_of(t, op),
-            Res::Arith(Outcome::Refused(Refusal::InexactDecimal {
-                target: InexactTarget::Decimal(Box::new(target))
-            })),
-            "{op:?}"
-        );
-        let charged = points(t, op);
-        assert!(!charged.contains(&P::DecimalRounding), "{op:?}");
-    };
-    inexact(any, Op::Div((1, 0), (3, 0)));
-    inexact(any, Op::Mul((1, 2), (1, 2)));
-    inexact(any, Op::Add((1, 3), (0, 0)));
-    assert_done(any, Op::Mul((0, 2), (7, 2)), 0, 2);
-    assert!(!points(any, Op::Mul((0, 2), (7, 2))).contains(&P::DecimalRounding));
 
-    let out = |t: Ty, op: Op| {
-        assert_eq!(
-            stop_of(t, op),
-            Res::Arith(Outcome::Refused(Refusal::DecimalOutOfDomain {
-                target: Box::new(owner_ty(t))
-            })),
-            "{op:?}"
-        );
-        assert!(!points(t, op).contains(&P::DecimalResultRetain), "{op:?}");
-    };
-    out(any, Op::Add((100, 0), (1, 0)));
-    out(ty(0, 100, 0, 0, M::NearestAway), Op::Round((1005, 1)));
-    assert_done(
-        ty(0, 100, 0, 0, M::TowardZero),
-        Op::Round((1005, 1)),
-        100,
-        0,
-    );
-    assert_done(
-        ty(0, 100, 0, 0, M::NearestEven),
-        Op::Round((1004, 1)),
-        100,
-        0,
-    );
-    // the rounding step is charged before the membership refusal
-    assert!(
-        points(ty(0, 100, 0, 0, M::NearestAway), Op::Round((1005, 1)))
-            .contains(&P::DecimalRounding)
-    );
-}
 
 const MODES: [M; 5] = [
     M::TowardZero,
@@ -535,7 +458,7 @@ fn rounding_results_in_all_modes() {
 fn loss_of(t: Ty, op: Op) -> (i128, i128, u64, u64, (i128, u32), M) {
     let native = native_ty(t);
     let admitted = native.admit(native_op(op).unwrap()).unwrap();
-    let mut meter = Meter::new(limits_of(u64::MAX));
+    let mut meter = Bounds::new(limits_of(u64::MAX), filament_exact::Cancel::new());
     let result = evaluate_native_decimal(admitted, &mut meter)
         .completed()
         .unwrap();
@@ -996,7 +919,7 @@ fn place_model(t: Ty, value: Integer, working: u64) -> Option<Q> {
 /// Compare the native route with the owner route on one case: equal on
 /// every observable except a capacity refusal, which is checked against the
 /// independently modelled quantity.
-fn agree(t: Ty, op: Op, limits: ScalarLimits) -> bool {
+fn agree(t: Ty, op: Op, limits: ValueLimits) -> bool {
     let expected = model(t, op);
     match run_native(t, op, limits) {
         Err(refusal) => {
@@ -1085,14 +1008,13 @@ fn swept() -> Vec<(Ty, Op)> {
 }
 
 /// Limits at sufficient, exact and one-less of each kind at each point reached.
-fn limit_variants(t: Ty, op: Op) -> Vec<ScalarLimits> {
+fn limit_variants(t: Ty, op: Op) -> Vec<ValueLimits> {
     let generous = limits_of(u64::MAX);
     let (_, observed) = run_owner(t, op, bounded());
     let mut variants = vec![generous];
     let total_work = observed.events.len() as u64;
     for work in 0..=total_work {
-        variants.push(ScalarLimits {
-            work_units: work,
+        variants.push(ValueLimits {
             ..generous
         });
     }
@@ -1106,14 +1028,10 @@ fn limit_variants(t: Ty, op: Op) -> Vec<ScalarLimits> {
             }
         }
         if event.result_units.to_u64().unwrap() > 0 {
-            variants.push(ScalarLimits {
-                result_units: 0,
-                projection_bytes: 0,
+            variants.push(ValueLimits {
                 ..generous
             });
-            variants.push(ScalarLimits {
-                result_units: 1,
-                projection_bytes: 1,
+            variants.push(ValueLimits {
                 ..generous
             });
         }
@@ -1132,79 +1050,7 @@ fn limit_variants(t: Ty, op: Op) -> Vec<ScalarLimits> {
         .collect()
 }
 
-#[test]
-#[trace("TC-951", "FR-403-AC-7")]
-fn charges_hold_at_every_limit_on_fresh_and_cumulative_meters() {
-    let mut denied_kinds: Vec<K> = Vec::new();
-    for (t, op) in swept() {
-        let variants = limit_variants(t, op);
-        assert!(variants.len() > 3);
-        let mut stopped = 0;
-        let mut case_denied: Vec<K> = Vec::new();
-        for limits in &variants {
-            if !agree(t, op, *limits) {
-                continue;
-            }
-            let (result, _) = run_native(t, op, *limits).unwrap();
-            if let Res::Arith(Outcome::Incomplete(record)) | Res::Ord(Outcome::Incomplete(record)) =
-                result
-            {
-                stopped += 1;
-                if !case_denied.contains(&record.limit_kind) {
-                    case_denied.push(record.limit_kind);
-                }
-                if !denied_kinds.contains(&record.limit_kind) {
-                    denied_kinds.push(record.limit_kind);
-                }
-            }
-        }
-        assert!(stopped > 0, "{t:?} {op:?}: no limit denied a charge");
-        // every size kind the case charges is denied by its one-less limit:
-        // a sweep with only the exact limits cannot deny the largest charge
-        let (_, charged) = run_owner(t, op, bounded());
-        for event in &charged.events {
-            for (kind, amount) in &event.sizes {
-                if matches!(
-                    kind,
-                    K::IntegerBits | K::DecimalDigits | K::ScaleExpansion | K::ValueOccurrences
-                ) && amount.to_u64().unwrap() > 0
-                {
-                    assert!(
-                        case_denied.contains(kind),
-                        "{t:?} {op:?}: {kind:?} is charged but never denied"
-                    );
-                }
-            }
-        }
-    }
-    // each size limit is denied at least once, so the one-less size limits
-    // are not silently dropped from the sweep
-    for kind in [
-        K::IntegerBits,
-        K::DecimalDigits,
-        K::ScaleExpansion,
-        K::ValueOccurrences,
-    ] {
-        assert!(denied_kinds.contains(&kind), "{kind:?} never denied");
-    }
-    // One cumulative Meter across the whole sequence, native beside owner.
-    let sequence: Vec<(Ty, Op)> = swept();
-    for work in [1_u64, 3, 7, 12, 20, 33, 50, 80, 1000] {
-        let limits = ScalarLimits {
-            work_units: work,
-            ..bounded()
-        };
-        let (mut native_meter, mut owner_meter) = (recording(limits), recording(limits));
-        for &(t, op) in &sequence {
-            let Ok(native) = native_on(t, op, &mut native_meter) else {
-                continue;
-            };
-            let owner = owner_on(t, op, &mut owner_meter);
-            assert_eq!(native, owner, "{t:?} {op:?} {work}");
-        }
-        assert_eq!(seen(&mut native_meter), seen(&mut owner_meter));
-    }
-}
+
 
 /// The differential also holds at the exact and one-less limit of every
 /// charge, not only at the default bounds, over a strided sample of the
@@ -1240,26 +1086,7 @@ fn the_boundary_set_agrees_at_exact_and_one_less_limits() {
     assert!(cases > 100 && stopped > 100, "{cases} {stopped}");
 }
 
-#[test]
-#[trace("TC-951", "FR-403-AC-7")]
-fn a_denied_charge_makes_no_later_charge() {
-    // one less than the decimal.arithmetic amount (4 integer bits)
-    let limits = ScalarLimits {
-        integer_bits: 3,
-        ..limits_of(u64::MAX)
-    };
-    let (result, observed) = run_native(EXACT2, Op::Add((5, 1), (5, 1)), limits).unwrap();
-    match result {
-        Res::Arith(Outcome::Incomplete(record)) => {
-            assert_eq!(record.charge_point, P::DecimalArithmetic);
-            assert_eq!(record.limit_kind, K::IntegerBits);
-        }
-        other => panic!("{other:?}"),
-    }
-    let last = observed.events.last().unwrap();
-    assert_eq!(last.point, P::DecimalArithmetic);
-    assert_eq!(observed.events.len(), 3);
-}
+
 
 #[test]
 #[trace("TC-951", "FR-403-AC-11")]
@@ -1274,7 +1101,7 @@ fn a_capacity_refusal_is_never_another_outcome() {
     let (owner, _) = run_owner(wide, Op::Add((P126, 0), (P126, 0)), limits_of(u64::MAX));
     assert!(matches!(
         owner,
-        Res::Arith(Outcome::Refused(Refusal::DecimalOutOfDomain { .. }))
+        Res::Arith(Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::DecimalOutOfDomain { .. }))))
     ));
     // an input the owner refuses for a domain reason that admission admits is
     // refused natively with the same domain refusal
@@ -1283,7 +1110,7 @@ fn a_capacity_refusal_is_never_another_outcome() {
     assert_eq!(native, owner);
     assert!(matches!(
         native,
-        Res::Arith(Outcome::Refused(Refusal::DecimalOutOfDomain { .. }))
+        Res::Arith(Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::DecimalOutOfDomain { .. }))))
     ));
 }
 

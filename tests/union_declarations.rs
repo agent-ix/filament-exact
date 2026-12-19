@@ -9,9 +9,9 @@ use std::cmp::Ordering;
 use filament_exact::{
     compare_keys, evaluate_union, form, from_admitted_slots, plan_equality, planned_equality,
     union, CheckedInvariantCause, CollectionKind, CollectionType, Component, ConstructionCause,
-    ConstructionRefusal, Deferred, EffectiveId, FieldValue, Integer, Meter, NodeKey, ObjectId,
+    ConstructionRefusal, Deferred, EffectiveId, FieldValue, Integer, Bounds, NodeKey, ObjectId,
     ObjectReference, OptionValue, OriginalDeclarationKey, Outcome, PathSegment, Refusal,
-    ScalarLimits, UnionMember, UnionValue, UniverseId, Value, ValueType,
+    ValueLimits, UnionMember, UnionValue, UniverseId, Value, ValueType,
 };
 use ix_trace_rs::trace;
 
@@ -24,8 +24,8 @@ fn key(byte: u8) -> NodeKey {
     NodeKey::new("test", vec![PathSegment::Text(byte.to_string())], 0).unwrap()
 }
 
-fn meter() -> Meter {
-    Meter::new(ScalarLimits {
+fn meter() -> Bounds {
+    Bounds::new(ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
@@ -34,10 +34,7 @@ fn meter() -> Meter {
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
-    })
+    }, filament_exact::Cancel::new())
 }
 
 fn int(value: i64) -> FieldValue {
@@ -76,11 +73,11 @@ fn holding(payload: Value) -> Value {
 }
 
 fn pair_count(left: &Value, right: &Value) -> Integer {
-    plan_equality(left, right).unwrap().pair_events().clone()
+    plan_equality(left, right, &filament_exact::Bounds::new(filament_exact::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)).unwrap().pair_events().clone()
 }
 
 fn equal(left: &Value, right: &Value) -> bool {
-    planned_equality(left, right, &mut meter())
+    planned_equality(left, right, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
         .completed()
         .expect("equality completes")
 }
@@ -114,8 +111,8 @@ fn skipped_payload_slots_of_other_declarations_never_report_a_foreign_reference(
     assert!(!equal(&left, &right));
     let control = holding(rec(P, vec![reference(2)]));
     assert!(matches!(
-        planned_equality(&left, &control, &mut meter()),
-        Outcome::Refused(Refusal::ForeignReference { .. })
+        planned_equality(&left, &control, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)),
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::ForeignReference { .. })))
     ));
 }
 
@@ -151,18 +148,18 @@ fn union_payload_pair_inside_another_value_leaves_enclosing_counts() {
 #[test]
 fn unlike_union_pairings_stay_checked_invariant_faults() {
     let kind = |outcome: Outcome<bool>| match outcome {
-        Outcome::Refused(Refusal::CheckedInvariant { cause }) => cause,
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::CheckedInvariant { cause }))) => cause,
         other => panic!("expected a checked invariant, got {other:?}"),
     };
     let held = holding(p100());
     let bare = Value::Integer(Integer::from(1_i64));
     assert_eq!(
-        kind(planned_equality(&held, &bare, &mut meter())),
+        kind(planned_equality(&held, &bare, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))),
         CheckedInvariantCause::ValueKindMismatch
     );
     let two = UnionValue::from_admitted(member("Held"), vec![p100(), p100()]);
     assert_eq!(
-        kind(planned_equality(&held, &two, &mut meter())),
+        kind(planned_equality(&held, &two, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))),
         CheckedInvariantCause::ValueKindMismatch
     );
     let other_declaration = UnionValue::from_admitted(
@@ -170,7 +167,7 @@ fn unlike_union_pairings_stay_checked_invariant_faults() {
         vec![p100()],
     );
     assert_eq!(
-        kind(planned_equality(&held, &other_declaration, &mut meter())),
+        kind(planned_equality(&held, &other_declaration, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))),
         CheckedInvariantCause::ValueKindMismatch
     );
 }
@@ -213,7 +210,7 @@ fn unlike_unions_have_no_key_and_refuse_equality() {
     let held = holding(p100());
     assert_eq!(compare_keys(&held, &other_declaration), None);
     assert_eq!(
-        plan_equality(&held, &other_declaration),
+        plan_equality(&held, &other_declaration, &filament_exact::Bounds::new(filament_exact::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)),
         Err(Refusal::CheckedInvariant {
             cause: CheckedInvariantCause::ValueKindMismatch
         })
@@ -230,11 +227,7 @@ fn union_payload_key_order_sorts_set_and_keeps_ordered_set_supply_order() {
         vec![holding(c100()), holding(p100()), holding(c100())],
         vec![holding(p100()), holding(c100()), holding(p100())],
     ] {
-        let set = form(
-            &CollectionType::new(CollectionKind::Set, element.clone(), None),
-            supply.clone(),
-            &mut meter(),
-        )
+        let set = form(&CollectionType::new(CollectionKind::Set, element.clone(), None), supply.clone(), &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
         .completed()
         .expect("set forms");
         let Value::Collection(set) = set else {
@@ -253,11 +246,7 @@ fn union_payload_key_order_sorts_set_and_keeps_ordered_set_supply_order() {
             .collect();
         assert_eq!(order, vec![Some(key(P)), Some(key(C))]);
 
-        let ordered = form(
-            &CollectionType::new(CollectionKind::OrderedSet, element.clone(), None),
-            supply.clone(),
-            &mut meter(),
-        )
+        let ordered = form(&CollectionType::new(CollectionKind::OrderedSet, element.clone(), None), supply.clone(), &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
         .completed()
         .expect("ordered set forms");
         let Value::Collection(ordered) = ordered else {
@@ -298,9 +287,9 @@ fn admitted_union_keeps_a_descendant_payload_and_exact_paths_refuse_it() {
     let refused = evaluate_union(&shape, member("Held"), deferred(c100()), &mut meter());
     assert!(matches!(
         refused,
-        Ok(Outcome::Refused(Refusal::CheckedInvariant {
+        Ok(Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::CheckedInvariant {
             cause: CheckedInvariantCause::DeferredResultNotAdmitted
-        }))
+        }))))
     ));
     assert!(matches!(
         evaluate_union(&shape, member("Held"), deferred(p100()), &mut meter()),

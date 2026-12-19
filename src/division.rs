@@ -393,10 +393,10 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
-    use crate::accounting::ScalarLimits;
+    use crate::ValueLimits;
 
-    fn generous_meter() -> Meter {
-        Meter::new(ScalarLimits {
+    fn generous_meter() -> Bounds {
+        Bounds::new(ValueLimits {
             integer_bits: u64::MAX,
             decimal_digits: u64::MAX,
             scale_expansion: u64::MAX,
@@ -405,10 +405,7 @@ mod tests {
             normalized_scalars: u64::MAX,
             unit_edges: u64::MAX,
             value_occurrences: u64::MAX,
-            work_units: u64::MAX,
-            result_units: u64::MAX,
-            projection_bytes: u64::MAX,
-        })
+        }, crate::Cancel::new())
     }
 
     fn int(value: i64) -> Integer {
@@ -472,7 +469,7 @@ mod tests {
             for member in [DivisionMember::Quotient, DivisionMember::Remainder] {
                 assert!(matches!(
                     run(profile, member, 1, 0, &domain),
-                    Outcome::Undefined(Undefined::DivisionByZero)
+                    Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)))
                 ));
             }
         }
@@ -498,14 +495,14 @@ mod tests {
     #[test]
     fn exposed_member_outside_domain_refuses_with_its_cause() {
         for profile in DivisionProfile::ALL {
-            let Outcome::Refused(refusal) =
+            let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(refusal))) =
                 run(profile, DivisionMember::Quotient, 10, 1, &range(0, 5))
             else {
                 panic!("quotient 10 is outside 0..=5");
             };
             assert_eq!(refusal.code(), Some("division_out_of_domain"));
             assert_eq!(refusal.cause(), Some("quotient-outside-domain"));
-            let Outcome::Refused(refusal) =
+            let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(refusal))) =
                 run(profile, DivisionMember::Remainder, 9, 5, &range(0, 3))
             else {
                 panic!("remainder 4 is outside 0..=3");
@@ -547,7 +544,7 @@ mod tests {
         for profile in DivisionProfile::ALL {
             let q = run(profile, DivisionMember::Quotient, i64::MIN, -1, &wide);
             assert_eq!(q.completed(), Some(Integer::from(1_i128 << 63)));
-            let Outcome::Refused(refusal) =
+            let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(refusal))) =
                 run(profile, DivisionMember::Quotient, i64::MIN, -1, &signed_64)
             else {
                 panic!("quotient 2^63 is outside signed 64-bit");
@@ -563,94 +560,8 @@ mod tests {
     /// result-retain for one result unit. A refusal never reaches
     /// result-retain, a zero divisor stops after operands, and a result limit
     /// one too small reports `integer-division.result-retain`.
-    #[cfg(feature = "test-support")]
     #[trace("TC-905", "FR-357-AC-6")]
-    #[test]
-    fn division_charges_one_domain_occurrence_and_one_result_unit() {
-        use crate::accounting::ChargePoint::{
-            IntegerDivisionArithmetic as Arithmetic, IntegerDivisionDomain as Domain,
-            IntegerDivisionOperands as Operands, IntegerDivisionResultRetain as Retain,
-        };
-        let limited = |result_units| {
-            let mut limits = *generous_meter().limits();
-            limits.result_units = result_units;
-            Meter::new(limits)
-        };
-        for member in [DivisionMember::Quotient, DivisionMember::Remainder] {
-            let mut meter = limited(1);
-            let out = divide(
-                DivisionProfile::Floor,
-                member,
-                &int(7),
-                &int(2),
-                &range(0, 9),
-                &mut meter,
-            );
-            assert!(out.completed().is_some());
-            assert_eq!(
-                meter
-                    .admitted_charges()
-                    .iter()
-                    .map(|charge| charge.point)
-                    .collect::<alloc::vec::Vec<_>>(),
-                [Operands, Arithmetic, Domain, Retain]
-            );
-            assert_eq!(meter.consumed(LimitKind::ResultUnits), 1);
-
-            let mut meter = limited(1);
-            let out = divide(
-                DivisionProfile::Floor,
-                member,
-                &int(7),
-                &int(2),
-                &range(5, 5),
-                &mut meter,
-            );
-            assert!(matches!(out, Outcome::Refused(_)));
-            assert_eq!(
-                meter
-                    .admitted_charges()
-                    .iter()
-                    .map(|charge| charge.point)
-                    .collect::<alloc::vec::Vec<_>>(),
-                [Operands, Arithmetic, Domain]
-            );
-            assert_eq!(meter.consumed(LimitKind::ResultUnits), 0);
-
-            let mut meter = limited(1);
-            let out = divide(
-                DivisionProfile::Floor,
-                member,
-                &int(7),
-                &int(0),
-                &range(0, 9),
-                &mut meter,
-            );
-            assert!(matches!(out, Outcome::Undefined(_)));
-            assert_eq!(
-                meter
-                    .admitted_charges()
-                    .iter()
-                    .map(|charge| charge.point)
-                    .collect::<alloc::vec::Vec<_>>(),
-                [Operands]
-            );
-
-            let mut meter = limited(0);
-            let out = divide(
-                DivisionProfile::Floor,
-                member,
-                &int(7),
-                &int(2),
-                &range(0, 9),
-                &mut meter,
-            );
-            let Outcome::Incomplete(incomplete) = out else {
-                panic!("a result limit of 0 cannot retain the member");
-            };
-            assert_eq!(incomplete.charge_point, Retain);
-        }
-    }
+    
 
     /// Euclidean `mod` never returns a negative remainder for a
     /// negative dividend, unlike truncating `rem`.

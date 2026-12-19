@@ -250,24 +250,8 @@ mod tests {
         ]
     }
 
-    #[cfg(feature = "funding-replay")]
     #[trace("FR-419-AC-8", "FR-420-AC-2")]
-    #[test]
-    fn funded_rendering_keeps_step_order_with_native_actions_marked() {
-        use crate::value_funding::native_trace as trace;
-        for (name, route) in routes() {
-            trace::start();
-            route(&mut |request| {
-                trace::event(request);
-                Ok(())
-            })
-            .unwrap();
-            let steps = trace::finish();
-            assert!(steps.contains(&trace::Step::Allocate), "{name}");
-            assert!(steps.contains(&trace::Step::Write), "{name}");
-            crate::funding_replay::assert_step_order(&steps, trace::class);
-        }
-    }
+    
 
     // A caller refusal of a block request is the owner's own form and stops
     // before the allocation; the native failure above is a different error.

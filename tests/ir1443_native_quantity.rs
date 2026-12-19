@@ -255,7 +255,7 @@ fn same_fn(_: fn(&CarriedQuantityType, B) -> Built) {}
 #[test]
 #[trace("TC-946", "FR-398-AC-7")]
 fn the_constructor_is_meter_free_copy_unit_free_and_allocation_free() {
-    // A Meter-free function pointer; no unit in the result.
+    // A Bounds-free function pointer; no unit in the result.
     same_fn(NativeQuantity::from_bindings);
     fn copy<T: Copy>() {}
     copy::<NativeQuantity>();

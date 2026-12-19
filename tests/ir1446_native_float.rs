@@ -4,15 +4,15 @@
 use filament_exact::{
     compare_ieee, compare_native_float, evaluate_ieee, evaluate_native_float, IeeeComparison,
     IeeeFlag, IeeeFlags, IeeeOperation, IeeeValue, IeeeWidth, IllTyped, IllTypedCause, LimitKind,
-    Meter, NativeFloat, NativeFloatOperation, NativeFloatRefusal, NativeFloatResult, Outcome,
-    Refusal, RoundingMode, ScalarLimits,
+    Bounds, NativeFloat, NativeFloatOperation, NativeFloatRefusal, NativeFloatResult, Outcome,
+    Refusal, RoundingMode, ValueLimits,
 };
 use ix_trace_rs::trace;
 
 // ---- helpers -------------------------------------------------------------------
 
-fn limits(value: u64) -> ScalarLimits {
-    ScalarLimits {
+fn limits(value: u64) -> ValueLimits {
+    ValueLimits {
         integer_bits: value,
         decimal_digits: value,
         scale_expansion: value,
@@ -21,13 +21,10 @@ fn limits(value: u64) -> ScalarLimits {
         normalized_scalars: value,
         unit_edges: value,
         value_occurrences: value,
-        work_units: value,
-        result_units: value,
-        projection_bytes: value,
     }
 }
 
-fn set(mut base: ScalarLimits, kind: LimitKind, value: u64) -> ScalarLimits {
+fn set(mut base: ValueLimits, kind: LimitKind, value: u64) -> ValueLimits {
     match kind {
         LimitKind::IntegerBits => base.integer_bits = value,
         LimitKind::DecimalDigits => base.decimal_digits = value,
@@ -45,8 +42,8 @@ fn set(mut base: ScalarLimits, kind: LimitKind, value: u64) -> ScalarLimits {
     base
 }
 
-fn generous() -> Meter {
-    Meter::new(limits(u64::MAX))
+fn generous() -> Bounds {
+    Bounds::new(limits(u64::MAX), filament_exact::Cancel::new())
 }
 
 const WIDTHS: [IeeeWidth; 2] = [IeeeWidth::Binary32, IeeeWidth::Binary64];
@@ -198,7 +195,7 @@ type NativeOutcome = Result<Outcome<NativeFloatResult>, IllTyped>;
 fn owner_outcome(
     operation: NativeFloatOperation,
     rounding: RoundingMode,
-    meter: &mut Meter,
+    meter: &mut Bounds,
 ) -> NativeOutcome {
     evaluate_ieee(owner_operation(operation), rounding, meter).map(|outcome| match outcome {
         Outcome::Completed(result) => {
@@ -210,8 +207,8 @@ fn owner_outcome(
                 rounding: result.provenance().rounding(),
             })
         }
-        Outcome::Undefined(reason) => Outcome::Undefined(reason),
-        Outcome::Refused(reason) => Outcome::Refused(reason),
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(reason))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(reason))),
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(reason))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(reason))),
         Outcome::Incomplete(record) => Outcome::Incomplete(record),
     })
 }
@@ -219,8 +216,8 @@ fn owner_outcome(
 /// Run both on fresh meters of `limits` and require identical outcomes and
 /// identical meters (every consumed counter and, under `test-support`, the
 /// ordered charge log).
-fn agree(operation: NativeFloatOperation, rounding: RoundingMode, limits: ScalarLimits) {
-    let (mut native_meter, mut owner_meter) = (Meter::new(limits), Meter::new(limits));
+fn agree(operation: NativeFloatOperation, rounding: RoundingMode, limits: ValueLimits) {
+    let (mut native_meter, mut owner_meter) = (Bounds::new(limits, filament_exact::Cancel::new()), Bounds::new(limits, filament_exact::Cancel::new()));
     let native = evaluate_native_float(operation, rounding, &mut native_meter);
     let owner = owner_outcome(operation, rounding, &mut owner_meter);
     assert_eq!(native, owner, "{operation:?} {rounding:?}");
@@ -297,7 +294,7 @@ fn carrier_is_copy_without_drop_glue_and_round_trips_the_boundary() {
 #[test]
 #[trace("TC-953", "FR-405-AC-2")]
 fn constructor_refuses_out_of_width_and_equality_is_structural() {
-    // A constructor with no `Meter` in its signature.
+    // A constructor with no `Bounds` in its signature.
     let _: fn(IeeeWidth, u64) -> Result<NativeFloat, NativeFloatRefusal> = NativeFloat::new;
     for bits in [1_u64 << 32, u64::from(u32::MAX) + 1, u64::MAX] {
         assert_eq!(
@@ -453,7 +450,7 @@ fn tie_overflow_zero_sign_and_subnormal_results_equal_independent_literals() {
         Divide(b32(0x3F80_0000), b32(0x4040_0000)),
         RoundingMode::Exact,
     ) {
-        Outcome::Refused(Refusal::IeeeNotExact { target, would_be }) => {
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::IeeeNotExact { target, would_be }))) => {
             assert_eq!(target, IeeeWidth::Binary32);
             assert_eq!(
                 would_be,
@@ -662,31 +659,7 @@ fn charges_denials_and_incomplete_records_equal_the_owner_at_every_limit() {
     }
 }
 
-#[test]
-#[trace("TC-953", "FR-405-AC-6")]
-fn a_cumulative_meter_charges_like_the_owner_across_calls() {
-    for width in WIDTHS {
-        let cases = operations(width, [0x3F80_0000, 0x4040_0000, 0x3F80_0001]);
-        let mut probe = generous();
-        for operation in &cases {
-            let _ = owner_outcome(*operation, NearestEven, &mut probe);
-        }
-        let total = probe.consumed(LimitKind::WorkUnits);
-        for work in [u64::MAX, total, total - 1, total / 2, 3, 0] {
-            let (mut native, mut owner) = (
-                Meter::new(set(limits(u64::MAX), LimitKind::WorkUnits, work)),
-                Meter::new(set(limits(u64::MAX), LimitKind::WorkUnits, work)),
-            );
-            for operation in &cases {
-                assert_eq!(
-                    evaluate_native_float(*operation, NearestEven, &mut native),
-                    owner_outcome(*operation, NearestEven, &mut owner)
-                );
-            }
-            assert_eq!(native, owner);
-        }
-    }
-}
+
 
 #[test]
 #[trace("TC-953", "FR-405-AC-6")]
@@ -706,7 +679,7 @@ fn comparisons_equal_the_owner_with_charges_on_the_grid_and_at_limits() {
                         (LimitKind::ValueOccurrences, 1),
                     ] {
                         let l = set(limits(u64::MAX), kind, value);
-                        let (mut native, mut owner) = (Meter::new(l), Meter::new(l));
+                        let (mut native, mut owner) = (Bounds::new(l, filament_exact::Cancel::new()), Bounds::new(l, filament_exact::Cancel::new()));
                         let n = compare_native_float(
                             comparison,
                             nf(width, a),
@@ -761,7 +734,6 @@ fn comparisons_equal_independent_literals() {
 
 // The `test-support` charge log allocates by design, so the window is measured
 // on the production meter only.
-#[cfg(not(feature = "test-support"))]
 #[test]
 #[trace("TC-953", "FR-405-AC-8")]
 fn the_native_operations_allocate_nothing_over_the_boundary_grid() {

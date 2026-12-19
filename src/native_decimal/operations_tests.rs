@@ -11,7 +11,7 @@ use super::reference::{
     decide, euclid_gcd, native_decision, order_ref, ref_op, ref_type, Decision, RefLoss,
 };
 use super::*;
-use crate::accounting::{Meter, ScalarLimits};
+use crate::accounting::{Bounds, ValueLimits};
 use crate::decimal::{
     evaluate_decimal, power_of_ten_bits as owner_bits, DecimalLoss, DecimalOperation,
     DecimalRepresentation, DecimalResult,
@@ -82,8 +82,8 @@ fn owner_decimal(pair: (i128, u32)) -> Decimal {
     Decimal::new(Integer::from(pair.0), pair.1)
 }
 
-fn bounded() -> ScalarLimits {
-    ScalarLimits {
+fn bounded() -> ValueLimits {
+    ValueLimits {
         integer_bits: 100_000,
         decimal_digits: 100_000,
         scale_expansion: 4096,
@@ -92,9 +92,6 @@ fn bounded() -> ScalarLimits {
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
     }
 }
 
@@ -118,7 +115,7 @@ fn owner_outcome(ty: &NativeDecimalType, op: NativeDecimalOperation) -> Outcome<
         (NativeDecimalOperation::Negate(_), _) => DecimalOperation::Negate(first),
         _ => DecimalOperation::Round(first),
     };
-    evaluate_decimal(operation, &target, &mut Meter::new(bounded()))
+    evaluate_decimal(operation, &target, &mut Bounds::new(bounded(), crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
 }
 
 fn owner_loss(loss: RefLoss, scale: u32) -> DecimalLoss {
@@ -170,15 +167,15 @@ fn bind(ty: &NativeDecimalType, op: NativeDecimalOperation) -> bool {
     match reference {
         Decision::Capacity(_) => unreachable!("handled above"),
         Decision::DivisionByZero => {
-            assert_eq!(owner, Outcome::Undefined(Undefined::DivisionByZero));
+            assert_eq!(owner, Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero))));
         }
         Decision::Inexact => {
-            assert_eq!(owner, Outcome::Refused(ty.to_decimal_type().inexact()));
+            assert_eq!(owner, Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(ty.to_decimal_type().inexact()))));
         }
         Decision::OutOfDomain => {
             assert!(matches!(
                 owner,
-                Outcome::Refused(Refusal::DecimalOutOfDomain { .. })
+                Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(Refusal::DecimalOutOfDomain { .. })))
             ));
         }
         Decision::Completed {
