@@ -226,7 +226,8 @@ pub use collection::{
 pub use collection::{form_collection_v2, form_grouped_v2, form_v2};
 pub use comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 pub use decimal::{
-    compare_shifted, decimal_to_rational_v2_with_funding, decimal_type_contains_v2_with_funding,
+    compare_shifted, decimal_to_rational_unretained_v2_with_funding,
+    decimal_to_rational_v2_with_funding, decimal_type_contains_v2_with_funding,
     evaluate_decimal, evaluate_decimal_v2, evaluate_decimal_with_funding,
     integer_to_decimal_unretained_v2_with_funding, integer_to_decimal_v2_with_funding,
     power_of_ten_bits, power_of_ten_bits_with_funding,

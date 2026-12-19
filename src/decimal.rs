@@ -869,6 +869,42 @@ fn integer_to_decimal_with<E>(
 pub fn decimal_to_rational_v2_with_funding<E>(
     value: &Decimal,
     cursor: &mut Cursor<'_>,
+    pending_for: impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<Rational>, crate::V2Funded<E, DecimalV2Error>> {
+    decimal_to_rational_with(value, true, cursor, pending_for, before)
+}
+
+/// [`decimal_to_rational_v2_with_funding`] without the result retention: the
+/// same census, size gate, power of ten and normalization, and the same
+/// refusals, but the chain ends at the normalization's last grant and no
+/// result unit is consumed (R = 0). It is a child of an Equality, which owns
+/// the one R = 1 comparison result and retains it once, at the ordinal the
+/// cursor is then pending at.
+///
+/// Ordinals: the retaining route's retention grant sits at the cursor's
+/// pending ordinal after the normalization, so on completion this route leaves
+/// the cursor exactly one ordinal before where the retaining one ends.
+#[doc(hidden)]
+#[implements("FR-418-AC-2", "FR-418-AC-4")]
+#[allow(clippy::result_large_err)]
+pub fn decimal_to_rational_unretained_v2_with_funding<E>(
+    value: &Decimal,
+    cursor: &mut Cursor<'_>,
+    pending_for: impl FnMut(u64) -> EventDescriptor,
+    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
+) -> Result<Outcome<Rational>, crate::V2Funded<E, DecimalV2Error>> {
+    decimal_to_rational_with(value, false, cursor, pending_for, before)
+}
+
+/// The chain of both Decimal-to-Rational entries: census, the one size gate,
+/// the power of ten, the normalization, then the retention grant when
+/// `retain`.
+#[allow(clippy::result_large_err)]
+fn decimal_to_rational_with<E>(
+    value: &Decimal,
+    retain: bool,
+    cursor: &mut Cursor<'_>,
     mut pending_for: impl FnMut(u64) -> EventDescriptor,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<Rational>, crate::V2Funded<E, DecimalV2Error>> {
@@ -922,18 +958,22 @@ pub fn decimal_to_rational_v2_with_funding<E>(
         .stream_ordinal
         .checked_add(grants)
         .ok_or_else(|| crate::V2Funded::Accounting(DecimalV2Error::SizeOverflow))?;
-    let retention = EventDescriptor {
-        kind: EventKind::ResultRetention,
-        stream_ordinal: retention_ordinal,
-        phase_block: None,
-        locus: cursor.pending().locus.clone(),
+    let next_pending = if retain {
+        EventDescriptor {
+            kind: EventKind::ResultRetention,
+            stream_ordinal: retention_ordinal,
+            phase_block: None,
+            locus: cursor.pending().locus.clone(),
+        }
+    } else {
+        pending_for(retention_ordinal)
     };
     let normalized = crate::normalize_rational_unretained_v2_with_funding(
         coefficient,
         &denominator,
         None,
         cursor,
-        retention,
+        next_pending,
         before,
     )
     .map_err(decimal_seam(DecimalV2Error::RationalNormalization))?;
@@ -942,7 +982,9 @@ pub fn decimal_to_rational_v2_with_funding<E>(
         Outcome::Completed(value) => value,
         other => return Ok(other),
     };
-    decimal_grant(cursor, &mut pending_for, 1, alloc::vec![])?;
+    if retain {
+        decimal_grant(cursor, &mut pending_for, 1, alloc::vec![])?;
+    }
     Ok(Outcome::Completed(value))
 }
 
