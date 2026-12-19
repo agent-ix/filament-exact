@@ -164,6 +164,7 @@ fn composite_copies_preserve_parts_and_stop_at_every_budget_denial() {
         core::mem::size_of_val(compound_terms),
         compound_terms[0].1.copy_footprint().bytes,
         compound_terms[1].1.copy_footprint().bytes,
+        crate::StorageBox::<Vec<(NodeKey, Integer)>>::allocation_bytes().unwrap(),
     ]
     .into_iter()
     .filter(|bytes| *bytes > 0)

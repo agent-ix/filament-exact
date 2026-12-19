@@ -2667,8 +2667,8 @@ mod tests {
         );
         assert_eq!(budget.requests, [requested]);
         assert_eq!(
-            budget.work, 5,
-            "one work unit per actual canonical u32 copy limb"
+            budget.work, 1,
+            "the native allocation failed before any limb-copy poll"
         );
         assert_eq!(source.to_string(), source_value);
     }
