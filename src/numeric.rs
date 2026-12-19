@@ -288,7 +288,7 @@ pub fn evaluate_integer_arithmetic(
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-17")]
-fn integer_arithmetic<E>(
+pub(crate) fn integer_arithmetic<E>(
     operation: IntegerArithmetic<'_>,
     bound: Option<&IntegerInterval>,
     bounds: &Bounds,

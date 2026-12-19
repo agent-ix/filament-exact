@@ -302,7 +302,7 @@ impl Decimal {
 
     /// Canonical mathematical representation.
     #[implements("FR-418-AC-8")]
-    pub(crate) fn normalized(&self) -> &DecimalRepresentation {
+    pub fn normalized(&self) -> &DecimalRepresentation {
         &self.normalized
     }
 
