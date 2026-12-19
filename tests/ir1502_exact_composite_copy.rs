@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Focused budgeted-copy controls for exact composite values (FR-390-AC-10).
 
-use filament_exact::{Decimal, DecimalRepresentation, Integer, IntegerDecimalBudget, IntegerReserveError, NodeKey, PathSegment, Quantity, Rational, Reservation, ReservationDenied, UnitId};
+use filament_exact::{
+    Decimal, DecimalRepresentation, Integer, IntegerDecimalBudget, IntegerReserveError, NodeKey,
+    PathSegment, Quantity, Rational, Reservation, ReservationDenied, UnitId,
+};
 use ix_trace_rs::trace;
 
 #[derive(Default)]
@@ -22,12 +25,9 @@ impl Reservation for Budget {
             Ok(())
         }
     }
-}
-
-impl IntegerDecimalBudget for Budget {
-    fn work(&mut self, units: u64) -> Result<(), ReservationDenied> {
+    fn poll(&mut self) -> Result<(), ReservationDenied> {
         let request = self.work.len();
-        self.work.push(units);
+        self.work.push(1);
         if self.deny_work_at == Some(request) {
             Err(ReservationDenied)
         } else {
@@ -35,6 +35,8 @@ impl IntegerDecimalBudget for Budget {
         }
     }
 }
+
+impl IntegerDecimalBudget for Budget {}
 
 fn integer(value: &str) -> Integer {
     value.parse().expect("valid integer")

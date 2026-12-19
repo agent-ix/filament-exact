@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Caller-funded original NodeKey and EffectiveId rendering (FR-420).
-use filament_exact::funding_replay::{
-    assert_deny_each, assert_limit_sweep, record_all_permit, Gate,
+use filament_exact::{
+    EffectiveId, NodeKey, OriginalDeclarationKey, PathSegment, ValueFundingError,
+    ValueFundingRequest,
 };
-use filament_exact::{EffectiveId, NodeKey, OriginalDeclarationKey, PathSegment, ValueFundingError, ValueFundingRequest};
 use ix_trace_rs::trace;
 
 type Funded = Result<String, ValueFundingError<usize>>;
@@ -44,7 +44,8 @@ fn owners() -> EffectiveId {
     EffectiveId::new(Some(member), OriginalDeclarationKey::new("päck", "leaf\n"))
 }
 
-type Owner = Box<dyn Fn(&mut Gate<'_, ValueFundingRequest>) -> Funded>;
+type Gate<'a> = dyn FnMut(ValueFundingRequest) -> Result<(), usize> + 'a;
+type Owner = Box<dyn Fn(&mut Gate<'_>) -> Funded>;
 
 /// Every funded route with its ordinary rendering.
 fn routes() -> Vec<(&'static str, String, Owner)> {
@@ -77,13 +78,13 @@ fn routes() -> Vec<(&'static str, String, Owner)> {
 #[test]
 fn all_permit_bytes_equal_ordinary_rendering() {
     for (name, expected, owner) in routes() {
-        let recording = record_all_permit(|gate| owner(gate));
-        assert_eq!(
-            recording.outcome.as_deref(),
-            Ok(expected.as_str()),
-            "{name}"
-        );
-        assert!(!recording.events.is_empty());
+        let mut events = Vec::new();
+        let outcome = owner(&mut |request| {
+            events.push(request);
+            Ok(())
+        });
+        assert_eq!(outcome.as_deref(), Ok(expected.as_str()), "{name}");
+        assert!(!events.is_empty());
     }
     assert!(nested().to_string().contains("node("));
     assert!(format!("{:?}", nested()).starts_with("NodeKey("));
@@ -93,50 +94,44 @@ fn all_permit_bytes_equal_ordinary_rendering() {
 #[test]
 fn each_denied_event_returns_the_original_error_with_no_later_request() {
     for (name, _, owner) in routes() {
-        let all = assert_deny_each(|gate| owner(gate), ValueFundingError::Policy);
+        let mut events = Vec::new();
+        owner(&mut |request| {
+            events.push(request);
+            Ok(())
+        })
+        .unwrap();
         assert!(
-            all.events
+            events
                 .iter()
                 .any(|event| matches!(event, ValueFundingRequest::Reserve { .. })),
-            "{name} grows its output or worklist"
+            "{name}"
         );
+        for denied in 0..events.len() {
+            let mut seen = Vec::new();
+            let stopped = owner(&mut |request| {
+                seen.push(request);
+                if seen.len() == denied + 1 {
+                    Err(denied)
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(stopped, Err(ValueFundingError::Policy(denied)));
+            assert_eq!(seen, events[..=denied]);
+        }
     }
 }
-
-fn total(events: &[ValueFundingRequest], pick: fn(&ValueFundingRequest) -> u64) -> u64 {
-    events.iter().map(pick).sum()
-}
-
-fn work_units(request: &ValueFundingRequest) -> u64 {
-    match request {
-        ValueFundingRequest::Work { units } => *units,
-        _ => 0,
-    }
-}
-
-fn initialized(request: &ValueFundingRequest) -> u64 {
-    match request {
-        ValueFundingRequest::InitializePayload {
-            initialized_bytes, ..
-        } => *initialized_bytes as u64,
-        _ => 0,
-    }
-}
-
-fn reserved(request: &ValueFundingRequest) -> u64 {
-    match request {
-        ValueFundingRequest::Reserve { bytes } => *bytes as u64,
-        _ => 0,
-    }
-}
-
-
 
 #[trace("FR-420-AC-3")]
 #[test]
 fn cancellation_at_a_real_prefix_returns_the_caller_error_and_keeps_the_prefix() {
     for (_, _, owner) in routes() {
-        let events = record_all_permit(|gate| owner(gate)).events;
+        let mut events = Vec::new();
+        owner(&mut |request| {
+            events.push(request);
+            Ok(())
+        })
+        .unwrap();
         for stop in [1, events.len() / 2, events.len() - 1] {
             let mut seen = Vec::new();
             let result = owner(&mut |request| {
@@ -171,7 +166,12 @@ fn deep_nesting_renders_funded_and_ordinary_without_recursion() {
 #[test]
 fn a_denied_block_request_prevents_its_native_allocation() {
     for (name, _, owner) in routes() {
-        let events = record_all_permit(|gate| owner(gate)).events;
+        let mut events = Vec::new();
+        owner(&mut |request| {
+            events.push(request);
+            Ok(())
+        })
+        .unwrap();
         let blocks = |events: &[ValueFundingRequest]| {
             events
                 .iter()

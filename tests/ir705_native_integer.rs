@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Public admitted native operations against independent BigInt and real meters.
-use filament_exact::{evaluate_integer_arithmetic, evaluate_native_integer_arithmetic as native, evaluate_native_integer_non_division, evaluate_native_integer_ordering, order_numbers, retain_boolean, retain_boolean_with_funding, AdmittedNativeIntegerOperation, Cancel, CancelCause, DivisionMember, DivisionProfile, Integer, IntegerArithmetic, IntegerInterval, LimitKind, Bounds, NativeInteger as N, NativeIntegerAdmissionError as Error, NativeIntegerEndpoint, NativeIntegerInterval as Range, NativeIntegerOperandPosition, NativeIntegerOperands as Args, NativeIntegerOperation as Op, NativeIntegerOperationKind as Kind, NativeIntegerPlan as Plan, OrderedOperands, OrderingOperator, Outcome, Refusal, ValueLimits};
+use filament_exact::{
+    evaluate_integer_arithmetic, evaluate_native_integer_arithmetic as native,
+    evaluate_native_integer_non_division, evaluate_native_integer_ordering, order_numbers,
+    retain_boolean, retain_boolean_with_funding, AdmittedNativeIntegerOperation, Bounds, Cancel,
+    CancelCause, DivisionMember, DivisionProfile, Integer, IntegerArithmetic, IntegerInterval,
+    LimitKind, NativeInteger as N, NativeIntegerAdmissionError as Error, NativeIntegerEndpoint,
+    NativeIntegerInterval as Range, NativeIntegerOperandPosition, NativeIntegerOperands as Args,
+    NativeIntegerOperation as Op, NativeIntegerOperationKind as Kind, NativeIntegerPlan as Plan,
+    OrderedOperands, OrderingOperator, Outcome, Refusal, ValueLimits,
+};
 use ix_trace_rs::trace;
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
@@ -27,10 +36,6 @@ fn limits() -> ValueLimits {
         value_occurrences: u64::MAX,
     }
 }
-
-
-
-
 
 #[test]
 #[trace("FR-384-AC-1")]
@@ -116,13 +121,26 @@ fn general(
             unreachable!("the arithmetic tests cover the four arithmetic kinds")
         }
     };
-    evaluate_integer_arithmetic(op, bound.as_ref(), meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
+    evaluate_integer_arithmetic(
+        op,
+        bound.as_ref(),
+        meter,
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+    )
 }
 fn abstract_outcome(value: Outcome<N>) -> Outcome<Integer> {
     match value {
         Outcome::Completed(v) => Outcome::Completed(v.to_integer()),
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))),
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))),
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(v),
+        )) => Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(v),
+        )),
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(v),
+        )) => Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(v),
+        )),
         Outcome::Stopped(v) => Outcome::Stopped(v),
     }
 }
@@ -401,7 +419,6 @@ fn multiply_capacity_checks_whole_signed32_domains_independently_of_results() {
         abstract_outcome(native(admitted(Kind::Multiply, -1, 1, domain), &mut actual)),
         general(Kind::Multiply, -1, 1, domain, &mut expected)
     );
-    
 }
 
 fn formula_meter(
@@ -409,56 +426,58 @@ fn formula_meter(
     a: i128,
     b: i128,
     bound: Option<Range>,
-    meter: &mut Bounds,
+    bounds: &mut Bounds,
 ) -> Outcome<Integer> {
     let a_big = BigInt::from(a);
     let b_big = BigInt::from(b);
-    let abits = a_big.bits().max(1);
-    let bbits = if kind == Kind::Negate {
+    let result = oracle(kind, &a_big, &b_big);
+    let operand_bits = a_big.bits().max(1).max(if kind == Kind::Negate {
         0
     } else {
         b_big.bits().max(1)
-    };
-    let result = oracle(kind, &a_big, &b_big);
-    let schedule = [
-        Charge::new(ChargePoint::IntegerArithmeticOperands)
-            .size(LimitKind::IntegerBits, abits.max(bbits))
-            .size(
-                LimitKind::ValueOccurrences,
-                if kind == Kind::Negate { 1 } else { 2 },
-            ),
-        Charge::new(ChargePoint::IntegerArithmeticArithmetic).size(
+    });
+    let result_bits = result.bits().max(1);
+    for (limit, needed, bound) in [
+        (
             LimitKind::IntegerBits,
-            match kind {
-                Kind::Add | Kind::Subtract => abits.max(bbits) + 1,
-                Kind::Multiply => abits + bbits,
-                Kind::Negate => abits,
-                Kind::Divide | Kind::Modulo => {
-                    unreachable!("the arithmetic tests cover the four arithmetic kinds")
-                }
-            },
+            operand_bits,
+            bounds.limits().integer_bits,
         ),
-        Charge::new(ChargePoint::IntegerArithmeticResultRetain).results(1),
-    ];
-    for (index, charge) in schedule.into_iter().enumerate() {
-        if index == 2 {
-            if let Some(domain) = bound {
-                if result < BigInt::from(domain.lower()) || result > BigInt::from(domain.upper()) {
-                    return Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::IntegerOutOfDomain {
-                        target: Box::new(
-                            IntegerInterval::new(
-                                Integer::from(domain.lower()),
-                                Integer::from(domain.upper()),
-                            )
-                            .unwrap(),
-                        ),
-                    })));
-                }
-            }
+        (
+            LimitKind::ValueOccurrences,
+            1,
+            bounds.limits().value_occurrences,
+        ),
+    ] {
+        if needed > bound {
+            return Outcome::Stopped(filament_exact::Stop::ValueLimit {
+                limit,
+                needed: filament_exact::Needed::Exact(needed),
+                bound,
+            });
         }
-        if let Err(record) = meter.charge(charge) {
-            return Outcome::Stopped(record);
+    }
+    if let Some(domain) = bound {
+        if result < BigInt::from(domain.lower()) || result > BigInt::from(domain.upper()) {
+            return Outcome::Stopped(filament_exact::Stop::Semantic(
+                filament_exact::SemanticStop::Refused(Refusal::IntegerOutOfDomain {
+                    target: Box::new(
+                        IntegerInterval::new(
+                            Integer::from(domain.lower()),
+                            Integer::from(domain.upper()),
+                        )
+                        .unwrap(),
+                    ),
+                }),
+            ));
         }
+    }
+    if result_bits > bounds.limits().integer_bits {
+        return Outcome::Stopped(filament_exact::Stop::ValueLimit {
+            limit: LimitKind::IntegerBits,
+            needed: filament_exact::Needed::Exact(result_bits),
+            bound: bounds.limits().integer_bits,
+        });
     }
     Outcome::Completed(Integer::from_big(result))
 }
@@ -498,10 +517,6 @@ fn fresh_and_cumulative_meters_match_formulas_and_general_exact_calls() {
         }
     }
 }
-
-
-
-
 
 #[test]
 #[trace("FR-384-AC-4")]

@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Public caller-funded value operation contracts (FR-418).
 
-use filament_exact::{compare_keys, compare_keys_with_funding, from_admitted_map, Cancel, CancelCause, CardinalityBound, Decimal, DecimalType, FloatType, IeeeValue, IeeeWidth, Integer, IntegerInterval, MapType, Rational, RoundingMode, ValueLimits, Value, ValueFundingError, ValueFundingRequest, ValueType};
+use filament_exact::{
+    compare_keys, compare_keys_with_funding, from_admitted_map, Cancel, CancelCause,
+    CardinalityBound, Decimal, DecimalType, FloatType, IeeeValue, IeeeWidth, Integer,
+    IntegerInterval, MapType, Rational, RoundingMode, Value, ValueFundingError,
+    ValueFundingRequest, ValueLimits, ValueType,
+};
 use ix_trace_rs::trace;
 use std::cmp::Ordering;
 
@@ -15,6 +20,20 @@ fn map(values: ValueType, entries: Vec<(Value, Value)>) -> Value {
     from_admitted_map(
         MapType::new(ValueType::String, values, None).unwrap(),
         entries,
+        &filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            filament_exact::Cancel::new(),
+        ),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
     )
     .unwrap()
 }
@@ -63,9 +82,41 @@ fn funded_keys_preserve_nested_map_and_float_relations() {
     let negative = from_admitted_map(
         float_type.clone(),
         vec![(Value::Float(IeeeValue::binary64(1 << 63)), integer(1))],
+        &filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            filament_exact::Cancel::new(),
+        ),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
     )
     .unwrap();
-    let positive = from_admitted_map(float_type, vec![(float, integer(1))]).unwrap();
+    let positive = from_admitted_map(
+        float_type,
+        vec![(float, integer(1))],
+        &filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            filament_exact::Cancel::new(),
+        ),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+    )
+    .unwrap();
     assert_eq!(
         compare_keys_with_funding(&negative, &positive, &mut accept),
         Ok(Some(Ordering::Less))
@@ -121,12 +172,61 @@ fn funded_map_membership_preserves_types_bounds_and_first_failure() {
     let ValueType::Map(shape) = &declared else {
         unreachable!()
     };
-    let good = from_admitted_map((**shape).clone(), vec![(string("a"), integer(1))]).unwrap();
-    let bad_value =
-        from_admitted_map((**shape).clone(), vec![(string("a"), Value::Boolean(true))]).unwrap();
+    let good = from_admitted_map(
+        (**shape).clone(),
+        vec![(string("a"), integer(1))],
+        &filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            filament_exact::Cancel::new(),
+        ),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+    )
+    .unwrap();
+    let bad_value = from_admitted_map(
+        (**shape).clone(),
+        vec![(string("a"), Value::Boolean(true))],
+        &filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            filament_exact::Cancel::new(),
+        ),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+    )
+    .unwrap();
     let bad_bound = from_admitted_map(
         (**shape).clone(),
         vec![(string("a"), integer(1)), (string("b"), integer(2))],
+        &filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            filament_exact::Cancel::new(),
+        ),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
     )
     .unwrap();
     let wrong_type = map(ValueType::Integer, vec![(string("a"), integer(1))]);
@@ -150,7 +250,25 @@ fn funded_map_membership_preserves_types_bounds_and_first_failure() {
     let ValueType::Map(shape) = &declared else {
         unreachable!()
     };
-    let value = from_admitted_map((**shape).clone(), vec![(string("a"), integer(9))]).unwrap();
+    let value = from_admitted_map(
+        (**shape).clone(),
+        vec![(string("a"), integer(9))],
+        &filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            filament_exact::Cancel::new(),
+        ),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+    )
+    .unwrap();
     assert_eq!(declared.admits_with_funding(&value, &mut accept), Ok(true));
     let decimal = DecimalType::new(
         Integer::from(-100_i64),
@@ -171,6 +289,20 @@ fn funded_map_membership_preserves_types_bounds_and_first_failure() {
             string("a"),
             Value::Decimal(Decimal::new(Integer::from(12_i64), 1)),
         )],
+        &filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            filament_exact::Cancel::new(),
+        ),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
     )
     .unwrap();
     assert_eq!(declared.admits_with_funding(&value, &mut accept), Ok(true));
@@ -252,6 +384,20 @@ fn every_traversal_comparison_and_growth_refusal_stops_immediately() {
             string("a"),
             Value::Decimal(Decimal::new(Integer::from(12_i64), 1)),
         )],
+        &filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            filament_exact::Cancel::new(),
+        ),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
     )
     .unwrap();
     assert_all_event_denials(
@@ -260,7 +406,7 @@ fn every_traversal_comparison_and_growth_refusal_stops_immediately() {
     );
 }
 
-fn limits(work_units: u64) -> ValueLimits {
+fn limits(_work_units: u64) -> ValueLimits {
     ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
@@ -270,11 +416,8 @@ fn limits(work_units: u64) -> ValueLimits {
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
-        work_units,
     }
 }
-
-
 
 #[trace("FR-418-AC-2")]
 #[test]
@@ -329,7 +472,28 @@ fn deeply_nested_maps_and_retained_types_use_bounded_native_stack() {
             let mut declared = ValueType::Integer;
             for _ in 0..1024 {
                 let shape = MapType::new(ValueType::String, declared, None).unwrap();
-                value = from_admitted_map(shape.clone(), vec![(string("x"), value)]).unwrap();
+                value = from_admitted_map(
+                    shape.clone(),
+                    vec![(string("x"), value)],
+                    &filament_exact::Bounds::new(
+                        filament_exact::ValueLimits {
+                            integer_bits: u64::MAX,
+                            decimal_digits: u64::MAX,
+                            scale_expansion: u64::MAX,
+                            text_input_bytes: u64::MAX,
+                            text_scalars: u64::MAX,
+                            normalized_scalars: u64::MAX,
+                            unit_edges: u64::MAX,
+                            value_occurrences: u64::MAX,
+                        },
+                        filament_exact::Cancel::new(),
+                    ),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        1 << 30,
+                    ),
+                )
+                .unwrap();
                 declared = ValueType::map(shape);
             }
             let mut storage = 0;
@@ -396,8 +560,6 @@ fn retained_type_equality_uses_the_same_funded_leaf_owners() {
     }
 }
 
-
-
 #[trace("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4")]
 #[test]
 fn timestamp_keys_preserve_spelling_order_without_hidden_format_allocations() {
@@ -441,7 +603,10 @@ fn timestamp_keys_preserve_spelling_order_without_hidden_format_allocations() {
 #[trace("FR-418-AC-1", "FR-418-AC-2")]
 #[test]
 fn independently_built_structural_retained_types_and_nested_membership() {
-    use filament_exact::{BoundedQuantityType, CarriedQuantityType, EffectiveId, EnumShape, NodeKey, OptionValue, OriginalDeclarationKey, PathSegment, Quantity, QuantityCarrier, UnitId, VariantId};
+    use filament_exact::{
+        BoundedQuantityType, CarriedQuantityType, EffectiveId, EnumShape, NodeKey, OptionValue,
+        OriginalDeclarationKey, PathSegment, Quantity, QuantityCarrier, UnitId, VariantId,
+    };
     let node = |name: &str| NodeKey::new("p", vec![PathSegment::Text(name.into())], 0).unwrap();
     let effective = |name: &str| EffectiveId::new(None, OriginalDeclarationKey::new("p", name));
     let shape = |owner: &str, case: &str| {
@@ -587,7 +752,10 @@ fn independently_built_structural_retained_types_and_nested_membership() {
 #[trace("FR-418-AC-1")]
 #[test]
 fn shared_identity_owner_preserves_depth_component_and_term_order() {
-    use filament_exact::{EffectiveId, NodeKey, ObjectId, ObjectReference, OriginalDeclarationKey, PathSegment, UnitId, UniverseId, VariantId};
+    use filament_exact::{
+        EffectiveId, NodeKey, ObjectId, ObjectReference, OriginalDeclarationKey, PathSegment,
+        UnitId, UniverseId, VariantId,
+    };
     let key = |name: &str| NodeKey::new("p", vec![PathSegment::Text(name.into())], 0).unwrap();
     let effective = |name: &str| EffectiveId::new(None, OriginalDeclarationKey::new("p", name));
     let shallow = effective("z");

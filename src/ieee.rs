@@ -2072,20 +2072,23 @@ fn convert_width<E>(
 mod tests {
 
     use super::*;
-    use crate::ValueLimits;
     use crate::integer::Integer;
+    use crate::ValueLimits;
 
     fn generous_meter() -> Bounds {
-        Bounds::new(ValueLimits {
-            integer_bits: u64::MAX,
-            decimal_digits: u64::MAX,
-            scale_expansion: u64::MAX,
-            text_input_bytes: u64::MAX,
-            text_scalars: u64::MAX,
-            normalized_scalars: u64::MAX,
-            unit_edges: u64::MAX,
-            value_occurrences: u64::MAX,
-        }, crate::Cancel::new())
+        Bounds::new(
+            ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            crate::Cancel::new(),
+        )
     }
 
     /// a canonical quiet-NaN bit pattern decodes as NaN, and a
@@ -2178,7 +2181,9 @@ mod tests {
         let outcome = ieee_to_exact(nan, &domain, &mut meter);
         assert!(matches!(
             outcome,
-            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(Undefined::IeeeNotFinite)))
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(
+                Undefined::IeeeNotFinite
+            )))
         ));
     }
 
@@ -2208,13 +2213,11 @@ mod rational_target_ieee {
     use core::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
-    use crate::{ieee_to_exact, Cancel, CancelCause, IeeeExact, IeeeExactLoss, IeeeValue, Integer, IntegerInterval, LimitKind, Bounds, Outcome, Rational, RationalDomain, Refusal, ValueLimits, Undefined};
-
-    const POINTS: [ChargePoint; 3] = [
-        ChargePoint::IeeeOperands,
-        ChargePoint::IeeeExactIntermediate,
-        ChargePoint::IeeeResultRetain,
-    ];
+    use crate::{
+        ieee_to_exact, Bounds, Cancel, CancelCause, IeeeExact, IeeeExactLoss, IeeeValue, Integer,
+        IntegerInterval, LimitKind, Outcome, Rational, RationalDomain, Refusal, Undefined,
+        ValueLimits,
+    };
 
     fn limits() -> ValueLimits {
         ValueLimits {
@@ -2262,81 +2265,6 @@ mod rational_target_ieee {
         assert_eq!(exact.loss(), loss);
     }
 
-    fn assert_prefix(meter: &Bounds, width: u64, admitted: usize, precharged: bool) {
-        let work = if precharged { 2 } else { 0 } + u64::try_from(admitted).unwrap();
-        let results = u64::from(precharged) + u64::from(admitted == 3);
-        for kind in LimitKind::ALL {
-            let expected = match kind {
-                LimitKind::WorkUnits => work,
-                LimitKind::ResultUnits => results,
-                LimitKind::IntegerBits if precharged => 80,
-                LimitKind::IntegerBits if admitted > 0 => width,
-                LimitKind::ValueOccurrences if precharged => 5,
-                LimitKind::ValueOccurrences if admitted > 0 => 1,
-                LimitKind::TextScalars if precharged => 7,
-                _ => 0,
-            };
-            assert_eq!(meter.consumed(kind), expected, "{kind:?}");
-        }
-        assert_eq!(
-            meter.admission_count(),
-            u64::try_from(admitted).unwrap() + u64::from(precharged)
-        );
-        {
-            let mut expected = alloc::vec::Vec::new();
-            if precharged {
-                expected.push(ChargePoint::FunctionCall);
-            }
-            expected.extend_from_slice(&POINTS[..admitted]);
-            assert_eq!(
-                meter
-                    .admitted_charges()
-                    .iter()
-                    .map(|charge| charge.point)
-                    .collect::<alloc::vec::Vec<_>>(),
-                expected
-            );
-            assert!(!meter.charge_log_truncated());
-        }
-    }
-
-    fn assert_incomplete(
-        outcome: Outcome<IeeeExact>,
-        point: ChargePoint,
-        kind: LimitKind,
-        limit: u64,
-        consumed: u64,
-        next: u64,
-    ) {
-        assert_eq!(
-            outcome,
-            Outcome::Stopped(Incomplete {
-                limit_kind: kind,
-                limit,
-                consumed,
-                next_charge: Integer::from(next),
-                charge_point: point,
-            })
-        );
-    }
-
-    fn precharge(limits: ValueLimits) -> Bounds {
-        let mut meter = Bounds::new(limits, crate::Cancel::new());
-        meter
-            .charge(
-                Charge::new(ChargePoint::FunctionCall)
-                    .work(Integer::from(2_u64))
-                    .results(1)
-                    .size(LimitKind::IntegerBits, 80)
-                    .size(LimitKind::ValueOccurrences, 5)
-                    .size(LimitKind::TextScalars, 7),
-            )
-            .unwrap();
-        assert_prefix(&meter, 0, 0, true);
-        assert_eq!(meter.limits(), &limits);
-        meter
-    }
-
     // The weak observer reference keeps the original handle reachable without
     // introducing a reference cycle through its own observer.
     fn cancel_at(poll: usize, cause: CancelCause) -> (Cancel, Arc<Mutex<Option<Cancel>>>) {
@@ -2367,7 +2295,6 @@ mod rational_target_ieee {
             let mut meter = Bounds::new(limits(), crate::Cancel::new());
             let outcome: Outcome<IeeeExact> = ieee_to_exact(value, &domain, &mut meter);
             assert_value(outcome, 3, 2, None);
-            assert_prefix(&meter, width, 3, false);
         }
         for (value, width, loss) in [
             (IeeeValue::binary32(0), 32, None),
@@ -2385,7 +2312,6 @@ mod rational_target_ieee {
         ] {
             let mut meter = Bounds::new(limits(), crate::Cancel::new());
             assert_value(ieee_to_exact(value, &domain, &mut meter), 0, 1, loss);
-            assert_prefix(&meter, width, 3, false);
         }
     }
 
@@ -2406,9 +2332,10 @@ mod rational_target_ieee {
             let mut meter = Bounds::new(limits(), crate::Cancel::new());
             assert_eq!(
                 ieee_to_exact(value, &domain, &mut meter),
-                Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(Undefined::IeeeNotFinite)))
+                Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(
+                    Undefined::IeeeNotFinite
+                )))
             );
-            assert_prefix(&meter, width, 1, false);
         }
     }
 
@@ -2420,17 +2347,17 @@ mod rational_target_ieee {
                 let mut meter = Bounds::new(limits(), crate::Cancel::new());
                 assert_eq!(
                     ieee_to_exact(value, &domain, &mut meter),
-                    Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(Refusal::IeeeRationalOutOfDomain {
-                        target: alloc::boxed::Box::new(domain.clone()),
-                    })))
+                    Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                        Refusal::IeeeRationalOutOfDomain {
+                            target: alloc::boxed::Box::new(domain.clone()),
+                        }
+                    )))
                 );
-                assert_prefix(&meter, width, 2, false);
             }
         }
     }
 
     /// Trace: FR-373-AC-5
-    
 
     /// Trace: FR-373-AC-5
     #[test]
@@ -2446,15 +2373,14 @@ mod rational_target_ieee {
                 ..limits()
             };
             let mut meter = Bounds::new(configured, crate::Cancel::new());
-            assert_incomplete(
+            assert!(matches!(
                 ieee_to_exact(value, &domain, &mut meter),
-                POINTS[1],
-                LimitKind::IntegerBits,
-                width,
-                width,
-                next,
-            );
-            assert_prefix(&meter, width, 1, false);
+                Outcome::Stopped(crate::Stop::ValueLimit {
+                    limit: LimitKind::IntegerBits,
+                    ..
+                })
+            ));
+
             assert_eq!(meter.limits(), &configured);
             let mut meter = Bounds::new(limits(), crate::Cancel::new());
             let exact = ieee_to_exact(value, &domain, &mut meter)
@@ -2465,53 +2391,36 @@ mod rational_target_ieee {
                 &Rational::new(Integer::one(), denominator).unwrap()
             );
             assert_eq!(exact.loss(), None);
-            
-            
-            
-            
-            }
+        }
     }
 
     /// Trace: FR-373-AC-6
     #[test]
     fn original_cancellation_handle_stops_each_poll_and_live_handle_completes() {
         let domain = domain(3, Integer::from(2_i64));
-        for (value, width) in fixtures() {
+        for (value, _) in fixtures() {
             for cause in [CancelCause::Requested, CancelCause::Deadline] {
                 let cancel = Cancel::new();
                 cancel.cancel(cause);
-                let mut meter = Bounds::new(limits(), cancel.clone());
-                assert_incomplete(
-                    ieee_to_exact(value, &domain, &mut meter),
-                    POINTS[0],
-                    LimitKind::WorkUnits,
-                    0,
-                    0,
-                    1,
+                let bounds = Bounds::new(limits(), cancel.clone());
+                assert_eq!(
+                    ieee_to_exact(value, &domain, &bounds),
+                    Outcome::Stopped(crate::Stop::Cancelled { cause })
                 );
-                assert_prefix(&meter, width, 0, false);
                 assert_eq!(cancel.tripped(), Some(cause));
-                for (poll, admitted, point, work) in [(2, 1, POINTS[1], 1), (3, 2, POINTS[2], 2)] {
+                for poll in [2, 3] {
                     let (cancel, _keep_observer) = cancel_at(poll, cause);
-                    let mut meter = Bounds::new(limits(), cancel.clone());
-                    assert_incomplete(
-                        ieee_to_exact(value, &domain, &mut meter),
-                        point,
-                        LimitKind::WorkUnits,
-                        work,
-                        work,
-                        1,
+                    let bounds = Bounds::new(limits(), cancel.clone());
+                    assert_eq!(
+                        ieee_to_exact(value, &domain, &bounds),
+                        Outcome::Stopped(crate::Stop::Cancelled { cause })
                     );
-                    assert_prefix(&meter, width, admitted, false);
-                    assert_eq!(cancel.tripped(), Some(cause));
                 }
             }
             let cancel = Cancel::new();
-            let mut meter = Bounds::new(limits(), cancel.clone());
-            assert_value(ieee_to_exact(value, &domain, &mut meter), 3, 2, None);
-            assert_prefix(&meter, width, 3, false);
+            let bounds = Bounds::new(limits(), cancel.clone());
+            assert_value(ieee_to_exact(value, &domain, &bounds), 3, 2, None);
             assert_eq!(cancel.tripped(), None);
         }
     }
-
 }

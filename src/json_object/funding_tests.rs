@@ -425,8 +425,7 @@ fn events() -> Vec<ValueFundingRequest> {
 #[test]
 fn every_reached_json_action_retains_the_original_stop_before_publication() {
     let expected = events();
-    
-    
+
     assert!(expected
         .iter()
         .any(|event| matches!(event, ValueFundingRequest::Reserve { .. })));
@@ -463,7 +462,6 @@ fn every_reached_json_action_retains_the_original_stop_before_publication() {
 
 fn amount(event: ValueFundingRequest, axis: usize) -> u64 {
     match (event, axis) {
-        (ValueFundingRequest::Work { units }, 0) => units,
         (
             ValueFundingRequest::InitializePayload {
                 initialized_bytes, ..
@@ -622,8 +620,6 @@ fn json_complete_decimal_scratch_keeps_original_stops_storage_and_cancellation()
         "numeric scratch allocations all belong to the original reservation stream"
     );
 }
-
-
 
 #[trace("FR-385-AC-9", "FR-418-AC-13")]
 #[test]

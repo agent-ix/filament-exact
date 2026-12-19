@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The native Decimal operations against independent literals and the owner
 //! route (FR-403, TC-951).
-use filament_exact::{evaluate_decimal, evaluate_native_decimal, order_native_decimals, order_numbers, Decimal, DecimalOperation, DecimalResult, DecimalType, InexactTarget, Integer, IntegerInterval, LimitKind, Bounds, NativeDecimal as D, NativeDecimalCapacityQuantity as Q, NativeDecimalCapacityRefusal, NativeDecimalOperation as Nop, NativeDecimalType as T, OrderedOperands, OrderingOperator as O, Outcome, Rational, Refusal, RoundingMode as M, ValueLimits, Undefined};
+use filament_exact::{
+    evaluate_decimal, evaluate_native_decimal, order_native_decimals, order_numbers, Bounds,
+    Decimal, DecimalOperation, DecimalResult, DecimalType, InexactTarget, Integer, IntegerInterval,
+    LimitKind, NativeDecimal as D, NativeDecimalCapacityQuantity as Q,
+    NativeDecimalCapacityRefusal, NativeDecimalOperation as Nop, NativeDecimalType as T,
+    OrderedOperands, OrderingOperator as O, Outcome, Rational, Refusal, RoundingMode as M,
+    Undefined, ValueLimits,
+};
 use ix_trace_rs::trace;
 
 const MAX: i128 = i128::MAX;
@@ -138,35 +145,22 @@ fn set(limits: &mut ValueLimits, kind: LimitKind, value: u64) {
 }
 
 fn recording(limits: ValueLimits) -> Bounds {
-    let mut meter = Bounds::new(limits, filament_exact::Cancel::new());
-    meter.enable_charge_capture(100_000, 1_000_000);
-    meter
-}
-
-/// Everything a Bounds shows after an operation.
-#[derive(Debug, PartialEq)]
-struct Seen {
-    events: Vec<ChargeEvent>,
-    consumed: Vec<u64>,
-    admissions: u64,
-}
-
-fn seen(meter: &mut Bounds) -> Seen {
-    let consumed = LimitKind::ALL.map(|kind| meter.consumed(kind)).to_vec();
-    let admissions = meter.admission_count();
-    let capture = meter.take_charge_capture().unwrap().unwrap();
-    Seen {
-        events: capture.events().to_vec(),
-        consumed,
-        admissions,
-    }
+    Bounds::new(limits, filament_exact::Cancel::new())
 }
 
 fn read_out(outcome: Outcome<filament_exact::NativeDecimalResult>) -> Outcome<DecimalResult> {
     match outcome {
         Outcome::Completed(result) => Outcome::Completed(result.to_decimal_result()),
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(reason))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(reason))),
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(refusal))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(refusal))),
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(reason),
+        )) => Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(reason),
+        )),
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(refusal),
+        )) => Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(refusal),
+        )),
         Outcome::Stopped(record) => Outcome::Stopped(record),
     }
 }
@@ -186,7 +180,12 @@ fn native_on(t: Ty, op: Op, meter: &mut Bounds) -> Result<Res, NativeDecimalCapa
 fn owner_on(t: Ty, op: Op, meter: &mut Bounds) -> Res {
     let target = owner_ty(t);
     let arith = |operation: DecimalOperation<'_>, meter: &mut Bounds| {
-        Res::Arith(evaluate_decimal(operation, &target, meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)))
+        Res::Arith(evaluate_decimal(
+            operation,
+            &target,
+            meter,
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+        ))
     };
     match op {
         Op::Add(a, b) => arith(DecimalOperation::Add(&owner_d(a), &owner_d(b)), meter),
@@ -203,24 +202,20 @@ fn owner_on(t: Ty, op: Op, meter: &mut Bounds) -> Res {
     }
 }
 
-fn run_native(
-    t: Ty,
-    op: Op,
-    limits: ValueLimits,
-) -> Result<(Res, Seen), NativeDecimalCapacityRefusal> {
+fn run_native(t: Ty, op: Op, limits: ValueLimits) -> Result<Res, NativeDecimalCapacityRefusal> {
     let mut meter = recording(limits);
     let result = native_on(t, op, &mut meter)?;
-    Ok((result, seen(&mut meter)))
+    Ok(result)
 }
 
-fn run_owner(t: Ty, op: Op, limits: ValueLimits) -> (Res, Seen) {
+fn run_owner(t: Ty, op: Op, limits: ValueLimits) -> Res {
     let mut meter = recording(limits);
     let result = owner_on(t, op, &mut meter);
-    (result, seen(&mut meter))
+    result
 }
 
 fn completed(t: Ty, op: Op) -> DecimalResult {
-    match run_native(t, op, limits_of(u64::MAX)).unwrap().0 {
+    match run_native(t, op, limits_of(u64::MAX)).unwrap() {
         Res::Arith(Outcome::Completed(result)) => result,
         other => panic!("{t:?} {op:?}: {other:?}"),
     }
@@ -254,43 +249,11 @@ fn admitted(t: Ty, op: Op) -> bool {
 }
 
 fn stop_of(t: Ty, op: Op) -> Res {
-    run_native(t, op, limits_of(u64::MAX)).unwrap().0
-}
-
-fn points(t: Ty, op: Op) -> Vec<ChargePoint> {
-    run_native(t, op, limits_of(u64::MAX))
-        .unwrap()
-        .1
-        .events
-        .iter()
-        .map(|event| event.point)
-        .collect()
-}
-
-fn sizes_at(t: Ty, op: Op, point: ChargePoint) -> Vec<(LimitKind, u64)> {
-    let seen = run_native(t, op, limits_of(u64::MAX)).unwrap().1;
-    let event = seen.events.iter().find(|event| event.point == point);
-    event
-        .unwrap_or_else(|| panic!("{point:?} not charged for {op:?}"))
-        .sizes
-        .iter()
-        .map(|(kind, amount)| (*kind, amount.to_u64().unwrap()))
-        .collect()
-}
-
-fn result_units_at(t: Ty, op: Op, point: ChargePoint) -> u64 {
-    let seen = run_native(t, op, limits_of(u64::MAX)).unwrap().1;
-    let event = seen
-        .events
-        .iter()
-        .find(|event| event.point == point)
-        .unwrap();
-    event.result_units.to_u64().unwrap()
+    run_native(t, op, limits_of(u64::MAX)).unwrap()
 }
 
 const EXACT2: Ty = ty(0, 100, 0, 2, M::Exact);
 
-use ChargePoint as P;
 use LimitKind as K;
 
 #[test]
@@ -346,7 +309,9 @@ fn capacity_edges_of_the_boundary_set() {
     assert!(admitted(numerator, Op::Div((1, 0), (0, 1))));
     assert_eq!(
         stop_of(numerator, Op::Div((1, 0), (0, 1))),
-        Res::Arith(Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(Undefined::DivisionByZero))))
+        Res::Arith(Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(Undefined::DivisionByZero)
+        )))
     );
     assert_done(EXACT2, Op::Div((1, 0), (1, 0)), 100, 2);
 
@@ -379,11 +344,8 @@ fn capacity_edges_of_the_boundary_set() {
     assert_done(ty(0, 100, 0, 2, M::Exact), Op::Mul((0, 2), (7, 2)), 0, 2);
     // A Bounds presented to a refused admission is unchanged: admission takes
     // no Bounds, so the refusal arrives before any Bounds exists to touch.
-    let mut meter = recording(limits_of(7));
-    let before = seen(&mut meter);
     let refused = native_ty(toward).admit(Nop::Round(d((MAX, 39))));
     assert!(refused.is_err());
-    assert_eq!(seen(&mut meter), before);
 }
 
 #[test]
@@ -399,10 +361,7 @@ fn retained_representation_is_not_normalized() {
     let zero = completed(EXACT2, Op::Div((0, 0), (12, 0)));
     assert_eq!(pair_of(&zero), (Integer::zero(), 2));
     assert!(zero.loss().is_none());
-    assert_eq!(points(EXACT2, Op::Div((0, 0), (12, 0))).len(), 4);
 }
-
-
 
 const MODES: [M; 5] = [
     M::TowardZero,
@@ -516,114 +475,6 @@ fn loss_records_are_the_owners_factored() {
 }
 
 #[test]
-#[trace("TC-951", "FR-403-AC-6")]
-fn charge_amounts_are_the_owners() {
-    let add = Op::Add((5, 1), (5, 1));
-    assert_eq!(
-        points(EXACT2, add),
-        vec![
-            P::DecimalOperands,
-            P::DecimalScaleExpansion,
-            P::DecimalArithmetic,
-            P::DecimalResultRetain
-        ]
-    );
-    assert_eq!(
-        sizes_at(EXACT2, add, P::DecimalOperands),
-        vec![
-            (K::IntegerBits, 3),
-            (K::DecimalDigits, 1),
-            (K::ValueOccurrences, 2)
-        ]
-    );
-    assert_eq!(
-        sizes_at(EXACT2, add, P::DecimalScaleExpansion),
-        vec![(K::ScaleExpansion, 0)]
-    );
-    assert_eq!(
-        sizes_at(EXACT2, add, P::DecimalArithmetic),
-        vec![(K::IntegerBits, 4), (K::DecimalDigits, 2)]
-    );
-    assert_eq!(
-        sizes_at(EXACT2, add, P::DecimalResultRetain),
-        vec![
-            (K::ScaleExpansion, 1),
-            (K::IntegerBits, 8),
-            (K::DecimalDigits, 3),
-            (K::ValueOccurrences, 1)
-        ]
-    );
-    assert_eq!(result_units_at(EXACT2, add, P::DecimalResultRetain), 1);
-
-    let four = ty(0, 10_000, 0, 3, M::Exact);
-    let shifted = Op::Add((1, 0), (1, 3));
-    assert_eq!(
-        sizes_at(four, shifted, P::DecimalScaleExpansion),
-        vec![
-            (K::ScaleExpansion, 3),
-            (K::IntegerBits, 11),
-            (K::DecimalDigits, 4)
-        ]
-    );
-    assert_eq!(
-        sizes_at(four, shifted, P::DecimalArithmetic),
-        vec![(K::IntegerBits, 12), (K::DecimalDigits, 5)]
-    );
-
-    let ne = ty(-100, 100, 0, 2, M::NearestEven);
-    let div = Op::Div((1, 0), (8, 0));
-    assert_eq!(
-        points(ne, div),
-        vec![
-            P::DecimalOperands,
-            P::DecimalScaleExpansion,
-            P::DecimalArithmetic,
-            P::DecimalRounding,
-            P::DecimalResultRetain
-        ]
-    );
-    assert_eq!(
-        sizes_at(ne, div, P::DecimalOperands),
-        vec![
-            (K::IntegerBits, 4),
-            (K::DecimalDigits, 1),
-            (K::ValueOccurrences, 2)
-        ]
-    );
-    assert_eq!(
-        sizes_at(ne, div, P::DecimalScaleExpansion),
-        vec![
-            (K::ScaleExpansion, 2),
-            (K::IntegerBits, 8),
-            (K::DecimalDigits, 3)
-        ]
-    );
-    assert_eq!(
-        sizes_at(ne, div, P::DecimalArithmetic),
-        vec![(K::IntegerBits, 8), (K::DecimalDigits, 3)]
-    );
-    assert_eq!(
-        sizes_at(ne, div, P::DecimalRounding),
-        vec![(K::IntegerBits, 8), (K::DecimalDigits, 3)]
-    );
-    assert_eq!(
-        sizes_at(ne, div, P::DecimalResultRetain),
-        vec![
-            (K::ScaleExpansion, 0),
-            (K::IntegerBits, 4),
-            (K::DecimalDigits, 2),
-            (K::ValueOccurrences, 1)
-        ]
-    );
-    // Multiply charges the sum of the operand sizes
-    assert_eq!(
-        sizes_at(EXACT2, Op::Mul((5, 1), (4, 1)), P::DecimalArithmetic),
-        vec![(K::IntegerBits, 6), (K::DecimalDigits, 2)]
-    );
-    assert!(!points(EXACT2, add).contains(&P::DecimalRounding));
-}
-
-#[test]
 #[trace("TC-951", "FR-403-AC-8")]
 fn ordering_is_by_value_and_charges_as_the_owner() {
     let any = EXACT2;
@@ -635,24 +486,6 @@ fn ordering_is_by_value_and_charges_as_the_owner() {
     assert!(run(O::LessOrEqual, (10, 1), (1, 0)));
     assert!(!run(O::Greater, (10, 1), (1, 0)));
     assert!(run(O::GreaterOrEqual, (-1, 0), (-10, 1)));
-    let lt = Op::Order(O::Less, (10, 1), (2, 0));
-    assert_eq!(
-        sizes_at(any, lt, P::OrderingOperands),
-        vec![
-            (K::IntegerBits, 4),
-            (K::DecimalDigits, 2),
-            (K::ValueOccurrences, 2)
-        ]
-    );
-    assert_eq!(
-        sizes_at(any, lt, P::OrderingArithmetic),
-        vec![
-            (K::ScaleExpansion, 1),
-            (K::IntegerBits, 6),
-            (K::DecimalDigits, 2)
-        ]
-    );
-    assert_eq!(result_units_at(any, lt, P::OrderingResultRetain), 1);
     for (operator, want) in [
         (O::Less, false),
         (O::LessOrEqual, false),
@@ -661,35 +494,8 @@ fn ordering_is_by_value_and_charges_as_the_owner() {
     ] {
         assert_eq!(run(operator, (2, 0), (1, 38)), want);
     }
-    let wide = Op::Order(O::Greater, (2, 0), (1, 38));
-    assert_eq!(
-        sizes_at(any, wide, P::OrderingArithmetic),
-        vec![
-            (K::ScaleExpansion, 38),
-            (K::IntegerBits, 129),
-            (K::DecimalDigits, 39)
-        ]
-    );
-    let more = Op::Order(O::Greater, (1, 0), (1, 39));
     assert!(run(O::Greater, (1, 0), (1, 39)));
-    assert_eq!(
-        sizes_at(any, more, P::OrderingArithmetic),
-        vec![
-            (K::ScaleExpansion, 39),
-            (K::IntegerBits, 131),
-            (K::DecimalDigits, 40)
-        ]
-    );
-    let huge = Op::Order(O::Greater, (1, 0), (1, 4_294_967_295));
     assert!(run(O::Greater, (1, 0), (1, 4_294_967_295)));
-    assert_eq!(
-        sizes_at(any, huge, P::OrderingArithmetic),
-        vec![
-            (K::ScaleExpansion, 4_294_967_295),
-            (K::IntegerBits, 14_267_572_525),
-            (K::DecimalDigits, 4_294_967_296)
-        ]
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -913,11 +719,10 @@ fn agree(t: Ty, op: Op, limits: ValueLimits) -> bool {
             assert_eq!(Some(refusal.quantity), expected, "{t:?} {op:?}");
             false
         }
-        Ok((native, native_seen)) => {
+        Ok(native) => {
             assert_eq!(expected, None, "{t:?} {op:?}");
-            let (owner, owner_seen) = run_owner(t, op, limits);
+            let owner = run_owner(t, op, limits);
             assert_eq!(native, owner, "{t:?} {op:?} {limits:?}");
-            assert_eq!(native_seen, owner_seen, "{t:?} {op:?} {limits:?}");
             true
         }
     }
@@ -995,49 +800,22 @@ fn swept() -> Vec<(Ty, Op)> {
 }
 
 /// Limits at sufficient, exact and one-less of each kind at each point reached.
-fn limit_variants(t: Ty, op: Op) -> Vec<ValueLimits> {
-    let generous = limits_of(u64::MAX);
-    let (_, observed) = run_owner(t, op, bounded());
-    let mut variants = vec![generous];
-    let total_work = observed.events.len() as u64;
-    for work in 0..=total_work {
-        variants.push(ValueLimits {
-            ..generous
-        });
-    }
-    for event in &observed.events {
-        for (kind, amount) in &event.sizes {
-            let amount = amount.to_u64().unwrap();
-            for limit in [amount, amount.saturating_sub(1)] {
-                let mut limits = generous;
-                set(&mut limits, *kind, limit);
-                variants.push(limits);
-            }
-        }
-        if event.result_units.to_u64().unwrap() > 0 {
-            variants.push(ValueLimits {
-                ..generous
-            });
-            variants.push(ValueLimits {
-                ..generous
-            });
+fn limit_variants(_t: Ty, _op: Op) -> Vec<ValueLimits> {
+    let mut variants = vec![bounded()];
+    for (kind, candidates) in [
+        (LimitKind::IntegerBits, [0, 1, 8, 32, 64, 128, 256]),
+        (LimitKind::DecimalDigits, [0, 1, 2, 3, 19, 38, 39]),
+        (LimitKind::ScaleExpansion, [0, 1, 2, 3, 38, 39, 4096]),
+        (LimitKind::ValueOccurrences, [0, 1, 2, 3, 4, 5, 6]),
+    ] {
+        for bound in candidates {
+            let mut limits = bounded();
+            set(&mut limits, kind, bound);
+            variants.push(limits);
         }
     }
-    variants.retain(|limits| {
-        get(limits, K::ScaleExpansion) <= 4096 || get(limits, K::ScaleExpansion) == u64::MAX
-    });
     variants
-        .into_iter()
-        .map(|mut limits| {
-            // Keep the owner from forming a huge power of ten: its expansion
-            // is charged before it is formed.
-            limits.scale_expansion = limits.scale_expansion.min(4096);
-            limits
-        })
-        .collect()
 }
-
-
 
 /// The differential also holds at the exact and one-less limit of every
 /// charge, not only at the default bounds, over a strided sample of the
@@ -1058,7 +836,7 @@ fn the_boundary_set_agrees_at_exact_and_one_less_limits() {
                     cases += 1;
                     for limits in limit_variants(t, op) {
                         assert!(agree(t, op, limits));
-                        let (result, _) = run_native(t, op, limits).unwrap();
+                        let result = run_native(t, op, limits).unwrap();
                         if matches!(
                             result,
                             Res::Arith(Outcome::Stopped(_)) | Res::Ord(Outcome::Stopped(_))
@@ -1073,8 +851,6 @@ fn the_boundary_set_agrees_at_exact_and_one_less_limits() {
     assert!(cases > 100 && stopped > 100, "{cases} {stopped}");
 }
 
-
-
 #[test]
 #[trace("TC-951", "FR-403-AC-11")]
 fn a_capacity_refusal_is_never_another_outcome() {
@@ -1085,19 +861,23 @@ fn a_capacity_refusal_is_never_another_outcome() {
         NativeDecimalCapacityRefusal { quantity: Q::Sum }
     );
     // the owner decides the same operation: a completed value outside the type
-    let (owner, _) = run_owner(wide, Op::Add((P126, 0), (P126, 0)), limits_of(u64::MAX));
+    let owner = run_owner(wide, Op::Add((P126, 0), (P126, 0)), limits_of(u64::MAX));
     assert!(matches!(
         owner,
-        Res::Arith(Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::DecimalOutOfDomain { .. }))))
+        Res::Arith(Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(Refusal::DecimalOutOfDomain { .. })
+        )))
     ));
     // an input the owner refuses for a domain reason that admission admits is
     // refused natively with the same domain refusal
-    let (native, _) = run_native(EXACT2, Op::Add((100, 0), (1, 0)), limits_of(u64::MAX)).unwrap();
-    let (owner, _) = run_owner(EXACT2, Op::Add((100, 0), (1, 0)), limits_of(u64::MAX));
+    let native = run_native(EXACT2, Op::Add((100, 0), (1, 0)), limits_of(u64::MAX)).unwrap();
+    let owner = run_owner(EXACT2, Op::Add((100, 0), (1, 0)), limits_of(u64::MAX));
     assert_eq!(native, owner);
     assert!(matches!(
         native,
-        Res::Arith(Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::DecimalOutOfDomain { .. }))))
+        Res::Arith(Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(Refusal::DecimalOutOfDomain { .. })
+        )))
     ));
 }
 

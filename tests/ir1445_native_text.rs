@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The native Text carrier against the shipped `compare_text` and an
 //! independent reference (FR-404, TC-952).
-use filament_exact::{admit_text, compare_native_text, compare_text, ComparisonOperator, IllTyped, IllTypedCause, LimitKind, Bounds, NativeText, NativeTextRefusal, NormalizationForm, Outcome, ValueLimits, Text, TextNotAdmittedCause, TextPayload, TextProfile, TextType, NATIVE_TEXT_CAPACITY as C};
+use filament_exact::{
+    admit_text, compare_native_text, compare_text, Bounds, ComparisonOperator, IllTyped,
+    IllTypedCause, LimitKind, NativeText, NativeTextRefusal, NormalizationForm, Outcome, Text,
+    TextNotAdmittedCause, TextPayload, TextProfile, TextType, ValueLimits,
+    NATIVE_TEXT_CAPACITY as C,
+};
 use ix_trace_rs::trace;
 use std::cmp::Ordering;
 
@@ -39,9 +44,14 @@ fn ty(profile: TextProfile) -> TextType {
 
 fn owner_in(text_type: TextType, text: &str) -> Text {
     let payload = TextPayload::from_utf8(text.as_bytes()).unwrap();
-    admit_text(&payload, &text_type, &mut Bounds::new(limits(u64::MAX), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
-        .completed()
-        .expect("owner admits the sample")
+    admit_text(
+        &payload,
+        &text_type,
+        &mut Bounds::new(limits(u64::MAX), filament_exact::Cancel::new()),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+    )
+    .completed()
+    .expect("owner admits the sample")
 }
 
 fn native_in(text_type: TextType, text: &str) -> NativeText {
@@ -66,7 +76,7 @@ fn filler(length: usize, tail: &str) -> String {
 
 type ConstructorFn = fn(TextType, &[u8], &[u8]) -> Result<NativeText, NativeTextRefusal>;
 type CompareFn =
-    fn(ComparisonOperator, &NativeText, &NativeText, &mut Bounds) -> Result<Outcome<bool>, IllTyped>;
+    fn(ComparisonOperator, &NativeText, &NativeText, &Bounds) -> Result<Outcome<bool>, IllTyped>;
 
 fn assert_copy<T: Copy>() {}
 
@@ -195,7 +205,13 @@ fn constructor_decides_like_admission_within_capacity() {
 /// not exist; `admit_text` is the owner's admission).
 fn owner_admits(text_type: TextType, text: &str) -> Option<Text> {
     let payload = TextPayload::from_utf8(text.as_bytes()).unwrap();
-    admit_text(&payload, &text_type, &mut Bounds::new(limits(u64::MAX), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)).completed()
+    admit_text(
+        &payload,
+        &text_type,
+        &mut Bounds::new(limits(u64::MAX), filament_exact::Cancel::new()),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+    )
+    .completed()
 }
 
 /// The three retained sequences of FR-399-AC-6: the correct one, the correct
@@ -388,25 +404,29 @@ fn reference_holds(operator: ComparisonOperator, left: &[u8], right: &[u8]) -> b
     }
 }
 
-const KINDS: [LimitKind; 11] = LimitKind::ALL;
-
-fn budgets(consumed: &[u64; 11]) -> Vec<ValueLimits> {
-    let mut all = vec![limits(0)];
-    let mut exact = limits(u64::MAX);
-    for (kind, value) in KINDS.iter().zip(consumed) {
-        exact = set(exact, *kind, *value);
-    }
-    all.push(exact);
-    for (kind, value) in KINDS.iter().zip(consumed) {
-        if *value > 0 {
-            all.push(set(limits(u64::MAX), *kind, value - 1));
+fn budgets(left: &str, right: &str, retained: [&str; 2]) -> Vec<ValueLimits> {
+    let mut all = vec![limits(u64::MAX), limits(0)];
+    for (kind, exact) in [
+        (
+            LimitKind::TextInputBytes,
+            left.len().max(right.len()) as u64,
+        ),
+        (
+            LimitKind::TextScalars,
+            left.chars().count().max(right.chars().count()) as u64,
+        ),
+        (
+            LimitKind::NormalizedScalars,
+            retained[0].chars().count().max(retained[1].chars().count()) as u64,
+        ),
+        (LimitKind::ValueOccurrences, 1),
+    ] {
+        all.push(set(limits(u64::MAX), kind, exact));
+        if exact > 0 {
+            all.push(set(limits(u64::MAX), kind, exact - 1));
         }
     }
     all
-}
-
-fn consumed_of(meter: &Bounds) -> [u64; 11] {
-    KINDS.map(|kind| meter.consumed(kind))
 }
 
 /// One operand pair, every operator, every budget: native against shipped.
@@ -420,7 +440,14 @@ fn differential_in(text_type: TextType, left: &str, right: &str) {
     let (native_left, native_right) = (native_in(text_type, left), native_in(text_type, right));
     for operator in ComparisonOperator::ALL {
         let mut generous = Bounds::new(limits(u64::MAX), filament_exact::Cancel::new());
-        let shipped = compare_text(operator, &owner_left, &owner_right, &mut generous, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)).unwrap();
+        let shipped = compare_text(
+            operator,
+            &owner_left,
+            &owner_right,
+            &mut generous,
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+        )
+        .unwrap();
         assert_eq!(
             shipped,
             Outcome::Completed(reference_holds(
@@ -430,26 +457,25 @@ fn differential_in(text_type: TextType, left: &str, right: &str) {
             )),
             "reference {operator:?} {left:?} {right:?}"
         );
-        for budget in budgets(&consumed_of(&generous)) {
+        for budget in budgets(left, right, [owner_left.retained(), owner_right.retained()]) {
             let mut expected_meter = Bounds::new(budget, filament_exact::Cancel::new());
             let mut actual_meter = Bounds::new(budget, filament_exact::Cancel::new());
-            let expected =
-                compare_text(operator, &owner_left, &owner_right, &mut expected_meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)).unwrap();
+            let expected = compare_text(
+                operator,
+                &owner_left,
+                &owner_right,
+                &mut expected_meter,
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
+            )
+            .unwrap();
             let actual =
                 compare_native_text(operator, &native_left, &native_right, &mut actual_meter)
                     .unwrap();
             let context = format!("{profile:?} {operator:?} {left:?} {right:?} {budget:?}");
             assert_eq!(actual, expected, "{context}");
-            assert_eq!(
-                consumed_of(&actual_meter),
-                consumed_of(&expected_meter),
-                "{context}"
-            );
-            assert_eq!(
-                actual_meter.admitted_charges(),
-                expected_meter.admitted_charges(),
-                "{context}"
-            );
         }
     }
 }
@@ -641,9 +667,20 @@ fn distinct_profiles_are_ill_typed_and_consume_nothing() {
                 cause: IllTypedCause::DistinctTextProfiles
             })
         );
-        assert_eq!(consumed_of(&meter), [0; 11]);
         let mut shipped_meter = Bounds::new(limits(u64::MAX), filament_exact::Cancel::new());
-        assert_eq!(actual, compare_text(operator, &oa, &ob, &mut shipped_meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)));
+        assert_eq!(
+            actual,
+            compare_text(
+                operator,
+                &oa,
+                &ob,
+                &mut shipped_meter,
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30
+                )
+            )
+        );
     }
 }
 

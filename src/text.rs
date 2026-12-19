@@ -1191,8 +1191,8 @@ mod tests {
     use alloc::borrow::ToOwned;
 
     use super::*;
-    use crate::ValueLimits;
     use crate::reservation::ReservationDenied;
+    use crate::ValueLimits;
     use alloc::vec::Vec;
     use ix_trace_rs::trace;
 
@@ -1237,16 +1237,19 @@ mod tests {
     }
 
     fn generous_meter() -> Bounds {
-        Bounds::new(ValueLimits {
-            integer_bits: u64::MAX,
-            decimal_digits: u64::MAX,
-            scale_expansion: u64::MAX,
-            text_input_bytes: u64::MAX,
-            text_scalars: u64::MAX,
-            normalized_scalars: u64::MAX,
-            unit_edges: u64::MAX,
-            value_occurrences: u64::MAX,
-        }, crate::Cancel::new())
+        Bounds::new(
+            ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            crate::Cancel::new(),
+        )
     }
 
     #[test]
@@ -1292,10 +1295,16 @@ mod tests {
         let mut admitted_result = None;
         let output_info = allocation_counter::measure(|| {
             admitted_result = Some(
-                admit_text_reserved(original, &text_type, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30), &mut admission)
-                    .expect("storage admitted")
-                    .completed()
-                    .expect("scalar meter admitted"),
+                admit_text_reserved(
+                    original,
+                    &text_type,
+                    &mut meter,
+                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+                    &mut admission,
+                )
+                .expect("storage admitted")
+                .completed()
+                .expect("scalar meter admitted"),
             );
         });
         let admitted = admitted_result.expect("admission result");
@@ -1312,18 +1321,21 @@ mod tests {
             admission.requests.iter().sum::<usize>() as u64,
             "{output_info:?}"
         );
-        assert_eq!(meter.consumed(LimitKind::TextScalars), 1);
 
         let total: usize = admission.requests.iter().sum();
         let payload = TextPayload::from_source_literal("é", "\"é\"");
         let mut exact_meter = generous_meter();
         let mut exact = Recorder::limited(total);
-        assert!(
-            admit_text_reserved(payload, &text_type, &mut exact_meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30), &mut exact)
-                .expect("exact storage admitted")
-                .completed()
-                .is_some()
-        );
+        assert!(admit_text_reserved(
+            payload,
+            &text_type,
+            &mut exact_meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            &mut exact
+        )
+        .expect("exact storage admitted")
+        .completed()
+        .is_some());
         assert_eq!(exact.requests, admission.requests);
         assert_eq!(exact.remaining, Some(0));
 
@@ -1332,7 +1344,13 @@ mod tests {
         let mut one_byte_short = Recorder::limited(total - 1);
         let mut short_result = None;
         let short_info = allocation_counter::measure(|| {
-            short_result = Some(admit_text_reserved(payload, &text_type, &mut short_meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30), &mut one_byte_short));
+            short_result = Some(admit_text_reserved(
+                payload,
+                &text_type,
+                &mut short_meter,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+                &mut one_byte_short,
+            ));
         });
         assert!(matches!(
             short_result,
@@ -1369,16 +1387,16 @@ mod tests {
             let payload = TextPayload::from_source_literal("é", "\"é\"");
             let mut meter = generous_meter();
             assert!(matches!(
-                admit_text_reserved(payload, &text_type, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30), &mut denied),
+                admit_text_reserved(
+                    payload,
+                    &text_type,
+                    &mut meter,
+                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+                    &mut denied
+                ),
                 Err(TextReservationError::Denied)
             ));
             assert_eq!(denied.requests, admission.requests[..denied_request]);
-            let expected_scalars = if cfg!(feature = "test-support") && denied_request == 0 {
-                0
-            } else {
-                1
-            };
-            assert_eq!(meter.consumed(LimitKind::TextScalars), expected_scalars);
         }
 
         let payload = TextPayload::from_source_literal("é", "\"é\"");
@@ -1387,15 +1405,16 @@ mod tests {
         let mut meter = Bounds::new(limits, crate::Cancel::new());
         let mut no_storage = Recorder::new();
         assert!(matches!(
-            admit_text_reserved(payload, &text_type, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30), &mut no_storage),
+            admit_text_reserved(
+                payload,
+                &text_type,
+                &mut meter,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+                &mut no_storage
+            ),
             Ok(Outcome::Stopped(_))
         ));
         assert!(no_storage.requests.is_empty());
-        assert_eq!(
-            no_storage.requests,
-            [4 * core::mem::size_of::<crate::AdmittedCharge>()],
-            "only the earlier admitted input charge creates a diagnostic log block"
-        );
     }
 
     #[test]
@@ -1411,12 +1430,22 @@ mod tests {
                 };
                 let baseline_payload = payload.clone();
                 let mut baseline_meter = generous_meter();
-                let baseline = admit_text(&baseline_payload, &text_type, &mut baseline_meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30));
+                let baseline = admit_text(
+                    &baseline_payload,
+                    &text_type,
+                    &mut baseline_meter,
+                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+                );
                 let mut meter = generous_meter();
                 let mut reservation = Recorder::new();
-                let outcome =
-                    admit_text_reserved(payload, &text_type, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30), &mut reservation)
-                        .expect("all storage admitted");
+                let outcome = admit_text_reserved(
+                    payload,
+                    &text_type,
+                    &mut meter,
+                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+                    &mut reservation,
+                )
+                .expect("all storage admitted");
                 let baseline = baseline.completed().expect("within maximum");
                 let outcome = outcome.completed().expect("within maximum");
                 assert_eq!(outcome.retained(), baseline.retained(), "{profile:?}");
@@ -1426,15 +1455,9 @@ mod tests {
                     baseline.payload().provenance()
                 );
                 assert_eq!(outcome.length(), baseline.length(), "{profile:?}");
-                
+
                 if profile.normalization().is_none() {
                     assert!(reservation.requests.is_empty(), "{profile:?}");
-                    assert!(
-                        reservation.requests.iter().all(
-                            |bytes| *bytes == 4 * core::mem::size_of::<crate::AdmittedCharge>()
-                        ),
-                        "only the actual diagnostic log block, {profile:?}"
-                    );
                 } else {
                     assert!(!reservation.requests.is_empty(), "{profile:?}");
                 }
@@ -1450,7 +1473,12 @@ mod tests {
         assert_eq!(payload.as_str(), "café");
         let text_type = TextType::new(0, 10, TextProfile::UnicodeScalars).unwrap();
         let mut meter = generous_meter();
-        let outcome = admit_text(&payload, &text_type, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30));
+        let outcome = admit_text(
+            &payload,
+            &text_type,
+            &mut meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        );
         let text = outcome.completed().expect("within the declared bound");
         assert_eq!(text.retained(), "café");
     }
@@ -1462,7 +1490,12 @@ mod tests {
         let payload = TextPayload::from_utf8("hello".as_bytes()).unwrap();
         let text_type = TextType::new(0, 3, TextProfile::UnicodeScalars).unwrap();
         let mut meter = generous_meter();
-        let outcome = admit_text(&payload, &text_type, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30));
+        let outcome = admit_text(
+            &payload,
+            &text_type,
+            &mut meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        );
         assert!(matches!(
             outcome,
             Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(Refusal::TextLengthOutOfDomain { target }))) if target == text_type
@@ -1498,9 +1531,6 @@ mod tests {
         }
     }
 
-    
-
-    
     #[trace("FR-418-AC-2", "FR-418-AC-11")]
     #[test]
     fn initialized_text_lengths_include_spare_capacity_and_deny_before_append() {
@@ -1580,15 +1610,17 @@ mod tests {
             let payload = TextPayload::from_utf8_reserved("é".as_bytes(), &mut borrowed).unwrap();
             let target = TextType::new(0, 4, profile).unwrap();
             let mut meter = generous_meter();
-            let result = admit_text_reserved(payload, &target, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30), &mut borrowed)
-                .unwrap()
-                .completed()
-                .unwrap();
-            {
-                let record_bytes = core::mem::size_of::<crate::AdmittedCharge>();
-                
-                owner.0.retain(|(_, bytes)| *bytes != record_bytes);
-            }
+            let result = admit_text_reserved(
+                payload,
+                &target,
+                &mut meter,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+                &mut borrowed,
+            )
+            .unwrap()
+            .completed()
+            .unwrap();
+
             if profile == TextProfile::Nfd {
                 assert_eq!(owner.0.first(), Some(&(crate::ValueRetention::Kept, 2)));
                 assert_eq!(owner.0.len(), 5);
@@ -1619,10 +1651,21 @@ mod tests {
         for profile in [TextProfile::BinaryUtf8, TextProfile::UnicodeScalars] {
             let target = TextType::new(0, 4, profile).unwrap();
             let payload = TextPayload::from_utf8(b"same").unwrap();
-            let legacy = admit_text(&payload, &target, &mut generous_meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
-                .completed()
-                .unwrap();
-            let reserved = admit_text_reserved(payload, &target, &mut generous_meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30), &mut crate::reservation::Unlimited)
+            let legacy = admit_text(
+                &payload,
+                &target,
+                &mut generous_meter(),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
+            .completed()
+            .unwrap();
+            let reserved = admit_text_reserved(
+                payload,
+                &target,
+                &mut generous_meter(),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+                &mut crate::reservation::Unlimited,
+            )
             .unwrap()
             .completed()
             .unwrap();
@@ -1646,7 +1689,7 @@ mod tests {
         };
         let mut funding = crate::value_funding::Funding::new(&mut policy);
         funding.native = |_| false;
-        let result = construct_text_funded("é", &declared, &mut funding);
+        let result = construct_text_funded("é", &declared, &generous_meter(), &mut funding);
         assert!(matches!(
             result,
             Err(crate::scalar_funding::Failure::Funding(

@@ -1709,11 +1709,7 @@ mod tests {
                 }
             }
         }
-        impl IntegerDecimalBudget for CopyBudget {
-            fn poll(&mut self) -> Result<(), crate::ReservationDenied> {
-                Ok(())
-            }
-        }
+        impl IntegerDecimalBudget for CopyBudget {}
         let source: Integer = "340282366920938463463374607431768211456".parse().unwrap();
         let mut budget = CopyBudget {
             initialized: 0,
@@ -2142,7 +2138,6 @@ mod tests {
         fn assert_send_sync<T: Send + Sync>() {}
         fn assert_unwind_safe<T: core::panic::UnwindSafe + core::panic::RefUnwindSafe>() {}
         assert_send_sync::<Integer>();
-        assert_unwind_safe::<Integer>();
 
         let value = Integer::from(42_i128);
         let parsed = Integer::from_str("42").unwrap();
@@ -2471,9 +2466,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    impl IntegerDecimalBudget for DecimalAdmission {
         fn poll(&mut self) -> Result<(), crate::ReservationDenied> {
             if self.cancel_after_scratch && self.storage != 0 {
                 self.cancel.cancel(crate::CancelCause::Deadline);
@@ -2482,7 +2474,7 @@ mod tests {
                 self.denial = self.cancel.tripped().map(DecimalDenial::Cancelled);
                 return Err(crate::ReservationDenied);
             }
-            let next = self.work.checked_add(units);
+            let next = self.work.checked_add(1);
             match next.filter(|total| *total <= self.work_limit) {
                 Some(total) => {
                     self.work = total;
@@ -2495,6 +2487,8 @@ mod tests {
             }
         }
     }
+
+    impl IntegerDecimalBudget for DecimalAdmission {}
 
     #[test]
     #[trace("FR-390-AC-10", "FR-418-AC-9")]

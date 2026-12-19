@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Borrowed owner boundaries, including an independent native-block oracle.
 
-use filament_exact::{compare_bytes_with_funding, EffectiveId, Integer, IntegerInterval, NodeKey, ObjectId, ObjectReference, OriginalDeclarationKey, PathSegment, Rational, RationalDomain, UnionMember, UnitId, UniverseId, ValueFundingError, ValueFundingRequest, VariantId};
+use filament_exact::{
+    compare_bytes_with_funding, EffectiveId, Integer, IntegerInterval, NodeKey, ObjectId,
+    ObjectReference, OriginalDeclarationKey, PathSegment, Rational, RationalDomain, UnionMember,
+    UnitId, UniverseId, ValueFundingError, ValueFundingRequest, VariantId,
+};
 use ix_trace_rs::trace;
 use std::cmp::Ordering;
 
@@ -321,7 +325,9 @@ fn scalar_limits() -> filament_exact::ValueLimits {
 #[trace("FR-418-AC-9")]
 #[test]
 fn funded_native_integer_arithmetic_preserves_values_and_domain_refusal() {
-    use filament_exact::{evaluate_integer_arithmetic_with_funding, IntegerArithmetic, Bounds, Outcome};
+    use filament_exact::{
+        evaluate_integer_arithmetic_with_funding, Bounds, IntegerArithmetic, Outcome,
+    };
     let a = Integer::one().shifted_left(160);
     let b = Integer::from(3_i64);
     for (operation, expected) in [
@@ -330,36 +336,62 @@ fn funded_native_integer_arithmetic_preserves_values_and_domain_refusal() {
         (IntegerArithmetic::Multiply(&a, &b), a.mul(&b)),
         (IntegerArithmetic::Negate(&a), a.neg()),
     ] {
-        let actual = evaluate_integer_arithmetic_with_funding(operation, None, &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut permit)
+        let actual = evaluate_integer_arithmetic_with_funding(
+            operation,
+            None,
+            &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+            &mut permit,
+        )
         .unwrap()
         .completed()
         .unwrap();
         assert_eq!(actual, expected);
     }
     let bound = IntegerInterval::new(Integer::zero(), Integer::one()).unwrap();
-    let refused = evaluate_integer_arithmetic_with_funding(IntegerArithmetic::Add(&a, &b), Some(&bound), &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut permit)
+    let refused = evaluate_integer_arithmetic_with_funding(
+        IntegerArithmetic::Add(&a, &b),
+        Some(&bound),
+        &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+        &mut permit,
+    )
     .unwrap();
-    assert!(matches!(refused, Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(_)))));
+    assert!(matches!(
+        refused,
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(_)
+        ))
+    ));
 }
-
-
 
 #[trace("FR-418-AC-2", "FR-418-AC-9")]
 #[test]
 fn native_integer_arithmetic_stops_at_each_actual_action_and_refusal_copy() {
-    use filament_exact::{evaluate_integer_arithmetic_with_funding, IntegerArithmetic, Bounds};
+    use filament_exact::{evaluate_integer_arithmetic_with_funding, Bounds, IntegerArithmetic};
     let a = Integer::one().shifted_left(160);
     let b = Integer::from(3_i64);
     let bound = IntegerInterval::new(Integer::zero(), Integer::one()).unwrap();
     let mut events = 0;
-    let _ = evaluate_integer_arithmetic_with_funding(IntegerArithmetic::Add(&a, &b), Some(&bound), &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut |_| {
+    let _ = evaluate_integer_arithmetic_with_funding(
+        IntegerArithmetic::Add(&a, &b),
+        Some(&bound),
+        &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+        &mut |_| {
             events += 1;
             Ok::<_, usize>(())
-        })
+        },
+    )
     .unwrap();
     for denied in 0..events {
         let mut seen = 0;
-        let result = evaluate_integer_arithmetic_with_funding(IntegerArithmetic::Add(&a, &b), Some(&bound), &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut |_| {
+        let result = evaluate_integer_arithmetic_with_funding(
+            IntegerArithmetic::Add(&a, &b),
+            Some(&bound),
+            &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+            &mut |_| {
                 let at = seen;
                 seen += 1;
                 if at == denied {
@@ -367,7 +399,8 @@ fn native_integer_arithmetic_stops_at_each_actual_action_and_refusal_copy() {
                 } else {
                     Ok(())
                 }
-            });
+            },
+        );
         assert!(matches!(result, Err(ValueFundingError::Policy(at)) if at == denied));
         assert_eq!(seen, denied + 1);
     }
@@ -376,7 +409,9 @@ fn native_integer_arithmetic_stops_at_each_actual_action_and_refusal_copy() {
 #[trace("FR-418-AC-9")]
 #[test]
 fn native_rational_operations_keep_independent_reduced_answers_and_zero_division() {
-    use filament_exact::{evaluate_rational_arithmetic_with_funding, Bounds, Outcome, RationalArithmetic};
+    use filament_exact::{
+        evaluate_rational_arithmetic_with_funding, Bounds, Outcome, RationalArithmetic,
+    };
     let a = Rational::new(Integer::one(), Integer::from(2_i64)).unwrap();
     let b = Rational::new(Integer::one(), Integer::from(3_i64)).unwrap();
     for (operation, n, d) in [
@@ -386,7 +421,13 @@ fn native_rational_operations_keep_independent_reduced_answers_and_zero_division
         (RationalArithmetic::Divide(&a, &b), 3, 2),
         (RationalArithmetic::Negate(&a), -1, 2),
     ] {
-        let actual = evaluate_rational_arithmetic_with_funding(operation, None, &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut permit)
+        let actual = evaluate_rational_arithmetic_with_funding(
+            operation,
+            None,
+            &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+            &mut permit,
+        )
         .unwrap()
         .completed()
         .unwrap();
@@ -395,17 +436,30 @@ fn native_rational_operations_keep_independent_reduced_answers_and_zero_division
     }
     let zero = Rational::from_integer(Integer::zero());
     let mut meter = Bounds::new(scalar_limits(), filament_exact::Cancel::new());
-    let result = evaluate_rational_arithmetic_with_funding(RationalArithmetic::Divide(&a, &zero), None, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut permit)
+    let result = evaluate_rational_arithmetic_with_funding(
+        RationalArithmetic::Divide(&a, &zero),
+        None,
+        &mut meter,
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+        &mut permit,
+    )
     .unwrap();
     assert!(matches!(
         result,
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(filament_exact::Undefined::DivisionByZero)))
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(filament_exact::Undefined::DivisionByZero)
+        ))
     ));
-    
+
     let mut meter = Bounds::new(scalar_limits(), filament_exact::Cancel::new());
-    let stopped = evaluate_rational_arithmetic_with_funding(RationalArithmetic::Divide(&a, &zero), None, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut |_| Err(99_usize));
+    let stopped = evaluate_rational_arithmetic_with_funding(
+        RationalArithmetic::Divide(&a, &zero),
+        None,
+        &mut meter,
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+        &mut |_| Err(99_usize),
+    );
     assert_eq!(stopped, Err(ValueFundingError::Policy(99)));
-    
 }
 
 #[trace("FR-418-AC-2", "FR-418-AC-9")]
@@ -419,14 +473,25 @@ fn native_rational_normalization_stops_at_each_original_funding_event() {
     .unwrap();
     let b = Rational::new(Integer::from(5_i64), Integer::from(7_i64)).unwrap();
     let mut events = 0;
-    let _ = evaluate_rational_arithmetic_with_funding(RationalArithmetic::Add(&a, &b), None, &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut |_| {
+    let _ = evaluate_rational_arithmetic_with_funding(
+        RationalArithmetic::Add(&a, &b),
+        None,
+        &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+        &mut |_| {
             events += 1;
             Ok::<_, usize>(())
-        })
+        },
+    )
     .unwrap();
     for denied in 0..events {
         let mut seen = 0;
-        let result = evaluate_rational_arithmetic_with_funding(RationalArithmetic::Add(&a, &b), None, &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut |_| {
+        let result = evaluate_rational_arithmetic_with_funding(
+            RationalArithmetic::Add(&a, &b),
+            None,
+            &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+            &mut |_| {
                 let at = seen;
                 seen += 1;
                 if at == denied {
@@ -434,7 +499,8 @@ fn native_rational_normalization_stops_at_each_original_funding_event() {
                 } else {
                     Ok(())
                 }
-            });
+            },
+        );
         assert!(matches!(result, Err(ValueFundingError::Policy(at)) if at == denied));
         assert_eq!(seen, denied + 1);
     }
@@ -443,7 +509,9 @@ fn native_rational_normalization_stops_at_each_original_funding_event() {
 #[trace("FR-418-AC-9")]
 #[test]
 fn funded_numeric_ordering_preserves_independent_integer_rational_decimal_relations() {
-    use filament_exact::{order_numbers_with_funding, Decimal, Bounds, OrderedOperands, OrderingOperator};
+    use filament_exact::{
+        order_numbers_with_funding, Bounds, Decimal, OrderedOperands, OrderingOperator,
+    };
     let a = Integer::from(-2_i64);
     let b = Integer::from(3_i64);
     let x = Rational::new(Integer::one(), Integer::from(3_i64)).unwrap();
@@ -479,7 +547,10 @@ fn funded_numeric_ordering_preserves_independent_integer_rational_decimal_relati
 #[trace("FR-418-AC-9")]
 #[test]
 fn funded_integer_division_retains_each_native_law_and_independent_modulus() {
-    use filament_exact::{divide_with_funding, modulo_with_funding, DivisionMember, DivisionProfile, IntegerDomain, Bounds};
+    use filament_exact::{
+        divide_with_funding, modulo_with_funding, Bounds, DivisionMember, DivisionProfile,
+        IntegerDomain,
+    };
     for (profile, a, b, q, r) in [
         (DivisionProfile::Floor, -7_i64, 3_i64, -3_i64, 2_i64),
         (DivisionProfile::Truncating, -7, 3, -2, -1),
@@ -520,7 +591,9 @@ fn funded_integer_division_retains_each_native_law_and_independent_modulus() {
 #[trace("FR-418-AC-9")]
 #[test]
 fn funded_quantity_result_keeps_unit_typing_and_interval_answers() {
-    use filament_exact::{admit_quantity_result_with_funding, Bounds, Outcome, Quantity, QuantityResultInterval};
+    use filament_exact::{
+        admit_quantity_result_with_funding, Bounds, Outcome, Quantity, QuantityResultInterval,
+    };
     let target = QuantityResultInterval::new(
         UnitId::declared(node("u")),
         Rational::from_integer(Integer::zero()),
@@ -581,7 +654,11 @@ fn shared_power_bit_sizing_matches_independent_small_exact_powers() {
 #[trace("FR-418-AC-9")]
 #[test]
 fn funded_ieee_operations_preserve_independent_bits_flags_and_conversion_answers() {
-    use filament_exact::{compare_ieee_with_funding, convert_ieee_width_with_funding, evaluate_ieee_with_funding, exact_to_ieee_with_funding, ieee_to_exact_with_funding, Decimal, IeeeComparison, IeeeOperation, IeeeValue, IeeeWidth, Bounds, RoundingMode};
+    use filament_exact::{
+        compare_ieee_with_funding, convert_ieee_width_with_funding, evaluate_ieee_with_funding,
+        exact_to_ieee_with_funding, ieee_to_exact_with_funding, Bounds, Decimal, IeeeComparison,
+        IeeeOperation, IeeeValue, IeeeWidth, RoundingMode,
+    };
     let one = IeeeValue::binary64(0x3ff0_0000_0000_0000);
     let two = IeeeValue::binary64(0x4000_0000_0000_0000);
     let four = IeeeValue::binary64(0x4010_0000_0000_0000);
@@ -663,11 +740,15 @@ fn funded_ieee_operations_preserve_independent_bits_flags_and_conversion_answers
         IntegerInterval::new(Integer::one(), Integer::from(100_i64)).unwrap(),
     )
     .unwrap();
-    let exact =
-        ieee_to_exact_with_funding(two, &domain, &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &mut permit)
-            .unwrap()
-            .completed()
-            .unwrap();
+    let exact = ieee_to_exact_with_funding(
+        two,
+        &domain,
+        &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+        &mut permit,
+    )
+    .unwrap()
+    .completed()
+    .unwrap();
     assert_eq!(exact.value().numerator(), &Integer::from(2_i64));
     assert_eq!(exact.value().denominator(), &Integer::one());
 }
@@ -675,7 +756,9 @@ fn funded_ieee_operations_preserve_independent_bits_flags_and_conversion_answers
 #[trace("FR-418-AC-2", "FR-418-AC-9")]
 #[test]
 fn funded_ieee_arithmetic_stops_at_each_actual_work_or_storage_request() {
-    use filament_exact::{evaluate_ieee_with_funding, IeeeOperation, IeeeValue, Bounds, RoundingMode};
+    use filament_exact::{
+        evaluate_ieee_with_funding, Bounds, IeeeOperation, IeeeValue, RoundingMode,
+    };
     let operation = IeeeOperation::SquareRoot(IeeeValue::binary64(0x4010_0000_0000_0000));
     let mut events = 0;
     let _ = evaluate_ieee_with_funding(
@@ -712,7 +795,10 @@ fn funded_ieee_arithmetic_stops_at_each_actual_work_or_storage_request() {
 #[trace("FR-418-AC-9")]
 #[test]
 fn funded_decimal_operations_preserve_independent_exact_and_rounded_loss_results() {
-    use filament_exact::{evaluate_decimal_with_funding, Decimal, DecimalOperation, DecimalType, Bounds, Outcome, Refusal, RoundingMode};
+    use filament_exact::{
+        evaluate_decimal_with_funding, Bounds, Decimal, DecimalOperation, DecimalType, Outcome,
+        Refusal, RoundingMode,
+    };
     let a = Decimal::new(Integer::from(120_i64), 2);
     let b = Decimal::new(Integer::from(230_i64), 2);
     let target = DecimalType::new(
@@ -727,7 +813,13 @@ fn funded_decimal_operations_preserve_independent_exact_and_rounded_loss_results
         (DecimalOperation::Add(&a, &b), 350_i64),
         (DecimalOperation::Multiply(&a, &b), 276),
     ] {
-        let actual = evaluate_decimal_with_funding(operation, &target, &mut filament_exact::Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut permit)
+        let actual = evaluate_decimal_with_funding(
+            operation,
+            &target,
+            &mut filament_exact::Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+            &mut permit,
+        )
         .unwrap()
         .completed()
         .unwrap();
@@ -748,7 +840,13 @@ fn funded_decimal_operations_preserve_independent_exact_and_rounded_loss_results
         RoundingMode::NearestEven,
     )
     .unwrap();
-    let actual = evaluate_decimal_with_funding(DecimalOperation::Divide(&one, &three), &rounded, &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut permit)
+    let actual = evaluate_decimal_with_funding(
+        DecimalOperation::Divide(&one, &three),
+        &rounded,
+        &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+        &mut permit,
+    )
     .unwrap()
     .completed()
     .unwrap();
@@ -759,20 +857,49 @@ fn funded_decimal_operations_preserve_independent_exact_and_rounded_loss_results
     assert_eq!(actual.value().representation().scale(), 2);
     let loss = actual.loss().unwrap();
     assert_eq!(loss.exact_numerator(), &Integer::one());
-    assert_eq!(loss.exact_denominator(), Integer::from(3_i64));
+    assert_eq!(
+        loss.exact_denominator(
+            &filament_exact::Bounds::new(
+                filament_exact::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX
+                },
+                filament_exact::Cancel::new()
+            ),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
+        )
+        .unwrap(),
+        Integer::from(3_i64)
+    );
     assert_eq!(loss.rounded_coefficient(), &Integer::from(33_i64));
-    let refused = evaluate_decimal_with_funding(DecimalOperation::Divide(&one, &three), &target, &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut permit)
+    let refused = evaluate_decimal_with_funding(
+        DecimalOperation::Divide(&one, &three),
+        &target,
+        &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+        &mut permit,
+    )
     .unwrap();
     assert!(matches!(
         refused,
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::InexactDecimal { .. })))
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(Refusal::InexactDecimal { .. })
+        ))
     ));
 }
 
 #[trace("FR-418-AC-2", "FR-418-AC-9")]
 #[test]
 fn funded_decimal_rounding_and_loss_stop_at_every_original_event() {
-    use filament_exact::{evaluate_decimal_with_funding, Decimal, DecimalOperation, DecimalType, Bounds, RoundingMode};
+    use filament_exact::{
+        evaluate_decimal_with_funding, Bounds, Decimal, DecimalOperation, DecimalType, RoundingMode,
+    };
     let one = Decimal::new(Integer::one(), 0);
     let three = Decimal::new(Integer::from(3_i64), 0);
     let target = DecimalType::new(
@@ -784,14 +911,25 @@ fn funded_decimal_rounding_and_loss_stop_at_every_original_event() {
     )
     .unwrap();
     let mut events = 0;
-    let _ = evaluate_decimal_with_funding(DecimalOperation::Divide(&one, &three), &target, &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut |_| {
+    let _ = evaluate_decimal_with_funding(
+        DecimalOperation::Divide(&one, &three),
+        &target,
+        &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+        &mut |_| {
             events += 1;
             Ok::<_, usize>(())
-        })
+        },
+    )
     .unwrap();
     for denied in 0..events {
         let mut seen = 0;
-        let result = evaluate_decimal_with_funding(DecimalOperation::Divide(&one, &three), &target, &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut |_| {
+        let result = evaluate_decimal_with_funding(
+            DecimalOperation::Divide(&one, &three),
+            &target,
+            &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+            &mut |_| {
                 let at = seen;
                 seen += 1;
                 if at == denied {
@@ -799,7 +937,8 @@ fn funded_decimal_rounding_and_loss_stop_at_every_original_event() {
                 } else {
                     Ok(())
                 }
-            });
+            },
+        );
         assert!(matches!(result,Err(ValueFundingError::Policy(at)) if at==denied));
         assert_eq!(seen, denied + 1);
     }
@@ -808,11 +947,22 @@ fn funded_decimal_rounding_and_loss_stop_at_every_original_event() {
 #[trace("FR-418-AC-9")]
 #[test]
 fn funded_text_comparison_preserves_non_normalizing_profile_results() {
-    use filament_exact::{admit_text, compare_text_with_funding, ComparisonOperator, Bounds, TextPayload, TextProfile, TextType};
+    use filament_exact::{
+        admit_text, compare_text_with_funding, Bounds, ComparisonOperator, TextPayload,
+        TextProfile, TextType,
+    };
     for profile in [TextProfile::BinaryUtf8, TextProfile::UnicodeScalars] {
         let target = TextType::new(0, 20, profile).unwrap();
         let make = |value: &str| {
-            admit_text(&TextPayload::from_utf8(value.as_bytes()).unwrap(), &target, &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
+            admit_text(
+                &TextPayload::from_utf8(value.as_bytes()).unwrap(),
+                &target,
+                &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
+            )
             .completed()
             .unwrap()
         };
@@ -825,7 +975,17 @@ fn funded_text_comparison_preserves_non_normalizing_profile_results() {
             (&prefix, &a, ComparisonOperator::Less, true),
             (&a, &a, ComparisonOperator::Equal, true),
         ] {
-            let actual = compare_text_with_funding(operator, left, right, &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut permit)
+            let actual = compare_text_with_funding(
+                operator,
+                left,
+                right,
+                &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
+                &mut permit,
+            )
             .unwrap()
             .unwrap()
             .completed()
@@ -838,20 +998,41 @@ fn funded_text_comparison_preserves_non_normalizing_profile_results() {
 #[trace("FR-418-AC-2", "FR-418-AC-9")]
 #[test]
 fn funded_text_non_normalizing_copy_and_compare_stop_at_each_event() {
-    use filament_exact::{admit_text, compare_text_with_funding, ComparisonOperator, Bounds, TextPayload, TextProfile, TextType};
+    use filament_exact::{
+        admit_text, compare_text_with_funding, Bounds, ComparisonOperator, TextPayload,
+        TextProfile, TextType,
+    };
     let target = TextType::new(0, 20, TextProfile::UnicodeScalars).unwrap();
-    let text = admit_text(&TextPayload::from_utf8("aé".as_bytes()).unwrap(), &target, &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
+    let text = admit_text(
+        &TextPayload::from_utf8("aé".as_bytes()).unwrap(),
+        &target,
+        &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+    )
     .completed()
     .unwrap();
     let mut events = 0;
-    let _ = compare_text_with_funding(ComparisonOperator::Equal, &text, &text, &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut |_| {
+    let _ = compare_text_with_funding(
+        ComparisonOperator::Equal,
+        &text,
+        &text,
+        &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+        &mut |_| {
             events += 1;
             Ok::<_, usize>(())
-        })
+        },
+    )
     .unwrap();
     for denied in 0..events {
         let mut seen = 0;
-        let result = compare_text_with_funding(ComparisonOperator::Equal, &text, &text, &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut |_| {
+        let result = compare_text_with_funding(
+            ComparisonOperator::Equal,
+            &text,
+            &text,
+            &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+            &mut |_| {
                 let at = seen;
                 seen += 1;
                 if at == denied {
@@ -859,7 +1040,8 @@ fn funded_text_non_normalizing_copy_and_compare_stop_at_each_event() {
                 } else {
                     Ok(())
                 }
-            });
+            },
+        );
         assert!(matches!(result,Err(ValueFundingError::Policy(at)) if at==denied));
         assert_eq!(seen, denied + 1);
     }
@@ -974,11 +1156,7 @@ fn numeric_copy_reports_actual_limb_length_before_physical_capacity() {
             Ok(())
         }
     }
-    impl IntegerDecimalBudget for Logical {
-        fn work(&mut self, _: u64) -> Result<(), ReservationDenied> {
-            Ok(())
-        }
-    }
+    impl IntegerDecimalBudget for Logical {}
     let source: Integer = "340282366920938463463374607431768211456".parse().unwrap();
     // A native 129-bit parse initializes its actual padded six-limb work block,
     // independently of the five canonical limbs retained after trimming.
@@ -1018,7 +1196,10 @@ fn numeric_copy_reports_actual_limb_length_before_physical_capacity() {
 #[trace("FR-418-AC-2", "FR-418-AC-9")]
 #[test]
 fn funded_planned_equality_preserves_nested_map_plan_and_first_callback_failure() {
-    use filament_exact::{from_admitted_map, planned_equality_with_plan_with_funding, MapType, Bounds, Value, ValueType};
+    use filament_exact::{
+        from_admitted_map, planned_equality_with_plan_with_funding, Bounds, MapType, Value,
+        ValueType,
+    };
     let map_type = MapType::new(ValueType::Integer, ValueType::String, None).unwrap();
     let make = |reversed: bool, changed: bool| {
         let mut entries = vec![
@@ -1031,17 +1212,41 @@ fn funded_planned_equality_preserves_nested_map_plan_and_first_callback_failure(
         if reversed {
             entries.reverse();
         }
-        from_admitted_map(map_type.clone(), entries).unwrap()
+        from_admitted_map(
+            map_type.clone(),
+            entries,
+            &filament_exact::Bounds::new(
+                filament_exact::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                filament_exact::Cancel::new(),
+            ),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+        )
+        .unwrap()
     };
     let left = make(false, false);
     let right = make(true, false);
     let changed = make(true, true);
     for (other, equal) in [(&right, true), (&changed, false)] {
         let mut events = Vec::new();
-        let evaluated = planned_equality_with_plan_with_funding(&left, other, &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut |request| {
+        let evaluated = planned_equality_with_plan_with_funding(
+            &left,
+            other,
+            &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+            &mut |request| {
                 events.push(request);
                 Ok::<_, usize>(())
-            })
+            },
+        )
         .unwrap()
         .completed()
         .unwrap();
@@ -1052,7 +1257,15 @@ fn funded_planned_equality_preserves_nested_map_plan_and_first_callback_failure(
             .any(|e| matches!(e, ValueFundingRequest::InitializePayload { .. })));
         for denied in 0..events.len() {
             let mut seen = 0;
-            let stopped = planned_equality_with_plan_with_funding(&left, other, &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut |request| {
+            let stopped = planned_equality_with_plan_with_funding(
+                &left,
+                other,
+                &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
+                &mut |request| {
                     assert_eq!(request, events[seen]);
                     let at = seen;
                     seen += 1;
@@ -1061,7 +1274,8 @@ fn funded_planned_equality_preserves_nested_map_plan_and_first_callback_failure(
                     } else {
                         Ok(())
                     }
-                });
+                },
+            );
             assert!(matches!(stopped, Err(ValueFundingError::Policy(at)) if at == denied));
             assert_eq!(seen, denied + 1);
         }
@@ -1071,7 +1285,10 @@ fn funded_planned_equality_preserves_nested_map_plan_and_first_callback_failure(
 #[trace("FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
 #[test]
 fn planned_equality_has_prior_permission_for_each_actual_native_block() {
-    use filament_exact::{from_admitted_map, planned_equality_with_plan_with_funding, MapType, Bounds, Value, ValueType};
+    use filament_exact::{
+        from_admitted_map, planned_equality_with_plan_with_funding, Bounds, MapType, Value,
+        ValueType,
+    };
     let make = |reverse: bool| {
         let mut entries: Vec<_> = (0_i64..16)
             .map(|n| (Value::Integer(n.into()), Value::String(n.to_string())))
@@ -1082,6 +1299,20 @@ fn planned_equality_has_prior_permission_for_each_actual_native_block() {
         from_admitted_map(
             MapType::new(ValueType::Integer, ValueType::String, None).unwrap(),
             entries,
+            &filament_exact::Bounds::new(
+                filament_exact::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                filament_exact::Cancel::new(),
+            ),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
         )
         .unwrap()
     };
@@ -1092,7 +1323,12 @@ fn planned_equality_has_prior_permission_for_each_actual_native_block() {
     let mut requested = 0_u64;
     let mut result = None;
     let actual = allocation_counter::measure(|| {
-        result = Some(planned_equality_with_plan_with_funding(&left, &right, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut |request| {
+        result = Some(planned_equality_with_plan_with_funding(
+            &left,
+            &right,
+            &mut meter,
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+            &mut |request| {
                 if let ValueFundingRequest::Reserve { bytes } = request {
                     if bytes != 0 {
                         admitted += 1;
@@ -1100,7 +1336,8 @@ fn planned_equality_has_prior_permission_for_each_actual_native_block() {
                     }
                 }
                 Ok::<_, usize>(())
-            }));
+            },
+        ));
     });
     assert!(result.unwrap().unwrap().completed().unwrap().equal());
     assert!(admitted > 0);
@@ -1137,12 +1374,6 @@ fn borrowed_unit_integer_and_reduced_rational_joins_use_native_relations() {
         Ok(false)
     );
 }
-
-
-
-
-
-
 
 #[trace("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6", "FR-418-AC-11")]
 #[test]
@@ -1206,12 +1437,14 @@ fn effective_identity_copy_exposes_each_real_chain_slot_string_and_block_before_
     assert_eq!(actual.bytes_total, bytes);
 }
 
-
-
 #[trace("FR-418-AC-9")]
 #[test]
 fn rational_signed_parts_use_the_public_reduction_and_domain() {
-    use filament_exact::{evaluate_rational_arithmetic, finish_rational_arithmetic_with_funding, rational_divide_parts_i64 as divide, rational_negate_parts_i64 as negate, Bounds, NativeRationalRefusal, Outcome, RationalArithmetic, Refusal, Undefined};
+    use filament_exact::{
+        evaluate_rational_arithmetic, finish_rational_arithmetic_with_funding,
+        rational_divide_parts_i64 as divide, rational_negate_parts_i64 as negate, Bounds,
+        NativeRationalRefusal, Outcome, RationalArithmetic, Refusal, Undefined,
+    };
     let singleton = |v: i64| IntegerInterval::new(v.into(), v.into()).unwrap();
     let left = Rational::new(2_i64.into(), 4_i64.into()).unwrap();
     let right = Rational::new((-3_i64).into(), 6_i64.into()).unwrap();
@@ -1229,7 +1462,15 @@ fn rational_signed_parts_use_the_public_reduction_and_domain() {
         .unwrap();
         assert_eq!(
             actual,
-            evaluate_rational_arithmetic(RationalArithmetic::Divide(&left, &right), Some(&domain), &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
+            evaluate_rational_arithmetic(
+                RationalArithmetic::Divide(&left, &right),
+                Some(&domain),
+                &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30
+                )
+            )
         );
         if bound == -1 {
             assert_eq!(
@@ -1244,7 +1485,9 @@ fn rational_signed_parts_use_the_public_reduction_and_domain() {
     }
     assert_eq!(
         divide((1, 2), (0, 3)),
-        Ok(Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(Undefined::DivisionByZero))))
+        Ok(Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(Undefined::DivisionByZero)
+        )))
     );
     assert_eq!(
         divide((1, 2), (0, 0)),
@@ -1263,6 +1506,11 @@ fn rational_signed_parts_use_the_public_reduction_and_domain() {
             &mut permit
         )
         .unwrap(),
-        evaluate_rational_arithmetic(RationalArithmetic::Negate(&min), None, &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
+        evaluate_rational_arithmetic(
+            RationalArithmetic::Negate(&min),
+            None,
+            &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
+        )
     );
 }

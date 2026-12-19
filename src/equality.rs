@@ -570,13 +570,13 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
-    use crate::ValueLimits;
     use crate::collection::{
         form, from_admitted, from_admitted_map, CardinalityBound, CollectionKind, CollectionType,
         MapType,
     };
     use crate::key::compare_keys;
     use crate::value::ValueType;
+    use crate::ValueLimits;
     #[cfg(feature = "json-object")]
     use crate::{JsonObject, JsonObjectError};
 
@@ -598,18 +598,69 @@ mod tests {
                         )
                     })
                     .collect(),
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX,
+                    },
+                    crate::Cancel::new(),
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .expect("unique map keys")
         };
         let first = make_map(&[("b", 2), ("a", 1)]);
-        let empty = from_admitted_map(map_type.clone(), Vec::new()).expect("empty map");
+        let empty = from_admitted_map(
+            map_type.clone(),
+            Vec::new(),
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .expect("empty map");
         let reordered = make_map(&[("a", 1), ("b", 2)]);
         let changed = make_map(&[("a", 1), ("b", 3)]);
         let changed_keys = make_map(&[("a", 1), ("c", 2)]);
         let changed_count = make_map(&[("a", 1)]);
 
         assert_eq!(
-            plan_equality(&first, &reordered, &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)).unwrap().pair_events(),
+            plan_equality(
+                &first,
+                &reordered,
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX
+                    },
+                    crate::Cancel::new()
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+            )
+            .unwrap()
+            .pair_events(),
             &Integer::from(5_i64)
         );
         assert!(plan_pairs(&first, &reordered).unwrap().equal);
@@ -633,6 +684,20 @@ mod tests {
                     )
                 })
                 .collect(),
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
         assert!(!plan_pairs(&first, &bounded).unwrap().equal);
@@ -674,8 +739,25 @@ mod tests {
                     Value::Integer(3_i64.into()),
                 ),
             ],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .expect_err("duplicate map key must be rejected");
+        let crate::Stop::Semantic(crate::SemanticStop::Construction(refusal)) = refusal else {
+            panic!("expected construction refusal: {refusal:?}");
+        };
 
         assert_eq!(refusal.component, crate::value::Component::Element(2));
         assert_eq!(
@@ -693,8 +775,25 @@ mod tests {
                     )
                 })
                 .collect(),
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .expect_err("report the smallest source index with an earlier equal key");
+        let crate::Stop::Semantic(crate::SemanticStop::Construction(refusal)) = refusal else {
+            panic!("expected construction refusal: {refusal:?}");
+        };
         assert_eq!(refusal.component, crate::value::Component::Element(2));
 
         use crate::ieee::{FloatType, IeeeValue, IeeeWidth};
@@ -711,6 +810,20 @@ mod tests {
                     )
                 })
                 .collect(),
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .expect("signed zeros are distinct membership keys");
         assert!(matches!(&zeros, Value::Map(map) if map.entries().len() == 2));
@@ -721,8 +834,25 @@ mod tests {
                 (nan.clone(), Value::Integer(1_i64.into())),
                 (nan, Value::Integer(2_i64.into())),
             ],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .expect_err("same NaN membership key must be refused");
+        let crate::Stop::Semantic(crate::SemanticStop::Construction(refusal)) = refusal else {
+            panic!("expected construction refusal: {refusal:?}");
+        };
         assert_eq!(refusal.component, crate::value::Component::Element(1));
     }
 
@@ -740,8 +870,44 @@ mod tests {
             .map(|key| (Value::Integer(Integer::from(key)), Value::Boolean(true)))
             .collect();
         let map_type = MapType::new(ValueType::Integer, ValueType::Boolean, None).unwrap();
-        let left_map = from_admitted_map(map_type.clone(), left).unwrap();
-        let right_map = from_admitted_map(map_type, right).unwrap();
+        let left_map = from_admitted_map(
+            map_type.clone(),
+            left,
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .unwrap();
+        let right_map = from_admitted_map(
+            map_type,
+            right,
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .unwrap();
         let (plan, comparisons) =
             crate::key::observe_key_comparisons(|| plan_pairs(&left_map, &right_map));
         assert!(plan.unwrap().equal);
@@ -765,8 +931,25 @@ mod tests {
                 (Value::String("a".to_owned()), Value::Integer(1_i64.into())),
                 (Value::Integer(7_i64.into()), Value::Integer(2_i64.into())),
             ],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .expect_err("Integer is not admitted by String key type");
+        let crate::Stop::Semantic(crate::SemanticStop::Construction(refusal)) = refusal else {
+            panic!("expected construction refusal: {refusal:?}");
+        };
         assert_eq!(refusal.component, crate::value::Component::Element(1));
         assert_eq!(refusal.cause, crate::value::ConstructionCause::TypeMismatch);
     }
@@ -785,6 +968,20 @@ mod tests {
         let one = from_admitted_map(
             bounded_type.clone(),
             vec![(Value::String("a".to_owned()), Value::Integer(1_i64.into()))],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
         assert!(declared.admits(&one));
@@ -801,6 +998,20 @@ mod tests {
                     )
                 })
                 .collect(),
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
         assert!(!declared.admits(&two));
@@ -808,6 +1019,20 @@ mod tests {
         let unbounded = from_admitted_map(
             MapType::new(ValueType::String, ValueType::Integer, None).unwrap(),
             vec![(Value::String("a".to_owned()), Value::Integer(1_i64.into()))],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
         assert!(!declared.admits(&unbounded));
@@ -815,6 +1040,20 @@ mod tests {
         let wrong_values = from_admitted_map(
             bounded_type.clone(),
             vec![(Value::String("a".to_owned()), Value::Boolean(true))],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
         assert!(!declared.admits(&wrong_values));
@@ -832,12 +1071,40 @@ mod tests {
             )
             .unwrap(),
             vec![(Value::String("a".to_owned()), Value::Boolean(true))],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
         assert!(!declared.admits(&wrong_map_type));
         let map = from_admitted_map(
             bounded_type,
             vec![(Value::String("a".to_owned()), Value::Integer(1_i64.into()))],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
         for kind in CollectionKind::ALL {
@@ -865,6 +1132,20 @@ mod tests {
                         )
                     })
                     .collect(),
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX,
+                    },
+                    crate::Cancel::new(),
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .unwrap()
         };
@@ -876,7 +1157,12 @@ mod tests {
             ValueType::map(inner_type.clone()),
             None,
         );
-        let set = form(&set_type, vec![first.clone(), reordered, smaller], &mut generous_meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
+        let set = form(
+            &set_type,
+            vec![first.clone(), reordered, smaller],
+            &mut generous_meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
         .completed()
         .expect("maps have membership keys");
         let Value::Collection(set) = set else {
@@ -897,6 +1183,20 @@ mod tests {
         let outer_left = from_admitted_map(
             outer_type.clone(),
             vec![(Value::String("nested".to_owned()), first)],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
         let outer_right = from_admitted_map(
@@ -905,6 +1205,20 @@ mod tests {
                 Value::String("nested".to_owned()),
                 make_inner(&[("a", 1), ("b", 2)]),
             )],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
         assert!(plan_pairs(&outer_left, &outer_right).unwrap().equal);
@@ -934,6 +1248,20 @@ mod tests {
                     Value::Float(IeeeValue::binary64(bits)),
                     Value::Integer(1_i64.into()),
                 )],
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX,
+                    },
+                    crate::Cancel::new(),
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .unwrap()
         };
@@ -947,7 +1275,12 @@ mod tests {
         );
 
         let set_type = CollectionType::new(CollectionKind::Set, ValueType::map(map_type), None);
-        let set = form(&set_type, vec![negative_zero, positive_zero], &mut generous_meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
+        let set = form(
+            &set_type,
+            vec![negative_zero, positive_zero],
+            &mut generous_meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
         .completed()
         .expect("map membership keys distinguish signed zeros");
         let Value::Collection(set) = set else {
@@ -1006,7 +1339,25 @@ mod tests {
     fn plan_equality_reports_pairs_without_charge() {
         let left = Value::Integer(Integer::one());
         let right = Value::Integer(Integer::one());
-        let plan = plan_equality(&left, &right, &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)).unwrap();
+        let plan = plan_equality(
+            &left,
+            &right,
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .unwrap();
         assert_eq!(plan.pair_events(), &Integer::one());
     }
 
@@ -1018,15 +1369,37 @@ mod tests {
         use crate::ieee::IeeeValue;
 
         let equal = |left, right| {
-            plan_equality(&Value::Float(left), &Value::Float(right), &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
-                .expect("same-width float equality has a plan")
-                .pair_events()
+            plan_equality(
+                &Value::Float(left),
+                &Value::Float(right),
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX,
+                    },
+                    crate::Cancel::new(),
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
+            .expect("same-width float equality has a plan")
+            .pair_events()
                 == &Integer::one()
                 && {
                     let mut meter = generous_meter();
-                    planned_equality(&Value::Float(left), &Value::Float(right), &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
-                        .completed()
-                        .expect("meter admits one pair")
+                    planned_equality(
+                        &Value::Float(left),
+                        &Value::Float(right),
+                        &mut meter,
+                        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+                    )
+                    .completed()
+                    .expect("meter admits one pair")
                 }
         };
         assert!(equal(
@@ -1056,19 +1429,29 @@ mod tests {
                 ValueType::Float(FloatType::exact(IeeeWidth::Binary64)),
                 Some(CardinalityBound::new(0, 4).expect("valid bound")),
             );
-            form_collection(&collection_type, bits.iter()
+            form_collection(
+                &collection_type,
+                bits.iter()
                     .copied()
                     .map(|bits| Value::Float(IeeeValue::binary64(bits)))
-                    .collect(), &mut generous_meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
+                    .collect(),
+                &mut generous_meter(),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
             .expect("the completed values fit their bounds")
             .completed()
             .expect("the collection is admitted")
         };
         let equal = |left: &Value, right: &Value| {
             let mut meter = generous_meter();
-            planned_equality(left, right, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
-                .completed()
-                .expect("the equality plan fits the meter")
+            planned_equality(
+                left,
+                right,
+                &mut meter,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
+            .completed()
+            .expect("the equality plan fits the meter")
         };
 
         let positive_zero = 0;
@@ -1103,9 +1486,14 @@ mod tests {
         let equal_copy = Value::String("e\u{301}".to_owned());
         let compare = |left: &Value, right: &Value| {
             let mut meter = generous_meter();
-            planned_equality(left, right, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
-                .completed()
-                .expect("same native String type compares")
+            planned_equality(
+                left,
+                right,
+                &mut meter,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
+            .completed()
+            .expect("same native String type compares")
         };
 
         assert!(compare(&decomposed, &equal_copy));
@@ -1115,7 +1503,12 @@ mod tests {
         let text_value = |source: &str| {
             let mut meter = generous_meter();
             Value::Text(
-                crate::text::admit_text(&crate::text::TextPayload::from_utf8(source.as_bytes()).expect("UTF-8"), &text_type, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
+                crate::text::admit_text(
+                    &crate::text::TextPayload::from_utf8(source.as_bytes()).expect("UTF-8"),
+                    &text_type,
+                    &mut meter,
+                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+                )
                 .completed()
                 .expect("NFC text admission"),
             )
@@ -1136,9 +1529,14 @@ mod tests {
         let extended = Value::Bytes(vec![0x00, 0xff, 0x00]);
         let compare = |left: &Value, right: &Value| {
             let mut meter = generous_meter();
-            planned_equality(left, right, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
-                .completed()
-                .expect("admitted same-kind values compare")
+            planned_equality(
+                left,
+                right,
+                &mut meter,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
+            .completed()
+            .expect("admitted same-kind values compare")
         };
 
         assert!(compare(&bytes, &equal));
@@ -1146,14 +1544,52 @@ mod tests {
         assert!(!compare(&bytes, &extended));
         assert!(!compare(&empty, &zero));
         assert_eq!(
-            plan_equality(&bytes, &equal, &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)).unwrap().pair_events(),
+            plan_equality(
+                &bytes,
+                &equal,
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX
+                    },
+                    crate::Cancel::new()
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+            )
+            .unwrap()
+            .pair_events(),
             &Integer::one()
         );
         assert!(matches!(
-            plan_equality(&bytes, &Value::JsonObject(JsonObject::from_json_text("[]").unwrap()), &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)),
-            Err(Refusal::CheckedInvariant {
-                cause: CheckedInvariantCause::ValueKindMismatch
-            })
+            plan_equality(
+                &bytes,
+                &Value::JsonObject(JsonObject::from_json_text("[]").unwrap()),
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX
+                    },
+                    crate::Cancel::new()
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+            ),
+            Err(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::CheckedInvariant {
+                    cause: CheckedInvariantCause::ValueKindMismatch
+                }
+            )))
         ));
     }
 
@@ -1173,9 +1609,14 @@ mod tests {
         let empty_copy = json("{}");
         let compare = |left: &Value, right: &Value| {
             let mut meter = generous_meter();
-            planned_equality(left, right, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
-                .completed()
-                .expect("admitted same-kind values compare")
+            planned_equality(
+                left,
+                right,
+                &mut meter,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
+            .completed()
+            .expect("admitted same-kind values compare")
         };
 
         assert!(compare(&object, &same));
@@ -1203,14 +1644,52 @@ mod tests {
             "member insertion order canonicalizes to the same payload"
         );
         assert_eq!(
-            plan_equality(&object, &same, &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)).unwrap().pair_events(),
+            plan_equality(
+                &object,
+                &same,
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX
+                    },
+                    crate::Cancel::new()
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+            )
+            .unwrap()
+            .pair_events(),
             &Integer::one()
         );
         assert!(matches!(
-            plan_equality(&object, &Value::Bytes(vec![]), &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)),
-            Err(Refusal::CheckedInvariant {
-                cause: CheckedInvariantCause::ValueKindMismatch
-            })
+            plan_equality(
+                &object,
+                &Value::Bytes(vec![]),
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX
+                    },
+                    crate::Cancel::new()
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+            ),
+            Err(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::CheckedInvariant {
+                    cause: CheckedInvariantCause::ValueKindMismatch
+                }
+            )))
         ));
     }
 
@@ -1224,19 +1703,31 @@ mod tests {
         let right = Value::Integer(Integer::one());
 
         let mut generous = generous_meter();
-        let outcome = planned_equality(&left, &right, &mut generous, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30));
+        let outcome = planned_equality(
+            &left,
+            &right,
+            &mut generous,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        );
         assert!(outcome.completed().expect("charges available"));
 
-        let mut tight = Bounds::new(ValueLimits {
-            value_occurrences: 0,
-            ..generous_limits()
-        }, crate::Cancel::new());
-        let outcome = planned_equality(&left, &right, &mut tight, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30));
+        let mut tight = Bounds::new(
+            ValueLimits {
+                value_occurrences: 0,
+                ..generous_limits()
+            },
+            crate::Cancel::new(),
+        );
+        let outcome = planned_equality(
+            &left,
+            &right,
+            &mut tight,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        );
         assert!(matches!(outcome, Outcome::Stopped(_)));
     }
 
     #[trace("TC-932", "FR-375-AC-9")]
-    
 
     /// A slot pair that is absent, null or mismatched is one pair event, as
     /// are the root pair and each present slot pair (FR-376-AC-4).
@@ -1252,7 +1743,25 @@ mod tests {
                     vec![one(), tail].into_boxed_slice(),
                 )
             };
-            let plan = plan_equality(&node(left), &node(right), &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)).unwrap();
+            let plan = plan_equality(
+                &node(left),
+                &node(right),
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX,
+                    },
+                    crate::Cancel::new(),
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
+            .unwrap();
             plan.pair_events().clone()
         };
         let three = Integer::from(3_u64);
@@ -1266,10 +1775,7 @@ mod tests {
         }
     }
 
-    
-
     #[trace("TC-932", "FR-375-AC-10")]
-    
 
     /// two equal integers plan one pair and compare equal.
     #[test]
@@ -1297,10 +1803,17 @@ mod tests {
             })
         ));
         assert!(matches!(
-            planned_equality(&left, &right, &mut Bounds::new(generous_limits(), crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)),
-            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
-                cause: CheckedInvariantCause::PopulationPair,
-            })))
+            planned_equality(
+                &left,
+                &right,
+                &mut Bounds::new(generous_limits(), crate::Cancel::new()),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+            ),
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::CheckedInvariant {
+                    cause: CheckedInvariantCause::PopulationPair,
+                }
+            )))
         ));
         assert!(matches!(
             plan_pairs(&left, &left),
@@ -1345,10 +1858,39 @@ mod tests {
         for (left, right, cause) in cases {
             let expected = Refusal::CheckedInvariant { cause };
             assert!(matches!(plan_pairs(&left, &right), Err(actual) if actual == expected));
-            assert_eq!(plan_equality(&left, &right, &crate::Bounds::new(crate::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)), Err(expected.clone()));
             assert_eq!(
-                planned_equality(&left, &right, &mut Bounds::new(generous_limits(), crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)),
-                Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(expected)))
+                plan_equality(
+                    &left,
+                    &right,
+                    &crate::Bounds::new(
+                        crate::ValueLimits {
+                            integer_bits: u64::MAX,
+                            decimal_digits: u64::MAX,
+                            scale_expansion: u64::MAX,
+                            text_input_bytes: u64::MAX,
+                            text_scalars: u64::MAX,
+                            normalized_scalars: u64::MAX,
+                            unit_edges: u64::MAX,
+                            value_occurrences: u64::MAX
+                        },
+                        crate::Cancel::new()
+                    ),
+                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                ),
+                Err(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                    expected.clone()
+                )))
+            );
+            assert_eq!(
+                planned_equality(
+                    &left,
+                    &right,
+                    &mut Bounds::new(generous_limits(), crate::Cancel::new()),
+                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                ),
+                Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                    expected
+                )))
             );
         }
     }

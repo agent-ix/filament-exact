@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Native formation owners, physical blocks and actual release observations.
-use filament_exact::{form, form_with_funding, from_admitted_map_with_funding, from_admitted_slots_with_funding, record_with_funding, tuple_with_funding, CardinalityBound, CollectionKind, CollectionType, Component, ConstructionCause, FieldDeclaration, FieldValue, Integer, MapType, MemberId, MemberOwner, Bounds, NodeKey, OptionValue, Outcome, PathSegment, Presence, ValueLimits, UnionMember, UnionValue, Value, ValueArc, ValueFundingError, ValueFundingRequest, ValueRetention, ValueType};
+use filament_exact::{
+    form, form_with_funding, from_admitted_map_with_funding, from_admitted_slots_with_funding,
+    record_with_funding, tuple_with_funding, Bounds, CardinalityBound, CollectionKind,
+    CollectionType, Component, ConstructionCause, FieldDeclaration, FieldValue, Integer, MapType,
+    MemberId, MemberOwner, NodeKey, OptionValue, Outcome, PathSegment, Presence, UnionMember,
+    UnionValue, Value, ValueArc, ValueFundingError, ValueFundingRequest, ValueLimits,
+    ValueRetention, ValueType,
+};
 use ix_trace_rs::trace;
 
 // Allocation counters are thread-local; isolate this process's shared native
@@ -17,16 +24,19 @@ fn permit(_: ValueFundingRequest) -> Result<(), usize> {
     Ok(())
 }
 fn meter() -> Bounds {
-    Bounds::new(ValueLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-    }, filament_exact::Cancel::new())
+    Bounds::new(
+        ValueLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+        },
+        filament_exact::Cancel::new(),
+    )
 }
 fn values(values: &[i64]) -> Vec<Value> {
     values.iter().copied().map(integer).collect()
@@ -45,8 +55,6 @@ fn integers(value: &Value) -> Vec<i64> {
         .collect()
 }
 
-
-
 #[trace("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
 #[test]
 fn bag_copy_and_ordering_admit_every_real_block_and_stop_at_each_original_event() {
@@ -60,10 +68,16 @@ fn bag_copy_and_ordering_admit_every_real_block_and_stop_at_each_original_event(
         ]
     };
     let mut events = Vec::new();
-    let outcome = form_with_funding(&ty, input(), &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut |request| {
-        events.push(request);
-        Ok::<_, usize>(())
-    })
+    let outcome = form_with_funding(
+        &ty,
+        input(),
+        &mut meter(),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+        &mut |request| {
+            events.push(request);
+            Ok::<_, usize>(())
+        },
+    )
     .unwrap()
     .completed()
     .unwrap();
@@ -74,16 +88,22 @@ fn bag_copy_and_ordering_admit_every_real_block_and_stop_at_each_original_event(
     assert!(matches!(&collection.elements()[2], Value::String(value) if value == &"z".repeat(129)));
     for denied in 0..events.len() {
         let mut seen = 0;
-        let stopped = form_with_funding(&ty, input(), &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut |request| {
-            assert_eq!(request, events[seen]);
-            let at = seen;
-            seen += 1;
-            if at == denied {
-                Err(at)
-            } else {
-                Ok(())
-            }
-        });
+        let stopped = form_with_funding(
+            &ty,
+            input(),
+            &mut meter(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+            &mut |request| {
+                assert_eq!(request, events[seen]);
+                let at = seen;
+                seen += 1;
+                if at == denied {
+                    Err(at)
+                } else {
+                    Ok(())
+                }
+            },
+        );
         assert!(matches!(stopped, Err(ValueFundingError::Policy(at)) if at == denied));
         assert_eq!(seen, denied + 1);
     }
@@ -93,7 +113,12 @@ fn bag_copy_and_ordering_admit_every_real_block_and_stop_at_each_original_event(
     let mut bytes = 0_u64;
     let mut result = None;
     let actual = allocation_counter::measure(|| {
-        result = Some(form_with_funding(&ty, input, &mut native_meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut |request| {
+        result = Some(form_with_funding(
+            &ty,
+            input,
+            &mut native_meter,
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+            &mut |request| {
                 if let ValueFundingRequest::Reserve { bytes: size } = request {
                     if size != 0 {
                         blocks += 1;
@@ -101,7 +126,8 @@ fn bag_copy_and_ordering_admit_every_real_block_and_stop_at_each_original_event(
                     }
                 }
                 Ok::<_, usize>(())
-            }));
+            },
+        ));
     });
     assert!(matches!(result, Some(Ok(Outcome::Completed(_)))));
     assert_eq!(actual.count_total, blocks);
@@ -121,10 +147,29 @@ fn map_duplicate_and_record_tuple_refusals_keep_original_positions() {
             (integer(4), integer(0)),
             (integer(2), integer(0)),
         ],
+        &filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            filament_exact::Cancel::new(),
+        ),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
         &mut permit,
     )
     .unwrap()
     .unwrap_err();
+    let filament_exact::Stop::Semantic(filament_exact::SemanticStop::Construction(duplicate)) =
+        duplicate
+    else {
+        panic!("expected construction refusal: {duplicate:?}");
+    };
     assert_eq!(duplicate.component, Component::Element(2));
     assert_eq!(duplicate.cause, ConstructionCause::DuplicateMember);
     let owner = node("record");
@@ -294,8 +339,29 @@ fn every_value_node_has_exact_frame_and_control_blocks_and_boxed_slots_move() {
                     payload,
                     &mut before,
                 ),
-                4 => from_admitted_map_with_funding(map_type, entries, &mut before)
-                    .map(Result::unwrap),
+                4 => from_admitted_map_with_funding(
+                    map_type,
+                    entries,
+                    &filament_exact::Bounds::new(
+                        filament_exact::ValueLimits {
+                            integer_bits: u64::MAX,
+                            decimal_digits: u64::MAX,
+                            scale_expansion: u64::MAX,
+                            text_input_bytes: u64::MAX,
+                            text_scalars: u64::MAX,
+                            normalized_scalars: u64::MAX,
+                            unit_edges: u64::MAX,
+                            value_occurrences: u64::MAX,
+                        },
+                        filament_exact::Cancel::new(),
+                    ),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        1 << 30,
+                    ),
+                    &mut before,
+                )
+                .map(Result::unwrap),
                 _ => unreachable!(),
             });
         });
@@ -441,8 +507,6 @@ fn deep_value_drop_is_allocation_free_on_small_stack_and_concurrent_quiescence()
     assert_eq!(released, -2 * 8192);
 }
 
-
-
 #[trace("FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
 #[test]
 fn bag_native_text_copy_preserves_all_real_buffers_and_source_provenance() {
@@ -454,9 +518,14 @@ fn bag_native_text_copy_preserves_all_real_buffers_and_source_provenance() {
             "x".repeat(length).into_boxed_str(),
             "source spelling".repeat(length).into_boxed_str(),
         );
-        let text = admit_text(&payload, &text_type, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
-            .completed()
-            .unwrap();
+        let text = admit_text(
+            &payload,
+            &text_type,
+            &mut meter(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+        )
+        .completed()
+        .unwrap();
         let expected_spelling = "source spelling".repeat(length);
         let ty = CollectionType::new(CollectionKind::Bag, ValueType::Text(text_type), None);
         let input = vec![Value::Text(text.clone()), Value::Text(text)];
@@ -465,7 +534,15 @@ fn bag_native_text_copy_preserves_all_real_buffers_and_source_provenance() {
         let mut blocks = 0_u64;
         let mut bytes = 0_u64;
         let actual = allocation_counter::measure(|| {
-            result = Some(form_with_funding(&ty, input, &mut native_meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30), &mut |request| {
+            result = Some(form_with_funding(
+                &ty,
+                input,
+                &mut native_meter,
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
+                &mut |request| {
                     if let ValueFundingRequest::Reserve { bytes: size } = request {
                         if size != 0 {
                             blocks += 1;
@@ -473,7 +550,8 @@ fn bag_native_text_copy_preserves_all_real_buffers_and_source_provenance() {
                         }
                     }
                     Ok::<_, usize>(())
-                }));
+                },
+            ));
         });
         let Value::Collection(result) = result.unwrap().unwrap().completed().unwrap() else {
             panic!("bag")

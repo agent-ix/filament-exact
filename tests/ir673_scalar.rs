@@ -3,7 +3,12 @@
 
 use std::num::NonZeroU64;
 
-use filament_exact::{evaluate_integer_arithmetic as integer_op, evaluate_rational_arithmetic as rational_op, order_numbers, Integer, IntegerArithmetic, IntegerInterval, LimitKind, Bounds, OrderedOperands, OrderingOperator, Outcome, Rational, RationalArithmetic, RationalDomain, Refusal, ValueLimits, Undefined};
+use filament_exact::{
+    evaluate_integer_arithmetic as integer_op, evaluate_rational_arithmetic as rational_op,
+    order_numbers, Bounds, Integer, IntegerArithmetic, IntegerInterval, LimitKind, OrderedOperands,
+    OrderingOperator, Outcome, Rational, RationalArithmetic, RationalDomain, Refusal, Undefined,
+    ValueLimits,
+};
 
 fn limits() -> ValueLimits {
     ValueLimits {
@@ -38,53 +43,6 @@ fn domain(a: i64, b: i64, c: i64, d: i64) -> RationalDomain {
     RationalDomain::new(interval(a, b), interval(c, d)).unwrap()
 }
 
-fn denied<T>(
-    outcome: Outcome<T>,
-    meter: &Bounds,
-    point: ChargePoint,
-    prior: &[ChargePoint],
-    bits: u64,
-    consumed: u64,
-    next: u64,
-) {
-    let Outcome::Stopped(incomplete) = outcome else {
-        panic!("expected Incomplete")
-    };
-    assert_eq!(
-        (
-            incomplete.charge_point,
-            incomplete.limit_kind,
-            incomplete.limit,
-            incomplete.consumed,
-            incomplete.next_charge
-        ),
-        (
-            point,
-            LimitKind::IntegerBits,
-            bits,
-            consumed,
-            Integer::from(next)
-        )
-    );
-    assert_eq!(
-        meter
-            .admitted_charges()
-            .iter()
-            .map(|charge| charge.point)
-            .collect::<Vec<_>>(),
-        prior
-    );
-    let _ = prior;
-    assert_eq!(meter.consumed(LimitKind::IntegerBits), consumed);
-    assert_eq!(meter.consumed(LimitKind::ResultUnits), 0);
-}
-
-
-
-
-
-
-
 /// Trace: TC-910, FR-362-AC-12
 #[test]
 fn rational_constructor_reduces_sign_and_zero() {
@@ -110,17 +68,21 @@ fn rational_domain_refuses_denominator_outside_interval() {
         rational_op(
             RationalArithmetic::Divide(&r(1, 1), &r(3, 1)),
             Some(&target),
-            &mut m
+            &mut m,
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
         ),
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::RationalOutOfDomain {
-            target: Box::new(target.clone())
-        })))
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(Refusal::RationalOutOfDomain {
+                target: Box::new(target.clone())
+            })
+        ))
     );
     assert_eq!(
         rational_op(
             RationalArithmetic::Divide(&r(1, 1), &r(3, 1)),
             None,
-            &mut meter()
+            &mut meter(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
         )
         .completed(),
         Some(r(1, 3))

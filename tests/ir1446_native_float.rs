@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The native float carrier against the shipped `evaluate_ieee` and
 //! `compare_ieee` and independent literals (FR-405, TC-953).
-use filament_exact::{compare_ieee, compare_native_float, evaluate_ieee, evaluate_native_float, IeeeComparison, IeeeFlag, IeeeFlags, IeeeOperation, IeeeValue, IeeeWidth, IllTyped, IllTypedCause, LimitKind, Bounds, NativeFloat, NativeFloatOperation, NativeFloatRefusal, NativeFloatResult, Outcome, Refusal, RoundingMode, ValueLimits};
+use filament_exact::{
+    compare_ieee, compare_native_float, evaluate_ieee, evaluate_native_float, Bounds,
+    IeeeComparison, IeeeFlag, IeeeFlags, IeeeOperation, IeeeValue, IeeeWidth, IllTyped,
+    IllTypedCause, LimitKind, NativeFloat, NativeFloatOperation, NativeFloatRefusal,
+    NativeFloatResult, Outcome, Refusal, RoundingMode, ValueLimits,
+};
 use ix_trace_rs::trace;
 
 // ---- helpers -------------------------------------------------------------------
@@ -199,8 +204,16 @@ fn owner_outcome(
                 rounding: result.provenance().rounding(),
             })
         }
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(reason))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(reason))),
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(reason))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(reason))),
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(reason),
+        )) => Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(reason),
+        )),
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(reason),
+        )) => Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(reason),
+        )),
         Outcome::Stopped(record) => Outcome::Stopped(record),
     })
 }
@@ -209,29 +222,28 @@ fn owner_outcome(
 /// identical meters (every consumed counter and, under `test-support`, the
 /// ordered charge log).
 fn agree(operation: NativeFloatOperation, rounding: RoundingMode, limits: ValueLimits) {
-    let (mut native_meter, mut owner_meter) = (Bounds::new(limits, filament_exact::Cancel::new()), Bounds::new(limits, filament_exact::Cancel::new()));
+    let (mut native_meter, mut owner_meter) = (
+        Bounds::new(limits, filament_exact::Cancel::new()),
+        Bounds::new(limits, filament_exact::Cancel::new()),
+    );
     let native = evaluate_native_float(operation, rounding, &mut native_meter);
     let owner = owner_outcome(operation, rounding, &mut owner_meter);
     assert_eq!(native, owner, "{operation:?} {rounding:?}");
     assert_eq!(native_meter, owner_meter, "{operation:?} {rounding:?}");
 }
 
-const KINDS: [LimitKind; 2] = [
-    LimitKind::IntegerBits,
-    LimitKind::ValueOccurrences,
-];
+const KINDS: [LimitKind; 2] = [LimitKind::IntegerBits, LimitKind::ValueOccurrences];
 
 /// A sufficient, an exact and a one-less limit for every kind the owner
 /// consumes on this case.
 fn agree_at_limits(operation: NativeFloatOperation, rounding: RoundingMode) {
-    let mut probe = generous();
-    let _ = owner_outcome(operation, rounding, &mut probe);
     agree(operation, rounding, limits(u64::MAX));
-    for kind in KINDS {
-        let used = probe.consumed(kind);
-        agree(operation, rounding, set(limits(u64::MAX), kind, used));
-        if used > 0 {
-            agree(operation, rounding, set(limits(u64::MAX), kind, used - 1));
+    for (kind, candidates) in [
+        (LimitKind::IntegerBits, [0, 1, 31, 32, 63, 64]),
+        (LimitKind::ValueOccurrences, [0, 1, 2, 3, 4, 5]),
+    ] {
+        for value in candidates {
+            agree(operation, rounding, set(limits(u64::MAX), kind, value));
         }
     }
 }
@@ -440,7 +452,9 @@ fn tie_overflow_zero_sign_and_subnormal_results_equal_independent_literals() {
         Divide(b32(0x3F80_0000), b32(0x4040_0000)),
         RoundingMode::Exact,
     ) {
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::IeeeNotExact { target, would_be }))) => {
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(Refusal::IeeeNotExact { target, would_be }),
+        )) => {
             assert_eq!(target, IeeeWidth::Binary32);
             assert_eq!(
                 would_be,
@@ -649,8 +663,6 @@ fn charges_denials_and_incomplete_records_equal_the_owner_at_every_limit() {
     }
 }
 
-
-
 #[test]
 #[trace("TC-953", "FR-405-AC-6")]
 fn comparisons_equal_the_owner_with_charges_on_the_grid_and_at_limits() {
@@ -660,16 +672,14 @@ fn comparisons_equal_the_owner_with_charges_on_the_grid_and_at_limits() {
             for &b in &grid {
                 for comparison in IeeeComparison::ALL {
                     for (kind, value) in [
-                        (LimitKind::WorkUnits, u64::MAX),
-                        (LimitKind::WorkUnits, 2),
-                        (LimitKind::WorkUnits, 1),
-                        (LimitKind::WorkUnits, 0),
-                        (LimitKind::ResultUnits, 0),
                         (LimitKind::IntegerBits, u64::from(width.bits()) - 1),
                         (LimitKind::ValueOccurrences, 1),
                     ] {
                         let l = set(limits(u64::MAX), kind, value);
-                        let (mut native, mut owner) = (Bounds::new(l, filament_exact::Cancel::new()), Bounds::new(l, filament_exact::Cancel::new()));
+                        let (mut native, mut owner) = (
+                            Bounds::new(l, filament_exact::Cancel::new()),
+                            Bounds::new(l, filament_exact::Cancel::new()),
+                        );
                         let n = compare_native_float(
                             comparison,
                             nf(width, a),

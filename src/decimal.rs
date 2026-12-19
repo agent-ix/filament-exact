@@ -1909,16 +1909,19 @@ mod tests {
     use crate::ValueLimits;
 
     fn generous_meter() -> Bounds {
-        Bounds::new(ValueLimits {
-            integer_bits: u64::MAX,
-            decimal_digits: u64::MAX,
-            scale_expansion: u64::MAX,
-            text_input_bytes: u64::MAX,
-            text_scalars: u64::MAX,
-            normalized_scalars: u64::MAX,
-            unit_edges: u64::MAX,
-            value_occurrences: u64::MAX,
-        }, crate::Cancel::new())
+        Bounds::new(
+            ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            crate::Cancel::new(),
+        )
     }
 
     fn generous_type() -> DecimalType {
@@ -1936,8 +1939,6 @@ mod tests {
         Integer::from(value)
     }
 
-    
-
     #[test]
     #[trace("FR-418-AC-9")]
     fn fixed_range_and_normalizing_interval_disagree_at_a_trailing_zero() {
@@ -1946,11 +1947,18 @@ mod tests {
         let run = |min, high| {
             let target =
                 DecimalType::new(integer(0), integer(high), min, 1, RoundingMode::Exact).unwrap();
-            evaluate_decimal(DecimalOperation::Add(&a, &b), &target, &mut generous_meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
+            evaluate_decimal(
+                DecimalOperation::Add(&a, &b),
+                &target,
+                &mut generous_meter(),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
         };
         assert!(matches!(
             run(1, 9),
-            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(Refusal::DecimalOutOfDomain { .. })))
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::DecimalOutOfDomain { .. }
+            )))
         ));
         for outcome in [run(0, 9), run(1, 10)] {
             let result = outcome.completed().unwrap();
@@ -1969,7 +1977,12 @@ mod tests {
         let bound = Integer::from(-i128::from(i64::MIN));
         let target =
             DecimalType::new(integer(0), bound.clone(), 2, 2, RoundingMode::Exact).unwrap();
-        let result = evaluate_decimal(DecimalOperation::Negate(&min), &target, &mut generous_meter(), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
+        let result = evaluate_decimal(
+            DecimalOperation::Negate(&min),
+            &target,
+            &mut generous_meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
         .completed()
         .unwrap();
         assert_eq!(
@@ -2070,7 +2083,12 @@ mod tests {
         let mut meter = generous_meter();
         let one = Decimal::new(Integer::from(100_u64), 2);
         let two = Decimal::new(Integer::from(200_u64), 2);
-        let outcome = evaluate_decimal(DecimalOperation::Add(&one, &two), &target, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30));
+        let outcome = evaluate_decimal(
+            DecimalOperation::Add(&one, &two),
+            &target,
+            &mut meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        );
         let result = outcome.completed().expect("within the generous target");
         assert!(result
             .value()
@@ -2110,10 +2128,32 @@ mod tests {
         let mut meter = generous_meter();
         let one = Decimal::new(Integer::one(), 0);
         let three = Decimal::new(Integer::from(3_u64), 0);
-        let outcome = evaluate_decimal(DecimalOperation::Divide(&one, &three), &target, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30));
+        let outcome = evaluate_decimal(
+            DecimalOperation::Divide(&one, &three),
+            &target,
+            &mut meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        );
         let result = outcome.completed().expect("within the generous target");
         let loss = result.loss().expect("1/3 does not terminate at scale 2");
-        let exact = loss.exact();
+        let exact = loss
+            .exact(
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX,
+                    },
+                    crate::Cancel::new(),
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
+            .unwrap();
         assert_eq!(
             exact,
             Rational::new(Integer::one(), Integer::from(3_u64)).unwrap()

@@ -11,7 +11,7 @@ use super::reference::{
     decide, euclid_gcd, native_decision, order_ref, ref_op, ref_type, Decision, RefLoss,
 };
 use super::*;
-use crate::accounting::{Bounds, ValueLimits};
+use crate::bounds::{Bounds, ValueLimits};
 use crate::decimal::{
     evaluate_decimal, power_of_ten_bits as owner_bits, DecimalLoss, DecimalOperation,
     DecimalRepresentation, DecimalResult,
@@ -115,7 +115,12 @@ fn owner_outcome(ty: &NativeDecimalType, op: NativeDecimalOperation) -> Outcome<
         (NativeDecimalOperation::Negate(_), _) => DecimalOperation::Negate(first),
         _ => DecimalOperation::Round(first),
     };
-    evaluate_decimal(operation, &target, &mut Bounds::new(bounded(), crate::Cancel::new()), &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
+    evaluate_decimal(
+        operation,
+        &target,
+        &mut Bounds::new(bounded(), crate::Cancel::new()),
+        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+    )
 }
 
 fn owner_loss(loss: RefLoss, scale: u32) -> DecimalLoss {
@@ -167,15 +172,27 @@ fn bind(ty: &NativeDecimalType, op: NativeDecimalOperation) -> bool {
     match reference {
         Decision::Capacity(_) => unreachable!("handled above"),
         Decision::DivisionByZero => {
-            assert_eq!(owner, Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero))));
+            assert_eq!(
+                owner,
+                Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(
+                    Undefined::DivisionByZero
+                )))
+            );
         }
         Decision::Inexact => {
-            assert_eq!(owner, Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(ty.to_decimal_type().inexact()))));
+            assert_eq!(
+                owner,
+                Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                    ty.to_decimal_type().inexact()
+                )))
+            );
         }
         Decision::OutOfDomain => {
             assert!(matches!(
                 owner,
-                Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(Refusal::DecimalOutOfDomain { .. })))
+                Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                    Refusal::DecimalOutOfDomain { .. }
+                )))
             ));
         }
         Decision::Completed {

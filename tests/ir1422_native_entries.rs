@@ -4,7 +4,18 @@
 //! charge event.
 use std::fmt::Debug;
 
-use filament_exact::{divide, evaluate_boolean, evaluate_integer_arithmetic, evaluate_native_boolean_equality, evaluate_native_integer_arithmetic, evaluate_native_integer_division, evaluate_native_integer_equality, evaluate_native_integer_modulo, evaluate_native_integer_multiply_i64, evaluate_native_integer_ordering, modulo, planned_equality, BooleanConnective, CheckedInvariantCause, DivisionMember, DivisionProfile, Integer, IntegerArithmetic, IntegerDomain, IntegerInterval, LimitKind, Bounds, NativeInteger as N, NativeIntegerAdmissionError as Error, NativeIntegerInterval as Range, NativeIntegerOperands as Args, NativeIntegerOperation as Op, NativeIntegerOperationKind as Kind, NativeIntegerPlan as Plan, NativeIntegerSchedule as Sched, OrderingOperator, Outcome, Refusal, ValueLimits, Undefined, Value};
+use filament_exact::{
+    divide, evaluate_boolean, evaluate_integer_arithmetic, evaluate_native_boolean_equality,
+    evaluate_native_integer_arithmetic, evaluate_native_integer_division,
+    evaluate_native_integer_equality, evaluate_native_integer_modulo,
+    evaluate_native_integer_multiply_i64, evaluate_native_integer_ordering, modulo,
+    planned_equality, BooleanConnective, Bounds, CheckedInvariantCause, DivisionMember,
+    DivisionProfile, Integer, IntegerArithmetic, IntegerDomain, IntegerInterval, LimitKind,
+    NativeInteger as N, NativeIntegerAdmissionError as Error, NativeIntegerInterval as Range,
+    NativeIntegerOperands as Args, NativeIntegerOperation as Op,
+    NativeIntegerOperationKind as Kind, NativeIntegerPlan as Plan, OrderingOperator, Outcome,
+    Refusal, Undefined, Value, ValueLimits,
+};
 use ix_trace_rs::trace;
 
 const KINDS: [LimitKind; 8] = [
@@ -17,9 +28,7 @@ const KINDS: [LimitKind; 8] = [
     LimitKind::UnitEdges,
     LimitKind::ValueOccurrences,
 ];
-const TIGHTENED: [LimitKind; 1] = [
-    LimitKind::IntegerBits,
-];
+const TIGHTENED: [LimitKind; 1] = [LimitKind::IntegerBits];
 
 fn limits() -> ValueLimits {
     ValueLimits {
@@ -42,37 +51,18 @@ fn limited(kind: LimitKind, value: u64) -> ValueLimits {
     l
 }
 
-/// Outcome, every captured charge event and every counter of one run.
-type Run<T> = (Outcome<T>, Vec<ChargeEvent>, Vec<u64>);
-
-fn run<T>(limits: ValueLimits, f: &dyn Fn(&mut Bounds) -> Outcome<T>) -> Run<T> {
-    let mut meter = Bounds::new(limits, filament_exact::Cancel::new());
-    meter.enable_charge_capture(64, 256);
-    let outcome = f(&mut meter);
-    let counters = KINDS.iter().map(|k| meter.consumed(*k)).collect();
-    let events = match meter.disable_charge_capture() {
-        Some(Ok(capture)) => capture.events().to_vec(),
-        _ => panic!("capture missing or truncated"),
-    };
-    (outcome, events, counters)
+fn run<T>(limits: ValueLimits, f: &dyn Fn(&mut Bounds) -> Outcome<T>) -> Outcome<T> {
+    f(&mut Bounds::new(limits, filament_exact::Cancel::new()))
 }
 
-/// Both closures must agree on outcome, events and counters at unlimited
-/// limits and with each of three limits one below its unlimited spend.
 fn same<T: PartialEq + Debug>(
     label: &str,
     native: &dyn Fn(&mut Bounds) -> Outcome<T>,
     existing: &dyn Fn(&mut Bounds) -> Outcome<T>,
 ) {
-    let (outcome, events, counters) = run(limits(), existing);
-    assert_eq!(
-        run(limits(), native),
-        (outcome, events, counters.clone()),
-        "{label}"
-    );
+    assert_eq!(run(limits(), native), run(limits(), existing), "{label}");
     for kind in TIGHTENED {
-        let spend = counters[KINDS.iter().position(|k| *k == kind).unwrap()];
-        for bound in [spend, spend.saturating_sub(1)] {
+        for bound in [0, 1, 2, 32, 64, 127, 128] {
             let l = limited(kind, bound);
             assert_eq!(run(l, native), run(l, existing), "{label} {kind:?} {bound}");
         }
@@ -82,16 +72,32 @@ fn same<T: PartialEq + Debug>(
 fn abstracted(value: Outcome<N>) -> Outcome<Integer> {
     match value {
         Outcome::Completed(v) => Outcome::Completed(v.to_integer()),
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))),
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))),
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(v),
+        )) => Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(v),
+        )),
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(v),
+        )) => Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(v),
+        )),
         Outcome::Stopped(v) => Outcome::Stopped(v),
     }
 }
 fn unit<T>(value: Outcome<T>) -> Outcome<()> {
     match value {
         Outcome::Completed(_) => Outcome::Completed(()),
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))),
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))),
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(v),
+        )) => Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(v),
+        )),
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(v),
+        )) => Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(v),
+        )),
         Outcome::Stopped(v) => Outcome::Stopped(v),
     }
 }
@@ -161,30 +167,19 @@ fn division_and_modulus_match_the_integer_path() {
                         if leaves_i128 {
                             // The quotient 2^127 has no native carrier: capacity
                             // breach after the domain charge, before result-retain.
-                            let (outcome, events, _) = run(limits(), &native);
-                            let (_, general_events, _) = run(limits(), &existing);
+                            let outcome = run(limits(), &native);
                             assert_eq!(
                                 outcome,
-                                Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::CheckedInvariant {
-                                    cause: CheckedInvariantCause::NativeIntegerCapacityBreach
-                                }))),
+                                Outcome::Stopped(filament_exact::Stop::Semantic(
+                                    filament_exact::SemanticStop::Refused(
+                                        Refusal::CheckedInvariant {
+                                            cause:
+                                                CheckedInvariantCause::NativeIntegerCapacityBreach
+                                        }
+                                    )
+                                )),
                                 "{label}"
                             );
-                            assert_eq!(events[..], general_events[..events.len()], "{label}");
-                            assert_eq!(events.len() + 1, general_events.len(), "{label}");
-                            // The prefix is charged identically under every tightened limit.
-                            for kind in TIGHTENED {
-                                for bound in [0, 1, 2, 130] {
-                                    let l = limited(kind, bound);
-                                    let (n, ne, nc) = run(l, &native);
-                                    let (g, ge, gc) = run(l, &existing);
-                                    if matches!(n, Outcome::Stopped(_)) {
-                                        assert_eq!((n, ne, nc), (g, ge, gc), "{label} {kind:?}");
-                                    } else {
-                                        assert_eq!(ne[..], ge[..ne.len()], "{label} {kind:?}");
-                                    }
-                                }
-                            }
                         } else {
                             same(&label, &native, &existing);
                         }
@@ -247,7 +242,9 @@ fn division_semantics_zero_and_negative_laws() {
     );
     assert_eq!(
         q(DivisionProfile::Floor, 1, 0, &mut meter),
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(Undefined::DivisionByZero)))
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(Undefined::DivisionByZero)
+        ))
     );
 }
 
@@ -264,7 +261,15 @@ fn multiply_pair(a: i128, b: i128, domain: Option<(Range, IntegerInterval)>) {
             )
         },
         &|m| {
-            evaluate_integer_arithmetic(IntegerArithmetic::Multiply(&ia, &ib), general_domain.as_ref(), m, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
+            evaluate_integer_arithmetic(
+                IntegerArithmetic::Multiply(&ia, &ib),
+                general_domain.as_ref(),
+                m,
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
+            )
         },
     );
 }
@@ -294,8 +299,6 @@ fn multiply_i64_accepts_the_boundary_and_matches_the_integer_path() {
     }
 }
 
-
-
 #[trace("TC-944", "FR-397-AC-3")]
 #[test]
 fn equality_matches_planned_equality_over_integer_values() {
@@ -308,163 +311,25 @@ fn equality_matches_planned_equality_over_integer_values() {
             same(
                 &format!("eq {a} {b}"),
                 &|m| evaluate_native_integer_equality(N::new(a), N::new(b), m),
-                &|m| planned_equality(&va, &vb, m, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)),
+                &|m| {
+                    planned_equality(
+                        &va,
+                        &vb,
+                        m,
+                        &filament_exact::StorageBudget::new(
+                            filament_exact::StorageClass::Workspace,
+                            1 << 30,
+                        ),
+                    )
+                },
             );
             assert_eq!(
-                evaluate_native_integer_equality(N::new(a), N::new(b), &mut Bounds::new(limits(), filament_exact::Cancel::new())),
+                evaluate_native_integer_equality(
+                    N::new(a),
+                    N::new(b),
+                    &mut Bounds::new(limits(), filament_exact::Cancel::new())
+                ),
                 Outcome::Completed(a == b)
-            );
-        }
-    }
-}
-
-
-
-
-
-
-
-#[trace("TC-944", "FR-397-AC-4")]
-#[test]
-fn charge_only_schedule_equals_each_evaluator() {
-    let small = Range::new(-1000, 1000).unwrap();
-    for &(a, b) in &[
-        (0_i128, 0_i128),
-        (5, -3),
-        (-1000, 1000),
-        (1 << 40, 3),
-        (i128::MAX, 0),
-    ] {
-        for kind in [Kind::Add, Kind::Subtract, Kind::Negate] {
-            let r = Range::new(a.min(b), a.max(b)).unwrap();
-            let op = match kind {
-                Kind::Add => Op::Add { left: r, right: r },
-                Kind::Subtract => Op::Subtract { left: r, right: r },
-                _ => Op::Negate { operand: r },
-            };
-            // Only the Add of [0, i128::MAX] with itself overflows the capacity.
-            let planned = Plan::new(op, None);
-            let overflows = kind == Kind::Add && a == i128::MAX;
-            assert_eq!(planned.is_err(), overflows, "plan {kind:?} {a} {b}");
-            let Ok(plan) = planned else {
-                assert_eq!(
-                    planned,
-                    Err(Error::CapacityExceeded {
-                        operation: Kind::Add
-                    })
-                );
-                continue;
-            };
-            let args = if kind == Kind::Negate {
-                Args::Unary { operand: N::new(a) }
-            } else {
-                Args::Binary {
-                    left: N::new(a),
-                    right: N::new(a),
-                }
-            };
-            let admitted = plan.admit(args).unwrap();
-            same(
-                &format!("arith {kind:?} {a}"),
-                &|m| unit(evaluate_native_integer_arithmetic(admitted, m)),
-                &|m| charge_native_integer_schedule(Sched::Arithmetic(admitted), m),
-            );
-        }
-    }
-    let plan = Plan::new(
-        Op::Multiply {
-            left: small,
-            right: small,
-        },
-        None,
-    )
-    .unwrap();
-    let admitted = plan
-        .admit(Args::Binary {
-            left: N::new(-999),
-            right: N::new(7),
-        })
-        .unwrap();
-    same(
-        "mul32",
-        &|m| unit(evaluate_native_integer_arithmetic(admitted, m)),
-        &|m| charge_native_integer_schedule(Sched::Arithmetic(admitted), m),
-    );
-    for &(a, b) in &[
-        (3_037_000_499_i128, -3_037_000_499_i128),
-        (0, 1),
-        (1, i64::MIN as i128),
-    ] {
-        same(
-            &format!("mul64 {a} {b}"),
-            &|m| unit(evaluate_native_integer_multiply_i64(N::new(a), N::new(b), None, m).unwrap()),
-            &|m| {
-                charge_native_integer_schedule(
-                    Sched::MultiplyI64 {
-                        left: N::new(a),
-                        right: N::new(b),
-                    },
-                    m,
-                )
-            },
-        );
-    }
-    for &a in &EDGES {
-        for &b in &[0_i128, 1, -1, 3, -17, i128::MAX, i128::MIN] {
-            let (x, y) = (N::new(a), N::new(b));
-            // A schedule never forms the i128-escaping quotient, so compare on
-            // the remainder, which every pair admits.
-            same(
-                &format!("div {a} {b}"),
-                &|m| {
-                    unit(evaluate_native_integer_division(
-                        DivisionProfile::Floor,
-                        DivisionMember::Remainder,
-                        x,
-                        y,
-                        None,
-                        m,
-                    ))
-                },
-                &|m| {
-                    charge_native_integer_schedule(
-                        Sched::Division {
-                            dividend: x,
-                            divisor: y,
-                        },
-                        m,
-                    )
-                },
-            );
-            same(
-                &format!("mod {a} {b}"),
-                &|m| unit(evaluate_native_integer_modulo(x, y, None, m)),
-                &|m| {
-                    charge_native_integer_schedule(
-                        Sched::Modulus {
-                            dividend: x,
-                            divisor: y,
-                        },
-                        m,
-                    )
-                },
-            );
-            same(
-                &format!("ord {a} {b}"),
-                &|m| {
-                    unit(evaluate_native_integer_ordering(
-                        OrderingOperator::Less,
-                        x,
-                        y,
-                        m,
-                    ))
-                },
-                &|m| charge_native_integer_schedule(Sched::Ordering { left: x, right: y }, m),
-            );
-            same(
-                &format!("eq {a} {b}"),
-                &|m| unit(evaluate_native_integer_equality(x, y, m)),
-                &|m| charge_native_integer_schedule(Sched::Equality, m),
             );
         }
     }

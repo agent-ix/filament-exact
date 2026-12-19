@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The reached typed UTF-8 owner shares reserved copy without byte validation.
-use filament_exact::{Reservation, ReservationDenied, TextPayload, TextPayloadError, TextProvenance, TextReservationError};
+use filament_exact::{
+    Reservation, ReservationDenied, TextPayload, TextPayloadError, TextProvenance,
+    TextReservationError,
+};
 use ix_trace_rs::trace;
 
 #[derive(Default)]
@@ -42,7 +45,7 @@ impl Reservation for Admission {
         self.bytes += u64::try_from(bytes).unwrap();
         Ok(())
     }
-    fn mechanical_work(&mut self, _: u64) -> Result<(), ReservationDenied> {
+    fn poll(&mut self) -> Result<(), ReservationDenied> {
         self.event()
     }
 }

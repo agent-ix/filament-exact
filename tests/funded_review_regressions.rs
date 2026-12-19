@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Public regressions for native initialization and the original shared prefix.
-use filament_exact::{compare_keys_with_funding, from_admitted_map, Decimal, DecimalType, Integer, LimitKind, MapType, RoundingMode, ValueLimits, Value, ValueFundingError, ValueFundingRequest, ValueType};
+use filament_exact::{
+    compare_keys_with_funding, from_admitted_map, Decimal, DecimalType, Integer, LimitKind,
+    MapType, RoundingMode, Value, ValueFundingError, ValueFundingRequest, ValueLimits, ValueType,
+};
 use ix_trace_rs::trace;
 use std::cmp::Ordering;
 
@@ -29,6 +32,20 @@ fn map(count: usize, reverse: bool) -> Value {
     from_admitted_map(
         MapType::new(ValueType::Integer, ValueType::Boolean, None).unwrap(),
         entries,
+        &filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            filament_exact::Cancel::new(),
+        ),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
     )
     .unwrap()
 }

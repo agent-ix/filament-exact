@@ -11,7 +11,10 @@
 //! `serde_json` drops a `Value` recursively: release one with
 //! [`discard_node_json`] rather than by `drop` when its depth is untrusted.
 
-use crate::{IntegerDecimalBudget, InvalidNodeKey, NodeKey, NodeKeyConstructionError, NodeKeyView, NodePathIter, PathSegment, PathSegmentView, Reservation, ReservationDenied};
+use crate::{
+    IntegerDecimalBudget, InvalidNodeKey, NodeKey, NodeKeyConstructionError, NodeKeyView,
+    NodePathIter, PathSegment, PathSegmentView, Reservation, ReservationDenied,
+};
 use alloc::string::String;
 use alloc::vec::Vec;
 use serde_json::{Map, Number, Value};
@@ -608,8 +611,6 @@ mod tests {
                     .ok_or(crate::ReservationDenied)?;
                 Ok(())
             }
-        }
-        impl crate::IntegerDecimalBudget for Budget {
             fn poll(&mut self) -> Result<(), crate::ReservationDenied> {
                 if let Some(cause) = self.cause {
                     self.cancel.cancel(cause);
@@ -622,6 +623,7 @@ mod tests {
                 }
             }
         }
+        impl crate::IntegerDecimalBudget for Budget {}
         let budget = |remaining, cause| Budget {
             remaining,
             requests: Vec::new(),

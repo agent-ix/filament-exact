@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The carried-quantity constructor against literals and the owner route
 //! (FR-398, TC-946).
-use filament_exact::{CarriedQuantityType, Decimal, DecimalType, Integer, IntegerInterval, NativeQuantity, NativeQuantityRefusal as Refusal, NodeKey, PathSegment, Quantity, QuantityBindings as B, QuantityCarrier, Rational, RationalDomain, RoundingMode, UnitId};
+use filament_exact::{
+    CarriedQuantityType, Decimal, DecimalType, Integer, IntegerInterval, NativeQuantity,
+    NativeQuantityRefusal as Refusal, NodeKey, PathSegment, Quantity, QuantityBindings as B,
+    QuantityCarrier, Rational, RationalDomain, RoundingMode, UnitId,
+};
 use ix_trace_rs::trace;
 use std::collections::BTreeSet;
 
@@ -442,7 +446,30 @@ fn owner_route(ty: &CarriedQuantityType, bindings: B) -> Option<Rational> {
                 return None;
             }
             if scale <= 64 {
-                Some(value.normalized().to_rational())
+                Some(
+                    value
+                        .normalized()
+                        .to_rational(
+                            &filament_exact::Bounds::new(
+                                filament_exact::ValueLimits {
+                                    integer_bits: u64::MAX,
+                                    decimal_digits: u64::MAX,
+                                    scale_expansion: u64::MAX,
+                                    text_input_bytes: u64::MAX,
+                                    text_scalars: u64::MAX,
+                                    normalized_scalars: u64::MAX,
+                                    unit_edges: u64::MAX,
+                                    value_occurrences: u64::MAX,
+                                },
+                                filament_exact::Cancel::new(),
+                            ),
+                            &filament_exact::StorageBudget::new(
+                                filament_exact::StorageClass::Workspace,
+                                1 << 30,
+                            ),
+                        )
+                        .unwrap(),
+                )
             } else {
                 // Beyond this the owner builds an unholdable power of ten; the
                 // exponent reference supplies the fraction when it fits, and a
@@ -588,7 +615,26 @@ fn the_exponent_reference_agrees_with_the_owner_route_to_scale_64() {
         for scale in 0..=64_u32 {
             let owner = Decimal::new(Integer::from(coefficient), scale)
                 .normalized()
-                .to_rational();
+                .to_rational(
+                    &filament_exact::Bounds::new(
+                        filament_exact::ValueLimits {
+                            integer_bits: u64::MAX,
+                            decimal_digits: u64::MAX,
+                            scale_expansion: u64::MAX,
+                            text_input_bytes: u64::MAX,
+                            text_scalars: u64::MAX,
+                            normalized_scalars: u64::MAX,
+                            unit_edges: u64::MAX,
+                            value_occurrences: u64::MAX,
+                        },
+                        filament_exact::Cancel::new(),
+                    ),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        1 << 30,
+                    ),
+                )
+                .unwrap();
             let fit = |i: &Integer| i <= &int(i128::MAX);
             let expected = (fit(owner.numerator()) && fit(owner.denominator())).then_some(owner);
             let reference = exponent_fraction(coefficient, scale)

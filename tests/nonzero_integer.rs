@@ -4,7 +4,11 @@
 use core::num::NonZeroU64;
 use core::str::FromStr;
 
-use filament_exact::{divide, modulo, DivisionMember, DivisionProfile, Integer, IntegerDomain, IntegerInterval, LimitKind, Bounds, NonZeroInteger, Outcome, Refusal, ValueLimits, Undefined, ZeroDivisor};
+use filament_exact::{
+    divide, modulo, Bounds, DivisionMember, DivisionProfile, Integer, IntegerDomain,
+    IntegerInterval, LimitKind, NonZeroInteger, Outcome, Refusal, Undefined, ValueLimits,
+    ZeroDivisor,
+};
 
 fn int(value: i64) -> Integer {
     Integer::from(value)
@@ -152,13 +156,6 @@ enum Evaluation {
 }
 
 impl Evaluation {
-    fn operands(self) -> ChargePoint {
-        match self {
-            Self::Division(_, _) => ChargePoint::IntegerDivisionOperands,
-            Self::Modulo => ChargePoint::IntegerModulusOperands,
-        }
-    }
-
     fn run(self, a: i64, b: i64, domain: &IntegerDomain, meter: &mut Bounds) -> Outcome<Integer> {
         match self {
             Self::Division(profile, member) => {

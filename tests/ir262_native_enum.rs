@@ -2,7 +2,11 @@
 //! The native enum carrier (FR-407, TC-955) through the public kernel API.
 //! The differential against the owner's `compare_enum` (FR-407-AC-7) lives in
 //! filament-semantic-value.
-use filament_exact::{compare_native_enum, ComparisonOperator, EnumMember, EnumShape, IllTyped, IllTypedCause, Integer, LimitKind, Bounds, NativeEnum, NativeEnumRefusal, NodeKey, Outcome, PathSegment, ValueLimits, VariantId};
+use filament_exact::{
+    compare_native_enum, Bounds, ComparisonOperator, EnumMember, EnumShape, IllTyped,
+    IllTypedCause, Integer, LimitKind, NativeEnum, NativeEnumRefusal, NodeKey, Outcome,
+    PathSegment, ValueLimits, VariantId,
+};
 use ix_trace_rs::trace;
 
 fn limits(value_occurrences: u64, result_units: u64) -> ValueLimits {
@@ -15,7 +19,6 @@ fn limits(value_occurrences: u64, result_units: u64) -> ValueLimits {
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences,
-        result_units,
     }
 }
 
@@ -224,7 +227,6 @@ fn unordered_enum_equates_and_refuses_orderings() {
                             cause: IllTypedCause::UnorderedEnumOrdering
                         })
                     );
-                    
                 } else {
                     assert_eq!(outcome, Ok(Outcome::Completed(native(operator, a, b))));
                 }
@@ -288,28 +290,6 @@ fn distinct_declaration_takes_precedence_over_unordered_ordering() {
 }
 
 // ---- AC-6 ----
-
-fn admitted(point: ChargePoint, value_occurrences: Option<u64>) -> filament_exact::AdmittedCharge {
-    filament_exact::AdmittedCharge {
-        point,
-        integer_bits: None,
-        decimal_digits: None,
-        scale_expansion: None,
-        text_input_bytes: None,
-        text_scalars: None,
-        normalized_scalars: None,
-        unit_edges: None,
-        value_occurrences,
-    }
-}
-
-fn full_sequence() -> Vec<filament_exact::AdmittedCharge> {
-    vec![
-        admitted(ChargePoint::EnumIdentityRead, Some(1)),
-        admitted(ChargePoint::EnumIdentityRead, Some(2)),
-        admitted(ChargePoint::EnumResultRetain, None),
-    ]
-}
 
 fn ordered_pair() -> (NativeEnum, NativeEnum) {
     (carrier(1, true, 0, 3), carrier(1, true, 2, 3))

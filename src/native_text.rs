@@ -35,9 +35,6 @@ pub use normalize::{normalize_text, unwind_bound, NormalizeRefusal, NormalizedSi
 /// retained sequence each. Fixed by the Kani probe recorded in TC-952.
 pub const NATIVE_TEXT_CAPACITY: usize = 64;
 
-/// The most scalars the retained sequences of two operands can emit.
-const NORMALIZED_OUTPUT_BOUND: usize = 2 * NATIVE_TEXT_CAPACITY;
-
 /// The refusals of [`NativeText::from_admitted`] (FR-404 Behavior 3).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum NativeTextRefusal {
@@ -236,25 +233,33 @@ fn compare(
     right: &NativeText,
     bounds: &Bounds,
 ) -> Result<bool, Stop> {
-    let inputs = length_amount(left.payload_len) + length_amount(right.payload_len);
-    bounds.admit(
-        SizeChecks::new()
-            .size(LimitKind::TextInputBytes, inputs)
-            .size(LimitKind::ValueOccurrences, 2),
-    )?;
-    let decoded = length_amount(scalar_starts(left.payload()))
-        + length_amount(scalar_starts(right.payload()));
-    bounds.admit(SizeChecks::new().size(LimitKind::TextScalars, decoded))?;
+    bounds.poll()?;
+    for operand in [left, right] {
+        bounds.check(
+            LimitKind::TextInputBytes,
+            length_amount(operand.payload_len),
+        )?;
+        bounds.check(LimitKind::ValueOccurrences, 1)?;
+    }
+    for operand in [left, right] {
+        let mut count = 0;
+        for &byte in operand.payload() {
+            bounds.poll()?;
+            if byte & 0xc0 != 0x80 {
+                count += 1;
+                bounds.check(LimitKind::TextScalars, count)?;
+            }
+        }
+    }
     if left.profile.normalization().is_some() {
-        bounds.admit(SizeChecks::new())?;
-        let first = scalar_starts(left.retained());
-        let total = first + scalar_starts(right.retained());
-        for index in 0..NORMALIZED_OUTPUT_BOUND {
-            let emitted = index + 1;
-            if emitted <= total {
-                bounds.admit(
-                    SizeChecks::new().size(LimitKind::NormalizedScalars, length_amount(emitted)),
-                )?;
+        for operand in [left, right] {
+            let mut count = 0;
+            for &byte in operand.retained() {
+                bounds.poll()?;
+                if byte & 0xc0 != 0x80 {
+                    count += 1;
+                    bounds.check(LimitKind::NormalizedScalars, count)?;
+                }
             }
         }
     }

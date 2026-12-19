@@ -622,66 +622,32 @@ mod tests {
     use crate::ValueLimits;
 
     fn generous_meter() -> Bounds {
-        Bounds::new(ValueLimits {
-            integer_bits: u64::MAX,
-            decimal_digits: u64::MAX,
-            scale_expansion: u64::MAX,
-            text_input_bytes: u64::MAX,
-            text_scalars: u64::MAX,
-            normalized_scalars: u64::MAX,
-            unit_edges: u64::MAX,
-            value_occurrences: u64::MAX,
-        }, crate::Cancel::new())
+        Bounds::new(
+            ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            crate::Cancel::new(),
+        )
     }
-
-    
-
-    fn admit_integer_operand_prefix(meter: &mut Bounds) {
-        meter
-            .charge(
-                Charge::new(ChargePoint::IntegerArithmeticOperands)
-                    .size(LimitKind::IntegerBits, 3)
-                    .size(LimitKind::ValueOccurrences, 2),
-            )
-            .unwrap();
-    }
-
-    fn assert_integer_charge_prefix(meter: &Bounds, bits: u64, work: u64) {
-        for kind in LimitKind::ALL {
-            let expected = match kind {
-                LimitKind::IntegerBits => bits,
-                LimitKind::ValueOccurrences => 2,
-                LimitKind::WorkUnits => work,
-                _ => 0,
-            };
-            assert_eq!(meter.consumed(kind), expected, "{kind:?}");
-        }
-        assert_eq!(meter.admission_count(), work);
-        {
-            let expected = [
-                ChargePoint::IntegerArithmeticOperands,
-                ChargePoint::IntegerArithmeticArithmetic,
-            ];
-            assert_eq!(
-                meter
-                    .admitted_charges()
-                    .iter()
-                    .map(|charge| charge.point)
-                    .collect::<alloc::vec::Vec<_>>(),
-                expected[..work as usize]
-            );
-        }
-    }
-
-    
 
     /// `2 + 3` completes to `5` and charges the metered result.
     #[test]
     fn integer_addition_completes() {
         let mut meter = generous_meter();
         let (two, three) = (Integer::from(2_u64), Integer::from(3_u64));
-        let outcome =
-            evaluate_integer_arithmetic(IntegerArithmetic::Add(&two, &three), None, &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30));
+        let outcome = evaluate_integer_arithmetic(
+            IntegerArithmetic::Add(&two, &three),
+            None,
+            &mut meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        );
         assert_eq!(outcome.completed(), Some(Integer::from(5_u64)));
     }
 

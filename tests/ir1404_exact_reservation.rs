@@ -7,7 +7,9 @@
 
 use core::str::FromStr;
 
-use filament_exact::{Integer, IntegerParseError, IntegerReserveError, NonZeroInteger, Reservation, ReservationDenied};
+use filament_exact::{
+    Integer, IntegerParseError, IntegerReserveError, NonZeroInteger, Reservation, ReservationDenied,
+};
 use ix_trace_rs::trace;
 use num_bigint::BigInt;
 use num_integer::Integer as BigInteger;
@@ -307,7 +309,31 @@ fn powers_charge_each_square_and_multiply_result() {
                 &Integer::from_big(expected.clone()),
                 |r| base.pow_reserved(&exponent, r),
             );
-            assert_eq!(base.pow(&exponent).as_big(), &expected);
+            assert_eq!(
+                base.pow(
+                    &exponent,
+                    &filament_exact::Bounds::new(
+                        filament_exact::ValueLimits {
+                            integer_bits: u64::MAX,
+                            decimal_digits: u64::MAX,
+                            scale_expansion: u64::MAX,
+                            text_input_bytes: u64::MAX,
+                            text_scalars: u64::MAX,
+                            normalized_scalars: u64::MAX,
+                            unit_edges: u64::MAX,
+                            value_occurrences: u64::MAX
+                        },
+                        filament_exact::Cancel::new()
+                    ),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        1 << 30
+                    )
+                )
+                .unwrap()
+                .as_big(),
+                &expected
+            );
         }
     }
     for base_text in ["0", "1", "-1"] {
@@ -321,7 +347,30 @@ fn powers_charge_each_square_and_multiply_result() {
         check(&format!("{base_text}^4294967296"), &expected, |r| {
             base.pow_reserved(&exponent, r)
         });
-        assert_eq!(base.pow(&exponent), expected);
+        assert_eq!(
+            base.pow(
+                &exponent,
+                &filament_exact::Bounds::new(
+                    filament_exact::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX
+                    },
+                    filament_exact::Cancel::new()
+                ),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30
+                )
+            )
+            .unwrap(),
+            expected
+        );
     }
 
     let base = int("170141183460469231731687303715884105728");

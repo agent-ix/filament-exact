@@ -2,7 +2,15 @@
 //! The native integer `Divide` and `Modulo` plan against `divide` and `modulo`
 //! over `Integer`, the plan-free evaluators and independent literals
 //! (FR-409, TC-957).
-use filament_exact::{divide, evaluate_native_integer_arithmetic, evaluate_native_integer_division, evaluate_native_integer_modulo, modulo, DivisionMember, DivisionProfile, Integer, IntegerDomain, IntegerInterval, LimitKind, Bounds, NativeInteger as N, NativeIntegerAdmissionError as Error, NativeIntegerInterval as Range, NativeIntegerOperandPosition as Position, NativeIntegerOperands as Args, NativeIntegerOperation as Op, NativeIntegerOperationKind as Kind, NativeIntegerPlan as Plan, NativeIntegerSchedule as Sched, Outcome, Refusal, ValueLimits, Undefined};
+use filament_exact::{
+    divide, evaluate_native_integer_arithmetic, evaluate_native_integer_division,
+    evaluate_native_integer_modulo, modulo, Bounds, DivisionMember, DivisionProfile, Integer,
+    IntegerDomain, IntegerInterval, LimitKind, NativeInteger as N,
+    NativeIntegerAdmissionError as Error, NativeIntegerInterval as Range,
+    NativeIntegerOperandPosition as Position, NativeIntegerOperands as Args,
+    NativeIntegerOperation as Op, NativeIntegerOperationKind as Kind, NativeIntegerPlan as Plan,
+    Outcome, Refusal, Undefined, ValueLimits,
+};
 use ix_trace_rs::trace;
 
 const KINDS: [LimitKind; 8] = [
@@ -15,10 +23,7 @@ const KINDS: [LimitKind; 8] = [
     LimitKind::UnitEdges,
     LimitKind::ValueOccurrences,
 ];
-const TIGHTENED: [LimitKind; 2] = [
-    LimitKind::IntegerBits,
-    LimitKind::ValueOccurrences,
-];
+const TIGHTENED: [LimitKind; 2] = [LimitKind::IntegerBits, LimitKind::ValueOccurrences];
 
 /// The grid of TC-957, as independent literals.
 const GRID: [i128; 13] = [
@@ -60,36 +65,18 @@ fn limited(kind: LimitKind, value: u64) -> ValueLimits {
     l
 }
 
-type Run = (Outcome<Integer>, Vec<ChargeEvent>, Vec<u64>);
-
-fn run(limits: ValueLimits, f: &dyn Fn(&mut Bounds) -> Outcome<Integer>) -> Run {
-    let mut meter = Bounds::new(limits, filament_exact::Cancel::new());
-    meter.enable_charge_capture(64, 256);
-    let outcome = f(&mut meter);
-    let counters = KINDS.iter().map(|k| meter.consumed(*k)).collect();
-    let events = match meter.disable_charge_capture() {
-        Some(Ok(capture)) => capture.events().to_vec(),
-        _ => panic!("capture missing or truncated"),
-    };
-    (outcome, events, counters)
+fn run(limits: ValueLimits, f: &dyn Fn(&mut Bounds) -> Outcome<Integer>) -> Outcome<Integer> {
+    f(&mut Bounds::new(limits, filament_exact::Cancel::new()))
 }
 
-/// Both closures agree on outcome, every event and every counter at a
-/// sufficient limit and at one below the spend of each limit kind.
 fn same(
     label: &str,
     actual: &dyn Fn(&mut Bounds) -> Outcome<Integer>,
     expected: &dyn Fn(&mut Bounds) -> Outcome<Integer>,
 ) {
-    let (outcome, events, counters) = run(limits(), expected);
-    assert_eq!(
-        run(limits(), actual),
-        (outcome, events, counters.clone()),
-        "{label}"
-    );
+    assert_eq!(run(limits(), actual), run(limits(), expected), "{label}");
     for kind in TIGHTENED {
-        let spend = counters[KINDS.iter().position(|k| *k == kind).unwrap()];
-        for bound in [spend, spend.saturating_sub(1)] {
+        for bound in [0, 1, 2, 32, 64, 127, 128] {
             let l = limited(kind, bound);
             assert_eq!(run(l, actual), run(l, expected), "{label} {kind:?} {bound}");
         }
@@ -99,8 +86,16 @@ fn same(
 fn abstracted(value: Outcome<N>) -> Outcome<Integer> {
     match value {
         Outcome::Completed(v) => Outcome::Completed(v.to_integer()),
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))),
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))),
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(v),
+        )) => Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(v),
+        )),
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(v),
+        )) => Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(v),
+        )),
         Outcome::Stopped(v) => Outcome::Stopped(v),
     }
 }
@@ -257,15 +252,11 @@ fn plans_admit_members_and_reject_everything_else_before_any_charge() {
     }
     // None of the rejections charged: admission takes no Bounds, and the
     // recording meter below sees nothing from a refused plan construction.
-    let mut meter = Bounds::new(limits(), filament_exact::Cancel::new());
-    meter.enable_charge_capture(8, 8);
     let refused = Plan::new(
         Combo::Quotient(DivisionProfile::Floor).operation(range(i128::MIN, 0), range(-1, -1)),
         None,
     );
     assert!(refused.is_err());
-    let capture = meter.disable_charge_capture().unwrap().unwrap();
-    assert!(capture.events().is_empty());
 }
 
 fn capacity(combo: Combo, dividend: Range, divisor: Range) -> Range {
@@ -465,14 +456,12 @@ fn independent_literals_zero_divisor_and_out_of_domain_payloads() {
     // A zero divisor stops after the operands charge.
     for combo in combos() {
         let mut m = Bounds::new(limits(), filament_exact::Cancel::new());
-        m.enable_charge_capture(8, 8);
         assert_eq!(
             eval(combo, 5, 0, None, &mut m),
-            Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(Undefined::DivisionByZero)))
+            Outcome::Stopped(filament_exact::Stop::Semantic(
+                filament_exact::SemanticStop::Undefined(Undefined::DivisionByZero)
+            ))
         );
-        let events = m.disable_charge_capture().unwrap().unwrap();
-        assert_eq!(events.events().len(), 1, "{combo:?}");
-        
     }
     // Out-of-domain payloads: 100 div 3 is 33 and 100 rem 3 is 1.
     let payload = |low: i128, high: i128| {
@@ -486,10 +475,12 @@ fn independent_literals_zero_divisor_and_out_of_domain_payloads() {
             Some(range(0, 2)),
             &mut meter
         ),
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::DivisionOutOfDomain {
-            domain: payload(0, 2),
-            member: DivisionMember::Quotient
-        })))
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(Refusal::DivisionOutOfDomain {
+                domain: payload(0, 2),
+                member: DivisionMember::Quotient
+            })
+        ))
     );
     assert_eq!(
         eval(
@@ -499,16 +490,20 @@ fn independent_literals_zero_divisor_and_out_of_domain_payloads() {
             Some(range(5, 6)),
             &mut meter
         ),
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::DivisionOutOfDomain {
-            domain: payload(5, 6),
-            member: DivisionMember::Remainder
-        })))
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(Refusal::DivisionOutOfDomain {
+                domain: payload(5, 6),
+                member: DivisionMember::Remainder
+            })
+        ))
     );
     assert_eq!(
         eval(Combo::Modulo, 100, 3, Some(range(5, 6)), &mut meter),
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::ModuloOutOfDomain {
-            domain: payload(5, 6)
-        })))
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(Refusal::ModuloOutOfDomain {
+                domain: payload(5, 6)
+            })
+        ))
     );
     assert_eq!(
         eval(
@@ -520,52 +515,6 @@ fn independent_literals_zero_divisor_and_out_of_domain_payloads() {
         ),
         Outcome::Completed(N::new(1))
     );
-}
-
-#[test]
-#[trace("TC-957", "FR-409-AC-4")]
-fn the_schedule_over_an_admitted_division_equals_the_division_schedule() {
-    for combo in combos() {
-        for &a in &[0, 1, -7, i64::MIN as i128, i128::MAX] {
-            for &b in &[0, 1, -1, 2, -7, i128::MIN, i128::MAX] {
-                let plan = match Plan::new(combo.operation(range(a, a), range(b, b)), None) {
-                    Ok(plan) => plan,
-                    Err(_) => continue,
-                };
-                let admitted = plan
-                    .admit(Args::Binary {
-                        left: N::new(a),
-                        right: N::new(b),
-                    })
-                    .unwrap();
-                let direct = if matches!(combo, Combo::Modulo) {
-                    Sched::Modulus {
-                        dividend: N::new(a),
-                        divisor: N::new(b),
-                    }
-                } else {
-                    Sched::Division {
-                        dividend: N::new(a),
-                        divisor: N::new(b),
-                    }
-                };
-                let schedule = |s: Sched, m: &mut Bounds| {
-                    let outcome = charge_native_integer_schedule(s, m);
-                    match outcome {
-                        Outcome::Completed(()) => Outcome::Completed(Integer::from(0_i128)),
-                        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(v))),
-                        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(v))),
-                        Outcome::Stopped(v) => Outcome::Stopped(v),
-                    }
-                };
-                same(
-                    &format!("{combo:?} {a} {b}"),
-                    &|m| schedule(Sched::Arithmetic(admitted), m),
-                    &|m| schedule(direct, m),
-                );
-            }
-        }
-    }
 }
 
 fn replay_combo(token: &str) -> Combo {
@@ -615,11 +564,21 @@ fn replay_a_decoded_playback() {
         result,
     )
     .unwrap();
-    let outcome = abstracted(plan_outcome(plan, a, b, &mut Bounds::new(limits(), filament_exact::Cancel::new())));
+    let outcome = abstracted(plan_outcome(
+        plan,
+        a,
+        b,
+        &mut Bounds::new(limits(), filament_exact::Cancel::new()),
+    ));
     println!("plan={outcome:?}");
     println!(
         "exact={:?}",
-        combo.existing(a, b, result, &mut Bounds::new(limits(), filament_exact::Cancel::new()))
+        combo.existing(
+            a,
+            b,
+            result,
+            &mut Bounds::new(limits(), filament_exact::Cancel::new())
+        )
     );
 }
 

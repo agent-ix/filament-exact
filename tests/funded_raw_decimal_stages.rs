@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Raw quantity-conversion stages retain their native order and funding owner.
-use filament_exact::{power_of_ten_bits, power_of_ten_bits_with_funding, rational_arithmetic_bits, rational_arithmetic_bits_with_funding, sbits, sbits_with_funding, sdigits, sdigits_with_funding, Admitted, Cancel, CancelCause, DecimalRepresentation, DecimalResult, DecimalType, IllTypedCause, InexactTarget, Integer, IntegerInterval, LimitKind, Bounds, Placed, Placement, Rational, RationalArithmetic, RationalDomain, Refusal, RoundingMode, ValueLimits, ValueFundingError, ValueFundingRequest};
+use filament_exact::{
+    power_of_ten_bits, power_of_ten_bits_with_funding, rational_arithmetic_bits,
+    rational_arithmetic_bits_with_funding, sbits, sbits_with_funding, sdigits,
+    sdigits_with_funding, Admitted, Bounds, Cancel, CancelCause, DecimalRepresentation,
+    DecimalResult, DecimalType, IllTypedCause, InexactTarget, Integer, IntegerInterval, LimitKind,
+    Placed, Placement, Rational, RationalArithmetic, RationalDomain, Refusal, RoundingMode,
+    ValueFundingError, ValueFundingRequest, ValueLimits,
+};
 use ix_trace_rs::trace;
 
 fn n(value: i64) -> Integer {
@@ -88,7 +95,29 @@ fn raw_rounding_preserves_independent_ties_signs_and_native_loss_provenance() {
             let result = funded(&ty, &value).unwrap();
             assert_eq!(result.value().representation().coefficient(), &n(expected));
             let loss = result.loss().expect("a noninteger rounded at scale zero");
-            assert_eq!(loss.exact(), value);
+            assert_eq!(
+                loss.exact(
+                    &filament_exact::Bounds::new(
+                        filament_exact::ValueLimits {
+                            integer_bits: u64::MAX,
+                            decimal_digits: u64::MAX,
+                            scale_expansion: u64::MAX,
+                            text_input_bytes: u64::MAX,
+                            text_scalars: u64::MAX,
+                            normalized_scalars: u64::MAX,
+                            unit_edges: u64::MAX,
+                            value_occurrences: u64::MAX
+                        },
+                        filament_exact::Cancel::new()
+                    ),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        1 << 30
+                    )
+                )
+                .unwrap(),
+                value
+            );
             assert_eq!(loss.rounded_coefficient(), &n(expected));
             assert_eq!(loss.rounded_scale(), 0);
             assert_eq!(loss.mode(), mode);
@@ -105,7 +134,32 @@ fn raw_rounding_preserves_independent_ties_signs_and_native_loss_provenance() {
     }
     let third = funded(&target(2, RoundingMode::NearestEven), &ratio(1, 3)).unwrap();
     assert_eq!(third.value().representation().coefficient(), &n(33));
-    assert_eq!(third.loss().unwrap().exact(), ratio(1, 3));
+    assert_eq!(
+        third
+            .loss()
+            .unwrap()
+            .exact(
+                &filament_exact::Bounds::new(
+                    filament_exact::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX
+                    },
+                    filament_exact::Cancel::new()
+                ),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30
+                )
+            )
+            .unwrap(),
+        ratio(1, 3)
+    );
     assert_eq!(third.loss().unwrap().rounded_scale(), 2);
 }
 
@@ -121,7 +175,6 @@ fn target_validation_preserves_conversion_then_bound_then_scale_order() {
             max,
             RoundingMode::Exact,
             &mut |event| {
-                
                 events += 1;
                 Ok::<_, usize>(())
             },
@@ -218,7 +271,32 @@ fn integer_admission_preserves_owned_coefficient_and_success_only_domain_copy() 
         .into_integer()
         .unwrap();
     assert_eq!(integer.0, n(-3));
-    assert_eq!(integer.1.unwrap().exact(), ratio(-5, 2));
+    assert_eq!(
+        integer
+            .1
+            .unwrap()
+            .exact(
+                &filament_exact::Bounds::new(
+                    filament_exact::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX
+                    },
+                    filament_exact::Cancel::new()
+                ),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30
+                )
+            )
+            .unwrap(),
+        ratio(-5, 2)
+    );
 }
 
 #[trace("FR-418-AC-9", "FR-418-AC-11")]
@@ -483,7 +561,7 @@ fn every_raw_stage_admits_each_actual_block_and_stops_at_each_event_before_actio
     }
 }
 
-fn limits(work_units: u64) -> ValueLimits {
+fn limits(_work_units: u64) -> ValueLimits {
     ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
@@ -493,13 +571,8 @@ fn limits(work_units: u64) -> ValueLimits {
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
-        work_units,
     }
 }
-
-
-
-
 
 #[trace("FR-418-AC-9", "FR-418-AC-11")]
 #[test]
@@ -515,7 +588,7 @@ fn exact_materialization_moves_its_initialized_coefficient_without_a_second_adop
         })
         .unwrap()
         .unwrap();
-    
+
     let result = placed
         .admit_with_funding(&mut permit)
         .unwrap()
@@ -663,7 +736,30 @@ fn decimal_representation_conversion_preserves_authored_scale_and_reduced_value(
             .to_rational_with_funding(&mut permit)
             .unwrap();
         assert_eq!(result, expected);
-        assert_eq!(representation.to_rational(), expected);
+        assert_eq!(
+            representation
+                .to_rational(
+                    &filament_exact::Bounds::new(
+                        filament_exact::ValueLimits {
+                            integer_bits: u64::MAX,
+                            decimal_digits: u64::MAX,
+                            scale_expansion: u64::MAX,
+                            text_input_bytes: u64::MAX,
+                            text_scalars: u64::MAX,
+                            normalized_scalars: u64::MAX,
+                            unit_edges: u64::MAX,
+                            value_occurrences: u64::MAX
+                        },
+                        filament_exact::Cancel::new()
+                    ),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        1 << 30
+                    )
+                )
+                .unwrap(),
+            expected
+        );
         assert_eq!(representation.coefficient(), &n(coefficient));
         assert_eq!(representation.scale(), scale);
     }

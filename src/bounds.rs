@@ -98,6 +98,8 @@ pub enum SemanticStop {
     Undefined(Undefined),
     /// The operation's defined value is inadmissible.
     Refused(Refusal),
+    /// A construction check refused its originating component.
+    Construction(crate::ConstructionRefusal),
 }
 
 /// The owner of storage governed by a live byte bound.

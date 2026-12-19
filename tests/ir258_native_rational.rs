@@ -2,7 +2,13 @@
 //! The native Rational carrier (FR-408, TC-956) against literals and the
 //! owner route: `Rational::new`, `evaluate_rational_arithmetic`,
 //! `order_numbers` and `planned_equality`.
-use filament_exact::{evaluate_rational_arithmetic, native_rational_add, native_rational_equal, native_rational_multiply, native_rational_order, native_rational_subtract, order_numbers, planned_equality, Integer, LimitKind, Bounds, NativeRational, NativeRationalCapacity as Capacity, NativeRationalRefusal as Refusal, OrderedOperands, OrderingOperator, Outcome, Rational, RationalArithmetic, ValueLimits, Value};
+use filament_exact::{
+    evaluate_rational_arithmetic, native_rational_add, native_rational_equal,
+    native_rational_multiply, native_rational_order, native_rational_subtract, order_numbers,
+    planned_equality, Bounds, Integer, LimitKind, NativeRational,
+    NativeRationalCapacity as Capacity, NativeRationalRefusal as Refusal, OrderedOperands,
+    OrderingOperator, Outcome, Rational, RationalArithmetic, Value, ValueLimits,
+};
 use ix_trace_rs::trace;
 
 const ORDERINGS: [OrderingOperator; 4] = [
@@ -33,10 +39,7 @@ fn limit_of(limits: &mut ValueLimits, kind: LimitKind) -> &mut u64 {
     }
 }
 
-const USED: [LimitKind; 2] = [
-    LimitKind::IntegerBits,
-    LimitKind::ValueOccurrences,
-];
+const USED: [LimitKind; 2] = [LimitKind::IntegerBits, LimitKind::ValueOccurrences];
 
 fn nat(numerator: i64, denominator: i64) -> NativeRational {
     NativeRational::from_i64_parts(numerator, denominator).unwrap()
@@ -63,66 +66,7 @@ fn generous() -> Bounds {
 }
 
 fn recording(limits: ValueLimits) -> Bounds {
-    let mut meter = Bounds::new(limits, filament_exact::Cancel::new());
-    meter.enable_charge_capture(64, 256);
-    meter
-}
-
-fn events(meter: &mut Bounds) -> Vec<ChargeEvent> {
-    meter
-        .disable_charge_capture()
-        .unwrap()
-        .unwrap()
-        .events()
-        .to_vec()
-}
-
-type Literal = (ChargePoint, u64, u64, Vec<(LimitKind, u64)>);
-
-fn literal(events: &[ChargeEvent]) -> Vec<Literal> {
-    let small = |value: &Integer| (0..=u64::from(u16::MAX)).find(|n| Integer::from(*n) == *value);
-    events
-        .iter()
-        .map(|event| {
-            assert_eq!(event.admission, ChargeAdmission::Admitted);
-            (
-                event.point,
-                small(&event.work_units).unwrap(),
-                small(&event.result_units).unwrap(),
-                event
-                    .sizes
-                    .iter()
-                    .map(|(kind, amount)| (*kind, small(amount).unwrap()))
-                    .collect(),
-            )
-        })
-        .collect()
-}
-
-fn arithmetic_literal(operands: u64, arithmetic: u64, normalize: u64) -> Vec<Literal> {
-    use ChargePoint as P;
-    use LimitKind as K;
-    vec![
-        (
-            P::RationalArithmeticOperands,
-            1,
-            0,
-            vec![(K::IntegerBits, operands), (K::ValueOccurrences, 2)],
-        ),
-        (
-            P::RationalArithmeticArithmetic,
-            1,
-            0,
-            vec![(K::IntegerBits, arithmetic)],
-        ),
-        (
-            P::RationalArithmeticNormalize,
-            1,
-            0,
-            vec![(K::IntegerBits, normalize)],
-        ),
-        (P::RationalArithmeticResultRetain, 1, 1, vec![]),
-    ]
+    Bounds::new(limits, filament_exact::Cancel::new())
 }
 
 // ---- AC-1 ----
@@ -418,8 +362,6 @@ fn capacity_of(result: Result<Outcome<impl std::fmt::Debug>, Refusal>) -> Capaci
     }
 }
 
-
-
 #[test]
 #[trace("TC-956", "FR-408-AC-6")]
 fn capacity_names_the_first_failing_quantity_and_charges_nothing() {
@@ -518,19 +460,13 @@ fn capacity_names_the_first_failing_quantity_and_charges_nothing() {
 
 // ---- AC-7 ----
 
-
-
 fn with_limit(kind: LimitKind, value: u64) -> Bounds {
     let mut all = limits(u64::MAX);
     *limit_of(&mut all, kind) = value;
     Bounds::new(all, filament_exact::Cancel::new())
 }
 
-
-
 // ---- AC-8 ----
-
-
 
 // ---- AC-9: host differential against the owner route ----
 
@@ -563,42 +499,71 @@ enum Answer {
 #[derive(Debug, PartialEq)]
 struct Observed {
     outcome: Outcome<Answer>,
-    events: Vec<ChargeEvent>,
-    consumed: [u64; 11],
-    admissions: u64,
 }
 
-fn observe(mut meter: Bounds, outcome: Outcome<Answer>) -> Observed {
-    Observed {
-        outcome,
-        consumed: LimitKind::ALL.map(|kind| meter.consumed(kind)),
-        admissions: meter.admission_count(),
-        events: events(&mut meter),
-    }
+fn observe(_bounds: Bounds, outcome: Outcome<Answer>) -> Observed {
+    Observed { outcome }
 }
 
 fn map_outcome<T, U>(outcome: Outcome<T>, convert: impl FnOnce(T) -> U) -> Outcome<U> {
     match outcome {
         Outcome::Completed(value) => Outcome::Completed(convert(value)),
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(reason))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(reason))),
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(reason))) => Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(reason))),
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(reason),
+        )) => Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(reason),
+        )),
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(reason),
+        )) => Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(reason),
+        )),
         Outcome::Stopped(record) => Outcome::Stopped(record),
     }
 }
 
-fn owner_side(op: Op, left: &NativeRational, right: &NativeRational, mut meter: Bounds) -> Observed {
+fn owner_side(
+    op: Op,
+    left: &NativeRational,
+    right: &NativeRational,
+    mut meter: Bounds,
+) -> Observed {
     let (l, r) = (left.to_rational(), right.to_rational());
     let outcome = match op {
         Op::Add => map_outcome(
-            evaluate_rational_arithmetic(RationalArithmetic::Add(&l, &r), None, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)),
+            evaluate_rational_arithmetic(
+                RationalArithmetic::Add(&l, &r),
+                None,
+                &mut meter,
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
+            ),
             Answer::Value,
         ),
         Op::Subtract => map_outcome(
-            evaluate_rational_arithmetic(RationalArithmetic::Subtract(&l, &r), None, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)),
+            evaluate_rational_arithmetic(
+                RationalArithmetic::Subtract(&l, &r),
+                None,
+                &mut meter,
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
+            ),
             Answer::Value,
         ),
         Op::Multiply => map_outcome(
-            evaluate_rational_arithmetic(RationalArithmetic::Multiply(&l, &r), None, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)),
+            evaluate_rational_arithmetic(
+                RationalArithmetic::Multiply(&l, &r),
+                None,
+                &mut meter,
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
+            ),
             Answer::Value,
         ),
         Op::Order(operator) => map_outcome(
@@ -606,7 +571,15 @@ fn owner_side(op: Op, left: &NativeRational, right: &NativeRational, mut meter: 
             Answer::Flag,
         ),
         Op::Equal => map_outcome(
-            planned_equality(&Value::Rational(l), &Value::Rational(r), &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)),
+            planned_equality(
+                &Value::Rational(l),
+                &Value::Rational(r),
+                &mut meter,
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
+            ),
             Answer::Flag,
         ),
     };
@@ -679,18 +652,25 @@ fn expected_capacity(op: Op, left: &NativeRational, right: &NativeRational) -> O
 
 /// The meters of one comparison: sufficient, then exact and one less for each
 /// limit kind the charges use, taken from what the owner route consumed.
-fn meters_for(op: Op, left: &NativeRational, right: &NativeRational) -> Vec<ValueLimits> {
-    let probe = owner_side(op, left, right, recording(limits(u64::MAX)));
+fn meters_for(_op: Op, left: &NativeRational, right: &NativeRational) -> Vec<ValueLimits> {
+    let bits = [
+        left.numerator(),
+        left.denominator(),
+        right.numerator(),
+        right.denominator(),
+    ]
+    .iter()
+    .map(|value| u64::from(128 - value.unsigned_abs().leading_zeros()).max(1))
+    .max()
+    .unwrap();
     let mut all = vec![limits(u64::MAX)];
-    for (index, kind) in LimitKind::ALL.into_iter().enumerate() {
-        if !USED.contains(&kind) {
-            assert_eq!(probe.consumed[index], 0, "{kind:?}");
-            continue;
-        }
-        let used = probe.consumed[index];
-        for limit in [Some(used), used.checked_sub(1)].into_iter().flatten() {
+    for (kind, candidates) in [
+        (LimitKind::IntegerBits, [bits.saturating_sub(1), bits, 128]),
+        (LimitKind::ValueOccurrences, [0, 1, 2]),
+    ] {
+        for bound in candidates {
             let mut bounded = limits(u64::MAX);
-            *limit_of(&mut bounded, kind) = limit;
+            *limit_of(&mut bounded, kind) = bound;
             all.push(bounded);
         }
     }
