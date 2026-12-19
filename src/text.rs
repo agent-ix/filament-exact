@@ -817,6 +817,9 @@ fn with_text_reservation<T>(
     };
     operation(&mut crate::value_funding::Funding::new(&mut before)).map_err(|error| match error {
         crate::scalar_funding::Failure::Semantic(stop) => ReservedTextFailure::Bounds(stop),
+        crate::scalar_funding::Failure::Funding(crate::IdentityCopyError::Cancelled(cause)) => {
+            ReservedTextFailure::Bounds(crate::Stop::Cancelled { cause })
+        }
         crate::scalar_funding::Failure::Funding(crate::IdentityCopyError::Policy(_)) => {
             ReservedTextFailure::Storage(TextReservationError::Denied)
         }
@@ -992,7 +995,7 @@ fn prepare_selected_funded<const N: usize, E>(
     profile: TextProfile,
     payloads: [&TextPayload; N],
     bound: Option<&TextType>,
-    mut bounds: Option<&Bounds>,
+    bounds: Option<&Bounds>,
     funding: &mut crate::value_funding::Funding<'_, E>,
     preparation: TextPreparation,
 ) -> Result<[Option<String>; N], crate::scalar_funding::Failure<E>> {
@@ -1005,7 +1008,7 @@ fn prepare_selected_funded<const N: usize, E>(
             .checked_add(length_amount(input.len()))
             .expect("one text operation has at most two native payloads");
     }
-    if let Some(bounds) = bounds.as_deref_mut() {
+    if let Some(bounds) = bounds {
         Bounds::admit_funded(
             bounds,
             SizeChecks::new()
@@ -1023,7 +1026,7 @@ fn prepare_selected_funded<const N: usize, E>(
             .checked_add(length_amount(scalar_count_funded(input, funding)?))
             .expect("one text operation has at most two native payloads");
     }
-    if let Some(bounds) = bounds.as_deref_mut() {
+    if let Some(bounds) = bounds {
         Bounds::admit_funded(
             bounds,
             SizeChecks::new().size(LimitKind::TextScalars, scalar_count),
@@ -1046,7 +1049,7 @@ fn prepare_selected_funded<const N: usize, E>(
         }
         return Ok(sequences);
     };
-    if let Some(bounds) = bounds.as_deref_mut() {
+    if let Some(bounds) = bounds {
         Bounds::admit_funded(bounds, SizeChecks::new(), funding)?;
     }
     let mut emitted = 0_u64;
@@ -1077,7 +1080,7 @@ fn prepare_selected_funded<const N: usize, E>(
             let scalar = char::from_u32(normalized.scalar)
                 .expect("the Exact normalization tables contain only Unicode scalars");
             emitted = emitted.saturating_add(1);
-            if let Some(bounds) = bounds.as_deref_mut() {
+            if let Some(bounds) = bounds {
                 Bounds::admit_funded(
                     bounds,
                     SizeChecks::new().size(LimitKind::NormalizedScalars, emitted),

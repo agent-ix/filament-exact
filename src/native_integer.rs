@@ -849,9 +849,7 @@ fn admit_equality_schedule(bounds: &Bounds) -> Result<(), Stop> {
     // One value occurrence per operand: plan-form, a one-pair plan, the pair
     // and the retain, charged in `u64` units with no arbitrary-precision
     // arithmetic.
-    bounds.admit(SizeChecks::equality_plan_form())?;
-    bounds.admit(SizeChecks::equality_pair())?;
-    bounds.admit(SizeChecks::equality_result_retain())
+    bounds.admit(SizeChecks::one(LimitKind::ValueOccurrences, 1))
 }
 
 /// One native operation whose complete success-path admission schedule is

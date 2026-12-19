@@ -276,6 +276,7 @@ pub fn normalize_text<const N: usize, const D: usize, const R: usize>(
         .map_err(|failure| match failure {
             NormalizeFailure::Refusal(refusal) => refusal,
             NormalizeFailure::Funding(IdentityCopyError::Policy(never)) => match never {},
+            NormalizeFailure::Funding(IdentityCopyError::Cancelled(_)) => unreachable!("fixed normalization has no cancellation handle"),
             NormalizeFailure::Funding(
                 IdentityCopyError::Capacity { .. } | IdentityCopyError::Allocation { .. },
             ) => NormalizeRefusal::ExceedsCapacity,

@@ -1337,6 +1337,7 @@ impl NodeKey {
         self.try_clone_with_native_hook(before_reserve, &mut |_| true)
             .map_err(|error| match error {
                 IdentityCopyError::Policy(error) => error,
+                IdentityCopyError::Cancelled(_) => unreachable!("node reconstruction has no cancellation handle"),
                 IdentityCopyError::Allocation { requested } => {
                     InvalidNodeKey::Allocation { requested }
                 }

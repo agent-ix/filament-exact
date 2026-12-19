@@ -413,7 +413,7 @@ fn admit_operands(bounds: &Bounds, fmt: Fmt, arity: u64) -> Result<(), Stop> {
     Ok(())
 }
 
-fn admit_width(bounds: &Bounds, point: ChargePoint, fmt: Fmt) -> Result<(), Stop> {
+fn admit_width(bounds: &Bounds , fmt: Fmt) -> Result<(), Stop> {
     bounds.admit(SizeChecks::new().size(LimitKind::IntegerBits, fmt.width_bits))?;
     Ok(())
 }
@@ -548,8 +548,8 @@ fn arithmetic(
             })
         }
         Step::Finite(exact) => {
-            admit_width(bounds, ChargePoint::IeeeExactIntermediate, fmt)?;
-            admit_width(bounds, ChargePoint::IeeeRound, fmt)?;
+            admit_width(bounds, fmt)?;
+            admit_width(bounds, fmt)?;
             let (bits, flags) = round(fmt, exact, rounding);
             // Strict `exact` refuses after `ieee.round`, before the retain.
             if rounding == RoundingMode::Exact && !flags.is_empty() {

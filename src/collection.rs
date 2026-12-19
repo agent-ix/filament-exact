@@ -1143,7 +1143,6 @@ fn bound_and_retain_funded<E>(
     }
     let occ = elements_occ_funded(&elements, funding)?;
     let size = funding.copy_integer(&occ)?;
-    let result = funding.copy_integer(&occ)?;
     Bounds::admit_funded(
         bounds,
         SizeChecks::new()
@@ -1250,7 +1249,6 @@ fn member_equal_funded<E>(
         &candidate_occ
     };
     let size = funding.copy_integer(maximum)?;
-    let work = funding.add(&candidate_occ, &member_occ)?;
     Bounds::admit_funded(
         bounds,
         SizeChecks::new()

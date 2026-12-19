@@ -72,5 +72,5 @@ pub fn order_native_decimals(
     right: NativeDecimal,
     bounds: &Bounds,
 ) -> Outcome<bool> {
-    Outcome::from_stop(order(operator, left, right, bounds).map_err(Stop::Stop))
+    Outcome::from_stop(order(operator, left, right, bounds))
 }
