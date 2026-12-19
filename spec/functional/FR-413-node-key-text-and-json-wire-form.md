@@ -65,6 +65,6 @@ Specified, not yet implemented on main. The code and its tests move from `fsl-fo
 
 ## Dependencies
 
-- [FR-389](./FR-389-carry-admitted-structural-identities.md) owns `NodeKey`, `InvalidNodeKey`, `NodeKey::try_new`, the policy-aware constructor and `MAX_NODE_ORDINAL`; this requirement adds only the wire form.
+- [FR-389](./FR-389-carry-admitted-structural-identities.md) owns `NodeKey`, `InvalidNodeKey`, bounded `NodeKey::construct` and `MAX_NODE_ORDINAL`; this requirement adds only the wire form.
 - filament-spec-language `ix://agent-ix/filament-spec-language/FR-531` specifies the `record_key` shape this codec reads and writes and the nesting limit a language reader applies; `ix://agent-ix/filament-spec-language/FR-070` specifies the compact spelling in FR-070-AC-12. Those requirements stay normative for the language and point here for the codec.
 - The falsifying controls are [TC-961](../test-cases/TC-961-node-key-text-and-json-wire-form.md).
