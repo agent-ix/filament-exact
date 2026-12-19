@@ -22,7 +22,7 @@ The shared cause carrier and kernel producers are owned here. The producer contr
 
 ## Description
 
-When the exact kernel, the checked-expression residue in `filament-contract-runtime`, the shared `filament-semantic-value` leaf, or a generated CG oracle detects a checked-program invariant failure, the shared `filament-exact::Refusal` SHALL carry the failure's closed, typed cause. A caller SHALL distinguish each condition in the tables below, including a re-entrant meter borrow and a nested entry into an already-active checked package, by matching that cause without inspecting a message or guessing from a location. These failures remain internal faults, not catalog refusals or proof results. Runtime-managed calls use explicit frames and `work_units` execution fuel under RT FR-273; exhausted fuel returns `Incomplete` with `limit_kind: work_units`, and no call-depth ceiling or `CallDepthExceeded` checked-invariant cause decides an outcome.
+When the exact kernel, the checked-expression residue in `filament-contract-runtime`, the shared `filament-semantic-value` leaf, or a generated CG oracle detects a checked-program invariant failure, the shared `filament-exact::Refusal` SHALL carry the failure's closed, typed cause. A caller SHALL distinguish each condition in the tables below, including a nested entry into an already-active checked package, by matching that cause without inspecting a message or guessing from a location. These failures remain internal faults, not catalog refusals or proof results. Runtime-managed calls use explicit frames and the bounded-execution stop contract; no `CallDepthExceeded` or meter-borrow cause is emitted by the kernel.
 
 ## Inputs
 
@@ -36,7 +36,7 @@ When the exact kernel, the checked-expression residue in `filament-contract-runt
 
 ## Behavior
 
-The public `CheckedInvariantCause` SHALL be a closed enum of the thirty-one variants in the two tables. `ScheduledComparisonRefused`, `EqualityQuantityConversionRejected`, `GeneratedTypeCheckRejected` and `GeneratedEqualityCheckRejected` each SHALL carry `{ cause: IllTypedCause }`; the other twenty-seven variants are unit variants. The existing typed refusal returned by a scheduled comparator, an equality quantity conversion, or CG's semantic-value type/equality check SHALL be retained in that payload without string conversion. `IllTypedCause` is already owned and exported by `filament-exact::comparison`, which RT origin/main imports from the kernel; no kernel-to-RT or kernel-to-QSV dependency or duplicate type is introduced. The enum SHALL support `Copy`, `Clone`, `Debug`, `Eq`, `Hash` and `PartialEq` so a caller can compare and retain a cause without retaining a value or allocating a message. The existing `Refusal` remains `Clone`, `Debug`, `Eq` and `PartialEq`.
+The public `CheckedInvariantCause` SHALL be a closed enum of the thirty variants in the two tables. `ScheduledComparisonRefused`, `EqualityQuantityConversionRejected`, `GeneratedTypeCheckRejected` and `GeneratedEqualityCheckRejected` each SHALL carry `{ cause: IllTypedCause }`; the other twenty-seven variants are unit variants. The existing typed refusal returned by a scheduled comparator, an equality quantity conversion, or CG's semantic-value type/equality check SHALL be retained in that payload without string conversion. `IllTypedCause` is already owned and exported by `filament-exact::comparison`, which RT origin/main imports from the kernel; no kernel-to-RT or kernel-to-QSV dependency or duplicate type is introduced. The enum SHALL support `Copy`, `Clone`, `Debug`, `Eq`, `Hash` and `PartialEq` so a caller can compare and retain a cause without retaining a value or allocating a message. The existing `Refusal` remains `Clone`, `Debug`, `Eq` and `PartialEq`.
 
 | Cause | Trigger and owning source on the measured main revisions |
 |---|---|
@@ -223,7 +223,7 @@ boundary separately from the reference interpreter's received-payload mapping.
 It neither implements CG's planned producer nor credits its execution or
 storage-failure evidence. IR-709 owns those controls after IR-595.
 The kernel carrier and kernel producer tests exist. `src/outcome.rs` exports
-the thirty-one-cause enum without either `CallDepthExceeded` or the retired
+the thirty-cause enum without either `CallDepthExceeded` or the retired
 placeholder variant. `src/semantic_tests/checked_invariant.rs` matches the complete carrier
 and rejects both removed constructors through the Rust compiler. The RT FR-273
 explicit-frame/work-fuel cutover must remove its depth-stop producers before

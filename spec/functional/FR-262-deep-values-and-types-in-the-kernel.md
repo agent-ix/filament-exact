@@ -18,7 +18,7 @@ A caller builds a `ValueType` of 100,000 nested `Option`s. Cloning, comparing, h
 
 1. **Iterative traits.** `Clone`, `PartialEq`, `Hash`, `Debug` and `Drop` on `Value` and `ValueType` run on an explicit stack.
 2. **Shared payload types.** An `Option` value type's payload type and a `Collection` value type's collection type are shared by reference count, not copied. A value nested N levels deep, each level declared with its own type, holds a number of distinct type nodes linear in N.
-3. **Iterative folds.** `ValueType::fold` and `Value::fold` SHALL perform bottom-up folds without using native recursion proportional to input depth. Each callback receives the current node and the results for its immediate children in the defined order, and returns that node's result. A fold visits each node occurrence once; repeated references to the same shared `Arc` payload are visited once for each occurrence. The callback itself need not be stack-safe.
+3. **Iterative fold fixtures.** The crate-internal `ValueType::fold` and `Value::fold` SHALL perform bottom-up folds without using native recursion proportional to input depth. Each callback receives the current node and the results for its immediate children in the defined order, and returns that node's result. A fold visits each node occurrence once; repeated references to the same shared `Arc` payload are visited once for each occurrence. The callback itself need not be stack-safe.
 
 ## Acceptance Criteria
 
