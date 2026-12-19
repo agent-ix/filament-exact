@@ -298,8 +298,8 @@ mod bounded_tests;
 
 #[cfg(test)]
 pub(crate) use collection::from_admitted;
-#[cfg(test)]
 pub use decimal::compare_shifted;
+#[cfg(test)]
 pub(crate) use decimal::{power_of_ten_bits, sbits, sdigits};
 #[cfg(test)]
 pub(crate) use equality::plan_equality;

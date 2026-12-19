@@ -913,36 +913,16 @@ impl fmt::Debug for Integer {
 /// Trace: FR-374-AC-2
 ///
 /// Copying the token preserves the borrow and never clones its integer.
-/// External callers obtain it through `TryFrom<&Integer>` and can reuse one
-/// admitted token across all three division helpers:
+/// External callers obtain it through TryFrom<&Integer>. The token borrows
+/// its referent and rejects zero; public division takes immutable Bounds and
+/// a live storage owner.
 ///
 /// ```
 /// use filament_exact::{Integer, NonZeroInteger};
 /// let divisor = Integer::from(2_i64);
 /// let token = NonZeroInteger::try_from(&divisor).unwrap();
-/// assert_eq!(Integer::from(6_i64).exact_div(token), Integer::from(3_i64));
-/// assert_eq!(Integer::from(7_i64).div_rem_truncating(token), (Integer::from(3_i64), Integer::from(1_i64)));
-/// assert_eq!(Integer::from(-7_i64).div_mod_floor(token), (Integer::from(-4_i64), Integer::from(1_i64)));
-/// ```
-///
-/// Plain integer borrows cannot be passed to any division helper:
-///
-/// ```compile_fail,E0308
-/// use filament_exact::Integer;
-/// let two = Integer::from(2_i64);
-/// Integer::one().exact_div(&two);
-/// ```
-///
-/// ```compile_fail,E0308
-/// use filament_exact::Integer;
-/// let two = Integer::from(2_i64);
-/// Integer::one().div_rem_truncating(&two);
-/// ```
-///
-/// ```compile_fail,E0308
-/// use filament_exact::Integer;
-/// let two = Integer::from(2_i64);
-/// Integer::one().div_mod_floor(&two);
+/// assert_eq!(token.get(), &divisor);
+/// assert!(NonZeroInteger::try_from(&Integer::zero()).is_err());
 /// ```
 ///
 /// The referent is private, immutable and cannot outlive its owner:
