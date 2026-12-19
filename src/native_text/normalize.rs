@@ -153,7 +153,21 @@ impl<E, const D: usize> Workspace<E> for FixedWorkspace<'_, D> {
 
 struct FundedWorkspace<'a, 'p, E> {
     values: Vec<NormalizedScalar>,
+    lease: Option<crate::StorageLease>,
     funding: &'a mut Funding<'p, E>,
+}
+
+pub(crate) struct NormalizedScalars {
+    values: Vec<NormalizedScalar>,
+    _lease: Option<crate::StorageLease>,
+}
+
+impl core::ops::Deref for NormalizedScalars {
+    type Target = [NormalizedScalar];
+
+    fn deref(&self) -> &Self::Target {
+        &self.values
+    }
 }
 
 impl<E> Workspace<E> for FundedWorkspace<'_, '_, E> {
@@ -204,6 +218,12 @@ impl<E> Workspace<E> for FundedWorkspace<'_, '_, E> {
                 .checked_mul(2)
                 .unwrap_or(required)
                 .max(required);
+            let bytes = capacity.checked_mul(core::mem::size_of::<NormalizedScalar>()).ok_or(
+                NormalizeFailure::Funding(IdentityCopyError::Capacity { requested: usize::MAX })
+            )?;
+            let previous = self.values.capacity() * core::mem::size_of::<NormalizedScalar>();
+            self.funding.grow_workspace(&mut self.lease, bytes - previous)
+                .map_err(NormalizeFailure::Funding)?;
             self.funding
                 .reserve(&mut self.values, capacity)
                 .map_err(NormalizeFailure::Funding)?;
@@ -277,6 +297,7 @@ pub fn normalize_text<const N: usize, const D: usize, const R: usize>(
             NormalizeFailure::Refusal(refusal) => refusal,
             NormalizeFailure::Funding(IdentityCopyError::Policy(never)) => match never {},
             NormalizeFailure::Funding(IdentityCopyError::Cancelled(_)) => unreachable!("fixed normalization has no cancellation handle"),
+            NormalizeFailure::Funding(IdentityCopyError::Storage(_)) => unreachable!("fixed normalization has no storage owner"),
             NormalizeFailure::Funding(
                 IdentityCopyError::Capacity { .. } | IdentityCopyError::Allocation { .. },
             ) => NormalizeRefusal::ExceedsCapacity,
@@ -296,11 +317,12 @@ pub(crate) fn normalize_funded<E>(
     form: NormalizationForm,
     input: &str,
     funding: &mut Funding<'_, E>,
-) -> Result<Vec<NormalizedScalar>, NormalizeFailure<E>> {
+) -> Result<NormalizedScalars, NormalizeFailure<E>> {
     let compatibility = matches!(form, NormalizationForm::Nfkc | NormalizationForm::Nfkd);
     let compose = matches!(form, NormalizationForm::Nfc | NormalizationForm::Nfkc);
     let mut workspace = FundedWorkspace {
         values: Vec::new(),
+        lease: None,
         funding,
     };
     normalize_core(
@@ -312,7 +334,7 @@ pub(crate) fn normalize_funded<E>(
         },
         &mut workspace,
     )?;
-    Ok(workspace.values)
+    Ok(NormalizedScalars { values: workspace.values, _lease: workspace.lease })
 }
 
 struct FixedScalarIter<'a, const N: usize> {

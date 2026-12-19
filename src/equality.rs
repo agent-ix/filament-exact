@@ -111,39 +111,21 @@ impl EqualityEvaluation {
     }
 }
 
-/// Form the plan of two completed operands of one type, without admission. A
-/// reference pair of different universes refuses with `foreign_reference`.
-///
-/// **Stays `pub` and unmetered.** This
-/// walks the whole occurrence-pair tree of caller-supplied values with no
-/// bounds, which is the risk profile of any unmetered walk. The difference
-/// here is that "without admission" is this function's entire documented purpose: it lets a caller size an equality check's cost
-/// (via [`EqualityPlan::pair_events`]) *before* spending [`planned_equality`]'s
-/// metered budget on it. Giving it a `&Bounds` would defeat that purpose,
-/// and demoting it to `pub(crate)` deletes a capability callers rely on that has
-/// no in-crate substitute (`planned_equality` needs the `equal` bool this
-/// plan discards, so it cannot be rewritten to call this instead). Left
-/// `pub` and documented: a caller that does not want unbounded work must
-/// bound its own operand size before calling this, the same way any
-/// pre-metering admission check must.
-///
-/// **Round 2 correction:** "size the cost before spending the budget"
-/// overstates what this buys. The walk here costs exactly what
-/// [`planned_equality`]'s does over the same pair -- it is not a cheaper
-/// estimate. Calling this first does not let a caller *avoid* paying that
-/// cost; it lets them pay it once unmetered to decide whether to pay it
-/// again metered.
-pub fn plan_equality(left: &Value, right: &Value) -> Result<EqualityPlan, Refusal> {
-    plan_pairs(left, right).map(|plan| EqualityPlan {
-        pair_events: plan.pairs,
-    })
+/// Form an equality plan using the same bounded traversal as evaluation.
+pub fn plan_equality(
+    left: &Value,
+    right: &Value,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+) -> Result<EqualityPlan, Stop> {
+    planned_equality_with_plan(left, right, bounds, storage).into_stop().map(|result| result.plan)
 }
 
 /// The equality schedule over completed operands of one type: charges
 /// `equality.plan-form`, `equality.plan`, one `equality.pair` per planned
 /// occurrence-path pair and `equality.result-retain`.
-pub fn planned_equality(left: &Value, right: &Value, bounds: &Bounds) -> Outcome<bool> {
-    match planned_equality_with_plan(left, right, bounds) {
+pub fn planned_equality(left: &Value, right: &Value, bounds: &Bounds, storage: &crate::StorageBudget) -> Outcome<bool> {
+    match planned_equality_with_plan(left, right, bounds, storage) {
         Outcome::Completed(result) => Outcome::Completed(result.equal()),
         Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Undefined(reason))) => Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Undefined(reason))),
         Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(reason))) => Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(reason))),
@@ -158,8 +140,9 @@ pub fn planned_equality_with_plan(
     left: &Value,
     right: &Value,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Outcome<EqualityEvaluation> {
-    permitting(|funding| {
+    crate::value_funding::bounded(bounds, storage, |funding| {
         crate::scalar_funding::finish(planned_equality_funded(left, right, bounds, funding))
     })
 }
@@ -172,13 +155,16 @@ pub fn planned_equality_with_plan_with_funding<E>(
     left: &Value,
     right: &Value,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<EqualityEvaluation>, crate::ValueFundingError<E>> {
+    let mut funding = Funding::new(before);
+    funding.storage(storage);
     crate::scalar_funding::finish(planned_equality_funded(
         left,
         right,
         bounds,
-        &mut Funding::new(before),
+        &mut funding,
     ))
 }
 
@@ -189,11 +175,12 @@ fn planned_equality_funded<E>(
     bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<EqualityEvaluation, Failure<E>> {
+    funding.observe(bounds.cancel().clone());
+    bounds.poll()?;
     let left_occ = left.occ_funded(funding)?;
     let right_occ = right.occ_funded(funding)?;
     admit_plan_form_funded(&left_occ, &right_occ, bounds, funding)?;
     let plan = plan_pairs_funded(left, right, LeafRelation::Ordinary, funding)?;
-    admit_pairs_funded(&plan.pairs, bounds, funding)?;
     Ok(EqualityEvaluation {
         equal: plan.equal,
         plan: EqualityPlan {
@@ -226,17 +213,6 @@ fn admit_plan_form_funded<E>(
     Ok(())
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn admit_pairs_funded<E>(
-    pairs: &Integer,
-    bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
-) -> Result<(), Failure<E>> {
-    funding.work(1)?;
-    bounds.admit_funded(SizeChecks::new().exact_size(LimitKind::ValueOccurrences, funding.copy_integer(pairs)?), funding)?;
-    Ok(())
-}
-
 /// A formed plan: its pair count and the relation's Boolean.
 pub(crate) struct PlannedPairs {
     pub(crate) pairs: Integer,
@@ -261,6 +237,7 @@ type MapEntryMatch<'a> = (&'a Value, &'a Value, &'a Value, &'a Value);
 /// different slot counts, two populations and two collections of different
 /// kinds are malformed, and refuse with the checked invariant.
 #[implements("FR-418-AC-9")]
+#[cfg(test)]
 pub(crate) fn plan_pairs(left: &Value, right: &Value) -> Result<PlannedPairs, Refusal> {
     plan_pairs_with_relation(left, right, LeafRelation::Ordinary)
 }
@@ -272,6 +249,7 @@ pub(crate) enum LeafRelation {
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[cfg(test)]
 fn plan_pairs_with_relation(
     left: &Value,
     right: &Value,
@@ -293,10 +271,12 @@ pub(crate) fn plan_pairs_funded<E>(
     relation: LeafRelation,
     funding: &mut Funding<'_, E>,
 ) -> Result<PlannedPairs, Failure<E>> {
+    let (_, _left_payload) = left.retained_bytes_funded(funding)?;
+    let (_, _right_payload) = right.retained_bytes_funded(funding)?;
     let mut pairs = Integer::zero();
     let mut equal = true;
-    let mut pending = Vec::new();
-    funding.push(&mut pending, Pair::Values(left, right, relation))?;
+    let mut pending = crate::value_funding::Worklist::new();
+    funding.push_pending(&mut pending, Pair::Values(left, right, relation))?;
     // Keep the root references available directly for the first dispatch.
     // Its funded worklist entry still accounts for exactly the same storage
     // and work as a descendant.
@@ -380,7 +360,7 @@ pub(crate) fn plan_pairs_funded<E>(
                 .is_eq(),
             (Value::Option(l), Value::Option(r)) => match (l.payload(), r.payload()) {
                 (Some(l), Some(r)) => {
-                    funding.push(&mut pending, Pair::Values(l, r, relation))?;
+                    funding.push_pending(&mut pending, Pair::Values(l, r, relation))?;
                     continue;
                 }
                 (l, r) => l.is_some() == r.is_some(),
@@ -399,7 +379,7 @@ pub(crate) fn plan_pairs_funded<E>(
             (Value::Composite(l), Value::Composite(r)) if l.slots().len() == r.slots().len() => {
                 let slots = l.slots().iter().zip(r.slots()).rev();
                 for (l, r) in slots {
-                    funding.push(&mut pending, Pair::Slots(l, r, relation))?;
+                    funding.push_pending(&mut pending, Pair::Slots(l, r, relation))?;
                 }
                 continue;
             }
@@ -416,7 +396,7 @@ pub(crate) fn plan_pairs_funded<E>(
                         }))));
                 } else {
                     for (l, r) in l.payload().iter().zip(r.payload()).rev() {
-                        funding.push(&mut pending, Pair::Values(l, r, relation))?;
+                        funding.push_pending(&mut pending, Pair::Values(l, r, relation))?;
                     }
                     continue;
                 }
@@ -439,7 +419,7 @@ pub(crate) fn plan_pairs_funded<E>(
                     };
                     let ranks = l.iter().zip(r).rev();
                     for (l, r) in ranks {
-                        funding.push(&mut pending, Pair::Values(l, r, element_relation))?;
+                        funding.push_pending(&mut pending, Pair::Values(l, r, element_relation))?;
                     }
                     continue;
                 }
@@ -457,8 +437,8 @@ pub(crate) fn plan_pairs_funded<E>(
                             matches.into_iter().rev()
                         {
                             funding
-                                .push(&mut pending, Pair::MapKeys(left_key, right_key, relation))?;
-                            funding.push(
+                                .push_pending(&mut pending, Pair::MapKeys(left_key, right_key, relation))?;
+                            funding.push_pending(
                                 &mut pending,
                                 Pair::Values(left_value, right_value, relation),
                             )?;

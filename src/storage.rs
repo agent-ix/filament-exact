@@ -112,6 +112,20 @@ impl StorageLease {
             bytes,
         })
     }
+
+    /// Combine two leases belonging to the same storage owner without
+    /// reserving or releasing their bytes again.
+    pub fn merge(&mut self, mut other: Self) -> Result<(), Self> {
+        if !Arc::ptr_eq(&self.budget.shared, &other.budget.shared) {
+            return Err(other);
+        }
+        let Some(bytes) = self.bytes.checked_add(other.bytes) else {
+            return Err(other);
+        };
+        self.bytes = bytes;
+        other.bytes = 0;
+        Ok(())
+    }
 }
 
 impl Drop for StorageLease {

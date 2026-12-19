@@ -477,6 +477,7 @@ pub struct Text {
     text_type: TextType,
     payload: TextPayload,
     retained: Option<String>,
+    _storage: Option<crate::StorageLease>,
 }
 
 impl Text {
@@ -487,6 +488,7 @@ impl Text {
             text_type: TextType::new(1, 1, TextProfile::UnicodeScalars).unwrap(),
             payload: TextPayload::from_source_literal(value, value),
             retained: None,
+            _storage: None,
         }
     }
 
@@ -530,8 +532,8 @@ impl Text {
 }
 
 /// Admit `payload` into `text_type` under `filament.value.accounting/v1`.
-pub fn admit_text(payload: &TextPayload, text_type: &TextType, bounds: &Bounds) -> Outcome<Text> {
-    Outcome::from_stop(admit(payload, text_type, bounds))
+pub fn admit_text(payload: &TextPayload, text_type: &TextType, bounds: &Bounds, storage: &crate::StorageBudget) -> Outcome<Text> {
+    crate::value_funding::bounded(bounds, storage, |funding| crate::scalar_funding::finish(admit(payload, text_type, bounds, funding)))
 }
 
 /// Construct a runtime Text literal using the original caller's mechanical
@@ -546,19 +548,26 @@ pub fn admit_text(payload: &TextPayload, text_type: &TextType, bounds: &Bounds) 
 pub fn text_from_str_with_funding<E>(
     text: &str,
     text_type: &TextType,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<Text>, crate::ValueFundingError<E>> {
     let mut funding = crate::value_funding::Funding::new(before);
-    crate::scalar_funding::finish(construct_text_funded(text, text_type, &mut funding))
+    funding.storage(storage);
+    funding.observe(bounds.cancel().clone());
+    crate::scalar_funding::finish(construct_text_funded(text, text_type, bounds, &mut funding))
 }
 
 #[implements("FR-417-AC-5", "FR-417-AC-6", "FR-418-AC-13")]
 fn construct_text_funded<E>(
     text: &str,
     text_type: &TextType,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Text, crate::scalar_funding::Failure<E>> {
-    funding.work(0)?;
+    bounds.poll()?;
+    bounds.check(LimitKind::TextInputBytes, length_amount(text.len()))?;
+    let mut payload_lease = funding.workspace(text.len(), 1)?;
     let payload = TextPayload {
         text: crate::identity_copy::copy_text_controlled(
             text,
@@ -567,19 +576,27 @@ fn construct_text_funded<E>(
         )?,
         provenance: TextProvenance::Runtime,
     };
-    let [retained] = prepare_selected_funded(
+    let PreparedText { sequences: [retained], lease } = prepare_selected_funded(
         text_type.profile,
         [&payload],
         Some(text_type),
-        None,
+        Some(bounds),
         funding,
         TextPreparation::BorrowNonnormal,
     )?;
     funding.work(0)?;
+    if let Some(lease) = lease {
+        if let Some(payload) = &mut payload_lease {
+            payload.merge(lease).expect("the same storage owner covers the text payload and retained buffer");
+        } else {
+            payload_lease = Some(lease);
+        }
+    }
     Ok(Text {
         text_type: *text_type,
         payload,
         retained,
+        _storage: payload_lease,
     })
 }
 
@@ -592,13 +609,19 @@ pub fn admit_text_reserved(
     payload: TextPayload,
     text_type: &TextType,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<Outcome<Text>, TextReservationError> {
-    let retained = match prepare_admission_reserved(
+    let payload_lease = match storage.reserve(length_amount(payload.retained_bytes())) {
+        Ok(lease) => lease,
+        Err(stop) => return Ok(Outcome::Stopped(stop)),
+    };
+    let (retained, mut lease) = match prepare_admission_reserved(
         text_type.profile,
         &payload,
         Some(text_type),
         bounds,
+        storage,
         reservation,
     ) {
         Ok(retained) => retained,
@@ -617,89 +640,17 @@ pub fn admit_text_reserved(
         Err(ReservedTextFailure::Bounds(stop)) => return Ok(Outcome::from_stop(Err(stop))),
         Err(ReservedTextFailure::Storage(error)) => return Err(error),
     }
+    if let Some(existing) = &mut lease {
+        existing.merge(payload_lease).expect("the text result has one storage owner");
+    } else {
+        lease = Some(payload_lease);
+    }
     Ok(Outcome::Completed(Text {
         text_type: *text_type,
         payload,
         retained,
+        _storage: lease,
     }))
-}
-
-struct FundedTextReservation<'a, 'p, E> {
-    funding: &'a mut crate::value_funding::Funding<'p, E>,
-    failure: Option<crate::ValueFundingError<E>>,
-}
-
-impl<E> Reservation for FundedTextReservation<'_, '_, E> {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
-        let result = (|| {
-            core::alloc::Layout::array::<u8>(bytes)
-                .map_err(|_| crate::IdentityCopyError::Capacity { requested: bytes })?;
-            self.funding.block(bytes)
-        })();
-        match result {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                self.failure = Some(error);
-                Err(ReservationDenied)
-            }
-        }
-    }
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
-    fn initialize_payload(
-        &mut self,
-        retention: crate::ValueRetention,
-        initialized_bytes: usize,
-    ) -> Result<(), ReservationDenied> {
-        match self
-            .funding
-            .initialize_payload(retention, initialized_bytes)
-        {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                self.failure = Some(error);
-                Err(ReservationDenied)
-            }
-        }
-    }
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    fn mechanical_work(&mut self, units: u64) -> Result<(), ReservationDenied> {
-        match self.funding.work(units) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                self.failure = Some(error);
-                Err(ReservationDenied)
-            }
-        }
-    }
-}
-
-impl<E> FundedTextReservation<'_, '_, E> {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    fn finish<T>(
-        &mut self,
-        result: Result<T, TextReservationError>,
-    ) -> Result<T, crate::ValueFundingError<E>> {
-        match result {
-            Ok(value) => Ok(value),
-            Err(TextReservationError::Denied) => Err(self
-                .failure
-                .take()
-                .expect("denied adapter retains the original caller stop")),
-            Err(TextReservationError::Allocation { requested }) => {
-                if core::alloc::Layout::array::<u8>(requested).is_err() {
-                    Err(crate::IdentityCopyError::Capacity { requested })
-                } else {
-                    Err(crate::IdentityCopyError::Allocation { requested })
-                }
-            }
-        }
-    }
-}
-
-enum ReservedTextFailure {
-    Bounds(Stop),
-    Storage(TextReservationError),
 }
 
 #[implements("FR-417-AC-1", "FR-418-AC-2", "FR-418-AC-11")]
@@ -720,8 +671,10 @@ fn copy_text_reserved(
             .map_err(|_| TextReservationError::Allocation {
                 requested: text.len(),
             })?;
-        reservation.mechanical_work(length_amount(text.len()))?;
-        copy.push_str(text);
+        for scalar in text.chars() {
+            reservation.mechanical_work(length_amount(scalar.len_utf8()))?;
+            copy.push(scalar);
+        }
     }
     Ok(copy)
 }
@@ -742,12 +695,14 @@ fn push_text_reserved(
     )
 }
 
+#[cfg(test)]
 enum TextGrowth {
     Exact,
     Geometric,
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
+#[cfg(test)]
 fn push_text_with_growth(
     buffer: &mut String,
     scalar: char,
@@ -820,6 +775,9 @@ fn with_text_reservation<T>(
         crate::scalar_funding::Failure::Funding(crate::IdentityCopyError::Cancelled(cause)) => {
             ReservedTextFailure::Bounds(crate::Stop::Cancelled { cause })
         }
+        crate::scalar_funding::Failure::Funding(crate::IdentityCopyError::Storage(cause)) => {
+            ReservedTextFailure::Bounds(crate::Stop::Physical(cause))
+        }
         crate::scalar_funding::Failure::Funding(crate::IdentityCopyError::Policy(_)) => {
             ReservedTextFailure::Storage(TextReservationError::Denied)
         }
@@ -836,10 +794,12 @@ fn prepare_admission_reserved(
     payload: &TextPayload,
     bound: Option<&TextType>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
     reservation: &mut (impl Reservation + ?Sized),
-) -> Result<Option<String>, ReservedTextFailure> {
+) -> Result<(Option<String>, Option<crate::StorageLease>), ReservedTextFailure> {
     with_text_reservation(reservation, |funding| {
-        let [retained] = prepare_selected_funded(
+        funding.storage(storage);
+        let PreparedText { sequences: [retained], lease } = prepare_selected_funded(
             profile,
             [payload],
             bound,
@@ -847,7 +807,7 @@ fn prepare_admission_reserved(
             funding,
             TextPreparation::BorrowNonnormal,
         )?;
-        Ok(retained)
+        Ok((retained, lease))
     })
 }
 
@@ -859,8 +819,9 @@ pub fn compare_text(
     left: &Text,
     right: &Text,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Result<Outcome<bool>, IllTyped> {
-    crate::value_funding::permitting(|funding| {
+    crate::value_funding::bounded(bounds, storage, |funding| {
         compare_text_funded(operator, left, right, bounds, funding)
     })
 }
@@ -874,14 +835,17 @@ pub fn compare_text_with_funding<E>(
     left: &Text,
     right: &Text,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Result<Outcome<bool>, IllTyped>, crate::ValueFundingError<E>> {
+    let mut funding = crate::value_funding::Funding::new(before);
+    funding.storage(storage);
     compare_text_funded(
         operator,
         left,
         right,
         bounds,
-        &mut crate::value_funding::Funding::new(before),
+        &mut funding,
     )
 }
 
@@ -910,13 +874,16 @@ fn compare_text_funded<E>(
     .map(Ok)
 }
 
-fn admit(payload: &TextPayload, text_type: &TextType, bounds: &Bounds) -> Result<Text, Stop> {
-    let [retained] = prepare(text_type.profile, [payload], Some(text_type), bounds)?;
-    bounds.admit(SizeChecks::new())?;
+fn admit<E>(payload: &TextPayload, text_type: &TextType, bounds: &Bounds, funding: &mut crate::value_funding::Funding<'_, E>) -> Result<Text, crate::scalar_funding::Failure<E>> {
+    let ([retained], mut lease) = prepare_funded(text_type.profile, [payload], Some(text_type), bounds, funding)?;
+    funding.grow_workspace(&mut lease, payload.retained_bytes())?;
+    let payload = payload.copy_funded(funding)?;
+    bounds.poll()?;
     Ok(Text {
         text_type: *text_type,
-        payload: payload.clone(),
+        payload,
         retained: Some(retained),
+        _storage: lease,
     })
 }
 
@@ -927,7 +894,7 @@ fn compare<E>(
     bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<bool, crate::scalar_funding::Failure<E>> {
-    let [left, right] = prepare_funded(profile, payloads, None, bounds, funding)?;
+    let ([left, right], _lease) = prepare_funded(profile, payloads, None, bounds, funding)?;
     let ordering = profile.order_funded(&left, &right, funding)?;
     Bounds::admit_funded(
         bounds,
@@ -946,17 +913,6 @@ fn compare<E>(
 /// `text.decode-scalars` for `unicode-scalars`, and after every
 /// `text.normalize-output` for a normalizing profile; always before
 /// `text.result-retain`.
-fn prepare<const N: usize>(
-    profile: TextProfile,
-    payloads: [&TextPayload; N],
-    bound: Option<&TextType>,
-    bounds: &Bounds,
-) -> Result<[String; N], Stop> {
-    crate::value_funding::permitting(|funding| {
-        crate::scalar_funding::split(prepare_funded(profile, payloads, bound, bounds, funding))
-    })
-}
-
 #[implements("FR-418-AC-9")]
 fn prepare_funded<const N: usize, E>(
     profile: TextProfile,
@@ -964,8 +920,8 @@ fn prepare_funded<const N: usize, E>(
     bound: Option<&TextType>,
     bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<[String; N], crate::scalar_funding::Failure<E>> {
-    let sequences = prepare_selected_funded(
+) -> Result<([String; N], Option<crate::StorageLease>), crate::scalar_funding::Failure<E>> {
+    let PreparedText { sequences, lease } = prepare_selected_funded(
         profile,
         payloads,
         bound,
@@ -973,7 +929,12 @@ fn prepare_funded<const N: usize, E>(
         funding,
         TextPreparation::Copy,
     )?;
-    Ok(sequences.map(|sequence| sequence.expect("copying preparation owns each sequence")))
+    Ok((sequences.map(|sequence| sequence.expect("copying preparation owns each sequence")), lease))
+}
+
+struct PreparedText<const N: usize> {
+    sequences: [Option<String>; N],
+    lease: Option<crate::StorageLease>,
 }
 
 #[derive(Clone, Copy)]
@@ -998,41 +959,32 @@ fn prepare_selected_funded<const N: usize, E>(
     bounds: Option<&Bounds>,
     funding: &mut crate::value_funding::Funding<'_, E>,
     preparation: TextPreparation,
-) -> Result<[Option<String>; N], crate::scalar_funding::Failure<E>> {
-    funding.work(1)?;
-    let inputs = payloads.map(TextPayload::as_str);
-    let mut input_bytes = 0_u64;
-    for input in inputs {
-        funding.work(1)?;
-        input_bytes = input_bytes
-            .checked_add(length_amount(input.len()))
-            .expect("one text operation has at most two native payloads");
-    }
+) -> Result<PreparedText<N>, crate::scalar_funding::Failure<E>> {
     if let Some(bounds) = bounds {
-        Bounds::admit_funded(
-            bounds,
-            SizeChecks::new()
-                .size(LimitKind::TextInputBytes, input_bytes)
-                .size(LimitKind::ValueOccurrences, length_amount(N)),
-            funding,
-        )?;
+        funding.observe(bounds.cancel().clone());
+        bounds.poll()?;
+    }
+    let inputs = payloads.map(TextPayload::as_str);
+    for input in inputs {
+        if let Some(bounds) = bounds {
+            bounds.check(LimitKind::TextInputBytes, length_amount(input.len()))?;
+            bounds.check(LimitKind::ValueOccurrences, 1)?;
+        }
+    }
+    for input in inputs {
+        let mut count = 0_u64;
+        for _ in input.chars() {
+            funding.work(1)?;
+            count += 1;
+            if let Some(bounds) = bounds {
+                bounds.check(LimitKind::TextScalars, count)?;
+            }
+        }
     }
     if profile == TextProfile::BinaryUtf8 {
         check_length_funded(bound, &inputs, funding)?;
     }
-    let mut scalar_count = 0_u64;
-    for input in inputs {
-        scalar_count = scalar_count
-            .checked_add(length_amount(scalar_count_funded(input, funding)?))
-            .expect("one text operation has at most two native payloads");
-    }
-    if let Some(bounds) = bounds {
-        Bounds::admit_funded(
-            bounds,
-            SizeChecks::new().size(LimitKind::TextScalars, scalar_count),
-            funding,
-        )?;
-    }
+    let mut lease = None;
     let mut sequences = payloads.map(|_| None);
     let Some(form) = profile.normalization() else {
         if profile == TextProfile::UnicodeScalars {
@@ -1040,6 +992,7 @@ fn prepare_selected_funded<const N: usize, E>(
         }
         if let TextPreparation::Copy = preparation {
             for (input, sequence) in inputs.iter().zip(sequences.iter_mut()) {
+                funding.grow_workspace(&mut lease, input.len())?;
                 *sequence = Some(crate::identity_copy::copy_text_controlled(
                     input,
                     funding,
@@ -1047,12 +1000,11 @@ fn prepare_selected_funded<const N: usize, E>(
                 )?);
             }
         }
-        return Ok(sequences);
+        return Ok(PreparedText { sequences, lease });
     };
     if let Some(bounds) = bounds {
         Bounds::admit_funded(bounds, SizeChecks::new(), funding)?;
     }
-    let mut emitted = 0_u64;
     for (input, prepared) in inputs.iter().zip(sequences.iter_mut()) {
         *prepared = Some(String::new());
         let sequence = prepared.as_mut().expect("normalization owns its output");
@@ -1071,37 +1023,31 @@ fn prepare_selected_funded<const N: usize, E>(
                     ) => unreachable!("the funded normalization input has no fixed capacity"),
                 }
             })?;
-        let mut scalars = scalars.into_iter();
-        loop {
-            funding.work(1)?;
-            let Some(normalized) = scalars.next() else {
-                break;
-            };
-            let scalar = char::from_u32(normalized.scalar)
-                .expect("the Exact normalization tables contain only Unicode scalars");
-            emitted = emitted.saturating_add(1);
-            if let Some(bounds) = bounds {
-                Bounds::admit_funded(
-                    bounds,
-                    SizeChecks::new().size(LimitKind::NormalizedScalars, emitted),
-                    funding,
-                )?;
-            }
-            let retention = match preparation {
-                TextPreparation::Copy => crate::ValueRetention::Temporary,
-                TextPreparation::BorrowNonnormal => crate::ValueRetention::Kept,
-            };
-            let mut adapter = FundedTextReservation {
-                funding,
-                failure: None,
-            };
-            let growth = match preparation {
-                TextPreparation::Copy => TextGrowth::Geometric,
-                TextPreparation::BorrowNonnormal => TextGrowth::Exact,
-            };
-            let result = push_text_with_growth(sequence, scalar, &mut adapter, growth, retention);
-            adapter.finish(result)?;
+        if let Some(bounds) = bounds {
+            bounds.check(LimitKind::NormalizedScalars, length_amount(scalars.len()))?;
         }
+        let mut bytes = 0_usize;
+        for normalized in scalars.iter() {
+            funding.work(1)?;
+            let scalar = char::from_u32(normalized.scalar)
+                .expect("the Exact normalization tables contain valid Unicode scalars");
+            bytes = bytes.checked_add(scalar.len_utf8()).ok_or(crate::IdentityCopyError::Capacity {
+                requested: usize::MAX,
+            })?;
+        }
+        funding.grow_workspace(&mut lease, bytes)?;
+        funding.initialize_payload(crate::ValueRetention::Kept, bytes)?;
+        funding.block(bytes)?;
+        sequence.try_reserve_exact(bytes).map_err(|_| crate::IdentityCopyError::Allocation {
+            requested: bytes,
+        })?;
+        for normalized in scalars.iter() {
+            funding.work(1)?;
+            let scalar = char::from_u32(normalized.scalar)
+                .expect("the Exact normalization tables contain valid Unicode scalars");
+            sequence.push(scalar);
+        }
+
     }
     check_length_funded(
         bound,
@@ -1110,7 +1056,7 @@ fn prepare_selected_funded<const N: usize, E>(
             .map(|sequence| sequence.as_deref().expect("normalization owns its output")),
         funding,
     )?;
-    Ok(sequences)
+    Ok(PreparedText { sequences, lease })
 }
 
 /// Refuse a retained sequence outside an admission's declared length bounds.
@@ -1196,6 +1142,7 @@ impl Text {
     ) -> Result<Self, crate::ValueFundingError<E>> {
         funding.work(1)?;
         let text_type = self.text_type;
+        let lease = funding.workspace(self.retained_bytes(), 1)?;
         let payload = self.payload.copy_funded(funding)?;
         let retained = match &self.retained {
             Some(text) => Some(crate::identity_copy::copy_text_controlled(
@@ -1209,6 +1156,7 @@ impl Text {
             text_type,
             payload,
             retained,
+            _storage: lease,
         })
     }
 }

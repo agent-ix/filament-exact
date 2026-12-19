@@ -999,6 +999,13 @@ impl Value {
     /// values and saturates on arithmetic overflow.
     #[implements("FR-379-AC-8")]
     pub fn retained_bytes(&self) -> usize {
+        crate::value_funding::permitting(|funding| self.retained_bytes_funded(funding).map(|(bytes, _)| bytes))
+    }
+
+    pub(crate) fn retained_bytes_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<(usize, Option<crate::StorageLease>), crate::ValueFundingError<E>> {
         enum Task<'a> {
             Value(&'a Value),
             Type(&'a ValueType),
@@ -1047,8 +1054,15 @@ impl Value {
         }
 
         let mut bytes = core::mem::size_of::<Value>();
-        let mut pending = alloc::vec![Task::Value(self)];
+        let mut payload = funding.workspace(bytes, 1)?;
+        let mut pending = crate::value_funding::Worklist::new();
+        funding.push_pending(&mut pending, Task::Value(self))?;
         while let Some(task) = pending.pop() {
+            funding.work(1)?;
+            let mut previous_bytes = bytes;
+            if matches!(task, Task::Type(_)) {
+                funding.grow_workspace(&mut payload, core::mem::size_of::<ValueType>())?;
+            }
             match task {
                 Task::Value(value) => match value {
                     Self::Integer(integer) => {
@@ -1090,9 +1104,9 @@ impl Value {
                     Self::Option(option) => {
                         bytes = bytes.saturating_add(retained_value_arc_bytes::<OptionValue>());
                         bytes = bytes.saturating_add(option.occ.retained_bytes());
-                        pending.push(Task::Type(option.payload_type()));
+                        funding.push_pending(&mut pending, Task::Type(option.payload_type()))?;
                         if let Some(payload) = option.payload() {
-                            pending.push(Task::Value(payload));
+                            funding.push_pending(&mut pending, Task::Value(payload))?;
                         }
                     }
                     Self::Composite(composite) => {
@@ -1105,7 +1119,7 @@ impl Value {
                             .saturating_add(composite.occ.retained_bytes());
                         for slot in composite.slots() {
                             if let FieldValue::Present(value) = slot {
-                                pending.push(Task::Value(value));
+                                funding.push_pending(&mut pending, Task::Value(value))?;
                             }
                         }
                     }
@@ -1120,7 +1134,7 @@ impl Value {
                             .saturating_add(union.member().identifier.capacity())
                             .saturating_add(union.occ.retained_bytes());
                         for value in union.payload() {
-                            pending.push(Task::Value(value));
+                            funding.push_pending(&mut pending, Task::Value(value))?;
                         }
                     }
                     Self::Collection(collection) => {
@@ -1129,9 +1143,9 @@ impl Value {
                             .saturating_add(retained_capacity_bytes::<Value>(
                                 collection.elements_capacity(),
                             ));
-                        pending.push(Task::Type(collection.collection_type().element()));
+                        funding.push_pending(&mut pending, Task::Type(collection.collection_type().element()))?;
                         for value in collection.elements() {
-                            pending.push(Task::Value(value));
+                            funding.push_pending(&mut pending, Task::Value(value))?;
                         }
                         bytes = bytes.saturating_add(collection.occ().retained_bytes());
                     }
@@ -1141,11 +1155,11 @@ impl Value {
                             .saturating_add(retained_capacity_bytes::<(Value, Value)>(
                                 map.entries_capacity(),
                             ));
-                        pending.push(Task::Type(map.map_type().key()));
-                        pending.push(Task::Type(map.map_type().values()));
+                        funding.push_pending(&mut pending, Task::Type(map.map_type().key()))?;
+                        funding.push_pending(&mut pending, Task::Type(map.map_type().values()))?;
                         for (key, value) in map.entries() {
-                            pending.push(Task::Value(key));
-                            pending.push(Task::Value(value));
+                            funding.push_pending(&mut pending, Task::Value(key))?;
+                            funding.push_pending(&mut pending, Task::Value(value))?;
                         }
                         bytes = bytes.saturating_add(map.occ().retained_bytes());
                     }
@@ -1177,25 +1191,29 @@ impl Value {
                         bytes = bytes.saturating_add(retained_capacity_bytes::<VariantId>(
                             shape.variants.capacity(),
                         ));
+                        let variant_bytes = retained_capacity_bytes::<VariantId>(shape.variants.capacity());
+                        funding.grow_workspace(&mut payload, variant_bytes)?;
+                        previous_bytes = previous_bytes.saturating_add(variant_bytes);
                         for variant in shape.variants() {
+                            funding.work(1)?;
                             bytes = bytes.saturating_add(variant.retained_bytes());
                         }
                     }
                     ValueType::Option(payload) => {
                         bytes = bytes.saturating_add(retained_arc_bytes::<ValueType>());
-                        pending.push(Task::Type(payload));
+                        funding.push_pending(&mut pending, Task::Type(payload))?;
                     }
                     ValueType::Composite(node) => {
                         bytes = bytes.saturating_add(node.retained_bytes());
                     }
                     ValueType::Collection(collection) => {
                         bytes = bytes.saturating_add(retained_arc_bytes::<CollectionType>());
-                        pending.push(Task::Type(collection.element()));
+                        funding.push_pending(&mut pending, Task::Type(collection.element()))?;
                     }
                     ValueType::Map(map) => {
                         bytes = bytes.saturating_add(retained_arc_bytes::<MapType>());
-                        pending.push(Task::Type(map.key()));
-                        pending.push(Task::Type(map.values()));
+                        funding.push_pending(&mut pending, Task::Type(map.key()))?;
+                        funding.push_pending(&mut pending, Task::Type(map.values()))?;
                     }
                     ValueType::BoundedQuantity(quantity) => {
                         bytes = bytes
@@ -1218,8 +1236,9 @@ impl Value {
                     | ValueType::Population(_) => {}
                 },
             }
+            funding.grow_workspace(&mut payload, bytes - previous_bytes)?;
         }
-        bytes
+        Ok((bytes, payload))
     }
 
     /// `occ(v)` of `filament.value.accounting/v1`: one for the value itself plus

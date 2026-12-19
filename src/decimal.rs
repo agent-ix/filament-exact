@@ -806,8 +806,9 @@ pub fn evaluate_decimal(
     operation: DecimalOperation<'_>,
     target: &DecimalType,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Outcome<DecimalResult> {
-    crate::value_funding::permitting(|funding| {
+    crate::value_funding::bounded(bounds, storage, |funding| {
         crate::scalar_funding::finish(evaluate(operation, target, bounds, funding))
     })
 }
@@ -822,13 +823,16 @@ pub fn evaluate_decimal_with_funding<E>(
     operation: DecimalOperation<'_>,
     target: &DecimalType,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<DecimalResult>, crate::ValueFundingError<E>> {
+    let mut funding = Funding::new(before);
+    funding.storage(storage);
     crate::scalar_funding::finish(evaluate(
         operation,
         target,
         bounds,
-        &mut crate::value_funding::Funding::new(before),
+        &mut funding,
     ))
 }
 
@@ -1050,50 +1054,46 @@ fn admit_operands<E>(
     bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
-    funding.work(1)?;
+    funding.observe(bounds.cancel().clone());
+    bounds.poll()?;
     let inputs = operands(operation);
-    let count = length_amount(inputs.len());
     let mut input_bits = 0;
     let mut input_digits = 0;
     for value in inputs {
         funding.work(1)?;
-        input_bits = input_bits.max(value.coefficient().magnitude_bits());
-        input_digits = input_digits.max(value.coefficient().decimal_digits_funded(funding)?);
+        let bits = value.coefficient().magnitude_bits();
+        bounds.check(LimitKind::IntegerBits, bits)?;
+        input_bits = input_bits.max(bits);
+        let digits = value.coefficient().decimal_digits_funded(funding)?;
+        bounds.check(LimitKind::DecimalDigits, digits)?;
+        input_digits = input_digits.max(digits);
     }
     Bounds::admit_funded(
         bounds,
         SizeChecks::new()
             .size(LimitKind::IntegerBits, input_bits)
             .size(LimitKind::DecimalDigits, input_digits)
-            .size(LimitKind::ValueOccurrences, count),
+            .size(LimitKind::ValueOccurrences, 1),
         funding,
     )?;
     Ok(())
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn admit_plan<E>(
+fn admit_plan(
     plan: &Plan<'_>,
+    target: &DecimalType,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
-) -> Result<(Integer, Integer), crate::scalar_funding::Failure<E>> {
-    let (shift, expanded) = plan.expansion();
-    let mut expansion = SizeChecks::new().size(LimitKind::ScaleExpansion, shift);
-    if let Some((coefficient, shift)) = expanded {
-        expansion = expansion
-            .exact_size(LimitKind::IntegerBits, sbits_funded(coefficient, shift, funding)?)
-            .exact_size(LimitKind::DecimalDigits, sdigits_funded(coefficient, shift, funding)?);
+) -> Result<(), Stop> {
+    let (shift, _) = plan.expansion();
+    bounds.check(LimitKind::ScaleExpansion, shift)?;
+    match plan {
+        Plan::Combine { scale, .. } | Plan::Unary { scale, .. } => {
+            bounds.check(LimitKind::ScaleExpansion, scale.abs_diff(u64::from(target.max_scale())))?;
+        }
+        Plan::Divide { .. } => {}
     }
-    Bounds::admit_funded(bounds, expansion, funding)?;
-    let (bits, digits) = plan.arithmetic_sizes_funded(funding)?;
-    Bounds::admit_funded(
-        bounds,
-        SizeChecks::new()
-            .exact_size(LimitKind::IntegerBits, funding.copy_integer(&bits)?)
-            .exact_size(LimitKind::DecimalDigits, funding.copy_integer(&digits)?),
-        funding,
-    )?;
-    Ok((bits, digits))
+    Ok(())
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -1103,7 +1103,8 @@ fn admit_retention<E>(
     bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
-    let admission = placed.retain_charge_funded(target, funding)?;
+    bounds.check(LimitKind::ScaleExpansion, placed.lift(target))?;
+    let admission = placed.retained_size_funded(target, funding)?;
     Bounds::admit_funded(bounds, admission, funding)
 }
 
@@ -1117,14 +1118,15 @@ fn evaluate<E>(
     admit_operands(operation, bounds, funding)?;
     reject_zero_divisor(operation)?;
     let plan = plan(operation, u64::from(target.max_scale()));
-    let (bits, digits) = admit_plan(&plan, bounds, funding)?;
+    admit_plan(&plan, target, bounds)?;
     let intermediate = plan.intermediate_funded(funding)?;
     let placed = match in_target_units_funded(&intermediate, target.max_scale(), funding)? {
         TargetUnits::Exact { coefficient, scale } => Coefficient::exact(coefficient, scale),
         TargetUnits::RoundingStep(units) => {
-            place_rounded(units, &intermediate, target, (bits, digits), bounds, funding)?
+            place_rounded(units, &intermediate, target, funding)?
         }
     };
+    bounds.check(LimitKind::ScaleExpansion, placed.lift(target))?;
     if let Err(refusal) = placed.check_membership_funded(target, funding)? {
         return Err(Stop::Semantic(crate::SemanticStop::Refused(refusal)).into());
     }
@@ -1137,22 +1139,12 @@ fn place_rounded<E>(
     units: Rational,
     intermediate: &Intermediate,
     target: &DecimalType,
-    sizes: (Integer, Integer),
-    bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<Coefficient, crate::scalar_funding::Failure<E>> {
-    let (bits, digits) = sizes;
     let mode = target.rounding();
     if mode == RoundingMode::Exact {
         return Err(Stop::Semantic(crate::SemanticStop::Refused(target.inexact_funded(funding)?)).into());
     }
-    Bounds::admit_funded(
-        bounds,
-        SizeChecks::new()
-            .exact_size(LimitKind::IntegerBits, bits)
-            .exact_size(LimitKind::DecimalDigits, digits),
-        funding,
-    )?;
     let Some(rounded) = round_funded(&units, mode, funding)? else {
         return Err(Stop::Semantic(crate::SemanticStop::Refused(target.inexact_funded(funding)?)).into());
     };
@@ -1514,7 +1506,7 @@ impl Coefficient {
     /// `integer_bits=sbits(c,k)`, `decimal_digits=sdigits(c,k)`, sized before
     /// `c × 10^k` exists.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn retain_charge_funded<E>(
+    fn retained_size_funded<E>(
         &self,
         target: &DecimalType,
         funding: &mut crate::value_funding::Funding<'_, E>,

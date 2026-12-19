@@ -151,9 +151,11 @@ pub(crate) fn copy_text_controlled<E>(
         control.block(requested)?;
         copy.try_reserve_exact(text.len())
             .map_err(|_| IdentityCopyError::Allocation { requested })?;
-        control.work(crate::length_amount(text.len()))?;
-        copy.push_str(text);
-        control.wrote();
+        for scalar in text.chars() {
+            control.work(crate::length_amount(scalar.len_utf8()))?;
+            copy.push(scalar);
+            control.wrote();
+        }
     }
     Ok(copy)
 }

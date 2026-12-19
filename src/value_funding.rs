@@ -79,6 +79,26 @@ pub(crate) struct SortedIndices {
     _lease: Option<crate::StorageLease>,
 }
 
+/// Iterative traversal storage with a lease covering the allocated capacity.
+pub(crate) struct Worklist<T> {
+    entries: Vec<T>,
+    lease: Option<crate::StorageLease>,
+}
+
+impl<T> Worklist<T> {
+    pub(crate) fn new() -> Self {
+        Self { entries: Vec::new(), lease: None }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub(crate) fn pop(&mut self) -> Option<T> {
+        self.entries.pop()
+    }
+}
+
 impl core::ops::Deref for SortedIndices {
     type Target = [usize];
 
@@ -122,6 +142,50 @@ impl<'a, E> Funding<'a, E> {
             crate::Stop::ValueLimit { .. } | crate::Stop::Cancelled { .. } | crate::Stop::Semantic(_) =>
                 unreachable!("storage budget returns only a physical stop"),
         })
+    }
+
+    pub(crate) fn grow_workspace(
+        &self,
+        lease: &mut Option<crate::StorageLease>,
+        additional: usize,
+    ) -> Result<(), ValueFundingError<E>> {
+        match lease {
+            Some(lease) => {
+                let amount = u64::try_from(additional).map_err(|_| IdentityCopyError::Capacity { requested: additional })?;
+                let next = lease.bytes().checked_add(amount).ok_or(IdentityCopyError::Capacity { requested: usize::MAX })?;
+                lease.resize(next).map_err(|stop| match stop {
+                    crate::Stop::Physical(cause) => IdentityCopyError::Storage(cause),
+                    crate::Stop::ValueLimit { .. } | crate::Stop::Cancelled { .. } | crate::Stop::Semantic(_) =>
+                        unreachable!("storage budget returns only a physical stop"),
+                })
+            }
+            None => {
+                *lease = self.workspace(additional, 1)?;
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn push_pending<T>(
+        &mut self,
+        pending: &mut Worklist<T>,
+        value: T,
+    ) -> Result<(), ValueFundingError<E>> {
+        let (_, growth) = push_plan::<T>(pending.entries.len(), pending.entries.capacity()).map_err(retype)?;
+        if let Some(capacity) = growth {
+            let bytes = array_bytes::<T>(capacity).map_err(retype)?;
+            if let Some(lease) = &mut pending.lease {
+                let bytes = u64::try_from(bytes).map_err(|_| IdentityCopyError::Capacity { requested: bytes })?;
+                lease.resize(bytes).map_err(|stop| match stop {
+                    crate::Stop::Physical(cause) => IdentityCopyError::Storage(cause),
+                    crate::Stop::ValueLimit { .. } | crate::Stop::Cancelled { .. } | crate::Stop::Semantic(_) =>
+                        unreachable!("storage budget returns only a physical stop"),
+                })?;
+            } else {
+                pending.lease = self.workspace(capacity, core::mem::size_of::<T>())?;
+            }
+        }
+        self.push(&mut pending.entries, value)
     }
 
     #[implements("FR-418-AC-11", "FR-418-AC-13")]

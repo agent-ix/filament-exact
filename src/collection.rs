@@ -919,6 +919,7 @@ pub fn inspect_typed_poststate<'a>(
     collection_type: &CollectionType,
     value: &'a Value,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
     authority: Option<&mut ElementAdmission<'_>>,
 ) -> Result<Outcome<&'a CollectionValue>, ConstructionRefusal> {
     let Value::Collection(collection) = value else {
@@ -962,7 +963,7 @@ pub fn inspect_typed_poststate<'a>(
     if collection_type.kind == CollectionKind::OrderedSet {
         for (index, candidate) in elements.iter().enumerate() {
             for member in &elements[..index] {
-                match member_equal_stop(candidate, member, bounds) {
+                match member_equal_stop(candidate, member, bounds, storage) {
                     Ok(true) => {
                         return Err(ConstructionRefusal {
                             component: Component::Element(index),
@@ -1141,7 +1142,7 @@ fn form_grouped_funded<E>(
     bounds.poll()?;
     let lease = funding.workspace(elements.capacity(), core::mem::size_of::<Value>())?;
     let count = length_amount(elements.len());
-    bound_and_retain_funded(collection_type, elements, count, bounds, funding)
+    bound_and_retain_funded(collection_type, elements, count, lease, bounds, funding)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
@@ -1264,8 +1265,8 @@ fn coalesce_funded<E>(
 
 /// One charged membership comparison; float leaves retain bit identity.
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn member_equal(candidate: &Value, member: &Value, bounds: &Bounds) -> Outcome<bool> {
-    permitting(|funding| {
+pub fn member_equal(candidate: &Value, member: &Value, bounds: &Bounds, storage: &crate::StorageBudget) -> Outcome<bool> {
+    crate::value_funding::bounded(bounds, storage, |funding| {
         crate::scalar_funding::finish(member_equal_funded(candidate, member, bounds, funding))
     })
 }
@@ -1276,19 +1277,22 @@ pub fn member_equal_with_funding<E>(
     candidate: &Value,
     member: &Value,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<bool>, crate::ValueFundingError<E>> {
+    let mut funding = Funding::new(before);
+    funding.storage(storage);
     crate::scalar_funding::finish(member_equal_funded(
         candidate,
         member,
         bounds,
-        &mut Funding::new(before),
+        &mut funding,
     ))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-fn member_equal_stop(candidate: &Value, member: &Value, bounds: &Bounds) -> Result<bool, Stop> {
-    permitting(|funding| {
+fn member_equal_stop(candidate: &Value, member: &Value, bounds: &Bounds, storage: &crate::StorageBudget) -> Result<bool, Stop> {
+    crate::value_funding::bounded(bounds, storage, |funding| {
         crate::scalar_funding::split(member_equal_funded(candidate, member, bounds, funding))
     })
 }
