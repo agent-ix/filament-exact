@@ -402,13 +402,7 @@ pub enum QuantityArithmetic<'a> {
     Subtract(&'a Quantity, &'a Quantity),
 }
 
-/// Compare two quantities in the same unit: `ordering.operands`,
-/// `ordering.arithmetic`, then `ordering.result-retain` (the
-/// same metered shape as `crate::numeric::order_numbers`'s `Rationals` arm,
-/// over the same magnitude comparison -- comparing two quantities is
-/// otherwise an unmetered `Rational::cmp`, whose cross-multiplication cost
-/// grows with caller-supplied operand size). Operands in different units are
-/// ill-typed and consume nothing.
+/// Compare same-unit magnitudes under numeric operand and workspace admission.
 pub fn compare_quantity(
     operator: ComparisonOperator,
     left: &Quantity,

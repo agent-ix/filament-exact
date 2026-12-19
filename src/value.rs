@@ -284,10 +284,7 @@ fn union_funded<E>(
     UnionValue::from_admitted_funded(member, payload, funding).map(Ok)
 }
 
-/// Evaluate a checked union member in position order, stopping at the first
-/// unavailable argument, then admission `composite.result-retain`. Arity is
-/// checked before evaluating any argument. The member and shape must have
-/// been resolved together by the caller's type environment.
+/// Crate-private semantic fixture for union evaluation order.
 #[cfg(test)]
 pub(crate) fn evaluate_union_fixture(
     shape: &[ValueType],
@@ -2105,11 +2102,7 @@ fn tuple_funded<E>(
     composite_funded(declaration, slots, funding).map(Ok)
 }
 
-/// Evaluate a record value expression against its declared `shape`. Every
-/// construction refusal is decided before any field expression runs. Field
-/// expressions then run in declaration order, whatever the source order; the
-/// first one that does not complete becomes the outcome and no later one
-/// runs. A completed record charges `composite.result-retain`.
+/// Crate-private semantic fixture for record evaluation order.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 #[cfg(test)]
 pub(crate) fn evaluate_record_fixture(
@@ -2154,10 +2147,7 @@ pub(crate) fn evaluate_record_fixture(
     ))
 }
 
-/// Evaluate a tuple call `T(e, ...)` against its declared `shape`: the arity
-/// is checked first, then the arguments run in position order under the
-/// first-stopped rule, then a completed tuple charges
-/// `composite.result-retain`.
+/// Crate-private semantic fixture for tuple evaluation order.
 #[cfg(test)]
 pub(crate) fn evaluate_tuple_fixture(
     shape: &[ValueType],
@@ -2409,10 +2399,7 @@ fn admitted(value_type: &ValueType, outcome: Outcome<Value>) -> Result<Value, St
     }
 }
 
-/// SizeChecks `composite.result-retain` with `occ(result)`, then expose it.
-/// `pub`, not `pub(crate)`: a caller's name-keyed record/tuple evaluation
-/// and expression evaluator build composites outside this crate and admission the same point
-/// through this one function.
+/// Crate-private fixture result finishing after the occurrence check.
 #[cfg(test)]
 pub(crate) fn retain_composite_fixture(value: Value, bounds: &Bounds) -> Outcome<Value> {
     Outcome::from_stop(retain_composite_stop(value, bounds))

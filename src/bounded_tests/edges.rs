@@ -792,6 +792,7 @@ fn remaining_scalar_criteria_use_actual_bounds_and_independent_expected_values()
         ),
         Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
     ));
+    drop(large);
     assert_eq!(owner.live(), 0);
 }
 
@@ -913,4 +914,40 @@ fn decimal_product_retained_lift_checks_actual_result() {
     .completed()
     .unwrap();
     assert_eq!(result.value().representation().coefficient(), &integer(0));
+}
+
+#[test]
+#[trace("FR-418-AC-9", "FR-359-AC-2")]
+fn native_equality_applies_the_same_operand_bit_admission() {
+    let exact = bounded(ValueLimits {
+        integer_bits: 4,
+        ..limits()
+    });
+    let over = bounded(ValueLimits {
+        integer_bits: 3,
+        ..limits()
+    });
+    let owner = storage();
+    let a = crate::NativeInteger::new(8);
+    let b = crate::NativeInteger::new(3);
+    for (bounds, expected) in [
+        (&exact, Outcome::Completed(false)),
+        (
+            &over,
+            Outcome::Stopped(Stop::ValueLimit {
+                limit: LimitKind::IntegerBits,
+                bound: 3,
+                needed: Needed::Exact(4),
+            }),
+        ),
+    ] {
+        assert_eq!(
+            crate::evaluate_native_integer_equality(a, b, bounds),
+            expected
+        );
+        assert_eq!(
+            planned_equality(&value(8), &value(3), bounds, &owner),
+            expected
+        );
+    }
 }

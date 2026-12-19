@@ -1,18 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Metered exact numeric kernels: `Integer`/`Int[..]` arithmetic,
-//! `Rational[..]` arithmetic, numeric ordering and Boolean connectives, in the
-//! `bounded execution` admission order.
+//! Bounded exact integer, rational and decimal arithmetic and numeric ordering.
 //!
-//! Every size amount is derived before the value it measures is retained; no
-//! power of ten is allocated to measure an aligned decimal coefficient.
-//!
-//! [`ArithmeticOperator`] is `pub` because
-//! [`crate::rational::RationalDomain::result_of`] (a scalar operation this crate
-//! exposes to its consumers) names it in a public signature.
-//!
-//! [`OrderingOperator::holds`] is `pub`: it is a pure decision over an
-//! already-computed `Ordering`, so exposing it exposes no unmetered
-//! computation.
+//! Each operation checks operands and its actual result independently of raw
+//! intermediate workspace; scale alignment uses checked expansion and storage.
+//! Boolean operations admit their single occurrence without allocation.
 
 use core::cmp::Ordering;
 use ix_trace_rs::implements;
@@ -78,8 +69,7 @@ pub enum OrderedOperands<'a> {
     Decimals(&'a Decimal, &'a Decimal),
 }
 
-/// Order two exact numbers: `ordering.operands`, `ordering.arithmetic`, then
-/// `ordering.result-retain`.
+/// Order exact numbers after operand and workspace admission.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn order_numbers(
     operator: OrderingOperator,
@@ -128,7 +118,7 @@ fn order<E>(
             left.compare_funded(right, funding)?
         }
     };
-    Bounds::admit_funded(bounds, SizeChecks::new(), funding)?;
+    funding.poll()?;
     Ok(operator.holds(ordering))
 }
 
@@ -284,9 +274,7 @@ pub enum IntegerArithmetic<'a> {
     Negate(&'a Integer),
 }
 
-/// Evaluate integer arithmetic: `integer-arithmetic.operands`,
-/// `integer-arithmetic.arithmetic`, the uncharged membership of an optional
-/// result bound, then `integer-arithmetic.result-retain`.
+/// Evaluate integer arithmetic using operand admission, raw workspace, actual result bits and declared-domain failure precedence.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn evaluate_integer_arithmetic(
     operation: IntegerArithmetic<'_>,
@@ -347,7 +335,7 @@ fn integer_arithmetic<E>(
             .into());
         }
     }
-    Bounds::admit_funded(bounds, SizeChecks::new(), funding)?;
+    funding.poll()?;
     Ok(result)
 }
 
@@ -367,11 +355,7 @@ pub enum RationalArithmetic<'a> {
     Negate(&'a Rational),
 }
 
-/// Evaluate rational arithmetic: `rational-arithmetic.operands`, a zero
-/// divisor as undefined, `rational-arithmetic.arithmetic` from the operands,
-/// `rational-arithmetic.normalize` on the unreduced intermediate, the
-/// uncharged membership of
-/// an optional result domain, then `rational-arithmetic.result-retain`.
+/// Evaluate rational arithmetic with operand admission, zero-divisor checks, raw and reduction workspace, actual result and declared-domain failure precedence.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn evaluate_rational_arithmetic(
     operation: RationalArithmetic<'_>,
@@ -418,10 +402,7 @@ fn rational_arithmetic<E>(
     finish_rational_funded(&numerator, &denominator, domain, bounds, funding)
 }
 
-/// Finish already checked machine parts after operand and arithmetic charges.
-/// The caller supplies the unreduced pair. This charges normalization, tests
-/// the reduced value against the domain, then charges retention on success.
-/// A zero denominator is undefined. Caller denials stay on the funding channel.
+/// Reduce admitted machine parts under the supplied bounds and workspace; check the canonical result and declared target before publication.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn finish_rational_arithmetic(
     numerator: i128,
@@ -464,7 +445,7 @@ fn finish_rational_funded<E>(
             .into());
         }
     }
-    Bounds::admit_funded(bounds, SizeChecks::new(), funding)?;
+    funding.poll()?;
     Ok(result)
 }
 

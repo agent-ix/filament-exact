@@ -1,34 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Bounded collection kinds: metered construction and the canonical order.
+//! Bounded collection construction, membership and canonical order.
 //!
-//! A collection type `K<T>[min, max]` includes its bound, and `K<T>` with no
-//! bound is a different, unbounded type. An
-//! unbounded collection's construction never refuses for cardinality: it
-//! still charges `collection.bound`, and stops only when the caller's bounds
-//! does. Construction
-//! charges the `bounded execution` collection family: one
-//! `collection.element` before each element expression; for a set, bag or
-//! ordered set, one `collection.member-walk` and `collection.member-test`
-//! per membership comparison against the members retained so far, in
-//! retention order and stopping at the first equal member;
-//! `collection.bound` before the uncharged bound check; then
-//! `collection.result-retain`. A set or bag stores its occurrences in
-//! ascending canonical-key order (a bag listing each occurrence), which is
-//! its canonical representation and visiting order.
-//!
-//! [`from_admitted`] is `pub` for a caller that has already admitted its
-//! members.
-//!
-//! Two more trusted, no-recheck primitives are `pub`, each an
-//! `Outcome`-returning wrapper around its `Stop`-based body (the same split
-//! [`form_grouped`] uses): [`form`] (an evaluator builds occurrences from a
-//! checked, already-typed expression and forms them with no re-admission check)
-//! and [`member_equal`] (one charged membership comparison for `Contains`, under
-//! the same `collection.member-walk`/`collection.member-test` admission points).
-//! Neither kernel `Stop` (this crate's private early-exit carrier) nor
-//! `bound_and_retain`/`coalesce`/`sort_by_key` (their private helpers) are
-//! exposed: a caller adapts the `Outcome` return with its own helpers, the same
-//! way it adapts [`form_grouped`].
+//! Collection cardinality is the declared bound, independent of per-value
+//! limits and live storage admission. Each source is admitted before grouping;
+//! canonical grouping uses admitted index and sorting workspace. Sets and bags
+//! retain canonical-key order, while sequences and ordered sets retain their
+//! specified supply order. The original cancellation handle reaches nested
+//! membership and construction loops.
 
 use alloc::{boxed::Box, vec::Vec};
 use core::cmp::Ordering;
@@ -594,12 +572,7 @@ impl Drop for CollectionValue {
     }
 }
 
-/// Materialize an already-charged, already-ordered result as a
-/// `Value::Collection`, charging nothing and checking no bound: the caller
-/// must already have charged its own `collection.bound`/
-/// `collection.result-retain` against this same bounds and already checked
-/// its own declared maximum, and `elements` must already be the
-/// collection's exact canonical-key order with no duplicate.
+/// Crate-private fixture primitive for already-admitted members.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn from_admitted(collection_type: CollectionType, elements: Vec<Value>) -> Value {
     crate::value_funding::permitting(|funding| {
@@ -674,13 +647,7 @@ fn from_admitted_funded<E>(
     .map(Value::Collection)
 }
 
-/// Evaluate a collection constructor expression `K[e1, ..., en]` checked
-/// against `collection_type`. Each element charges `collection.element` and
-/// then runs; the first element that does not complete becomes the outcome
-/// and no later element runs. Each element is tested with the exact
-/// [`ValueType::admits`], so a composite whose declaration differs from the
-/// element type's is refused, a conforming descendant included. A caller that
-/// admits such members itself forms the collection with [`form`].
+/// Construct a collection from source occurrences, with operand, grouping and cardinality admission.
 pub fn construct_collection(
     collection_type: &CollectionType,
     elements: Vec<Deferred<'_>>,
@@ -725,13 +692,7 @@ fn construct(
     form_stop(collection_type, occurrences, bounds, storage, Some(lease))
 }
 
-/// Form a collection of `collection_type` from completed occurrences in
-/// source or visiting order: membership comparisons, `collection.bound`,
-/// the bound check and `collection.result-retain`. An occurrence outside
-/// the element type refuses before any admission. The test is the exact
-/// [`ValueType::admits`], which compares composite declaration keys exactly,
-/// so a conforming descendant is refused here; [`form`] is the path for
-/// members the caller has admitted.
+/// Form a collection while preserving declared membership, cardinality and canonical order.
 pub fn form_collection(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
@@ -929,20 +890,7 @@ pub fn inspect_typed_poststate<'a>(
     }))
 }
 
-/// Form a collection of `collection_type` from completed occurrences in
-/// source or visiting order: membership comparisons, `collection.bound`,
-/// the bound check, canonical order and `collection.result-retain`. The
-/// caller must already have admitted every occurrence against
-/// `collection_type`'s element type; nothing here re-checks it. An
-/// occurrence outside the element type is kept as it is, and a sequence's
-/// occurrences are not compared at all. [`form_collection`] is the checked
-/// alternative. This is the path for caller-admitted occurrences, including
-/// composites of a conforming descendant declaration stored where the element
-/// type names an ancestor; it checks nothing, and members of different
-/// declarations are stored unchanged. A set or bag orders them by the
-/// canonical key (declaration key bytes first) and an ordered set keeps
-/// first-occurrence order. `pub` so an evaluator can form
-/// occurrences of a checked, already-evaluated expression.
+/// Group caller-typed occurrences using bounded source and workspace admission.
 #[implements("FR-418-AC-9")]
 pub fn form(
     collection_type: &CollectionType,
@@ -1025,15 +973,7 @@ fn form_admitted_funded<E>(
     bound_and_retain_funded(collection_type, elements, count, lease, bounds, funding)
 }
 
-/// Form a collection from occurrences that are already distinct members
-/// (for a set or ordered set) or grouped equal occurrences (for a bag), so
-/// no membership comparison is charged: `collection.bound`, the bound
-/// check, canonical order and `collection.result-retain`. `pub`, not
-/// `pub(crate)`: its caller (an evaluator, which decides
-/// *when* occurrences are already grouped -- e.g. a comprehension's own
-/// iteration order) is a separate crate from this one. Like [`form`], it is a
-/// path for caller-admitted values, including conforming descendant
-/// composites, and checks no occurrence against the element type.
+/// Form caller-grouped occurrences under the bounded cardinality and retention contract.
 #[implements("FR-418-AC-9")]
 pub fn form_grouped(
     collection_type: &CollectionType,
@@ -1222,7 +1162,7 @@ fn coalesce_funded<E>(
     Ok((elements, output_lease))
 }
 
-/// One charged membership comparison; float leaves retain bit identity.
+/// Compare two admitted collection members using the membership relation.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn member_equal(
     candidate: &Value,

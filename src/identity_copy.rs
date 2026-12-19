@@ -73,8 +73,6 @@ pub(crate) trait CopyControl<E> {
     ) -> Result<(), IdentityCopyError<E>> {
         Ok(())
     }
-    /// Marks a completed native write in a test trace.
-    fn wrote(&mut self) {}
 }
 
 pub(crate) struct LegacyCopy<'a, E> {
@@ -99,10 +97,6 @@ impl<E> CopyControl<E> for LegacyCopy<'_, E> {
 }
 
 impl<E> CopyControl<E> for crate::value_funding::Funding<'_, E> {
-    fn wrote(&mut self) {
-        crate::value_funding::Funding::wrote(self);
-    }
-
     #[implements("FR-418-AC-13")]
     fn initialize_payload(
         &mut self,
@@ -154,7 +148,6 @@ pub(crate) fn copy_text_controlled<E>(
         for scalar in text.chars() {
             control.poll()?;
             copy.push(scalar);
-            control.wrote();
         }
     }
     Ok(copy)

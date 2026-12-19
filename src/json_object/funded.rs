@@ -281,7 +281,6 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
     fn finish_frame(&mut self, frames: &mut Worklist<Frame>) -> Result<LeasedString, E> {
         self.funding.poll()?;
         let frame = frames.pop().ok_or(Failure::Invalid)?;
-        self.funding.step_ended();
         let object = matches!(frame.state, State::ObjectFirst | State::ObjectComma);
         let ordered = if object {
             let ordered =

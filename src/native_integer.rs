@@ -441,8 +441,7 @@ impl AdmittedNativeIntegerOperation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AdmittedNativeIntegerNonDivision(AdmittedNativeIntegerOperation);
 
-/// Evaluate checked addition, subtraction, multiplication or negation using
-/// the ordinary native arithmetic is_modulo.
+/// Evaluate an admitted nondivision operation with checked operand and result dimensions.
 #[implements("FR-384-AC-3")]
 pub fn evaluate_native_integer_non_division(
     operation: AdmittedNativeIntegerNonDivision,
@@ -451,7 +450,7 @@ pub fn evaluate_native_integer_non_division(
     Outcome::from_stop(native_non_division(operation.0, bounds))
 }
 
-/// Evaluate one admitted operation with the actual production Bounds is_modulo.
+/// Evaluate an admitted native integer operation using bounded failure precedence.
 pub fn evaluate_native_integer_arithmetic(
     operation: AdmittedNativeIntegerOperation,
     bounds: &Bounds,
@@ -545,7 +544,7 @@ fn admit_arithmetic_prefix(
 }
 
 fn admit_arithmetic_retain(bounds: &Bounds) -> Result<(), Stop> {
-    bounds.admit(SizeChecks::new())?;
+    bounds.poll()?;
     Ok(())
 }
 
@@ -712,16 +711,7 @@ fn native_division_bits(dividend: NativeInteger, divisor: NativeInteger) -> u64 
     dividend.bits().max(divisor.bits())
 }
 
-/// Evaluate `div` or `rem` on native operands under the selected law.
-///
-/// Identical to [`crate::divide`] on the same values: the same charges in the
-/// same order (`integer-division.operands`, `.arithmetic`, `.domain`,
-/// `.result-retain`), `Undefined(DivisionByZero)` after the operands admission for
-/// a zero divisor, and `DivisionOutOfDomain` for a `domain` that excludes the
-/// exposed member (`None` is the mathematical domain). The one quotient that
-/// leaves the i128 carrier, `i128::MIN / -1`, is outside every native domain:
-/// it is refused as out of `domain`, or, with no `domain`, as the native
-/// capacity breach, after the same admission prefix.
+/// Evaluate the selected native division member with operand, zero-divisor and result admission.
 pub fn evaluate_native_integer_division(
     profile: DivisionProfile,
     member: DivisionMember,
@@ -804,43 +794,32 @@ fn native_division(
     Ok(result)
 }
 
-/// Decide native integer equality with the `equality.*` is_modulo
-/// [`crate::planned_equality`] charges for a pair of `Integer` values:
-/// `plan-form`, `plan`, one `pair`, `result-retain`.
+/// Decide native integer equality after checking both operands.
 pub fn evaluate_native_integer_equality(
     left: NativeInteger,
     right: NativeInteger,
     bounds: &Bounds,
 ) -> Outcome<bool> {
     Outcome::from_stop(
-        admit_equality_schedule(bounds)
-            .map(|()| left == right)
-            .map_err(Stop::from),
+        bounds
+            .admit(SizeChecks::two(
+                (LimitKind::IntegerBits, left.bits().max(right.bits())),
+                (LimitKind::ValueOccurrences, 1),
+            ))
+            .map(|()| left == right),
     )
 }
 
-/// Decide native Boolean equality with the `equality.*` is_modulo
-/// [`crate::planned_equality`] charges for a pair of `Boolean` values:
-/// `plan-form`, `plan`, one `pair`, `result-retain`. It makes the same four
-/// charges as [`evaluate_native_integer_equality`] because a `Boolean` is one
-/// value occurrence, and not the one `boolean.result-retain` admission of
-/// [`crate::retain_boolean`].
+/// Decide native Boolean equality after checking its one occurrence.
 pub fn evaluate_native_boolean_equality(left: bool, right: bool, bounds: &Bounds) -> Outcome<bool> {
     Outcome::from_stop(
-        admit_equality_schedule(bounds)
-            .map(|()| left == right)
-            .map_err(Stop::from),
+        bounds
+            .admit(SizeChecks::one(LimitKind::ValueOccurrences, 1))
+            .map(|()| left == right),
     )
 }
 
-fn admit_equality_schedule(bounds: &Bounds) -> Result<(), Stop> {
-    // One value occurrence per operand: plan-form, a one-pair plan, the pair
-    // and the retain, charged in `u64` units with no arbitrary-precision
-    // arithmetic.
-    bounds.admit(SizeChecks::one(LimitKind::ValueOccurrences, 1))
-}
-
-fn admit_ordering_schedule(
+fn admit_ordering_operands(
     left: NativeInteger,
     right: NativeInteger,
     bounds: &Bounds,
@@ -853,7 +832,7 @@ fn admit_ordering_schedule(
     bounds.poll()
 }
 
-/// Order native values under the ordinary three-point integer ordering is_modulo.
+/// Order native values under the ordinary integer ordering failure precedence.
 pub fn evaluate_native_integer_ordering(
     operator: OrderingOperator,
     left: NativeInteger,
@@ -861,7 +840,7 @@ pub fn evaluate_native_integer_ordering(
     bounds: &Bounds,
 ) -> Outcome<bool> {
     Outcome::from_stop(
-        admit_ordering_schedule(left, right, bounds)
+        admit_ordering_operands(left, right, bounds)
             .map(|()| operator.holds(left.0.cmp(&right.0)))
             .map_err(Stop::from),
     )

@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Integer division: the three `div`/`rem` laws, independent Euclidean
-//! `mod`, and single-member admission (the domain applies only to the member
-//! the expression exposes) with the named integer-division and
-//! integer-modulus charges.
+//! Exact integer division and modulus with operation-specific failure precedence.
 //!
-//! Whether a *backend* can execute a division item at all is decided ahead of
-//! and independent of evaluation; that capability negotiation is not a kernel
-//! operation and is not here. [`divide`] takes the selected [`DivisionProfile`]
-//! directly.
+//! Check operand bounds, zero divisor, computation workspace and the exposed
+//! member's declared domain and magnitude in order.
 
 use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::integer::{Integer, IntegerDomain, IntegerInterval, NonZeroInteger};
@@ -113,9 +108,7 @@ pub fn divide(
     })
 }
 
-/// Evaluate `mod`: always the Euclidean remainder, independent of any
-/// selected `div`/`rem` law, charged only at the four `integer-modulus.*`
-/// points.
+/// Return the Euclidean remainder after operand, zero-divisor and workspace admission.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn modulo(
     dividend: &Integer,

@@ -1,16 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Canonical exact rationals (QSpec FR-140 loss records).
+//! Reduced exact rationals with a positive denominator.
 //!
-//! `Rational`'s arithmetic (`add`/`sub`/`neg`/`mul`/`div`/`pow`,
-//! `divided_by_power_of_ten`/`divided_by_power_of_two`) is unmetered and
-//! exact, the same discipline [`crate::integer::Integer`]'s own arithmetic
-//! carries: a caller charges `bounded execution` before calling it.
-//! `divided_by_power_of_ten`/`divided_by_power_of_two` take a
-//! caller-supplied exponent with no bound of their own, so an uncharged call
-//! can build an arbitrarily large `BigInt`; callers bound or charge the
-//! exponent first, exactly as [`Integer::pow`](crate::integer::Integer::pow)
-//! and [`Integer::shifted_left`](crate::integer::Integer::shifted_left)
-//! already require of their own callers.
+//! Public arithmetic and scale/power construction use immutable value bounds,
+//! a live workspace owner and the original cancellation handle. Crate-private
+//! arithmetic primitives support those operations and independent fixtures.
 
 #[cfg(kani)]
 mod agreement;

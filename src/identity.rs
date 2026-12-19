@@ -13,7 +13,7 @@ use ix_trace_rs::implements;
 use crate::identity_copy::{
     array_bytes, copy_text_controlled, retype, CopyControl, IdentityCopyError, LegacyCopy,
 };
-use crate::identity_render::{render_funded, Plain, Render, RenderSink};
+use crate::identity_render::{Plain, Render, RenderSink};
 use crate::integer::{Integer, IntegerDecimalBudget, IntegerReserveError};
 use crate::node::NodeKey;
 

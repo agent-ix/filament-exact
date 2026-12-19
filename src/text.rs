@@ -784,7 +784,7 @@ fn compare<E>(
 ) -> Result<bool, crate::scalar_funding::Failure<E>> {
     let ([left, right], _lease) = prepare_funded(profile, payloads, None, bounds, funding)?;
     let ordering = profile.order_funded(&left, &right, funding)?;
-    Bounds::admit_funded(bounds, SizeChecks::new(), funding)?;
+    funding.poll()?;
     Ok(operator.holds(ordering))
 }
 
@@ -890,7 +890,7 @@ fn prepare_selected_funded<const N: usize, E>(
         return Ok(PreparedText { sequences, lease });
     };
     if let Some(bounds) = bounds {
-        Bounds::admit_funded(bounds, SizeChecks::new(), funding)?;
+        funding.poll()?;
     }
     for (input, prepared) in inputs.iter().zip(sequences.iter_mut()) {
         *prepared = Some(String::new());

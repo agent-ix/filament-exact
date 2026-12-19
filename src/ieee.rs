@@ -1195,7 +1195,7 @@ fn admit_result<E>(
     bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
-    Bounds::admit_funded(bounds, SizeChecks::new(), funding)?;
+    funding.poll()?;
     Ok(())
 }
 

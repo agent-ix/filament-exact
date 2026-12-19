@@ -23,6 +23,7 @@ pub(crate) type OperationError<E> = IdentityCopyError<E>;
 
 pub(crate) struct Funding<'a, E> {
     marker: core::marker::PhantomData<&'a E>,
+    #[cfg(test)]
     pub(crate) native: fn(usize) -> bool,
     cancel: Option<crate::Cancel>,
     storage: Option<crate::StorageBudget>,
@@ -82,6 +83,7 @@ impl<'a, E> Funding<'a, E> {
     pub(crate) fn new() -> Self {
         Self {
             marker: core::marker::PhantomData,
+            #[cfg(test)]
             native: |_| true,
             cancel: None,
             storage: None,
@@ -177,7 +179,6 @@ impl<'a, E> Funding<'a, E> {
             self.prepare_push(&mut pending.entries)?;
             pending.lease = lease;
             pending.entries.push(value);
-            self.wrote();
             return Ok(());
         }
         self.push(&mut pending.entries, value)
@@ -414,6 +415,7 @@ impl<'a, E> Funding<'a, E> {
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn block(&mut self, bytes: usize) -> Result<(), OperationError<E>> {
         self.poll()?;
+        #[cfg(test)]
         if !(self.native)(bytes) {
             return Err(IdentityCopyError::Allocation { requested: bytes });
         }
@@ -539,16 +541,8 @@ impl<'a, E> Funding<'a, E> {
     ) -> Result<(), OperationError<E>> {
         self.prepare_push(values)?;
         values.push(value);
-        self.wrote();
         Ok(())
     }
-
-    /// Marks a completed native write in a test trace; nothing in production.
-    pub(crate) fn wrote(&self) {}
-
-    /// Marks the end of a step that performs no write (a worklist pop), in a
-    /// test trace; nothing in production.
-    pub(crate) fn step_ended(&self) {}
 
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-419-AC-1")]
     pub(crate) fn prepare_push<T>(&mut self, values: &mut Vec<T>) -> Result<(), OperationError<E>> {
@@ -727,6 +721,7 @@ impl<E> crate::Reservation for NumericReservation<'_, '_, E> {
             // envelope combines native capacity and allocation failures.
             let _ = array_bytes::<u32>(bytes / 4).map_err(retype)?;
             self.funding.poll()?;
+            #[cfg(test)]
             if !(self.funding.native)(bytes) {
                 return Err(IdentityCopyError::Allocation { requested: bytes });
             }

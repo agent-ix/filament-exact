@@ -21,7 +21,7 @@ use ix_trace_rs::implements;
 use triomphe::Arc;
 
 use crate::identity_copy::{array_bytes, copy_text, retype, IdentityCopyError};
-use crate::identity_render::{render_funded, Plain, Render, RenderSink};
+use crate::identity_render::{Plain, Render, RenderSink};
 use crate::node_rank::{RankedNode, RankedSegment};
 
 #[cfg(test)]
