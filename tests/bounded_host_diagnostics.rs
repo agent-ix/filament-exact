@@ -55,7 +55,7 @@ fn production_host_diagnostics_and_integer_hash_do_not_allocate() {
     for _ in 0..1024 {
         ty = ValueType::option(ty, &bounds, &owner).unwrap();
     }
-    let value = Value::Bytes(vec![0; 4096]);
+    let value = Value::bytes(&[0; 4096], &bounds, &owner).unwrap();
     let mut sink = Sink(0);
     let counts = allocation_counter::measure(|| {
         assert_eq!(hash(&small64), hash(&small128));

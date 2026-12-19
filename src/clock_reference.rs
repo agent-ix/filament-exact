@@ -1171,8 +1171,8 @@ mod tests {
         for other in [
             object,
             text_value(),
-            Value::String(String::from(A)),
-            Value::Bytes(A.as_bytes().to_vec()),
+            Value::String(String::from(A).into()),
+            Value::Bytes(A.as_bytes().to_vec().into()),
             Value::JsonObject(json),
         ] {
             assert!(!ValueType::ClockReference.admits_fixture(&other));
@@ -1549,7 +1549,7 @@ mod tests {
         let map_with_value = |value| {
             from_admitted_map(
                 map_value_type.clone(),
-                vec![(Value::String(String::from("ref")), value)],
+                vec![(Value::String(String::from("ref").into()), value)],
                 &crate::Bounds::new(
                     crate::ValueLimits {
                         integer_bits: u64::MAX,
@@ -1656,7 +1656,7 @@ mod tests {
             EffectiveId::fixture(6),
             ObjectId::new(A).unwrap(),
         ));
-        for other in [object, text_value(), Value::String(String::from(A))] {
+        for other in [object, text_value(), Value::String(String::from(A).into())] {
             assert_eq!(
                 plan_equality(
                     &base,

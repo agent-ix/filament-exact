@@ -357,7 +357,7 @@ fn equality_admits_payload_and_pending_storage() {
         value_occurrences: 1,
         ..limits()
     });
-    let value = Value::Bytes(vec![9; 1024]);
+    let value = Value::Bytes(vec![9; 1024].into());
     let ample = storage();
     assert_eq!(
         planned_equality(&value, &value, &configured, &ample),
@@ -444,7 +444,7 @@ fn cancellation_mid_operation_releases_live_workspace() {
         );
         assert_eq!(owner.live(), 0);
         let configured = cancel_after(50, cause);
-        let value = Value::Bytes(vec![2; 4096]);
+        let value = Value::Bytes(vec![2; 4096].into());
         assert!(
             matches!(planned_equality(&value, &value, &configured, &owner), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
         );
@@ -620,12 +620,9 @@ fn fixture_poll_gap_measurements() {
     measure_poll_gap("collection-group-sort", |bounds, owner| {
         assert!(form(&set, source, bounds, owner).completed().is_some());
     });
-    let bytes = Value::Bytes(vec![
-        7;
-        super::timing_size(
-            limits.text_input_bytes.min(workspace / 16)
-        )
-    ]);
+    let bytes = Value::Bytes(
+        vec![7; super::timing_size(limits.text_input_bytes.min(workspace / 16))].into(),
+    );
     measure_poll_gap("equality-payload-walk", |bounds, owner| {
         assert_eq!(
             planned_equality(&bytes, &bytes, bounds, owner),

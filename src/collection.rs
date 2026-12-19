@@ -1190,7 +1190,7 @@ fn coalesce_funded<E>(
             requested: usize::MAX,
         })?
     };
-    let mut output_lease = funding.workspace(retained, core::mem::size_of::<Value>())?;
+    let output_lease = funding.workspace(retained, core::mem::size_of::<Value>())?;
     let mut elements = funding.vector(crate::ValueRetention::Kept, retained)?;
     for (index, member) in occurrences.into_iter().enumerate() {
         funding.poll()?;
@@ -1200,10 +1200,7 @@ fn coalesce_funded<E>(
         }
         for _ in 1..multiplicity {
             funding.poll()?;
-            // Bag duplication owns a fresh copy of leaf payloads; reserve
-            // payload storage before the copy and retain it with the output.
-            let bytes = member.unleased_copy_bytes();
-            funding.grow_workspace(&mut output_lease, bytes)?;
+            // A duplicate carries the new leaf's own lease or shares its retained node.
             let copy = member.copy_funded(funding)?;
             elements.push(copy);
         }

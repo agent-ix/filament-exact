@@ -14,6 +14,8 @@ The kernel exposes a closed vocabulary of semantic value-limit dimensions.
 
 The public `LimitKind::ALL` SHALL enumerate the eight value limit kinds once in the field order of `Bounds`: integer bits, decimal digits, scale expansion, text input bytes, text scalars, normalized scalars, unit edges and value occurrences. The closed spelling reader is specified in FR-388. `LiveOccurrences` remains a separate session limit under FR-412.
 
+The text input bytes limit SHALL also bound the raw octet length of native String and Bytes values. Native String checks its UTF-8 scalar count as well. Native Bytes admits arbitrary octets and does not decode or normalize Unicode.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
