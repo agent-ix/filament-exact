@@ -23,7 +23,7 @@ The `filament-exact` kernel SHALL provide a value type `Quantity<U>[min, max]` a
 
 ## Use case
 
-A package unit alias `Level` over unit `percent` is declared with `min: 0` and `max: 100`. The checker builds `ValueType::bounded_quantity(BoundedQuantityType::new(percent, Some(zero), Some(hundred))?)`, asks whether `50 percent`, `101 percent`, `-1 percent` and `50 metres` are in the domain, and compares the type with the same declaration read elsewhere.
+A package unit alias `Level` over unit `percent` is declared with `min: 0` and `max: 100`. The checker builds `ValueType::bounded_quantity(BoundedQuantityType::construct(percent, Some(zero), Some(hundred), bounds, storage)?, bounds, storage)`, asks whether `50 percent`, `101 percent`, `-1 percent` and `50 metres` are in the domain, and compares the type with the same declaration read elsewhere.
 
 ## Inputs
 
@@ -31,7 +31,7 @@ A package unit alias `Level` over unit `percent` is declared with `min: 0` and `
 
 ## Outputs
 
-- `Ok(BoundedQuantityType)` from `BoundedQuantityType::new(unit, min, max)`, or `Err(IllTyped)` with cause `MalformedBoundedQuantityType`. `unit()`, `min()` and `max()` return the parts. `ValueType::bounded_quantity(t)` returns `ValueType::BoundedQuantity(Arc<BoundedQuantityType>)`.
+- `Ok(BoundedQuantityType)` from `BoundedQuantityType::construct(unit, min, max, bounds, storage)`, or `Err(Stop::Semantic(SemanticStop::MalformedBoundedQuantityType))`. `unit()`, `min()` and `max()` return the parts. `ValueType::bounded_quantity(t, bounds, storage)` returns `ValueType::BoundedQuantity(StorageBox<BoundedQuantityType>)`.
 
 ## Behavior
 
@@ -49,7 +49,7 @@ A package unit alias `Level` over unit `percent` is declared with `min: 0` and `
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-387-AC-1 | `BoundedQuantityType::new(U, min, max)` returns a type whose `unit()`, `min()` and `max()` equal the arguments, for bounds `None`/`None`, `Some`/`None`, `None`/`Some` and `Some`/`Some`; `ValueType::bounded_quantity` wraps it as `ValueType::BoundedQuantity`. | Test (TC-936) |
+| FR-387-AC-1 | `BoundedQuantityType::construct(U, min, max, bounds, storage)` returns a type whose `unit()`, `min()` and `max()` equal the arguments, for bounds `None`/`None`, `Some`/`None`, `None`/`Some` and `Some`/`Some`; `ValueType::bounded_quantity` wraps it as `ValueType::BoundedQuantity`. | Test (TC-936) |
 | FR-387-AC-2 | `new` returns `Err` with cause `MalformedBoundedQuantityType` for a `min` quantity in a unit other than `U` and for a `max` quantity in a unit other than `U`, and for no other input; it returns `Ok` for `min` equal to `max`, for `min` 3, `max` 5, and for inverted bounds `min` 5, `max` 3 (and `min` 4, `max` 2), which are valid empty types whose accessors return the arguments, including fractional magnitudes such as `1/3` and `1/2`. | Test (TC-936) |
 | FR-387-AC-3 | Two bounded quantity types are equal exactly when unit, minimum and maximum are all equal, and equal types hash equal. Types differing only in unit, only in minimum, only in maximum, and only in bound presence (`[None, None]` against `[0, 100]`; `[0, None]` against `[None, 100]`) are unequal. A bounded quantity type with `[None, None]` is unequal to `ValueType::Quantity(U)`, and every bounded type is unequal to `Option` of itself. | Test (TC-936) |
 | FR-387-AC-4 | A bounded quantity type nested in `Option`, `Collection` and `Map` compares by its whole chain: two chains differing only in the innermost bound are unequal and equal chains hash equal. | Test (TC-936) |

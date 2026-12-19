@@ -15,12 +15,12 @@ relationships:
 
 ## Description
 
-NodeKey Display and Debug and EffectiveId Debug SHALL preserve canonical rendering. The former callback-funded rendering interface and event-order contract are retired. Callers use the ordinary formatting traits for already-owned identities.
+Bounded NodeKey and EffectiveId rendering SHALL preserve canonical spelling with a live output and worklist owner. `NodeKey::to_identity_text`, `NodeKey::to_debug_text` and `EffectiveId::to_debug_text` return an admitted `IdentityText` or typed `Stop`. Host Debug reports bounded-size structural metadata; the canonical text is obtained through the bounded renderer.
 
 ## Behavior
 
 1. Existing identity renderers preserve punctuation, escaping, owner order and wrappers.
-2. Ordinary rendering uses one traversal and supports deep identities without recursion on the host stack.
+2. Bounded rendering uses one iterative traversal, polls cancellation and reserves each replacement block before growth.
 3. Former caller-policy admission notifications and event-sequence requirements are retired.
 
 ## Acceptance Criteria
@@ -30,8 +30,8 @@ NodeKey Display and Debug and EffectiveId Debug SHALL preserve canonical renderi
 | FR-420-AC-1 | ⛔ RETIRED (QSL-4936). The parallel callback-funded rendering route is removed. | Withdrawn |
 | FR-420-AC-2 | ⛔ RETIRED (QSL-4936). Callback event refusal is removed. | Withdrawn |
 | FR-420-AC-3 | ⛔ RETIRED (QSL-4936). Cumulative grant and notification prefix are removed. | Withdrawn |
-| FR-420-AC-4 | ⛔ RETIRED (QSL-4936). Bounded storage failure taxonomy is owned by FR-418; this former parallel renderer is removed. | Withdrawn |
-| FR-420-AC-5 | Ordinary rendering preserves canonical spelling and deep keys render on a small stack. | Test |
+| FR-420-AC-4 | ⛔ RETIRED (QSL-4936). The former callback renderer is removed; typed storage failure is owned by FR-418. | Withdrawn |
+| FR-420-AC-5 | The bounded renderer preserves the canonical spelling of the structural identity, retains live output bytes, succeeds at the exact live peak, returns a workspace denial one byte below it and observes cancellation without retaining partial output. Deep identities render using iterative storage. | Test |
 
 ## Dependencies
 
