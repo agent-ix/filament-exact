@@ -11,12 +11,15 @@
 //! and one body for host and `cfg(kani)` builds.
 //!
 //! ```
-//! # use filament_exact::{//! #     CarriedQuantityType, Integer, IntegerInterval, NativeQuantity, NodeKey, PathSegment, //! #     QuantityBindings, QuantityCarrier, RoundingMode, UnitId, //! #};
-//! # let key = NodeKey::new("test", vec![PathSegment::Text("cm".into())], 0).unwrap();
+//! use filament_exact::{CarriedQuantityType, Integer, IntegerInterval, NativeQuantity, NodeKey, PathSegment, QuantityBindings, QuantityCarrier, RoundingMode, UnitId};
+//! # use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass, ValueLimits};
+//! # let bounds = Bounds::new(ValueLimits { integer_bits:128, decimal_digits:40, scale_expansion:40, text_input_bytes:128, text_scalars:128, normalized_scalars:128, unit_edges:128, value_occurrences:128 }, Cancel::new());
+//! # let storage = StorageBudget::new(StorageClass::Workspace, 4096);
+//! let key = NodeKey::construct("test".into(), vec![PathSegment::Text("cm".into())], 0, &bounds, &storage).unwrap();
 //! let ty = CarriedQuantityType::new(
-//!     UnitId::declared(key),
+//!     UnitId::Declared(key),
 //!     QuantityCarrier::Integer {
-//!         domain: IntegerInterval::new(Integer::from(0_i64), Integer::from(100_i64)).unwrap(),
+//!         domain: IntegerInterval::construct(Integer::from(0_i64), Integer::from(100_i64), &bounds, &storage).unwrap(),
 //!         rounding: RoundingMode::Exact,
 //!     },
 //! );
@@ -24,26 +27,35 @@
 //! assert_eq!((quantity.numerator(), quantity.denominator()), (50, 1));
 //! ```
 //!
-//! The type argument is a [`CarriedQuantityType`]; no bounded quantity type,
-//! bare unit or owner `Rational` is accepted in its place:
+//! The type argument is a CarriedQuantityType; neither a bounded quantity,
+//! bare unit nor owner Rational is accepted in its place.
 //!
 //! ```compile_fail,E0308
-//! # use filament_exact::{BoundedQuantityType, NativeQuantity, NodeKey, PathSegment, QuantityBindings, UnitId};
-//! # let key = NodeKey::new("test", vec![PathSegment::Text("cm".into())], 0).unwrap();
-//! let ty = BoundedQuantityType::new(UnitId::declared(key), None, None).unwrap();
+//! use filament_exact::{BoundedQuantityType, NativeQuantity, NodeKey, PathSegment, QuantityBindings, UnitId};
+//! # use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass, ValueLimits};
+//! # let bounds = Bounds::new(ValueLimits { integer_bits:128, decimal_digits:40, scale_expansion:40, text_input_bytes:128, text_scalars:128, normalized_scalars:128, unit_edges:128, value_occurrences:128 }, Cancel::new());
+//! # let storage = StorageBudget::new(StorageClass::Workspace, 4096);
+//! let key = NodeKey::construct("test".into(), vec![PathSegment::Text("cm".into())], 0, &bounds, &storage).unwrap();
+//! let ty = BoundedQuantityType::construct(UnitId::Declared(key), None, None, &bounds, &storage).unwrap();
 //! let _ = NativeQuantity::from_bindings(&ty, QuantityBindings::Int(1));
 //! ```
 //!
 //! ```compile_fail,E0308
-//! # use filament_exact::{NativeQuantity, NodeKey, PathSegment, QuantityBindings, UnitId};
-//! # let key = NodeKey::new("test", vec![PathSegment::Text("cm".into())], 0).unwrap();
-//! let unit = UnitId::declared(key);
+//! use filament_exact::{NativeQuantity, NodeKey, PathSegment, QuantityBindings, UnitId};
+//! # use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass, ValueLimits};
+//! # let bounds = Bounds::new(ValueLimits { integer_bits:128, decimal_digits:40, scale_expansion:40, text_input_bytes:128, text_scalars:128, normalized_scalars:128, unit_edges:128, value_occurrences:128 }, Cancel::new());
+//! # let storage = StorageBudget::new(StorageClass::Workspace, 4096);
+//! let key = NodeKey::construct("test".into(), vec![PathSegment::Text("cm".into())], 0, &bounds, &storage).unwrap();
+//! let unit = UnitId::Declared(key);
 //! let _ = NativeQuantity::from_bindings(&unit, QuantityBindings::Int(1));
 //! ```
 //!
 //! ```compile_fail,E0308
-//! # use filament_exact::{Integer, NativeQuantity, QuantityBindings, Rational};
-//! let rational = Rational::from_integer(Integer::from(1_i64));
+//! use filament_exact::{Integer, NativeQuantity, QuantityBindings, Rational};
+//! # use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass, ValueLimits};
+//! # let bounds = Bounds::new(ValueLimits { integer_bits:128, decimal_digits:40, scale_expansion:40, text_input_bytes:128, text_scalars:128, normalized_scalars:128, unit_edges:128, value_occurrences:128 }, Cancel::new());
+//! # let storage = StorageBudget::new(StorageClass::Workspace, 4096);
+//! let rational = Rational::from_parts(&Integer::one(), &Integer::one(), &bounds, &storage).unwrap();
 //! let _ = NativeQuantity::from_bindings(&rational, QuantityBindings::Int(1));
 //! ```
 
@@ -210,9 +222,26 @@ impl NativeQuantity {
         self.denominator
     }
 
+    /// Materialize the native magnitude and admitted unit under bounded ownership.
+    pub fn to_quantity(
+        &self,
+        ty: &CarriedQuantityType,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Quantity, crate::Stop> {
+        ty.unit().admit_bounds(bounds)?;
+        let magnitude = Rational::from_parts(
+            &Integer::from(self.numerator),
+            &Integer::from(self.denominator),
+            bounds,
+            storage,
+        )?;
+        Ok(Quantity::new(magnitude, ty.unit().clone()))
+    }
+
     /// Read the magnitude out as the owner's `Quantity` in the type's unit.
     /// This allocates and is outside the constructor's zero-allocation window.
-    pub fn to_quantity(&self, ty: &CarriedQuantityType) -> Quantity {
+    pub(crate) fn to_quantity_fixture(&self, ty: &CarriedQuantityType) -> Quantity {
         let magnitude = Rational::new(
             Integer::from(self.numerator),
             Integer::from(self.denominator),

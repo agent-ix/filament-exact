@@ -56,7 +56,7 @@ impl IntegerInterval {
     /// The ceiling applies to `value` and both endpoints. This method borrows
     /// every operand and the original cancellation handle, inspects at most
     /// `2 * ceil(magnitude_bits / 32)` limb pairs, uses constant auxiliary
-    /// storage, allocates nothing, and makes no semantic evaluator charge.
+    /// storage and allocates nothing.
     pub fn try_contains_bounded(
         &self,
         value: &Integer,
@@ -73,7 +73,7 @@ impl RationalDomain {
     /// The ceiling applies to both value parts and all four endpoints. This
     /// method borrows operands and the original cancellation handle, inspects
     /// at most `4 * ceil(magnitude_bits / 32)` limb pairs, uses constant
-    /// auxiliary storage, allocates nothing, and makes no evaluator charge.
+    /// auxiliary storage and allocates nothing.
     pub fn try_contains_bounded(
         &self,
         value: &Rational,

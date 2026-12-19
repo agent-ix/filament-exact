@@ -736,7 +736,6 @@ fn evaluate_ieee_funded<'a, E, O: Into<IeeeOperand<'a>>>(
 ) -> Result<Result<Outcome<IeeeResult>, IllTyped>, crate::OperationError<E>> {
     // The closed operation carries at most three fixed-size operands; mapping
     // and checking their kind/width performs no heap allocation.
-    funding.poll()?;
     let operation = match operation.try_map(ieee_operand) {
         Ok(value) => value,
         Err(error) => return Ok(Err(error)),
@@ -746,7 +745,11 @@ fn evaluate_ieee_funded<'a, E, O: Into<IeeeOperand<'a>>>(
         Ok(value) => value,
         Err(error) => return Ok(Err(error)),
     };
-    crate::scalar_funding::finish(arithmetic(operation, width, rounding, bounds, funding)).map(Ok)
+    crate::scalar_funding::finish((|| {
+        funding.poll()?;
+        arithmetic(operation, width, rounding, bounds, funding)
+    })())
+    .map(Ok)
 }
 
 /// Compare two same-width IEEE values with the selected intrinsic.
@@ -771,7 +774,6 @@ fn compare_ieee_funded<'a, E>(
     bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<Result<Outcome<bool>, IllTyped>, crate::OperationError<E>> {
-    funding.poll()?;
     let (left, right) = match (ieee_operand(left), ieee_operand(right)) {
         (Ok(a), Ok(b)) => (a, b),
         (Err(error), _) | (_, Err(error)) => return Ok(Err(error)),
@@ -780,7 +782,11 @@ fn compare_ieee_funded<'a, E>(
         Ok(width) => width,
         Err(error) => return Ok(Err(error)),
     };
-    crate::scalar_funding::finish(compare(comparison, left, right, width, bounds, funding)).map(Ok)
+    crate::scalar_funding::finish((|| {
+        funding.poll()?;
+        compare(comparison, left, right, width, bounds, funding)
+    })())
+    .map(Ok)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]

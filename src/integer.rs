@@ -839,7 +839,8 @@ impl Integer {
 
 impl Hash for Integer {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.as_big().hash(state);
+        self.is_negative().hash(state);
+        self.magnitude().as_slice().hash(state);
     }
 }
 

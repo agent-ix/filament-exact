@@ -5,6 +5,7 @@
 //! the checked-in file with an in-memory regeneration; setting
 //! `FILAMENT_EXACT_GENERATE_TABLES` rewrites the file.
 use std::fmt::Write;
+use std::prelude::v1::*;
 use unicode_normalization::char::{
     canonical_combining_class, compose, decompose_canonical, decompose_compatible,
 };

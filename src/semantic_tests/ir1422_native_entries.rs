@@ -157,6 +157,7 @@ fn division_and_modulus_match_the_integer_path() {
                                 N::new(b),
                                 native_domain,
                                 m,
+                                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
                             ))
                         };
                         let existing = |m: &mut Bounds| {
@@ -207,6 +208,7 @@ fn division_and_modulus_match_the_integer_path() {
                             N::new(b),
                             native_domain,
                             m,
+                            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
                         ))
                     },
                     &|m| {
@@ -239,6 +241,7 @@ fn division_semantics_zero_and_negative_laws() {
             N::new(b),
             None,
             meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
     };
     // -7 / 2: truncating -3, floor -4, Euclidean -4; -7 / -2: 3, 3, 4.
@@ -257,11 +260,23 @@ fn division_semantics_zero_and_negative_laws() {
         );
     }
     assert_eq!(
-        evaluate_native_integer_modulo(N::new(-7), N::new(2), None, &mut meter),
+        evaluate_native_integer_modulo(
+            N::new(-7),
+            N::new(2),
+            None,
+            &mut meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+        ),
         Outcome::Completed(N::new(1))
     );
     assert_eq!(
-        evaluate_native_integer_modulo(N::new(-7), N::new(-2), None, &mut meter),
+        evaluate_native_integer_modulo(
+            N::new(-7),
+            N::new(-2),
+            None,
+            &mut meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+        ),
         Outcome::Completed(N::new(1))
     );
     assert_eq!(
@@ -280,8 +295,14 @@ fn multiply_pair(a: i128, b: i128, domain: Option<(Range, IntegerInterval)>) {
         &format!("mul {a} {b} {domain:?}"),
         &|m| {
             abstracted(
-                evaluate_native_integer_multiply_i64(N::new(a), N::new(b), native_domain, m)
-                    .unwrap(),
+                evaluate_native_integer_multiply_i64(
+                    N::new(a),
+                    N::new(b),
+                    native_domain,
+                    m,
+                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+                )
+                .unwrap(),
             )
         },
         &|m| {

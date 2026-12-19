@@ -342,6 +342,10 @@ fn interval_images_and_results_match_bigint_at_extrema_and_reproducible_domains(
                                 let got = native(
                                     plan.admit(args(kind, a, b)).unwrap(),
                                     &mut Bounds::new(limits(), filament_exact::Cancel::new()),
+                                    &crate::StorageBudget::new(
+                                        crate::StorageClass::Workspace,
+                                        1 << 30,
+                                    ),
                                 )
                                 .completed()
                                 .unwrap();
@@ -380,7 +384,11 @@ fn multiply_capacity_checks_whole_signed32_domains_independently_of_results() {
             let admitted = plan.admit(args(Kind::Multiply, a, b)).unwrap();
             let mut actual = Bounds::new(limits(), filament_exact::Cancel::new());
             let mut expected = Bounds::new(limits(), filament_exact::Cancel::new());
-            let result = native(admitted, &mut actual);
+            let result = native(
+                admitted,
+                &mut actual,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            );
             assert_eq!(
                 abstract_outcome(result.clone()),
                 general(Kind::Multiply, a, b, Some(semantic), &mut expected)
@@ -417,7 +425,11 @@ fn multiply_capacity_checks_whole_signed32_domains_independently_of_results() {
     let mut actual = Bounds::new(limits(), filament_exact::Cancel::new());
     let mut expected = Bounds::new(limits(), filament_exact::Cancel::new());
     assert_eq!(
-        abstract_outcome(native(admitted(Kind::Multiply, -1, 1, domain), &mut actual)),
+        abstract_outcome(native(
+            admitted(Kind::Multiply, -1, 1, domain),
+            &mut actual,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+        )),
         general(Kind::Multiply, -1, 1, domain, &mut expected)
     );
 }
@@ -508,7 +520,14 @@ fn fresh_and_cumulative_meters_match_formulas_and_general_exact_calls() {
                             let expected = formula_meter(kind, a, b, bound, &mut reference);
                             assert_eq!(general(kind, a, b, bound, &mut old), expected);
                             assert_eq!(
-                                abstract_outcome(native(admitted(kind, a, b, bound), &mut actual)),
+                                abstract_outcome(native(
+                                    admitted(kind, a, b, bound),
+                                    &mut actual,
+                                    &crate::StorageBudget::new(
+                                        crate::StorageClass::Workspace,
+                                        1 << 30
+                                    )
+                                )),
                                 expected
                             );
                         }
@@ -552,9 +571,12 @@ fn native_admission_and_multistep_success_allocate_no_general_values() {
     let (first, admitted) = result.unwrap();
     assert_eq!(first.capacity(), range(1, 1001));
     let mut meter = Bounds::new(limits(), filament_exact::Cancel::new());
+    let workspace = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30);
     let mut completed = None;
     let allocations = allocation_counter::measure(|| {
-        let value = native(admitted, &mut meter).completed().unwrap();
+        let value = native(admitted, &mut meter, &workspace)
+            .completed()
+            .unwrap();
         let second = Plan::new(
             Op::Multiply {
                 left: first.capacity(),
@@ -571,6 +593,7 @@ fn native_admission_and_multistep_success_allocate_no_general_values() {
                 })
                 .unwrap(),
             &mut meter,
+            &workspace,
         )
         .completed()
         .unwrap();

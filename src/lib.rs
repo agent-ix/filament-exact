@@ -243,9 +243,10 @@ pub use native_rational::{
     native_rational_subtract, rational_divide_parts_i64, rational_negate_parts_i64, NativeRational,
     NativeRationalCapacity, NativeRationalRefusal,
 };
+pub(crate) use native_text::normalize_text;
 pub use native_text::{
-    compare_native_text, normalize_text, unwind_bound, NativeText, NativeTextRefusal,
-    NormalizeRefusal, NormalizedSize, NATIVE_TEXT_CAPACITY,
+    compare_native_text, unwind_bound, NativeText, NativeTextRefusal, NormalizeRefusal,
+    NormalizedSize, NATIVE_TEXT_CAPACITY,
 };
 pub use node::{
     Identifier, InvalidIdentifier, InvalidNodeKey, NodeKey, NodeKeySegments, NodeKeyView,

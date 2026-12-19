@@ -217,7 +217,7 @@ fn boundary() -> Vec<NativeRational> {
 fn owner_conversion_round_trips_and_refuses_oversize_parts() {
     assert_eq!(cg_domain().len(), 111);
     for value in cg_domain().into_iter().chain(boundary()) {
-        let rational = value.to_rational();
+        let rational = value.to_rational_fixture();
         assert_eq!(
             rational,
             owner(value.numerator(), value.denominator()),
@@ -279,7 +279,7 @@ fn add_subtract_multiply_complete_to_the_reduced_value() {
                     assert!(value.denominator() > 0);
                     assert_eq!(
                         value,
-                        NativeRational::from_rational(&value.to_rational()).unwrap()
+                        NativeRational::from_rational(&value.to_rational_fixture()).unwrap()
                     );
                 }
             }
@@ -529,7 +529,7 @@ fn owner_side(
     right: &NativeRational,
     mut meter: Bounds,
 ) -> Observed {
-    let (l, r) = (left.to_rational(), right.to_rational());
+    let (l, r) = (left.to_rational_fixture(), right.to_rational_fixture());
     let outcome = match op {
         Op::Add => map_outcome(
             evaluate_rational_arithmetic(
@@ -602,7 +602,7 @@ fn native_side(
     mut meter: Bounds,
 ) -> Result<Observed, Refusal> {
     let value = |result: Result<Outcome<NativeRational>, Refusal>| {
-        result.map(|outcome| map_outcome(outcome, |v| Answer::Value(v.to_rational())))
+        result.map(|outcome| map_outcome(outcome, |v| Answer::Value(v.to_rational_fixture())))
     };
     let outcome = match op {
         Op::Add => value(native_rational_add(left, right, &mut meter)),

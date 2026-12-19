@@ -97,21 +97,19 @@ pub trait RankedNode {
 /// one rank index.
 ///
 /// A node whose shared storage is in the table is ranked without allocating;
-/// any other node is ranked as a probe, which may allocate through the policy:
+/// any other node is ranked as a bounded probe:
 ///
 /// ```
-/// use filament_exact::{NodeKey, NodeRankTable, PathSegment, RankRequest};
-/// let leaf = |text: &str| NodeKey::new("p", vec![PathSegment::Text(text.into())], 0).unwrap();
+/// use filament_exact::{Bounds, Cancel, NodeKey, NodeRankTable, PathSegment, StorageBudget, StorageClass, ValueLimits};
+/// let bounds = Bounds::new(ValueLimits { integer_bits:128, decimal_digits:40, scale_expansion:40, text_input_bytes:128, text_scalars:128, normalized_scalars:128, unit_edges:128, value_occurrences:128 }, Cancel::new());
+/// let storage = StorageBudget::new(StorageClass::Workspace, 4096);
+/// let leaf = |text: &str| NodeKey::construct("p".into(), vec![PathSegment::Text(text.into())], 0, &bounds, &storage).unwrap();
 /// let (a, c) = (leaf("a"), leaf("c"));
-/// let mut accept = |_: RankRequest| Ok::<(), ()>(());
-/// let table = NodeRankTable::build([&c, &a], 2, &mut accept).unwrap();
-/// // A clone shares its storage, so it is a member.
+/// let table = NodeRankTable::build_bounded(&[&c, &a], 2, &bounds, &storage).unwrap();
 /// assert_eq!(table.rank_index(&c.clone()), Some(1));
-/// // An independently built equal key is a probe with the member's rank.
-/// assert_eq!(table.rank_probe_index(&leaf("c"), &mut accept), Ok(Some(1)));
-/// // A key equal to no member has no rank.
+/// assert_eq!(table.rank_probe_bounded(&leaf("c"), &bounds, &storage), Ok(Some(1)));
 /// assert_eq!(table.rank_index(&leaf("b")), None);
-/// assert_eq!(table.rank_probe_index(&leaf("b"), &mut accept), Ok(None));
+/// assert_eq!(table.rank_probe_bounded(&leaf("b"), &bounds, &storage), Ok(None));
 /// ```
 ///
 /// A table, and each probe, holds at most 2³² − 1 pointer-distinct nodes; a

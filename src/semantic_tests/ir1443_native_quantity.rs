@@ -273,7 +273,7 @@ fn the_constructor_is_meter_free_copy_unit_free_and_allocation_free() {
     // The read-out is outside the window.
     let ty = int_ty(int(0), int(100));
     let q = NativeQuantity::from_bindings(&ty, B::Int(50)).unwrap();
-    assert_eq!(q.to_quantity(&ty).unit(), ty.unit());
+    assert_eq!(q.to_quantity_fixture(&ty).unit(), ty.unit());
 }
 
 /// Positive control for the `compile_fail,E0308` doctests of the module,
@@ -545,7 +545,7 @@ fn the_constructor_agrees_with_the_owner_route_except_three_sets() {
         match (built, oracle) {
             (Ok(native), Some(exact)) => {
                 let expected = Quantity::new(exact, ty.unit().clone());
-                assert_eq!(native.to_quantity(&ty), expected, "{label}");
+                assert_eq!(native.to_quantity_fixture(&ty), expected, "{label}");
             }
             (Err(Refusal::OutsideCarrierDomain), None) => {}
             (Err(Refusal::NotRepresentable), Some(exact)) => {

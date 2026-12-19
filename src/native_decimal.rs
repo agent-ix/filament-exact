@@ -311,10 +311,19 @@ impl NativeDecimal {
         NormalizedPair { coefficient, scale }
     }
 
+    /// Retain the native pair as a Decimal with bounded storage and cancellation.
+    pub fn to_decimal(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Decimal, crate::Stop> {
+        Decimal::from_coefficient(Integer::from(self.coefficient), self.scale, bounds, storage)
+    }
+
     /// Explicit read-out into the owner's `Decimal`, retaining the pair
     /// without normalizing it. This allocates and is outside the proof path.
     #[cfg_attr(verus_keep_ghost, verus_verify(external))]
-    pub fn to_decimal(&self) -> Decimal {
+    pub(crate) fn to_decimal_fixture(&self) -> Decimal {
         Decimal::new(Integer::from(self.coefficient), self.scale)
     }
 }

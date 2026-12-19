@@ -28,8 +28,9 @@ mod normal_form;
 )]
 mod normalize;
 
+pub(crate) use normalize::normalize_text;
 pub(crate) use normalize::{normalize_funded, NormalizeFailure};
-pub use normalize::{normalize_text, unwind_bound, NormalizeRefusal, NormalizedSize};
+pub use normalize::{unwind_bound, NormalizeRefusal, NormalizedSize};
 
 /// The capacity C of a [`NativeText`] in bytes, for the payload and for the
 /// retained sequence each. Fixed by the Kani probe recorded in TC-952.
@@ -291,8 +292,7 @@ fn order_bytes(left: &[u8], right: &[u8]) -> Ordering {
 }
 
 /// Compare two native text values. Operands of different profiles are
-/// ill-typed and consume nothing. Charges are those of
-/// [`crate::compare_text`].
+/// ill-typed. Operand admission and failure precedence match [`crate::compare_text`].
 pub fn compare_native_text(
     operator: ComparisonOperator,
     left: &NativeText,

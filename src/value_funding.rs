@@ -611,16 +611,50 @@ pub(crate) fn permitting<T>(
     }
 }
 
-pub(crate) fn bounded<T>(
+/// A public bounded operation always has an explicit physical/cancellation stop channel.
+pub(crate) trait BoundedOutput {
+    fn stopped(stop: crate::Stop) -> Self;
+}
+impl<T> BoundedOutput for crate::Outcome<T> {
+    fn stopped(stop: crate::Stop) -> Self {
+        Self::Stopped(stop)
+    }
+}
+impl<T> BoundedOutput for Result<T, crate::Stop> {
+    fn stopped(stop: crate::Stop) -> Self {
+        Err(stop)
+    }
+}
+impl<T> BoundedOutput for Result<crate::Outcome<T>, crate::IllTyped> {
+    fn stopped(stop: crate::Stop) -> Self {
+        Ok(crate::Outcome::Stopped(stop))
+    }
+}
+
+pub(crate) fn bounded<T: BoundedOutput>(
     bounds: &crate::Bounds,
     storage: &crate::StorageBudget,
     operation: impl FnOnce(&mut Funding<'_, Infallible>) -> Result<T, OperationError<Infallible>>,
 ) -> T {
-    permitting(|funding| {
-        funding.observe(bounds.cancel().clone());
-        funding.storage(storage);
-        operation(funding)
-    })
+    let mut funding = Funding::new();
+    funding.observe(bounds.cancel().clone());
+    funding.storage(storage);
+    match operation(&mut funding) {
+        Ok(result) => result,
+        Err(IdentityCopyError::Policy(never)) => match never {},
+        Err(IdentityCopyError::Cancelled(cause)) => T::stopped(crate::Stop::Cancelled { cause }),
+        Err(IdentityCopyError::Storage(cause)) => T::stopped(crate::Stop::Physical(cause)),
+        Err(IdentityCopyError::Allocation { requested }) => {
+            T::stopped(crate::Stop::Physical(crate::PhysicalStop::Allocation {
+                requested_bytes: requested,
+            }))
+        }
+        Err(IdentityCopyError::Capacity { requested }) => {
+            T::stopped(crate::Stop::Physical(crate::PhysicalStop::Capacity {
+                requested: crate::Needed::from_size(requested as u128),
+            }))
+        }
+    }
 }
 
 /// Adapter only for the existing storage-only numeric interface. It retains

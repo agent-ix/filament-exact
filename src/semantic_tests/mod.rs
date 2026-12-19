@@ -13,6 +13,7 @@ mod ir1444_native_decimal;
 mod ir1445_native_text;
 mod ir1446_native_float;
 mod ir1501_clock_place_reservation;
+mod ir1501_normalize;
 mod ir1502_exact_composite_copy;
 mod ir1508_native_decimal_ops;
 mod ir1532_kernel_version;

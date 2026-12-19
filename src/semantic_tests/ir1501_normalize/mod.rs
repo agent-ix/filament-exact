@@ -5,6 +5,8 @@
 //! exist under `cfg(test)` only.
 mod generator;
 mod scan;
+use crate as filament_exact;
+use std::prelude::v1::*;
 
 use filament_exact::{
     compare_text, normalize_text, Bounds, ComparisonOperator, NormalizationForm, NormalizeRefusal,
@@ -445,7 +447,7 @@ fn the_checked_in_tables_equal_a_regeneration() {
         .unwrap();
         return;
     }
-    let checked_in = include_str!("../../src/native_text/normalize/tables.rs");
+    let checked_in = include_str!("../../native_text/normalize/tables.rs");
     assert!(
         checked_in == regenerated,
         "tables.rs differs from the generator output"

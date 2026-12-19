@@ -2,6 +2,7 @@
 //! The allow-list scan of FR-401-AC-4 over the normalization module's text,
 //! with comments, strings and attributes removed.
 
+use std::prelude::v1::*;
 const CALLEES: [&str; 14] = [
     "Some",
     "Ok",

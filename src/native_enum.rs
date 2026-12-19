@@ -111,8 +111,8 @@ impl NativeEnum {
 }
 
 /// Compare two native enum members. Operands of different declarations, and
-/// an ordering over an unordered declaration, are ill-typed and consume
-/// nothing. Charges are those of the owner's `compare_enum`.
+/// an ordering over an unordered declaration, are ill-typed. Admitted operands
+/// follow the owner's `compare_enum` relation.
 pub fn compare_native_enum(
     operator: ComparisonOperator,
     left: &NativeEnum,

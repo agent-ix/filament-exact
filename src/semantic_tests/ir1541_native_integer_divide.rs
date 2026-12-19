@@ -205,6 +205,7 @@ impl Combo {
                 N::new(b),
                 domain,
                 meter,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             ),
             Self::Remainder(p) => evaluate_native_integer_division(
                 p,
@@ -213,8 +214,15 @@ impl Combo {
                 N::new(b),
                 domain,
                 meter,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             ),
-            Self::Modulo => evaluate_native_integer_modulo(N::new(a), N::new(b), domain, meter),
+            Self::Modulo => evaluate_native_integer_modulo(
+                N::new(a),
+                N::new(b),
+                domain,
+                meter,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            ),
         }
     }
     fn is_quotient(self) -> bool {
@@ -229,7 +237,11 @@ fn plan_outcome(plan: Plan, a: i128, b: i128, meter: &mut Bounds) -> Outcome<N> 
             right: N::new(b),
         })
         .unwrap();
-    evaluate_native_integer_arithmetic(admitted, meter)
+    evaluate_native_integer_arithmetic(
+        admitted,
+        meter,
+        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+    )
 }
 
 #[test]

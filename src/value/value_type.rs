@@ -357,15 +357,43 @@ fn take_type(slot: &mut ValueType) -> ValueType {
 }
 
 impl fmt::Debug for ValueType {
-    /// Prints what `#[derive(Debug)]` printed, in compact and alternate
-    /// mode, from `Value`'s `Debug` worklist instead of recursion. Leaves
-    /// print through their own `Debug`. In alternate mode a leaf gets plain
-    /// `{:#?}`, so the width, fill, precision and hex flags of the caller's
-    /// format spec reach compact-mode leaves only.
+    /// Format the descriptor kind without traversing its shared type graph.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        DebugWriter::new(formatter)
-            .write(Step::Type(self))
-            .map(|_peak| ())
+        #[cfg(any(test, kani))]
+        {
+            return DebugWriter::new(formatter)
+                .write(Step::Type(self))
+                .map(|_peak| ());
+        }
+        #[cfg(not(any(test, kani)))]
+        {
+            let kind = match self {
+                Self::Boolean => "Boolean",
+                Self::Integer => "Integer",
+                Self::Int(_) => "Int",
+                Self::Rational(_) => "Rational",
+                Self::Decimal(_) => "Decimal",
+                Self::Float(_) => "Float",
+                Self::Quantity(_) => "Quantity",
+                Self::CarriedQuantity(_) => "CarriedQuantity",
+                Self::Text(_) => "Text",
+                Self::String => "String",
+                Self::Bytes => "Bytes",
+                Self::JsonObject => "JsonObject",
+                Self::ClockReference => "ClockReference",
+                Self::Uuid => "Uuid",
+                Self::Timestamp => "Timestamp",
+                Self::Enum(_) => "Enum",
+                Self::Option(_) => "Option",
+                Self::Composite(_) => "Composite",
+                Self::Collection(_) => "Collection",
+                Self::Map(_) => "Map",
+                Self::BoundedQuantity(_) => "BoundedQuantity",
+                Self::Reference(_) => "Reference",
+                Self::Population(_) => "Population",
+            };
+            formatter.debug_tuple("ValueType").field(&kind).finish()
+        }
     }
 }
 

@@ -270,9 +270,19 @@ impl Drop for UnionValue {
 
 impl fmt::Debug for UnionValue {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        DebugWriter::new(formatter)
-            .write(Step::Union(self))
-            .map(|_peak| ())
+        #[cfg(any(test, kani))]
+        {
+            return DebugWriter::new(formatter)
+                .write(Step::Union(self))
+                .map(|_peak| ());
+        }
+        #[cfg(not(any(test, kani)))]
+        {
+            formatter
+                .debug_struct("UnionValue")
+                .field("payload_count", &self.payload.len())
+                .finish()
+        }
     }
 }
 
@@ -1667,15 +1677,42 @@ pub(crate) fn value_arc_funded<T: FramedValue, E>(
 }
 
 impl fmt::Debug for Value {
-    /// Prints what `#[derive(Debug)]` printed, in compact and alternate
-    /// mode, from a worklist instead of recursion. Leaves (scalars, types,
-    /// counts) print through their own `Debug`. In alternate mode a leaf
-    /// gets plain `{:#?}`, so the width, fill, precision and hex flags of
-    /// the caller's format spec reach compact-mode leaves only.
+    /// Format a compact diagnostic without traversing the retained value graph.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        DebugWriter::new(formatter)
-            .write(Step::Value(self))
-            .map(|_peak| ())
+        #[cfg(any(test, kani))]
+        {
+            return DebugWriter::new(formatter)
+                .write(Step::Value(self))
+                .map(|_peak| ());
+        }
+        #[cfg(not(any(test, kani)))]
+        {
+            let kind = match self {
+                Self::UnavailableSequenceOccurrence => "UnavailableSequenceOccurrence",
+                Self::Boolean(_) => "Boolean",
+                Self::Integer(_) => "Integer",
+                Self::Rational(_) => "Rational",
+                Self::Decimal(_) => "Decimal",
+                Self::Float(_) => "Float",
+                Self::Quantity(_) => "Quantity",
+                Self::Text(_) => "Text",
+                Self::String(_) => "String",
+                Self::Bytes(_) => "Bytes",
+                Self::JsonObject(_) => "JsonObject",
+                Self::ClockReference(_) => "ClockReference",
+                Self::Uuid(_) => "Uuid",
+                Self::Timestamp(_) => "Timestamp",
+                Self::Enum(_) => "Enum",
+                Self::Population(_) => "Population",
+                Self::Option(_) => "Option",
+                Self::Composite(_) => "Composite",
+                Self::Union(_) => "Union",
+                Self::Collection(_) => "Collection",
+                Self::Map(_) => "Map",
+                Self::Reference(_) => "Reference",
+            };
+            formatter.debug_tuple("Value").field(&kind).finish()
+        }
     }
 }
 
@@ -3058,24 +3095,44 @@ impl core::hash::Hash for EnumShape {
 impl fmt::Debug for OptionValue {
     #[implements("FR-262-AC-2")]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("OptionValue")
-            .field("payload_type", &self.payload_type)
-            .field("payload", &self.payload)
-            .field("occ", &self.occ)
-            .finish()
+        #[cfg(any(test, kani))]
+        {
+            return formatter
+                .debug_struct("OptionValue")
+                .field("payload_type", &self.payload_type)
+                .field("payload", &self.payload)
+                .field("occ", &self.occ)
+                .finish();
+        }
+        #[cfg(not(any(test, kani)))]
+        {
+            formatter
+                .debug_struct("OptionValue")
+                .field("present", &self.payload.is_some())
+                .finish()
+        }
     }
 }
 
 impl fmt::Debug for CompositeValue {
     #[implements("FR-262-AC-2")]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("CompositeValue")
-            .field("declaration", &self.declaration)
-            .field("slots", &self.slots)
-            .field("occ", &self.occ)
-            .finish()
+        #[cfg(any(test, kani))]
+        {
+            return formatter
+                .debug_struct("CompositeValue")
+                .field("declaration", &self.declaration)
+                .field("slots", &self.slots)
+                .field("occ", &self.occ)
+                .finish();
+        }
+        #[cfg(not(any(test, kani)))]
+        {
+            formatter
+                .debug_struct("CompositeValue")
+                .field("slot_count", &self.slots.len())
+                .finish()
+        }
     }
 }
 

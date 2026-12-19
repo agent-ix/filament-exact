@@ -151,7 +151,7 @@ fn recording(limits: ValueLimits) -> Bounds {
 
 fn read_out(outcome: Outcome<filament_exact::NativeDecimalResult>) -> Outcome<DecimalResult> {
     match outcome {
-        Outcome::Completed(result) => Outcome::Completed(result.to_decimal_result()),
+        Outcome::Completed(result) => Outcome::Completed(result.to_decimal_result_fixture()),
         Outcome::Stopped(filament_exact::Stop::Semantic(
             filament_exact::SemanticStop::Undefined(reason),
         )) => Outcome::Stopped(filament_exact::Stop::Semantic(
@@ -174,7 +174,9 @@ fn native_on(t: Ty, op: Op, meter: &mut Bounds) -> Result<Res, NativeDecimalCapa
     }
     let admitted = native.admit(native_op(op).unwrap())?;
     Ok(Res::Arith(read_out(evaluate_native_decimal(
-        admitted, meter,
+        admitted,
+        meter,
+        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
     ))))
 }
 
@@ -407,9 +409,13 @@ fn loss_of(t: Ty, op: Op) -> (i128, i128, u64, u64, (i128, u32), M) {
     let native = native_ty(t);
     let admitted = native.admit(native_op(op).unwrap()).unwrap();
     let mut meter = Bounds::new(limits_of(u64::MAX), filament_exact::Cancel::new());
-    let result = evaluate_native_decimal(admitted, &mut meter)
-        .completed()
-        .unwrap();
+    let result = evaluate_native_decimal(
+        admitted,
+        &mut meter,
+        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+    )
+    .completed()
+    .unwrap();
     let loss = result.loss().expect("a rounding step");
     (
         loss.numerator(),

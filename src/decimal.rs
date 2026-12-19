@@ -1,36 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! QSpec-FR-140 exact decimals: coefficient/scale values, the six rounding spellings,
-//! canonical-rational loss records and metered evaluation.
+//! canonical-rational loss records and bounded evaluation.
 //!
 //! Every intermediate is an exact integer or reduced rational; no binary
 //! floating-point value exists anywhere on this path.
 //!
-//! [`DecimalType::placement`], [`Placement::materialize`], [`Placed::admit`]
-//! and [`Admitted`] place an exact rational at a decimal target's scale for a
-//! caller that meters the placement itself, such as a unit
-//! conversion into a `Decimal` or integer target, which charges
-//! `unit.target-domain` rather than any `decimal.*` point. Like
-//! [`sbits`] and [`sdigits`], they are unmetered exact arithmetic, so the
-//! caller charges or bounds the sizes before [`Placement::materialize`]. Each
-//! state carries the target it was placed for, and only an [`Admitted`]
-//! value, one that passed that target's membership, can be retained:
+//! Evaluation materializes and admits the placed result under its declared target.
+//! The placement typestate is internal; public callers obtain the completed
+//! decimal and optional loss through bounded `evaluate_decimal`.
 //!
-//! ```compile_fail,E0599
-//! # use filament_exact::{DecimalType, Integer, Rational, RoundingMode};
-//! let target = DecimalType::new(Integer::zero(), Integer::from(100_i64), 0, 2, RoundingMode::Exact).unwrap();
-//! let placed = target.placement(&Rational::from_integer(Integer::one())).unwrap().materialize().unwrap();
-//! let _ = placed.retain(); // `retain` exists only after `admit`
 //! ```
-//!
-//! and an admitted value is retained at its own target, never another's:
-//!
-//! ```compile_fail,E0061
-//! # use filament_exact::{DecimalType, Integer, Rational, RoundingMode};
-//! let wide = DecimalType::new(Integer::zero(), Integer::from(100_000_i64), 0, 5, RoundingMode::Exact).unwrap();
-//! let narrow = DecimalType::new(Integer::zero(), Integer::from(100_i64), 0, 2, RoundingMode::Exact).unwrap();
-//! let one = Rational::from_integer(Integer::one());
-//! let admitted = wide.placement(&one).unwrap().materialize().unwrap().admit().unwrap();
-//! let _ = admitted.retain(&narrow);
+//! use filament_exact::{Bounds, Cancel, Decimal, DecimalOperation, DecimalType, Integer, RoundingMode, StorageBudget, StorageClass, ValueLimits, evaluate_decimal};
+//! let bounds = Bounds::new(ValueLimits { integer_bits:128, decimal_digits:40, scale_expansion:40, text_input_bytes:128, text_scalars:128, normalized_scalars:128, unit_edges:128, value_occurrences:128 }, Cancel::new());
+//! let storage = StorageBudget::new(StorageClass::Workspace, 4096);
+//! let target = DecimalType::from_bounds(Integer::zero(), Integer::from(1000_i64), 0, 2, RoundingMode::Exact, &bounds, &storage).unwrap().unwrap();
+//! let one = Decimal::from_coefficient(Integer::one(), 0, &bounds, &storage).unwrap();
+//! let result = evaluate_decimal(DecimalOperation::Add(&one, &one), &target, &bounds, &storage).completed().unwrap();
+//! assert_eq!(result.value().representation().coefficient(), &Integer::from(200_i64));
 //! ```
 
 #[cfg(test)]
@@ -698,6 +684,23 @@ impl DecimalType {
         crate::value_funding::permitting(|funding| {
             Self::new_funded(lower, upper, min_scale, max_scale, rounding, funding)
         })
+    }
+
+    /// Retain the ordered fixed-width components already certified by NativeDecimalType.
+    pub(crate) fn from_native_components(
+        lower: i128,
+        upper: i128,
+        min_scale: u32,
+        max_scale: u32,
+        rounding: RoundingMode,
+    ) -> Self {
+        Self {
+            lower: Integer::from(lower),
+            upper: Integer::from(upper),
+            min_scale,
+            max_scale,
+            rounding,
+        }
     }
 
     /// Check the type endpoints before comparing their exact magnitudes.

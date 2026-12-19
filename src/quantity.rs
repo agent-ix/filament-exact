@@ -115,7 +115,7 @@ impl QuantityResultInterval {
 
 /// Check an already converted quantity against its bounded result target.
 ///
-/// The caller owns the diagnostic locus. Both exact comparisons are charged
+/// The caller owns the diagnostic locus. Both exact comparisons admit the numeric operands
 /// before cross multiplication. A quantity in another unit is ill-typed. A
 /// refusal carries the target, never the converted magnitude.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
@@ -137,27 +137,33 @@ fn admit_result_funded<E>(
     bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Result<Outcome<Quantity>, IllTyped>, crate::OperationError<E>> {
-    if !result.unit.equal_funded(&target.unit, funding)? {
-        return Ok(Err(IllTyped {
-            cause: IllTypedCause::DistinctUnits,
-        }));
+    let admission =
+        (|| -> Result<Result<Quantity, IllTyped>, crate::scalar_funding::Failure<E>> {
+            result.unit.admit_bounds(bounds)?;
+            target.unit.admit_bounds(bounds)?;
+            if !result.unit.equal_funded(&target.unit, funding)? {
+                return Ok(Err(IllTyped {
+                    cause: IllTypedCause::DistinctUnits,
+                }));
+            }
+            let below =
+                order_rationals_funded(&result.magnitude, &target.min, bounds, funding)?.is_lt();
+            let above =
+                order_rationals_funded(&result.magnitude, &target.max, bounds, funding)?.is_gt();
+            if below || above {
+                let target = target.copy_funded(funding)?;
+                let target = funding.boxed(target)?;
+                return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                    Refusal::BoundedQuantityOutOfDomain { target },
+                ))
+                .into());
+            }
+            Ok(Ok(result))
+        })();
+    match crate::scalar_funding::finish(admission)? {
+        Outcome::Completed(value) => Ok(value.map(Outcome::Completed)),
+        Outcome::Stopped(stop) => Ok(Ok(Outcome::Stopped(stop))),
     }
-    let admission = (|| -> Result<Quantity, crate::scalar_funding::Failure<E>> {
-        let below =
-            order_rationals_funded(&result.magnitude, &target.min, bounds, funding)?.is_lt();
-        let above =
-            order_rationals_funded(&result.magnitude, &target.max, bounds, funding)?.is_gt();
-        if below || above {
-            let target = target.copy_funded(funding)?;
-            let target = funding.boxed(target)?;
-            return Err(Stop::Semantic(crate::SemanticStop::Refused(
-                Refusal::BoundedQuantityOutOfDomain { target },
-            ))
-            .into());
-        }
-        Ok(result)
-    })();
-    crate::scalar_funding::finish(admission).map(Ok)
 }
 
 /// The bounded scalar representation carried by a quantity type.
@@ -432,18 +438,8 @@ impl BoundedQuantityType {
     }
 }
 
-fn same_unit(left: &Quantity, right: &Quantity) -> Result<(), IllTyped> {
-    if left.unit == right.unit {
-        Ok(())
-    } else {
-        Err(IllTyped {
-            cause: IllTypedCause::DistinctUnits,
-        })
-    }
-}
-
 /// Add or subtract two quantities in the same unit. Operands in different
-/// units are ill-typed and consume nothing.
+/// units are ill-typed. Unit comparison observes the shared cancellation and bounds.
 pub fn evaluate_quantity_arithmetic(
     operation: QuantityArithmetic<'_>,
     bounds: &Bounds,
@@ -453,7 +449,22 @@ pub fn evaluate_quantity_arithmetic(
         QuantityArithmetic::Add(left, right) => (left, right, true),
         QuantityArithmetic::Subtract(left, right) => (left, right, false),
     };
-    same_unit(left, right)?;
+    let same = crate::value_funding::bounded(bounds, storage, |funding| {
+        crate::scalar_funding::split((|| {
+            left.unit.admit_bounds(bounds)?;
+            right.unit.admit_bounds(bounds)?;
+            Ok(left.unit.equal_funded(&right.unit, funding)?)
+        })())
+    });
+    match same {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(IllTyped {
+                cause: IllTypedCause::DistinctUnits,
+            })
+        }
+        Err(stop) => return Ok(Outcome::Stopped(stop)),
+    }
     let arithmetic = if add {
         RationalArithmetic::Add(&left.magnitude, &right.magnitude)
     } else {
@@ -494,6 +505,8 @@ pub fn compare_quantity(
 ) -> Result<Outcome<bool>, IllTyped> {
     crate::value_funding::bounded(bounds, storage, |funding| {
         let result = (|| {
+            left.unit.admit_bounds(bounds)?;
+            right.unit.admit_bounds(bounds)?;
             if !left.unit.equal_funded(&right.unit, funding)? {
                 return Ok(Err(IllTyped {
                     cause: IllTypedCause::DistinctUnits,

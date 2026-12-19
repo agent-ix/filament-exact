@@ -446,31 +446,35 @@ pub struct AdmittedNativeIntegerNonDivision(AdmittedNativeIntegerOperation);
 pub fn evaluate_native_integer_non_division(
     operation: AdmittedNativeIntegerNonDivision,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Outcome<NativeInteger> {
-    Outcome::from_stop(native_non_division(operation.0, bounds))
+    Outcome::from_stop(native_non_division(operation.0, bounds, storage))
 }
 
 /// Evaluate an admitted native integer operation using bounded failure precedence.
 pub fn evaluate_native_integer_arithmetic(
     operation: AdmittedNativeIntegerOperation,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Outcome<NativeInteger> {
-    Outcome::from_stop(native_arithmetic(operation, bounds))
+    Outcome::from_stop(native_arithmetic(operation, bounds, storage))
 }
 
 fn native_arithmetic(
     operation: AdmittedNativeIntegerOperation,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Result<NativeInteger, Stop> {
-    if let Some(division) = plan_division(operation, bounds) {
+    if let Some(division) = plan_division(operation, bounds, storage) {
         return division;
     }
-    native_non_division(operation, bounds)
+    native_non_division(operation, bounds, storage)
 }
 
 fn native_non_division(
     operation: AdmittedNativeIntegerOperation,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Result<NativeInteger, Stop> {
     admit_arithmetic_prefix(operation.plan.operation.kind(), operation.operands, bounds)?;
     finish_arithmetic(
@@ -478,6 +482,7 @@ fn native_non_division(
         operation.plan.capacity,
         operation.plan.result_domain,
         bounds,
+        storage,
     )
 }
 
@@ -488,6 +493,7 @@ fn native_non_division(
 fn plan_division(
     operation: AdmittedNativeIntegerOperation,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Option<Result<NativeInteger, Stop>> {
     let NativeIntegerOperands::Binary { left, right } = operation.operands else {
         return None;
@@ -510,6 +516,7 @@ fn plan_division(
             right,
             operation.plan.result_domain,
             bounds,
+            storage,
         )
         .and_then(|value| {
             if operation.plan.capacity.contains(value) {
@@ -552,6 +559,7 @@ fn finish_arithmetic(
     capacity: NativeIntegerInterval,
     result_domain: Option<NativeIntegerInterval>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Result<NativeInteger, Stop> {
     let result = calculated
         .filter(|value| capacity.contains(*value))
@@ -564,7 +572,7 @@ fn finish_arithmetic(
     if let Some(domain) = result_domain.filter(|domain| !domain.contains(result)) {
         return Err(Stop::Semantic(crate::SemanticStop::Refused(
             Refusal::IntegerOutOfDomain {
-                target: crate::StorageBox::new(domain.to_integer_interval()),
+                target: crate::StorageBox::admitted(domain.to_integer_interval(), bounds, storage)?,
             },
         )));
     }
@@ -593,6 +601,7 @@ pub fn evaluate_native_integer_multiply_i64(
     right: NativeInteger,
     result_domain: Option<NativeIntegerInterval>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Result<Outcome<NativeInteger>, NativeIntegerAdmissionError> {
     let check = |value: NativeInteger, operand| {
         if I64_RANGE.contains(value) {
@@ -617,7 +626,7 @@ pub fn evaluate_native_integer_multiply_i64(
             NativeIntegerOperands::Binary { left, right },
             bounds,
         )
-        .and_then(|()| finish_arithmetic(Some(product), I64_RANGE, result_domain, bounds)),
+        .and_then(|()| finish_arithmetic(Some(product), I64_RANGE, result_domain, bounds, storage)),
     ))
 }
 
@@ -717,9 +726,10 @@ pub fn evaluate_native_integer_division(
     divisor: NativeInteger,
     domain: Option<NativeIntegerInterval>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Outcome<NativeInteger> {
     Outcome::from_stop(native_division(
-        false, profile, member, dividend, divisor, domain, bounds,
+        false, profile, member, dividend, divisor, domain, bounds, storage,
     ))
 }
 
@@ -730,6 +740,7 @@ pub fn evaluate_native_integer_modulo(
     divisor: NativeInteger,
     domain: Option<NativeIntegerInterval>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Outcome<NativeInteger> {
     Outcome::from_stop(native_division(
         true,
@@ -739,6 +750,7 @@ pub fn evaluate_native_integer_modulo(
         divisor,
         domain,
         bounds,
+        storage,
     ))
 }
 
@@ -750,6 +762,7 @@ fn native_division(
     divisor: NativeInteger,
     domain: Option<NativeIntegerInterval>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Result<NativeInteger, Stop> {
     let bits = native_division_bits(dividend, divisor);
     division::admit_operands(bits, bounds)?;

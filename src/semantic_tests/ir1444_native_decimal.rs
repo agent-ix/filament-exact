@@ -269,7 +269,7 @@ fn read_out_and_owner_differential() {
                 assert_eq!(refusal, Refusal::OutsideCarrierDomain);
             }
             if let Ok(carried) = built {
-                let read = carried.to_decimal();
+                let read = carried.to_decimal_fixture();
                 assert_eq!(
                     read.representation(),
                     &DecimalRepresentation::new(Integer::from(i128::from(c)), scale)

@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Exercise diagnostic and hash traits against the production library build.
+
+use filament_exact::{
+    Bounds, Cancel, Integer, StorageBudget, StorageClass, Value, ValueLimits, ValueType,
+};
+use ix_trace_rs::trace;
+use std::{
+    collections::hash_map::DefaultHasher,
+    fmt::{self, Write},
+    hash::{Hash, Hasher},
+};
+
+struct Sink(usize);
+impl fmt::Write for Sink {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.0 += text.len();
+        Ok(())
+    }
+}
+
+fn bounds() -> Bounds {
+    Bounds::new(
+        ValueLimits {
+            integer_bits: 4096,
+            decimal_digits: 1024,
+            scale_expansion: 1024,
+            text_input_bytes: 4096,
+            text_scalars: 4096,
+            normalized_scalars: 4096,
+            unit_edges: 4096,
+            value_occurrences: 4096,
+        },
+        Cancel::new(),
+    )
+}
+
+fn hash(value: &Integer) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+#[test]
+#[trace("FR-371-AC-2", "FR-418-AC-2")]
+fn production_host_diagnostics_and_integer_hash_do_not_allocate() {
+    let bounds = bounds();
+    let owner = StorageBudget::new(StorageClass::Workspace, 1 << 22);
+    let small64 = Integer::from(-42_i64);
+    let small128 = Integer::from(-42_i128);
+    let parsed = Integer::parse_canonical("-42", &bounds, &owner).unwrap();
+    let large = Integer::parse_canonical(&("9".repeat(120)), &bounds, &owner).unwrap();
+    let large_copy = large.checked_copy(&bounds, &owner).unwrap();
+    let mut ty = ValueType::Integer;
+    for _ in 0..1024 {
+        ty = ValueType::option(ty, &bounds, &owner).unwrap();
+    }
+    let value = Value::Bytes(vec![0; 4096]);
+    let mut sink = Sink(0);
+    let counts = allocation_counter::measure(|| {
+        assert_eq!(hash(&small64), hash(&small128));
+        assert_eq!(hash(&small128), hash(&parsed));
+        assert_eq!(hash(&large), hash(&large_copy));
+        write!(&mut sink, "{small64:?}{large:?}{ty:#?}{value:#?}").unwrap();
+    });
+    assert_eq!(counts.count_total, 0);
+    assert!(sink.0 < 256);
+}

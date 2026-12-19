@@ -52,7 +52,7 @@ test:
 # The exhaustive pair sweep of FR-401-AC-8; not part of `make ci`.
 .PHONY: test-exhaustive
 test-exhaustive:
-	$(CARGO) test --release --test ir1501_normalize -- --ignored
+	$(CARGO) test --release --lib semantic_tests::ir1501_normalize -- --ignored
 
 # `filament-exact` is `#![no_std]` + `alloc`, with every dependency's default
 # features off, so it builds for a bare-metal target.

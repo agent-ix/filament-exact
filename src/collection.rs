@@ -2017,22 +2017,42 @@ mod float_membership_tests {
 
 impl core::fmt::Debug for MapValue {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter
-            .debug_struct("MapValue")
-            .field("map_type", &self.map_type)
-            .field("entries", &self.entries)
-            .field("occ", &self.occ)
-            .finish()
+        #[cfg(any(test, kani))]
+        {
+            return formatter
+                .debug_struct("MapValue")
+                .field("map_type", &self.map_type)
+                .field("entries", &self.entries)
+                .field("occ", &self.occ)
+                .finish();
+        }
+        #[cfg(not(any(test, kani)))]
+        {
+            formatter
+                .debug_struct("MapValue")
+                .field("entry_count", &self.entries.len())
+                .finish()
+        }
     }
 }
 
 impl core::fmt::Debug for CollectionValue {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter
-            .debug_struct("CollectionValue")
-            .field("collection_type", &self.collection_type)
-            .field("elements", &self.elements)
-            .field("occ", &self.occ)
-            .finish()
+        #[cfg(any(test, kani))]
+        {
+            return formatter
+                .debug_struct("CollectionValue")
+                .field("collection_type", &self.collection_type)
+                .field("elements", &self.elements)
+                .field("occ", &self.occ)
+                .finish();
+        }
+        #[cfg(not(any(test, kani)))]
+        {
+            formatter
+                .debug_struct("CollectionValue")
+                .field("element_count", &self.elements.len())
+                .finish()
+        }
     }
 }

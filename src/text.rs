@@ -795,20 +795,22 @@ fn compare_text_funded<E>(
     bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Result<Outcome<bool>, IllTyped>, crate::OperationError<E>> {
-    funding.poll()?;
     let profile = left.text_type.profile;
     if profile != right.text_type.profile {
         return Ok(Err(IllTyped {
             cause: IllTypedCause::DistinctTextProfiles,
         }));
     }
-    crate::scalar_funding::finish(compare(
-        operator,
-        profile,
-        [&left.payload, &right.payload],
-        bounds,
-        funding,
-    ))
+    crate::scalar_funding::finish((|| {
+        funding.poll()?;
+        compare(
+            operator,
+            profile,
+            [&left.payload, &right.payload],
+            bounds,
+            funding,
+        )
+    })())
     .map(Ok)
 }
 

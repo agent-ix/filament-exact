@@ -170,6 +170,26 @@ impl<T> StorageBox<T> {
             .map(|(layout, _)| layout.pad_to_align().size())
     }
 
+    /// Admit one shared immutable payload before its allocation.
+    pub(crate) fn admitted(
+        value: T,
+        bounds: &crate::Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, Stop> {
+        bounds.poll()?;
+        let bytes = Self::allocation_bytes().map_err(|_| {
+            Stop::Physical(PhysicalStop::Capacity {
+                requested: Needed::Unrepresentable,
+            })
+        })?;
+        let lease = storage.reserve(crate::length_amount(bytes))?;
+        Self::try_new(value, Some(lease)).map_err(|_| {
+            Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: bytes,
+            })
+        })
+    }
+
     pub(crate) fn try_new(value: T, storage: Option<StorageLease>) -> Result<Self, ()> {
         triomphe::Arc::try_new(StorageBoxInner {
             value,

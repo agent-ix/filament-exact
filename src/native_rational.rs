@@ -121,9 +121,23 @@ impl NativeRational {
         }
     }
 
+    /// Materialize the admitted native fraction under the caller's bounded owner.
+    pub fn to_rational(
+        &self,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Rational, Stop> {
+        Rational::from_parts(
+            &Integer::from(self.numerator),
+            &Integer::from(self.denominator),
+            bounds,
+            storage,
+        )
+    }
+
     /// Read the value out as the owner's `Rational`. This allocates.
     #[cfg_attr(verus_keep_ghost, verus_verify(external))]
-    pub fn to_rational(&self) -> Rational {
+    pub(crate) fn to_rational_fixture(&self) -> Rational {
         Rational::new(
             Integer::from(self.numerator),
             Integer::from(self.denominator),

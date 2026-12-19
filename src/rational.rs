@@ -497,6 +497,7 @@ impl Rational {
     }
 }
 
+#[cfg(any(test, kani))]
 impl Ord for Rational {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> Ordering {
@@ -504,6 +505,7 @@ impl Ord for Rational {
     }
 }
 
+#[cfg(any(test, kani))]
 impl PartialOrd for Rational {
     #[implements("FR-418-AC-1")]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {

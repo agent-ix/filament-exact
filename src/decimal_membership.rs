@@ -53,7 +53,7 @@ impl DecimalType {
     /// before invoking this helper. It requests at most one `4L`-byte scratch
     /// allocation and performs at most `2(min(k,b)+2)L` limb steps for maximum
     /// magnitude bit length `b`, alignment shift `k` and `L = ceil(b / 32)`.
-    /// Neither operand is changed and no semantic charge is made. Cancellation
+    /// Neither operand is changed. Cancellation
     /// polls bound arithmetic response to one fixed-width limb step; allocation
     /// and release are indivisible allocator calls.
     pub fn try_contains(

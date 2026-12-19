@@ -98,7 +98,11 @@ mod golden {
         let ty =
             NativeDecimalType::new(-1000, 1000, 0, max_scale, RoundingMode::NearestEven).unwrap();
         case(name, limits(u64::MAX), |m| {
-            evaluate_native_decimal(ty.admit(operation).unwrap(), m)
+            evaluate_native_decimal(
+                ty.admit(operation).unwrap(),
+                m,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
         })
     }
 
@@ -117,7 +121,11 @@ mod golden {
             .admit(operands)
             .unwrap();
         case(name, limits(u64::MAX), |m| {
-            evaluate_native_integer_arithmetic(admitted, m)
+            evaluate_native_integer_arithmetic(
+                admitted,
+                m,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
         })
     }
 
@@ -340,6 +348,7 @@ mod golden {
                 NativeInteger::new(4),
                 None,
                 m,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
         }));
         grid.push(case("native-integer.order", limits(u64::MAX), |m| {

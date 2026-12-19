@@ -54,7 +54,7 @@ pub struct NativeFloat {
 }
 
 impl NativeFloat {
-    /// Build a carried float. Takes no `Bounds` and charges nothing.
+    /// Build a carried float from its fixed-width bit pattern.
     pub const fn new(width: IeeeWidth, bits: u64) -> Result<Self, NativeFloatRefusal> {
         match width {
             IeeeWidth::Binary32 if bits > u32::MAX as u64 => {

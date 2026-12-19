@@ -96,14 +96,16 @@ fn bounded() -> ValueLimits {
 }
 
 fn owner_outcome(ty: &NativeDecimalType, op: NativeDecimalOperation) -> Outcome<DecimalResult> {
-    let target = ty.to_decimal_type();
+    let target = ty.to_decimal_type_fixture();
     let operands = match op {
         NativeDecimalOperation::Add(a, b)
         | NativeDecimalOperation::Subtract(a, b)
         | NativeDecimalOperation::Multiply(a, b)
-        | NativeDecimalOperation::Divide(a, b) => (a.to_decimal(), Some(b.to_decimal())),
+        | NativeDecimalOperation::Divide(a, b) => {
+            (a.to_decimal_fixture(), Some(b.to_decimal_fixture()))
+        }
         NativeDecimalOperation::Negate(a) | NativeDecimalOperation::Round(a) => {
-            (a.to_decimal(), None)
+            (a.to_decimal_fixture(), None)
         }
     };
     let (first, second) = (&operands.0, operands.1.as_ref());
@@ -183,7 +185,7 @@ fn bind(ty: &NativeDecimalType, op: NativeDecimalOperation) -> bool {
             assert_eq!(
                 owner,
                 Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
-                    ty.to_decimal_type().inexact()
+                    ty.to_decimal_type_fixture().inexact()
                 )))
             );
         }

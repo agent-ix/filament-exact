@@ -100,7 +100,11 @@ fn arithmetic(
     let admitted = plan.admit(args).unwrap().into_non_division().unwrap();
     check(
         public,
-        evaluate_native_integer_non_division(admitted, &mut meter()),
+        evaluate_native_integer_non_division(
+            admitted,
+            &mut meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        ),
         target,
     );
 }
@@ -247,7 +251,13 @@ bridge!(
             &mut meter(),
             &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
         );
-        let native = evaluate_native_integer_multiply_i64(x, y, target, &mut meter());
+        let native = evaluate_native_integer_multiply_i64(
+            x,
+            y,
+            target,
+            &mut meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        );
         let call = FIRST.get().unwrap();
         assert!(call.repeated && call.args == (x.value(), y.value()));
         // Outside the row's image there is no native evaluation. Codegen must
@@ -313,8 +323,22 @@ fn division(member: Option<DivisionMember>) {
         ),
     });
     let native = ManuallyDrop::new(match member {
-        Some(m) => evaluate_native_integer_division(profile, m, x, y, target, &mut meter()),
-        None => evaluate_native_integer_modulo(x, y, target, &mut meter()),
+        Some(m) => evaluate_native_integer_division(
+            profile,
+            m,
+            x,
+            y,
+            target,
+            &mut meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        ),
+        None => evaluate_native_integer_modulo(
+            x,
+            y,
+            target,
+            &mut meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        ),
     });
     if y.value() == 0 {
         assert!(FIRST.get().is_none());

@@ -269,7 +269,7 @@ pub const fn unwind_bound<const N: usize, const D: usize, const R: usize>() -> u
 /// scalars of intermediate form. Bytes of `output` past the returned size
 /// are left as they were.
 #[implements("FR-401-AC-1", "FR-401-AC-2", "FR-401-AC-3", "FR-401-AC-7")]
-pub fn normalize_text<const N: usize, const D: usize, const R: usize>(
+pub(crate) fn normalize_text<const N: usize, const D: usize, const R: usize>(
     form: NormalizationForm,
     payload: &[u8; N],
     len: usize,
