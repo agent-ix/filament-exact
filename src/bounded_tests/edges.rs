@@ -503,3 +503,64 @@ fn one_occurrence_type_graph_admits_exact_live_peak() {
     assert_eq!(exact.live(), 0);
     assert_eq!(over.live(), 0);
 }
+
+#[test]
+#[trace("FR-418-AC-15", "FR-359-AC-2")]
+fn deferred_composite_storage_and_operand_admission() {
+    use alloc::boxed::Box;
+    use core::cell::Cell;
+    let calls = Cell::new(0);
+    let expression = || {
+        let closure: crate::Deferred<'_> = Box::new(|_| {
+            calls.set(calls.get() + 1);
+            Outcome::Completed(value(8))
+        });
+        closure
+    };
+    let shape = [ValueType::Integer];
+    let declaration = crate::NodeKey::fixture(73);
+    let configured = bounded(ValueLimits {
+        integer_bits: 3,
+        ..limits()
+    });
+    let zero = StorageBudget::new(StorageClass::Workspace, 0);
+    assert!(matches!(
+        crate::evaluate_tuple(
+            &shape,
+            declaration.clone(),
+            vec![expression()],
+            &configured,
+            &zero
+        ),
+        Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+    ));
+    assert_eq!(calls.get(), 0);
+    let owner = storage();
+    assert!(matches!(
+        crate::evaluate_tuple(
+            &shape,
+            declaration.clone(),
+            vec![expression()],
+            &configured,
+            &owner
+        ),
+        Outcome::Stopped(Stop::ValueLimit {
+            limit: LimitKind::IntegerBits,
+            bound: 3,
+            needed: Needed::Exact(4)
+        })
+    ));
+    assert_eq!(calls.get(), 1);
+    assert_eq!(owner.live(), 0);
+    let exact = bounded(ValueLimits {
+        integer_bits: 4,
+        value_occurrences: 2,
+        ..limits()
+    });
+    let tuple = crate::evaluate_tuple(&shape, declaration, vec![expression()], &exact, &owner)
+        .completed()
+        .unwrap();
+    assert!(owner.live() >= core::mem::size_of::<crate::FieldValue>() as u64);
+    drop(tuple);
+    assert_eq!(owner.live(), 0);
+}

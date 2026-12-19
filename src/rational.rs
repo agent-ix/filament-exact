@@ -130,7 +130,6 @@ impl Rational {
         "FR-416-AC-2",
         "FR-416-AC-3",
         "FR-416-AC-4",
-        "FR-416-AC-5",
         "FR-418-AC-2",
         "FR-418-AC-9"
     )]

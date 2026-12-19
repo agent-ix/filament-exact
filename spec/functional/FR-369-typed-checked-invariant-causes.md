@@ -225,7 +225,7 @@ It neither implements CG's planned producer nor credits its execution or
 storage-failure evidence. IR-709 owns those controls after IR-595.
 The kernel carrier and kernel producer tests exist. `src/outcome.rs` exports
 the thirty-one-cause enum without either `CallDepthExceeded` or the retired
-placeholder variant. `tests/checked_invariant.rs` matches the complete carrier
+placeholder variant. `src/semantic_tests/checked_invariant.rs` matches the complete carrier
 and rejects both removed constructors through the Rust compiler. The RT FR-273
 explicit-frame/work-fuel cutover must remove its depth-stop producers before
 it pins this kernel API. IR-712 owns QSV producers, IR-709 owns CG producers

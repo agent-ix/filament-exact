@@ -8,11 +8,11 @@ use std::cmp::Ordering;
 use std::prelude::v1::*;
 
 use filament_exact::{
-    compare_keys, evaluate_union, form, from_admitted_slots, plan_equality, planned_equality,
-    union, Bounds, CheckedInvariantCause, CollectionKind, CollectionType, Component,
-    ConstructionCause, ConstructionRefusal, Deferred, EffectiveId, FieldValue, Integer, NodeKey,
-    ObjectId, ObjectReference, OptionValue, OriginalDeclarationKey, Outcome, PathSegment, Refusal,
-    UnionMember, UnionValue, UniverseId, Value, ValueLimits, ValueType,
+    compare_keys, evaluate_union_fixture, form, from_admitted_slots, plan_equality,
+    planned_equality, union, Bounds, CheckedInvariantCause, CollectionKind, CollectionType,
+    Component, ConstructionCause, ConstructionRefusal, Deferred, EffectiveId, FieldValue, Integer,
+    NodeKey, ObjectId, ObjectReference, OptionValue, OriginalDeclarationKey, Outcome, PathSegment,
+    Refusal, UnionMember, UnionValue, UniverseId, Value, ValueLimits, ValueType,
 };
 use ix_trace_rs::trace;
 
@@ -335,7 +335,7 @@ fn admitted_union_keeps_a_descendant_payload_and_exact_paths_refuse_it() {
     let deferred = |value: Value| -> Vec<Deferred<'static>> {
         vec![Box::new(move |_| Outcome::Completed(value))]
     };
-    let refused = evaluate_union(&shape, member("Held"), deferred(c100()), &mut meter());
+    let refused = evaluate_union_fixture(&shape, member("Held"), deferred(c100()), &mut meter());
     assert!(matches!(
         refused,
         Ok(Outcome::Stopped(filament_exact::Stop::Semantic(
@@ -345,7 +345,7 @@ fn admitted_union_keeps_a_descendant_payload_and_exact_paths_refuse_it() {
         )))
     ));
     assert!(matches!(
-        evaluate_union(&shape, member("Held"), deferred(p100()), &mut meter()),
+        evaluate_union_fixture(&shape, member("Held"), deferred(p100()), &mut meter()),
         Ok(Outcome::Completed(_))
     ));
 }

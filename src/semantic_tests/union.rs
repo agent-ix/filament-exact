@@ -8,7 +8,7 @@ use std::fmt::{self, Write};
 use std::prelude::v1::*;
 
 use filament_exact::{
-    compare_keys, evaluate_union, form_collection, form_grouped, from_admitted_slots,
+    compare_keys, evaluate_union_fixture, form_collection, form_grouped, from_admitted_slots,
     plan_equality, planned_equality, union, Bounds, CheckedInvariantCause, CollectionKind,
     CollectionType, Component, ConstructionCause, ConstructionRefusal, Deferred, EnumMember,
     FieldValue, IeeeValue, Integer, LimitKind, NodeKey, OptionValue, Outcome, PathSegment, Refusal,
@@ -473,7 +473,7 @@ fn evaluated_union_preserves_deferred_fault_and_first_stop() {
     ];
     let mut stopped_meter = meter();
     assert!(matches!(
-        evaluate_union(
+        evaluate_union_fixture(
             &[ValueType::Integer, ValueType::Integer],
             fixture("Rect"),
             payload,
@@ -488,7 +488,7 @@ fn evaluated_union_preserves_deferred_fault_and_first_stop() {
 
     let payload: Vec<Deferred<'_>> = vec![Box::new(|_| Outcome::Completed(Value::Boolean(true)))];
     assert!(matches!(
-        evaluate_union(&[ValueType::Integer], circle(), payload, &mut meter()).unwrap(),
+        evaluate_union_fixture(&[ValueType::Integer], circle(), payload, &mut meter()).unwrap(),
         Outcome::Stopped(filament_exact::Stop::Semantic(
             filament_exact::SemanticStop::Refused(Refusal::CheckedInvariant {
                 cause: CheckedInvariantCause::DeferredResultNotAdmitted

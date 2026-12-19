@@ -78,7 +78,7 @@ A generated harness for `a + b` over two `float32` operands calls `kani::any::<u
 | ID | Criteria | Verification |
 | --- | --- | --- |
 | FR-405-AC-1 | The carrier is `Copy`, has no drop glue and holds no owner `Integer`, `Rational`, `IeeeValue` or heap type, and the conversions to and from `IeeeValue` round-trip every boundary pattern. | Test (TC-953) |
-| FR-405-AC-2 | The constructor refuses a `Binary32` pattern above `u32::MAX` (for example `1 << 32`) with `OutsideCarrierDomain`, never masks it to `0`, takes no `Meter` (a coercion to a `Meter`-free signature compiles) and charges nothing; `0.0` and `-0.0`, and two NaN payloads, are unequal under structural equality. | Test (TC-953) |
+| FR-405-AC-2 | The fixed native constructor refuses a Binary32 pattern above u32::MAX with OutsideCarrierDomain, preserving the pattern instead of masking. Signed zero and NaN payload structural equality preserve bit identity. | Test (TC-953) |
 | FR-405-AC-3 | Native IEEE evaluation supports exactly Negate, Add, Subtract, Multiply, Divide, SquareRoot and FusedMultiplyAdd, and comparison NumericEqual, TotalOrder and BitIdentical. Cross-width calls are ill-typed before evaluation. | Test (TC-953) |
 | FR-405-AC-4 | For each of the five rounding modes and `Exact`, the native result bits equal the owner's on the tie and one-ulp-off-tie operands of each mode, including the overflow result of each mode (infinity or the largest finite), the exact-zero sum sign, and subnormal results; the `Exact` refusal carries only the would-be flags and no bits. | Test (TC-953) |
 | FR-405-AC-5 | The flag set equals the owner's on the boundary grid, including `invalid` from a NaN-producing operation, `divide_by_zero` from a finite nonzero over zero, `overflow`, `underflow` and `inexact`; and the NaN result equals the owner's in sign, quietness and payload. | Test (TC-953) |
@@ -98,7 +98,7 @@ A generated harness for `a + b` over two `float32` operands calls `kani::any::<u
 
 ## Status
 
-Implemented (IR-1446): `src/native_float.rs` (carrier, `evaluate_native_float`, `compare_native_float`), harnesses in `src/native_float/kani_proofs.rs`, tests in `tests/ir1446_native_float.rs`, the host mutants in `scripts/ir1446_native_float_mutants.py` and the harness mutants in `scripts/ir1446_native_float_kani_mutants.py`. Not Done: the table rows below are for IR-1526 (the owner of the refusal seam and of the Kani tractability table) to load, and Behavior 15 is met in this repository by TC-953's evidence record. The verdict or table row per operation and width (TC-953's evidence record has the time, peak memory and harness id of each of the 44 harnesses, three per rounding operation and one per other operation):
+Implemented (IR-1446): `src/native_float.rs` (carrier, `evaluate_native_float`, `compare_native_float`), harnesses in `src/native_float/kani_proofs.rs`, tests in `src/semantic_tests/ir1446_native_float.rs`, the host mutants in `scripts/ir1446_native_float_mutants.py` and the harness mutants in `scripts/ir1446_native_float_kani_mutants.py`. Not Done: the table rows below are for IR-1526 (the owner of the refusal seam and of the Kani tractability table) to load, and Behavior 15 is met in this repository by TC-953's evidence record. The verdict or table row per operation and width (TC-953's evidence record has the time, peak memory and harness id of each of the 44 harnesses, three per rounding operation and one per other operation):
 
 | Operation | Binary32 | Binary64 |
 | --- | --- | --- |

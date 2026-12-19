@@ -253,7 +253,7 @@ impl NormalizationForm {
     /// Unicode normalization dispatch. This streams already-decoded scalars
     /// and charges nothing itself, so widening it exposes no unmetered
     /// materialization.
-    pub fn apply(self, text: &str) -> impl Iterator<Item = char> + '_ {
+    pub(crate) fn apply(self, text: &str) -> impl Iterator<Item = char> + '_ {
         match self {
             Self::Nfc => Normalized::Composed(text.nfc()),
             Self::Nfd => Normalized::Decomposed(text.nfd()),

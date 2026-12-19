@@ -8,20 +8,18 @@ relationships:
 ---
 # TC-915: Distinct text profiles refuse before any charge
 
-> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
-
 ## Description
 
-Verify [FR-367](../functional/FR-367-text-profile-mismatch-before-charging.md) through the public owner API.
+Verify the surviving criteria of [FR-367](../functional/FR-367-text-profile-mismatch-before-charging.md) under the bounded-execution contract.
 
 ## Test Procedure
 
-Admit "a" independently as Nfc and BinaryUtf8. Snapshot a fresh comparison meter with all limits zero, then call public compare_text with Equal. Inspect the exact IllTyped cause, all eleven consumed counters, admissions and test-support log state.
+- FR-367-AC-1. Admit UTF-8 a once with Nfc and once with BinaryUtf8. With all eight comparison bounds zero, compare_text(Equal,left,right) returns Err(IllTyped { cause: DistinctTextProfiles }) before comparison.
 
 ## Expected Results
 
-The result is DistinctTextProfiles before any charge or incomplete outcome; the meter equals its fresh snapshot.
+The independent semantic controls in the procedure return the specified exact decisions, values or refusals. Where a case exercises size or storage admission, an admitted exact fit completes and the corresponding denied case returns its applicable typed stop, with no partial completed value and temporary reservations released.
 
 ## Status
 
-PR #9 adds executable Trace bindings for FR-367-AC-1. Run `quire matrix` for the current criterion-to-test mapping.
+Current evidence is identified by the executable trace bindings for the criteria above. The former cumulative accounting and notification assertions are retired.

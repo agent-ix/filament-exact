@@ -9,117 +9,24 @@ relationships:
 ---
 # TC-963: A clock-place reference is a distinct kernel value compared and keyed by place
 
-> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
-
 ## Description
 
-Verify FR-415-AC-1 through FR-415-AC-7: `ValueType::ClockReference` admits
-only clock-place references, the constructor admits exactly the canonical
-`place/v2` encoding, a value round trips through its outputs, equality is by
-place id text across universes including when nested in options, sequences and
-map values, collection keys order by that text, map equality recognizes
-cross-universe keys with the same text, Rust hash identity uses text alone,
-and a value charges one occurrence and its text length.
-
-Fixture: `A` is the literal text of FSL FR-230-AC-43. `A(K=x)` is `A` with
-its second component replaced by the lowercase hex of the JCS JSON `x`, and
-likewise `A(P=x)`, `A(T=x)` and `A(J=x)` for the first, fourth and fifth
-components. `U1` and `U2` are two distinct `UniverseId` fixtures.
-`Tq` is `[["field",["source","a","i","ix://i/C"],"ix://i/C/q",["collection","sequence","0",null,["clock"]]],["collection","sequence","0",null,["clock"]]]`.
+Verify the surviving criteria of [FR-415](../functional/FR-415-clock-place-reference-value.md) under the bounded-execution contract.
 
 ## Test Procedure
 
-1. For AC-1, build `c = ClockPlaceReference::new(U1, A)` and offer
-   `Value::ClockReference(c)` to `ValueType::ClockReference`,
-   `ValueType::Reference(EffectiveId::fixture(6))`, `Text`, `String`, `Bytes`
-   and `JsonObject`. Offer to `ValueType::ClockReference` an object reference
-   `ObjectReference::new(U1, EffectiveId::fixture(6), ObjectId::new(A))` and
-   Text, String, Bytes and JsonObject values that hold `A`. Compare two
-   `ValueType::ClockReference` values. Build `Option<ClockReference>`,
-   `Sequence<ClockReference>[0, 3]` and `Map<String, ClockReference>` values
-   holding `c`, call `MapType::new` with key type `ClockReference`, and build a
-   `Map<ClockReference, Integer>` value from the entries `A(K="c/e") -> 1`
-   and `A(K="c/d") -> 2`, in that insertion order, then read its entries and
-   compare the keys of the two.
-2. For AC-2, construct `A` and `A(T=Tq, J=[["slot","1","7"]])` under `U1`.
-   Then construct each refused text AC-2 lists: `A` with its first hex
-   letter uppercased; `A` with prefix `place/v1/`; `A` without its fifth
-   component; `A` followed by `/`; `A` with its third component empty; `A`
-   with its third component shortened by one digit; `A` with one digit
-   replaced by `g`; `A(K="")`; `A(K=1)`; `A(T=[])`;
-   `A(J=[["slot","0","0"]])`; `A(J=[["slot","01","0"]])`; `A` with its fifth
-   component `5b205d` (`[ ]`); `A` with its second component `ff`;
-   `A(T=Tq, J=[])`; `A(T=Tq, J=[["slot","0","7"]])`;
-   `A(T=Tq, J=[["slot","1"]])`; `A(T=Tq, J=[["slots","1","7"]])`; and
-   `A(P="x")`.
-3. For AC-3, for each text step 2 accepts, read the value's text and
-   universe, construct a second value from them, plan equality between the
-   two values and compare their keys.
-4. For AC-4, plan and evaluate equality under `U1` between two values of `A`,
-   then between `A` and each of `A(K="c/e")`, `A` with the `field` member
-   URI `ix://i/C/y`, and `A(P=["source","a","i","ix://i/other"])`, recording
-   the planned pair count and charges. Plan equality between `A` under `U1`
-   and the identical text under `U2`; also compare `A` under `U1` with
-   `A(K="c/e")` under `U2`. Repeat the equal-text and different-text pairs
-   inside `Option<ClockReference>`, `Sequence<ClockReference>` and a
-   `Map<String, ClockReference>` value. Plan equality between
-   `c` and the object reference of step 1, a Text holding `A` and a String
-   holding `A`.
-5. For AC-5, compare keys of `A(K="c")` and `A(K="c/d")`, of `A(K="c/d")`
-   and `A(K="c/e")`, of `A(P=["source","a","i","ix://i/b"], K="c/e")`
-   and `A(K="c/d")`, of `A` under `U1` and the identical text under `U2`,
-   of `A` and `A`, and of `c` and the object reference of step 1. Inspect
-   the public API of `ClockPlaceReference` and `Value` for an ordering
-   operator. Build a `Set<ClockReference>` from equal-text `A` values under
-   `U1` and `U2` and from different-text values in each of two insertion
-   orders. Build two `Map<ClockReference, Integer>` values with the equal-text
-   key under `U1` and `U2`, respectively, and compare them. Construct two
-   `ClockPlaceReference` values directly from equal text under `U1` and `U2`;
-   compare their Rust equality and ordering, and hash each with identically
-   initialized standard hashers.
-6. For AC-6, read `occ` and `text()` of `c`, taking the text's byte length as the caller's charge, then rerun
-   the existing object-reference, scalar, composite, Bytes, JsonObject, UUID
-   and Timestamp admission, equality, key and accounting vectors.
-7. For AC-7, exercise every accepted and refused text from AC-2 with a
-   preallocated recording reservation. The isolated allocation-counter test
-   measures both accepted texts and asserts exactly one allocation of exactly
-   `text.len()` after the matching reservation; it measures every refused
-   text and asserts no allocation and no storage request. Deny the retained-
-   text request and assert typed storage denial, one exact request and no
-   allocation or value.
+- FR-415-AC-1. A clock-place reference is admitted by `ValueType::ClockReference` and by no other type: `ValueType::Reference(e)`, `Text`, `String`, `Bytes` and `JsonObject` each reject it. `ValueType::ClockReference` rejects an object `Value::Reference` of the same universe whose object identity is the same place id text, and rejects Text, String, Bytes and JsonObject values that hold that text. Two `ValueType::ClockReference` values are equal types. `Option<ClockReference>`, `Sequence<ClockReference>[0, 3]` and `Map<String, ClockReference>` build and admit values whose payload, elements or map values are clock-place references. `MapType::new` with key type `ClockReference` builds a map type, and a `Map<ClockReference, Integer>` value built from the keys `A(K="c/e")` and `A(K="c/d")` (TC-963 fixture notation), in that insertion order, is admitted and retains the supplied order, so its entries read `"c/e"` then `"c/d"`, while `compare_keys` still orders `"c/d"` before `"c/e"`.
+- FR-415-AC-2. `ClockPlaceReference::new` builds a value from the literal `place/v2` text of FSL FR-230-AC-43, and from the same text with `J` replaced by the hex of `[["slot","1","7"]]` where `T` is `Tq`, a field entry followed by one `collection` entry at position 1 (the slot form of FSL FR-106-AC-81). It returns `PlaceIdNoncanonical`, with no value and no `CheckedInvariant` fault, for: the AC-43 text with one hex letter in uppercase; with `place/v1/` as prefix; with four components; with a trailing `/`; with an empty component; with an odd-length or non-hex component; with `K` the hex of `""`; with `K` the hex of a JSON number `1`; with `T` the hex of `[]`; with `J` the hex of `[["slot","0","0"]]` (a slot entry where `T` has no `collection` entry); with `J` the hex of `[["slot","01","0"]]`; with `J` the hex of `[ ]` (whitespace, not JCS); with a component whose octets are not UTF-8; with `T` = `Tq` and `J` the hex of `[]` (missing slot entry); with `T` = `Tq` and `J` the hex of `[["slot","0","7"]]` (wrong `pathPosition`); with `T` = `Tq` and `J` the hex of `[["slot","1"]]` (two strings); with `T` = `Tq` and `J` the hex of `[["slots","1","7"]]` (first string not `"slot"`); and with `P` the hex of `"x"` (not an array).
+- FR-415-AC-3. For each text AC-2 accepts, the value's text output equals the supplied text byte for byte, its universe output equals the supplied universe, and `ClockPlaceReference::new` over those two outputs gives a value whose equality with the original is `true` and whose key is `Equal`.
+- FR-415-AC-4. Equal canonical clock-place texts compare equal across universes. Texts differing in key, field member or population compare false independently of universe. These comparisons agree when nested in Option, Sequence and Map values. Pairing a clock-place reference with an object reference, Text or String refuses ValueKindMismatch.
+- FR-415-AC-5. `compare_keys` orders by place id text in unsigned octet order, independent of universe: `K` = `"c"` before `K` = `"c/d"` and `"c/d"` before `"c/e"`, with the other components equal; it orders two values that differ in `P` by `P` before considering `K`. Equal place id texts in different universes have key `Equal`. A clock-place reference against an object reference returns `None`. The kernel exposes no ordering operator over clock-place references. A `Set<ClockReference>` built from values in any insertion order holds them in this key order and coalesces equal place id texts across universes. Two `Map<ClockReference, Integer>` values with equal place id text keys under different universes and equal mapped values compare equal. As Rust values, `ClockPlaceReference`s with equal text and different universes compare equal and produce equal hashes.
+- FR-415-AC-6. A clock-place reference has one value occurrence and exposes its place-id text through text(); the byte length of the AC-43 fixture is 279. Existing reference, scalar and composite semantic equality and key vectors retain their meanings.
+- FR-415-AC-7. For every accepted and refused place-id text in AC-2, `ClockPlaceReference::new` produces the same canonical value or `PlaceIdNoncanonical` refusal as before. The borrowed scan allocates no temporary buffers. A valid text requests exactly one reservation of `text.len()` before the only allocation; allocator-observed bytes equal that request. A denied request produces typed storage denial without a value; invalid text makes no reservation request.
 
 ## Expected Results
 
-1. Only `ValueType::ClockReference` admits `c`; it rejects the object
-   reference and the four text-bearing values; the two types are equal; the
-   three wrapper values build and admit; `MapType::new` builds the map type;
-   the map value is admitted and its entries read `"c/e"` then `"c/d"` (the supplied order), and
-   `compare_keys` orders `"c/d"` before `"c/e"`.
-2. Both accepted texts construct. Every refused text returns
-   `ConstructionRefusal { component: Component::Value, cause:
-   PlaceIdNoncanonical }` with no value and no `CheckedInvariant` fault.
-3. The text output equals the supplied text byte for byte, the universe
-   output equals `U1`, equality is `true` and the key is `Equal`.
-4. `A` against `A` is `true`; the equal-text pair under `U1` and `U2` is
-   `true`; the different-text pair is `false`; the three other variants are
-   `false`, each with the Boolean-leaf pair count and charges. Equal-text
-   pairs nested in options, sequences and map values are true; the
-   different-text counterparts are false.
-   The three mixed-kind plans return `CheckedInvariant { cause:
-   ValueKindMismatch }`.
-5. `A(K="c")` is `Less` than `A(K="c/d")`; `A(K="c/d")` is `Less` than
-   `A(K="c/e")`; the value with `P` ending `ix://i/b` is `Less` than
-   `A(K="c/d")` although its `K` is greater; equal `A` texts under `U1` and
-   `U2` have key `Equal`; the mixed pair is `None`. No ordering operator
-   exists. The set has one entry for the equal-text pair and otherwise holds
-   its values in place-text key order, independent of insertion order. The
-   two maps with equal keys under different universes compare equal. Direct
-   Rust equality for the two references is true, their `Ord` comparison is
-   `Equal`, and hashing each with identically initialized hashers produces
-   the same hash.
-6. `occ` is one and `text()` is `A`, whose byte length 279 is the caller's `Charge::size`; every existing vector
-   keeps its result.
-7. Every accepted text produces the same value with one exact reservation
-   preceding its sole allocation. Refused texts remain `PlaceIdNoncanonical`
-   and request no storage. A denied reservation returns typed storage denial
-   and no value.
+The independent semantic controls in the procedure return the specified exact decisions, values or refusals. Where a case exercises size or storage admission, an admitted exact fit completes and the corresponding denied case returns its applicable typed stop, with no partial completed value and temporary reservations released.
+
+## Status
+
+Current evidence is identified by the executable trace bindings for the criteria above. The former cumulative accounting and notification assertions are retired.

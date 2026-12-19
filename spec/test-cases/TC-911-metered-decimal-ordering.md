@@ -8,26 +8,22 @@ relationships:
 ---
 # TC-911: Decimal ordering values, retained charges and analytic refusal
 
-> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
-
 ## Description
 
-Verify [FR-363](../functional/FR-363-metered-decimal-ordering.md), AC-1 through AC-7, through `order_numbers` with decimal operands.
+Verify the surviving criteria of [FR-363](../functional/FR-363-metered-decimal-ordering.md) under the bounded-execution contract.
 
 ## Test Procedure
 
-1. Construct decimal pairs whose exact values are equal but whose retained representations differ, plus positive, negative and zero pairs at different scales. Compare every ordering operator with an independent exact rational oracle.
-2. On fresh meters with `test-support`, inspect charge order and all consumed counters for the retained `(0, 5)` versus `(0, 0)` and `(100, 2)` versus `(2, 0)` fixtures. Derive expected sizes from the FR's `B`, `D`, `SB` and `SD` definitions without calling kernel amount helpers.
-3. With `decimal_digits = 64` and other limits at `u64::MAX`, test retained `(1, 0) < (1, u32::MAX)`; inspect the incomplete record, admitted points and result consumption.
-4. On three fresh, generously limited meters, install an occurrence-1 one-shot denial at `ordering.operands`, `ordering.arithmetic`, and `ordering.result-retain` in turn. Compare retained `(0, 5) >= (0, 0)` each time; inspect the incomplete record, charge-log prefix, work and result counters, and absence of a completed Boolean.
-
-5. For AC-6, check direct normalized comparison and equality APIs for `(110, 2)` and `(11, 1)`, keeping snapshots of their retained representations.
-6. For AC-7, on separate fresh meters compare that pair and the narrow pair with itself; inspect all counters and the ordered points.
+- FR-363-AC-1. Decimal pairs with equal values and different retained scales and signed or zero values at differing scales agree with independent exact rational ordering for every operator. Retained representations remain unchanged.
+- FR-363-AC-3. Comparing (0,5) >= (0,0) and (100,2) <= (2,0) completes true within actual admitted operand and alignment limits.
+- FR-363-AC-4. Comparing (1,0) < (1,u32::MAX) with a smaller scale-expansion allowance stops before materializing a scale-alignment power.
+- FR-363-AC-6. For retained decimals (110,2) and (11,1), compare returns Equal, numeric equality is true, their normalized representations are (11,1), and retained representations are unchanged.
+- FR-363-AC-7. Both (110,2) < (11,1) and (11,1) < (11,1) complete false; operand size and alignment checks use the authored representations.
 
 ## Expected Results
 
-Values agree with the independent mathematical oracle, charge points and counters equal the FR's amounts, and the large-scale case refuses at `ordering.arithmetic` for `DecimalDigits` with exact `next_charge = 4,294,967,296` after only the operand charge. Each injected denial names its selected point as a `WorkUnits` incomplete, logs only earlier admitted points, and leaves result units at zero. The normalized pair is equal and neither is less; retained representations remain distinct, with bits/digits/shift 8/3/1 for the mixed pair and 4/2/0 for the narrow pair.
+The independent semantic controls in the procedure return the specified exact decisions, values or refusals. Where a case exercises size or storage admission, an admitted exact fit completes and the corresponding denied case returns its applicable typed stop, with no partial completed value and temporary reservations released.
 
 ## Status
 
-PR #9 adds executable Trace bindings for FR-363-AC-6 and AC-7. Run `quire matrix` for the current criterion-to-test mapping.
+Current evidence is identified by the executable trace bindings for the criteria above. The former cumulative accounting and notification assertions are retired.

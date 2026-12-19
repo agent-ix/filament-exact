@@ -7,6 +7,7 @@
 //!
 //! Operations poll the shared handle directly at their bounded traversal points.
 
+#[cfg(test)]
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::fmt;
@@ -56,13 +57,21 @@ struct Shared {
     tripped: AtomicU8,
     /// Called at every [`Cancel::poll`], so a caller can watch the polls
     /// an operation makes.
+    #[cfg(test)]
     observer: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Cancel {
     /// A live handle.
     pub fn new() -> Self {
-        Self::with_observer(None)
+        Self {
+            shared: Arc::new(Shared {
+                state: AtomicU8::new(LIVE),
+                tripped: AtomicU8::new(LIVE),
+                #[cfg(test)]
+                observer: None,
+            }),
+        }
     }
 
     /// A live handle that calls `observer` at every poll made under
@@ -72,6 +81,7 @@ impl Cancel {
         Self::with_observer(Some(Box::new(observer)))
     }
 
+    #[cfg(test)]
     fn with_observer(observer: Option<Box<dyn Fn() + Send + Sync>>) -> Self {
         Self {
             shared: Arc::new(Shared {
@@ -103,6 +113,7 @@ impl Cancel {
     /// One poll: `true` when the poll must be denied because this
     /// handle is cancelled. A denial is recorded for [`Self::tripped`].
     pub fn poll(&self) -> bool {
+        #[cfg(test)]
         if let Some(observer) = &self.shared.observer {
             observer();
         }

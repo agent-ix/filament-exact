@@ -47,7 +47,13 @@ fn run<const N: usize, const D: usize, const R: usize>(
 }
 
 fn shipped(form: NormalizationForm, text: &str) -> (String, usize) {
-    let out: String = form.apply(text).collect();
+    use unicode_normalization::UnicodeNormalization;
+    let out: String = match form {
+        NormalizationForm::Nfc => text.nfc().collect(),
+        NormalizationForm::Nfd => text.nfd().collect(),
+        NormalizationForm::Nfkc => text.nfkc().collect(),
+        NormalizationForm::Nfkd => text.nfkd().collect(),
+    };
     let count = out.chars().count();
     (out, count)
 }

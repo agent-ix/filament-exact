@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Complete decimal ratios rounded once by the shared binary64 owner.
 
-use super::{append, Failure, Parser, Result};
+use super::{append, Failure, LeasedString, Parser, Result};
 use crate::value_funding::NumericReservation;
 use crate::{Integer, IntegerParseError, OperationError};
-use alloc::string::String;
 use ix_trace_rs::implements;
 
 struct Decimal {
@@ -18,7 +17,7 @@ struct Decimal {
 
 impl<E> Parser<'_, '_, '_, E> {
     #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10")]
-    pub(super) fn number(&mut self) -> Result<String, E> {
+    pub(super) fn number(&mut self) -> Result<LeasedString, E> {
         let decimal = self.decimal()?;
         self.funding.poll()?;
         let exponent = decimal
@@ -157,7 +156,7 @@ impl<E> Parser<'_, '_, '_, E> {
 
     #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-418-AC-13")]
     fn coefficient(&mut self, decimal: &Decimal) -> Result<Integer, E> {
-        let mut digits = String::new();
+        let mut digits = LeasedString::new();
         for at in decimal.start..decimal.end {
             self.funding.poll()?;
             let byte = self.text.as_bytes()[at];
@@ -183,7 +182,7 @@ impl<E> Parser<'_, '_, '_, E> {
     }
 
     #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10")]
-    fn render(&mut self, value: f64) -> Result<String, E> {
+    fn render(&mut self, value: f64) -> Result<LeasedString, E> {
         // ryu-js1.0.3 format64 is a fixed-width leaf, not an input-text parser.
         // Bound inventory for the Cargo.lock owner (casts, fixed-width arithmetic,
         // comparisons and byte accesses each count as one primitive operation):
@@ -217,7 +216,7 @@ impl<E> Parser<'_, '_, '_, E> {
         self.funding.poll()?;
         let mut buffer = ryu_js::Buffer::new();
         let spelling = buffer.format_finite(value);
-        let mut output = String::new();
+        let mut output = LeasedString::new();
         append(&mut output, spelling, self.funding)?;
         Ok(output)
     }

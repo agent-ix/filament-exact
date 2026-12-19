@@ -285,10 +285,9 @@ pub use text::{
 pub use triomphe::Arc as ValueArc;
 
 pub use value::{
-    evaluate_record, evaluate_tuple, evaluate_union, retain_composite, Component, CompositeValue,
-    ConstructionCause, ConstructionRefusal, Deferred, EnumMember, EnumShape, FieldDeclaration,
-    FieldExpression, FieldValue, OptionValue, Presence, Timestamp, UnionMember, UnionValue, Uuid,
-    Value, ValueType,
+    evaluate_record, evaluate_tuple, evaluate_union, Component, CompositeValue, ConstructionCause,
+    ConstructionRefusal, Deferred, EnumMember, EnumShape, FieldDeclaration, FieldExpression,
+    FieldValue, OptionValue, Presence, Timestamp, UnionMember, UnionValue, Uuid, Value, ValueType,
 };
 pub(crate) use value_funding::{OperationError, ValueRetention};
 
@@ -311,3 +310,9 @@ extern crate self as filament_exact;
 mod semantic_tests;
 
 pub(crate) use integer::IntegerDecimalBudget;
+
+#[cfg(test)]
+pub(crate) use value::{
+    evaluate_record_fixture, evaluate_tuple_fixture, evaluate_union_fixture,
+    retain_composite_fixture,
+};

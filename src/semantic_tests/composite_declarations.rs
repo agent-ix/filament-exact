@@ -6,13 +6,13 @@ use std::cmp::Ordering;
 use std::prelude::v1::*;
 
 use filament_exact::{
-    compare_keys, construct_collection, evaluate_record, form, form_collection, form_grouped,
-    from_admitted_slots, member_equal, plan_equality, planned_equality, retain_composite, Bounds,
-    CheckedInvariantCause, CollectionKind, CollectionType, CollectionValue, Component,
-    ConstructionCause, ConstructionRefusal, Deferred, EffectiveId, FieldDeclaration,
-    FieldExpression, FieldValue, IeeeValue, Integer, LimitKind, MemberId, MemberOwner, NodeKey,
-    ObjectId, ObjectReference, OptionValue, OriginalDeclarationKey, Outcome, PathSegment,
-    PopulationId, Presence, Refusal, UniverseId, Value, ValueLimits, ValueType,
+    compare_keys, construct_collection, evaluate_record_fixture, form, form_collection,
+    form_grouped, from_admitted_slots, member_equal, plan_equality, planned_equality,
+    retain_composite_fixture, Bounds, CheckedInvariantCause, CollectionKind, CollectionType,
+    CollectionValue, Component, ConstructionCause, ConstructionRefusal, Deferred, EffectiveId,
+    FieldDeclaration, FieldExpression, FieldValue, IeeeValue, Integer, LimitKind, MemberId,
+    MemberOwner, NodeKey, ObjectId, ObjectReference, OptionValue, OriginalDeclarationKey, Outcome,
+    PathSegment, PopulationId, Presence, Refusal, UniverseId, Value, ValueLimits, ValueType,
 };
 use ix_trace_rs::trace;
 
@@ -731,7 +731,7 @@ fn from_admitted_slots_keeps_a_descendant_slot_and_retains_once() {
     let with_c = rec(R, vec![FieldValue::Present(c100())]);
     let with_p = rec(R, vec![FieldValue::Present(p100())]);
     let mut meter = meter();
-    let retained = retain_composite(with_c, &mut meter)
+    let retained = retain_composite_fixture(with_c, &mut meter)
         .completed()
         .expect("retained");
     let Value::Composite(composite) = &retained else {
@@ -795,7 +795,7 @@ fn exact_paths_refuse_a_descendant_and_accept_the_declared_type() {
             cause: ConstructionCause::TypeMismatch
         }
     );
-    let record = evaluate_record(
+    let record = evaluate_record_fixture(
         &record_shape(),
         key(R),
         vec![(field.clone(), FieldExpression::Evaluate(c_deferred()))],
@@ -828,7 +828,7 @@ fn exact_paths_refuse_a_descendant_and_accept_the_declared_type() {
     .is_some());
     assert!(element.admits(&p100()));
     assert!(OptionValue::present(element, p100()).is_ok());
-    assert!(evaluate_record(
+    assert!(evaluate_record_fixture(
         &record_shape(),
         key(R),
         vec![(field, FieldExpression::Evaluate(p_deferred()))],

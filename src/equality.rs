@@ -1209,6 +1209,21 @@ mod tests {
         (list(left_heads), list([1, 2, 3, 4, 5, 6, 7, 8]))
     }
 
+    #[trace("TC-932", "FR-375-AC-9")]
+    #[test]
+    fn equality_relation_of_equal_and_first_head_unequal_lists() {
+        let bounds = generous_meter();
+        let owner = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
+        for (different, expected) in [(false, true), (true, false)] {
+            let (left, right) = e21_list_shape_operands(different);
+            assert_eq!(
+                planned_equality(&left, &right, &bounds, &owner),
+                Outcome::Completed(expected)
+            );
+            assert_eq!(owner.live(), 0);
+        }
+    }
+
     /// `plan_equality` reports the exact pair count of two equal
     /// integers without charging.
     #[test]
@@ -1600,8 +1615,6 @@ mod tests {
         );
         assert!(matches!(outcome, Outcome::Stopped(_)));
     }
-
-    #[trace("TC-932", "FR-375-AC-9")]
 
     /// A slot pair that is absent, null or mismatched is one pair event, as
     /// are the root pair and each present slot pair (FR-376-AC-4).

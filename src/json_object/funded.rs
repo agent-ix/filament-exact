@@ -2,12 +2,11 @@
 //! The single construction parser, with flat owned frames and caller admission.
 
 use alloc::string::String;
-use alloc::vec::Vec;
 use core::cmp::Ordering;
 use ix_trace_rs::implements;
 
 use super::JsonObjectError;
-use crate::value_funding::Funding;
+use crate::value_funding::{Funding, Worklist};
 use crate::OperationError;
 
 mod number;
@@ -24,17 +23,39 @@ impl<E> From<OperationError<E>> for Failure<E> {
 }
 type Result<T, E> = core::result::Result<T, Failure<E>>;
 
+pub(super) struct LeasedString {
+    pub(super) text: String,
+    pub(super) lease: Option<crate::StorageLease>,
+}
+
+impl LeasedString {
+    pub(super) fn new() -> Self {
+        Self {
+            text: String::new(),
+            lease: None,
+        }
+    }
+}
+
+impl core::ops::Deref for LeasedString {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
 #[implements("FR-385-AC-9", "FR-418-AC-13")]
 pub(super) fn append<E>(
-    out: &mut String,
+    out: &mut LeasedString,
     value: &str,
     funding: &mut Funding<'_, E>,
 ) -> Result<(), E> {
     let required = append_length(out.len(), value.len())?;
-    let growth = if required > out.capacity() {
+    let growth = if required > out.text.capacity() {
         // Doubling is an amortized copy policy, not an input ceiling. Near the
         // native layout limit use the representable required block instead.
-        let doubled = out
+        let doubled = out.text
             .capacity()
             .max(4)
             .checked_mul(2)
@@ -44,19 +65,26 @@ pub(super) fn append<E>(
         None
     };
     funding.poll()?;
-    funding.initialize_payload(crate::ValueRetention::Kept, value.len())?;
     if let Some(capacity) = growth {
-        // Copy the initialized prefix, and prepay release of this new block.
-        funding.poll()?;
-        funding.poll()?;
+        let next = funding.workspace(capacity, 1)?;
         funding.block(capacity)?;
-        out.try_reserve_exact(capacity - out.len())
+        let mut replacement = String::new();
+        replacement
+            .try_reserve_exact(capacity)
             .map_err(|_| OperationError::Allocation {
                 requested: capacity,
             })?;
+        for scalar in out.text.chars() {
+            funding.poll()?;
+            replacement.push(scalar);
+        }
+        out.text = replacement;
+        out.lease = next;
     }
-    out.push_str(value);
-    funding.wrote();
+    for scalar in value.chars() {
+        funding.poll()?;
+        out.text.push(scalar);
+    }
     Ok(())
 }
 
@@ -94,13 +122,13 @@ enum State {
     ObjectComma,
 }
 struct Child {
-    key: Option<String>,
-    value: String,
+    key: Option<LeasedString>,
+    value: LeasedString,
 }
 struct Frame {
     state: State,
-    children: Vec<Child>,
-    key: Option<String>,
+    children: Worklist<Child>,
+    key: Option<LeasedString>,
 }
 
 impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
@@ -138,11 +166,11 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
         Ok(value)
     }
     #[implements("FR-385-AC-8", "FR-385-AC-9")]
-    fn string(&mut self) -> Result<String, E> {
+    fn string(&mut self) -> Result<LeasedString, E> {
         if self.take()? != b'"' {
             return Err(Failure::Invalid);
         }
-        let mut output = String::new();
+        let mut output = LeasedString::new();
         loop {
             let byte = self.peek()?.ok_or(Failure::Invalid)?;
             if byte == b'"' {
@@ -200,18 +228,18 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
         }
     }
     #[implements("FR-385-AC-8", "FR-385-AC-9")]
-    fn keyword(&mut self, expected: &str) -> Result<String, E> {
+    fn keyword(&mut self, expected: &str) -> Result<LeasedString, E> {
         for byte in expected.bytes() {
             if self.take()? != byte {
                 return Err(Failure::Invalid);
             }
         }
-        let mut output = String::new();
+        let mut output = LeasedString::new();
         append(&mut output, expected, self.funding)?;
         Ok(output)
     }
     #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10")]
-    fn value(&mut self, frames: &mut Vec<Frame>) -> Result<Option<String>, E> {
+    fn value(&mut self, frames: &mut Worklist<Frame>) -> Result<Option<LeasedString>, E> {
         self.whitespace()?;
         match self.peek()? {
             Some(b'[' | b'{') => {
@@ -225,11 +253,11 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
                     State::ObjectFirst
                 };
                 self.funding.poll()?; // eventual frame/child-buffer release
-                self.funding.push(
+                self.funding.push_pending(
                     frames,
                     Frame {
                         state,
-                        children: Vec::new(),
+                        children: Worklist::new(),
                         key: None,
                     },
                 )?;
@@ -237,7 +265,7 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
             }
             Some(b'"') => {
                 let decoded = self.string()?;
-                let mut output = String::new();
+                let mut output = LeasedString::new();
                 quote(&mut output, &decoded, self.funding)?;
                 Ok(Some(output))
             }
@@ -249,7 +277,7 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
         }
     }
     #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10")]
-    fn finish_frame(&mut self, frames: &mut Vec<Frame>) -> Result<String, E> {
+    fn finish_frame(&mut self, frames: &mut Worklist<Frame>) -> Result<LeasedString, E> {
         self.funding.poll()?;
         let frame = frames.pop().ok_or(Failure::Invalid)?;
         self.funding.step_ended();
@@ -287,7 +315,7 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
         } else {
             None
         };
-        let mut output = String::new();
+        let mut output = LeasedString::new();
         append(&mut output, if object { "{" } else { "[" }, self.funding)?;
         if let Some(ordered) = ordered {
             for (position, index) in ordered.iter().copied().enumerate() {
@@ -314,8 +342,8 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
         Ok(output)
     }
     #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-418-AC-13")]
-    fn parse(&mut self) -> Result<String, E> {
-        let mut frames = Vec::new();
+    fn parse(&mut self) -> Result<LeasedString, E> {
+        let mut frames = Worklist::new();
         let mut completed = self.value(&mut frames)?;
         loop {
             if let Some(value) = completed.take() {
@@ -330,7 +358,7 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
                 let key = frame.key.take();
                 self.funding.poll()?; // cleanup of the owned child slot
                 self.funding
-                    .push(&mut frame.children, Child { key, value })?;
+                    .push_pending(&mut frame.children, Child { key, value })?;
                 frame.state = match frame.state {
                     State::ArrayFirst | State::ArrayValue => State::ArrayComma,
                     State::ObjectValue => State::ObjectComma,
@@ -397,7 +425,7 @@ fn utf16_compare<E>(left: &str, right: &str, funding: &mut Funding<'_, E>) -> Re
 }
 
 #[implements("FR-385-AC-8", "FR-385-AC-9")]
-fn quote<E>(output: &mut String, value: &str, funding: &mut Funding<'_, E>) -> Result<(), E> {
+fn quote<E>(output: &mut LeasedString, value: &str, funding: &mut Funding<'_, E>) -> Result<(), E> {
     append(output, "\"", funding)?;
     let mut chars = value.chars();
     loop {
@@ -438,7 +466,7 @@ fn quote<E>(output: &mut String, value: &str, funding: &mut Funding<'_, E>) -> R
 pub(super) fn construct<E>(
     text: &str,
     funding: &mut Funding<'_, E>,
-) -> core::result::Result<core::result::Result<String, JsonObjectError>, OperationError<E>> {
+) -> core::result::Result<core::result::Result<LeasedString, JsonObjectError>, OperationError<E>> {
     funding.poll()?;
     let result = Parser {
         text,

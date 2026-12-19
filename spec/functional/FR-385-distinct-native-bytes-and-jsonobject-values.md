@@ -14,92 +14,17 @@ relationships:
 ---
 # FR-385: Keep Bytes and JsonObject as distinct native kernel values
 
-> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
-
 ## Description
 
-When a caller supplies a native Bytes or JsonObject value, the `filament-exact`
-kernel SHALL retain its native type and value kind distinctly through type
-admission, equality planning and canonical-key comparison, as FR-370 does for
-UUID and Timestamp. The caller owns the mapping from its declared native type
-and input representation to this kernel value. The kernel SHALL NOT treat
-either kind as a Text, an Integer, a Reference, an object identity or the
-other native kind.
-
-## Use case
-
-A caller admits a payload digest as Bytes and a configuration document as a
-JsonObject. Equal Bytes compare equal to Bytes, equal JsonObject values compare
-equal to JsonObject values, and a String holding the same characters as either
-canonical text is a different value of a different type.
+The kernel carries Bytes and canonical JsonObject as distinct native value kinds, preserving their language-defined equality, key and canonical representation.
 
 ## Behavior
 
-1. **Distinct types.** `ValueType::Bytes` and `ValueType::JsonObject` are
-   distinct public type variants with distinct `Value` variants.
-   `ValueType::admits` accepts each value only against its matching native
-   type and rejects a crossed Bytes/JsonObject pair and a Text, Integer,
-   Reference, UUID or Timestamp offered as either.
-2. **Native payloads.** A Bytes value is an octet sequence of any length, the
-   empty sequence included. Its sole admitted caller payload is the lowercase
-   ASCII hexadecimal text of the octets in sequence order, two digits per
-   octet, the empty text for the empty sequence. A JsonObject value is one
-   JSON value of any kind (object, array, string, number, boolean or
-   `null`). Its sole admitted caller payload is its RFC 8785 (JCS)
-   serialization: the text parses as one JSON value with no repeated member
-   name at any depth, every number is finite in IEEE binary64, and serializing
-   the parsed value under JCS gives the text again, so members are in UTF-16
-   code unit order, there is no insignificant whitespace, and a number is the
-   shortest ECMAScript spelling of its binary64 value. Admission rejects a
-   noncanonical payload without normalization, repair, rounding or a partially
-   constructed value.
-3. **Constructor refusal.** The kernel's `ConstructionRefusal { component:
-   Component::Value, cause }` gains two causes, `BytesNoncanonical` for Bytes
-   text that is not canonical lowercase hexadecimal with an even digit count
-   and `JsonObjectNoncanonical` for JsonObject text that is not one JSON value
-   or is not its own JCS serialization. The caller diagnoses its wire envelope
-   before the constructor is invoked. A payload refusal SHALL NOT use the
-   internal `CheckedInvariant` fault.
-4. **Typed equality.** Two admitted Bytes values follow the existing
-   equality-plan schedule as one terminal pair contributing one
-   `equality.pair` event, equal exactly when their octet sequences are
-   identical; two admitted JsonObject values do likewise, equal exactly when
-   their canonical texts are identical. No implicit conversion creates
-   equality across the two kinds or against another value kind; a direct plan
-   over unlike kinds returns `CheckedInvariantCause::ValueKindMismatch`.
-5. **Canonical key.** Each kind has a total `compare_keys` order over values
-   of its own type, comparing the canonical payload text as unsigned ASCII
-   bytes with a proper prefix first, so Bytes `02` sorts before `0a`, `0a` before its extension `0a00`, and `0200` before `10`; two
-   values have equal keys exactly when the typed equality plan says they are
-   equal. A mixed-kind comparison returns `None`. The key authorizes no
-   ordering operator.
-6. **Size accounting.** A Bytes value's variable size is its octet count and a
-   JsonObject value's is the byte length of its canonical text, charged through
-   the existing semantic-size path.
-7. **Unchanged kinds.** Admission, equality, key comparison and accounting for
-   every other `ValueType` and `Value` variant retain their behavior. A
-   `Duration` is a `Quantity` over a unit of the caller's declaration and
-   needs no kernel variant.
-8. **Funded JSON helper.** A caller-funded counterpart to the existing
-   `JsonObject::from_json_text` helper SHALL preserve that helper's parsing,
-   invalid-input decisions and canonical output except for the numeric feature
-   correction below, including its acceptance of noncanonical valid input for
-   canonicalization. This helper contract SHALL
-   NOT relax the canonical caller-payload admission in behavior 2. Legacy and
-   funded helpers SHALL share one production parser/canonicalizer owner.
-   Replacement of the opaque legacy parse path SHALL preserve duplicate-name
-   rejection after escape decoding, Unicode, UTF-16 member ordering,
-   number/string serialization and existing depth behavior, except for the
-   explicitly corrected numeric feature interaction below. The finite
-   binary64/JCS numeric result SHALL NOT depend on consumer feature selection,
-   including serde_json `arbitrary_precision`: an actual number remains a
-   number and an authored object with `$serde_json::private::Number` remains
-   an object. This corrects the old arbitrary-precision visitor's private-map
-   interpretation and consequent strict-caller rejection of valid canonical
-   fractions; it is an authorized observable admission change. Every parse
-   visit, decoded-string scratch operation, collection
-   and ordering action, output copy and temporary/output allocation SHALL be
-   admitted before action under FR-418, without an unmetered parser fallback.
+1. Bytes equality compares the complete octet sequence. Canonical JSON equality compares the RFC 8785 retained spelling. Neither kind is interchangeable with text or the other kind.
+2. JSON construction admits raw input size before parsing, owns live parser frame, member, sorting and output workspaces, and observes cancellation during decoding and output copying.
+3. A JSON object canonicalizes members by UTF-16 lexical order, refuses duplicate member names, preserves array order and canonicalizes valid string and binary64 number spelling. Reject malformed input and nonfinite number representations.
+4. Invalid input, workspace refusal, allocator failure and capacity failure have distinct typed outcomes. Release temporary storage on failure and transfer the canonical output lease to the returned JsonObject.
+5. The public operation takes Bounds and a storage owner; the former parallel callback route and initialized-length event schedule are retired.
 
 ## Acceptance Criteria
 
@@ -112,8 +37,8 @@ canonical text is a different value of a different type.
 | FR-385-AC-5 | A direct equality plan pairing Bytes or JsonObject with another kind returns `Refusal::CheckedInvariant { cause: ValueKindMismatch }`, and a direct mixed-kind `compare_keys` returns `None`. | Test |
 | FR-385-AC-6 | `compare_keys` over Bytes `02` and `0a` orders `02` first, over `0a` and `0a00` orders `0a` first (proper prefix), and over `0200` and `10` orders `0200` first, equal payloads have equal keys, and neither kind exposes an ordering operator. | Test |
 | FR-385-AC-7 | Bytes `deadbeef` accounts four variable octets and the JsonObject `{"a":1}` accounts seven; existing scalar, composite, UUID and Timestamp admission, equality, key and accounting vectors retain their results. | Test |
-| FR-385-AC-8 | Legacy and all-permit funded JSON helpers agree on canonical output and invalid-input decisions for every JSON kind, whitespace/reordered members, escaped and literal Unicode, supplementary pairs and lone surrogates, escaped-equivalent duplicate names at nested depths, UTF-16 ordering, finite binary64 rounding/negative zero/number spelling, trailing or malformed input and existing parser depth boundaries, except for the numeric feature correction asserted by AC-10. Canonical wire admission continues to reject noncanonical payloads without repair. | Test |
-| FR-385-AC-9 | JSON helper policy denial during scanning, escape decoding, nested child retention, duplicate detection, ordering or serialization returns the original generic error before the denied action, with no later request or JsonObject. Actual initialized lengths and native allocation requests are separately admitted, including parser scratch and ordering/task buffers; invalid input, capacity and allocator failure retain distinct outcomes. | Test |
+| FR-385-AC-8 | Bounded JSON construction preserves canonical output and invalid-input decisions for all JSON kinds, whitespace, reordered members, escaped and literal Unicode, supplementary pairs, lone surrogates, duplicate names at nested depths, UTF-16 ordering, finite binary64 rounding and malformed input. | Test |
+| FR-385-AC-9 | JSON construction bounds parser and output workspace, observes cancellation during scanning, escape decoding, sorting and serialization, and distinguishes invalid input, capacity, storage and allocator failures. | Test |
 | FR-385-AC-10 | With serde_json arbitrary_precision both enabled and disabled, one Exact numeric owner produces the same helper bytes and strict canonical-caller outcomes: fraction `1.5` and exponent `1e+30` remain numbers and admit; out-of-range `1e999` refuses; non-shortest `1.0` canonicalizes to `1` in the helper and strictly refuses; authored object `{"$serde_json::private::Number":"1.5"}` remains that object and admits. Differential controls record pre-change helper bytes and strict outcomes in both configurations, including the corrected private-map helper output and strict rejection of valid numbers in the old arbitrary-precision build. The existing 128-container limit remains unchanged. | Test |
 
 ## Dependencies

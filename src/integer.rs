@@ -1191,7 +1191,7 @@ impl Integer {
     /// product is then not a power of two, so a finite precision separates it
     /// from the nearest power of two and the loop terminates.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub fn power_product_bits(
+    pub(crate) fn power_product_bits(
         factor: &Self,
         base: &Self,
         exponent: &Self,

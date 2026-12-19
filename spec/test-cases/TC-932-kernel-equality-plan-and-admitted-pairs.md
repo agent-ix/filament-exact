@@ -8,21 +8,18 @@ relationships:
 ---
 # TC-932: Report one kernel equality plan and only admitted pair charges
 
-> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
-
 ## Description
 
-Direct kernel controls for FR-375-AC-9 and AC-10. RT TC-203 owns checked-evaluator controls.
+Verify the surviving criteria of [FR-375](../functional/FR-375-composable-equality-effect-seam.md) under the bounded-execution contract.
 
 ## Test Procedure
 
-1. Build equal and first-head-unequal depth-four `CollectionKind::Sequence` operands with 16 visited occurrences each. Call `planned_equality_with_plan` on each with a fresh sufficient `Meter`, and compare its relation and pair count with `plan_equality` and the admitted charge log.
-2. Deny the 17th pair charge. Record the returned stop and admitted prefix. Separately deny result retention after the pair schedule.
+- FR-375-AC-9. On equal and first-head-unequal bounded operands, planned_equality returns the exact Boolean relation from one traversal.
 
 ## Expected Results
 
-Equal and unequal cases return `true` and `false`; each reports 17 planned pairs from one plan and admits 17 pair charges on success. The 17th-pair denial retains only 16 admitted pairs, no result retention and no completed relation. Result-retain denial preserves 17 admitted pairs and no completed relation.
+The independent semantic controls in the procedure return the specified exact decisions, values or refusals. Where a case exercises size or storage admission, an admitted exact fit completes and the corresponding denied case returns its applicable typed stop, with no partial completed value and temporary reservations released.
 
 ## Status
 
-IMPLEMENTED: direct kernel tests in `src/equality.rs` trace FR-375-AC-9 and FR-375-AC-10, including the admitted pair prefixes on refusal.
+Current evidence is identified by the executable trace bindings for the criteria above. The former cumulative accounting and notification assertions are retired.

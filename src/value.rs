@@ -29,7 +29,7 @@
 //!   population pair outright (FR-089-AC-6): every
 //!   `(ValueType::Population(_), Value::Population(_))` pair falls through to
 //!   `admits`'s catch-all and returns `false`.
-//! - `record`/`tuple`/`evaluate_record`/`evaluate_tuple` are free functions taking
+//! - `record`/`tuple`/`evaluate_record_fixture`/`evaluate_tuple_fixture` are free functions taking
 //!   the declared shape directly (`&[FieldDeclaration]` or `&[ValueType]`)
 //!   rather than looking it up in a registry. The kernel trusts the shape its
 //!   caller hands it.
@@ -288,7 +288,8 @@ fn union_funded<E>(
 /// unavailable argument, then admission `composite.result-retain`. Arity is
 /// checked before evaluating any argument. The member and shape must have
 /// been resolved together by the caller's type environment.
-pub fn evaluate_union(
+#[cfg(test)]
+pub(crate) fn evaluate_union_fixture(
     shape: &[ValueType],
     member: UnionMember,
     payload: Vec<Deferred<'_>>,
@@ -302,7 +303,7 @@ pub fn evaluate_union(
             Err(stop) => return Ok(Outcome::from_stop(Err(stop))),
         }
     }
-    Ok(retain_composite(
+    Ok(retain_composite_fixture(
         UnionValue::from_admitted(member, values),
         bounds,
     ))
@@ -979,10 +980,17 @@ impl Value {
         storage: &crate::StorageBudget,
     ) -> Result<usize, crate::Stop> {
         crate::value_funding::bounded(bounds, storage, |funding| {
-            crate::scalar_funding::split(
-                self.retained_bytes_funded(Some(bounds), funding)
-                    .map(|(bytes, _)| bytes),
-            )
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                let count = self.occ_funded(funding)?;
+                bounds.check_needed(
+                    LimitKind::ValueOccurrences,
+                    count
+                        .to_u64()
+                        .map_or(crate::Needed::Unrepresentable, crate::Needed::Exact),
+                )?;
+                Ok(self.retained_bytes_funded(Some(bounds), funding)?.0)
+            })())
         })
     }
 
@@ -2103,7 +2111,8 @@ fn tuple_funded<E>(
 /// first one that does not complete becomes the outcome and no later one
 /// runs. A completed record charges `composite.result-retain`.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub fn evaluate_record(
+#[cfg(test)]
+pub(crate) fn evaluate_record_fixture(
     shape: &[FieldDeclaration],
     declaration: NodeKey,
     fields: Vec<(MemberId, FieldExpression<'_>)>,
@@ -2139,7 +2148,7 @@ pub fn evaluate_record(
         };
         slots.push(slot);
     }
-    Ok(retain_composite(
+    Ok(retain_composite_fixture(
         composite(declaration, slots.into_boxed_slice()),
         bounds,
     ))
@@ -2149,7 +2158,8 @@ pub fn evaluate_record(
 /// is checked first, then the arguments run in position order under the
 /// first-stopped rule, then a completed tuple charges
 /// `composite.result-retain`.
-pub fn evaluate_tuple(
+#[cfg(test)]
+pub(crate) fn evaluate_tuple_fixture(
     shape: &[ValueType],
     declaration: NodeKey,
     positions: Vec<Deferred<'_>>,
@@ -2171,10 +2181,196 @@ pub fn evaluate_tuple(
             Err(stop) => return Ok(Outcome::from_stop(Err(stop))),
         }
     }
-    Ok(retain_composite(
+    Ok(retain_composite_fixture(
         composite(declaration, slots.into_boxed_slice()),
         bounds,
     ))
+}
+
+/// Evaluate a union payload under one operand/result and live-storage contract.
+pub fn evaluate_union(
+    shape: &[ValueType],
+    member: UnionMember,
+    payload: Vec<Deferred<'_>>,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+) -> Outcome<Value> {
+    crate::value_funding::bounded(bounds, storage, |context| {
+        crate::scalar_funding::finish((|| {
+            bounds.poll()?;
+            check_union_arity(shape, payload.len())
+                .map_err(|error| Stop::Semantic(crate::SemanticStop::Construction(error)))?;
+            let _source =
+                context.workspace(payload.capacity(), core::mem::size_of::<Deferred<'_>>())?;
+            let lease = context.workspace(shape.len(), core::mem::size_of::<Value>())?;
+            let mut values = context.vector(crate::ValueRetention::Kept, shape.len())?;
+            let mut occurrences = 1_u128;
+            bounds.check(LimitKind::ValueOccurrences, 1)?;
+            for (value_type, expression) in shape.iter().zip(payload) {
+                let value =
+                    evaluate_component(value_type, expression, bounds, context, &mut occurrences)?;
+                values.push(value);
+            }
+            let result = UnionValue::from_admitted_funded(member, values, context)?;
+            Ok(attach_composite_storage(result, lease))
+        })())
+    })
+}
+
+/// Evaluate record fields in declaration order after structural admission.
+pub fn evaluate_record(
+    shape: &[FieldDeclaration],
+    declaration: NodeKey,
+    fields: Vec<(MemberId, FieldExpression<'_>)>,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+) -> Outcome<Value> {
+    crate::value_funding::bounded(bounds, storage, |context| {
+        crate::scalar_funding::finish((|| {
+            bounds.poll()?;
+            bounds.check(LimitKind::ValueOccurrences, 1)?;
+            let _source = context.workspace(
+                fields.capacity(),
+                core::mem::size_of::<(MemberId, FieldExpression<'_>)>(),
+            )?;
+            let _index = context.workspace(
+                shape.len(),
+                core::mem::size_of::<Option<FieldExpression<'_>>>(),
+            )?;
+            let mut supplied = match_members_funded(shape, fields, context)?
+                .map_err(|error| Stop::Semantic(crate::SemanticStop::Construction(error)))?;
+            for (field, expression) in shape.iter().zip(&supplied) {
+                context.poll()?;
+                let cause = match (expression, field.presence) {
+                    (None, Presence::Required) => Some(ConstructionCause::MissingField),
+                    (Some(FieldExpression::Null), Presence::Required) => {
+                        Some(ConstructionCause::NullForRequiredField)
+                    }
+                    _ => None,
+                };
+                if let Some(cause) = cause {
+                    return Err(Stop::Semantic(crate::SemanticStop::Construction(
+                        ConstructionRefusal {
+                            component: Component::Field(field.member.copy_funded(context)?),
+                            cause,
+                        },
+                    ))
+                    .into());
+                }
+            }
+            let lease = context.workspace(shape.len(), core::mem::size_of::<FieldValue>())?;
+            let mut slots = context.vector(crate::ValueRetention::Kept, shape.len())?;
+            let mut occurrences = 1_u128;
+            for (index, field) in shape.iter().enumerate() {
+                context.poll()?;
+                let slot = match supplied[index].take() {
+                    None => FieldValue::Absent,
+                    Some(FieldExpression::Null) => FieldValue::Null,
+                    Some(FieldExpression::Evaluate(expression)) => {
+                        FieldValue::Present(evaluate_component(
+                            &field.value_type,
+                            expression,
+                            bounds,
+                            context,
+                            &mut occurrences,
+                        )?)
+                    }
+                };
+                slots.push(slot);
+            }
+            let result = composite_funded(declaration, slots, context)?;
+            Ok(attach_composite_storage(result, lease))
+        })())
+    })
+}
+
+/// Evaluate tuple positions with admitted source, pending and retained storage.
+pub fn evaluate_tuple(
+    shape: &[ValueType],
+    declaration: NodeKey,
+    positions: Vec<Deferred<'_>>,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+) -> Outcome<Value> {
+    crate::value_funding::bounded(bounds, storage, |context| {
+        crate::scalar_funding::finish((|| {
+            bounds.poll()?;
+            bounds.check(LimitKind::ValueOccurrences, 1)?;
+            if shape.len() != positions.len() {
+                return Err(Stop::Semantic(crate::SemanticStop::Construction(
+                    ConstructionRefusal {
+                        component: Component::Value,
+                        cause: ConstructionCause::WrongArity {
+                            declared: shape.len(),
+                            supplied: positions.len(),
+                        },
+                    },
+                ))
+                .into());
+            }
+            let _source =
+                context.workspace(positions.capacity(), core::mem::size_of::<Deferred<'_>>())?;
+            let lease = context.workspace(shape.len(), core::mem::size_of::<FieldValue>())?;
+            let mut slots = context.vector(crate::ValueRetention::Kept, shape.len())?;
+            let mut occurrences = 1_u128;
+            for (value_type, expression) in shape.iter().zip(positions) {
+                let value =
+                    evaluate_component(value_type, expression, bounds, context, &mut occurrences)?;
+                slots.push(FieldValue::Present(value));
+            }
+            let result = composite_funded(declaration, slots, context)?;
+            Ok(attach_composite_storage(result, lease))
+        })())
+    })
+}
+
+fn evaluate_component<E>(
+    value_type: &ValueType,
+    expression: Deferred<'_>,
+    bounds: &Bounds,
+    context: &mut crate::value_funding::Funding<'_, E>,
+    occurrences: &mut u128,
+) -> Result<Value, crate::scalar_funding::Failure<E>> {
+    bounds.poll()?;
+    let value = expression(bounds).into_stop()?;
+    bounds.poll()?;
+    let count = value.occ_funded(context)?;
+    let count = count.to_u64().ok_or_else(|| Stop::ValueLimit {
+        limit: LimitKind::ValueOccurrences,
+        bound: bounds.limits().value_occurrences,
+        needed: crate::Needed::Unrepresentable,
+    })?;
+    *occurrences += u128::from(count);
+    bounds.check_needed(
+        LimitKind::ValueOccurrences,
+        crate::Needed::from_size(*occurrences),
+    )?;
+    let (_, _payload) = value.retained_bytes_funded(Some(bounds), context)?;
+    if !value_type.admits_funded(&value, context)? {
+        return Err(
+            Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
+                cause: CheckedInvariantCause::DeferredResultNotAdmitted,
+            }))
+            .into(),
+        );
+    }
+    Ok(value)
+}
+
+fn attach_composite_storage(mut value: Value, lease: Option<crate::StorageLease>) -> Value {
+    if let Some(lease) = lease {
+        let frame = match &mut value {
+            Value::Composite(arc) => ValueArc::get_mut(arc).expect("new composite").frame(),
+            Value::Union(arc) => ValueArc::get_mut(arc).expect("new union").frame(),
+            _ => unreachable!("composite result"),
+        };
+        let storage = &mut frame.as_mut().expect("new result frame").storage;
+        match storage {
+            Some(previous) => previous.merge(lease).expect("same storage owner"),
+            None => *storage = Some(lease),
+        }
+    }
+    value
 }
 
 /// A deferred expression: it runs only when construction reaches it.
@@ -2217,7 +2413,8 @@ fn admitted(value_type: &ValueType, outcome: Outcome<Value>) -> Result<Value, St
 /// `pub`, not `pub(crate)`: a caller's name-keyed record/tuple evaluation
 /// and expression evaluator build composites outside this crate and admission the same point
 /// through this one function.
-pub fn retain_composite(value: Value, bounds: &Bounds) -> Outcome<Value> {
+#[cfg(test)]
+pub(crate) fn retain_composite_fixture(value: Value, bounds: &Bounds) -> Outcome<Value> {
     Outcome::from_stop(retain_composite_stop(value, bounds))
 }
 
@@ -3131,8 +3328,9 @@ mod tests {
             member.clone(),
             FieldExpression::Evaluate(Box::new(|_| Outcome::Completed(Value::Boolean(true)))),
         )];
-        let outcome = evaluate_record(&shape, NodeKey::fixture(2), fields, &mut generous_meter())
-            .expect("field shape is valid before deferred evaluation");
+        let outcome =
+            evaluate_record_fixture(&shape, NodeKey::fixture(2), fields, &mut generous_meter())
+                .expect("field shape is valid before deferred evaluation");
         assert!(matches!(
             outcome,
             Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
@@ -3148,7 +3346,7 @@ mod tests {
     fn deferred_tuple_position_outside_its_type_reports_exact_cause() {
         let positions: Vec<Deferred<'_>> =
             vec![Box::new(|_| Outcome::Completed(Value::Boolean(true)))];
-        let outcome = evaluate_tuple(
+        let outcome = evaluate_tuple_fixture(
             &[ValueType::Integer],
             NodeKey::fixture(2),
             positions,
@@ -3434,8 +3632,8 @@ mod tests {
         assert!(matches!(slots[1], FieldValue::Absent));
     }
 
-    /// `evaluate_record` runs a deferred field expression
-    /// and completes with `composite.result-retain` charged (`evaluate_record`
+    /// `evaluate_record_fixture` runs a deferred field expression
+    /// and completes with `composite.result-retain` charged (`evaluate_record_fixture`
     /// had no test before this; `record`/`tuple`'s tests exercise only the
     /// non-deferred constructors).
     #[test]
@@ -3454,14 +3652,14 @@ mod tests {
                 Outcome::Completed(Value::Integer(Integer::one()))
             })),
         )];
-        let outcome = evaluate_record(&shape, NodeKey::fixture(2), fields, &mut meter)
+        let outcome = evaluate_record_fixture(&shape, NodeKey::fixture(2), fields, &mut meter)
             .expect("declared fields match");
         let value = outcome.completed().expect("charges available");
         assert_eq!(value.occ(), Integer::one().add(&Integer::one()));
     }
 
-    /// `evaluate_tuple` runs deferred positional
-    /// expressions in position order and completes (`evaluate_tuple` had no
+    /// `evaluate_tuple_fixture` runs deferred positional
+    /// expressions in position order and completes (`evaluate_tuple_fixture` had no
     /// test before this).
     #[test]
     fn evaluate_tuple_completes_from_deferred_positions() {
@@ -3470,7 +3668,7 @@ mod tests {
         let positions: Vec<Deferred<'_>> = vec![Box::new(|_meter| {
             Outcome::Completed(Value::Integer(Integer::one()))
         })];
-        let outcome = evaluate_tuple(&shape, NodeKey::fixture(1), positions, &mut meter)
+        let outcome = evaluate_tuple_fixture(&shape, NodeKey::fixture(1), positions, &mut meter)
             .expect("declared arity matches");
         let value = outcome.completed().expect("charges available");
         assert_eq!(value.occ(), Integer::one().add(&Integer::one()));

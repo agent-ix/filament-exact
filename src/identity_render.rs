@@ -59,7 +59,7 @@ impl<E> Funded<'_, '_, E> {
 
     // Initialized length first, then the full next block when the output
     // grows, then the copy's work, then the write (FR-419).
-    #[implements("FR-420-AC-2", "FR-420-AC-3", "FR-420-AC-4")]
+
     fn append(&mut self, text: &str) -> Result<(), OperationError<E>> {
         if text.is_empty() {
             return Ok(());
@@ -128,7 +128,7 @@ pub(crate) trait Render {
 }
 
 /// Run an original rendering core under the caller's funding.
-#[implements("FR-420-AC-1", "FR-420-AC-2", "FR-420-AC-4")]
+
 pub(crate) fn render_funded<E>(
     funding: &mut Funding<'_, E>,
     subject: &impl Render,

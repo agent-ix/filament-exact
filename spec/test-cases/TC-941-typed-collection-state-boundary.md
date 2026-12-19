@@ -9,25 +9,23 @@ relationships:
 ---
 # TC-941: Checked typed collection prestate and poststate readback
 
-> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
-
 ## Description
 
-Exercise [FR-392](../functional/FR-392-typed-collection-state-boundary.md) through the public `filament_exact` API. This is a planned test case, not implementation evidence.
+Verify the surviving criteria of [FR-392](../functional/FR-392-typed-collection-state-boundary.md) under the bounded-execution contract.
 
 ## Test Procedure
 
-1. Build bounded sequence and ordered-set integer prestates from `[2,2,1]` with an authenticated integer admission authority; inspect both as produced poststates and compare their type, bound, element count and stored element order. Check that the builder's ordered-set order is the source stream's first-occurrence order.
-2. Build each kind at reachable counts 1 through 5 under `[2,4]`, counting ordered-set distinct members rather than source occurrences. Check `[0,0]` at zero and one, and compare an absent bound with present `[0,u64::MAX]` for type identity while admitting ordinary counts. Inject one wrong exact-type element at a known index and assert `Component::Element(index)` with `ConstructionCause::TypeMismatch` before collection charges; inject a matching-outer element rejected by the authority and assert its typed admission cause. Deny each reached charge with a public meter.
-3. Use public no-recheck construction to make poststates with a wrong element, violated bound and duplicate ordered-set member. Inspect them under the declared type, then inspect a wrong kind, bound and noncollection value. Forge a `Composite(P)` element with the correct outer declaration key but a missing or wrong nested required slot; show `ValueType::admits` accepts its outer type and the schema-aware authority rejects it. Withhold the authority and check the typed missing-admission-authority refusal and absence of a view. Store a conforming descendant-declared `Composite(C)` under exact element type `Composite(P)` and show exact inspection refuses at that element despite a conformance-admitting authority, while FR-378's separately trusted construction can retain it.
-4. Compare inspection's recorded charge points with the specified membership and bound charges and prove no element-evaluation or result-retain charge. Deny each reached charge and check that no view escapes. Inspect two distinct-member ordered sets in different stored orders: both are valid views, and each retains its own order; only the source-bearing builder can prove original first-occurrence order.
+- FR-392-AC-1. From outside the crate, a caller builds `Sequence<Integer>[1,3]` from `[2,2,1]` with the checked path and reads the same three elements in the same order; `OrderedSet<Integer>[1,3]` from `[2,2,1]` reads `[2,1]`. The values retain their exact kind, element type and bound.
+- FR-392-AC-2. For reachable counts 1, 2, 3, 4 and 5 under the inclusive bound `[2,4]`, checked prestate construction counts occurrences for `Sequence` and retained members for `OrderedSet`; counts 1 and 5 refuse below and above respectively, 2 and 4 are admitted, and no partial collection escapes. `[0,0]` admits empty and refuses one above. An absent bound and `[0,u64::MAX]` admit tested counts but remain different types.
+- FR-392-AC-3. Typed prestate with a member outside the exact declared element type returns Stop::Semantic(Construction(TypeMismatch)) at Element(index). Schema-authority refusal preserves its component and typed cause. Source storage and cancellation are checked before authority runs; stopped operations publish no collection.
+- FR-392-AC-4. With a caller-authenticated schema-aware admission authority, the public poststate inspector yields a borrowed view of an exactly typed sequence or ordered set, exposing the declared type and elements without changing stored order or allocating a replacement collection; a wrong kind, element type, bound, or noncollection value is refused at the whole value.
+- FR-392-AC-5. Public `from_admitted` values with a wrong element, out-of-bound count, or duplicate ordered-set member are refused by poststate inspection at the offending element or bound, without silent normalization. A matching outer `Composite(P)` element whose nested required slot is forged or missing is rejected by the caller-authenticated schema authority at that element even though `ValueType::admits` is true; without that authority, inspection returns typed missing-admission-authority refusal and no view. A conforming descendant-declared `Composite(C)` stored under exact element type `Composite(P)` is refused at that element by the exact type test even if the authority would admit its conformance; only FR-378's separately trusted path may hold it.
+- FR-392-AC-6. Typed inspection preserves a sequence's stored duplicates and order. An admitted OrderedSet retains its order and is checked for unique members. The bounded builder groups distinct members before cardinality checks. A stopped inspection returns no view.
 
 ## Expected Results
 
-- Steps 1 and 2 satisfy FR-392-AC-1 through AC-3: sequence keeps all occurrences, ordered set keeps first members, bounds count by kind, and refusals identify the typed component or bound.
-- Steps 3 and 4 satisfy FR-392-AC-4 through AC-6: valid views borrow the original value; forged nested members are rejected by the caller's authenticated schema authority; missing authority and malformed poststates refuse without normalization; denied charges yield `Incomplete` without a view.
-- Source inspection satisfies FR-392-AC-7: both directions use the exact kernel's one collection value representation.
+The independent semantic controls in the procedure return the specified exact decisions, values or refusals. Where a case exercises size or storage admission, an admitted exact fit completes and the corresponding denied case returns its applicable typed stop, with no partial completed value and temporary reservations released.
 
 ## Status
 
-Planned; no executable test or CG/Kani evidence is claimed.
+Current evidence is identified by the executable trace bindings for the criteria above. The former cumulative accounting and notification assertions are retired.

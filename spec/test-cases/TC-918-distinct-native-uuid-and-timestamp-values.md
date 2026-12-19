@@ -8,86 +8,25 @@ relationships:
 ---
 # TC-918: Distinct native UUID and Timestamp values
 
-> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
-
 ## Description
 
-Verify [FR-370](../functional/FR-370-distinct-native-uuid-and-timestamp-values.md)
-through the kernel's public type-admission, equality-plan and canonical-key
-interfaces. Scope: FR-370-AC-1 through FR-370-AC-8.
+Verify the surviving criteria of [FR-370](../functional/FR-370-distinct-native-uuid-and-timestamp-values.md) under the bounded-execution contract.
 
 ## Test Procedure
 
-1. Construct two equal and two different UUID values and Timestamp values
-   using UUID octets `00000000-0000-0000-0000-000000000000`,
-   `ffffffff-ffff-ffff-ffff-ffffffffffff` and a non-RFC-version pattern,
-   and Timestamp nanoseconds `-1`, `0`, `1`,
-   `-170141183460469231731687303715884105728` and
-   `170141183460469231731687303715884105727`. Also offer each endpoint's
-   adjacent exterior count as canonical decimal text.
-   Admit each against both native types, then offer an Integer, Text and
-   Reference value to both native types.
-   Mutate UUID case, group widths, separator positions, length and hex
-   characters, braces, URN form and whitespace; mutate Timestamp spelling
-   with overflow, `-0`, `+`, a leading zero, empty text, a lone `-`, fraction,
-   exponent, Unicode digit, calendar/offset form and whitespace. Also offer
-   `0170141183460469231731687303715884105728`, which is both noncanonical
-   and one above `i128::MAX`. Call the public canonical-text
-   constructors directly and record the `ConstructionRefusal` component and
-   cause for each rejected payload.
-2. For each native kind, compare the equal and unequal pair with
-   `plan_equality` and `planned_equality` under the same allowance used for a
-   Boolean-leaf control pair. Observe the Boolean, pair count and charged
-   schedule.
-3. Use one constructed representative of each existing `Value` variant in
-   this bounded kind table, not an enumeration of every payload or declared
-   type. The direct call does not assert that Population is kernel-admitted or
-   that Float has generic equality:
-
-   | Native kind | Other value kinds |
-   | --- | --- |
-   | UUID | Timestamp; Boolean, Integer (`Integer` and `Int` share this value variant), Rational, Decimal, Float, Quantity, Text, Enum, Population, Option, Composite, Collection, Reference |
-   | Timestamp | UUID; Boolean, Integer (`Integer` and `Int` share this value variant), Rational, Decimal, Float, Quantity, Text, Enum, Population, Option, Composite, Collection, Reference |
-
-   For every tabled pair, call `plan_equality` and `compare_keys` with the
-   native on the left and then with the operand order reversed. These are
-   direct kernel precondition violations; FSL's checked mixed-type refusal
-   remains at its caller boundary.
-4. Compare the equal and unequal same-kind native pairs with `compare_keys`,
-   including their reverse order. Compare Timestamp `10` against `2` and
-   `-1` against `-2` to distinguish canonical-content key order from
-   chronological order. Form a
-   set in opposite insertion orders and inspect its visiting order and
-   equality.
-5. Repeat the existing Boolean, Integer, Text, Reference, Option and
-   collection controls through their public admission, equality and key
-   interfaces.
+- FR-370-AC-1. A UUID value is admitted only by `ValueType::Uuid` and a Timestamp value only by `ValueType::Timestamp`; crossed native kinds and Integer, Text and Reference values are rejected by both native types, without a conversion or alias.
+- FR-370-AC-2. Each same-kind native equality pair yields true for equal values and false for unequal values; the formed plan contains one terminal pair, as for Boolean leaves.
+- FR-370-AC-3. A direct equality plan pairing UUID or Timestamp with another value kind returns `Refusal::CheckedInvariant { cause: ValueKindMismatch }`, while a direct mixed-kind `compare_keys` call returns `None`; neither returns a Boolean or a false equal key.
+- FR-370-AC-4. `compare_keys` gives each native type a total key consistent with its equality relation and ordered by canonical payload ASCII bytes; Timestamp `"10"` precedes `"2"` and `"-1"` precedes `"-2"` in the key, independent of value construction or insertion order and without exposing a native ordering operator.
+- FR-370-AC-5. Existing scalar and composite admission, equality, key comparison and accounting vectors retain their prior results.
+- FR-370-AC-6. UUID values preserve exactly 16 network-order octets, including Nil, Max and non-RFC-version bit patterns; only the lowercase ASCII `8-4-4-4-12` caller payload admits, and uppercase, braces, URN form, altered grouping/separators, whitespace, length or nonhex characters refuse without repair or value.
+- FR-370-AC-7. Timestamp values preserve signed `i128` POSIX-epoch nanoseconds, including inclusive bounds `-170141183460469231731687303715884105728` and `170141183460469231731687303715884105727` and `-1`, `0`, `1` as one nanosecond before, at and after the epoch; only canonical signed base-10 caller payload admits, while either adjacent exterior count, `-0`, plus signs, leading zero, fraction, exponent, non-ASCII digits, calendar/offset text and whitespace refuse without repair or value.
+- FR-370-AC-8. Kernel constructors accept canonical UUID or Timestamp text supplied after the caller has validated its tagged wire envelope. Each malformed text returns `ConstructionRefusal` at `Component::Value` with its tabled cause, no value and no internal checked-invariant fault; canonical out-of-range decimal returns `TimestampOutOfDomain` after syntax checking. The kernel has no second parser-error type or UUID out-of-domain case.
 
 ## Expected Results
 
-- Step 1: each native value is admitted only by its own type; every crossed
-  native kind and existing kind is rejected. Both timestamp bounds and all
-  UUID bit patterns remain intact; every malformed UUID spelling returns
-  `ConstructionRefusal { component: Value, cause: UuidNoncanonical }`, every
-  malformed Timestamp spelling returns `TimestampNoncanonical`, and a
-  canonical decimal beyond either `i128` bound returns
-  `TimestampOutOfDomain`. Empty text, a lone minus and the leading-zero
-  exterior value return `TimestampNoncanonical`; the latter establishes
-  noncanonical-before-range precedence. All refusals produce no repaired or
-  partially constructed value.
-- Step 2: equal pairs yield `true` and unequal pairs `false`; each is one
-  terminal pair with the Boolean-leaf schedule's pair count and charges.
-- Step 3: in both operand orders, every tabled mixed equality pair returns
-  the typed `ValueKindMismatch` checked-invariant fault, and every mixed key
-  pair yields `None`; neither returns a Boolean or an equal key. The table
-  covers value kinds rather than every admitted value of those kinds.
-- Step 4: each same-kind key relation is total, reverses consistently, and
-  returns `Equal` exactly for equal native values. The Timestamp key places
-  `"10"` before `"2"` and `"-1"` before `"-2"` by unsigned ASCII byte order;
-  set visiting order and equality do not depend on insertion order.
-- Step 5: every existing control retains its prior result and accounting.
+The independent semantic controls in the procedure return the specified exact decisions, values or refusals. Where a case exercises size or storage admission, an admitted exact fit completes and the corresponding denied case returns its applicable typed stop, with no partial completed value and temporary reservations released.
 
 ## Status
 
-Planned. FSL's tagged-wire cases are outside this kernel test and are specified
-by the published owning FSL/QSpec contracts.
+Current evidence is identified by the executable trace bindings for the criteria above. The former cumulative accounting and notification assertions are retired.
