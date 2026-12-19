@@ -549,8 +549,12 @@ fn push_decomposed<E, W: Workspace<E>>(
         let class = class_of(scalar, workspace)?;
         return workspace.push(scalar, class);
     }
+    let bound = workspace.loop_bound(width);
+    if width > bound {
+        return Err(NormalizeFailure::Refusal(NormalizeRefusal::ExceedsCapacity));
+    }
     entry!(COPY);
-    for k in 0..workspace.loop_bound(width) {
+    for k in 0..bound {
         trip!(COPY);
         if k < width {
             workspace.work(1)?;

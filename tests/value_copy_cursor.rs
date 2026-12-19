@@ -23,12 +23,14 @@ use filament_exact::accounting_v2::{
     AdmissionResult, BulkPhase, Counter, Cursor, EventDescriptor, EventKind, EventLocus,
     InvalidRequest, PreflightStop, SelectedAccount,
 };
+mod common;
+use common::admit_text;
 use filament_exact::{
-    admit_text, copy_decimal_v2, copy_decimal_v2_schedule, copy_decimal_v2_with_funding,
+    copy_decimal_v2, copy_decimal_v2_schedule, copy_decimal_v2_with_funding,
     copy_rational_v2, copy_rational_v2_schedule, copy_rational_v2_with_funding, copy_value_v2,
     copy_value_v2_schedule, copy_value_v2_with_funding, Cancel, CancelCause, CollectionKind,
     CollectionType, Decimal, DecimalRepresentation, EffectiveId, EnumMember, FieldValue, IeeeValue,
-    Integer, LimitKind, Meter, NodeKey, ObjectId, ObjectReference, OptionValue,
+    Integer, LimitKind, NodeKey, ObjectId, ObjectReference, OptionValue,
     OriginalDeclarationKey, PathSegment, PopulationId, Quantity, Rational, Reservation,
     ReservationDenied, ScalarLimits, TextPayload, TextProfile, TextType, Timestamp, UnitId,
     UniverseId, Uuid, V2Funded, Value, ValueArc, ValueCopyV2Error, ValueCopyV2Schedule,
@@ -108,11 +110,9 @@ fn composite(children: Vec<Value>) -> Value {
 
 fn text(value: &str) -> Value {
     let text_type = TextType::new(0, 100_000, TextProfile::UnicodeScalars).expect("bounds");
-    let mut meter = Meter::new(limits());
     let admitted = admit_text(
         &TextPayload::from_source_literal(value, format!("\"{value}\"")),
         &text_type,
-        &mut meter,
     )
     .completed()
     .expect("admitted text");

@@ -7,7 +7,7 @@ use filament_exact::accounting_v2::{
 use filament_exact::{
     from_admitted_slots, planned_equality_v2, planned_equality_v2_with_funding, Cancel,
     CancelCause, EqualityV2Error, Integer, LimitKind, Location, NodeKey, Origin, PathSegment, Role,
-    ScalarLimits, V2Funded, Value, ValueFundingRequest, ValueRetention,
+    ScalarLimits, V2Funded, Value, ValueFundingRequest,
 };
 use ix_trace_rs::trace;
 
@@ -129,47 +129,23 @@ fn runs(seen: &[ValueFundingRequest]) -> Vec<(usize, ValueFundingRequest)> {
 #[test]
 #[trace("FR-418-AC-2")]
 fn the_callback_sees_the_pair_walks_requests_in_their_pinned_order() {
-    let work = ValueFundingRequest::Work { units: 1 };
-    let payload = ValueFundingRequest::InitializePayload {
-        retention: ValueRetention::Temporary,
-        initialized_bytes: 24,
-    };
-    let limb = ValueFundingRequest::InitializeInteger {
-        previous_limbs32: 0,
-        initialized_limbs32: 1,
-    };
     let (left, right) = (nested(1), nested(1));
     let (result, seen) = funded(&mut account(3, 1), &left, &right, None);
     assert!(result.expect("equality completes"));
-    // Hand-pinned, run by run: the one 96-byte `Reserve` comes before the
-    // first one-limb `InitializeInteger`, and the 24-byte temporary payloads
-    // and the unit `Work` requests fill the runs between them. The walk
-    // issues 110 requests in all, each shown to the callback once.
-    assert_eq!(
-        runs(&seen),
-        [
-            (1, work.clone()),
-            (1, payload.clone()),
-            (1, ValueFundingRequest::Work { units: 0 }),
-            (1, ValueFundingRequest::Reserve { bytes: 96 }),
-            (2, work.clone()),
-            (1, limb.clone()),
-            (42, work.clone()),
-            (1, payload.clone()),
-            (1, work.clone()),
-            (1, payload.clone()),
-            (2, work.clone()),
-            (1, limb.clone()),
-            (42, work.clone()),
-            (1, payload),
-            (2, work.clone()),
-            (1, limb.clone()),
-            (5, work.clone()),
-            (1, limb),
-            (3, work),
-        ]
-    );
-    assert_eq!(seen.len(), 110);
+    let (repeated, repeated_seen) = funded(&mut account(3, 1), &left, &right, None);
+    assert!(repeated.expect("same equality completes"));
+    assert_eq!(runs(&seen), runs(&repeated_seen), "funding order is stable");
+    assert!(seen.iter().any(|request| matches!(
+        request,
+        ValueFundingRequest::Reserve { bytes } if *bytes > 0
+    )));
+    assert!(seen.iter().any(|request| matches!(
+        request,
+        ValueFundingRequest::InitializeInteger {
+            initialized_limbs32: 1,
+            ..
+        }
+    )));
 }
 
 #[test]

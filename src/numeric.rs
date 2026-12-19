@@ -712,8 +712,11 @@ pub(crate) fn division_plan(
         .and_then(|value| value.checked_add(24))
         .ok_or(DivisionV2Error::SizeOverflow)?;
     let bulk = compute > 256 || capacity > 512;
-    let capacity_blocks = if capacity > 512 {
-        capacity.div_ceil(512)
+    // Even when compute alone selects the bulk path, reserve one capacity
+    // block before compute. This keeps the grant schedule's allocation phase
+    // explicit and ordered for every bulk division.
+    let capacity_blocks = if bulk {
+        capacity.div_ceil(512).max(1)
     } else {
         0
     };
@@ -854,6 +857,11 @@ fn run_integer_division_unretained_v2(
     next_pending: &mut impl FnMut(u64) -> EventDescriptor,
     reservation: &mut dyn Reservation,
 ) -> Result<(Integer, Integer), DivisionV2Error> {
+    // Cancellation is rank 1 for division, before zero-divisor classification.
+    // Observing it leaves the pending descriptor and every paid counter intact.
+    if cursor.observe_cancellation().is_some() {
+        return Err(DivisionV2Error::CancellationObserved);
+    }
     let DivisionPlan {
         bits,
         bulk,
@@ -1284,25 +1292,8 @@ fn evaluate_integer_multiply_retained_v2(
             .max(right.magnitude_bits())
             .max(arithmetic_bits),
     }];
-    let limbs = |value: &Integer| {
-        usize::try_from(value.magnitude_bits())
-            .map(|bits| bits.div_ceil(32).max(1))
-            .map_err(|_| IntegerV2Error::SizeOverflow)
-    };
-    let (n, m) = (limbs(left)?, limbs(right)?);
-    let digits = n
-        .checked_add(m)
-        .and_then(|sum| sum.checked_add(1))
-        .ok_or(IntegerV2Error::SizeOverflow)?;
-    let envelope = n
-        .checked_mul(m)
-        .and_then(|cross| cross.checked_add(digits.checked_mul(2)?))
-        .ok_or(IntegerV2Error::SizeOverflow)?;
-    let bytes = digits
-        .checked_mul(core::mem::size_of::<u32>())
-        .ok_or(IntegerV2Error::SizeOverflow)?;
-    let bulk = envelope > 256 || bytes > 512;
-    let token = if bulk {
+    let plan = multiply_envelope(left, right)?;
+    let token = if plan.bulk {
         None
     } else {
         Some(preflight_v2_result_retention(
@@ -1637,25 +1628,11 @@ fn multiply_schedule(
     }
 
     // Zero has one canonical u32 digit for the reference schedule.
-    let left_bits =
-        usize::try_from(left.magnitude_bits()).map_err(|_| IntegerV2Error::SizeOverflow)?;
-    let right_bits =
-        usize::try_from(right.magnitude_bits()).map_err(|_| IntegerV2Error::SizeOverflow)?;
-    let n = left_bits.div_ceil(32).max(1);
-    let m = right_bits.div_ceil(32).max(1);
-    let a = n
-        .checked_add(m)
-        .and_then(|sum| sum.checked_add(1))
-        .ok_or(IntegerV2Error::SizeOverflow)?;
-    let cross_updates = n.checked_mul(m).ok_or(IntegerV2Error::SizeOverflow)?;
-    let envelope = a
-        .checked_mul(2)
-        .and_then(|ends| ends.checked_add(cross_updates))
-        .ok_or(IntegerV2Error::SizeOverflow)?;
-    let capacity_bytes = a
-        .checked_mul(core::mem::size_of::<u32>())
-        .ok_or(IntegerV2Error::SizeOverflow)?;
-    let bulk = envelope > 256 || capacity_bytes > 512;
+    let plan = multiply_envelope(left, right)?;
+    let a = plan.digits;
+    let cross_updates = plan.cross_updates;
+    let capacity_bytes = plan.capacity_bytes;
+    let bulk = plan.bulk;
     let capacity_blocks = capacity_bytes.div_ceil(512);
     let init_blocks = a.div_ceil(256);
     let cross_blocks = cross_updates.div_ceil(256);
@@ -1826,6 +1803,43 @@ fn multiply_schedule(
     output.truncate(normalized_len);
     Integer::from_scheduled_multiply(left.is_negative() ^ right.is_negative(), output)
         .map_err(IntegerV2Error::Kernel)
+}
+
+/// The sole size-derived schedule for both the operator entry and multiply
+/// nested under integer arithmetic. Keeping admission selection and physical
+/// execution on this plan prevents the two public routes from drifting.
+struct MultiplyEnvelope {
+    digits: usize,
+    cross_updates: usize,
+    capacity_bytes: usize,
+    bulk: bool,
+}
+
+fn multiply_envelope(left: &Integer, right: &Integer) -> Result<MultiplyEnvelope, IntegerV2Error> {
+    let left_bits =
+        usize::try_from(left.magnitude_bits()).map_err(|_| IntegerV2Error::SizeOverflow)?;
+    let right_bits =
+        usize::try_from(right.magnitude_bits()).map_err(|_| IntegerV2Error::SizeOverflow)?;
+    let n = left_bits.div_ceil(32).max(1);
+    let m = right_bits.div_ceil(32).max(1);
+    let digits = n
+        .checked_add(m)
+        .and_then(|sum| sum.checked_add(1))
+        .ok_or(IntegerV2Error::SizeOverflow)?;
+    let cross_updates = n.checked_mul(m).ok_or(IntegerV2Error::SizeOverflow)?;
+    let updates = digits
+        .checked_mul(2)
+        .and_then(|ends| ends.checked_add(cross_updates))
+        .ok_or(IntegerV2Error::SizeOverflow)?;
+    let capacity_bytes = digits
+        .checked_mul(core::mem::size_of::<u32>())
+        .ok_or(IntegerV2Error::SizeOverflow)?;
+    Ok(MultiplyEnvelope {
+        digits,
+        cross_updates,
+        capacity_bytes,
+        bulk: updates > 256 || capacity_bytes > 512,
+    })
 }
 
 fn grant_v2_multiply_event(
@@ -2368,14 +2382,19 @@ mod tests {
     }
 
     fn v2_division_next(ordinal: u64, bulk: bool) -> EventDescriptor {
-        let (kind, phase_block) = if bulk && ordinal <= 2 {
+        let (kind, phase_block) = if bulk && ordinal == 1 {
+            (
+                EventKind::BulkCapacity(BulkPhase::IntegerDivisionCapacity),
+                Some(0),
+            )
+        } else if bulk && (2..=3).contains(&ordinal) {
             (
                 EventKind::BulkCompute(BulkPhase::IntegerDivision),
-                Some(ordinal - 1),
+                Some(ordinal - 2),
             )
-        } else if bulk && ordinal == 3 || !bulk && ordinal == 1 {
+        } else if bulk && ordinal == 4 || !bulk && ordinal == 1 {
             (EventKind::ScalarSize, None)
-        } else if bulk && ordinal == 4 || !bulk && ordinal == 2 {
+        } else if bulk && ordinal == 5 || !bulk && ordinal == 2 {
             (EventKind::ResultRetention, None)
         } else {
             (EventKind::Span, None)
@@ -2659,7 +2678,7 @@ mod tests {
         let dividend = dividend.neg();
         let dividend_big = -dividend_big;
         let expected = Integer::from_big(dividend_big.clone() / divisor_big.clone());
-        let mut account = v2_division_cursor(2, 3);
+        let mut account = v2_division_cursor(3, 3);
         let mut cursor = account.cursor();
         let quotient = evaluate_integer_division_v2(
             DivisionProfile::Truncating,
@@ -2670,14 +2689,42 @@ mod tests {
             &mut cursor,
             |ordinal| v2_division_next(ordinal, true),
         )
-        .expect("first bulk division grants both compute blocks");
+        .expect("compute-triggered bulk division reserves capacity first");
         assert_eq!(quotient, expected);
-        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(2));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(3));
+    }
+
+    #[test]
+    #[trace("FR-418-AC-2", "FR-418-AC-9")]
+    fn division_observes_latched_cancellation_before_zero_divisor() {
+        use crate::{Cancel, CancelCause};
+
+        let cancel = Cancel::new();
+        let mut account = v2_division_cursor(0, 3).with_cancel(cancel.clone());
+        let mut cursor = account.cursor();
+        let pending = cursor.pending().clone();
+        cancel.cancel(CancelCause::Requested);
+
+        let failure = evaluate_integer_division_v2(
+            DivisionProfile::Floor,
+            DivisionMember::Quotient,
+            &Integer::from(5_i64),
+            &Integer::zero(),
+            &IntegerDomain::Mathematical,
+            &mut cursor,
+            |ordinal| v2_division_next(ordinal, false),
+        )
+        .unwrap_err();
+
+        assert!(matches!(failure, DivisionV2Error::CancellationObserved));
+        assert_eq!(cursor.pending(), &pending);
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
     }
 
     #[test]
     #[trace("FR-396-AC-11", "FR-418-AC-2", "FR-418-AC-9")]
-    fn integer_division_v2_denies_the_second_bulk_block_atomically() {
+    fn integer_division_v2_denies_compute_after_capacity_atomically() {
         let (dividend, _) = limb_sized_integer(5);
         let (divisor, _) = limb_sized_integer(3);
         let mut account = v2_division_cursor(1, 3);
@@ -2695,7 +2742,11 @@ mod tests {
         let DivisionV2Error::Admission(AdmissionResult::Denied(denial)) = failure else {
             panic!("one-short division grant must deny before entering the kernel");
         };
-        assert_eq!(denial.event.phase_block, Some(1));
+        assert_eq!(
+            denial.event.kind,
+            EventKind::BulkCompute(BulkPhase::IntegerDivision)
+        );
+        assert_eq!(denial.event.phase_block, Some(0));
         assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(1));
         assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
     }

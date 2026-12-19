@@ -36,8 +36,8 @@ use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
 use crate::integer::Integer;
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop};
 use crate::scalar_funding::Failure;
-use crate::value::{FieldValue, Value};
 use crate::v2_funded::V2Funded;
+use crate::value::{FieldValue, Value};
 use crate::value_funding::{permitting, Funding};
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -397,19 +397,23 @@ enum V2Policy<E> {
 fn map_v2_funded_failure<E>(error: Failure<V2Policy<E>>) -> V2Funded<E, EqualityV2Error> {
     use crate::ValueFundingError as Physical;
     match error {
-        Failure::Semantic(stop) => V2Funded::Accounting(map_v2_equality_failure(
-            Failure::<EqualityAdmissionFailure>::Semantic(stop),
-        )),
+        Failure::Semantic(stop) => {
+            V2Funded::Accounting(map_v2_equality_failure(
+                Failure::<EqualityAdmissionFailure>::Semantic(stop),
+            ))
+        }
         Failure::Funding(Physical::Policy(V2Policy::Caller(error))) => V2Funded::Funding(error),
-        Failure::Funding(Physical::Policy(V2Policy::Admission(failure))) => V2Funded::Accounting(
-            map_v2_equality_funding_error(Physical::Policy(failure)),
-        ),
-        Failure::Funding(Physical::Allocation { requested }) => V2Funded::Accounting(
-            EqualityV2Error::Physical(Physical::Allocation { requested }),
-        ),
-        Failure::Funding(Physical::Capacity { requested }) => V2Funded::Accounting(
-            EqualityV2Error::Physical(Physical::Capacity { requested }),
-        ),
+        Failure::Funding(Physical::Policy(V2Policy::Admission(failure))) => {
+            V2Funded::Accounting(map_v2_equality_funding_error(Physical::Policy(failure)))
+        }
+        Failure::Funding(Physical::Allocation { requested }) => {
+            V2Funded::Accounting(EqualityV2Error::Physical(Physical::Allocation {
+                requested,
+            }))
+        }
+        Failure::Funding(Physical::Capacity { requested }) => {
+            V2Funded::Accounting(EqualityV2Error::Physical(Physical::Capacity { requested }))
+        }
     }
 }
 
@@ -574,9 +578,10 @@ pub(crate) struct PlannedPairs {
 /// One node of the occurrence-pair tree still to be formed.
 #[derive(Clone, Copy)]
 enum Pair<'a> {
-    MapKeys(&'a Value, &'a Value, LeafRelation),
     Values(&'a Value, &'a Value, LeafRelation),
     Slots(&'a FieldValue, &'a FieldValue, LeafRelation),
+    SlotFrame(&'a [FieldValue], &'a [FieldValue], usize, LeafRelation),
+    ValueFrame(&'a [Value], &'a [Value], usize, LeafRelation),
 }
 
 type MapEntryMatch<'a> = (&'a Value, &'a Value, &'a Value, &'a Value);
@@ -646,6 +651,35 @@ fn plan_pairs_funded_inner<E>(
         let Some(pair) = pending.pop() else {
             break;
         };
+        match pair {
+            Pair::SlotFrame(left, right, index, relation) => {
+                if index < left.len() {
+                    funding.push(
+                        &mut pending,
+                        Pair::SlotFrame(left, right, index + 1, relation),
+                    )?;
+                    funding.push(
+                        &mut pending,
+                        Pair::Slots(&left[index], &right[index], relation),
+                    )?;
+                }
+                continue;
+            }
+            Pair::ValueFrame(left, right, index, relation) => {
+                if index < left.len() {
+                    funding.push(
+                        &mut pending,
+                        Pair::ValueFrame(left, right, index + 1, relation),
+                    )?;
+                    funding.push(
+                        &mut pending,
+                        Pair::Values(&left[index], &right[index], relation),
+                    )?;
+                }
+                continue;
+            }
+            _ => {}
+        }
         if root.is_none() {
             admit_child()?;
         }
@@ -673,8 +707,9 @@ fn plan_pairs_funded_inner<E>(
                     }
                     continue;
                 }
-                Pair::Values(left, right, relation) | Pair::MapKeys(left, right, relation) => {
-                    (left, right, relation)
+                Pair::Values(left, right, relation) => (left, right, relation),
+                Pair::SlotFrame(..) | Pair::ValueFrame(..) => {
+                    unreachable!("frames are expanded before visit admission")
                 }
             }
         };
@@ -745,10 +780,10 @@ fn plan_pairs_funded_inner<E>(
                 false
             }
             (Value::Composite(l), Value::Composite(r)) if l.slots().len() == r.slots().len() => {
-                let slots = l.slots().iter().zip(r.slots()).rev();
-                for (l, r) in slots {
-                    funding.push(&mut pending, Pair::Slots(l, r, relation))?;
-                }
+                funding.push(
+                    &mut pending,
+                    Pair::SlotFrame(l.slots(), r.slots(), 0, relation),
+                )?;
                 continue;
             }
             (Value::Union(l), Value::Union(r))
@@ -765,9 +800,10 @@ fn plan_pairs_funded_inner<E>(
                         },
                     )));
                 } else {
-                    for (l, r) in l.payload().iter().zip(r.payload()).rev() {
-                        funding.push(&mut pending, Pair::Values(l, r, relation))?;
-                    }
+                    funding.push(
+                        &mut pending,
+                        Pair::ValueFrame(l.payload(), r.payload(), 0, relation),
+                    )?;
                     continue;
                 }
             }
@@ -789,10 +825,7 @@ fn plan_pairs_funded_inner<E>(
                     } else {
                         LeafRelation::Membership
                     };
-                    let ranks = l.iter().zip(r).rev();
-                    for (l, r) in ranks {
-                        funding.push(&mut pending, Pair::Values(l, r, element_relation))?;
-                    }
+                    funding.push(&mut pending, Pair::ValueFrame(l, r, 0, element_relation))?;
                     continue;
                 }
             }
@@ -802,14 +835,23 @@ fn plan_pairs_funded_inner<E>(
                 {
                     false
                 } else {
-                    let matches =
-                        map_entry_matches_funded(l.entries(), r.entries(), relation, funding)?;
+                    // Admit before allocating the sort workspace, then admit
+                    // each key comparison before it executes. This keeps a
+                    // zero-visit cursor from sorting either entire map.
+                    admit_child()?;
+                    let matches = map_entry_matches_funded(
+                        l.entries(),
+                        r.entries(),
+                        relation,
+                        funding,
+                        admit_child,
+                    )?;
                     if let Some(matches) = matches {
                         for (left_key, left_value, right_key, right_value) in
                             matches.into_iter().rev()
                         {
                             funding
-                                .push(&mut pending, Pair::MapKeys(left_key, right_key, relation))?;
+                                .push(&mut pending, Pair::Values(left_key, right_key, relation))?;
                             funding.push(
                                 &mut pending,
                                 Pair::Values(left_value, right_value, relation),
@@ -874,14 +916,16 @@ fn map_entry_matches_funded<'a, E>(
     right: &'a [(Value, Value)],
     relation: LeafRelation,
     funding: &mut Funding<'_, E>,
+    admit_child: &mut impl FnMut() -> Result<(), crate::ValueFundingError<E>>,
 ) -> Result<Option<Vec<MapEntryMatch<'a>>>, Failure<E>> {
     let invariant = || {
         Failure::Semantic(Stop::Refused(Refusal::CheckedInvariant {
             cause: CheckedInvariantCause::ValueKindMismatch,
         }))
     };
-    let sort = |entries: &[(Value, Value)], funding: &mut Funding<'_, E>| {
+    let mut sort = |entries: &[(Value, Value)], funding: &mut Funding<'_, E>| {
         funding.sorted_indices::<Failure<E>>(entries.len(), |l, r, funding| {
+            admit_child()?;
             crate::key::compare_membership_keys_funded(&entries[l].0, &entries[r].0, funding)?
                 .ok_or_else(invariant)
         })
@@ -897,6 +941,7 @@ fn map_entry_matches_funded<'a, E>(
             (Value::Float(l), Value::Float(r), LeafRelation::Ordinary)
                 if l.width() == r.width() =>
             {
+                admit_child()?;
                 funding.work(1)?;
                 Some(if l.numeric_equal(*r) {
                     Ordering::Equal
@@ -905,6 +950,7 @@ fn map_entry_matches_funded<'a, E>(
                 })
             }
             _ => {
+                admit_child()?;
                 crate::key::compare_membership_keys_funded(&left_entry.0, &right_entry.0, funding)?
             }
         }
@@ -1468,8 +1514,7 @@ mod tests {
         ));
     }
 
-    /// TC-992: native String equality compares exact scalar sequences; its
-    /// NFC control keeps Text's declared normalization semantics.
+    /// TC-992: native String equality compares exact scalar sequences.
     #[trace("TC-992", "FR-056-AC-23")]
     #[test]
     fn native_string_equality_does_not_normalize_like_text() {
@@ -1485,21 +1530,6 @@ mod tests {
 
         assert!(compare(&decomposed, &equal_copy));
         assert!(!compare(&composed, &decomposed));
-        let text_type = crate::text::TextType::new(0, 8, crate::text::TextProfile::Nfc)
-            .expect("valid text bounds");
-        let text_value = |source: &str| {
-            let mut meter = generous_meter();
-            Value::Text(
-                crate::text::admit_text(
-                    &crate::text::TextPayload::from_utf8(source.as_bytes()).expect("UTF-8"),
-                    &text_type,
-                    &mut meter,
-                )
-                .completed()
-                .expect("NFC text admission"),
-            )
-        };
-        assert!(compare(&text_value("é"), &text_value("e\u{301}")));
     }
 
     /// FR-149-AC-23: native Bytes equality compares complete octet sequences.

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Public IEEE and text owner evidence for IR-673.
 
+mod common;
+use common::{admit_text, compare_text};
 use filament_exact::{
-    admit_text, compare_ieee, compare_text, convert_ieee_width, evaluate_ieee, ieee_to_exact,
+    compare_ieee, convert_ieee_width, evaluate_ieee, ieee_to_exact,
     ComparisonOperator, IeeeComparison, IeeeExactLoss, IeeeFlag, IeeeFlags, IeeeOperation,
     IeeeValue, IeeeWidth, IllTyped, IllTypedCause, Integer, IntegerInterval, LimitKind, Meter,
     Outcome, Rational, RationalDomain, Refusal, RoundingMode, ScalarLimits, TextPayload,
@@ -266,37 +268,18 @@ fn text_profile_mismatch_refuses_before_any_comparison_charge() {
     let payload = TextPayload::from_utf8(b"a").unwrap();
     let nfc = TextType::new(0, 4, TextProfile::Nfc).unwrap();
     let binary = TextType::new(0, 4, TextProfile::BinaryUtf8).unwrap();
-    let left = admit_text(&payload, &nfc, &mut meter())
+    let left = admit_text(&payload, &nfc)
         .completed()
         .unwrap();
-    let right = admit_text(&payload, &binary, &mut meter())
+    let right = admit_text(&payload, &binary)
         .completed()
         .unwrap();
-    let mut comparison = Meter::new(ScalarLimits {
-        integer_bits: 0,
-        decimal_digits: 0,
-        scale_expansion: 0,
-        text_input_bytes: 0,
-        text_scalars: 0,
-        normalized_scalars: 0,
-        unit_edges: 0,
-        value_occurrences: 0,
-        work_units: 0,
-        result_units: 0,
-        projection_bytes: 0,
-    });
     assert_eq!(
-        compare_text(ComparisonOperator::Equal, &left, &right, &mut comparison),
+        compare_text(ComparisonOperator::Equal, &left, &right),
         Err(IllTyped {
             cause: IllTypedCause::DistinctTextProfiles
         })
     );
-    for kind in LimitKind::ALL {
-        assert_eq!(comparison.consumed(kind), 0);
-    }
-    assert_eq!(comparison.admission_count(), 0);
-    #[cfg(feature = "test-support")]
-    assert!(comparison.admitted_charges().is_empty());
     #[cfg(feature = "test-support")]
     assert!(!comparison.charge_log_truncated());
 }

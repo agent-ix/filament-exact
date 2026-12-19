@@ -6,6 +6,7 @@ use filament_exact::{
     ObjectReference, OriginalDeclarationKey, PathSegment, Rational, RationalDomain, UnionMember,
     UnitId, UniverseId, ValueFundingError, ValueFundingRequest, VariantId,
 };
+mod common;
 use ix_trace_rs::trace;
 use std::cmp::Ordering;
 
@@ -943,18 +944,12 @@ fn funded_decimal_rounding_and_loss_stop_at_every_original_event() {
 #[trace("FR-418-AC-9")]
 #[test]
 fn funded_text_comparison_preserves_non_normalizing_profile_results() {
-    use filament_exact::{
-        admit_text, compare_text_with_funding, ComparisonOperator, Meter, TextPayload, TextProfile,
-        TextType,
-    };
+    use common::{admit_text, compare_text_with_funding};
+    use filament_exact::{ComparisonOperator, TextPayload, TextProfile, TextType};
     for profile in [TextProfile::BinaryUtf8, TextProfile::UnicodeScalars] {
         let target = TextType::new(0, 20, profile).unwrap();
         let make = |value: &str| {
-            admit_text(
-                &TextPayload::from_utf8(value.as_bytes()).unwrap(),
-                &target,
-                &mut Meter::new(scalar_limits()),
-            )
+            admit_text(&TextPayload::from_utf8(value.as_bytes()).unwrap(), &target)
             .completed()
             .unwrap()
         };
@@ -971,10 +966,8 @@ fn funded_text_comparison_preserves_non_normalizing_profile_results() {
                 operator,
                 left,
                 right,
-                &mut Meter::new(scalar_limits()),
                 &mut permit,
             )
-            .unwrap()
             .unwrap()
             .completed()
             .unwrap();
@@ -986,16 +979,10 @@ fn funded_text_comparison_preserves_non_normalizing_profile_results() {
 #[trace("FR-418-AC-2", "FR-418-AC-9")]
 #[test]
 fn funded_text_non_normalizing_copy_and_compare_stop_at_each_event() {
-    use filament_exact::{
-        admit_text, compare_text_with_funding, ComparisonOperator, Meter, TextPayload, TextProfile,
-        TextType,
-    };
+    use common::{admit_text, compare_text_with_funding};
+    use filament_exact::{ComparisonOperator, TextPayload, TextProfile, TextType, V2Funded};
     let target = TextType::new(0, 20, TextProfile::UnicodeScalars).unwrap();
-    let text = admit_text(
-        &TextPayload::from_utf8("aé".as_bytes()).unwrap(),
-        &target,
-        &mut Meter::new(scalar_limits()),
-    )
+    let text = admit_text(&TextPayload::from_utf8("aé".as_bytes()).unwrap(), &target)
     .completed()
     .unwrap();
     let mut events = 0;
@@ -1003,7 +990,6 @@ fn funded_text_non_normalizing_copy_and_compare_stop_at_each_event() {
         ComparisonOperator::Equal,
         &text,
         &text,
-        &mut Meter::new(scalar_limits()),
         &mut |_| {
             events += 1;
             Ok::<_, usize>(())
@@ -1016,7 +1002,6 @@ fn funded_text_non_normalizing_copy_and_compare_stop_at_each_event() {
             ComparisonOperator::Equal,
             &text,
             &text,
-            &mut Meter::new(scalar_limits()),
             &mut |_| {
                 let at = seen;
                 seen += 1;
@@ -1027,7 +1012,7 @@ fn funded_text_non_normalizing_copy_and_compare_stop_at_each_event() {
                 }
             },
         );
-        assert!(matches!(result,Err(ValueFundingError::Policy(at)) if at==denied));
+        assert!(matches!(result,Err(V2Funded::Funding(at)) if at==denied));
         assert_eq!(seen, denied + 1);
     }
 }

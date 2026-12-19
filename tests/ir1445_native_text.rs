@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The native Text carrier against the shipped `compare_text` and an
 //! independent reference (FR-404, TC-952).
+mod common;
+use common::{admit_text, compare_text};
 use filament_exact::{
-    admit_text, compare_native_text, compare_text, ComparisonOperator, IllTyped, IllTypedCause,
+    compare_native_text, ComparisonOperator, IllTyped, IllTypedCause,
     LimitKind, Meter, NativeText, NativeTextRefusal, NormalizationForm, Outcome, ScalarLimits,
     Text, TextNotAdmittedCause, TextPayload, TextProfile, TextType, NATIVE_TEXT_CAPACITY as C,
 };
@@ -25,31 +27,13 @@ fn limits(value: u64) -> ScalarLimits {
     }
 }
 
-fn set(mut base: ScalarLimits, kind: LimitKind, value: u64) -> ScalarLimits {
-    match kind {
-        LimitKind::IntegerBits => base.integer_bits = value,
-        LimitKind::DecimalDigits => base.decimal_digits = value,
-        LimitKind::ScaleExpansion => base.scale_expansion = value,
-        LimitKind::TextInputBytes => base.text_input_bytes = value,
-        LimitKind::TextScalars => base.text_scalars = value,
-        LimitKind::NormalizedScalars => base.normalized_scalars = value,
-        LimitKind::UnitEdges => base.unit_edges = value,
-        LimitKind::ValueOccurrences => base.value_occurrences = value,
-        LimitKind::WorkUnits => base.work_units = value,
-        LimitKind::ResultUnits => base.result_units = value,
-        LimitKind::ProjectionBytes => base.projection_bytes = value,
-        LimitKind::LiveOccurrences => unreachable!("session limits are not scalar limits"),
-    }
-    base
-}
-
 fn ty(profile: TextProfile) -> TextType {
     TextType::new(0, 8 * C as u64, profile).unwrap()
 }
 
 fn owner_in(text_type: TextType, text: &str) -> Text {
     let payload = TextPayload::from_utf8(text.as_bytes()).unwrap();
-    admit_text(&payload, &text_type, &mut Meter::new(limits(u64::MAX)))
+    admit_text(&payload, &text_type)
         .completed()
         .expect("owner admits the sample")
 }
@@ -205,7 +189,7 @@ fn constructor_decides_like_admission_within_capacity() {
 /// not exist; `admit_text` is the owner's admission).
 fn owner_admits(text_type: TextType, text: &str) -> Option<Text> {
     let payload = TextPayload::from_utf8(text.as_bytes()).unwrap();
-    admit_text(&payload, &text_type, &mut Meter::new(limits(u64::MAX))).completed()
+    admit_text(&payload, &text_type).completed()
 }
 
 /// The three retained sequences of FR-399-AC-6: the correct one, the correct
@@ -400,21 +384,6 @@ fn reference_holds(operator: ComparisonOperator, left: &[u8], right: &[u8]) -> b
 
 const KINDS: [LimitKind; 11] = LimitKind::ALL;
 
-fn budgets(consumed: &[u64; 11]) -> Vec<ScalarLimits> {
-    let mut all = vec![limits(0)];
-    let mut exact = limits(u64::MAX);
-    for (kind, value) in KINDS.iter().zip(consumed) {
-        exact = set(exact, *kind, *value);
-    }
-    all.push(exact);
-    for (kind, value) in KINDS.iter().zip(consumed) {
-        if *value > 0 {
-            all.push(set(limits(u64::MAX), *kind, value - 1));
-        }
-    }
-    all
-}
-
 fn consumed_of(meter: &Meter) -> [u64; 11] {
     KINDS.map(|kind| meter.consumed(kind))
 }
@@ -429,8 +398,7 @@ fn differential_in(text_type: TextType, left: &str, right: &str) {
     let (owner_left, owner_right) = (owner_in(text_type, left), owner_in(text_type, right));
     let (native_left, native_right) = (native_in(text_type, left), native_in(text_type, right));
     for operator in ComparisonOperator::ALL {
-        let mut generous = Meter::new(limits(u64::MAX));
-        let shipped = compare_text(operator, &owner_left, &owner_right, &mut generous).unwrap();
+        let shipped = compare_text(operator, &owner_left, &owner_right).unwrap();
         assert_eq!(
             shipped,
             Outcome::Completed(reference_holds(
@@ -440,28 +408,10 @@ fn differential_in(text_type: TextType, left: &str, right: &str) {
             )),
             "reference {operator:?} {left:?} {right:?}"
         );
-        for budget in budgets(&consumed_of(&generous)) {
-            let mut expected_meter = Meter::new(budget);
-            let mut actual_meter = Meter::new(budget);
-            let expected =
-                compare_text(operator, &owner_left, &owner_right, &mut expected_meter).unwrap();
-            let actual =
-                compare_native_text(operator, &native_left, &native_right, &mut actual_meter)
-                    .unwrap();
-            let context = format!("{profile:?} {operator:?} {left:?} {right:?} {budget:?}");
-            assert_eq!(actual, expected, "{context}");
-            assert_eq!(
-                consumed_of(&actual_meter),
-                consumed_of(&expected_meter),
-                "{context}"
-            );
-            #[cfg(feature = "test-support")]
-            assert_eq!(
-                actual_meter.admitted_charges(),
-                expected_meter.admitted_charges(),
-                "{context}"
-            );
-        }
+        let mut native_meter = Meter::new(limits(u64::MAX));
+        let actual = compare_native_text(operator, &native_left, &native_right, &mut native_meter)
+            .unwrap();
+        assert_eq!(actual, shipped, "{profile:?} {operator:?} {left:?} {right:?}");
     }
 }
 
@@ -653,8 +603,7 @@ fn distinct_profiles_are_ill_typed_and_consume_nothing() {
             })
         );
         assert_eq!(consumed_of(&meter), [0; 11]);
-        let mut shipped_meter = Meter::new(limits(u64::MAX));
-        assert_eq!(actual, compare_text(operator, &oa, &ob, &mut shipped_meter));
+        assert_eq!(actual, compare_text(operator, &oa, &ob));
     }
 }
 

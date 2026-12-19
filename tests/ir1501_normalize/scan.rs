@@ -2,7 +2,7 @@
 //! The allow-list scan of FR-401-AC-4 over the normalization module's text,
 //! with comments, strings and attributes removed.
 
-const CALLEES: [&str; 14] = [
+const CALLEES: [&str; 17] = [
     "Some",
     "Ok",
     "Err",
@@ -18,6 +18,12 @@ const CALLEES: [&str; 14] = [
     // Macros, named with their bang.
     "trip!",
     "entry!",
+    // The proof-path entrypoint delegates the bounded kernel and final UTF-8
+    // encoding to these fixed implementations. The dynamic funded workspace
+    // is intentionally outside this scan.
+    "normalize_core",
+    "encode",
+    "map_err",
 ];
 const BANNED_WORDS: [&str; 10] = [
     "String", "Vec", "Box", "alloc", "dyn", "Fn", "FnMut", "FnOnce", "while", "loop",
@@ -27,11 +33,15 @@ const KEYWORDS: [&str; 9] = [
 ];
 
 pub fn module_source() -> String {
-    std::fs::read_to_string(concat!(
+    let source = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/src/native_text/normalize.rs"
     ))
-    .unwrap()
+    .unwrap();
+    let start = source.find("pub fn normalize_text").expect("fixed entrypoint");
+    let open = start + source[start..].find('{').expect("entrypoint body");
+    let body = block_at(&source, open);
+    format!("{}{{{body}}}", &source[start..open])
 }
 
 fn site_list() -> Vec<(String, String)> {

@@ -4324,6 +4324,36 @@ mod tests {
         }
     }
 
+    fn admitted_text_for_test(payload: &crate::text::TextPayload, text_type: &TextType) -> Text {
+        let input_bytes = payload.as_str().len() as u64;
+        let normalized_bound = if text_type.profile() == crate::text::TextProfile::Nfc {
+            input_bytes * crate::native_text::MAX_DECOMPOSITION_EXPANSION
+        } else {
+            0
+        };
+        let (capacity_blocks, work_blocks) = if normalized_bound == 0 {
+            (0, 0)
+        } else {
+            let p = normalized_bound.next_power_of_two();
+            let capacity = 8 * (2 * p - 1) + 4 * normalized_bound;
+            let envelope = 32 * (input_bytes + normalized_bound + 1).pow(2);
+            (capacity.div_ceil(512), envelope.div_ceil(256))
+        };
+        let next_ordinal = 2 + capacity_blocks + work_blocks + u64::from(normalized_bound != 0);
+        let first = cursor_descriptor(EventKind::ScalarSize, 0, None);
+        let mut account = SelectedAccount::new(cursor_limits(u64::MAX, u64::MAX, u64::MAX), first)
+            .expect("test account");
+        crate::text::admit_text_v2(
+            payload.clone(),
+            text_type,
+            &mut account.cursor(),
+            cursor_descriptor(EventKind::Span, next_ordinal, None),
+        )
+        .expect("Text admission")
+        .completed()
+        .expect("Text is in its declared range")
+    }
+
     fn cursor_record_first_event(fields: usize) -> EventDescriptor {
         let _ = fields;
         cursor_descriptor(EventKind::ScalarSize, 0, None)
@@ -4414,9 +4444,7 @@ mod tests {
         let payload = crate::text::TextPayload::from_source_literal("payload", "source spelling");
         let text_type = TextType::new(0, 100, crate::text::TextProfile::UnicodeScalars)
             .expect("nonempty bounds");
-        let text = crate::text::admit_text(&payload, &text_type, &mut generous_meter())
-            .completed()
-            .expect("source payload is admitted");
+        let text = admitted_text_for_test(&payload, &text_type);
         let text_bytes = Value::Text(text).retained_bytes();
         assert!(text_bytes >= core::mem::size_of::<Value>() + 7 + 15 + 7);
 
@@ -4541,13 +4569,10 @@ mod tests {
         assert!(!ValueType::Timestamp.admits(&Value::Integer(Integer::one())));
         let text_type =
             TextType::new(0, 10, crate::text::TextProfile::UnicodeScalars).expect("bounds");
-        let text = crate::text::admit_text(
+        let text = admitted_text_for_test(
             &crate::text::TextPayload::from_utf8(b"hi").expect("UTF-8"),
             &text_type,
-            &mut generous_meter(),
-        )
-        .completed()
-        .expect("admitted text");
+        );
         let text = Value::Text(text);
         assert!(!ValueType::Uuid.admits(&text));
         assert!(!ValueType::Timestamp.admits(&text));
@@ -4592,13 +4617,10 @@ mod tests {
         let value = Value::String("e\u{301}".to_owned());
         let text_type =
             TextType::new(0, 8, crate::text::TextProfile::Nfc).expect("valid text bounds");
-        let text = crate::text::admit_text(
+        let text = admitted_text_for_test(
             &crate::text::TextPayload::from_utf8("e\u{301}".as_bytes()).expect("UTF-8"),
             &text_type,
-            &mut generous_meter(),
-        )
-        .completed()
-        .expect("NFC text admission normalizes its payload");
+        );
 
         assert!(ValueType::String.admits(&value));
         assert!(!ValueType::String.admits(&Value::Text(text.clone())));
@@ -4639,13 +4661,10 @@ mod tests {
         let half = Rational::new(Integer::one(), Integer::from(2_i64)).expect("nonzero");
         let text_type =
             TextType::new(0, 10, crate::text::TextProfile::UnicodeScalars).expect("bounds");
-        let text = crate::text::admit_text(
+        let text = admitted_text_for_test(
             &crate::text::TextPayload::from_utf8(b"hi").expect("UTF-8"),
             &text_type,
-            &mut generous_meter(),
-        )
-        .completed()
-        .expect("admitted text");
+        );
         let others = vec![
             Value::Boolean(true),
             Value::Integer(Integer::one()),
@@ -4815,13 +4834,10 @@ mod tests {
     fn existing_kind_controls_remain_admitted_and_keyed() {
         let text_type =
             TextType::new(0, 10, crate::text::TextProfile::UnicodeScalars).expect("bounds");
-        let text = crate::text::admit_text(
+        let text = admitted_text_for_test(
             &crate::text::TextPayload::from_utf8(b"hi").expect("UTF-8"),
             &text_type,
-            &mut generous_meter(),
-        )
-        .completed()
-        .expect("admitted text");
+        );
         let object_type = EffectiveId::fixture(6);
         let reference = ObjectReference::new(
             crate::identity::UniverseId::fixture(5),
@@ -6780,13 +6796,10 @@ mod tests {
         let half = Rational::new(Integer::one(), Integer::from(2_i64)).expect("non-zero");
         let text_type =
             TextType::new(0, 10, crate::text::TextProfile::UnicodeScalars).expect("bounds");
-        let text = crate::text::admit_text(
+        let text = admitted_text_for_test(
             &crate::text::TextPayload::from_utf8(b"hi").expect("utf-8"),
             &text_type,
-            &mut generous_meter(),
-        )
-        .completed()
-        .expect("admitted");
+        );
         let reference = ObjectReference::new(
             crate::identity::UniverseId::fixture(5),
             EffectiveId::fixture(6),

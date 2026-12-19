@@ -397,8 +397,7 @@ pub use text_compare::{
     TextCompareV2Schedule,
 };
 pub use text::{
-    admit_text, admit_text_reserved, admit_text_v2, compare_text, compare_text_with_funding,
-    text_from_str_with_funding, EmptyTextBounds, InvalidUtf8, NormalizationForm, Text,
+    admit_text_v2, text_from_str_with_funding, EmptyTextBounds, InvalidUtf8, NormalizationForm, Text,
     TextNotAdmittedCause, TextPayload, TextPayloadError, TextProfile, TextProvenance,
     TextReservationError, TextType, TextV2Error, UNICODE_TEXT_DEFINITION, UNICODE_VERSION,
 };
