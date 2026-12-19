@@ -16,12 +16,12 @@ relationships:
 ## Description
 
 The `filament-exact` kernel SHALL require an admitted borrowed nonzero mathematical
-`Integer` divisor at its public unmetered `Integer::exact_div`,
+`Integer` divisor at its crate-internal `Integer::exact_div`,
 `Integer::div_rem_truncating` and `Integer::div_mod_floor` boundaries.
 
 This requirement owns only those representation helpers and their admission
-type. Metered evaluation remains governed by
-[FR-357](./FR-357-single-member-integer-division.md). The narrow public-signature
+type. Bounded public evaluation remains governed by
+[FR-357](./FR-357-single-member-integer-division.md). The representation-helper
 preservation baseline for these three methods is reconciled in
 [FR-371 AC-5](./FR-371-bounded-integer-representation-refinement.md#acceptance-criteria).
 
@@ -79,9 +79,9 @@ The kernel SHALL expose exactly these divisor parameter and return types for
 the three helpers:
 
 ```rust
-pub fn exact_div(&self, divisor: NonZeroInteger<'_>) -> Self;
-pub fn div_rem_truncating(&self, divisor: NonZeroInteger<'_>) -> (Self, Self);
-pub fn div_mod_floor(&self, divisor: NonZeroInteger<'_>) -> (Self, Self);
+pub(crate) fn exact_div(&self, divisor: NonZeroInteger<'_>) -> Self;
+pub(crate) fn div_rem_truncating(&self, divisor: NonZeroInteger<'_>) -> (Self, Self);
+pub(crate) fn div_mod_floor(&self, divisor: NonZeroInteger<'_>) -> (Self, Self);
 ```
 
 The helpers SHALL return their existing mathematical results infallibly for
@@ -106,7 +106,7 @@ helper signatures, without a compatibility overload or public bypass.
 
 ### Internal canonical callers and ownership
 
-The kernel SHALL adapt its Rational, Decimal and metered division helper
+The kernel SHALL adapt its Rational, Decimal and bounded division helper
 callers to the admitted divisor without adding construction errors to their
 existing canonical infallible public APIs.
 
@@ -116,7 +116,7 @@ a gcd with a nonzero denominator, including numerator zero in
 Decimal's ten, two and five literals, squared five-power ladder and powers of
 ten are positive. These are the current caller families in
 [Rational](../../src/rational.rs), [Decimal](../../src/decimal.rs) and
-[metered division](../../src/division.rs).
+[bounded division](../../src/division.rs).
 
 Where a private kernel path constructs the token without public admission, the
 kernel SHALL establish nonzero from its owning mathematical invariant.
@@ -138,37 +138,18 @@ its sealed infallible trait need not gain a fallible result to borrow admission
 of its locally authored nonzero constant. This exact-owned contract does not
 authorize downstream source edits or copied helper implementations.
 
-### Metered evaluation preservation
+### Bounded public evaluation
 
-The metered public `divide` and `modulo` signatures SHALL continue to accept
-ordinary borrowed `Integer` operands.
+The public divide and modulo routes accept ordinary borrowed Integer operands, immutable Bounds and a live StorageBudget. They admit operand magnitude and occurrence bounds before classifying zero. An operand value limit takes precedence over undefined division by zero. A zero divisor returns Stop::Semantic(SemanticStop::Undefined(Undefined::DivisionByZero)) without a result. Nonzero controls preserve the exposed-member laws and domain refusal. Cancellation and workspace failure preserve their own typed causes.
 
-When their operands charge admits and the divisor is zero, metered evaluation
-SHALL return the existing `Undefined(DivisionByZero)` with only its existing
-operands charge admitted.
-
-When their operands charge denies, metered evaluation SHALL return its existing
-`Incomplete` before classifying divisor zero.
-
-For a nonzero divisor, metered evaluation SHALL preserve the existing laws,
-exposed-member domain decision, results, refusal/incomplete fields, admitted
-charge order and request amounts of
-[FR-357](./FR-357-single-member-integer-division.md).
-
-The kernel SHALL exclude divisor admission from semantic meter charges.
-
-`ZeroDivisor` belongs to construction admission, not `Undefined` or the closed
-checked-invariant cause catalog. The metered boundary maps its ordinary zero
-case to the already specified evaluation outcome; it does not expose a new
-construction-error outcome. There is no new arithmetic, domain or result-retain
-charge for zero, and no new admission charge for any divisor.
+ZeroDivisor belongs to the internal representation token and public token construction. The evaluator's ordinary zero case remains the specified mathematical undefined outcome.
 
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
 | FR-374-AC-1 | Admission of zero constructed by primitive, canonical parse and zero-producing arithmetic returns exactly `Err(ZeroDivisor)` and no token. Positive and negative values, including values outside i128, admit; `get` borrows the original integer, with no Integer/BigInt clone or materialization for admission. The public exports and typed unit error match the stated contract. | Test |
-| FR-374-AC-2 | An external public-API caller can reuse one borrowed copyable token across all three helpers. A plain `&Integer` cannot satisfy any of the three divisor parameters. External field construction, writable access and a token outliving its referent are rejected by the public type/lifetime boundary; no Default or unchecked public constructor permits zero bypass. | Test |
+| FR-374-AC-2 | An external caller can create, copy and borrow a valid NonZeroInteger token. The crate-internal division helpers take that token as their divisor, with no plain-borrow compatibility overload. External field construction, writable access and a token outliving its referent are rejected by the public type/lifetime boundary; no Default or unchecked public constructor permits zero bypass. | Test |
 | FR-374-AC-3 | Direct truncating/floor calls on `(7,2)`, `(7,-2)`, `(-7,2)` and `(-7,-2)` return respectively truncating `(3,1)`, `(-3,1)`, `(-3,-1)`, `(3,-1)` and floor `(3,1)`, `(-4,-1)`, `(-4,1)`, `(3,-1)`. A zero dividend with either divisor sign returns `(0,0)` in both helpers. Dividing `680564733841876926926749214863536422912` by either `2` or `-2` returns respectively quotient `340282366920938463463374607431768211456` or its negative and remainder zero, without narrowing. | Test |
 | FR-374-AC-4 | Direct exact_div on every sign combination of dividend 6 and divisor 2 returns the signed quotient 3; zero dividend with either divisor sign returns zero. The beyond-i128 divisible literals in AC-3 return the same signed quotient. The nondivisible controls `5/2 = 2` and `-5/2 = -2` retain the prior behavior, without divisibility rejection or a fallible helper result. | Test |
 | FR-374-AC-5 | Inspection accounts for every exact-owned production caller in Rational, Decimal and division. Canonical callers establish the documented nonzero invariant without forced Integer/BigInt clones, new public errors in existing canonical infallible APIs, caller-divisor admission unwrap/expect, unchecked public admission or fabricated numeric fallback. Any private token construction has an explicit owning nonzero invariant. | Inspection |
@@ -177,8 +158,8 @@ charge for zero, and no new admission charge for any divisor.
 ## Dependencies
 
 [TC-922](../test-cases/TC-922-nonzero-integer-divisor-admission.md) specifies the
-bounded direct-helper and metered regression controls. The helper admission
-boundary and its Rational, Decimal and metered division callers are exact-owned;
+bounded direct-helper and public evaluation regression controls. The helper admission
+boundary and its Rational, Decimal and bounded division callers are exact-owned;
 FSL owns adoption by its literal-two caller and downstream qualification.
 
 [FR-371 AC-5](./FR-371-bounded-integer-representation-refinement.md#acceptance-criteria)
