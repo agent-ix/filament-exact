@@ -3,12 +3,21 @@
 //! reads through the public crate API only.
 
 use filament_exact::{
-    ArithmeticOperator, Bounds, Cancel, Decimal, Integer, IntegerInterval, LimitKind, Needed,
-    RationalDomain, Stop, StorageBudget, StorageClass, TextProfile, ValueLimits,
+    text_from_str, ArithmeticOperator, Bounds, Cancel, Decimal, Integer, IntegerInterval,
+    LimitKind, Needed, RationalDomain, Stop, StorageBudget, StorageClass, TextProfile, TextType,
+    ValueLimits,
 };
 use ix_trace_rs::trace;
 
 fn bounds(integer_bits: u64, text_input_bytes: u64) -> Bounds {
+    bounds_with_normalized(integer_bits, text_input_bytes, 64)
+}
+
+fn bounds_with_normalized(
+    integer_bits: u64,
+    text_input_bytes: u64,
+    normalized_scalars: u64,
+) -> Bounds {
     Bounds::new(
         ValueLimits {
             integer_bits,
@@ -16,7 +25,7 @@ fn bounds(integer_bits: u64, text_input_bytes: u64) -> Bounds {
             scale_expansion: 64,
             text_input_bytes,
             text_scalars: 64,
-            normalized_scalars: 64,
+            normalized_scalars,
             unit_edges: 8,
             value_occurrences: 8,
         },
@@ -31,13 +40,24 @@ fn storage(bytes: u64) -> StorageBudget {
 const ROOMY: u64 = 1 << 20;
 
 fn domain(lower: i64, upper: i64) -> RationalDomain {
+    domain_over(lower, upper, 1, 1)
+}
+
+fn domain_over(
+    numerator_lower: i64,
+    numerator_upper: i64,
+    denominator_lower: i64,
+    denominator_upper: i64,
+) -> RationalDomain {
     let big = bounds(64, 64);
     let roomy = storage(ROOMY);
-    RationalDomain::construct(
+    let interval = |lower: i64, upper: i64| {
         IntegerInterval::construct(Integer::from(lower), Integer::from(upper), &big, &roomy)
-            .unwrap(),
-        IntegerInterval::construct(Integer::from(1_i64), Integer::from(1_i64), &big, &roomy)
-            .unwrap(),
+            .unwrap()
+    };
+    RationalDomain::construct(
+        interval(numerator_lower, numerator_upper),
+        interval(denominator_lower, denominator_upper),
         &big,
         &roomy,
     )
@@ -149,8 +169,112 @@ fn contains_domain_answers_and_admits_endpoints() {
     );
 }
 
+/// `left op right` completes with `expected` at `fit_bits` of integer width,
+/// and one bit fewer is refused with the width the refusing integer needs.
+fn assert_fits_exactly(
+    operator: ArithmeticOperator,
+    left: &RationalDomain,
+    right: &RationalDomain,
+    expected: [i64; 4],
+    fit_bits: u64,
+    refused_needs: u64,
+) {
+    let [nl, nu, dl, du] = expected;
+    assert_eq!(
+        left.result_of(operator, right, &bounds(fit_bits, 64), &storage(ROOMY)),
+        Ok(domain_over(nl, nu, dl, du))
+    );
+    assert_eq!(
+        left.result_of(operator, right, &bounds(fit_bits - 1, 64), &storage(ROOMY)),
+        Err(integer_bits_stop(fit_bits - 1, refused_needs))
+    );
+}
+
 #[test]
 #[trace("FR-418-AC-27")]
+fn result_of_add_admits_the_exact_sum_width() {
+    let operand = domain(1, 200);
+    assert_fits_exactly(
+        ArithmeticOperator::Add,
+        &operand,
+        &operand,
+        [1, 400, 1, 1],
+        9,
+        9,
+    );
+}
+
+#[test]
+#[trace("FR-418-AC-27")]
+fn result_of_subtract_negates_the_subtrahend_numerator() {
+    let minuend = domain(1, 200);
+    let subtrahend = domain(-200, -1);
+    assert_fits_exactly(
+        ArithmeticOperator::Subtract,
+        &minuend,
+        &subtrahend,
+        [1, 400, 1, 1],
+        9,
+        9,
+    );
+}
+
+#[test]
+#[trace("FR-418-AC-27")]
+fn result_of_divide_by_a_negative_divisor_flips_the_numerator_sign() {
+    let dividend = domain(1, 200);
+    let divisor = domain(-200, -1);
+    assert_fits_exactly(
+        ArithmeticOperator::Divide,
+        &dividend,
+        &divisor,
+        [-200, -1, 1, 200],
+        8,
+        8,
+    );
+}
+
+#[test]
+#[trace("FR-418-AC-27")]
+fn result_of_divide_by_a_zero_straddling_divisor_spans_the_magnitude() {
+    let dividend = domain(1, 200);
+    let divisor = domain(-3, 200);
+    assert_fits_exactly(
+        ArithmeticOperator::Divide,
+        &dividend,
+        &divisor,
+        [-200, 200, 1, 200],
+        8,
+        8,
+    );
+    let touching_zero = domain(0, 5);
+    assert_fits_exactly(
+        ArithmeticOperator::Divide,
+        &domain(1, 10),
+        &touching_zero,
+        [-10, 10, 1, 5],
+        4,
+        4,
+    );
+}
+
+#[test]
+#[trace("FR-418-AC-27")]
+fn result_of_divide_of_a_zero_straddling_dividend_keeps_its_bounds() {
+    let dividend = domain(-200, 100);
+    let divisor = domain_over(1, 3, 1, 1);
+    assert_fits_exactly(
+        ArithmeticOperator::Divide,
+        &dividend,
+        &divisor,
+        [-200, 100, 1, 3],
+        8,
+        8,
+    );
+}
+
+#[test]
+#[trace("FR-418-AC-28")]
 fn text_length_counts_per_profile_and_admits_the_exact_byte_bound() {
     let text = "h\u{e9}llo";
     assert_eq!(text.len(), 6);
@@ -173,7 +297,40 @@ fn text_length_counts_per_profile_and_admits_the_exact_byte_bound() {
 }
 
 #[test]
-#[trace("FR-418-AC-27")]
+#[trace("FR-418-AC-28")]
+fn normalizing_length_is_bounded_by_normalized_scalars_not_input_bytes() {
+    let roomy = bounds(64, 4096);
+    let text_type = TextType::new(0, 64, TextProfile::Nfkd).unwrap();
+    let text = text_from_str("\u{FDFA}", &text_type, &roomy, &storage(ROOMY))
+        .completed()
+        .expect("U+FDFA decomposes within the roomy bounds");
+    let retained = text.retained();
+    let scalars = u64::try_from(retained.chars().count()).unwrap();
+    assert!(retained.len() > 3 && scalars > 1);
+    assert_eq!(
+        TextProfile::Nfkd.length(
+            retained,
+            &bounds_with_normalized(64, 3, scalars),
+            &storage(ROOMY)
+        ),
+        Ok(scalars)
+    );
+    assert_eq!(
+        TextProfile::Nfkd.length(
+            retained,
+            &bounds_with_normalized(64, 3, scalars - 1),
+            &storage(ROOMY)
+        ),
+        Err(Stop::ValueLimit {
+            limit: LimitKind::NormalizedScalars,
+            bound: scalars - 1,
+            needed: Needed::Exact(scalars),
+        })
+    );
+}
+
+#[test]
+#[trace("FR-418-AC-29")]
 fn decimal_normalized_borrows_the_trailing_zero_free_pair() {
     let decimal =
         Decimal::from_coefficient(Integer::from(1500_i64), 2, &bounds(64, 64), &storage(ROOMY))

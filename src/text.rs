@@ -170,10 +170,11 @@ impl TextProfile {
     }
 
     /// Profile length of a retained sequence: bytes for `binary-utf8`, scalars
-    /// otherwise, counted on the retained (normalized) sequence. The input is
-    /// admitted against the text-input byte limit before the count, and the
-    /// count polls cancellation.
-    #[implements("FR-418-AC-27")]
+    /// otherwise, counted on the retained (normalized) sequence. A profile
+    /// without normalization admits the retained bytes against the text-input
+    /// limit; a normalizing profile admits each retained scalar against the
+    /// normalized-scalar limit while counting. The count polls cancellation.
+    #[implements("FR-418-AC-28")]
     pub fn length(
         self,
         retained: &str,
@@ -183,6 +184,15 @@ impl TextProfile {
         crate::value_funding::bounded(bounds, storage, |funding| {
             crate::scalar_funding::split((|| {
                 bounds.poll()?;
+                if self.normalization().is_some() {
+                    let mut normalized = 0;
+                    for _ in retained.chars() {
+                        bounds.poll()?;
+                        normalized += 1;
+                        bounds.check(crate::LimitKind::NormalizedScalars, normalized)?;
+                    }
+                    return Ok(normalized);
+                }
                 bounds.check(
                     crate::LimitKind::TextInputBytes,
                     length_amount(retained.len()),
