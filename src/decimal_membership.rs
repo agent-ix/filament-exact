@@ -473,7 +473,7 @@ mod tests {
         }
     }
 
-    /// Trace: FR-372-AC-1
+    #[trace("FR-372-AC-1", "FR-418-AC-7")]
     #[test]
     fn inclusive_membership_preserves_representations_and_ignores_rounding() {
         // Expected lifted coefficients are calculated directly from these

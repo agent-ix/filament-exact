@@ -1230,7 +1230,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-417-AC-6", "FR-418-AC-13")]
+    #[trace("FR-417-AC-6", "FR-418-AC-13", "FR-418-AC-4", "FR-418-AC-16")]
     fn native_literal_text_preserves_admitted_allocator_failure() {
         let declared = TextType::new(0, 8, TextProfile::Nfc).unwrap();
         let owner = crate::StorageBudget::new(crate::StorageClass::Workspace, 16);
@@ -1250,9 +1250,11 @@ mod tests {
         );
         assert_eq!(owner.live(), 0);
         let capacity = context.worklist_with_capacity::<u64>(isize::MAX as usize / 8 + 1);
+        let capacity =
+            crate::scalar_funding::split(capacity.map(|_| ()).map_err(Into::into)).unwrap();
         assert!(matches!(
             capacity,
-            Err(crate::OperationError::Capacity { .. })
+            Err(crate::Stop::Physical(crate::PhysicalStop::Capacity { .. }))
         ));
         assert_eq!(owner.live(), 0);
     }

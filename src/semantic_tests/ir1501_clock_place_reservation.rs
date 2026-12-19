@@ -147,7 +147,7 @@ fn accepted_place_ids_reserve_exactly_the_single_retained_string() {
         let mut result = None;
         let info = allocation_counter::measure(|| {
             result = Some(
-                ClockPlaceReference::new(owner, text, &mut reservation)
+                ClockPlaceReference::new_reserved(owner, text, &mut reservation)
                     .expect("canonical place id"),
             );
         });
@@ -162,7 +162,11 @@ fn accepted_place_ids_reserve_exactly_the_single_retained_string() {
         let mut result = None;
         let owner = universe("rejected");
         let info = allocation_counter::measure(|| {
-            result = Some(ClockPlaceReference::new(owner, text, &mut reservation));
+            result = Some(ClockPlaceReference::new_reserved(
+                owner,
+                text,
+                &mut reservation,
+            ));
         });
         assert!(matches!(
             result.expect("constructor result"),
@@ -177,7 +181,11 @@ fn accepted_place_ids_reserve_exactly_the_single_retained_string() {
     let mut result = None;
     let denied_owner = universe("denied");
     let info = allocation_counter::measure(|| {
-        result = Some(ClockPlaceReference::new(denied_owner, A, &mut denied));
+        result = Some(ClockPlaceReference::new_reserved(
+            denied_owner,
+            A,
+            &mut denied,
+        ));
     });
     assert!(matches!(
         result.expect("constructor result"),
@@ -191,7 +199,7 @@ fn accepted_place_ids_reserve_exactly_the_single_retained_string() {
     let mut result = None;
     let malformed_owner = universe("malformed");
     let info = allocation_counter::measure(|| {
-        result = Some(ClockPlaceReference::new(
+        result = Some(ClockPlaceReference::new_reserved(
             malformed_owner,
             "place/v2/",
             &mut malformed,

@@ -747,4 +747,118 @@ mod tests {
         ));
         assert_eq!(compare_keys(&left, &right), None);
     }
+    #[test]
+    #[trace("FR-418-AC-1", "FR-418-AC-6")]
+    fn bounded_key_membership_and_type_decisions_match_independent_examples() {
+        let bounds = crate::Bounds::new(
+            crate::ValueLimits {
+                integer_bits: 128,
+                decimal_digits: 64,
+                scale_expansion: 64,
+                text_input_bytes: 128,
+                text_scalars: 128,
+                normalized_scalars: 128,
+                unit_edges: 16,
+                value_occurrences: 32,
+            },
+            crate::Cancel::new(),
+        );
+        let owner = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
+        let mut context = crate::value_funding::Funding::<core::convert::Infallible>::new();
+        context.storage(&owner);
+        context.observe(bounds.cancel().clone());
+        let half = crate::Rational::new(Integer::from(1_i64), Integer::from(2_i64)).unwrap();
+        let thirds = crate::Rational::new(Integer::from(2_i64), Integer::from(3_i64)).unwrap();
+        for (left, right, order) in [
+            (
+                Value::Integer(Integer::from(-7_i64)),
+                Value::Integer(Integer::from(2_i64)),
+                Ordering::Less,
+            ),
+            (
+                Value::Rational(half),
+                Value::Rational(thirds),
+                Ordering::Less,
+            ),
+            (
+                Value::String("a".into()),
+                Value::String("b".into()),
+                Ordering::Less,
+            ),
+            (
+                Value::Bytes(vec![0, 255]),
+                Value::Bytes(vec![1]),
+                Ordering::Less,
+            ),
+        ] {
+            assert!(left.checked_retained_bytes(&bounds, &owner).is_ok());
+            assert!(right.checked_retained_bytes(&bounds, &owner).is_ok());
+            assert_eq!(
+                compare_keys_with_relation(&left, &right, KeyRelation::Equality, &mut context)
+                    .unwrap(),
+                Some(order)
+            );
+            assert!(!crate::member_equal(&left, &right, &bounds, &owner)
+                .completed()
+                .unwrap());
+        }
+        let a = crate::NodeKey::fixture(1);
+        let b = crate::NodeKey::fixture(2);
+        assert_ne!(a.compare_funded(&b, &mut context).unwrap(), Ordering::Equal);
+        assert_eq!(a.compare_funded(&a, &mut context).unwrap(), Ordering::Equal);
+        let unit = crate::UnitId::declared(a.clone());
+        let other_unit = crate::UnitId::declared(b);
+        assert!(!unit.equal_funded(&other_unit, &mut context).unwrap());
+        assert!(unit
+            .equal_funded(&crate::UnitId::declared(a), &mut context)
+            .unwrap());
+
+        let ty = crate::MapType::new(
+            crate::ValueType::String,
+            crate::ValueType::option(crate::ValueType::Integer),
+            None,
+        )
+        .unwrap();
+        let map = |value| {
+            crate::from_admitted_map(
+                ty.clone(),
+                vec![(
+                    Value::String("key".into()),
+                    crate::OptionValue::present(
+                        crate::ValueType::Integer,
+                        Value::Integer(Integer::from(value)),
+                    )
+                    .unwrap(),
+                )],
+                &bounds,
+                &owner,
+            )
+            .unwrap()
+        };
+        let first = map(1_i64);
+        let equal = map(1);
+        let changed = map(2);
+        let declared = crate::ValueType::map(ty);
+        assert!(declared.admits_funded(&first, &mut context).unwrap());
+        assert_eq!(
+            compare_keys_with_relation(&first, &equal, KeyRelation::Equality, &mut context)
+                .unwrap(),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(
+            compare_keys_with_relation(&first, &changed, KeyRelation::Equality, &mut context)
+                .unwrap(),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            crate::planned_equality(&first, &equal, &bounds, &owner),
+            crate::Outcome::Completed(true)
+        );
+        assert_eq!(
+            crate::planned_equality(&first, &changed, &bounds, &owner),
+            crate::Outcome::Completed(false)
+        );
+        drop((first, equal, changed));
+        assert_eq!(owner.live(), 0);
+    }
 }

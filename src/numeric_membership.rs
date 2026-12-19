@@ -306,7 +306,7 @@ mod tests {
         }
     }
 
-    /// Trace: FR-380-AC-1
+    #[ix_trace_rs::trace("FR-380-AC-1", "FR-418-AC-7")]
     #[test]
     fn inclusive_integer_and_reduced_rational_membership_preserves_inputs() {
         let cancel = Cancel::new();
@@ -357,6 +357,7 @@ mod tests {
     }
 
     /// Trace: FR-380-AC-2
+    #[ix_trace_rs::trace("FR-418-AC-7")]
     #[test]
     fn exact_ceiling_admits_every_position_and_one_over_names_it() {
         let cancel = Cancel::new();

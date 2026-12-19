@@ -61,6 +61,7 @@ pub enum ClockPlaceReferenceError {
 pub struct ClockPlaceReference {
     universe: UniverseId,
     text: String,
+    _storage: Option<crate::StorageLease>,
 }
 
 impl Clone for ClockPlaceReference {
@@ -76,12 +77,17 @@ impl ClockPlaceReference {
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
         let universe = self.universe.copy_funded(funding)?;
+        let lease = funding.workspace(self.text.len(), 1)?;
         let text = crate::identity_copy::copy_text_controlled(
             &self.text,
             funding,
             crate::ValueRetention::Kept,
         )?;
-        Ok(Self { universe, text })
+        Ok(Self {
+            universe,
+            text,
+            _storage: lease,
+        })
     }
 }
 impl PartialEq for ClockPlaceReference {
@@ -131,6 +137,54 @@ impl ClockPlaceReference {
 
 #[cfg(feature = "json-object")]
 impl ClockPlaceReference {
+    /// Validate the canonical place text, observe cancellation during the
+    /// scan and admit retained bytes before copying.
+    pub fn new(
+        universe: UniverseId,
+        text: &str,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                bounds.check(
+                    crate::LimitKind::TextInputBytes,
+                    crate::length_amount(text.len()),
+                )?;
+                bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+                let valid = {
+                    let scan = FundedScan {
+                        funding: core::cell::RefCell::new(&mut *context),
+                        failure: core::cell::RefCell::new(None),
+                    };
+                    let valid = is_canonical_place_id_controlled(text, &scan);
+                    if let Some(error) = scan.failure.into_inner() {
+                        return Err(error.into());
+                    }
+                    valid
+                };
+                if !valid {
+                    return Err(crate::Stop::Semantic(crate::SemanticStop::Construction(
+                        noncanonical_place(),
+                    ))
+                    .into());
+                }
+                let lease = context.workspace(text.len(), 1)?;
+                let text = crate::identity_copy::copy_text_controlled(
+                    text,
+                    context,
+                    crate::ValueRetention::Kept,
+                )?;
+                Ok(Self {
+                    universe,
+                    text,
+                    _storage: lease,
+                })
+            })())
+        })
+    }
+
     /// Build the reference `(universe, text)` after a borrowed canonical scan,
     /// reserving the exact retained String capacity before copying the text.
     ///
@@ -140,7 +194,8 @@ impl ClockPlaceReference {
     /// ConstructionCause::PlaceIdNoncanonical }` for noncanonical text, or
     /// [`ClockPlaceReferenceReserveError`] if retained text storage is refused.
     #[implements("FR-415-AC-7", "FR-418-AC-2", "FR-418-AC-10")]
-    pub fn new(
+    #[cfg(test)]
+    pub(crate) fn new_reserved(
         universe: UniverseId,
         text: &str,
         reservation: &mut (impl Reservation + ?Sized),
@@ -164,7 +219,11 @@ impl ClockPlaceReference {
                 ClockPlaceReferenceReserveError::Allocation { requested }
             }
         })?;
-        Ok(Self { universe, text })
+        Ok(Self {
+            universe,
+            text,
+            _storage: None,
+        })
     }
 }
 
@@ -846,7 +905,8 @@ mod tests {
     }
 
     fn make(universe: UniverseId, text: &str) -> ClockPlaceReference {
-        ClockPlaceReference::new(universe, text, &mut Unlimited).expect("a canonical place id")
+        ClockPlaceReference::new_reserved(universe, text, &mut Unlimited)
+            .expect("a canonical place id")
     }
 
     fn val(universe: UniverseId, text: &str) -> Value {
@@ -855,7 +915,7 @@ mod tests {
 
     fn refusal(text: &str) -> Result<ClockPlaceReference, ConstructionRefusal> {
         let mut reservation = Recorder::new(false);
-        match ClockPlaceReference::new(u1(), text, &mut reservation) {
+        match ClockPlaceReference::new_reserved(u1(), text, &mut reservation) {
             Ok(value) => {
                 assert_eq!(reservation.requests, [text.len()]);
                 Ok(value)
@@ -903,7 +963,7 @@ mod tests {
     fn reserved_constructor_charges_only_retained_text() {
         let universe = u1();
         let mut reservation = Recorder::new(false);
-        let value = ClockPlaceReference::new(universe, A, &mut reservation)
+        let value = ClockPlaceReference::new_reserved(universe, A, &mut reservation)
             .expect("canonical text admitted");
         assert_eq!(value.text(), A);
         assert_eq!(value.universe(), &u1());
@@ -911,14 +971,14 @@ mod tests {
 
         let slot = place(P, r#""c/d""#, S, TQ, r#"[["slot","1","7"]]"#);
         let mut slot_reservation = Recorder::new(false);
-        let slot_result = ClockPlaceReference::new(u1(), &slot, &mut slot_reservation)
+        let slot_result = ClockPlaceReference::new_reserved(u1(), &slot, &mut slot_reservation)
             .expect("canonical slot text admitted");
         assert_eq!(slot_reservation.requests, [slot.len()]);
         assert_eq!(slot_result.text(), slot);
 
         let mut denied = Recorder::new(true);
         assert!(matches!(
-            ClockPlaceReference::new(u1(), A, &mut denied),
+            ClockPlaceReference::new_reserved(u1(), A, &mut denied),
             Err(ClockPlaceReferenceError::Reservation(
                 ClockPlaceReferenceReserveError::Denied
             ))
@@ -927,7 +987,7 @@ mod tests {
 
         let mut malformed = Recorder::new(false);
         assert!(matches!(
-            ClockPlaceReference::new(u1(), "place/v2/", &mut malformed),
+            ClockPlaceReference::new_reserved(u1(), "place/v2/", &mut malformed),
             Err(ClockPlaceReferenceError::Construction(
                 ConstructionRefusal {
                     cause: ConstructionCause::PlaceIdNoncanonical,
@@ -936,6 +996,54 @@ mod tests {
             ))
         ));
         assert!(malformed.requests.is_empty());
+    }
+
+    #[test]
+    #[trace("FR-418-AC-10", "FR-418-AC-13", "FR-415-AC-7")]
+    fn bounded_clock_place_scan_preserves_causes_and_storage() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, OnceLock,
+        };
+        let owner = crate::StorageBudget::new(crate::StorageClass::Workspace, A.len() as u64);
+        let bounds = Bounds::new(limits(), crate::Cancel::new());
+        let result = ClockPlaceReference::new(u1(), A, &bounds, &owner).unwrap();
+        assert_eq!(result.text(), A);
+        assert_eq!(owner.live(), A.len() as u64);
+        drop(result);
+        assert_eq!(owner.live(), 0);
+
+        let tight = crate::StorageBudget::new(crate::StorageClass::Workspace, A.len() as u64 - 1);
+        assert!(matches!(
+            ClockPlaceReference::new(u1(), A, &bounds, &tight),
+            Err(crate::Stop::Physical(
+                crate::PhysicalStop::WorkspaceLimit { .. }
+            ))
+        ));
+        assert_eq!(tight.live(), 0);
+        assert_eq!(
+            ClockPlaceReference::new(u1(), "place/v2/", &bounds, &tight).unwrap_err(),
+            crate::Stop::Semantic(crate::SemanticStop::Construction(
+                super::noncanonical_place()
+            ))
+        );
+
+        let slot = Arc::new(OnceLock::<crate::Cancel>::new());
+        let handle = slot.clone();
+        let count = AtomicUsize::new(0);
+        let cancel = crate::Cancel::observing(move || {
+            if count.fetch_add(1, Ordering::Relaxed) == 20 {
+                handle.get().unwrap().cancel(crate::CancelCause::Requested);
+            }
+        });
+        slot.set(cancel.clone()).unwrap();
+        assert_eq!(
+            ClockPlaceReference::new(u1(), A, &Bounds::new(limits(), cancel), &owner).unwrap_err(),
+            crate::Stop::Cancelled {
+                cause: crate::CancelCause::Requested
+            }
+        );
+        assert_eq!(owner.live(), 0);
     }
 
     fn limits() -> ValueLimits {
