@@ -1481,6 +1481,7 @@ impl Value {
     }
 
     /// Admit each scalar payload before using it in a bounded equality walk.
+    #[implements("FR-418-AC-23")]
     fn admit_leaf_bounds<E>(
         &self,
         bounds: &crate::Bounds,
@@ -1507,6 +1508,14 @@ impl Value {
             }
             Self::String(text) => NativeString::admit(text, bounds)?,
             Self::Bytes(bytes) => NativeBytes::admit(bytes, bounds)?,
+            Self::JsonObject(json) => bounds.check(
+                LimitKind::TextInputBytes,
+                crate::length_amount(json.canonical_text().len()),
+            )?,
+            Self::ClockReference(reference) => bounds.check(
+                LimitKind::TextInputBytes,
+                crate::length_amount(reference.text().len()),
+            )?,
             Self::Text(text) => {
                 let input = text.payload().as_str();
                 bounds.check(LimitKind::TextInputBytes, crate::length_amount(input.len()))?;

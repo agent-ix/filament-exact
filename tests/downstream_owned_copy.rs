@@ -127,7 +127,39 @@ fn shared_sources_and_duplicate_bag_members_keep_their_owners() {
     // The first occurrence survives grouping; a fresh copy for the second
     // occurrence belongs to the bag's construction owner.
     assert_eq!(copies.live(), 32);
-    assert!(container.live() > 32);
+    let distinct_sources = owner();
+    let distinct_copies = owner();
+    let distinct_container = owner();
+    let distinct_first = Value::bytes(&[0xff; 32], &bounds, &distinct_sources).unwrap();
+    let distinct_second = Value::bytes(&[0xfe; 32], &bounds, &distinct_sources).unwrap();
+    let distinct = form_collection(
+        &CollectionType::new(CollectionKind::Bag, ValueType::Bytes, None),
+        vec![
+            distinct_first
+                .checked_copy(&bounds, &distinct_copies)
+                .unwrap(),
+            distinct_second
+                .checked_copy(&bounds, &distinct_copies)
+                .unwrap(),
+        ],
+        &bounds,
+        &distinct_container,
+    )
+    .completed()
+    .unwrap();
+    let Value::Collection(distinct_group) = &distinct else {
+        panic!("expected distinct bag")
+    };
+    assert_eq!(distinct_group.elements().len(), 2);
+    assert_eq!(distinct_copies.live(), 64);
+    // Same cardinality, types and byte lengths. The duplicate bag allocates
+    // one extra leaf in its own owner, so the sole difference is that lease.
+    assert_eq!(container.live(), distinct_container.live() + 32);
+    drop(distinct);
+    assert_eq!(distinct_container.live(), 0);
+    assert_eq!(distinct_copies.live(), 0);
+    drop((distinct_first, distinct_second));
+    assert_eq!(distinct_sources.live(), 0);
     let Value::Collection(group) = &bag else {
         panic!("expected bag")
     };
@@ -272,6 +304,77 @@ fn narrower_copy_bounds_revalidate_native_leaves_and_shared_nodes() {
     );
     assert_eq!(copies.live(), 0);
     drop((collection, bytes));
+    assert_eq!(source_owner.live(), 0);
+}
+
+#[cfg(feature = "json-object")]
+#[test]
+#[trace("TC-909", "FR-418-AC-23")]
+fn narrower_copy_bounds_revalidate_json_and_clock_reference_leaves() {
+    use filament_exact::{ClockPlaceReference, JsonObject, UniverseId};
+
+    let wide = bounds(limits());
+    let source_owner = owner();
+    let copies = owner();
+    let json = JsonObject::from_json_text(r#"{"value":[1,2,3]}"#, &wide, &source_owner).unwrap();
+    let json_bytes = json.canonical_text().len() as u64;
+    let root = NodeKey::construct(
+        "p".into(),
+        vec![PathSegment::Text("C".into())],
+        0,
+        &wide,
+        &source_owner,
+    )
+    .unwrap();
+    let universe = UniverseId::construct(root, &wide, &source_owner).unwrap();
+    // The canonical place-id literal from FSL FR-230-AC-43.
+    let place = "place/v2/5b22736f75726365222c2261222c2269222c2269783a2f2f692f63616c6c73225d/22632f6422/5b22736f75726365222c2261222c2269222c2269783a2f2f692f43225d/5b5b226669656c64222c5b22736f75726365222c2261222c2269222c2269783a2f2f692f43225d2c2269783a2f2f692f432f78222c5b22636c6f636b225d5d5d/5b5d";
+    let clock = ClockPlaceReference::new(universe, place, &wide, &source_owner).unwrap();
+    let clock_bytes = clock.text().len() as u64;
+    for (value, ty, bytes) in [
+        (Value::JsonObject(json), ValueType::JsonObject, json_bytes),
+        (
+            Value::ClockReference(clock),
+            ValueType::ClockReference,
+            clock_bytes,
+        ),
+    ] {
+        let narrow = bounds(ValueLimits {
+            text_input_bytes: bytes - 1,
+            ..limits()
+        });
+        let exact = bounds(ValueLimits {
+            text_input_bytes: bytes,
+            ..limits()
+        });
+        let expected = Stop::ValueLimit {
+            limit: LimitKind::TextInputBytes,
+            bound: bytes - 1,
+            needed: Needed::Exact(bytes),
+        };
+        assert_eq!(value.checked_copy(&narrow, &copies).unwrap_err(), expected);
+        assert_eq!(copies.live(), 0);
+        let admitted = value.checked_copy(&exact, &copies).unwrap();
+        assert!(copies.live() >= bytes);
+        drop(admitted);
+        assert_eq!(copies.live(), 0);
+        let nested = form_collection(
+            &CollectionType::new(CollectionKind::Sequence, ty, None),
+            vec![value],
+            &wide,
+            &source_owner,
+        )
+        .completed()
+        .unwrap();
+        assert_eq!(nested.checked_copy(&narrow, &copies).unwrap_err(), expected);
+        assert_eq!(copies.live(), 0);
+        let retained = source_owner.live();
+        let shared = nested.checked_copy(&exact, &copies).unwrap();
+        assert_eq!(copies.live(), 0);
+        drop(nested);
+        assert_eq!(source_owner.live(), retained);
+        drop(shared);
+    }
     assert_eq!(source_owner.live(), 0);
 }
 
