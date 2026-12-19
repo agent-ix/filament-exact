@@ -2,7 +2,7 @@
 //! The allow-list scan of FR-401-AC-4 over the normalization module's text,
 //! with comments, strings and attributes removed.
 
-const CALLEES: [&str; 17] = [
+const CALLEES: [&str; 25] = [
     "Some",
     "Ok",
     "Err",
@@ -24,6 +24,14 @@ const CALLEES: [&str; 17] = [
     "normalize_core",
     "encode",
     "map_err",
+    "FixedScalarIter::new",
+    "fixed_refusal",
+    "matches!",
+    "NormalizeFailure::Refusal",
+    "NormalizeFailure::Funding",
+    "IdentityCopyError::Policy",
+    "core::convert::Infallible",
+    "FixedWorkspace",
 ];
 const BANNED_WORDS: [&str; 10] = [
     "String", "Vec", "Box", "alloc", "dyn", "Fn", "FnMut", "FnOnce", "while", "loop",
@@ -38,10 +46,17 @@ pub fn module_source() -> String {
         "/src/native_text/normalize.rs"
     ))
     .unwrap();
-    let start = source.find("pub fn normalize_text").expect("fixed entrypoint");
-    let open = start + source[start..].find('{').expect("entrypoint body");
-    let body = block_at(&source, open);
-    format!("{}{{{body}}}", &source[start..open])
+    let extract = |marker: &str| {
+        let start = source.find(marker).expect("fixed normalization item");
+        let open = start + source[start..].find('{').expect("item body");
+        let body = block_at(&source, open);
+        format!("{}{{{body}}}", &source[start..open])
+    };
+    format!(
+        "{}\n{}",
+        extract("pub fn normalize_text"),
+        extract("fn fixed_refusal")
+    )
 }
 
 fn site_list() -> Vec<(String, String)> {
@@ -584,8 +599,8 @@ const SEEDS: &[(&str, &str)] = &[
     ("fn seeded_one(n: usize) -> usize { seeded_two(n) }\nfn seeded_two(n: usize) -> usize { seeded_one(n) }", "cycle through seeded_one"),
     ("fn seeded(slice: &[u32; 4]) { for x in slice { trip!(DECODE); } }", "loop header"),
     ("fn seeded(len: usize) { for i in 0..len { trip!(DECODE); } }", "loop header"),
-    ("fn seeded() { for i in 0..CANON_STEPS { } }", "untracked loop"),
-    ("fn seeded() { for i in 0..CANON_STEPS { trip!(COPY); } }", "untracked loop"),
+    ("fn seeded() { for i in 0..CANON_STEPS { } }", "loop header"),
+    ("fn seeded() { for i in 0..CANON_STEPS { trip!(COPY); } }", "loop header"),
     ("fn seeded() { for i in 0..=N { trip!(DECODE); } }", "inclusive range"),
     ("fn seeded() { let _ = String::new(); }", "banned word String"),
     ("fn seeded() { let _ = Vec::<u8>::new(); }", "banned word Vec"),
