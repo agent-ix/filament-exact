@@ -170,8 +170,17 @@ impl<T> StorageBox<T> {
             .map(|(layout, _)| layout.pad_to_align().size())
     }
 
-    /// Admit one shared immutable payload before its allocation.
-    pub(crate) fn admitted(
+    /// Admit one immutable shared allocation, including its inline value and
+    /// owner metadata, under the caller's bounds and storage owner.
+    /// Any nested owned allocation inside `value` must already have been
+    /// admitted and carry its own lease; those leases move with `value`.
+    /// Cloning the returned box shares the allocation and its lease.
+    ///
+    /// # Errors
+    /// Returns the original cancellation, capacity, storage-limit or
+    /// allocation stop. A refused admission retains no shared allocation.
+    #[implements("FR-418-AC-2", "FR-418-AC-15", "FR-418-AC-16")]
+    pub fn admitted(
         value: T,
         bounds: &crate::Bounds,
         storage: &StorageBudget,
