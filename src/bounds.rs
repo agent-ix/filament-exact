@@ -256,6 +256,8 @@ impl Bounds {
     ///
     /// Admits a size at or below the bound; a larger size is refused with
     /// [`Stop::ValueLimit`] carrying the kind, the bound and the exact size.
+    /// [`LimitKind::LiveOccurrences`] is a session limit that these bounds do
+    /// not hold, so it is always refused with bound `0`.
     #[implements("FR-359-AC-1", "FR-359-AC-2")]
     pub fn check(&self, kind: LimitKind, size: u64) -> Result<(), Stop> {
         self.check_needed(kind, Needed::Exact(size))
@@ -273,7 +275,14 @@ impl Bounds {
             LimitKind::NormalizedScalars => self.limits.normalized_scalars,
             LimitKind::UnitEdges => self.limits.unit_edges,
             LimitKind::ValueOccurrences => self.limits.value_occurrences,
-            LimitKind::LiveOccurrences => unreachable!("session limit is not a value limit"),
+            // Bounds holds no session limit, so nothing is admitted against it.
+            LimitKind::LiveOccurrences => {
+                return Err(Stop::ValueLimit {
+                    limit: kind,
+                    bound: 0,
+                    needed,
+                });
+            }
         };
         if needed.exceeds(bound) {
             return Err(Stop::ValueLimit {
