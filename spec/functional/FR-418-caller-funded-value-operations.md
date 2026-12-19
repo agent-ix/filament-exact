@@ -22,7 +22,7 @@ The kernel SHALL admit size-dependent allocation and traversal from checked oper
 6. Collection formation SHALL admit source length and index/sort workspace before construction. A set or map SHALL count result members when distinct, and key grouping shall not scan an ever-growing prefix quadratically.
 7. Text operations SHALL enforce per-operand input-byte and scalar maxima during decoding, bound combined normalization scratch separately, check normalized length before retention, and return capacity failure for fixed storage exceeded during decomposition.
 8. Equality SHALL admit payload bytes, type graph nodes and pending comparison pairs before traversal or growth. Its traversal SHALL be iterative and bounded by that admission, independently of the Boolean result's size.
-9. Public size-dependent copy and descriptor construction SHALL use the same bounds, cancellation and live ownership. Infallible retained identity copies may share an already admitted owner in constant work. Canonical identity rendering SHALL attach its output lease and admit iterative traversal storage.
+9. Public size-dependent copy and descriptor construction SHALL use the same bounds, cancellation and live ownership. Infallible retained identity copies may share an already admitted owner in constant work. Canonical identity rendering SHALL attach its output lease and admit iterative traversal storage. Native carrier read-outs use immutable Bounds and a live owner when materializing kernel values. A native integer or decimal semantic refusal admits the actual retained target payload before allocating it.
 
 ## Acceptance Criteria
 

@@ -23,33 +23,32 @@ The wire form is the form the language specification already defines (filament-s
 
 ## Use case
 
-A package writer holds a `NodeKey` and needs its text for a `record_key` member, and a reader holds that text and needs the key back. Both call this module instead of each writing a tokenizer, so the writer's bytes and the reader's refusals are the same wherever the key travels. A reader fed untrusted text under a work and storage budget calls the budgeted reader and learns whether a refusal was malformed text, an inadmissible identity, a native allocation failure or the caller's own denial.
+A package writer holds a `NodeKey` and needs its text for a `record_key` member, and a reader holds that text and needs the key back. Both call this module instead of each writing a tokenizer, so the writer's bytes and the reader's refusals are the same wherever the key travels. A reader fed untrusted text under immutable bounds and a live storage owner calls the bounded reader and learns whether a refusal was malformed text, an inadmissible identity, a native allocation failure or a typed workspace, cancellation or value-limit stop.
 
 ## Inputs
 
-- A `&NodeKey` to write, as a JSON value or as text.
-- A `serde_json::Value` or a `&str` of JSON text to read.
-- For the budgeted text reader, a `&mut dyn IntegerDecimalBudget` (`work` and `reserve`, the caller's admission of traversal work and storage).
+- A borrowed NodeKey to write as compact canonical text.
+- Borrowed JSON text or a caller-owned serde_json::Value to decode.
+- Immutable Bounds and a live StorageBudget available to each public codec operation.
 
 ## Outputs
 
-- `node_key_to_json(&NodeKey) -> Result<Value, NodeWireError>` and `node_key_from_json(&Value) -> Result<NodeKey, NodeWireError>`.
-- `node_key_to_text(&NodeKey) -> Result<String, NodeWireError>`, `node_key_from_text(&str) -> Result<NodeKey, NodeWireError>` and `node_key_from_text_with_budget(&str, &mut dyn IntegerDecimalBudget) -> Result<NodeKey, NodeWireError>`.
-- `discard_node_json(Value)`, which releases a `Value` built by `node_key_to_json` without recursing, because dropping a `serde_json::Value` recurses in proportion to depth.
-- `NodeWireError`, a `Clone + Copy + Debug + Eq + PartialEq` error with the variants `Shape`, `Package`, `Path`, `Ordinal`, `Allocation`, `Denied` and `Key(InvalidNodeKey)`.
+- `node_key_to_text(&NodeKey, &Bounds, &StorageBudget) -> Result<NodeWireText, Stop>`.
+- `node_key_from_text(&str, &Bounds, &StorageBudget) -> Result<NodeKey, Stop>` and `node_key_from_json(&Value, &Bounds, &StorageBudget) -> Result<NodeKey, Stop>`.
+- Crate-internal bare DOM encoder and iterative disposal fixtures used to verify the JSON shape and deep decoding. No public bare DOM output bypasses live ownership.
 
 ## Behavior
 
-The public canonical text reader and writer take Bounds and a live StorageBudget. The reader accepts the closed JSON shape containing exactly package, path and ordinal, validates canonical integer spelling and structural identity shape, and preserves typed semantic wire failures, cancellation, value limits and physical failures. Path frames, decoded text and output buffers are admitted before growth. The returned key or canonical wire text retains its allocation owner. The borrowed JSON DOM reader uses the same bounded structural construction while the caller retains its input DOM. The bare DOM encoder and discard helper are crate-private semantic fixtures because the foreign map allocator and bare DOM result cannot carry the kernel's storage lease. The canonical text writer remains the public encoding operation. Nested path traversal and copy loops poll the original cancellation handle.
+The public canonical text reader and writer take Bounds and a live StorageBudget. The reader accepts the closed JSON shape containing exactly package, path and ordinal, validates canonical integer spelling and structural identity shape, and preserves typed semantic wire failures, cancellation, value limits and physical failures. Path frames, decoded text and output buffers are admitted before growth. The returned key or canonical wire text retains its allocation owner. The borrowed JSON DOM reader uses the same bounded structural construction while the caller retains its input DOM. The bare DOM encoder and discard helper are crate-private semantic fixtures because the foreign map allocator and bare DOM result cannot carry the kernel's storage lease. The canonical text writer remains the public encoding operation. Nested path traversal and copy loops poll the original cancellation handle. Canonical compact output orders members ordinal, package, path without whitespace. It escapes quote and backslash, the five short control escapes and other C0 controls as lowercase Unicode escapes; it writes slash and non-ASCII scalars literally.
 
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-413-AC-1 | `node_key_to_json` of the key with package `lib`, path `["a"]` and ordinal 2 is the object `{"package":"lib","path":["a"],"ordinal":2}` and carries no other member; a key with a nested node segment is written as a nested object inside the path, in path order. | Test (TC-961) |
-| FR-413-AC-2 | `node_key_to_text` of a key nested three levels equals `serde_json::to_string` of its JSON object, writes `ordinal`, `package`, `path` in that order at every level with no whitespace, and writes `"`, `\`, the five short control escapes, a `\u00xx` control and a literal `/` and non-ASCII scalar as stated in Behavior 3. | Test (TC-961) |
-| FR-413-AC-3 | A nested key (a node segment among text segments, including an empty text segment) round trips through `node_key_to_json` and `node_key_from_json`, and a key nested 200 levels and one nested 2,000 levels round trip through `node_key_to_text` and `node_key_from_text`, each equal to the original. | Test (TC-961) |
-| FR-413-AC-4 | A key nested 10,000 levels round trips through the JSON form with no stack growth and the `Value` is released by `discard_node_json`. | Test (TC-961) |
+| FR-413-AC-1 | The internal bare DOM fixture encoder `node_key_to_json` of the key with package `lib`, path `["a"]` and ordinal 2 is the object `{"package":"lib","path":["a"],"ordinal":2}` and carries no other member; a key with a nested node segment is written as a nested object inside the path, in path order. | Test (TC-961) |
+| FR-413-AC-2 | `node_key_to_text` of a key nested three levels equals `serde_json::to_string` of its JSON object, writes `ordinal`, `package`, `path` in that order at every level with no whitespace, and writes `"`, `\`, the five short control escapes, a `\u00xx` control and a literal `/` and non-ASCII scalar as stated in Behavior. | Test (TC-961) |
+| FR-413-AC-3 | A nested key (a node segment among text segments, including an empty text segment) round trips through the internal bare DOM encoder and public bounded `node_key_from_json`, and a key nested 200 levels and one nested 2,000 levels round trip through `node_key_to_text` and `node_key_from_text`, each equal to the original. | Test (TC-961) |
+| FR-413-AC-4 | A key nested 10,000 levels round trips through the internal DOM form and bounded borrowed-DOM decoder with no stack growth. The internal fixture-only `discard_node_json` releases the DOM iteratively. | Test (TC-961) |
 | FR-413-AC-5 | `node_key_from_json` refuses `"x"`, a missing `ordinal` and an extra member as `Shape`; a numeric `package` as `Package`; a string `path` and a numeric path element as `Path`; ordinal `-1` as `Ordinal`. | Test (TC-961) |
 | FR-413-AC-6 | `node_key_from_json` of an empty `package` is `Key(InvalidNodeKey::EmptyPackage)` and of an empty `path` is `Key(InvalidNodeKey::EmptyPath)`, with no key. | Test (TC-961) |
 | FR-413-AC-7 | `node_key_from_text` refuses the empty text, `{}`, a text without `path`, an extra member, an `ordinal` written `01`, a numeric path element, content after the object and a repeated `ordinal` member, each with an error and no key; it accepts the members in the order `path`, `package`, `ordinal` with whitespace around the object and its tokens. | Test (TC-961) |

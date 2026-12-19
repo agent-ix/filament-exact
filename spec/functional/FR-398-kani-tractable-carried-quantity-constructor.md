@@ -29,7 +29,7 @@ relationships:
 
 The kernel SHALL provide a carried-quantity constructor that builds a carried quantity of a `CarriedQuantityType` from the physical bindings of that type's carrier (Behavior 1 to 4).
 
-The constructor SHALL use only fixed-width native arithmetic and no allocation, so that a generated Kani proof can draw the bindings symbolically and reach the quantity without arbitrary-precision work (Behavior 1 and 2). The consumer is the quantity row of Contract CodeGen (FR-050, prerequisite P1, ticket IR-1443), which draws a carried-quantity leaf as the carrier's ordered `i64` bindings (CG FR-025-AC-18) and converts it to an exact `Quantity<u>`.
+The fixed-width carrier constructor SHALL use only native arithmetic and no allocation, so that a generated Kani proof can draw the bindings symbolically and reach the quantity without arbitrary-precision work (Behavior 1 and 2). The consumer is the quantity row of Contract CodeGen (FR-050, prerequisite P1, ticket IR-1443), which draws a carried-quantity leaf as the carrier's ordered `i64` bindings (CG FR-025-AC-18) and converts it to an exact `Quantity<u>`.
 
 The constructor SHALL be available in ordinary host builds, in the manner of [FR-384](./FR-384-admitted-native-integer-refinement.md), with one source for a host build and a `cfg(kani)` build (Behavior 1), so that a host test of it is a test of what Kani proves. It is not a verification-only replacement. The existing `CarriedQuantityType` (FR-088 `UnitId`, `QuantityCarrier`) is unchanged. Membership follows the owner's rules: [FR-372](./FR-372-fallible-bounded-decimal-membership.md) and QSpec FR-140 for Decimal, and the `IntegerInterval` and `RationalDomain` membership already shipped.
 
@@ -38,6 +38,8 @@ Three things are out of scope. Unit conversion, quantity arithmetic and comparis
 ## Use case
 
 A generated harness for `a + b`, each operand a `filament.op.quantity.convert` of an `Int[0, 100]` leaf in `cm`, calls `kani::any::<i64>()` once per leaf and constructs the carried quantity from that binding and the declared type. For `Decimal[0,100; 0,2]` the harness draws a coefficient then a scale, so `50` is the pair `(5000, 2)`, whose raw coefficient is outside `[0, 100]`. The constructor yields the exact magnitude `50`, and the owner's conversion takes it from there.
+
+The public `NativeQuantity::to_quantity` read-out takes Bounds and StorageBudget and returns a typed Stop or the owner's Quantity. The proof-only carrier construction remains fixed width.
 
 ## Behavior
 

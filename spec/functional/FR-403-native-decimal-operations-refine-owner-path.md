@@ -40,6 +40,8 @@ This is the native expression that CG FR-051 (prerequisite P1) compares with the
 
 An admitted operation or a typed capacity refusal. For an admitted operation, the owner's `Outcome` over a native result (a carried Decimal retaining `(v x 10^T, T)`, where `T` is the type's `max_scale`, and the optional native loss record) or over a Boolean.
 
+The public NativeDecimal, NativeDecimalType, NativeDecimalLoss and NativeDecimalResult read-outs take Bounds and StorageBudget. Evaluation admits retained semantic-refusal target storage before creating the refusal. Native proof arithmetic remains fixed width.
+
 ## Behavior
 
 ### Notation

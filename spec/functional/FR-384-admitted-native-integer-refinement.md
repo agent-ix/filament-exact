@@ -20,6 +20,8 @@ Where a caller selects the additive admitted native integer API, the kernel SHAL
 
 This requirement does not replace [FR-371](./FR-371-bounded-integer-representation-refinement.md). General `Integer`, its Small64/Small128/BigInt representation, and its borrowed `as_big` contract retain their existing behavior. The explicit admitted API is a production kernel facility, available under ordinary builds, rather than a verification-only arithmetic implementation.
 
+The public native arithmetic, division and modulus evaluation routes take Bounds and StorageBudget. Completed native machine values allocate no storage; a retained domain refusal uses a live lease for its target.
+
 ## Behavior
 
 ### Admission and mathematical interpretation
