@@ -1515,7 +1515,7 @@ mod tests {
                     expected.collection_type(),
                     "{context}"
                 );
-                assert_eq!(actual.occ_fixture(), expected.occ_fixture(), "{context}");
+                assert_eq!(actual.occ(), expected.occ(), "{context}");
                 assert_eq!(
                     actual.elements().len(),
                     expected.elements().len(),
