@@ -9,6 +9,8 @@ relationships:
 ---
 # TC-955: The native enum carrier matches the owner's compare_enum and verifies
 
+> Bounded-execution proof evidence. The prior second-read and result-unit denial harnesses are retired. Their replacement checks the one-operand occurrence bound. The current kernel version requires new measurements before using historical proof timings or VERIFIED records.
+
 > **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
 
 ## Description

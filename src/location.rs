@@ -17,7 +17,7 @@
 //! materialized from caller-supplied, runtime-metered evaluation input the way a
 //! `Decimal`'s scale or a `Text`'s bytes are. Nothing on any evaluation path
 //! constructs a `Role` from adversarial input, so it takes no charge and needs no
-//! bound the way [`crate::Meter`]-charged materializations do.
+//! bound the way bounded materializations do.
 
 use alloc::string::String;
 use core::fmt;

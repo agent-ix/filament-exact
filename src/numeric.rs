@@ -341,7 +341,7 @@ pub fn evaluate_integer_arithmetic_with_funding<E>(
     crate::scalar_funding::finish(integer_arithmetic(operation, bound, bounds, &mut funding))
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-17")]
 fn integer_arithmetic<E>(
     operation: IntegerArithmetic<'_>,
     bound: Option<&IntegerInterval>,
@@ -441,7 +441,13 @@ pub fn evaluate_rational_arithmetic_with_funding<E>(
     crate::scalar_funding::finish(rational_arithmetic(operation, domain, bounds, &mut funding))
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements(
+    "FR-418-AC-2",
+    "FR-418-AC-4",
+    "FR-418-AC-9",
+    "FR-418-AC-11",
+    "FR-418-AC-17"
+)]
 fn rational_arithmetic<E>(
     operation: RationalArithmetic<'_>,
     domain: Option<&RationalDomain>,
@@ -485,14 +491,17 @@ pub fn finish_rational_arithmetic_with_funding<E>(
     denominator: i128,
     domain: Option<&RationalDomain>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<Rational>, crate::ValueFundingError<E>> {
+    let mut funding = crate::value_funding::Funding::new(before);
+    funding.storage(storage);
     crate::scalar_funding::finish(finish_rational_funded(
         &Integer::from(numerator),
         &Integer::from(denominator),
         domain,
         bounds,
-        &mut crate::value_funding::Funding::new(before),
+        &mut funding,
     ))
 }
 

@@ -1697,7 +1697,7 @@ mod tests {
     ///
     /// The kernel has no variable-size function for any value kind (Bytes,
     /// JsonObject and the others included): the caller charges the size
-    /// through `Charge::size`, passing the text's byte length. The kernel's
+    /// through the input-byte limit, passing the text's byte length. The kernel's
     /// share of the rule is the occurrence count and the text accessor the
     /// caller reads.
     #[test]

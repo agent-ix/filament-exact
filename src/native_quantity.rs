@@ -7,7 +7,7 @@
 //! `Decimal`, a numerator then a denominator for `Rational`. The result is a
 //! canonical fraction of two `i128`, `Copy` and without a unit. The
 //! constructor uses fixed-width arithmetic only: no allocation, no loop, no
-//! iterator adapter, no owner `Integer`, `Decimal` or `Rational`, no `Meter`,
+//! iterator adapter, no owner `Integer`, `Decimal` or `Rational`, no `Bounds`,
 //! and one body for host and `cfg(kani)` builds.
 //!
 //! ```

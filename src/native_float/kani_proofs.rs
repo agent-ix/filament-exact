@@ -40,7 +40,7 @@
 //! `divide_by_zero` flags, the `Exact` refusal's would-be flag values (the harness checks only that
 //! they are non-empty and not `invalid`), charge
 //! amounts and meter limits (the harness runs a generous meter).
-use crate::accounting::{LimitKind, Meter, ScalarLimits};
+use crate::bounds::{Bounds, LimitKind, ValueLimits};
 use crate::decimal::RoundingMode;
 use crate::ieee::{IeeeComparison, IeeeFlag, IeeeWidth};
 use crate::native_float::{
@@ -48,20 +48,20 @@ use crate::native_float::{
 };
 use crate::outcome::{Outcome, Refusal};
 
-fn generous_meter() -> Meter {
-    Meter::new(ScalarLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
-    })
+fn generous_meter() -> Bounds {
+    Bounds::new(
+        ValueLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+        },
+        crate::Cancel::new(),
+    )
 }
 
 /// Any of the six spellings (used by Negate, which does not round).
@@ -351,7 +351,7 @@ macro_rules! width_checks {
                 Outcome<crate::native_float::NativeFloatResult>,
                 crate::comparison::IllTyped,
             >,
-            meter: &Meter,
+            meter: &Bounds,
             operands: &[$bits],
             expected: Option<$bits>,
         ) {
@@ -396,9 +396,10 @@ macro_rules! width_checks {
                             }
                         }
                     }
-                    assert_eq!(meter.consumed(LimitKind::ResultUnits), 1);
                 }
-                Ok(Outcome::Refused(refusal)) => {
+                Ok(Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                    refusal,
+                )))) => {
                     assert_eq!(rounding, RoundingMode::Exact);
                     assert!(expected.is_some());
                     match refusal {
@@ -759,7 +760,6 @@ macro_rules! comparison_harness {
                 Ok(Outcome::Completed(value)) => assert_eq!(value, expected),
                 _ => panic!("a generous meter reports neither incomplete nor undefined"),
             }
-            assert_eq!(meter.consumed(LimitKind::ResultUnits), 1);
         }
     };
 }

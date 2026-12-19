@@ -413,9 +413,8 @@ mod tests {
 
     /// `Outcome::completed` returns the
     /// value for `Completed` and `None` for every other variant --
-    /// `Undefined`, `Refused` and `Incomplete` are each exercised, not just
+    /// the typed stopped outcomes are each exercised, not just
     /// `Undefined` as before.
-    
 
     /// TC-962: malformed text-to-number input has its own
     /// undefined reason and is not a completed, refused or incomplete outcome.
@@ -423,7 +422,9 @@ mod tests {
     #[test]
     fn tc_962_malformed_number_is_a_distinct_undefined_reason() {
         let reason = Undefined::MalformedNumber;
-        let outcome = Outcome::<i32>::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(reason.clone())));
+        let outcome = Outcome::<i32>::Stopped(crate::Stop::Semantic(
+            crate::SemanticStop::Undefined(reason.clone()),
+        ));
 
         assert_eq!(reason.clone(), reason);
         assert_ne!(reason, Undefined::DivisionByZero);
@@ -434,7 +435,9 @@ mod tests {
         assert_ne!(reason, Undefined::SumOutOfDomain);
         assert!(matches!(
             outcome,
-            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(Undefined::MalformedNumber)))
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(
+                Undefined::MalformedNumber
+            )))
         ));
         assert_eq!(outcome.completed(), None);
     }
@@ -593,7 +596,9 @@ mod tests {
             target: InexactTarget::Integer(interval()),
         };
         assert_eq!(
-            Outcome::<()>::from_stop(Err(Stop::Semantic(crate::SemanticStop::Refused(refusal.clone())))),
+            Outcome::<()>::from_stop(Err(Stop::Semantic(crate::SemanticStop::Refused(
+                refusal.clone()
+            )))),
             Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(refusal)))
         );
     }

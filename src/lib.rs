@@ -5,7 +5,7 @@
 //! The crate holds checked structural identity ([`NodeKey`] and value
 //! identities such as [`EffectiveId`]), provenance ([`Location`]), kernel
 //! outcomes and refusals ([`Outcome`], [`Refusal`]), bounds and accounting
-//! ([`Meter`], [`BoundedInteger`], [`CardinalityBound`]), and the exact
+//! ([`Bounds`], [`BoundedInteger`], [`CardinalityBound`]), and the exact
 //! semantic value kernel ([`Value`]/[`ValueType`] and every value-family
 //! module it composes: `numeric`, `rational`, `decimal`, `text`, `ieee`,
 //! `division`, `comparison`, `equality`, `key`, `quantity`, `reference`).
@@ -81,10 +81,10 @@ use vstd::prelude::*;
 /// when the change can alter, for some input:
 /// - the result of a public operation: a returned value, a flag, a refusal or
 ///   its cause, or an outcome kind;
-/// - a charge: its point, order, limit kind or amount;
+/// - an admission boundary, typed stop, or its failure precedence;
 /// - the cost or size of the verification problem a public operation presents
 ///   to a Kani harness (wall time or peak memory for harnesses that run
-///   `Value`, `Integer`, `Meter`, `build_typed_prestate` or the collection
+///   `Value`, `Integer`, `Bounds`, `build_typed_prestate` or the collection
 ///   types), including a semantics-preserving change of a carrier
 ///   representation.
 ///
@@ -94,8 +94,8 @@ use vstd::prelude::*;
 ///
 /// It is a plain integer literal, not a digest, so it depends on the source
 /// only: no build time, git revision or feature set changes it. The golden
-/// test in `tests/ir1532_kernel_version.rs` catches an unintended outcome or
-/// charge change inside its grid; it does not catch a change outside the grid,
+/// test in `tests/ir1532_kernel_version.rs` catches an unintended outcome
+/// change inside its grid; it does not catch a change outside the grid,
 /// a change to verification cost, or re-recorded expectations without a bump,
 /// which review has to catch.
 pub const KERNEL_VERSION: u32 = 6;
@@ -168,19 +168,9 @@ mod verus_std_specs;
 // Every submodule above is private except feature-gated `node_wire`; other
 // public surfaces are exposed only through this curated facade (private `mod`s
 // behind selective `pub use` re-exports) rather than `pub mod` wholesale.
-// `key::compare_keys` is `pub`
-// so a caller that groups adjacent equal elements uses the kernel's own key,
-// and grouping and canonical sort cannot drift apart. The decimal, rational,
-// numeric and equality helpers exported below (`rational::
-// divided_by_power_of_ten`/`divided_by_power_of_two`, `decimal::
-// DecimalRepresentation::to_rational`, `decimal::compare_shifted`,
-// `decimal::power_of_ten_bits`/`sbits`/`sdigits`, `decimal::DecimalType::
-// placement` with `Placement`/`Placed`/`Admitted`,
-// `numeric::rational_arithmetic_bits`, `decimal::DecimalLoss::exact`/
-// `exact_denominator` and `equality::plan_equality`) are each unmetered exact
-// arithmetic or comparison, the same discipline `Integer`'s own arithmetic
-// carries, so a caller charges or bounds its inputs before calling any of
-// them.
+// High-level bounded operations below accept immutable value bounds, the
+// original cancellation handle, and a live storage owner for growing buffers.
+// Low-level arithmetic and structural accessors remain caller-owned primitives.
 pub use bounds::{
     length_amount, Bounds, LimitKind, Needed, PhysicalStop, SemanticStop, Stop, StorageClass,
     ValueLimits,

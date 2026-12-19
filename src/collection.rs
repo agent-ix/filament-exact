@@ -413,7 +413,7 @@ pub fn from_admitted_map(
 }
 
 /// Admit source storage, key validation, sorting, and retained occurrences.
-#[implements("FR-418-AC-6")]
+#[implements("FR-418-AC-20")]
 pub fn from_admitted_map_with_funding<E>(
     map_type: MapType,
     entries: Vec<(Value, Value)>,
@@ -432,7 +432,7 @@ pub fn from_admitted_map_with_funding<E>(
     ))
 }
 
-#[implements("FR-418-AC-6", "FR-421-AC-2")]
+#[implements("FR-418-AC-20", "FR-421-AC-2")]
 fn from_admitted_map_funded<E>(
     map_type: MapType,
     entries: Vec<(Value, Value)>,
@@ -1022,7 +1022,7 @@ pub fn form_with_funding<E>(
     ))
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-20")]
 fn form_funded<E>(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
@@ -1183,7 +1183,7 @@ fn bound_and_retain_funded<E>(
 }
 
 /// Retention-order membership and multiplicity use one shared engine.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-20")]
 fn coalesce_funded<E>(
     kind: CollectionKind,
     occurrences: Vec<Value>,

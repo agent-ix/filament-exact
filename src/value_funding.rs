@@ -436,7 +436,7 @@ impl<'a, E> Funding<'a, E> {
         adapter.finish(result)
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-3", "FR-418-AC-4", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn poll(&mut self) -> Result<(), ValueFundingError<E>> {
         if let Some(cancel) = &self.cancel {
             if cancel.poll() {
@@ -788,7 +788,6 @@ mod tests {
                 funding.shift_right(&crate::Integer::zero(), 123)
             };
             assert_eq!(result, Ok(crate::Integer::zero()));
-            
         }
         let mut events = Vec::new();
         let mut callback = |event| {
@@ -805,7 +804,6 @@ mod tests {
             funding.power(&crate::Integer::from(2_i64), 13),
             Err(IdentityCopyError::Policy("exponent init"))
         );
-        
     }
 
     #[trace("FR-418-AC-4")]
@@ -884,8 +882,6 @@ mod tests {
     }
 
     #[trace("FR-419-AC-8")]
-    
-
     #[trace("FR-419-AC-4")]
     #[test]
     fn push_checks_count_and_layout_before_its_first_event() {
@@ -910,7 +906,6 @@ mod tests {
             Ok::<(), ()>(())
         };
         Funding::new(&mut policy).prepare_push(&mut values).unwrap();
-        
     }
 }
 
@@ -967,22 +962,6 @@ pub(crate) mod native_trace {
     /// Stop recording and return the log.
     pub(crate) fn finish() -> Vec<Step> {
         LOG.with(|log| log.borrow_mut().take().unwrap_or_default())
-    }
-
-    #[cfg(feature = "funding-replay")]
-    pub(crate) fn class(step: &Step) -> Option<crate::funding_replay::StepClass> {
-        use crate::funding_replay::StepClass;
-        Some(match step {
-            Step::Event(ValueFundingRequest::Work { .. }) => StepClass::Work,
-            Step::Event(
-                ValueFundingRequest::InitializeInteger { .. }
-                | ValueFundingRequest::InitializePayload { .. },
-            ) => StepClass::Retain,
-            Step::Event(ValueFundingRequest::Reserve { .. }) => StepClass::Capacity,
-            Step::Allocate => StepClass::Allocate,
-            Step::Write => StepClass::Write,
-            Step::End => StepClass::StepEnd,
-        })
     }
 }
 

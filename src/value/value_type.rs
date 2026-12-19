@@ -274,7 +274,7 @@ impl ValueType {
     /// each link and numeric or structural component through the supplied
     /// caller callback. This is the same primitive used by `PartialEq` and
     /// funded membership, and preserves the original typed caller refusal.
-    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-3", "FR-418-AC-5")]
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
     pub fn same_with_funding<E>(
         &self,
         other: &Self,

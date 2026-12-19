@@ -1473,6 +1473,7 @@ fn rational_signed_parts_use_the_public_reduction_and_domain() {
             d,
             Some(&domain),
             &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
             &mut permit,
         )
         .unwrap();
@@ -1519,6 +1520,7 @@ fn rational_signed_parts_use_the_public_reduction_and_domain() {
             raw.1,
             None,
             &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
             &mut permit
         )
         .unwrap(),

@@ -19,6 +19,8 @@ relationships:
 ---
 # FR-408: A Kani-tractable native Rational carrier and add, subtract, multiply, compare and equality refining the owner path
 
+> Bounded-execution proof evidence. The prior Kani work-unit, result-unit and charge-prefix denial harnesses and the Verus accounting-sequence row contracts are retired. The canonical fraction, arithmetic and ordering mathematics remain in source; the current kernel version requires new measurement before using historical proof timings or VERIFIED records.
+
 > **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
 
 ## Description

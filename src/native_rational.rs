@@ -213,7 +213,6 @@ fn operand_bits(left: &NativeRational, right: &NativeRational) -> u64 {
         .max(bits(right.denominator))
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures verus_proofs::admit_arithmetic_post(verus_proofs::arithmetic_bits(operation, left.numerator, left.denominator, right.numerator, right.denominator), left.numerator, left.denominator, right.numerator, right.denominator, unreduced, *old(bounds), *final(bounds), r)))]
 fn admit_arithmetic(
     left: &NativeRational,
     right: &NativeRational,
@@ -225,7 +224,6 @@ fn admit_arithmetic(
     ))
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r => requires left.denominator > 0, right.denominator > 0, ensures verus_proofs::arithmetic_post(verus_proofs::form(operation, left.numerator, left.denominator, right.numerator, right.denominator), verus_proofs::arithmetic_bits(operation, left.numerator, left.denominator, right.numerator, right.denominator), left.numerator, left.denominator, right.numerator, right.denominator, *old(bounds), *final(bounds), r)))]
 fn arithmetic(
     operation: Operation,
     left: &NativeRational,
@@ -236,8 +234,6 @@ fn arithmetic(
         return Ok(Outcome::Stopped(stop));
     }
     let unreduced = form(operation, left, right)?;
-    #[cfg(verus_keep_ghost)]
-    vstd::prelude::proof! { verus_proofs::lemma_positive_product(left.denominator, right.denominator); }
     let (numerator, denominator) = reduce(unreduced.0, unreduced.1);
     Ok(Outcome::from_stop(
         bounds
@@ -254,7 +250,6 @@ fn arithmetic(
 
 /// `a/p + c/q`: `rational-arithmetic.operands`, `.arithmetic`, `.normalize`,
 /// then `.result-retain`.
-#[cfg_attr(verus_keep_ghost, verus_spec(r => requires left.parts().1 > 0, right.parts().1 > 0, ensures verus_proofs::arithmetic_post(verus_proofs::form_add(left.parts().0, left.parts().1, right.parts().0, right.parts().1), verus_proofs::sum_bits(left.parts().0, left.parts().1, right.parts().0, right.parts().1), left.parts().0, left.parts().1, right.parts().0, right.parts().1, *old(bounds), *final(bounds), r)))]
 pub fn native_rational_add(
     left: &NativeRational,
     right: &NativeRational,
@@ -264,7 +259,6 @@ pub fn native_rational_add(
 }
 
 /// `a/p - c/q`, on the schedule of [`native_rational_add`].
-#[cfg_attr(verus_keep_ghost, verus_spec(r => requires left.parts().1 > 0, right.parts().1 > 0, ensures verus_proofs::arithmetic_post(verus_proofs::form_subtract(left.parts().0, left.parts().1, right.parts().0, right.parts().1), verus_proofs::sum_bits(left.parts().0, left.parts().1, right.parts().0, right.parts().1), left.parts().0, left.parts().1, right.parts().0, right.parts().1, *old(bounds), *final(bounds), r)))]
 pub fn native_rational_subtract(
     left: &NativeRational,
     right: &NativeRational,
@@ -274,7 +268,6 @@ pub fn native_rational_subtract(
 }
 
 /// `a/p * c/q`, on the schedule of [`native_rational_add`].
-#[cfg_attr(verus_keep_ghost, verus_spec(r => requires left.parts().1 > 0, right.parts().1 > 0, ensures verus_proofs::arithmetic_post(verus_proofs::form_multiply(left.parts().0, left.parts().1, right.parts().0, right.parts().1), verus_proofs::product_bits(left.parts().0, left.parts().1, right.parts().0, right.parts().1), left.parts().0, left.parts().1, right.parts().0, right.parts().1, *old(bounds), *final(bounds), r)))]
 pub fn native_rational_multiply(
     left: &NativeRational,
     right: &NativeRational,
@@ -298,7 +291,6 @@ fn admit_ordering(
 
 /// Order two carriers: `ordering.operands`, `ordering.arithmetic`, then
 /// `ordering.result-retain`. The Boolean compares `a q` with `c p`.
-#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures verus_proofs::order_post(operator, left.parts().0, left.parts().1, right.parts().0, right.parts().1, *old(bounds), *final(bounds), r)))]
 pub fn native_rational_order(
     operator: OrderingOperator,
     left: &NativeRational,

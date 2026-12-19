@@ -52,7 +52,7 @@ impl StorageBudget {
     }
 
     /// Acquire bytes before an allocation or growth. Drop reclaims them.
-    #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    #[implements("FR-418-AC-15", "FR-418-AC-16")]
     pub fn reserve(&self, bytes: u64) -> Result<StorageLease, Stop> {
         self.grow(bytes)?;
         Ok(StorageLease {
@@ -92,7 +92,7 @@ impl StorageLease {
 
     /// Reserve additional bytes before growth, or release bytes after shrink.
     /// A denied growth leaves the lease and its owner unchanged.
-    #[implements("FR-418-AC-1")]
+    #[implements("FR-418-AC-15")]
     pub fn resize(&mut self, bytes: u64) -> Result<(), Stop> {
         if bytes > self.bytes {
             self.budget.grow(bytes - self.bytes)?;
@@ -104,7 +104,7 @@ impl StorageLease {
     }
 
     /// Split ownership of retained storage without changing the live total.
-    #[implements("FR-418-AC-1")]
+    #[implements("FR-418-AC-15")]
     pub fn split(&mut self, bytes: u64) -> Option<Self> {
         self.bytes = self.bytes.checked_sub(bytes)?;
         Some(Self {

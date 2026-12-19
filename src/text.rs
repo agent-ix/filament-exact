@@ -972,7 +972,8 @@ enum TextPreparation {
     "FR-418-AC-12",
     "FR-417-AC-5",
     "FR-417-AC-6",
-    "FR-418-AC-13"
+    "FR-418-AC-13",
+    "FR-418-AC-21"
 )]
 fn prepare_selected_funded<const N: usize, E>(
     profile: TextProfile,

@@ -148,7 +148,7 @@ impl DecimalRepresentation {
     }
 
     /// Convert the authored coefficient and scale after admitting the expansion.
-    #[implements("FR-418-AC-5")]
+    #[implements("FR-418-AC-19")]
     pub fn to_rational(
         &self,
         bounds: &crate::Bounds,
@@ -1078,7 +1078,7 @@ fn admit_plan(plan: &Plan<'_>, target: &DecimalType, bounds: &Bounds) -> Result<
     Ok(())
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-19")]
 fn admit_retention<E>(
     placed: &Coefficient,
     target: &DecimalType,
@@ -1108,7 +1108,7 @@ fn admit_retention<E>(
     Ok(())
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-19")]
 fn evaluate<E>(
     operation: DecimalOperation<'_>,
     target: &DecimalType,

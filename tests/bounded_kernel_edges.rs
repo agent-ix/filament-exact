@@ -44,7 +44,7 @@ fn value(value: i64) -> Value {
 }
 
 #[test]
-#[trace("FR-418-AC-3", "FR-359-AC-3")]
+#[trace("TC-909", "FR-418-AC-17", "FR-359-AC-3")]
 fn rational_denominator_is_admitted_after_reduction() {
     let owner = storage();
     let input = Rational::new(integer(1), integer(7)).unwrap();
@@ -73,7 +73,7 @@ fn rational_denominator_is_admitted_after_reduction() {
 }
 
 #[test]
-#[trace("FR-418-AC-5", "FR-359-AC-3")]
+#[trace("TC-909", "FR-418-AC-19", "FR-359-AC-3")]
 fn retained_decimal_uses_actual_bits_and_digits_on_both_carriers() {
     let target = DecimalType::new(integer(-100), integer(100), 0, 2, RoundingMode::Exact).unwrap();
     let native_target = NativeDecimalType::new(-100, 100, 0, 2, RoundingMode::Exact).unwrap();
@@ -142,7 +142,7 @@ fn retained_decimal_uses_actual_bits_and_digits_on_both_carriers() {
 }
 
 #[test]
-#[trace("FR-418-AC-6", "FR-418-AC-2")]
+#[trace("TC-909", "FR-418-AC-20", "FR-418-AC-16")]
 fn maps_admit_source_workspace_before_key_grouping_and_retain_the_lease() {
     let ty = || MapType::new(ValueType::Integer, ValueType::Integer, None).unwrap();
     let entries = || vec![(value(3), value(7)), (value(1), value(9))];
@@ -185,7 +185,7 @@ fn maps_admit_source_workspace_before_key_grouping_and_retain_the_lease() {
 }
 
 #[test]
-#[trace("FR-418-AC-6", "FR-421-AC-2")]
+#[trace("TC-909", "FR-418-AC-20", "FR-421-AC-2")]
 fn small_integer_sets_share_the_bounded_grouping_route() {
     let ty = || CollectionType::new(CollectionKind::Set, ValueType::Integer, None);
     let raw = vec![1; 1000];
@@ -217,7 +217,7 @@ fn small_integer_sets_share_the_bounded_grouping_route() {
 }
 
 #[test]
-#[trace("FR-418-AC-7", "FR-359-AC-2")]
+#[trace("TC-909", "FR-418-AC-21", "FR-359-AC-2")]
 fn native_text_uses_each_operands_bytes_and_scalars() {
     let ty = TextType::new(0, 64, TextProfile::UnicodeScalars).unwrap();
     let left = NativeText::from_admitted(ty, "éé".as_bytes(), "éé".as_bytes()).unwrap();
@@ -259,7 +259,7 @@ fn native_text_uses_each_operands_bytes_and_scalars() {
 }
 
 #[test]
-#[trace("FR-418-AC-3", "FR-421-AC-2", "FR-359-AC-4")]
+#[trace("TC-909", "FR-418-AC-17", "FR-421-AC-2", "FR-359-AC-4")]
 fn division_and_ordering_admit_scratch_before_computation() {
     let owner = storage();
     let generous = bounded(limits());
@@ -310,7 +310,7 @@ fn division_and_ordering_admit_scratch_before_computation() {
 }
 
 #[test]
-#[trace("FR-418-AC-8", "FR-359-AC-2")]
+#[trace("TC-909", "FR-418-AC-22", "FR-359-AC-2")]
 fn equality_preflights_scalar_payload_and_nested_occurrences() {
     let owner = storage();
     let ty = CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None);

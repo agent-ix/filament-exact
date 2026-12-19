@@ -243,7 +243,7 @@ impl Rational {
 
     /// The exact value `self / 10^exponent`. The scale is admitted before
     /// power construction and the reduced result is checked before return.
-    #[implements("FR-418-AC-5")]
+    #[implements("FR-418-AC-19")]
     pub fn divided_by_power_of_ten(
         &self,
         exponent: u64,
@@ -358,7 +358,7 @@ impl Rational {
         crate::value_funding::permitting(|funding| self.div_funded(other, funding))
     }
 
-    /// Exact raw addition, admitting native work/storage without semantic Meter charges.
+    /// Exact raw addition, admitting native work/storage without a semantic size admission.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn add_with_funding<E>(
         &self,
@@ -371,7 +371,7 @@ impl Rational {
         )
     }
 
-    /// Exact raw subtraction, admitting native work/storage without semantic Meter charges.
+    /// Exact raw subtraction, admitting native work/storage without a semantic size admission.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn sub_with_funding<E>(
         &self,
@@ -384,7 +384,7 @@ impl Rational {
         )
     }
 
-    /// Exact raw multiplication, admitting native work/storage without semantic Meter charges.
+    /// Exact raw multiplication, admitting native work/storage without a semantic size admission.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn mul_with_funding<E>(
         &self,
@@ -418,7 +418,7 @@ impl Rational {
         }
         Self::arithmetic_funded(crate::RationalArithmetic::Divide(self, other), funding).map(Some)
     }
-    /// Exact raw negation without semantic Meter charges.
+    /// Exact raw negation without a semantic size admission.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn neg_with_funding<E>(
         &self,
@@ -482,7 +482,7 @@ impl Rational {
         }
     }
     /// Reduced-part native equality without cross-product allocation or
-    /// additional semantic Meter charges.
+    /// additional semantic admissions.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn same_with_funding<E>(
         &self,
@@ -492,7 +492,7 @@ impl Rational {
         self.equal_funded(other, &mut crate::value_funding::Funding::new(before))
     }
 
-    /// Borrowed native rational ordering without scalar Meter charges.
+    /// Borrowed native rational ordering without scalar admission.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub fn compare_with_funding<E>(
         &self,
@@ -571,7 +571,7 @@ impl Clone for RationalDomain {
 impl RationalDomain {
     /// Copy this validated domain into its native owned refusal target.
     /// The caller moves the box into its original semantic refusal variant;
-    /// no endpoint validation or semantic Meter charge is repeated.
+    /// no endpoint validation is repeated.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn refusal_target_with_funding<E>(
         &self,

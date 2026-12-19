@@ -271,7 +271,7 @@ fn plan_pairs_with_relation(
     })
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-22")]
 pub(crate) fn plan_pairs_funded<E>(
     left: &Value,
     right: &Value,

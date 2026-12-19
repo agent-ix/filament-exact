@@ -22,16 +22,49 @@ The kernel SHALL admit size-dependent allocation and traversal from checked oper
 6. Collection formation SHALL admit source length and index/sort workspace before construction. A set or map SHALL count result members when distinct, and key grouping shall not scan an ever-growing prefix quadratically.
 7. Text operations SHALL enforce per-operand input-byte and scalar maxima during decoding, bound combined normalization scratch separately, check normalized length before retention, and return capacity failure for fixed storage exceeded during decomposition.
 8. Equality SHALL admit payload bytes, type graph nodes and pending comparison pairs before traversal or growth. Its traversal SHALL be iterative and bounded by that admission, independently of the Boolean result's size.
+9. Existing exact arithmetic, structural key comparison, membership, construction, initialized-length notification and canonical representation contracts remain in force. Original external storage-policy denials preserve their typed cause. Bounds and cancellation are passed through to nested operations; a mechanical initialization notification is not a cumulative size price.
 
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-418-AC-1 | A storage lease admits exact fit, denies one byte over, releases on drop, supports rollback and transfers retained ownership without double-counting. | Test |
-| FR-418-AC-2 | Workspace denial, allocator failure and capacity failure return distinct physical causes without leaking reservations or retaining partial results. | Test |
-| FR-418-AC-3 | Integer and rational actual-result checks succeed at the limit and fail over it, independently of bounded raw workspace. | Test |
-| FR-418-AC-4 | Power sizing admits exact fit, rejects one over, and rejects grossly over-bound exponents before sizing or allocating a power. Handle trivial bases and wide exponents according to the operation rule. | Test |
-| FR-418-AC-5 | Exact denominator, rational division by ten and decimal conversion admit exact scale and refuse one over before expansion. | Test |
-| FR-418-AC-6 | Collections admit sources and indices before growth with exact-fit and over-limit controls; duplicate-heavy sources count only distinct results. | Test |
-| FR-418-AC-7 | Text input, scalar, normalization and scratch boundaries admit exact fit and refuse over-limit growth; oversized decomposition refuses instead of truncating. | Test |
-| FR-418-AC-8 | Equality limits payload bytes, graph nodes and pending pairs with exact-fit and over-limit controls even when both operands occupy one value occurrence. | Test |
+| FR-418-AC-1 | Funded structural key comparison, membership and retained-type comparison preserve independent semantic answers for maps, nested types, scalar carriers and canonical keys. | Test |
+| FR-418-AC-2 | An external storage-policy denial returns its original typed cause without further requests or performing the denied allocation; observed cancellation stops the next bounded action. | Test |
+| FR-418-AC-4 | Unrepresentable count/layout requests and native allocation failures have distinct typed physical causes, retain no partial result and release temporary storage. | Test |
+| FR-418-AC-5 | Deep nested maps, values and type descriptors compare and admit using iterative bounded workspace. | Test |
+| FR-418-AC-6 | Independently constructed identity, canonical byte, unit, integer and rational keys preserve their mathematical and structural comparison relations. | Test |
+| FR-418-AC-7 | Funded numeric interval membership preserves boundary, interior, outside and first-refusal answers independently of production rounding. | Test |
+| FR-418-AC-8 | Fresh Decimal construction preserves authored and normalized pairs for zero, signed, trailing-zero and multi-limb coefficients, through the shared bounded owner. | Test |
+| FR-418-AC-9 | Native and general scalar routes agree on mathematical results and typed stops for common admitted carriers. Funded construction preserves independent domain, rounding, loss and retention outcomes. | Test |
+| FR-418-AC-10 | Clock-place validation preserves its typed canonicality causes and checks cancellation during validation and storage before copying. | Test |
+| FR-418-AC-11 | Initialized payload and numeric-limb lengths are notified independently of checked physical block capacity, before action. Moved or shared inputs do not trigger duplicate logical ownership. | Test |
+| FR-418-AC-12 | Normalization checks storage before combining-run and sorting growth, polls internal traversal, and distinguishes capacity from allocation failure. | Test |
+| FR-418-AC-13 | Text and JSON construction preserve typed input causes, admit requested physical storage before growth and release temporary ownership on failure or cancellation. | Test |
+| FR-418-AC-14 | Checked small-integer collection formation agrees with ordinary grouping, kind-specific order and multiplicity, declared type and cardinality, and the applicable bounded outcome. | Test |
+| FR-418-AC-15 | A storage lease admits exact fit, denies one byte over, releases on drop, supports rollback and transfers retained ownership without double-counting. | Test |
+| FR-418-AC-16 | Workspace denial, allocator failure and capacity failure return distinct physical causes without leaking reservations or retaining partial results. | Test |
+| FR-418-AC-17 | Integer and rational actual-result checks succeed at the limit and fail over it, independently of bounded raw workspace. | Test |
+| FR-418-AC-18 | Power sizing admits exact fit, rejects one over, and rejects grossly over-bound exponents before sizing or allocating a power. Handle trivial bases and wide exponents according to the operation rule. | Test |
+| FR-418-AC-19 | Exact denominator, rational division by ten and decimal conversion admit exact scale and refuse one over before expansion. | Test |
+| FR-418-AC-20 | Collections admit sources and indices before growth with exact-fit and over-limit controls; duplicate-heavy sources count only distinct results. | Test |
+| FR-418-AC-21 | Text input, scalar, normalization and scratch boundaries admit exact fit and refuse over-limit growth; oversized decomposition refuses instead of truncating. | Test |
+| FR-418-AC-22 | Equality limits payload bytes, graph nodes and pending pairs with exact-fit and over-limit controls even when both operands occupy one value occurrence. | Test |
+
+The former FR-418-AC-3 cumulative work-scope obligation is retired. Criteria 15–22 cover the bounded-execution revision; the existing surviving criterion identifiers retain their semantic and storage meaning.
+
+## Failure precedence
+
+Entry cancellation is polled before bounded computation. Independently established scalar bounds are checked in the order of their named dimensions. The following decision order governs each size-dependent family.
+
+| Operation | Order after entry cancellation |
+| --- | --- |
+| Integer arithmetic | Operand bits and occurrences, decisive product lower bound, workspace admission, exact result bits, declared target, publication. |
+| Rational arithmetic | Operand parts and occurrences, zero divisor, raw arithmetic and normalization workspace, reduced result parts, declared target, publication. |
+| Division and modulus | Operand bits and occurrences, zero divisor, quotient/remainder workspace, exposed member and declared target, result size and publication. |
+| Power | Operand bits, trivial base or zero exponent, decisive bit bracket, bounded precision workspace when needed, power workspace, actual result. |
+| Decimal arithmetic | Operand coefficient bits/digits, zero divisor, alignment and scale expansion, raw workspace, placement and declared domain, retained-lift lower bounds and actual result dimensions. |
+| Text | Input bytes and occurrences on each operand, decoded scalars, declared length when known, normalization workspace and each normalized scalar, retention. |
+| Collection and map formation | Source storage, applicable operand/type checks, sorting and grouping workspace, distinct member count or multiplicity, declared cardinality where applicable, retained occurrences and publication. |
+| Equality | Operand occurrences, admitted payload and type graph traversal, pending comparison workspace, leaf checks and iterative pair traversal, Boolean publication. |
+
+Cancellation and physical admission failures can interrupt any reached size-dependent step. A result that cannot yet be computed has no precedence over those failures.

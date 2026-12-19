@@ -365,7 +365,7 @@ enum IntegerRepr {
     },
 }
 
-mod reserved;
+pub(crate) mod reserved;
 
 pub use reserved::{IntegerParseError, IntegerReserveError};
 
@@ -709,7 +709,7 @@ impl Ord for Integer {
 
 impl Integer {
     /// Borrowed native integer order through the caller's original mechanical
-    /// capability, without semantic Meter charges or a synthetic Value.
+    /// capability, without a semantic size admission or a synthetic Value.
     #[implements("FR-418-AC-2", "FR-418-AC-6")]
     pub fn compare_with_funding<E>(
         &self,
@@ -1404,7 +1404,7 @@ impl Clone for IntegerInterval {
 impl IntegerInterval {
     /// Copy this validated domain into its native owned refusal target.
     /// The caller moves the box into its original semantic refusal variant;
-    /// no endpoint validation or semantic Meter charge is repeated.
+    /// no endpoint validation is repeated.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn refusal_target_with_funding<E>(
         &self,

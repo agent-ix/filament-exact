@@ -120,7 +120,7 @@ impl From<ReservationDenied> for IntegerParseError {
 }
 
 /// A limb allocation and the lease that follows it.
-struct LimbBlock {
+pub(crate) struct LimbBlock {
     limbs: Vec<u32>,
     lease: Option<crate::StorageLease>,
 }
@@ -742,7 +742,7 @@ impl Integer {
     /// `self^|exponent|` after checking semantic operands and the result's
     /// bit bracket. Sizing uses outward-rounded mantissas, not a full
     /// arbitrary-precision power of an unchecked exponent.
-    #[implements("FR-418-AC-4", "FR-421-AC-1")]
+    #[implements("FR-418-AC-18", "FR-421-AC-1")]
     pub fn pow(
         &self,
         exponent: &Self,

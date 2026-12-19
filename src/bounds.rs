@@ -311,3 +311,82 @@ impl SizeChecks {
         self
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    fn fixture() -> Bounds {
+        Bounds::new(
+            ValueLimits {
+                integer_bits: 1,
+                decimal_digits: 2,
+                scale_expansion: 3,
+                text_input_bytes: 4,
+                text_scalars: 5,
+                normalized_scalars: 6,
+                unit_edges: 7,
+                value_occurrences: 8,
+            },
+            Cancel::new(),
+        )
+    }
+
+    #[test]
+    #[trace("TC-907", "FR-359-AC-1", "FR-359-AC-2", "FR-359-AC-4")]
+    fn all_value_dimensions_admit_exact_fit_and_reject_one_over() {
+        let bounds = fixture();
+        for (kind, bound) in LimitKind::ALL.into_iter().zip(1..=8) {
+            for context in [&bounds, &bounds.clone()] {
+                assert_eq!(context.check(kind, bound), Ok(()));
+                assert_eq!(
+                    context.check(kind, bound + 1),
+                    Err(Stop::ValueLimit {
+                        limit: kind,
+                        bound,
+                        needed: Needed::Exact(bound + 1)
+                    })
+                );
+                assert_eq!(
+                    context.check_needed(kind, Needed::AtLeast(bound + 1)),
+                    Err(Stop::ValueLimit {
+                        limit: kind,
+                        bound,
+                        needed: Needed::AtLeast(bound + 1)
+                    })
+                );
+                assert_eq!(
+                    context.check_needed(kind, Needed::Unrepresentable),
+                    Err(Stop::ValueLimit {
+                        limit: kind,
+                        bound,
+                        needed: Needed::Unrepresentable
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[trace("TC-907", "FR-359-AC-5", "FR-421-AC-2")]
+    fn entry_cancellation_and_dimension_order_are_deterministic() {
+        let bounds = fixture();
+        let request = || SizeChecks::two((LimitKind::TextScalars, 6), (LimitKind::IntegerBits, 2));
+        assert_eq!(
+            bounds.admit(request()),
+            Err(Stop::ValueLimit {
+                limit: LimitKind::IntegerBits,
+                bound: 1,
+                needed: Needed::Exact(2)
+            })
+        );
+        bounds.cancel().cancel(CancelCause::Deadline);
+        assert_eq!(
+            bounds.admit(request()),
+            Err(Stop::Cancelled {
+                cause: CancelCause::Deadline
+            })
+        );
+    }
+}

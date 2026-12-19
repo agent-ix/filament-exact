@@ -38,7 +38,7 @@ fn bounds(limits: ValueLimits) -> Bounds {
 }
 
 #[test]
-#[trace("FR-418-AC-1", "FR-418-AC-2")]
+#[trace("TC-909", "FR-418-AC-15", "FR-418-AC-16")]
 fn live_reservations_reclaim_and_transfer() {
     let owner = StorageBudget::new(StorageClass::Builder, 8);
     let mut first = owner.reserve(8).unwrap();
@@ -66,7 +66,7 @@ fn live_reservations_reclaim_and_transfer() {
 }
 
 #[test]
-#[trace("FR-359-AC-2", "FR-359-AC-3", "FR-418-AC-3")]
+#[trace("TC-909", "FR-359-AC-2", "FR-359-AC-3", "FR-418-AC-17")]
 fn arithmetic_refuses_the_unfit_semantic_value() {
     let configured = bounds(ValueLimits {
         integer_bits: 3,
@@ -127,7 +127,7 @@ fn arithmetic_refuses_the_unfit_semantic_value() {
 }
 
 #[test]
-#[trace("FR-418-AC-4", "FR-359-AC-4")]
+#[trace("TC-909", "FR-418-AC-18", "FR-359-AC-4")]
 fn power_admits_exact_size_before_construction() {
     let owner = storage();
     let configured = bounds(ValueLimits {
@@ -174,7 +174,7 @@ fn power_admits_exact_size_before_construction() {
 }
 
 #[test]
-#[trace("FR-418-AC-5")]
+#[trace("TC-909", "FR-418-AC-19")]
 fn decimal_scale_is_admitted_before_expansion() {
     let owner = storage();
     let exact = bounds(ValueLimits {
@@ -228,7 +228,7 @@ fn decimal_scale_is_admitted_before_expansion() {
 }
 
 #[test]
-#[trace("FR-418-AC-6")]
+#[trace("TC-909", "FR-418-AC-20")]
 fn duplicate_source_uses_storage_and_distinct_result_uses_occurrences() {
     let owner = storage();
     let set = CollectionType::new(CollectionKind::Set, ValueType::Integer, None);
@@ -267,7 +267,7 @@ fn duplicate_source_uses_storage_and_distinct_result_uses_occurrences() {
 }
 
 #[test]
-#[trace("FR-418-AC-7")]
+#[trace("TC-909", "FR-418-AC-21")]
 fn text_checks_each_operand_and_normalized_retention() {
     let owner = storage();
     let configured = bounds(ValueLimits {
@@ -342,7 +342,7 @@ fn text_checks_each_operand_and_normalized_retention() {
 }
 
 #[test]
-#[trace("FR-418-AC-8")]
+#[trace("TC-909", "FR-418-AC-22")]
 fn equality_admits_payload_and_pending_storage() {
     let configured = bounds(ValueLimits {
         value_occurrences: 1,

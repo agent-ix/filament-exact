@@ -207,13 +207,7 @@ pub fn compare_keys(left: &Value, right: &Value) -> Option<Ordering> {
 /// no later request or execution of the denied step. Capacity and allocator
 /// failures retain their native provenance. Inputs are borrowed unchanged.
 /// Legacy comparison uses this same engine with permitting admission.
-#[implements(
-    "FR-418-AC-1",
-    "FR-418-AC-2",
-    "FR-418-AC-3",
-    "FR-418-AC-4",
-    "FR-418-AC-5"
-)]
+#[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-5")]
 pub fn compare_keys_with_funding<E>(
     left: &Value,
     right: &Value,

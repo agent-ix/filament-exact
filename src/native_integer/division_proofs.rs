@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Kani harnesses of FR-409 Behavior 13 to 16: the native `Divide` and
 //! `Modulo` plan, from construction through admission to evaluation under a
-//! real `Meter`.
+//! real `Bounds`.
 //!
 //! Plan harnesses (one per operation kind: quotient, remainder, `Modulo`)
 //! draw both intervals' endpoints and the result interval unrestricted. They
@@ -11,7 +11,7 @@
 //! Evaluation harnesses (seven member combinations; five symbolic-divisor
 //! widths and six constant-divisor shapes each) draw both operands within the
 //! shape's intervals and the plan's result interval as `None` or a sorted
-//! pair of unrestricted endpoints, then evaluate under a `Meter` that denies
+//! pair of unrestricted endpoints, then evaluate under a `Bounds` that denies
 //! nothing. Each determines the outcome kind (a zero divisor is
 //! `Undefined(DivisionByZero)`; a member outside the result interval is the
 //! out-of-domain refusal of its kind with its `member`; every other outcome
@@ -28,22 +28,22 @@
 //! differential.
 use super::reference::MathematicalInteger as Math;
 use super::*;
-use crate::accounting::ScalarLimits;
+use crate::bounds::ValueLimits;
 
-fn generous_meter() -> Meter {
-    Meter::new(ScalarLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
-    })
+fn generous_meter() -> Bounds {
+    Bounds::new(
+        ValueLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+        },
+        crate::Cancel::new(),
+    )
 }
 
 fn sorted(a: i128, b: i128) -> NativeIntegerInterval {
@@ -133,9 +133,11 @@ fn width_interval(bits: u32) -> NativeIntegerInterval {
 fn is_breach(outcome: &Outcome<NativeInteger>) -> bool {
     matches!(
         outcome,
-        Outcome::Refused(Refusal::CheckedInvariant {
-            cause: CheckedInvariantCause::NativeIntegerCapacityBreach
-        })
+        Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+            Refusal::CheckedInvariant {
+                cause: CheckedInvariantCause::NativeIntegerCapacityBreach
+            }
+        )))
     )
 }
 
@@ -177,7 +179,12 @@ fn evaluation(combo: Combo, divisor: Option<i128>, bits: u32) {
     };
     if b == 0 {
         assert!(
-            matches!(*outcome, Outcome::Undefined(Undefined::DivisionByZero)),
+            matches!(
+                *outcome,
+                Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(
+                    Undefined::DivisionByZero
+                )))
+            ),
             "a zero divisor is Undefined(DivisionByZero)"
         );
         kani::cover!(true, "zero divisor refusal reached");
@@ -216,7 +223,9 @@ fn evaluation(combo: Combo, divisor: Option<i128>, bits: u32) {
                     );
                     kani::cover!(true, "completed quotient reached");
                 }
-                Outcome::Refused(Refusal::DivisionOutOfDomain { member, .. }) => {
+                Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                    Refusal::DivisionOutOfDomain { member, .. },
+                ))) => {
                     assert!(*member == DivisionMember::Quotient);
                     assert!(excludes(&in_result), "only an excluded member refuses");
                     kani::cover!(true, "quotient out-of-domain refusal reached");
@@ -259,13 +268,17 @@ fn evaluation(combo: Combo, divisor: Option<i128>, bits: u32) {
                     assert!(!excludes(&exact_in), "an excluded member must refuse");
                     kani::cover!(true, "completed remainder reached");
                 }
-                Outcome::Refused(Refusal::DivisionOutOfDomain { member, .. }) => {
+                Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                    Refusal::DivisionOutOfDomain { member, .. },
+                ))) => {
                     assert!(matches!(combo, Combo::Remainder(_)));
                     assert!(*member == DivisionMember::Remainder);
                     assert!(excludes(&exact_in), "only an excluded member refuses");
                     kani::cover!(true, "remainder out-of-domain refusal reached");
                 }
-                Outcome::Refused(Refusal::ModuloOutOfDomain { .. }) => {
+                Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                    Refusal::ModuloOutOfDomain { .. },
+                ))) => {
                     assert!(matches!(combo, Combo::Modulo));
                     assert!(excludes(&exact_in), "only an excluded member refuses");
                     kani::cover!(true, "modulo out-of-domain refusal reached");

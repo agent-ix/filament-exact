@@ -15,8 +15,8 @@ Verify FR-406-AC-1 through FR-406-AC-5 through the public API, a golden outcome 
 
 ## Test Procedure
 
-1. For AC-1, use `filament_exact::KERNEL_VERSION` in a `const` item of an integration test (default features, then `test-support`) and in the `no_std` build of `make ci`; confirm the definition is an integer literal and read its doc comment.
-2. For AC-2, with `test-support` enabled, run the golden test: for each case of FR-406 Behavior 5 format the outcome to a stable string and compare with the recorded string.
+1. For AC-1, use `filament_exact::KERNEL_VERSION` in a `const` item of an integration test (default features) and in the `no_std` build of `make ci`; confirm the definition is an integer literal and read its doc comment.
+2. For AC-2, run the golden test: for each case of FR-406 Behavior 5 format the outcome to a stable string and compare with the recorded string.
 3. For AC-3, call the comparison function of the golden test on the recorded grid with one outcome string altered and assert a difference is reported each time.
 4. For AC-4, inspect the doc comment against Behavior 3.
 5. For AC-5, at review of a change that alters an outcome, confirm the diff bumps the constant, and that no diff lowers it.
@@ -34,4 +34,4 @@ The constant is readable and the golden grid passes on the unchanged source. An 
 
 ## Status
 
-Steps 1 to 3 run in `tests/ir1532_kernel_version.rs` (default and `test-support` builds; the three mutants were applied by hand and each fails the grid at the named case). Steps 4 and 5 are inspection at review.
+Steps 1 to 3 run in `tests/ir1532_kernel_version.rs` (default build; the three mutants were applied by hand and each fails the grid at the named case). Steps 4 and 5 are inspection at review.

@@ -649,13 +649,7 @@ impl ValueType {
     /// numeric step and actual temporary block through the supplied callback.
     /// The callback uses its original consumed scope and cancellation handle;
     /// a refusal is returned unchanged, with no later request or denied action.
-    #[implements(
-        "FR-418-AC-1",
-        "FR-418-AC-2",
-        "FR-418-AC-3",
-        "FR-418-AC-4",
-        "FR-418-AC-5"
-    )]
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-5")]
     pub fn admits_with_funding<E>(
         &self,
         value: &Value,
