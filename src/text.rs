@@ -170,15 +170,36 @@ impl TextProfile {
     }
 
     /// Profile length of a retained sequence: bytes for `binary-utf8`, scalars
-    /// otherwise, counted on the retained (normalized) sequence.
-    ///
-    /// `pub`, not `fn`-private: a caller's own text length calls it
-    /// directly. It is a pure counted
-    /// length over an already-retained sequence, so widening it charges or
-    /// bounds nothing that was not already the caller's job.
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub(crate) fn length(self, retained: &str) -> u64 {
-        crate::value_funding::permitting(|funding| self.length_funded(retained, funding))
+    /// otherwise, counted on the retained (normalized) sequence. A profile
+    /// without normalization admits the retained bytes against the text-input
+    /// limit; a normalizing profile admits each retained scalar against the
+    /// normalized-scalar limit while counting. The count polls cancellation.
+    #[implements("FR-418-AC-28")]
+    pub fn length(
+        self,
+        retained: &str,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<u64, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                if self.normalization().is_some() {
+                    let mut normalized = 0;
+                    for _ in retained.chars() {
+                        bounds.poll()?;
+                        normalized += 1;
+                        bounds.check(crate::LimitKind::NormalizedScalars, normalized)?;
+                    }
+                    return Ok(normalized);
+                }
+                bounds.check(
+                    crate::LimitKind::TextInputBytes,
+                    length_amount(retained.len()),
+                )?;
+                Ok(self.length_funded(retained, funding)?)
+            })())
+        })
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -580,11 +601,6 @@ impl Text {
 
     pub fn retained_storage(&self) -> Option<&str> {
         self.retained.as_deref()
-    }
-
-    /// Profile length of the retained sequence.
-    pub(crate) fn length(&self) -> u64 {
-        self.text_type.profile.length(self.retained())
     }
 
     #[implements("FR-379-AC-8")]

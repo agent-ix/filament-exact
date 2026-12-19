@@ -676,12 +676,55 @@ impl RationalDomain {
                 .contains_funded(value.denominator(), funding)?)
     }
 
-    /// Whether every member of `other` is a member of `self`.
-    pub(crate) fn contains_domain(&self, other: &Self) -> bool {
-        let within = |outer: &IntegerInterval, inner: &IntegerInterval| {
-            outer.lower() <= inner.lower() && inner.upper() <= outer.upper()
+    /// Whether every member of `other` is a member of `self`, admitting each
+    /// endpoint against the integer-bits limit before comparing.
+    #[implements("FR-418-AC-27")]
+    pub fn contains_domain(
+        &self,
+        other: &Self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<bool, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split(self.contains_domain_funded(other, bounds, funding))
+        })
+    }
+
+    fn contains_domain_funded<E>(
+        &self,
+        other: &Self,
+        bounds: &crate::Bounds,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::scalar_funding::Failure<E>> {
+        bounds.poll()?;
+        self.admit_endpoints(bounds)?;
+        other.admit_endpoints(bounds)?;
+        let mut within = |outer: &IntegerInterval, inner: &IntegerInterval| {
+            Ok::<_, crate::scalar_funding::Failure<E>>(
+                outer
+                    .lower()
+                    .compare_funded(inner.lower(), funding)?
+                    .is_le()
+                    && inner
+                        .upper()
+                        .compare_funded(outer.upper(), funding)?
+                        .is_le(),
+            )
         };
-        within(&self.numerator, &other.numerator) && within(&self.denominator, &other.denominator)
+        Ok(within(&self.numerator, &other.numerator)?
+            && within(&self.denominator, &other.denominator)?)
+    }
+
+    fn admit_endpoints(&self, bounds: &crate::Bounds) -> Result<(), crate::Stop> {
+        for endpoint in [
+            self.numerator.lower(),
+            self.numerator.upper(),
+            self.denominator.lower(),
+            self.denominator.upper(),
+        ] {
+            bounds.check(crate::LimitKind::IntegerBits, endpoint.magnitude_bits())?;
+        }
+        Ok(())
     }
 
     /// Whether no member is zero.
@@ -691,12 +734,31 @@ impl RationalDomain {
     }
 
     /// The domain of every reduced `-x` for a member `x`: negation keeps the
-    /// denominator and negates the numerator.
-    pub(crate) fn negated(&self) -> Self {
-        Self {
-            numerator: ordered(self.numerator.upper().neg(), self.numerator.lower().neg()),
-            denominator: self.denominator.clone(),
-        }
+    /// denominator and negates the numerator. Each materialized integer is
+    /// admitted against `bounds` and `storage`.
+    #[implements("FR-418-AC-27")]
+    pub fn negated(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split(self.negated_funded(bounds, funding))
+        })
+    }
+
+    fn negated_funded<E>(
+        &self,
+        bounds: &crate::Bounds,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::scalar_funding::Failure<E>> {
+        bounds.poll()?;
+        self.admit_endpoints(bounds)?;
+        let numerator = negated_interval(&self.numerator, bounds, funding)?;
+        Ok(Self {
+            numerator,
+            denominator: self.denominator.copy_funded(funding)?,
+        })
     }
 
     /// A domain containing every reduced `x op y` for members `x` of `self`
@@ -705,85 +767,213 @@ impl RationalDomain {
     /// numerator's sign and never grows either part, so a strictly positive
     /// numerator starts at one, a strictly negative numerator ends at minus
     /// one, and a zero-straddling numerator retains zero. The denominator is
-    /// in `[1, max]`.
-    pub(crate) fn result_of(&self, operator: ArithmeticOperator, other: &Self) -> Self {
+    /// in `[1, max]`. Each materialized integer is admitted against `bounds`
+    /// and `storage`.
+    #[implements("FR-418-AC-27")]
+    pub fn result_of(
+        &self,
+        operator: ArithmeticOperator,
+        other: &Self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split(self.result_of_funded(operator, other, bounds, funding))
+        })
+    }
+
+    fn result_of_funded<E>(
+        &self,
+        operator: ArithmeticOperator,
+        other: &Self,
+        bounds: &crate::Bounds,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::scalar_funding::Failure<E>> {
+        bounds.poll()?;
+        self.admit_endpoints(bounds)?;
+        other.admit_endpoints(bounds)?;
         let (numerator, denominator) = match operator {
             ArithmeticOperator::Multiply => (
-                product(&self.numerator, &other.numerator),
-                self.denominator.upper().mul(other.denominator.upper()),
+                product(&self.numerator, &other.numerator, bounds, funding)?,
+                multiply(
+                    self.denominator.upper(),
+                    other.denominator.upper(),
+                    bounds,
+                    funding,
+                )?,
             ),
             ArithmeticOperator::Add | ArithmeticOperator::Subtract => {
-                let left = product(&self.numerator, &other.denominator);
-                let right = product(&other.numerator, &self.denominator);
+                let left = product(&self.numerator, &other.denominator, bounds, funding)?;
+                let right = product(&other.numerator, &self.denominator, bounds, funding)?;
                 let right = if operator == ArithmeticOperator::Add {
                     right
                 } else {
-                    ordered(right.upper().neg(), right.lower().neg())
+                    negated_interval(&right, bounds, funding)?
                 };
                 (
-                    ordered(
-                        left.lower().add(right.lower()),
-                        left.upper().add(right.upper()),
+                    IntegerInterval::spanning(
+                        add(left.lower(), right.lower(), bounds, funding)?,
+                        add(left.upper(), right.upper(), bounds, funding)?,
                     ),
-                    self.denominator.upper().mul(other.denominator.upper()),
+                    multiply(
+                        self.denominator.upper(),
+                        other.denominator.upper(),
+                        bounds,
+                        funding,
+                    )?,
                 )
             }
             ArithmeticOperator::Divide => {
-                let scaled = product(&self.numerator, &other.denominator);
+                let scaled = product(&self.numerator, &other.denominator, bounds, funding)?;
                 let zero = Integer::zero();
                 let numerator = if other.numerator.lower() > &zero {
                     scaled
                 } else if other.numerator.upper() < &zero {
-                    ordered(scaled.upper().neg(), scaled.lower().neg())
+                    negated_interval(&scaled, bounds, funding)?
                 } else {
-                    let magnitude = scaled.lower().abs().max(scaled.upper().abs());
-                    ordered(magnitude.neg(), magnitude)
+                    let magnitude = larger(
+                        absolute(scaled.lower(), bounds, funding)?,
+                        absolute(scaled.upper(), bounds, funding)?,
+                    );
+                    let low = negate(&magnitude, bounds, funding)?;
+                    IntegerInterval::spanning(low, magnitude)
                 };
-                let divisor = other
-                    .numerator
-                    .lower()
-                    .abs()
-                    .max(other.numerator.upper().abs());
-                (numerator, self.denominator.upper().mul(&divisor))
+                let divisor = larger(
+                    absolute(other.numerator.lower(), bounds, funding)?,
+                    absolute(other.numerator.upper(), bounds, funding)?,
+                );
+                (
+                    numerator,
+                    multiply(self.denominator.upper(), &divisor, bounds, funding)?,
+                )
             }
         };
         let zero = Integer::zero();
-        let one = Integer::one();
         let reduced_numerator = if numerator.lower() > &zero {
-            ordered(one, numerator.upper().clone())
+            IntegerInterval::spanning(Integer::one(), copy(numerator.upper(), bounds, funding)?)
         } else if numerator.upper() < &zero {
-            ordered(numerator.lower().clone(), one.neg())
-        } else {
-            ordered(
-                numerator.lower().clone().min(zero.clone()),
-                numerator.upper().clone().max(zero),
+            IntegerInterval::spanning(
+                copy(numerator.lower(), bounds, funding)?,
+                negate(&Integer::one(), bounds, funding)?,
             )
+        } else {
+            let lower = if numerator.lower() < &zero {
+                copy(numerator.lower(), bounds, funding)?
+            } else {
+                Integer::zero()
+            };
+            let upper = if numerator.upper() > &zero {
+                copy(numerator.upper(), bounds, funding)?
+            } else {
+                zero
+            };
+            IntegerInterval::spanning(lower, upper)
         };
-        Self {
+        let denominator = if denominator < Integer::one() {
+            Integer::one()
+        } else {
+            denominator
+        };
+        Ok(Self {
             numerator: reduced_numerator,
-            denominator: ordered(Integer::one(), denominator.max(Integer::one())),
-        }
+            denominator: IntegerInterval::spanning(Integer::one(), denominator),
+        })
     }
 }
 
-/// The interval spanning two ends.
-fn ordered(lower: Integer, upper: Integer) -> IntegerInterval {
-    IntegerInterval::spanning(lower, upper)
+type Funding<'a, E> = crate::value_funding::Funding<'a, E>;
+type Failed<E> = crate::scalar_funding::Failure<E>;
+
+fn arithmetic<E>(
+    operation: crate::IntegerArithmetic<'_>,
+    bounds: &crate::Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<Integer, Failed<E>> {
+    crate::numeric::integer_arithmetic(operation, None, bounds, funding)
+}
+
+fn add<E>(
+    a: &Integer,
+    b: &Integer,
+    bounds: &crate::Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<Integer, Failed<E>> {
+    arithmetic(crate::IntegerArithmetic::Add(a, b), bounds, funding)
+}
+
+fn multiply<E>(
+    a: &Integer,
+    b: &Integer,
+    bounds: &crate::Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<Integer, Failed<E>> {
+    arithmetic(crate::IntegerArithmetic::Multiply(a, b), bounds, funding)
+}
+
+fn negate<E>(
+    a: &Integer,
+    bounds: &crate::Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<Integer, Failed<E>> {
+    arithmetic(crate::IntegerArithmetic::Negate(a), bounds, funding)
+}
+
+fn copy<E>(
+    a: &Integer,
+    bounds: &crate::Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<Integer, Failed<E>> {
+    bounds.check(crate::LimitKind::IntegerBits, a.magnitude_bits())?;
+    Ok(funding.copy_integer(a)?)
+}
+
+fn absolute<E>(
+    a: &Integer,
+    bounds: &crate::Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<Integer, Failed<E>> {
+    if a.is_negative() {
+        negate(a, bounds, funding)
+    } else {
+        copy(a, bounds, funding)
+    }
+}
+
+fn larger(a: Integer, b: Integer) -> Integer {
+    if a >= b {
+        a
+    } else {
+        b
+    }
+}
+
+/// The interval of every `-x` for a member `x` of `interval`.
+fn negated_interval<E>(
+    interval: &IntegerInterval,
+    bounds: &crate::Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<IntegerInterval, Failed<E>> {
+    let lower = negate(interval.upper(), bounds, funding)?;
+    let upper = negate(interval.lower(), bounds, funding)?;
+    Ok(IntegerInterval::spanning(lower, upper))
 }
 
 /// The hull of every product of a member of `left` and a member of `right`.
-fn product(left: &IntegerInterval, right: &IntegerInterval) -> IntegerInterval {
-    let [a, b, c, d] = [
-        left.lower().mul(right.lower()),
-        left.lower().mul(right.upper()),
-        left.upper().mul(right.lower()),
-        left.upper().mul(right.upper()),
+fn product<E>(
+    left: &IntegerInterval,
+    right: &IntegerInterval,
+    bounds: &crate::Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<IntegerInterval, Failed<E>> {
+    let mut corners = [
+        multiply(left.lower(), right.lower(), bounds, funding)?,
+        multiply(left.lower(), right.upper(), bounds, funding)?,
+        multiply(left.upper(), right.lower(), bounds, funding)?,
+        multiply(left.upper(), right.upper(), bounds, funding)?,
     ];
-    let (lower, upper) = (
-        a.clone().min(b.clone()).min(c.clone()).min(d.clone()),
-        a.max(b).max(c).max(d),
-    );
-    ordered(lower, upper)
+    corners.sort_unstable();
+    let [lower, _, _, upper] = corners;
+    Ok(IntegerInterval::spanning(lower, upper))
 }
 
 impl PartialEq for RationalDomain {
@@ -874,6 +1064,21 @@ mod tests {
 
     #[test]
     fn result_of_keeps_strict_numerator_sign_bounds() {
+        use crate::{Bounds, Cancel, StorageBudget, StorageClass, ValueLimits};
+        let bounds = Bounds::new(
+            ValueLimits {
+                integer_bits: 64,
+                decimal_digits: 32,
+                scale_expansion: 32,
+                text_input_bytes: 64,
+                text_scalars: 64,
+                normalized_scalars: 64,
+                unit_edges: 8,
+                value_occurrences: 8,
+            },
+            Cancel::new(),
+        );
+        let storage = StorageBudget::new(StorageClass::Builder, 1 << 20);
         let domain = |lower, upper| {
             RationalDomain::new(
                 IntegerInterval::new(Integer::from(lower), Integer::from(upper)).unwrap(),
@@ -881,33 +1086,29 @@ mod tests {
             )
             .unwrap()
         };
+        let times = |left: &RationalDomain, right: &RationalDomain| {
+            left.result_of(ArithmeticOperator::Multiply, right, &bounds, &storage)
+                .unwrap()
+        };
 
         let positive = domain(1_i64, 9_i64);
-        let positive_square = positive.result_of(ArithmeticOperator::Multiply, &positive);
         assert_eq!(
-            positive_square.numerator(),
+            times(&positive, &positive).numerator(),
             &IntegerInterval::new(Integer::one(), Integer::from(81_u64)).unwrap()
         );
-
         let negative = domain(-9_i64, -1_i64);
-        let negative_product = negative.result_of(ArithmeticOperator::Multiply, &positive);
         assert_eq!(
-            negative_product.numerator(),
+            times(&negative, &positive).numerator(),
             &IntegerInterval::new(Integer::from(-81_i64), Integer::from(-1_i64)).unwrap()
         );
-
         let mixed = domain(-2_i64, 3_i64);
-        let mixed_product = mixed.result_of(ArithmeticOperator::Multiply, &mixed);
         assert_eq!(
-            mixed_product.numerator(),
+            times(&mixed, &mixed).numerator(),
             &IntegerInterval::new(Integer::from(-6_i64), Integer::from(9_i64)).unwrap()
         );
-
         let zero_straddling = domain(0_i64, 3_i64);
-        let zero_product =
-            zero_straddling.result_of(ArithmeticOperator::Multiply, &zero_straddling);
         assert_eq!(
-            zero_product.numerator(),
+            times(&zero_straddling, &zero_straddling).numerator(),
             &IntegerInterval::new(Integer::zero(), Integer::from(9_u64)).unwrap()
         );
     }
