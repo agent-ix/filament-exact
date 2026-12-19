@@ -5,14 +5,13 @@
 //! [`NATIVE_TEXT_CAPACITY`] bytes and the retained sequence of at most that
 //! many bytes, in fixed arrays with every byte at or after a length zero. It
 //! is `Copy`, owns no heap type and has no drop glue. [`compare_native_text`]
-//! replaces [`crate::compare_text`] over two carriers with indexed byte loops
-//! bounded by the capacity: no `chars()`, iterator adapter, word-sized load,
-//! recursion or data-dependent loop bound, and one body for host and Kani
-//! builds.
+//! provides an allocation-free bounded comparison over two carriers with
+//! indexed byte loops bounded by the capacity: no `chars()`, iterator adapter,
+//! word-sized load, recursion or data-dependent loop bound, and one body for
+//! host and Kani builds.
 
-use crate::accounting::{length_amount, Charge, ChargePoint, LimitKind, Meter};
+use crate::accounting::length_amount;
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
-use crate::outcome::{Outcome, Stop};
 use crate::text::{TextNotAdmittedCause, TextProfile, TextType};
 use core::cmp::Ordering;
 
@@ -36,9 +35,6 @@ pub use normalize::{normalize_text, unwind_bound, NormalizeRefusal, NormalizedSi
 /// The capacity C of a [`NativeText`] in bytes, for the payload and for the
 /// retained sequence each. Fixed by the Kani probe recorded in TC-952.
 pub const NATIVE_TEXT_CAPACITY: usize = 64;
-
-/// The most scalars the retained sequences of two operands can emit.
-const NORMALIZED_OUTPUT_BOUND: usize = 2 * NATIVE_TEXT_CAPACITY;
 
 /// The refusals of [`NativeText::from_admitted`] (FR-404 Behavior 3).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -192,6 +188,7 @@ fn scalar_starts(bytes: &[u8]) -> usize {
 }
 
 /// Lexicographic byte order of two slices; a proper prefix orders first.
+#[allow(dead_code)]
 fn order_bytes(left: &[u8], right: &[u8]) -> Ordering {
     let mut ordering = Ordering::Equal;
     for index in 0..NATIVE_TEXT_CAPACITY {
@@ -215,57 +212,20 @@ fn order_bytes(left: &[u8], right: &[u8]) -> Ordering {
     }
 }
 
-/// Compare two native text values. Operands of different profiles are
-/// ill-typed and consume nothing. Charges are those of
-/// [`crate::compare_text`].
-pub fn compare_native_text(
+/// Compare two admitted native text values with a bounded, allocation-free
+/// byte loop. Accounting belongs to the caller's route. Operands of different
+/// profiles are ill-typed.
+#[allow(dead_code)]
+pub(crate) fn compare_native_text(
     operator: ComparisonOperator,
     left: &NativeText,
     right: &NativeText,
-    meter: &mut Meter,
-) -> Result<Outcome<bool>, IllTyped> {
+) -> Result<bool, IllTyped> {
     if left.profile != right.profile {
         return Err(IllTyped {
             cause: IllTypedCause::DistinctTextProfiles,
         });
     }
-    Ok(Outcome::from_stop(compare(operator, left, right, meter)))
-}
-
-fn compare(
-    operator: ComparisonOperator,
-    left: &NativeText,
-    right: &NativeText,
-    meter: &mut Meter,
-) -> Result<bool, Stop> {
-    let inputs = length_amount(left.payload_len) + length_amount(right.payload_len);
-    meter.charge(
-        Charge::new(ChargePoint::TextInputBytes)
-            .size(LimitKind::TextInputBytes, inputs)
-            .size(LimitKind::ValueOccurrences, 2),
-    )?;
-    let decoded = length_amount(scalar_starts(left.payload()))
-        + length_amount(scalar_starts(right.payload()));
-    meter.charge(
-        Charge::new(ChargePoint::TextDecodeScalars).size(LimitKind::TextScalars, decoded),
-    )?;
-    if left.profile.normalization().is_some() {
-        meter.charge(Charge::new(ChargePoint::TextNormalizeInput))?;
-        let first = scalar_starts(left.retained());
-        let total = first + scalar_starts(right.retained());
-        for index in 0..NORMALIZED_OUTPUT_BOUND {
-            let emitted = index + 1;
-            if emitted <= total {
-                meter.charge(
-                    Charge::new(ChargePoint::TextNormalizeOutput)
-                        .size(LimitKind::NormalizedScalars, length_amount(emitted)),
-                )?;
-            }
-        }
-    }
     let ordering = order_bytes(left.retained(), right.retained());
-    meter.charge(Charge::new(ChargePoint::TextResultRetain).results(1))?;
-    // `holds` maps an ordering that `order_bytes` already decided to the
-    // operator's truth value; it decides neither equality nor order.
     Ok(operator.holds(ordering))
 }

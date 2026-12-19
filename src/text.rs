@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! QSpec-FR-141 text: validated UTF-8 payloads, the six text profiles, bounded
-//! `Text[min,max; profile]` admission and metered comparison.
+//! `Text[min,max; profile]` admission and cursor-routed comparison.
 //!
 //! Normalization uses exactly the Unicode 17.0.0 data selected by
 //! `filament.value.text.unicode-17.0.0/v1`. The build refuses any other
@@ -1704,21 +1704,39 @@ mod tests {
 
     #[test]
     #[trace("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
-    fn text_v2_handles_hangul_expansion_and_rejects_malformed_utf8() {
-        let input = TextPayload::from_utf8("\u{1100}\u{1161}".as_bytes()).expect("valid jamo");
-        let target = TextType::new(1, 1, TextProfile::Nfc).unwrap();
-        let bound = 6 * crate::native_text::MAX_DECOMPOSITION_EXPANSION;
+    fn text_v2_handles_nfkd_expansion_and_malformed_input_leaves_cursor_empty() {
+        let input = TextPayload::from_utf8("\u{fdfa}".as_bytes()).expect("valid scalar");
+        let target = TextType::new(18, 18, TextProfile::Nfkd).unwrap();
+        let input_bytes = input.as_str().len() as u64;
+        let bound = input_bytes * crate::native_text::MAX_DECOMPOSITION_EXPANSION;
         let capacity_blocks = text_capacity_bound(bound).unwrap().div_ceil(512);
-        let compute_blocks = (32 * (6 + bound + 1).pow(2)).div_ceil(256);
+        let compute_slots = 32 * (input_bytes + bound + 1).pow(2);
+        let compute_blocks = compute_slots.div_ceil(256);
         let work = capacity_blocks + compute_blocks;
-        let mut account = v2_text_account(work, 1, 3, 6, 3, bound);
+        let mut account = v2_text_account(work, 1, 64, input_bytes, 1, bound);
         let mut cursor = account.cursor();
         let result = admit_text_v2(input, &target, &mut cursor, v2_text_next(2 + work + 1))
-            .expect("Hangul normalization is admitted")
+            .expect("NFKD expansion is admitted")
             .completed()
-            .expect("normalized Hangul is in range");
-        assert_eq!(result.retained(), "가");
-        assert!(TextPayload::from_utf8(&[0xf0, 0x28, 0x8c, 0x28]).is_err());
+            .expect("expanded sequence is in range");
+        let expected = "صلى الله عليه وسلم";
+        assert_eq!(result.retained(), expected);
+        assert_eq!(result.retained().chars().count(), 18);
+
+        let mut account = v2_text_account(u64::MAX, 1, 0, u64::MAX, u64::MAX, u64::MAX);
+        let cursor = account.cursor();
+        let pending = cursor.pending().clone();
+        assert!(matches!(
+            TextPayload::from_utf8(&[0xf0, 0x28, 0x8c, 0x28]),
+            Err(InvalidUtf8 { valid_up_to: 0 })
+        ));
+        assert_eq!(
+            cursor.snapshot().consumed(LimitKind::TextInputBytes),
+            Some(0)
+        );
+        assert_eq!(cursor.snapshot().consumed(LimitKind::WorkUnits), Some(0));
+        assert_eq!(cursor.snapshot().consumed(LimitKind::ResultUnits), Some(0));
+        assert_eq!(cursor.pending(), &pending);
     }
 
     #[test]

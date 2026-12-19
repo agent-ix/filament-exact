@@ -4445,8 +4445,14 @@ mod tests {
         let text_type = TextType::new(0, 100, crate::text::TextProfile::UnicodeScalars)
             .expect("nonempty bounds");
         let text = admitted_text_for_test(&payload, &text_type);
+        assert!(
+            text.retained_storage().is_none(),
+            "UnicodeScalars aliases the admitted payload"
+        );
+        let expected_text_bytes = core::mem::size_of::<Value>()
+            .saturating_add(text.payload().retained_bytes());
         let text_bytes = Value::Text(text).retained_bytes();
-        assert!(text_bytes >= core::mem::size_of::<Value>() + 7 + 15 + 7);
+        assert_eq!(text_bytes, expected_text_bytes);
 
         let declaration = NodeKey::fixture(9);
         let inner_type = crate::collection::CollectionType::new(

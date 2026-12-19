@@ -311,8 +311,8 @@ pub use native_rational::{
     NativeRationalCapacity, NativeRationalRefusal,
 };
 pub use native_text::{
-    compare_native_text, normalize_text, unwind_bound, NativeText, NativeTextRefusal,
-    NormalizeRefusal, NormalizedSize, NATIVE_TEXT_CAPACITY,
+    normalize_text, unwind_bound, NativeText, NativeTextRefusal, NormalizeRefusal, NormalizedSize,
+    NATIVE_TEXT_CAPACITY,
 };
 pub use node::{
     is_identifier, Identifier, InvalidIdentifier, InvalidNodeKey, NodeKey,
