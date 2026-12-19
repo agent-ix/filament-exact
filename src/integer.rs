@@ -85,14 +85,7 @@ pub enum IntegerDecimalError {
 /// multiply-add or append, and output digit, plus one setup unit. Implementations can poll their
 /// cancellation handle at these admission points and retain the precise cause
 /// of a denial. The enclosing consumer admits the source's scalar bit size.
-pub trait IntegerDecimalBudget: crate::Reservation {
-    /// Admit `units` of conversion work before performing it.
-    ///
-    /// # Errors
-    ///
-    /// [`crate::ReservationDenied`] when work or cancellation denies admission.
-    fn work(&mut self, units: u64) -> Result<(), crate::ReservationDenied>;
-}
+pub trait IntegerDecimalBudget: crate::Reservation {}
 
 /// A budgeted decimal conversion was denied by its caller or by the decimal
 /// output's byte bound or allocator.
@@ -109,7 +102,7 @@ pub enum IntegerDecimalBudgetError {
 trait DecimalControl {
     type Error: From<IntegerDecimalError>;
 
-    fn work(&mut self, units: u64) -> Result<(), Self::Error>;
+    fn poll(&mut self) -> Result<(), Self::Error>;
     fn reserve(&mut self, additional: usize, capacity: usize) -> Result<(), Self::Error>;
     #[implements("FR-418-AC-11")]
     fn initialize_integer(&mut self, _previous: usize, _limbs: usize) -> Result<(), Self::Error> {
@@ -173,8 +166,8 @@ impl<E> DecimalControl for FundedDecimal<'_, '_, E> {
             .map_err(DecimalFundingFailure)
     }
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    fn work(&mut self, units: u64) -> Result<(), Self::Error> {
-        self.0.work(units).map_err(DecimalFundingFailure)
+    fn poll(&mut self) -> Result<(), Self::Error> {
+        self.0.poll().map_err(DecimalFundingFailure)
     }
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn reserve(&mut self, _: usize, capacity: usize) -> Result<(), Self::Error> {
@@ -198,7 +191,7 @@ struct LegacyDecimal<'a, F>(&'a mut F);
 impl<F: FnMut(usize) -> Result<(), IntegerDecimalError>> DecimalControl for LegacyDecimal<'_, F> {
     type Error = IntegerDecimalError;
 
-    fn work(&mut self, _units: u64) -> Result<(), Self::Error> {
+    fn poll(&mut self) -> Result<(), Self::Error> {
         Ok(())
     }
 
@@ -228,9 +221,9 @@ impl<B: IntegerDecimalBudget + ?Sized> DecimalControl for BudgetedDecimal<'_, B>
             .initialize_payload(retention, bytes)
             .map_err(|_| IntegerDecimalBudgetError::Denied)
     }
-    fn work(&mut self, units: u64) -> Result<(), Self::Error> {
+    fn poll(&mut self) -> Result<(), Self::Error> {
         self.0
-            .work(units)
+            .poll()
             .map_err(|_| IntegerDecimalBudgetError::Denied)
     }
 
@@ -290,16 +283,16 @@ fn append_binary_limb<C: DecimalControl>(
     limb: u32,
     control: &mut C,
 ) -> Result<(), C::Error> {
-    control.work(1)?;
+    control.poll()?;
     let mut carry = u64::from(limb);
     for chunk in chunks.iter_mut() {
-        control.work(1)?;
+        control.poll()?;
         let value = u64::from(*chunk) * BINARY_LIMB_BASE + carry;
         *chunk = (value % DECIMAL_CHUNK_BASE) as u32;
         carry = value / DECIMAL_CHUNK_BASE;
     }
     while carry != 0 {
-        control.work(1)?;
+        control.poll()?;
         // One new initialized radix chunk; an existing prefix is only moved.
         control.initialize_integer(chunks.len(), 1)?;
         if chunks.len() == chunks.capacity() {
@@ -430,9 +423,7 @@ impl Integer {
         copy: impl FnOnce(&Self) -> Result<Self, IntegerCopyError>,
     ) -> Result<Self, crate::IntegerReserveError> {
         budget
-            .work(crate::length_amount(
-                self.magnitude().as_slice().len().max(1),
-            ))
+            .poll()
             .map_err(|_| crate::IntegerReserveError::Denied)?;
         let requested = self.copy_footprint().bytes;
         if requested == usize::MAX {
@@ -599,13 +590,13 @@ impl Integer {
         let mut output = String::new();
         reserve_decimal_output(&mut output, required, control)?;
         if negative {
-            control.work(1)?;
+            control.poll()?;
             output.push('-');
         }
-        control.work(highest_digits as u64)?;
+        control.poll()?;
         write_decimal_chunk(&mut output, highest, highest_digits);
         for chunk in chunks.iter().rev().skip(1) {
-            control.work(9)?;
+            control.poll()?;
             write_decimal_chunk(&mut output, *chunk, 9);
         }
         Ok(output)
@@ -613,7 +604,7 @@ impl Integer {
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn decimal_chunks<C: DecimalControl>(&self, control: &mut C) -> Result<Vec<u32>, C::Error> {
-        control.work(1)?;
+        control.poll()?;
         let mut chunks = Vec::new();
         match &self.0 {
             IntegerRepr::Small64 { value, .. } => {
@@ -658,7 +649,7 @@ impl Integer {
     ) -> Result<u64, crate::ValueFundingError<E>> {
         let mut control = FundedDecimal(funding);
         let chunks = self.decimal_chunks(&mut control).map_err(|error| error.0)?;
-        control.0.work(1)?;
+        control.0.poll()?;
         let highest = chunks.last().copied().unwrap_or(0);
         let highest_digits = if highest == 0 {
             1
@@ -736,7 +727,7 @@ impl Integer {
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         let negative = self.is_negative();
         if negative != other.is_negative() {
             return Ok(if negative {
@@ -750,7 +741,7 @@ impl Integer {
         let mut order = a.len().cmp(&b.len());
         if order.is_eq() {
             for (a, b) in a.iter().rev().zip(b.iter().rev()) {
-                funding.work(1)?;
+                funding.poll()?;
                 order = a.cmp(b);
                 if order.is_ne() {
                     break;
@@ -1056,7 +1047,7 @@ impl Integer {
         limit: u64,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<(Self, u64), crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         let mut remaining = funding.copy_integer(self)?;
         if remaining.is_zero() {
             return Ok((remaining, 0));
@@ -1065,14 +1056,14 @@ impl Integer {
         let mut powers = Vec::new();
         funding.push(&mut powers, (Self::from(i64::from(prime)), 1_u64))?;
         loop {
-            funding.work(1)?;
+            funding.poll()?;
             let (power, width) = powers.last().expect("the ladder starts with its prime");
             if *width > limit - count {
                 break;
             }
             let divisor = NonZeroInteger::from_proven_nonzero(power);
             let (quotient, remainder) = funding.divide_floor(&remaining, divisor)?;
-            funding.work(1)?;
+            funding.poll()?;
             if !remainder.is_zero() {
                 break;
             }
@@ -1087,13 +1078,13 @@ impl Integer {
             funding.push(&mut powers, next)?;
         }
         for (power, width) in powers.iter().rev() {
-            funding.work(1)?;
+            funding.poll()?;
             if *width > limit - count {
                 continue;
             }
             let divisor = NonZeroInteger::from_proven_nonzero(power);
             let (quotient, remainder) = funding.divide_floor(&remaining, divisor)?;
-            funding.work(1)?;
+            funding.poll()?;
             if remainder.is_zero() {
                 remaining = quotient;
                 count += width;
@@ -1205,7 +1196,7 @@ impl Integer {
         let factor = funding.absolute(factor)?;
         let base = funding.absolute(base)?;
         let exponent = funding.absolute(exponent)?;
-        funding.work(1)?;
+        funding.poll()?;
         if factor.is_zero() || base.is_zero() && !exponent.is_zero() {
             return funding.integer_units(1);
         }
@@ -1216,7 +1207,7 @@ impl Integer {
         let mut power_shift = None;
         let mut power_of_two = true;
         for (at, limb) in magnitude.as_slice().iter().enumerate() {
-            funding.work(1)?;
+            funding.poll()?;
             if *limb == 0 {
                 continue;
             }
@@ -1245,7 +1236,7 @@ impl Integer {
         }
         let mut precision = 64_u64;
         loop {
-            funding.work(1)?;
+            funding.poll()?;
             let (low, high) = bracket_bits(&factor, &base, &exponent, precision, funding)?;
             if low.compare_funded(&high, funding)?.is_eq() {
                 return Ok(low);
@@ -1275,7 +1266,7 @@ fn bracket_bits<E>(
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<(Integer, Integer), crate::ValueFundingError<E>> {
     let (low, high, shift) = bracket(factor, base, exponent, precision, funding)?;
-    funding.work(1)?;
+    funding.poll()?;
     let low_bits = if low.is_zero() {
         0
     } else {
@@ -1312,7 +1303,7 @@ fn bracket<E>(
                     shift: &mut Integer,
                     funding: &mut crate::value_funding::Funding<'_, E>|
      -> Result<(), crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         let excess = high.magnitude_bits().saturating_sub(precision);
         if excess > 0 {
             *low = funding.shift_right(low, excess)?;
@@ -1327,7 +1318,7 @@ fn bracket<E>(
     };
     let limbs = exponent.magnitude();
     for bit in (0..exponent.magnitude_bits()).rev() {
-        funding.work(1)?;
+        funding.poll()?;
         low = funding.multiply(&low, &low)?;
         high = funding.multiply(&high, &high)?;
         shift = funding.add(&shift, &shift)?;
@@ -1437,7 +1428,7 @@ impl IntegerInterval {
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         Ok(Self {
             lower: funding.copy_integer(&self.lower)?,
             upper: funding.copy_integer(&self.upper)?,
@@ -1609,7 +1600,7 @@ impl IntegerDomain {
         value: &Integer,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<bool, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         match self {
             Self::Mathematical => Ok(true),
             Self::Bounded(interval) => interval.contains_funded(value, funding),
@@ -1721,7 +1712,7 @@ mod tests {
             }
         }
         impl IntegerDecimalBudget for CopyBudget {
-            fn work(&mut self, _: u64) -> Result<(), crate::ReservationDenied> {
+            fn poll(&mut self) -> Result<(), crate::ReservationDenied> {
                 Ok(())
             }
         }
@@ -2485,7 +2476,7 @@ mod tests {
     }
 
     impl IntegerDecimalBudget for DecimalAdmission {
-        fn work(&mut self, units: u64) -> Result<(), crate::ReservationDenied> {
+        fn poll(&mut self) -> Result<(), crate::ReservationDenied> {
             if self.cancel_after_scratch && self.storage != 0 {
                 self.cancel.cancel(crate::CancelCause::Deadline);
             }

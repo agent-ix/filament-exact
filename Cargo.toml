@@ -14,19 +14,8 @@ name = "filament_exact"
 path = "src/lib.rs"
 
 [features]
-# The ordered charge log (`Meter::admitted_charges`). A production
-# meter keeps a count only; tests that assert exact charge sequences enable
-# this through a dev-dependency, which resolver 2 turns on only for test
-# builds. A normal or build dependency must never enable it.
-test-support = []
-# Generic replay helpers for step-order tests (FR-419). Does not imply
-# `test-support`, which removes the Meter fast path.
-funding-replay = []
 json = ["dep:serde_json"]
 json-object = ["json", "dep:serde", "dep:ryu-js"]
-# Opt-in caller-clock timing around complete meter charge boundaries. This
-# feature remains `no_std` and is enabled only by profiling consumers.
-meter-profile = []
 
 [dependencies]
 # Inline comparison frames are initialized only as the cursor visits them.

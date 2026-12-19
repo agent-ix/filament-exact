@@ -37,7 +37,7 @@ pub trait Reservation {
     /// Admit mechanical limb work before an arithmetic step. Storage-only
     /// policies retain their existing behavior; funded value operations also
     /// implement this hook to use their original work and cancellation scope.
-    fn mechanical_work(&mut self, _units: u64) -> Result<(), ReservationDenied> {
+    fn poll(&mut self) -> Result<(), ReservationDenied> {
         Ok(())
     }
 
@@ -80,8 +80,8 @@ impl<R: Reservation + ?Sized> Reservation for &mut R {
     fn reserve_block(&mut self, bytes: usize) -> Result<Option<StorageLease>, ReservationDenied> {
         (**self).reserve_block(bytes)
     }
-    fn mechanical_work(&mut self, units: u64) -> Result<(), ReservationDenied> {
-        (**self).mechanical_work(units)
+    fn poll(&mut self) -> Result<(), ReservationDenied> {
+        (**self).poll()
     }
     #[implements("FR-418-AC-11")]
     fn initialize_integer(
@@ -180,7 +180,7 @@ impl<'a> BoundedReservation<'a> {
 
 impl Reservation for BoundedReservation<'_> {
     fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
-        self.mechanical_work(0)?;
+        self.poll()?;
         let additional = u64::try_from(bytes).map_err(|_| ReservationDenied)?;
         let result = if let Some(lease) = &mut self.temporary {
             match lease.bytes().checked_add(additional) {
@@ -199,7 +199,7 @@ impl Reservation for BoundedReservation<'_> {
     }
 
     fn reserve_block(&mut self, bytes: usize) -> Result<Option<StorageLease>, ReservationDenied> {
-        self.mechanical_work(0)?;
+        self.poll()?;
         let requested = u64::try_from(bytes).map_err(|_| {
             self.failure = Some(crate::Stop::Physical(crate::PhysicalStop::Capacity {
                 requested: crate::Needed::Unrepresentable,
@@ -210,7 +210,7 @@ impl Reservation for BoundedReservation<'_> {
     }
 
     #[implements("FR-421-AC-1", "FR-421-AC-2")]
-    fn mechanical_work(&mut self, _units: u64) -> Result<(), ReservationDenied> {
+    fn poll(&mut self) -> Result<(), ReservationDenied> {
         self.retain_error(self.bounds.poll())
     }
 }

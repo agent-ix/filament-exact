@@ -162,7 +162,7 @@ impl CollectionType {
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         Ok(Self {
             kind: self.kind,
             element: self.element.copy_funded(funding)?,
@@ -176,7 +176,7 @@ impl CollectionType {
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<bool, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         Ok(self.kind == other.kind && self.bound == other.bound)
     }
 
@@ -339,7 +339,7 @@ impl MapType {
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<bool, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         Ok(self.key.equal_funded(&other.key, funding)? && self.bound == other.bound)
     }
 
@@ -425,7 +425,7 @@ fn from_admitted_map_funded<E>(
     funding: &mut Funding<'_, E>,
 ) -> Result<Result<Value, ConstructionRefusal>, crate::ValueFundingError<E>> {
     for (index, (key, _)) in entries.iter().enumerate() {
-        funding.work(1)?;
+        funding.poll()?;
         if !map_type.key().admits_funded(key, funding)? {
             return Ok(Err(ConstructionRefusal {
                 component: Component::Element(index),
@@ -446,7 +446,7 @@ fn from_admitted_map_funded<E>(
                         Ordering::Equal
                     }
                 };
-            funding.work(1)?;
+            funding.poll()?;
             Ok(order.then_with(|| left.cmp(&right)))
         },
     )?;
@@ -459,10 +459,10 @@ fn from_admitted_map_funded<E>(
     let mut duplicate_index = None;
     let mut start = 0;
     while start < ordered.len() {
-        funding.work(1)?;
+        funding.poll()?;
         let mut end = start + 1;
         while end < ordered.len() {
-            funding.work(1)?;
+            funding.poll()?;
             if compare_membership_keys_funded(
                 &entries[ordered[start]].0,
                 &entries[ordered[end]].0,
@@ -489,7 +489,7 @@ fn from_admitted_map_funded<E>(
     }
     let mut occ = funding.integer_units(1)?;
     for (key, value) in &entries {
-        funding.work(1)?;
+        funding.poll()?;
         let key_occ = key.occ_funded(funding)?;
         let value_occ = value.occ_funded(funding)?;
         occ = funding.add(&occ, &key_occ)?;
@@ -759,7 +759,7 @@ fn elements_occ_funded<E>(
 ) -> Result<Integer, crate::ValueFundingError<E>> {
     let mut occ = funding.integer_units(1)?;
     for element in elements {
-        funding.work(1)?;
+        funding.poll()?;
         let child = element.occ_funded(funding)?;
         occ = funding.add(&occ, &child)?;
     }
@@ -1160,7 +1160,7 @@ fn bound_and_retain_funded<E>(
         SizeChecks::new().size(LimitKind::ValueOccurrences, count),
         funding,
     )?;
-    funding.work(1)?;
+    funding.poll()?;
     if let Some(bound) = collection_type.bound {
         if let Some(violation) = bound.violation(count) {
             return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CardinalityOutOfBound {
@@ -1216,7 +1216,7 @@ fn coalesce_funded<E>(
     let _groups_lease = funding.workspace(occurrences.len(), core::mem::size_of::<usize>())?;
     let mut counts = funding.vector(crate::ValueRetention::Temporary, occurrences.len())?;
     for _ in 0..occurrences.len() {
-        funding.work(1)?;
+        funding.poll()?;
         counts.push(0_usize);
     }
     let mut start = 0;
@@ -1225,7 +1225,7 @@ fn coalesce_funded<E>(
         let representative = order[start];
         let mut end = start + 1;
         while end < order.len() {
-            funding.work(1)?;
+            funding.poll()?;
             if !member_equal_funded(&occurrences[order[end]], &occurrences[representative], bounds, funding)? {
                 break;
             }
@@ -1248,13 +1248,13 @@ fn coalesce_funded<E>(
     let output_lease = funding.workspace(retained, core::mem::size_of::<Value>())?;
     let mut elements = funding.vector(crate::ValueRetention::Kept, retained)?;
     for (index, member) in occurrences.into_iter().enumerate() {
-        funding.work(1)?;
+        funding.poll()?;
         let multiplicity = counts[index];
         if multiplicity == 0 {
             continue;
         }
         for _ in 1..multiplicity {
-            funding.work(1)?;
+            funding.poll()?;
             let copy = member.copy_funded(funding)?;
             elements.push(copy);
         }
@@ -1345,16 +1345,16 @@ fn sort_by_key_funded<E>(
     let mut inverse = funding.vector::<usize>(crate::ValueRetention::Temporary, order.len())?;
     let _inverse_lease = funding.workspace(order.len(), core::mem::size_of::<usize>())?;
     for _ in order.iter() {
-        funding.work(1)?;
+        funding.poll()?;
         inverse.push(0);
     }
     for (destination, source) in order.iter().copied().enumerate() {
-        funding.work(1)?;
+        funding.poll()?;
         inverse[source] = destination;
     }
     for index in 0..inverse.len() {
         while inverse[index] != index {
-            funding.work(1)?;
+            funding.poll()?;
             let other = inverse[index];
             elements.swap(index, other);
             inverse.swap(index, other);

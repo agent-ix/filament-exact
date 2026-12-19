@@ -84,7 +84,7 @@ impl<E> Funded<'_, '_, E> {
             // The reallocation copies the initialized prefix once.
             if !self.out.is_empty() {
                 self.funding
-                    .work(crate::length_amount(self.out.len()))?;
+                    .poll()?;
             }
             self.funding.block(capacity)?;
             self.out
@@ -94,7 +94,7 @@ impl<E> Funded<'_, '_, E> {
                 })?;
         }
         self.funding
-            .work(crate::length_amount(text.len()))?;
+            .poll()?;
         self.out.push_str(text);
         self.funding.wrote();
         Ok(())
@@ -110,7 +110,7 @@ impl<E> fmt::Write for Funded<'_, '_, E> {
 
 impl<E> RenderSink for Funded<'_, '_, E> {
     fn step(&mut self) -> fmt::Result {
-        let result = self.funding.work(1);
+        let result = self.funding.poll();
         if result.is_ok() {
             // The pop's Work belongs to the pop, not to a later write.
             self.funding.step_ended();

@@ -112,7 +112,7 @@ impl<'a> Sort<'a> {
         let target = self.left + (self.right - self.middle);
         let entry = self.source[source];
         if let Some(slot) = self.output.get_mut(target) {
-            funding.work(1)?;
+            funding.poll()?;
             *slot = entry;
             Ok(())
         } else {
@@ -151,7 +151,7 @@ impl<'a> Sort<'a> {
             self.waiting = false;
         }
         loop {
-            funding.work(1)?;
+            funding.poll()?;
             if self.width >= self.source.len() {
                 *sorted = Some(self.source);
                 return Ok(Some(Ordering::Equal));
@@ -254,7 +254,7 @@ fn compare_keys_with_relation<'a, E>(
     let mut result = Some(Ordering::Equal);
     let mut sorted = None;
     while !tasks.is_empty() {
-        funding.work(1)?;
+        funding.poll()?;
         let Some(task) = tasks.pop() else {
             break;
         };
@@ -297,7 +297,7 @@ impl<'a> Children<'a> {
         tasks: &mut Vec<Task<'a>>,
         funding: &mut Funding<'_, E>,
     ) -> Result<Option<Ordering>, ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         match self {
             Self::Values(left, right, at, relation, length) => {
                 if let (Some(a), Some(b)) = (left.get(at), right.get(at)) {
@@ -374,7 +374,7 @@ fn leaf<'a, E>(
     tasks: &mut Vec<Task<'a>>,
     funding: &mut Funding<'_, E>,
 ) -> Result<Option<Ordering>, ValueFundingError<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     let order = match (left, right) {
         (Value::Float(a), Value::Float(b))
             if matches!(relation, KeyRelation::Membership) && a.width() == b.width() =>

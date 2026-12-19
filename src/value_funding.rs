@@ -12,11 +12,6 @@ use crate::identity_copy::{array_bytes, retype, IdentityCopyError};
 /// One mechanical operation, requested before its execution.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ValueFundingRequest {
-    /// Bounded mechanical work, in component or fixed-width arithmetic steps.
-    Work {
-        /// Number of steps admitted by this request.
-        units: u64,
-    },
     /// Actual newly initialized numeric length, independent of capacity.
     InitializeInteger {
         /// Already initialized prefix of this buffer, zero for a whole copy.
@@ -218,7 +213,7 @@ impl<'a, E> Funding<'a, E> {
         &mut self,
         value: &crate::Integer,
     ) -> Result<crate::Integer, ValueFundingError<E>> {
-        self.work(1)?;
+        self.poll()?;
         let mut adapter = NumericReservation {
             funding: self,
             failure: None,
@@ -233,7 +228,7 @@ impl<'a, E> Funding<'a, E> {
         value: &crate::Integer,
         shift: u64,
     ) -> Result<crate::Integer, ValueFundingError<E>> {
-        self.work(1)?;
+        self.poll()?;
         if value.is_zero() {
             return self.integer_units(0);
         }
@@ -247,7 +242,7 @@ impl<'a, E> Funding<'a, E> {
         value: &crate::Integer,
         shift: u64,
     ) -> Result<crate::Integer, ValueFundingError<E>> {
-        self.work(1)?;
+        self.poll()?;
         if !value.is_negative() && shift >= value.magnitude_bits() {
             return self.integer_units(0);
         }
@@ -263,7 +258,7 @@ impl<'a, E> Funding<'a, E> {
         value: T,
     ) -> Result<alloc::boxed::Box<T>, ValueFundingError<E>> {
         let bytes = core::mem::size_of::<T>();
-        self.work(1)?;
+        self.poll()?;
         // The already initialized value moves into Box; this is not another
         // initialization or adoption of its payload.
         if bytes != 0 {
@@ -416,7 +411,7 @@ impl<'a, E> Funding<'a, E> {
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-3", "FR-418-AC-4", "FR-418-AC-9")]
-    pub(crate) fn work(&mut self, _units: u64) -> Result<(), ValueFundingError<E>> {
+    pub(crate) fn poll(&mut self) -> Result<(), ValueFundingError<E>> {
         if let Some(cancel) = &self.cancel {
             if cancel.poll() {
                 if let Some(cause) = cancel.cause() {
@@ -450,7 +445,7 @@ impl<'a, E> Funding<'a, E> {
         let bytes = array_bytes::<T>(capacity).map_err(retype)?;
         // A native reallocation may copy every initialized element once.
         // Admit that finite copy bound before asking for the new block.
-        self.work(crate::length_amount(values.len()))?;
+        self.poll()?;
         (self.policy)(ValueFundingRequest::Reserve { bytes }).map_err(IdentityCopyError::Policy)?;
         #[cfg(test)]
         native_trace::allocate();
@@ -502,7 +497,7 @@ impl<'a, E> Funding<'a, E> {
                 let end = middle.saturating_add(width).min(count);
                 let (mut left, mut right) = (start, middle);
                 for target in &mut output[start..end] {
-                    self.work(1)?;
+                    self.poll()?;
                     let take_left = left < middle
                         && (right == end
                             || compare(source[left], source[right], self)? != Ordering::Greater);
@@ -556,7 +551,7 @@ impl<'a, E> Funding<'a, E> {
     ) -> Result<(), ValueFundingError<E>> {
         // Count and layout come before any event of the step (FR-419-4).
         let (bytes, grown) = push_plan::<T>(values.len(), values.capacity()).map_err(retype)?;
-        self.work(1)?;
+        self.poll()?;
         self.initialize_payload(ValueRetention::Temporary, bytes)?;
         if let Some(capacity) = grown {
             self.reserve(values, capacity)?;
@@ -569,7 +564,7 @@ impl<'a, E> Funding<'a, E> {
         &mut self,
         value: u64,
     ) -> Result<crate::Integer, ValueFundingError<E>> {
-        self.work(1)?;
+        self.poll()?;
         self.initialize_integer(0, (64 - value.leading_zeros()).max(1).div_ceil(32) as usize)?;
         Ok(crate::Integer::from(value))
     }
@@ -581,13 +576,13 @@ impl<'a, E> Funding<'a, E> {
         right: &[u8],
     ) -> Result<Ordering, ValueFundingError<E>> {
         for (a, b) in left.iter().zip(right) {
-            self.work(1)?;
+            self.poll()?;
             let order = a.cmp(b);
             if order.is_ne() {
                 return Ok(order);
             }
         }
-        self.work(1)?;
+        self.poll()?;
         Ok(left.len().cmp(&right.len()))
     }
 }
@@ -663,13 +658,7 @@ impl<E> NumericReservation<'_, '_, E> {
     }
 }
 
-impl<E> crate::IntegerDecimalBudget for NumericReservation<'_, '_, E> {
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    fn work(&mut self, units: u64) -> Result<(), crate::ReservationDenied> {
-        let result = self.funding.work(units);
-        self.retain(result)
-    }
-}
+impl<E> crate::IntegerDecimalBudget for NumericReservation<'_, '_, E> {}
 
 impl<E> crate::Reservation for NumericReservation<'_, '_, E> {
     fn reserve_block(&mut self, bytes: usize) -> Result<Option<crate::StorageLease>, crate::ReservationDenied> {
@@ -732,8 +721,8 @@ impl<E> crate::Reservation for NumericReservation<'_, '_, E> {
         self.retain(result)
     }
     #[implements("FR-418-AC-2")]
-    fn mechanical_work(&mut self, units: u64) -> Result<(), crate::ReservationDenied> {
-        let result = self.funding.work(units);
+    fn poll(&mut self) -> Result<(), crate::ReservationDenied> {
+        let result = self.funding.poll();
         self.retain(result)
     }
 }

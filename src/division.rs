@@ -57,7 +57,7 @@ impl DivisionProfile {
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<(Integer, Integer), crate::ValueFundingError<E>> {
         let (quotient, remainder) = funding.divide_floor(dividend, divisor)?;
-        funding.work(1)?;
+        funding.poll()?;
         let adjust = match self {
             Self::Floor => false,
             Self::Truncating => {

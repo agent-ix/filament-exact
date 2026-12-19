@@ -43,7 +43,7 @@ fn copy_limbs(
         .chunks_mut(COPY_STRIDE)
         .zip(source.chunks(COPY_STRIDE))
     {
-        reservation.mechanical_work(crate::length_amount(source.len()))?;
+        reservation.poll()?;
         target.copy_from_slice(source);
     }
     Ok(())
@@ -55,7 +55,7 @@ fn fill_limbs(
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<(), IntegerReserveError> {
     for target in target.chunks_mut(COPY_STRIDE) {
-        reservation.mechanical_work(crate::length_amount(target.len()))?;
+        reservation.poll()?;
         target.fill(value);
     }
     Ok(())
@@ -165,7 +165,7 @@ fn limb_block(
         .try_reserve_exact(len)
         .map_err(|_| IntegerReserveError::Allocation { requested: bytes })?;
     for _ in 0..len {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         block.push(0);
     }
     Ok(LimbBlock {
@@ -198,13 +198,13 @@ fn compare_magnitudes_reserved(
     right: &[u32],
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<Ordering, IntegerReserveError> {
-    reservation.mechanical_work(1)?;
+    reservation.poll()?;
     let order = left.len().cmp(&right.len());
     if order.is_ne() {
         return Ok(order);
     }
     for (a, b) in left.iter().rev().zip(right.iter().rev()) {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         let order = a.cmp(b);
         if order.is_ne() {
             return Ok(order);
@@ -220,7 +220,7 @@ fn trim_reserved(
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<(), IntegerReserveError> {
     loop {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         if limbs.last() != Some(&0) {
             return Ok(());
         }
@@ -234,7 +234,7 @@ fn trimmed<'a>(
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<&'a [u32], IntegerReserveError> {
     loop {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         match limbs {
             [rest @ .., 0] => limbs = rest,
             _ => return Ok(limbs),
@@ -265,7 +265,7 @@ fn add_carry(
 ) -> Result<(), IntegerReserveError> {
     let mut carry = u128::from(carry);
     for limb in limbs {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         if carry == 0 {
             return Ok(());
         }
@@ -286,7 +286,7 @@ fn add_assign(
     let (head, tail) = dst.split_at_mut(src.len());
     let mut carry = 0_u64;
     for (d, s) in head.iter_mut().zip(src) {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         let sum = u64::from(*d) + u64::from(*s) + carry;
         *d = sum as u32;
         carry = sum >> 32;
@@ -305,14 +305,14 @@ fn sub_assign(
     let (head, tail) = dst.split_at_mut(src.len());
     let mut borrow = 0_u64;
     for (d, s) in head.iter_mut().zip(src) {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         let (difference, first) = d.overflowing_sub(*s);
         let (difference, second) = difference.overflowing_sub(borrow as u32);
         *d = difference;
         borrow = u64::from(first | second);
     }
     for limb in tail {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         if borrow == 0 {
             return Ok(());
         }
@@ -334,12 +334,12 @@ fn add_mul_row(
     b: &[u32],
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<(), IntegerReserveError> {
-    reservation.mechanical_work(1)?;
+    reservation.poll()?;
     let pairs = b.len() / 2;
     let (head, tail) = out.split_at_mut(2 * pairs);
     let mut carry = 0_u64;
     for (o, y) in head.chunks_exact_mut(2).zip(b.chunks_exact(2)) {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         let t = u128::from(x) * u128::from(pair(y)) + u128::from(pair(o)) + u128::from(carry);
         o[0] = t as u32;
         o[1] = (t >> 32) as u32;
@@ -372,7 +372,7 @@ fn mul_school(
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<(), IntegerReserveError> {
     for limb in out.iter_mut() {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         *limb = 0;
     }
     for (row, x) in a.chunks_exact(2).enumerate() {
@@ -391,7 +391,7 @@ fn mul_scratch(
     nb: usize,
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<usize, IntegerReserveError> {
-    reservation.mechanical_work(1)?;
+    reservation.poll()?;
     if nb < KARATSUBA_LIMBS {
         return Ok(0);
     }
@@ -421,7 +421,7 @@ fn mul_limbs(
     scratch: &mut [u32],
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<(), IntegerReserveError> {
-    reservation.mechanical_work(1)?;
+    reservation.poll()?;
     let (na, nb) = (a.len(), b.len());
     if nb < KARATSUBA_LIMBS {
         return mul_school(out, a, b, reservation);
@@ -431,7 +431,7 @@ fn mul_limbs(
         // Unbalanced: multiply chunks of `a` the size of `b` and accumulate.
         let (product, rest) = scratch.split_at_mut(2 * nb);
         for limb in out.iter_mut() {
-            reservation.mechanical_work(1)?;
+            reservation.poll()?;
             *limb = 0;
         }
         for (at, chunk) in a.chunks(nb).enumerate() {
@@ -474,7 +474,7 @@ fn divide_short(
 ) -> Result<u64, IntegerReserveError> {
     let mut remainder = 0_u128;
     for at in (0..quotient.len() / 2).rev() {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         let current = (remainder << 64) | u128::from(digit(quotient, at));
         set_digit(quotient, at, (current / u128::from(divisor)) as u64);
         remainder = current % u128::from(divisor);
@@ -493,7 +493,7 @@ fn shift_left_digits(
         return Ok(());
     }
     for at in (1..limbs.len() / 2).rev() {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         let shifted = (digit(limbs, at) << bits) | (digit(limbs, at - 1) >> (64 - bits));
         set_digit(limbs, at, shifted);
     }
@@ -516,12 +516,12 @@ fn divide_normalized(
     let top = u128::from(digit(v, n - 1));
     let next = u128::from(digit(v, n - 2));
     for j in (0..quotient.len() / 2).rev() {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         let numerator = (u128::from(digit(u, j + n)) << 64) | u128::from(digit(u, j + n - 1));
         let mut estimate = numerator / top;
         let mut remainder = numerator % top;
         loop {
-            reservation.mechanical_work(1)?;
+            reservation.poll()?;
             if !(estimate >> 64 != 0
                 || estimate * next > ((remainder << 64) | u128::from(digit(u, j + n - 2))))
             {
@@ -539,7 +539,7 @@ fn divide_normalized(
         let mut carry = 0_u64;
         let mut borrow = 0_u64;
         for (u_digit, v_digit) in body.chunks_exact_mut(2).zip(v.chunks_exact(2)) {
-            reservation.mechanical_work(1)?;
+            reservation.poll()?;
             let product = u128::from(estimate) * u128::from(pair(v_digit)) + u128::from(carry);
             carry = (product >> 64) as u64;
             let (difference, first) = pair(u_digit).overflowing_sub(product as u64);
@@ -556,7 +556,7 @@ fn divide_normalized(
             estimate -= 1;
             let mut carry = 0_u64;
             for (u_digit, v_digit) in body.chunks_exact_mut(2).zip(v.chunks_exact(2)) {
-                reservation.mechanical_work(1)?;
+                reservation.poll()?;
                 let sum = u128::from(pair(u_digit)) + u128::from(pair(v_digit)) + u128::from(carry);
                 u_digit[0] = sum as u32;
                 u_digit[1] = (sum >> 32) as u32;
@@ -577,7 +577,7 @@ fn trailing_zero_bits(
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<usize, IntegerReserveError> {
     for (at, limb) in limbs.iter().enumerate() {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         if *limb != 0 {
             return Ok(at * 32 + limb.trailing_zeros() as usize);
         }
@@ -606,7 +606,7 @@ fn sub_digits(
     let (head, tail) = x.split_at_mut(y.len());
     let mut borrow = 0_u64;
     for (xd, yd) in head.chunks_exact_mut(2).zip(y.chunks_exact(2)) {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         let (d, first) = pair(xd).overflowing_sub(pair(yd));
         let (d, second) = d.overflowing_sub(borrow);
         borrow = u64::from(first | second);
@@ -614,7 +614,7 @@ fn sub_digits(
         xd[1] = (d >> 32) as u32;
     }
     for xd in tail.chunks_exact_mut(2) {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         if borrow == 0 {
             return Ok(());
         }
@@ -638,7 +638,7 @@ fn shift_right_digits(
     let remaining = x.len() - removed;
     for start in (0..remaining).step_by(COPY_STRIDE) {
         let end = start.saturating_add(COPY_STRIDE).min(remaining);
-        reservation.mechanical_work(crate::length_amount(end - start))?;
+        reservation.poll()?;
         x.copy_within(start + removed..end + removed, start);
     }
     x.truncate(remaining);
@@ -646,7 +646,7 @@ fn shift_right_digits(
     if bits != 0 {
         let mut carry = 0_u64;
         for xd in x.chunks_exact_mut(2).rev() {
-            reservation.mechanical_work(1)?;
+            reservation.poll()?;
             let cur = pair(xd);
             let next = cur << (64 - bits);
             let shifted = (cur >> bits) | carry;
@@ -681,13 +681,13 @@ fn shift_left_in_capacity(
     }
     while limbs.len() < shifted_len {
         let next = limbs.len().saturating_add(COPY_STRIDE).min(shifted_len);
-        reservation.mechanical_work(crate::length_amount(next - limbs.len()))?;
+        reservation.poll()?;
         limbs.resize(next, 0);
     }
     let mut end = original;
     while end > 0 {
         let start = end.saturating_sub(COPY_STRIDE);
-        reservation.mechanical_work(crate::length_amount(end - start))?;
+        reservation.poll()?;
         limbs.copy_within(start..end, start + whole);
         end = start;
     }
@@ -696,7 +696,7 @@ fn shift_left_in_capacity(
     if bits != 0 {
         let mut carry = 0_u32;
         for limb in limbs.iter_mut().skip(whole) {
-            reservation.mechanical_work(1)?;
+            reservation.poll()?;
             let next = *limb >> (32 - bits);
             *limb = (*limb << bits) | carry;
             carry = next;
@@ -714,14 +714,14 @@ fn binary_gcd_u128(
     mut right: u128,
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<u128, IntegerReserveError> {
-    reservation.mechanical_work(1)?;
+    reservation.poll()?;
     if left == 0 || right == 0 {
         return Ok(left | right);
     }
     let common = (left | right).trailing_zeros();
     left >>= left.trailing_zeros();
     while right != 0 {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         right >>= right.trailing_zeros();
         if left > right {
             core::mem::swap(&mut left, &mut right);
@@ -861,7 +861,7 @@ fn power_size_bracket(
     let mut shift = 0_u128;
     let mantissa = exponent.magnitude();
     for bit in (0..exponent.magnitude_bits()).rev() {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         lower = lower.mul_reserved(&lower, reservation)?;
         upper = upper.mul_reserved(&upper, reservation)?;
         shift *= 2;
@@ -920,7 +920,7 @@ fn shifted_mantissa(
     let mut discarded = false;
     if ceil {
         for limb in &limbs[..whole] {
-            reservation.mechanical_work(1)?;
+            reservation.poll()?;
             discarded |= *limb != 0;
         }
         if rem != 0 && whole < limbs.len() {
@@ -930,7 +930,7 @@ fn shifted_mantissa(
     let count = limbs.len() - whole;
     let mut out = limb_block(count.saturating_add(1), reservation)?;
     for (at, slot) in out[..count].iter_mut().enumerate() {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         *slot = limbs[whole + at] >> rem;
         if rem != 0 {
             *slot |= limbs.get(whole + at + 1).copied().unwrap_or(0) << (32 - rem);
@@ -954,7 +954,7 @@ impl Integer {
         if limbs.len() <= 4 {
             let mut magnitude = 0_u128;
             for limb in limbs.iter().rev() {
-                reservation.mechanical_work(1)?;
+                reservation.poll()?;
                 magnitude = (magnitude << 32) | u128::from(*limb);
             }
             let inline = if negative {
@@ -1016,7 +1016,7 @@ impl Integer {
         subtract: bool,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         if let (Some(left), Some(right)) = (self.native(), other.native()) {
             let value = if subtract {
                 left.checked_sub(right)
@@ -1093,10 +1093,10 @@ impl Integer {
     ) -> Result<Self, IntegerReserveError> {
         let exponent_limbs = exponent.magnitude();
         let limbs = exponent_limbs.as_slice();
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         let mut nonzero = false;
         for limb in limbs {
-            reservation.mechanical_work(1)?;
+            reservation.poll()?;
             if *limb != 0 {
                 nonzero = true;
                 break;
@@ -1112,7 +1112,7 @@ impl Integer {
         let mut base = copy_reserved(self, reservation)?;
         let mut result = Self::inline_reserved(1, reservation)?;
         for bit in 0..bits {
-            reservation.mechanical_work(1)?;
+            reservation.poll()?;
             if limbs[bit / 32] & (1_u32 << (bit % 32)) != 0 {
                 result = result.mul_reserved(&base, reservation)?;
             }
@@ -1137,7 +1137,7 @@ impl Integer {
         divisor: NonZeroInteger<'_>,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<(Self, Self), IntegerReserveError> {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         let divisor = divisor.get();
         if let (Some(dividend), Some(by)) = (self.native(), divisor.native()) {
             if let (Some(mut quotient), mut remainder) =
@@ -1262,7 +1262,7 @@ impl Integer {
         other: &Self,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         if let (Some(left), Some(right)) = (self.native(), other.native()) {
             let product = match (i64::try_from(left), i64::try_from(right)) {
                 (Ok(a), Ok(b)) => Some(crate::native_integer::widened_i64_product(a, b)),
@@ -1307,7 +1307,7 @@ impl Integer {
         divisor: NonZeroInteger<'_>,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         let divisor = divisor.get();
         if let (Some(dividend), Some(by)) = (self.native(), divisor.native()) {
             if let Some(quotient) = dividend.checked_div(by) {
@@ -1421,7 +1421,7 @@ impl Integer {
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, IntegerParseError> {
         let digits = spelling.strip_prefix('-').unwrap_or(spelling);
-        reservation.mechanical_work(1)?;
+        reservation.poll()?;
         let canonical = match digits.as_bytes() {
             [] => false,
             [b'0'] => digits.len() == spelling.len(),
@@ -1431,7 +1431,7 @@ impl Integer {
                 } else {
                     let mut valid = true;
                     for byte in rest {
-                        reservation.mechanical_work(1)?;
+                        reservation.poll()?;
                         if !byte.is_ascii_digit() {
                             valid = false;
                             break;
@@ -1447,7 +1447,7 @@ impl Integer {
         // The native parser is bounded to the i128 decimal width; larger
         // canonical input proceeds directly to the chunk engine below.
         if spelling.len() <= 40 {
-            reservation.mechanical_work(crate::length_amount(spelling.len()))?;
+            reservation.poll()?;
             if let Ok(value) = spelling.parse::<i128>() {
                 return Ok(Self::inline_reserved(value, reservation)?);
             }
@@ -1468,13 +1468,13 @@ impl Integer {
         for chunk in digits.as_bytes().chunks(DIGIT_CHUNK) {
             let (mut carry, mut scale) = (0_u64, 1_u64);
             for digit in chunk {
-                reservation.mechanical_work(1)?;
+                reservation.poll()?;
                 carry = carry * 10 + u64::from(digit - b'0');
                 scale *= 10;
             }
             let span = even(used);
             for limb in limbs[..span].chunks_exact_mut(2) {
-                reservation.mechanical_work(1)?;
+                reservation.poll()?;
                 let cell = u128::from(pair(limb)) * u128::from(scale) + u128::from(carry);
                 limb[0] = cell as u32;
                 limb[1] = (cell >> 32) as u32;
@@ -1482,13 +1482,13 @@ impl Integer {
             }
             used = span;
             if carry != 0 {
-                reservation.mechanical_work(1)?;
+                reservation.poll()?;
                 limbs[used] = carry as u32;
                 limbs[used + 1] = (carry >> 32) as u32;
                 used += 2;
             }
             while used > 0 {
-                reservation.mechanical_work(1)?;
+                reservation.poll()?;
                 if limbs[used - 1] != 0 {
                     break;
                 }

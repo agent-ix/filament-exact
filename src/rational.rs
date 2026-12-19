@@ -125,7 +125,7 @@ impl Rational {
         }
         if numerator.is_zero() {
             reservation
-                .mechanical_work(1)
+                .poll()
                 .map_err(|_| IntegerReserveError::Denied)?;
             reservation
                 .initialize_integer(0, 1)
@@ -154,7 +154,7 @@ impl Rational {
         denominator: &Integer,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Result<Self, ZeroDenominator>, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         let mut adapter = crate::value_funding::NumericReservation {
             funding,
             failure: None,
@@ -174,7 +174,7 @@ impl Rational {
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
-        budget.work(1).map_err(|_| IntegerReserveError::Denied)?;
+        budget.poll().map_err(|_| IntegerReserveError::Denied)?;
         Ok(Self {
             numerator: self.numerator.try_clone_with_budget(budget)?,
             denominator: self.denominator.try_clone_with_budget(budget)?,
@@ -215,7 +215,7 @@ impl Rational {
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
         reservation
-            .mechanical_work(1)
+            .poll()
             .map_err(|_| IntegerReserveError::Denied)?;
         reservation
             .initialize_integer(0, 1)
@@ -412,7 +412,7 @@ impl Rational {
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Option<Self>, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         if other.is_zero() {
             return Ok(None);
         }
@@ -470,9 +470,9 @@ impl Rational {
     ) -> Result<Option<Self>, crate::ValueFundingError<E>> {
         let numerator = funding.power_integer(&self.numerator, exponent)?;
         let denominator = funding.power_integer(&self.denominator, exponent)?;
-        funding.work(1)?;
+        funding.poll()?;
         if exponent.is_negative() {
-            funding.work(1)?;
+            funding.poll()?;
             if numerator.is_zero() {
                 return Ok(None);
             }
@@ -587,7 +587,7 @@ impl RationalDomain {
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         Ok(Self {
             numerator: self.numerator.copy_funded(funding)?,
             denominator: self.denominator.copy_funded(funding)?,

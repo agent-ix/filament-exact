@@ -36,7 +36,7 @@ impl ObjectReference {
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         Ok(Self {
             universe: self.universe.copy_funded(funding)?,
             object_type: self.object_type.copy_controlled(funding)?,

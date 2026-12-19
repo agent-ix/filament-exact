@@ -310,11 +310,7 @@ pub fn node_key_from_text(text: &str) -> Result<NodeKey, NodeWireError> {
             Ok(())
         }
     }
-    impl IntegerDecimalBudget for Unbounded {
-        fn work(&mut self, _: u64) -> Result<(), ReservationDenied> {
-            Ok(())
-        }
-    }
+    impl IntegerDecimalBudget for Unbounded {}
     node_key_from_text_with_budget(text, &mut Unbounded)
 }
 
@@ -408,7 +404,7 @@ pub fn node_key_from_text_with_budget(
         *at = end + 1;
         let raw = text.get(start + 1..end).ok_or(NodeWireError::Shape)?;
         budget
-            .work(u64::try_from(raw.len()).map_err(|_| NodeWireError::Allocation)?)
+            .poll()
             .map_err(|_| NodeWireError::Denied)?;
         budget
             .reserve(raw.len())
@@ -470,14 +466,14 @@ pub fn node_key_from_text_with_budget(
     }
     let bytes = text.as_bytes();
     budget
-        .work(u64::try_from(bytes.len()).map_err(|_| NodeWireError::Allocation)?)
+        .poll()
         .map_err(|_| NodeWireError::Denied)?;
     let mut at = 0;
     expect(bytes, &mut at, b'{')?;
     let mut stack = Vec::new();
     push(&mut stack, frame(), budget)?;
     loop {
-        budget.work(1).map_err(|_| NodeWireError::Denied)?;
+        budget.poll().map_err(|_| NodeWireError::Denied)?;
         skip(bytes, &mut at);
         let Some(top) = stack.last_mut() else {
             return Err(NodeWireError::Shape);
@@ -505,7 +501,7 @@ pub fn node_key_from_text_with_budget(
                     })
                 });
                 budget
-                    .work(u64::try_from(work).map_err(|_| NodeWireError::Allocation)?)
+                    .poll()
                     .map_err(|_| NodeWireError::Denied)?;
                 let key = NodeKey::try_new_with(package, done.segments, ordinal, &mut |bytes| {
                     budget.reserve(bytes)
@@ -629,7 +625,7 @@ mod tests {
             }
         }
         impl crate::IntegerDecimalBudget for Budget {
-            fn work(&mut self, _: u64) -> Result<(), crate::ReservationDenied> {
+            fn poll(&mut self) -> Result<(), crate::ReservationDenied> {
                 if let Some(cause) = self.cause {
                     self.cancel.cancel(cause);
                 }

@@ -20,7 +20,7 @@ impl<E> Parser<'_, '_, '_, E> {
     #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10")]
     pub(super) fn number(&mut self) -> Result<String, E> {
         let decimal = self.decimal()?;
-        self.funding.work(1)?;
+        self.funding.poll()?;
         let exponent = decimal
             .exponent
             .saturating_sub(decimal.fraction_digits as i128);
@@ -30,7 +30,7 @@ impl<E> Parser<'_, '_, '_, E> {
         let bits = if decimal.significant_digits == 0 || order < -324 {
             // For nonzero values of decimal order below -324, magnitude is
             // below1e-324, hence strictly below half the least subnormal2^-1075.
-            self.funding.work(1)?;
+            self.funding.poll()?;
             u64::from(decimal.negative) << 63
         } else {
             if order > 308 {
@@ -64,7 +64,7 @@ impl<E> Parser<'_, '_, '_, E> {
                 self.funding,
             )?
         };
-        self.funding.work(1)?;
+        self.funding.poll()?;
         let value = f64::from_bits(bits);
         if !value.is_finite() {
             return Err(Failure::Invalid);
@@ -80,7 +80,7 @@ impl<E> Parser<'_, '_, '_, E> {
         }
         let start = self.at;
         let first = self.take()?;
-        self.funding.work(1)?;
+        self.funding.poll()?;
         let mut significant_digits = match first {
             b'0' => 0,
             b'1'..=b'9' => 1,
@@ -113,7 +113,7 @@ impl<E> Parser<'_, '_, '_, E> {
             }
             let mut digits = false;
             while let Some(digit @ b'0'..=b'9') = self.peek()? {
-                self.funding.work(2)?;
+                self.funding.poll()?;
                 self.at += 1;
                 digits = true;
                 // A str is bounded by isize::MAX bytes. An exponent that
@@ -126,7 +126,7 @@ impl<E> Parser<'_, '_, '_, E> {
             if !digits {
                 return Err(Failure::Invalid);
             }
-            self.funding.work(1)?;
+            self.funding.poll()?;
             if negative_exponent {
                 exponent = -exponent;
             }
@@ -145,7 +145,7 @@ impl<E> Parser<'_, '_, '_, E> {
     fn decimal_digits(&mut self, significant: &mut usize) -> Result<usize, E> {
         let mut count = 0;
         while let Some(digit @ b'0'..=b'9') = self.peek()? {
-            self.funding.work(1)?;
+            self.funding.poll()?;
             self.at += 1;
             count += 1;
             if *significant != 0 || digit != b'0' {
@@ -159,7 +159,7 @@ impl<E> Parser<'_, '_, '_, E> {
     fn coefficient(&mut self, decimal: &Decimal) -> Result<Integer, E> {
         let mut digits = String::new();
         for at in decimal.start..decimal.end {
-            self.funding.work(1)?;
+            self.funding.poll()?;
             let byte = self.text.as_bytes()[at];
             if byte == b'.' || (digits.is_empty() && byte == b'0') {
                 continue;
@@ -214,7 +214,7 @@ impl<E> Parser<'_, '_, '_, E> {
             + 3 * 28 * 8
             + 3 * 64
             + (21 + 25) * 4;
-        self.funding.work(RENDER_WORK)?;
+        self.funding.poll()?;
         let mut buffer = ryu_js::Buffer::new();
         let spelling = buffer.format_finite(value);
         let mut output = String::new();

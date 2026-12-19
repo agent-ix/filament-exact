@@ -98,7 +98,7 @@ fn scalar_count_funded<E>(
     let mut count = 0;
     loop {
         // One UTF8 scalar decode consumes at most four bytes.
-        funding.work(1)?;
+        funding.poll()?;
         if scalars.next().is_none() {
             return Ok(count);
         }
@@ -187,7 +187,7 @@ impl TextProfile {
         retained: &str,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<u64, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         let count = match self {
             Self::BinaryUtf8 => retained.len(),
             Self::UnicodeScalars | Self::Nfc | Self::Nfd | Self::Nfkc | Self::Nfkd => {
@@ -212,13 +212,13 @@ impl TextProfile {
         right: &str,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Ordering, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         match self {
             Self::BinaryUtf8 => funding.bytes(left.as_bytes(), right.as_bytes()),
             Self::UnicodeScalars | Self::Nfc | Self::Nfd | Self::Nfkc | Self::Nfkd => {
                 let (mut left, mut right) = (left.chars(), right.chars());
                 loop {
-                    funding.work(1)?;
+                    funding.poll()?;
                     let order = left.next().cmp(&right.next());
                     if order.is_ne() {
                         return Ok(order);
@@ -352,7 +352,7 @@ impl TextType {
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<bool, crate::ValueFundingError<E>> {
         let length = self.profile.length_funded(retained, funding)?;
-        funding.work(1)?;
+        funding.poll()?;
         Ok((self.min..=self.max).contains(&length))
     }
 }
@@ -584,7 +584,7 @@ fn construct_text_funded<E>(
         funding,
         TextPreparation::BorrowNonnormal,
     )?;
-    funding.work(0)?;
+    funding.poll()?;
     if let Some(lease) = lease {
         if let Some(payload) = &mut payload_lease {
             payload.merge(lease).expect("the same storage owner covers the text payload and retained buffer");
@@ -672,7 +672,7 @@ fn copy_text_reserved(
                 requested: text.len(),
             })?;
         for scalar in text.chars() {
-            reservation.mechanical_work(length_amount(scalar.len_utf8()))?;
+            reservation.poll()?;
             copy.push(scalar);
         }
     }
@@ -740,18 +740,23 @@ fn push_text_with_growth(
             required
         };
         // A native reallocation can copy the existing initialized prefix once.
-        reservation.mechanical_work(length_amount(buffer.len()))?;
+        reservation.poll()?;
         reservation.reserve(desired)?;
         buffer
             .try_reserve_exact(desired - buffer.len())
             .map_err(|_| TextReservationError::Allocation { requested: desired })?;
     }
-    reservation.mechanical_work(length_amount(additional))?;
+    reservation.poll()?;
     buffer.push(scalar);
     Ok(())
 }
 
 #[implements("FR-417-AC-2", "FR-417-AC-3", "FR-418-AC-11", "FR-418-AC-13")]
+enum ReservedTextFailure {
+    Bounds(Stop),
+    Storage(TextReservationError),
+}
+
 fn with_text_reservation<T>(
     reservation: &mut (impl Reservation + ?Sized),
     operation: impl FnOnce(
@@ -759,7 +764,6 @@ fn with_text_reservation<T>(
     ) -> Result<T, crate::scalar_funding::Failure<ReservationDenied>>,
 ) -> Result<T, ReservedTextFailure> {
     let mut before = |request| match request {
-        crate::ValueFundingRequest::Work { units } => reservation.mechanical_work(units),
         crate::ValueFundingRequest::Reserve { bytes } => reservation.reserve(bytes),
         crate::ValueFundingRequest::InitializePayload {
             retention,
@@ -857,7 +861,7 @@ fn compare_text_funded<E>(
     bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Result<Outcome<bool>, IllTyped>, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     let profile = left.text_type.profile;
     if profile != right.text_type.profile {
         return Ok(Err(IllTyped {
@@ -974,7 +978,7 @@ fn prepare_selected_funded<const N: usize, E>(
     for input in inputs {
         let mut count = 0_u64;
         for _ in input.chars() {
-            funding.work(1)?;
+            funding.poll()?;
             count += 1;
             if let Some(bounds) = bounds {
                 bounds.check(LimitKind::TextScalars, count)?;
@@ -1028,7 +1032,7 @@ fn prepare_selected_funded<const N: usize, E>(
         }
         let mut bytes = 0_usize;
         for normalized in scalars.iter() {
-            funding.work(1)?;
+            funding.poll()?;
             let scalar = char::from_u32(normalized.scalar)
                 .expect("the Exact normalization tables contain valid Unicode scalars");
             bytes = bytes.checked_add(scalar.len_utf8()).ok_or(crate::IdentityCopyError::Capacity {
@@ -1042,7 +1046,7 @@ fn prepare_selected_funded<const N: usize, E>(
             requested: bytes,
         })?;
         for normalized in scalars.iter() {
-            funding.work(1)?;
+            funding.poll()?;
             let scalar = char::from_u32(normalized.scalar)
                 .expect("the Exact normalization tables contain valid Unicode scalars");
             sequence.push(scalar);
@@ -1068,7 +1072,7 @@ fn check_length_funded<E>(
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
     if let Some(text_type) = bound {
         for sequence in sequences {
-            funding.work(1)?;
+            funding.poll()?;
             if !text_type.admits_funded(sequence, funding)? {
                 return Err(
                     Stop::Semantic(crate::SemanticStop::Refused(Refusal::TextLengthOutOfDomain { target: *text_type })).into(),
@@ -1091,7 +1095,7 @@ impl TextProvenance {
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         Ok(match self {
             Self::Runtime => Self::Runtime,
             Self::SourceLiteral(spelling) => {
@@ -1140,7 +1144,7 @@ impl Text {
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         let text_type = self.text_type;
         let lease = funding.workspace(self.retained_bytes(), 1)?;
         let payload = self.payload.copy_funded(funding)?;

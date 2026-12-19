@@ -375,7 +375,7 @@ impl ExactScalar<'_> {
         self,
         funding: &mut Funding<'_, E>,
     ) -> Result<u64, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         Ok(match self {
             Self::Integer(value) => value.magnitude_bits(),
             Self::Rational(value) => value.max_part_bits(),
@@ -746,7 +746,7 @@ fn evaluate_ieee_funded<'a, E, O: Into<IeeeOperand<'a>>>(
 ) -> Result<Result<Outcome<IeeeResult>, IllTyped>, crate::ValueFundingError<E>> {
     // The closed operation carries at most three fixed-size operands; mapping
     // and checking their kind/width performs no heap allocation.
-    funding.work(1)?;
+    funding.poll()?;
     let operation = match operation.try_map(ieee_operand) {
         Ok(value) => value,
         Err(error) => return Ok(Err(error)),
@@ -793,7 +793,7 @@ fn compare_ieee_funded<'a, E>(
     bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<Result<Outcome<bool>, IllTyped>, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     let (left, right) = match (ieee_operand(left), ieee_operand(right)) {
         (Ok(a), Ok(b)) => (a, b),
         (Err(error), _) | (_, Err(error)) => return Ok(Err(error)),
@@ -815,7 +815,7 @@ fn compare<E>(
     funding: &mut Funding<'_, E>,
 ) -> Result<bool, crate::scalar_funding::Failure<E>> {
     admit_operands(bounds, width, 2, funding)?;
-    funding.work(1)?;
+    funding.poll()?;
     let result = match comparison {
         IeeeComparison::NumericEqual => match (decode(left), decode(right)) {
             (Class::Nan { .. }, _) | (_, Class::Nan { .. }) => false,
@@ -893,7 +893,7 @@ fn to_exact<E>(
     funding: &mut Funding<'_, E>,
 ) -> Result<IeeeExact, crate::scalar_funding::Failure<E>> {
     admit_operands(bounds, value.width, 1, funding)?;
-    funding.work(1)?;
+    funding.poll()?;
     let exact = match decode(value) {
         Class::Nan { .. } | Class::Infinite { .. } => {
             return Err(Stop::Semantic(crate::SemanticStop::Undefined(Undefined::IeeeNotFinite)).into())
@@ -966,7 +966,7 @@ fn from_exact<E>(
     admit_operand_bits(bounds, bits, 1, funding)?;
     admit_width(bounds, width, funding)?;
     let value = source.exact_value_funded(funding)?;
-    funding.work(1)?;
+    funding.poll()?;
     let negative = value.numerator().is_negative();
     let magnitude = funding.absolute(value.numerator())?;
     let exact = if magnitude.is_zero() {
@@ -999,7 +999,7 @@ pub(crate) fn binary64_ratio_bits_funded<E>(
     negative: bool,
     funding: &mut Funding<'_, E>,
 ) -> Result<u64, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     let format = IeeeWidth::Binary64.format();
     let exact = if numerator.is_zero() {
         Exact::Zero { negative }
@@ -1010,7 +1010,7 @@ pub(crate) fn binary64_ratio_bits_funded<E>(
         }
     };
     // The existing rounding leaf uses only bounded binary64 fields and flags.
-    funding.work(1)?;
+    funding.poll()?;
     Ok(round(format, exact, RoundingMode::NearestEven).0)
 }
 
@@ -1122,7 +1122,7 @@ impl Finite {
         self,
         funding: &mut Funding<'_, E>,
     ) -> Result<Rational, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         let magnitude = i128::from(self.significand);
         let signed = Integer::from(if self.negative { -magnitude } else { magnitude });
         let shift = self.exponent.unsigned_abs();
@@ -1330,7 +1330,7 @@ fn arithmetic<E>(
 ) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
     let format = width.format();
     admit_operands(bounds, width, operation.arity(), funding)?;
-    funding.work(1)?;
+    funding.poll()?;
     let provenance = IeeeProvenance { width, rounding };
     if let IeeeOperation::Negate(value) = operation {
         admit_result(bounds, funding)?;
@@ -1438,7 +1438,7 @@ fn finish_rounding<E>(
 ) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
     admit_width(bounds, width, funding)?;
     // Rounding uses only fixed-size bits/flags and bounded format fields.
-    funding.work(1)?;
+    funding.poll()?;
     let (bits, flags) = round(width.format(), exact, rounding);
     // `value-accounting.md`: strict `exact` refuses after `ieee.round` and
     // before `ieee.result-retain`.
@@ -1625,7 +1625,7 @@ impl Approximation {
             &mut Funding<'_, E>,
         ) -> Result<(Integer, bool), crate::ValueFundingError<E>>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         let above = log2 - format.fraction() - format.quantum_min();
         let (quantum, index) = if above > 0 {
             (log2 - format.fraction(), above.unsigned_abs())
@@ -1634,7 +1634,7 @@ impl Approximation {
         };
         let (q, exact) = scaled(quantum - 2, funding)?;
         // The grid gives q < 2^(p+3), with p<=52; native conversion is bounded.
-        funding.work(1)?;
+        funding.poll()?;
         let q = q.to_u64().expect("q < 2^(p+3) by the grid choice");
         Ok(Self {
             q,
@@ -1675,7 +1675,7 @@ impl FiniteOperation {
         rounding: RoundingMode,
         funding: &mut Funding<'_, E>,
     ) -> Result<Exact, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         match self {
             Self::Add(a, b) => sum(format, rounding, dyadic_term(a), dyadic_term(b), funding),
             Self::Multiply(a, b) => {
@@ -1744,7 +1744,7 @@ fn sum<E>(
     right: Term,
     funding: &mut Funding<'_, E>,
 ) -> Result<Exact, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     if left.value.is_zero() && right.value.is_zero() {
         let negative = if left.negative == right.negative {
             left.negative
@@ -1757,7 +1757,7 @@ fn sum<E>(
     let left = funding.shift_left(&left.value, (left.exponent - exponent).unsigned_abs())?;
     let right = funding.shift_left(&right.value, (right.exponent - exponent).unsigned_abs())?;
     let total = funding.add(&left, &right)?;
-    funding.work(1)?;
+    funding.poll()?;
     if total.is_zero() {
         return Ok(Exact::Zero {
             negative: rounding == RoundingMode::TowardNegative,
@@ -1775,7 +1775,7 @@ fn real_from<E>(
     exponent: i64,
     funding: &mut Funding<'_, E>,
 ) -> Result<Exact, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     if value.is_zero() {
         return Ok(Exact::Zero { negative });
     }
@@ -1796,7 +1796,7 @@ fn approximate<E>(
     format: Format,
     funding: &mut Funding<'_, E>,
 ) -> Result<Approximation, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     let difference =
         i128::from(numerator.magnitude_bits()) - i128::from(denominator.magnitude_bits());
     let shift = u64::try_from(difference.unsigned_abs())
@@ -1827,7 +1827,7 @@ fn approximate<E>(
                 };
                 let divisor = NonZeroInteger::from_proven_nonzero(&d);
                 let (q, remainder) = funding.divide_floor(&n, divisor)?;
-                funding.work(1)?;
+                funding.poll()?;
                 Ok((q, remainder.is_zero()))
             })
         }
@@ -1862,14 +1862,14 @@ fn integer_square_root<E>(
     value: &Integer,
     funding: &mut Funding<'_, E>,
 ) -> Result<Integer, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     if value.is_zero() {
         return Ok(Integer::zero());
     }
     let mut estimate = funding.shift_left(&Integer::one(), value.magnitude_bits() / 2 + 1)?;
     let two = Integer::from(2_i64);
     loop {
-        funding.work(1)?;
+        funding.poll()?;
         let divisor = NonZeroInteger::from_proven_nonzero(&estimate);
         let (quotient, _) = funding.divide_floor(value, divisor)?;
         let sum = funding.add(&estimate, &quotient)?;
@@ -2006,7 +2006,7 @@ fn convert_width<E>(
     funding: &mut Funding<'_, E>,
 ) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
     admit_operands(bounds, value.width, 1, funding)?;
-    funding.work(1)?;
+    funding.poll()?;
     let (source, format) = (value.width.format(), target.format());
     let provenance = IeeeProvenance {
         width: target,

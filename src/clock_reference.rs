@@ -155,6 +155,7 @@ impl ClockPlaceReference {
             crate::ValueRetention::Kept,
         )
         .map_err(|error| match error {
+            IdentityCopyError::Cancelled(_) | IdentityCopyError::Storage(_) => unreachable!("the reserved reference copy has no bounded evaluation context"),
             crate::IdentityCopyError::Policy(_) => ClockPlaceReferenceReserveError::Denied,
             crate::IdentityCopyError::Allocation { requested }
             | crate::IdentityCopyError::Capacity { requested } => {
@@ -220,7 +221,7 @@ impl<R: Reservation + ?Sized> crate::identity_copy::CopyControl<ReservationDenie
             .map_err(crate::IdentityCopyError::Policy)
     }
     #[implements("FR-418-AC-2", "FR-418-AC-10")]
-    fn work(&mut self, _: u64) -> Result<(), crate::IdentityCopyError<ReservationDenied>> {
+    fn poll(&mut self) -> Result<(), crate::IdentityCopyError<ReservationDenied>> {
         Ok(())
     }
     #[implements("FR-418-AC-2", "FR-418-AC-10")]
@@ -257,7 +258,7 @@ impl<E> Scan for FundedScan<'_, '_, E> {
         if self.failure.borrow().is_some() {
             return false;
         }
-        match self.funding.borrow_mut().work(1) {
+        match self.funding.borrow_mut().poll() {
             Ok(()) => true,
             Err(error) => {
                 *self.failure.borrow_mut() = Some(error);

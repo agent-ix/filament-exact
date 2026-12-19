@@ -132,13 +132,13 @@ impl EffectiveId {
     ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
         // Recursive owner identity reaches the null owner first: depth wins
         // before the root-to-leaf original declaration components.
-        funding.work(1)?;
+        funding.poll()?;
         let order = self.chain.len().cmp(&other.chain.len());
         if order.is_ne() {
             return Ok(order);
         }
         for (left, right) in self.chain.iter().zip(&other.chain) {
-            funding.work(1)?;
+            funding.poll()?;
             let order = left.compare_funded(right, funding)?;
             if order.is_ne() {
                 return Ok(order);
@@ -216,7 +216,7 @@ impl EffectiveId {
         &self,
         control: &mut impl CopyControl<E>,
     ) -> Result<Self, IdentityCopyError<E>> {
-        control.work(1)?;
+        control.poll()?;
         let requested = array_bytes::<OriginalDeclarationKey>(self.chain.len()).map_err(retype)?;
         // The first initialized element precedes this allocation; later
         // elements use the admitted capacity without rebilling its prefix.
@@ -232,7 +232,7 @@ impl EffectiveId {
             .try_reserve_exact(self.chain.len())
             .map_err(|_| IdentityCopyError::Allocation { requested })?;
         for (index, original) in self.chain.iter().enumerate() {
-            control.work(1)?;
+            control.poll()?;
             if index != 0 {
                 control.initialize_payload(
                     crate::ValueRetention::Kept,
@@ -293,7 +293,7 @@ impl UniverseId {
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         let root = self.root_type().clone();
         funding.boxed(root).map(Self)
     }
@@ -388,14 +388,14 @@ impl UnitId {
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
         use core::cmp::Ordering;
-        funding.work(1)?;
+        funding.poll()?;
         match (self, other) {
             (Self::Declared(left), Self::Declared(right)) => left.compare_funded(right, funding),
             (Self::Declared(_), Self::Compound(_)) => Ok(Ordering::Less),
             (Self::Compound(_), Self::Declared(_)) => Ok(Ordering::Greater),
             (Self::Compound(left), Self::Compound(right)) => {
                 for ((a, x), (b, y)) in left.iter().zip(right.iter()) {
-                    funding.work(1)?;
+                    funding.poll()?;
                     let order = a.compare_funded(b, funding)?;
                     if order.is_ne() {
                         return Ok(order);
@@ -441,11 +441,11 @@ impl UnitId {
     ) -> Result<Self, IntegerReserveError> {
         match self {
             Self::Declared(node) => {
-                budget.work(1).map_err(|_| IntegerReserveError::Denied)?;
+                budget.poll().map_err(|_| IntegerReserveError::Denied)?;
                 Ok(Self::Declared(node.clone()))
             }
             Self::Compound(terms) => {
-                budget.work(1).map_err(|_| IntegerReserveError::Denied)?;
+                budget.poll().map_err(|_| IntegerReserveError::Denied)?;
                 let requested = terms
                     .len()
                     .saturating_mul(core::mem::size_of::<(NodeKey, Integer)>());
@@ -465,7 +465,7 @@ impl UnitId {
                     .try_reserve_exact(terms.len())
                     .map_err(|_| IntegerReserveError::Allocation { requested })?;
                 for (node, exponent) in terms.iter() {
-                    budget.work(1).map_err(|_| IntegerReserveError::Denied)?;
+                    budget.poll().map_err(|_| IntegerReserveError::Denied)?;
                     copied.push((node.clone(), exponent.try_clone_with_budget(budget)?));
                 }
                 Ok(Self::Compound(copied.into_boxed_slice()))
@@ -548,7 +548,7 @@ impl VariantId {
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         let owner = self.owner.clone();
         let case = copy_text_controlled(&self.case, funding, crate::ValueRetention::Kept)?;
         Ok(Self { owner, case })
@@ -679,7 +679,7 @@ impl MemberOwner {
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<bool, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         match (self, other) {
             (Self::Node(left), Self::Node(right)) => left
                 .compare_funded(right, funding)
@@ -719,7 +719,7 @@ impl MemberOwner {
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         Ok(match self {
             Self::Node(node) => Self::Node(node.clone()),
             Self::Effective(identity) => Self::Effective(identity.copy_controlled(funding)?),

@@ -233,7 +233,7 @@ impl Quantity {
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
-        budget.work(1).map_err(|_| IntegerReserveError::Denied)?;
+        budget.poll().map_err(|_| IntegerReserveError::Denied)?;
         Ok(Self {
             magnitude: self.magnitude.try_clone_with_budget(budget)?,
             unit: self.unit.try_clone_with_budget(budget)?,
@@ -277,7 +277,7 @@ impl BoundedQuantityType {
             return Ok(false);
         }
         for (left, right) in [(&self.min, &other.min), (&self.max, &other.max)] {
-            funding.work(1)?;
+            funding.poll()?;
             match (left, right) {
                 (Some(left), Some(right)) => {
                     if !left.equal_funded(right, funding)? {
@@ -483,7 +483,7 @@ impl QuantityCarrier {
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<bool, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         match (self, other) {
             (Self::Decimal(left), Self::Decimal(right)) => left.equal_funded(right, funding),
             (

@@ -193,7 +193,7 @@ fn bits_funded<E>(
     value: &Integer,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Integer, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     funding.integer_units(value.magnitude_bits())
 }
 
@@ -260,7 +260,7 @@ fn rational_arithmetic_bits_funded<E>(
     operation: RationalArithmetic<'_>,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Integer, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     let (numerator, denominator) = match operation {
         RationalArithmetic::Multiply(left, right) => {
             let a = bits_funded(left.numerator(), funding)?;
@@ -564,7 +564,7 @@ fn evaluate_boolean_funded<E>(
     bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<bool, crate::scalar_funding::Failure<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     let result = match connective {
         BooleanConnective::And(left, right) => left && right,
         BooleanConnective::Or(left, right) => left || right,

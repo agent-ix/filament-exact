@@ -33,7 +33,9 @@ use crate::integer::Integer;
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop};
 use crate::scalar_funding::Failure;
 use crate::value::{FieldValue, Value};
-use crate::value_funding::{permitting, Funding};
+use crate::value_funding::Funding;
+#[cfg(test)]
+use crate::value_funding::permitting;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use ix_trace_rs::implements;
@@ -202,7 +204,7 @@ fn admit_plan_form_funded<E>(
         left_occ
     };
     let size = funding.copy_integer(size)?;
-    funding.work(1)?;
+    funding.poll()?;
     Bounds::admit_funded(
         bounds,
         SizeChecks::new()
@@ -282,7 +284,7 @@ pub(crate) fn plan_pairs_funded<E>(
     // and work as a descendant.
     let mut root = Some((left, right, relation));
     while !pending.is_empty() {
-        funding.work(1)?;
+        funding.poll()?;
         let Some(pair) = pending.pop() else {
             break;
         };
@@ -313,7 +315,7 @@ pub(crate) fn plan_pairs_funded<E>(
             }
         };
         pairs = funding.add(&pairs, &Integer::one())?;
-        funding.work(1)?;
+        funding.poll()?;
         let leaf = match (left, right) {
             (Value::Float(l), Value::Float(r)) if l.width() == r.width() => match relation {
                 LeafRelation::Ordinary => l.numeric_equal(*r),
@@ -511,14 +513,14 @@ fn map_entry_matches_funded<'a, E>(
     let right_order = sort(right, funding)?;
     let mut matches = Vec::new();
     for (l, r) in left_order.iter().copied().zip(right_order.iter().copied()) {
-        funding.work(1)?;
+        funding.poll()?;
         let left_entry = &left[l];
         let right_entry = &right[r];
         let order = match (&left_entry.0, &right_entry.0, relation) {
             (Value::Float(l), Value::Float(r), LeafRelation::Ordinary)
                 if l.width() == r.width() =>
             {
-                funding.work(1)?;
+                funding.poll()?;
                 Some(if l.numeric_equal(*r) {
                     Ordering::Equal
                 } else {

@@ -98,7 +98,7 @@ trait Workspace<E> {
     fn set_scalar(&mut self, index: usize, scalar: u32);
     fn set_class(&mut self, index: usize, class: u8);
     fn push(&mut self, scalar: u32, class: u8) -> Result<(), NormalizeFailure<E>>;
-    fn work(&mut self, units: u64) -> Result<(), NormalizeFailure<E>>;
+    fn poll(&mut self) -> Result<(), NormalizeFailure<E>>;
 }
 
 struct FixedWorkspace<'a, const D: usize> {
@@ -146,7 +146,7 @@ impl<E, const D: usize> Workspace<E> for FixedWorkspace<'_, D> {
         Ok(())
     }
 
-    fn work(&mut self, _: u64) -> Result<(), NormalizeFailure<E>> {
+    fn poll(&mut self) -> Result<(), NormalizeFailure<E>> {
         Ok(())
     }
 }
@@ -232,8 +232,8 @@ impl<E> Workspace<E> for FundedWorkspace<'_, '_, E> {
         Ok(())
     }
 
-    fn work(&mut self, units: u64) -> Result<(), NormalizeFailure<E>> {
-        self.funding.work(units).map_err(NormalizeFailure::Funding)
+    fn poll(&mut self) -> Result<(), NormalizeFailure<E>> {
+        self.funding.poll().map_err(NormalizeFailure::Funding)
     }
 }
 
@@ -454,7 +454,7 @@ where
     entry!(DECODE);
     for _slot in 0..input.loop_bound() {
         trip!(DECODE);
-        workspace.work(1)?;
+        workspace.poll()?;
         let Some(scalar) = input.next_scalar().map_err(NormalizeFailure::Refusal)? else {
             if input.stop_after_none() {
                 break;
@@ -530,18 +530,18 @@ fn push_decomposed<E, W: Workspace<E>>(
     scalar: u32,
     workspace: &mut W,
 ) -> Result<(), NormalizeFailure<E>> {
-    workspace.work(1)?;
+    workspace.poll()?;
     let offset = scalar.wrapping_sub(HANGUL_SYLLABLE_BASE);
     if offset < HANGUL_SYLLABLE_COUNT {
         let lead = HANGUL_LEAD_BASE + offset / HANGUL_VOWEL_TRAIL;
         let vowel = HANGUL_VOWEL_BASE + (offset % HANGUL_VOWEL_TRAIL) / HANGUL_TRAIL_COUNT;
         let trail = HANGUL_TRAIL_BASE + offset % HANGUL_TRAIL_COUNT;
-        workspace.work(1)?;
+        workspace.poll()?;
         workspace.push(lead, 0)?;
-        workspace.work(1)?;
+        workspace.poll()?;
         workspace.push(vowel, 0)?;
         if trail != HANGUL_TRAIL_BASE {
-            workspace.work(1)?;
+            workspace.poll()?;
             workspace.push(trail, 0)?;
         }
         return Ok(());
@@ -558,7 +558,7 @@ fn push_decomposed<E, W: Workspace<E>>(
     for k in 0..workspace.loop_bound(width) {
         trip!(COPY);
         if k < width {
-            workspace.work(1)?;
+            workspace.poll()?;
             let (member, class) = if from_compatibility {
                 (
                     tables::COMPAT_POOL[start + k],
@@ -603,7 +603,7 @@ fn search_canon<E, W: Workspace<E>>(
     for _step in 0..CANON_STEPS {
         trip!(CANON_SEARCH);
         if low < high {
-            workspace.work(1)?;
+            workspace.poll()?;
             let middle = (low + high) / 2;
             if tables::CANON_KEYS[middle] < scalar {
                 low = middle + 1;
@@ -612,7 +612,7 @@ fn search_canon<E, W: Workspace<E>>(
             }
         }
     }
-    workspace.work(1)?;
+    workspace.poll()?;
     if low < tables::CANON_COUNT && tables::CANON_KEYS[low] == scalar {
         Ok((
             usize::from(tables::CANON_START[low]),
@@ -634,7 +634,7 @@ fn search_compat<E, W: Workspace<E>>(
     for _step in 0..COMPAT_STEPS {
         trip!(COMPAT_SEARCH);
         if low < high {
-            workspace.work(1)?;
+            workspace.poll()?;
             let middle = (low + high) / 2;
             if tables::COMPAT_KEYS[middle] < scalar {
                 low = middle + 1;
@@ -643,7 +643,7 @@ fn search_compat<E, W: Workspace<E>>(
             }
         }
     }
-    workspace.work(1)?;
+    workspace.poll()?;
     if low < tables::COMPAT_COUNT && tables::COMPAT_KEYS[low] == scalar {
         Ok((
             usize::from(tables::COMPAT_START[low]),
@@ -663,7 +663,7 @@ fn class_of<E, W: Workspace<E>>(scalar: u32, workspace: &mut W) -> Result<u8, No
     for _step in 0..CCC_STEPS {
         trip!(CCC_SEARCH);
         if low < high {
-            workspace.work(1)?;
+            workspace.poll()?;
             let middle = (low + high) / 2;
             if tables::CCC_START[middle] <= scalar {
                 low = middle + 1;
@@ -672,7 +672,7 @@ fn class_of<E, W: Workspace<E>>(scalar: u32, workspace: &mut W) -> Result<u8, No
             }
         }
     }
-    workspace.work(1)?;
+    workspace.poll()?;
     if low > 0 && scalar <= tables::CCC_END[low - 1] {
         Ok(tables::CCC_CLASS[low - 1])
     } else {
@@ -689,11 +689,11 @@ fn reorder<E, W: Workspace<E>>(count: usize, workspace: &mut W) -> Result<(), No
         for index in 0..workspace.loop_bound(count) {
             trip!(SORT_INNER);
             if index >= 1 && index < count {
-                workspace.work(1)?;
+                workspace.poll()?;
                 let before = workspace.class(index - 1);
                 let after = workspace.class(index);
                 if after != 0 && before > after {
-                    workspace.work(1)?;
+                    workspace.poll()?;
                     let before_scalar = workspace.scalar(index - 1);
                     let after_scalar = workspace.scalar(index);
                     workspace.set_class(index - 1, after);
@@ -723,17 +723,17 @@ fn recompose<E, W: Workspace<E>>(
             let scalar = workspace.scalar(index);
             let class = workspace.class(index);
             let mut merged = false;
-            workspace.work(1)?;
+            workspace.poll()?;
             if has_starter && (written == starter + 1 || last_class < class) {
                 if let Some(composite) = compose_pair(workspace.scalar(starter), scalar, workspace)?
                 {
-                    workspace.work(1)?;
+                    workspace.poll()?;
                     workspace.set_scalar(starter, composite);
                     merged = true;
                 }
             }
             if !merged {
-                workspace.work(1)?;
+                workspace.poll()?;
                 workspace.set_scalar(written, scalar);
                 workspace.set_class(written, class);
                 if class == 0 {
@@ -757,14 +757,14 @@ fn compose_pair<E, W: Workspace<E>>(
     second: u32,
     workspace: &mut W,
 ) -> Result<Option<u32>, NormalizeFailure<E>> {
-    workspace.work(1)?;
+    workspace.poll()?;
     let lead = first.wrapping_sub(HANGUL_LEAD_BASE);
     let vowel = second.wrapping_sub(HANGUL_VOWEL_BASE);
     if lead < HANGUL_LEAD_COUNT && vowel < HANGUL_VOWEL_COUNT {
         let index = lead * HANGUL_VOWEL_COUNT + vowel;
         return Ok(Some(HANGUL_SYLLABLE_BASE + index * HANGUL_TRAIL_COUNT));
     }
-    workspace.work(1)?;
+    workspace.poll()?;
     let syllable = first.wrapping_sub(HANGUL_SYLLABLE_BASE);
     let trail = second.wrapping_sub(HANGUL_TRAIL_BASE);
     if syllable < HANGUL_SYLLABLE_COUNT
@@ -780,7 +780,7 @@ fn compose_pair<E, W: Workspace<E>>(
     for _step in 0..COMPOSE_STEPS {
         trip!(COMPOSE_SEARCH);
         if low < high {
-            workspace.work(1)?;
+            workspace.poll()?;
             let middle = (low + high) / 2;
             let left = tables::COMPOSE_LEFT[middle];
             if left < first || (left == first && tables::COMPOSE_RIGHT[middle] < second) {
@@ -790,7 +790,7 @@ fn compose_pair<E, W: Workspace<E>>(
             }
         }
     }
-    workspace.work(1)?;
+    workspace.poll()?;
     if low < tables::COMPOSE_COUNT
         && tables::COMPOSE_LEFT[low] == first
         && tables::COMPOSE_RIGHT[low] == second

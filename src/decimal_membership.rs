@@ -147,7 +147,7 @@ struct Funded<'a, 'p, E>(&'a mut Funding<'p, E>);
 impl<E> Control for Funded<'_, '_, E> {
     type Error = ValueFundingError<E>;
     fn work(&mut self) -> Result<(), Self::Error> {
-        self.0.work(1)
+        self.0.poll()
     }
     fn before_reserve(&mut self, bytes: usize) -> Result<(), Self::Error> {
         self.0.block(bytes)
@@ -273,7 +273,7 @@ pub(crate) fn compare_shifted_funded<E>(
     endpoint: &Integer,
     funding: &mut Funding<'_, E>,
 ) -> Result<Ordering, ValueFundingError<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     let magnitude_bits = coefficient.magnitude_bits().max(endpoint.magnitude_bits());
     Comparison {
         scratch: Vec::new_in(Global),

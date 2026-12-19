@@ -63,7 +63,7 @@ pub(crate) fn retype<E>(
 }
 
 pub(crate) trait CopyControl<E> {
-    fn work(&mut self, units: u64) -> Result<(), IdentityCopyError<E>>;
+    fn poll(&mut self) -> Result<(), IdentityCopyError<E>>;
     fn block(&mut self, bytes: usize) -> Result<(), IdentityCopyError<E>>;
     #[implements("FR-418-AC-11", "FR-418-AC-13")]
     fn initialize_payload(
@@ -84,7 +84,7 @@ pub(crate) struct LegacyCopy<'a, E> {
 
 impl<E> CopyControl<E> for LegacyCopy<'_, E> {
     #[implements("FR-418-AC-2", "FR-418-AC-6")]
-    fn work(&mut self, _: u64) -> Result<(), IdentityCopyError<E>> {
+    fn poll(&mut self) -> Result<(), IdentityCopyError<E>> {
         Ok(())
     }
 
@@ -112,8 +112,8 @@ impl<E> CopyControl<E> for crate::value_funding::Funding<'_, E> {
         self.initialize_payload(retention, bytes)
     }
     #[implements("FR-418-AC-2", "FR-418-AC-6")]
-    fn work(&mut self, units: u64) -> Result<(), IdentityCopyError<E>> {
-        self.work(units)
+    fn poll(&mut self) -> Result<(), IdentityCopyError<E>> {
+        self.poll()
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
@@ -152,7 +152,7 @@ pub(crate) fn copy_text_controlled<E>(
         copy.try_reserve_exact(text.len())
             .map_err(|_| IdentityCopyError::Allocation { requested })?;
         for scalar in text.chars() {
-            control.work(crate::length_amount(scalar.len_utf8()))?;
+            control.poll()?;
             copy.push(scalar);
             control.wrote();
         }

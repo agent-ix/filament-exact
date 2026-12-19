@@ -133,7 +133,7 @@ impl Timestamp {
         let mut magnitude = self.0.unsigned_abs();
         let mut start = bytes.len();
         loop {
-            funding.work(1)?;
+            funding.poll()?;
             start -= 1;
             bytes[start] = b'0' + (magnitude % 10) as u8;
             magnitude /= 10;
@@ -142,7 +142,7 @@ impl Timestamp {
             }
         }
         if self.0 < 0 {
-            funding.work(1)?;
+            funding.poll()?;
             start -= 1;
             bytes[start] = b'-';
         }

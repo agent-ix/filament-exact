@@ -454,7 +454,7 @@ impl<'a> CompareCursor<'a> {
         &mut self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Option<(ComparePart<'a>, Option<&'a NodeKey>)>, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         if let Some(child) = self.pending_child.take() {
             if self.frames.is_full() {
                 return Ok(None);
@@ -467,7 +467,7 @@ impl<'a> CompareCursor<'a> {
         }
 
         loop {
-            funding.work(1)?;
+            funding.poll()?;
             let Some(frame) = self.frames.last_mut() else {
                 return Ok(Some((ComparePart::Done, None)));
             };
@@ -547,14 +547,14 @@ fn compare_part_at<'a, E>(
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<ComparePart<'a>, crate::ValueFundingError<E>> {
     loop {
-        funding.work(1)?;
+        funding.poll()?;
         if index == 0 {
             return Ok(ComparePart::Package(&node.inner.package));
         }
         index -= 1;
         let mut descended = false;
         for segment in &node.inner.path {
-            funding.work(1)?;
+            funding.poll()?;
             match segment {
                 FlatSegment::Text(text) => {
                     if index == 0 {
@@ -606,7 +606,7 @@ fn largest_matching_child_funded<'a, E>(
     for (index, (left_segment, right_segment)) in
         left.inner.path.iter().zip(&right.inner.path).enumerate()
     {
-        funding.work(1)?;
+        funding.poll()?;
         if let (FlatSegment::Node(left_child), FlatSegment::Node(right_child)) =
             (left_segment, right_segment)
         {
@@ -628,7 +628,7 @@ fn compare_indexed_funded<E>(
     right: &NodeKey,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Ordering, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     if Arc::ptr_eq(&left.inner, &right.inner) {
         return Ok(Ordering::Equal);
     }
@@ -653,7 +653,7 @@ fn compare_parts<E>(
     b: &ComparePart<'_>,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Ordering, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     match (a, b) {
         (ComparePart::Package(a), ComparePart::Package(b))
         | (ComparePart::Text(a), ComparePart::Text(b)) => funding.bytes(a.as_bytes(), b.as_bytes()),
@@ -689,9 +689,9 @@ fn path_segments_order<E>(
     right: &[FlatSegment],
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Ordering, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     for (left_segment, right_segment) in left.iter().zip(right) {
-        funding.work(1)?;
+        funding.poll()?;
         let order = match (left_segment, right_segment) {
             (FlatSegment::Text(a), FlatSegment::Text(b)) => {
                 funding.bytes(a.as_bytes(), b.as_bytes())?
@@ -846,7 +846,7 @@ fn compare_structural_descent_funded<E>(
     use_equal_cache: bool,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Ordering, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     if Arc::ptr_eq(&self_key.inner, &other.inner) {
         return Ok(Ordering::Equal);
     }
@@ -857,7 +857,7 @@ fn compare_structural_descent_funded<E>(
     let mut right = other;
     let mut deferred_order = Ordering::Equal;
     loop {
-        funding.work(1)?;
+        funding.poll()?;
         if use_equal_cache && left.inner.is_cached_equal(&right.inner) {
             return Ok(deferred_order);
         }

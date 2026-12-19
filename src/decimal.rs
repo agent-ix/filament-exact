@@ -38,7 +38,7 @@ use alloc::boxed::Box;
 use core::cmp::Ordering;
 use ix_trace_rs::implements;
 
-use crate::bounds::{length_amount, SizeChecks, LimitKind, Bounds};
+use crate::bounds::{SizeChecks, LimitKind, Bounds};
 use crate::comparison::{IllTyped, IllTypedCause};
 use crate::integer::{Integer, IntegerDecimalBudget, IntegerReserveError, NonZeroInteger};
 use crate::outcome::{InexactTarget, Outcome, Refusal, Stop, Undefined};
@@ -126,7 +126,7 @@ impl DecimalRepresentation {
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         if self.coefficient.is_zero() {
             return Ok(Self::new(Integer::zero(), 0));
         }
@@ -135,9 +135,9 @@ impl DecimalRepresentation {
         let mut coefficient = funding.copy_integer(&self.coefficient)?;
         let mut scale = self.scale;
         while scale > 0 {
-            funding.work(1)?;
+            funding.poll()?;
             let (quotient, remainder) = funding.divide_floor(&coefficient, divisor)?;
-            funding.work(1)?;
+            funding.poll()?;
             if !remainder.is_zero() {
                 break;
             }
@@ -258,7 +258,7 @@ impl Decimal {
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
-        budget.work(1).map_err(|_| IntegerReserveError::Denied)?;
+        budget.poll().map_err(|_| IntegerReserveError::Denied)?;
         Ok(Self {
             representation: DecimalRepresentation {
                 coefficient: self
@@ -302,7 +302,7 @@ impl Decimal {
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Ordering, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         if self.representation.scale == other.representation.scale {
             return coefficient_order(
                 self.representation.coefficient(),
@@ -342,7 +342,7 @@ impl Decimal {
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<bool, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         if self.normalized.scale != other.normalized.scale {
             return Ok(false);
         }
@@ -432,7 +432,7 @@ impl ExactLossValue {
         ten_exponent: u64,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         if value.is_zero() {
             return Ok(Self {
                 numerator: Integer::zero(),
@@ -585,7 +585,7 @@ impl DecimalType {
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         Ok(Self {
             lower: funding.copy_integer(&self.lower)?,
             upper: funding.copy_integer(&self.upper)?,
@@ -658,18 +658,18 @@ impl DecimalType {
         let malformed = IllTyped {
             cause: IllTypedCause::MalformedDecimalType,
         };
-        funding.work(1)?;
+        funding.poll()?;
         let Ok(max_scale) = u32::try_from(max_scale) else {
             return Ok(Err(malformed));
         };
-        funding.work(1)?;
+        funding.poll()?;
         let Ok(min_scale) = u32::try_from(min_scale) else {
             return Ok(Err(malformed));
         };
         if lower.compare_funded(&upper, funding)?.is_gt() {
             return Ok(Err(malformed));
         }
-        funding.work(1)?;
+        funding.poll()?;
         if min_scale > max_scale {
             return Ok(Err(malformed));
         }
@@ -905,7 +905,7 @@ impl Plan<'_> {
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<(Integer, Integer), crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         let one = Integer::one();
         Ok(match self {
             Self::Combine {
@@ -957,7 +957,7 @@ impl Plan<'_> {
         self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Intermediate, crate::scalar_funding::Failure<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         Ok(match self {
             Self::Combine {
                 combine,
@@ -1060,7 +1060,7 @@ fn admit_operands<E>(
     let mut input_bits = 0;
     let mut input_digits = 0;
     for value in inputs {
-        funding.work(1)?;
+        funding.poll()?;
         let bits = value.coefficient().magnitude_bits();
         bounds.check(LimitKind::IntegerBits, bits)?;
         input_bits = input_bits.max(bits);
@@ -1237,7 +1237,7 @@ impl DecimalType {
         let placing = if let Some(coefficient) = exact {
             Placing::Placed(coefficient)
         } else {
-            funding.work(1)?;
+            funding.poll()?;
             if self.rounding == RoundingMode::Exact {
                 return Ok(Err(self.inexact_funded(funding)?));
             }
@@ -1339,7 +1339,7 @@ impl Placement {
         self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Result<Placed, Refusal>, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         let value = match self.placing {
             Placing::Placed(value) => value,
             Placing::Deferred(value) => {
@@ -1444,13 +1444,13 @@ fn exact_coefficient_funded<E>(
     let mut remaining = funding.copy_integer(value.denominator())?;
     let mut counts = [0_u64; 2];
     for (count, prime) in counts.iter_mut().zip([2_i64, 5]) {
-        funding.work(1)?;
+        funding.poll()?;
         let prime = Integer::from(prime);
         let divisor = NonZeroInteger::from_proven_nonzero(&prime);
         loop {
-            funding.work(1)?;
+            funding.poll()?;
             let (quotient, remainder) = funding.divide_floor(&remaining, divisor)?;
-            funding.work(1)?;
+            funding.poll()?;
             if !remainder.is_zero() {
                 break;
             }
@@ -1465,7 +1465,7 @@ fn exact_coefficient_funded<E>(
     if remaining.compare_funded(&Integer::one(), funding)?.is_ne() {
         return Ok(None);
     }
-    funding.work(1)?;
+    funding.poll()?;
     let scale = counts[0].max(counts[1]);
     let Ok(scale) = u32::try_from(scale) else {
         return Ok(None);
@@ -1511,7 +1511,7 @@ impl Coefficient {
         target: &DecimalType,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<SizeChecks, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         let lift = self.lift(target);
         Ok(SizeChecks::new()
             .size(LimitKind::ScaleExpansion, lift)
@@ -1530,7 +1530,7 @@ impl Coefficient {
         // Normalizing trailing zeros and lifting back to this fixed scale
         // restores the original coefficient. A scale interval can instead
         // admit a shorter representation, so it still needs normalization.
-        funding.work(1)?;
+        funding.poll()?;
         if self.scale == target.max_scale && target.min_scale == target.max_scale {
             return if fixed_range(&self.coefficient, target.lower(), target.upper(), funding)? {
                 Ok(Ok(()))
@@ -1556,7 +1556,7 @@ impl Coefficient {
         target: &DecimalType,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<DecimalResult, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         let representation = if self.scale == target.max_scale {
             self.unshifted_representation(funding)?
         } else {
@@ -1639,7 +1639,7 @@ fn in_target_units_funded<E>(
     target_scale: u32,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<TargetUnits, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     let (value, scale) = match intermediate {
         Intermediate::Quotient(quotient) if quotient.is_integer() => {
             return Ok(TargetUnits::Exact {
@@ -1671,7 +1671,7 @@ fn reduce_scale_funded<E>(
     target_scale: u32,
     funding: &mut Funding<'_, E>,
 ) -> Result<TargetUnits, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     if value.is_zero() {
         return Ok(TargetUnits::Exact {
             coefficient: Integer::zero(),
@@ -1689,7 +1689,7 @@ fn reduce_scale_funded<E>(
     let divisor = NonZeroInteger::from_proven_nonzero(&power);
     let (quotient, remainder) =
         crate::division::DivisionProfile::Truncating.apply_funded(value, divisor, funding)?;
-    funding.work(1)?;
+    funding.poll()?;
     if remainder.is_zero() {
         Ok(TargetUnits::Exact {
             coefficient: quotient,
@@ -1707,7 +1707,7 @@ fn expand_one_funded<E>(
     (coefficient, shift): Shifted<'_>,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Integer, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     if shift == 0 {
         funding.copy_integer(coefficient)
     } else {
@@ -1769,7 +1769,7 @@ pub(crate) fn sbits_funded<E>(
     shift: u64,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Integer, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     let bits = funding.integer_units(coefficient.magnitude_bits())?;
     if shift == 0 {
         Ok(bits)
@@ -1830,7 +1830,7 @@ fn round_funded<E>(
     let divisor = NonZeroInteger::from_proven_nonzero(value.denominator());
     let (floor, remainder) = funding.divide_floor(value.numerator(), divisor)?;
     let ceiling = funding.add(&floor, &Integer::one())?;
-    funding.work(1)?;
+    funding.poll()?;
     let negative = value.numerator().is_negative();
     match mode {
         RoundingMode::Exact => Ok(None),
@@ -1844,7 +1844,7 @@ fn round_funded<E>(
                 Ordering::Less => true,
                 Ordering::Greater => false,
                 Ordering::Equal => {
-                    funding.work(1)?;
+                    funding.poll()?;
                     if mode == RoundingMode::NearestEven {
                         floor.is_even()
                     } else {

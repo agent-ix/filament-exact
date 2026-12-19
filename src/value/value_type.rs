@@ -105,7 +105,7 @@ impl ValueType {
         other: &Self,
         funding: &mut Funding<'_, E>,
     ) -> Result<bool, ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         Ok(match (self, other) {
             (Self::Boolean, Self::Boolean)
             | (Self::Integer, Self::Integer)
@@ -240,7 +240,7 @@ impl ValueType {
         &self,
         funding: &mut Funding<'_, E>,
     ) -> Result<Self, ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         Ok(match self {
             Self::Boolean => Self::Boolean,
             Self::Integer => Self::Integer,

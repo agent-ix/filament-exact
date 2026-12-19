@@ -206,7 +206,7 @@ impl UnionValue {
     ) -> Result<Value, crate::ValueFundingError<E>> {
         let mut occ = funding.integer_units(1)?;
         for value in &payload {
-            funding.work(1)?;
+            funding.poll()?;
             let child = value.occ_funded(funding)?;
             occ = funding.add(&occ, &child)?;
         }
@@ -304,12 +304,12 @@ fn union_funded<E>(
     payload: Vec<Value>,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Result<Value, ConstructionRefusal>, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     if let Err(error) = check_union_arity(shape, payload.len()) {
         return Ok(Err(error));
     }
     for (position, (value_type, value)) in shape.iter().zip(&payload).enumerate() {
-        funding.work(1)?;
+        funding.poll()?;
         if !value_type.admits_funded(value, funding)? {
             return Ok(refuse(
                 Component::Position(position),
@@ -389,10 +389,10 @@ impl EnumShape {
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         let mut variants = funding.vector(crate::ValueRetention::Kept, self.variants.len())?;
         for variant in &self.variants {
-            funding.work(1)?;
+            funding.poll()?;
             variants.push(variant.copy_funded(funding)?);
         }
         Ok(Self {
@@ -407,13 +407,13 @@ impl EnumShape {
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         let order = self.ordered.cmp(&other.ordered);
         if order.is_ne() {
             return Ok(order);
         }
         for (left, right) in self.variants.iter().zip(&other.variants) {
-            funding.work(1)?;
+            funding.poll()?;
             let order = left.compare_funded(right, funding)?;
             if order.is_ne() {
                 return Ok(order);
@@ -677,7 +677,7 @@ impl ValueType {
         let mut tasks = Vec::new();
         funding.push(&mut tasks, Task::Value(self, value))?;
         while !tasks.is_empty() {
-            funding.work(1)?;
+            funding.poll()?;
             match tasks.pop() {
                 Some(Task::Value(declared, value)) => {
                     if let (Self::Map(declared), Value::Map(map)) = (declared, value) {
@@ -734,7 +734,7 @@ impl ValueType {
         value: &Value,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<bool, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         Ok(match (self, value) {
             (Self::Boolean, Value::Boolean(_)) | (Self::Integer, Value::Integer(_)) => true,
             (Self::Int(interval), Value::Integer(integer)) => {
@@ -761,7 +761,7 @@ impl ValueType {
             (Self::Enum(shape), Value::Enum(member)) => {
                 let mut rank = None;
                 for (at, variant) in shape.variants().enumerate() {
-                    funding.work(1)?;
+                    funding.poll()?;
                     if variant.equal_funded(member.variant(), funding)? {
                         rank = Some(
                             u32::try_from(at)
@@ -794,7 +794,7 @@ impl ValueType {
                 } else {
                     let mut valid = true;
                     for element in collection.elements() {
-                        funding.work(1)?;
+                        funding.poll()?;
                         if matches!(element, Value::UnavailableSequenceOccurrence) {
                             valid = false;
                             break;
@@ -948,7 +948,7 @@ impl Value {
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         Ok(match self {
             Self::UnavailableSequenceOccurrence => Self::UnavailableSequenceOccurrence,
             Self::Boolean(value) => Self::Boolean(*value),
@@ -965,7 +965,7 @@ impl Value {
             )?),
             Self::Bytes(value) => {
                 let mut copied = funding.vector(crate::ValueRetention::Kept, value.len())?;
-                funding.work(crate::length_amount(value.len()))?;
+                funding.poll()?;
                 copied.extend_from_slice(value);
                 Self::Bytes(copied)
             }
@@ -1058,7 +1058,7 @@ impl Value {
         let mut pending = crate::value_funding::Worklist::new();
         funding.push_pending(&mut pending, Task::Value(self))?;
         while let Some(task) = pending.pop() {
-            funding.work(1)?;
+            funding.poll()?;
             let mut previous_bytes = bytes;
             if matches!(task, Task::Type(_)) {
                 funding.grow_workspace(&mut payload, core::mem::size_of::<ValueType>())?;
@@ -1195,7 +1195,7 @@ impl Value {
                         funding.grow_workspace(&mut payload, variant_bytes)?;
                         previous_bytes = previous_bytes.saturating_add(variant_bytes);
                         for variant in shape.variants() {
-                            funding.work(1)?;
+                            funding.poll()?;
                             bytes = bytes.saturating_add(variant.retained_bytes());
                         }
                     }
@@ -1255,7 +1255,7 @@ impl Value {
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Integer, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+        funding.poll()?;
         Ok(match self {
             Self::Option(option) => funding.copy_integer(&option.occ)?,
             Self::Composite(composite) => funding.copy_integer(&composite.occ)?,
@@ -1365,7 +1365,7 @@ pub(crate) fn value_arc_funded<T: FramedValue, E>(
     let layout = value_arc_layout::<T>().map_err(|_| crate::IdentityCopyError::Capacity {
         requested: usize::MAX,
     })?;
-    funding.work(1)?;
+    funding.poll()?;
     // This newly created metadata frame owns no input payload. Moving the node
     // and its existing fields into the shared block does not initialize them again.
     funding.initialize_payload(
@@ -1377,7 +1377,7 @@ pub(crate) fn value_arc_funded<T: FramedValue, E>(
         next: None,
     })?;
     *value.frame() = Some(frame);
-    funding.work(1)?;
+    funding.poll()?;
     funding.block(layout.size())?;
     ValueArc::try_new(value).map_err(|_| crate::IdentityCopyError::Allocation {
         requested: layout.size(),
@@ -2077,7 +2077,7 @@ fn tuple_funded<E>(
     positions: Vec<Value>,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Result<Value, ConstructionRefusal>, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+    funding.poll()?;
     if shape.len() != positions.len() {
         return Ok(refuse(
             Component::Value,
@@ -2088,7 +2088,7 @@ fn tuple_funded<E>(
         ));
     }
     for (position, (value_type, value)) in shape.iter().zip(&positions).enumerate() {
-        funding.work(1)?;
+        funding.poll()?;
         if !value_type.admits_funded(value, funding)? {
             return Ok(refuse(
                 Component::Position(position),
@@ -2098,7 +2098,7 @@ fn tuple_funded<E>(
     }
     let mut slots = funding.vector::<FieldValue>(crate::ValueRetention::Kept, positions.len())?;
     for value in positions {
-        funding.work(1)?;
+        funding.poll()?;
         slots.push(FieldValue::Present(value));
     }
     composite_funded(declaration, slots, funding).map(Ok)
@@ -2349,14 +2349,14 @@ fn match_members_funded<T, E>(
     let mut by_member =
         funding.vector::<Option<T>>(crate::ValueRetention::Temporary, declared.len())?;
     for _ in declared {
-        funding.work(1)?;
+        funding.poll()?;
         by_member.push(None);
     }
     for (member, entry) in supplied {
-        funding.work(1)?;
+        funding.poll()?;
         let mut position = None;
         for (index, field) in declared.iter().enumerate() {
-            funding.work(1)?;
+            funding.poll()?;
             if field.member.same_funded(&member, funding)? {
                 position = Some(index);
                 break;
@@ -2368,7 +2368,7 @@ fn match_members_funded<T, E>(
                 ConstructionCause::UndeclaredField,
             ));
         };
-        funding.work(1)?;
+        funding.poll()?;
         if by_member[index].is_some() {
             return Ok(refuse(
                 Component::Field(member),
@@ -2401,7 +2401,7 @@ fn fill_slots_funded<E>(
     };
     let mut slots = funding.vector::<FieldValue>(crate::ValueRetention::Kept, declared.len())?;
     for (index, field) in declared.iter().enumerate() {
-        funding.work(1)?;
+        funding.poll()?;
         let slot = by_member
             .get_mut(index)
             .and_then(Option::take)
@@ -2437,7 +2437,7 @@ fn slots_occ_funded<E>(
 ) -> Result<Integer, crate::ValueFundingError<E>> {
     let mut occ = funding.integer_units(1)?;
     for slot in slots {
-        funding.work(1)?;
+        funding.poll()?;
         if let FieldValue::Present(value) = slot {
             let child = value.occ_funded(funding)?;
             occ = funding.add(&occ, &child)?;
