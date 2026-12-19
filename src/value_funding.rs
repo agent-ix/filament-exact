@@ -71,6 +71,20 @@ pub(crate) struct Funding<'a, E> {
     policy: &'a mut dyn FnMut(ValueFundingRequest) -> Result<(), E>,
     pub(crate) native: fn(usize) -> bool,
     cancel: Option<crate::Cancel>,
+    storage: Option<crate::StorageBudget>,
+}
+
+pub(crate) struct SortedIndices {
+    indices: Vec<usize>,
+    _lease: Option<crate::StorageLease>,
+}
+
+impl core::ops::Deref for SortedIndices {
+    type Target = [usize];
+
+    fn deref(&self) -> &Self::Target {
+        &self.indices
+    }
 }
 
 impl<'a, E> Funding<'a, E> {
@@ -79,11 +93,35 @@ impl<'a, E> Funding<'a, E> {
             policy,
             native: |_| true,
             cancel: None,
+            storage: None,
         }
     }
 
     pub(crate) fn observe(&mut self, cancel: crate::Cancel) {
         self.cancel = Some(cancel);
+    }
+
+    pub(crate) fn storage(&mut self, storage: &crate::StorageBudget) {
+        self.storage = Some(storage.clone());
+    }
+
+    pub(crate) fn workspace(
+        &self,
+        count: usize,
+        bytes_per_item: usize,
+    ) -> Result<Option<crate::StorageLease>, ValueFundingError<E>> {
+        let bytes = count.checked_mul(bytes_per_item).ok_or(IdentityCopyError::Capacity {
+            requested: usize::MAX,
+        })?;
+        let Some(storage) = &self.storage else {
+            return Ok(None);
+        };
+        let bytes = u64::try_from(bytes).map_err(|_| IdentityCopyError::Capacity { requested: bytes })?;
+        storage.reserve(bytes).map(Some).map_err(|stop| match stop {
+            crate::Stop::Physical(cause) => IdentityCopyError::Storage(cause),
+            crate::Stop::ValueLimit { .. } | crate::Stop::Cancelled { .. } | crate::Stop::Semantic(_) =>
+                unreachable!("storage budget returns only a physical stop"),
+        })
     }
 
     #[implements("FR-418-AC-11", "FR-418-AC-13")]
@@ -258,7 +296,7 @@ impl<'a, E> Funding<'a, E> {
             funding: self,
             failure: None,
         };
-        let result = value.try_clone_with_budget(&mut adapter);
+        let result = value.copy_reserved(&mut adapter);
         adapter.finish(result)
     }
 
@@ -380,12 +418,14 @@ impl<'a, E> Funding<'a, E> {
         &mut self,
         count: usize,
         mut compare: impl FnMut(usize, usize, &mut Self) -> Result<Ordering, F>,
-    ) -> Result<Vec<usize>, F>
+    ) -> Result<SortedIndices, F>
     where
         F: From<ValueFundingError<E>>,
     {
-        let mut source = Vec::new();
-        let mut output = Vec::new();
+        let source_lease = self.workspace(count, core::mem::size_of::<usize>())?;
+        let _output_lease = self.workspace(count, core::mem::size_of::<usize>())?;
+        let mut source = self.vector(ValueRetention::Temporary, count)?;
+        let mut output = self.vector(ValueRetention::Temporary, count)?;
         for index in 0..count {
             self.push(&mut source, index)?;
             self.push(&mut output, 0)?;
@@ -417,7 +457,7 @@ impl<'a, E> Funding<'a, E> {
             core::mem::swap(&mut source, &mut output);
             width = width.saturating_mul(2);
         }
-        Ok(source)
+        Ok(SortedIndices { indices: source, _lease: source_lease })
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
@@ -496,12 +536,25 @@ pub(crate) fn permitting<T>(
         Ok(value) => value,
         Err(IdentityCopyError::Policy(never)) => match never {},
         Err(IdentityCopyError::Cancelled(_)) => unreachable!("unbounded copy has no cancel handle"),
+        Err(IdentityCopyError::Storage(_)) => unreachable!("unbounded copy has no storage budget"),
         Err(
             IdentityCopyError::Allocation { requested } | IdentityCopyError::Capacity { requested },
         ) => {
             handle_alloc_error(Layout::from_size_align(requested, 1).unwrap_or(Layout::new::<u8>()))
         }
     }
+}
+
+pub(crate) fn bounded<T>(
+    bounds: &crate::Bounds,
+    storage: &crate::StorageBudget,
+    operation: impl FnOnce(&mut Funding<'_, Infallible>) -> Result<T, ValueFundingError<Infallible>>,
+) -> T {
+    permitting(|funding| {
+        funding.observe(bounds.cancel().clone());
+        funding.storage(storage);
+        operation(funding)
+    })
 }
 
 /// Adapter only for the existing storage-only numeric interface. It retains
@@ -555,6 +608,27 @@ impl<E> crate::IntegerDecimalBudget for NumericReservation<'_, '_, E> {
 }
 
 impl<E> crate::Reservation for NumericReservation<'_, '_, E> {
+    fn reserve_block(&mut self, bytes: usize) -> Result<Option<crate::StorageLease>, crate::ReservationDenied> {
+        let result = (|| {
+            self.funding.block(bytes)?;
+            let Some(storage) = &self.funding.storage else {
+                return Ok(None);
+            };
+            let requested = u64::try_from(bytes).map_err(|_| IdentityCopyError::Capacity { requested: bytes })?;
+            storage.reserve(requested).map(Some).map_err(|stop| match stop {
+                crate::Stop::Physical(cause) => IdentityCopyError::Storage(cause),
+                crate::Stop::ValueLimit { .. } | crate::Stop::Cancelled { .. } | crate::Stop::Semantic(_) =>
+                    unreachable!("storage budget returns only a physical stop"),
+            })
+        })();
+        match result {
+            Ok(lease) => Ok(lease),
+            Err(error) => {
+                self.failure = Some(error);
+                Err(crate::ReservationDenied)
+            }
+        }
+    }
     #[implements("FR-418-AC-11")]
     fn initialize_payload(
         &mut self,

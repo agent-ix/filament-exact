@@ -12,6 +12,8 @@ pub enum IdentityCopyError<PolicyRefusal> {
     Policy(PolicyRefusal),
     /// The operation observed cancellation.
     Cancelled(crate::CancelCause),
+    /// A live storage owner refused an allocation request.
+    Storage(crate::PhysicalStop),
     /// A representable native reservation was denied by the allocator.
     Allocation {
         /// The minimum additional payload bytes requested at that site.
@@ -54,6 +56,7 @@ pub(crate) fn retype<E>(
     match error {
         IdentityCopyError::Policy(never) => match never {},
         IdentityCopyError::Cancelled(cause) => IdentityCopyError::Cancelled(cause),
+        IdentityCopyError::Storage(cause) => IdentityCopyError::Storage(cause),
         IdentityCopyError::Allocation { requested } => IdentityCopyError::Allocation { requested },
         IdentityCopyError::Capacity { requested } => IdentityCopyError::Capacity { requested },
     }

@@ -732,6 +732,13 @@ fn binary_gcd_u128(
 }
 
 impl Integer {
+    pub(crate) fn copy_reserved(
+        &self,
+        reservation: &mut (impl Reservation + ?Sized),
+    ) -> Result<Self, IntegerReserveError> {
+        copy_reserved(self, reservation)
+    }
+
     /// `self^|exponent|` after checking semantic operands and the result's
     /// bit bracket. Sizing uses outward-rounded mantissas, not a full
     /// arbitrary-precision power of an unchecked exponent.
@@ -1507,10 +1514,6 @@ impl Integer {
 
     pub(super) fn abs_unlimited(&self) -> Self {
         infallible(self.abs_reserved(&mut Unlimited))
-    }
-
-    pub(super) fn pow_unlimited(&self, exponent: &Self) -> Self {
-        infallible(self.pow_reserved(exponent, &mut Unlimited))
     }
 
     pub(super) fn div_mod_floor_unlimited(&self, divisor: NonZeroInteger<'_>) -> (Self, Self) {

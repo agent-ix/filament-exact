@@ -374,6 +374,7 @@ fn same_unit(left: &Quantity, right: &Quantity) -> Result<(), IllTyped> {
 pub fn evaluate_quantity_arithmetic(
     operation: QuantityArithmetic<'_>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Result<Outcome<Quantity>, IllTyped> {
     let (left, right, add) = match operation {
         QuantityArithmetic::Add(left, right) => (left, right, true),
@@ -385,7 +386,7 @@ pub fn evaluate_quantity_arithmetic(
     } else {
         RationalArithmetic::Subtract(&left.magnitude, &right.magnitude)
     };
-    let outcome = evaluate_rational_arithmetic(arithmetic, None, bounds);
+    let outcome = evaluate_rational_arithmetic(arithmetic, None, bounds, storage);
     Ok(match outcome {
         Outcome::Completed(magnitude) => {
             match bounds.admit(SizeChecks::new()) {

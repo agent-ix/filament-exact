@@ -530,7 +530,7 @@ fn map_entry_matches_funded<'a, E>(
     let left_order = sort(left, funding)?;
     let right_order = sort(right, funding)?;
     let mut matches = Vec::new();
-    for (l, r) in left_order.into_iter().zip(right_order) {
+    for (l, r) in left_order.iter().copied().zip(right_order.iter().copied()) {
         funding.work(1)?;
         let left_entry = &left[l];
         let right_entry = &right[r];

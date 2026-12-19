@@ -246,7 +246,7 @@ pub use native_float::{
 #[doc(hidden)]
 pub use native_integer::{__fsl_truncating_pair, TRUNCATING_PAIR_SOURCE};
 pub use native_integer::{
-    admit_native_integer_schedule, evaluate_native_boolean_equality,
+    evaluate_native_boolean_equality,
     evaluate_native_integer_arithmetic, evaluate_native_integer_division,
     evaluate_native_integer_equality, evaluate_native_integer_modulo,
     evaluate_native_integer_multiply_i64, evaluate_native_integer_non_division,
@@ -254,7 +254,6 @@ pub use native_integer::{
     AdmittedNativeIntegerOperation, NativeInteger, NativeIntegerAdmissionError,
     NativeIntegerEndpoint, NativeIntegerInterval, NativeIntegerOperandPosition,
     NativeIntegerOperands, NativeIntegerOperation, NativeIntegerOperationKind, NativeIntegerPlan,
-    NativeIntegerSchedule,
 };
 pub use native_quantity::{NativeQuantity, NativeQuantityRefusal, QuantityBindings};
 pub use native_rational::{

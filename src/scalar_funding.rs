@@ -33,6 +33,9 @@ pub(crate) fn split<T, E>(
         Err(Failure::Funding(IdentityCopyError::Cancelled(cause))) => {
             Ok(Err(Stop::Cancelled { cause }))
         }
+        Err(Failure::Funding(IdentityCopyError::Storage(cause))) => {
+            Ok(Err(Stop::Physical(cause)))
+        }
         Err(Failure::Funding(IdentityCopyError::Allocation { requested })) => {
             Ok(Err(Stop::Physical(PhysicalStop::Allocation { requested_bytes: requested })))
         }

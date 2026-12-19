@@ -528,31 +528,17 @@ fn plan_division(
 
 /// The `integer-arithmetic.operands` and `integer-arithmetic.arithmetic`
 /// charges of one native operation, shared by every arithmetic entry and by
-/// [`admit_native_integer_schedule`].
+/// the corresponding checked arithmetic path.
 fn admit_arithmetic_prefix(
-    kind: NativeIntegerOperationKind,
+    _kind: NativeIntegerOperationKind,
     operands: NativeIntegerOperands,
     bounds: &Bounds,
 ) -> Result<(), Stop> {
-    let (left_bits, right_bits, count) = match operands {
-        NativeIntegerOperands::Binary { left, right } => (left.bits(), right.bits(), 2),
-        NativeIntegerOperands::Unary { operand } => (operand.bits(), 0, 1),
+    let bits = match operands {
+        NativeIntegerOperands::Binary { left, right } => left.bits().max(right.bits()),
+        NativeIntegerOperands::Unary { operand } => operand.bits(),
     };
-    bounds.admit(SizeChecks::two((LimitKind::IntegerBits, left_bits.max(right_bits)), (LimitKind::ValueOccurrences, count)))?;
-    let (first, second) = match kind {
-        NativeIntegerOperationKind::Add | NativeIntegerOperationKind::Subtract => {
-            (left_bits.max(right_bits), 1)
-        }
-        NativeIntegerOperationKind::Multiply => (left_bits, right_bits),
-        NativeIntegerOperationKind::Negate => (left_bits, 0),
-        // Division plans admission through `plan_division`, never this prefix.
-        NativeIntegerOperationKind::Divide | NativeIntegerOperationKind::Modulo => (0, 0),
-    };
-    // Native magnitudes are at most 128 bits, so every amount here is at
-    // most 256. Retain a units admission directly; no general Integer amount
-    // continuation is needed for this closed native domain.
-    bounds.admit(SizeChecks::one(LimitKind::IntegerBits, first + second))?;
-    Ok(())
+    bounds.admit(SizeChecks::two((LimitKind::IntegerBits, bits), (LimitKind::ValueOccurrences, 1)))
 }
 
 fn admit_arithmetic_retain(bounds: &Bounds) -> Result<(), Stop> {
@@ -572,6 +558,7 @@ fn finish_arithmetic(
         .ok_or(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
             cause: CheckedInvariantCause::NativeIntegerCapacityBreach,
         })))?;
+    bounds.check(LimitKind::IntegerBits, result.bits())?;
     if let Some(domain) = result_domain.filter(|domain| !domain.contains(result)) {
         return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::IntegerOutOfDomain {
             target: Box::new(domain.to_integer_interval()),
@@ -852,118 +839,6 @@ fn admit_equality_schedule(bounds: &Bounds) -> Result<(), Stop> {
     bounds.admit(SizeChecks::one(LimitKind::ValueOccurrences, 1))
 }
 
-/// One native operation whose complete success-path admission schedule is
-/// requested without computing a result.
-///
-/// Non-exhaustive: consumers must handle future variants.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum NativeIntegerSchedule {
-    /// Add, subtract, multiply, negate, divide or modulo an admitted operation.
-    Arithmetic(AdmittedNativeIntegerOperation),
-    /// The i64-wide multiply of [`evaluate_native_integer_multiply_i64`].
-    MultiplyI64 {
-        /// Left operand.
-        left: NativeInteger,
-        /// Right operand.
-        right: NativeInteger,
-    },
-    /// `div` or `rem` of [`evaluate_native_integer_division`].
-    Division {
-        /// Dividend.
-        dividend: NativeInteger,
-        /// Divisor.
-        divisor: NativeInteger,
-    },
-    /// `mod` of [`evaluate_native_integer_modulo`].
-    Modulus {
-        /// Dividend.
-        dividend: NativeInteger,
-        /// Divisor.
-        divisor: NativeInteger,
-    },
-    /// Ordering of [`evaluate_native_integer_ordering`].
-    Ordering {
-        /// Left operand.
-        left: NativeInteger,
-        /// Right operand.
-        right: NativeInteger,
-    },
-    /// Equality of [`evaluate_native_integer_equality`].
-    Equality,
-}
-
-/// SizeChecks the kernel's schedule for `schedule` on `bounds` and compute nothing.
-///
-/// A caller that has proved by checked bounds that the result fits (so it
-/// skips the kernel call) charges through this entry and the bounds sees the
-/// identical points, amounts and order as the evaluator: the evaluators call
-/// the same admission functions. A zero divisor stops after the operands admission
-/// with `Undefined(DivisionByZero)` as the evaluator does; a result-domain
-/// refusal cannot arise because no result is formed.
-pub fn admit_native_integer_schedule(
-    schedule: NativeIntegerSchedule,
-    bounds: &Bounds,
-) -> Outcome<()> {
-    Outcome::from_stop(admit_schedule(schedule, bounds))
-}
-
-fn admit_schedule(schedule: NativeIntegerSchedule, bounds: &Bounds) -> Result<(), Stop> {
-    match schedule {
-        NativeIntegerSchedule::Arithmetic(operation) => {
-            if let (
-                NativeIntegerOperation::Divide { .. } | NativeIntegerOperation::Modulo { .. },
-                NativeIntegerOperands::Binary { left, right },
-            ) = (operation.plan.operation, operation.operands)
-            {
-                let schedule =
-                    if operation.plan.operation.kind() == NativeIntegerOperationKind::Modulo {
-                        DivisionSchedule::Modulus
-                    } else {
-                        DivisionSchedule::Division
-                    };
-                return admit_division_schedule(schedule, left, right, bounds);
-            }
-            admit_arithmetic_prefix(operation.plan.operation.kind(), operation.operands, bounds)?;
-            admit_arithmetic_retain(bounds)
-        }
-        NativeIntegerSchedule::MultiplyI64 { left, right } => {
-            admit_arithmetic_prefix(
-                NativeIntegerOperationKind::Multiply,
-                NativeIntegerOperands::Binary { left, right },
-                bounds,
-            )?;
-            admit_arithmetic_retain(bounds)
-        }
-        NativeIntegerSchedule::Division { dividend, divisor } => {
-            admit_division_schedule(DivisionSchedule::Division, dividend, divisor, bounds)
-        }
-        NativeIntegerSchedule::Modulus { dividend, divisor } => {
-            admit_division_schedule(DivisionSchedule::Modulus, dividend, divisor, bounds)
-        }
-        NativeIntegerSchedule::Ordering { left, right } => {
-            Ok(admit_ordering_schedule(left, right, bounds)?)
-        }
-        NativeIntegerSchedule::Equality => Ok(admit_equality_schedule(bounds)?),
-    }
-}
-
-fn admit_division_schedule(
-    schedule: DivisionSchedule,
-    dividend: NativeInteger,
-    divisor: NativeInteger,
-    bounds: &Bounds,
-) -> Result<(), Stop> {
-    let bits = native_division_bits(dividend, divisor);
-    division::admit_operands(schedule, bits, bounds)?;
-    if divisor.0 == 0 {
-        return Err(Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)));
-    }
-    division::admit_arithmetic(schedule, bits, bounds)?;
-    division::admit_domain(schedule, bounds)?;
-    division::admit_result_retain(schedule, bounds)?;
-    Ok(())
-}
 
 fn admit_ordering_schedule(
     left: NativeInteger,
@@ -971,9 +846,8 @@ fn admit_ordering_schedule(
     bounds: &Bounds,
 ) -> Result<(), Stop> {
     let bits = left.bits().max(right.bits());
-    bounds.admit(SizeChecks::two((LimitKind::IntegerBits, bits), (LimitKind::ValueOccurrences, 2)))?;
-    bounds.admit(SizeChecks::one(LimitKind::IntegerBits, bits))?;
-    bounds.admit(SizeChecks::new())
+    bounds.admit(SizeChecks::two((LimitKind::IntegerBits, bits), (LimitKind::ValueOccurrences, 1)))?;
+    bounds.poll()
 }
 
 /// Order native values under the ordinary three-point integer ordering schedule.

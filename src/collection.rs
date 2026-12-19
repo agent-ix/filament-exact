@@ -508,11 +508,11 @@ fn from_admitted_map_funded<E>(
 }
 
 /// A completed collection value.
-#[derive(Clone)]
 pub struct CollectionValue {
     collection_type: CollectionType,
     elements: Vec<Value>,
     occ: Integer,
+    _storage: Option<crate::StorageLease>,
     drop_frame: Option<Box<crate::drop_queue::DropFrame<ValueChildren>>>,
 }
 
@@ -550,6 +550,7 @@ impl CollectionValue {
             collection_type,
             elements,
             occ,
+            _storage: _,
             drop_frame: _,
         } = self;
         (collection_type, elements, occ)
@@ -726,6 +727,7 @@ fn finish_small_ints(
         collection_type,
         elements,
         occ,
+        _storage: None,
         drop_frame: Some(Box::new(crate::drop_queue::DropFrame {
             pending: ValueChildren::Empty,
             next: None,
@@ -776,6 +778,7 @@ fn from_admitted_funded<E>(
             collection_type,
             elements,
             occ,
+            _storage: None,
             drop_frame: None,
         },
         funding,
@@ -794,16 +797,22 @@ pub fn construct_collection(
     collection_type: &CollectionType,
     elements: Vec<Deferred<'_>>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Outcome<Value> {
-    Outcome::from_stop(construct(collection_type, elements, bounds))
+    Outcome::from_stop(construct(collection_type, elements, bounds, storage))
 }
 
 fn construct(
     collection_type: &CollectionType,
     elements: Vec<Deferred<'_>>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Result<Value, Stop> {
-    let mut occurrences = Vec::with_capacity(elements.len());
+    bounds.poll()?;
+    let bytes = elements.len().checked_mul(core::mem::size_of::<Value>()).ok_or(Stop::Physical(crate::PhysicalStop::Capacity { requested: crate::Needed::Unrepresentable }))?;
+    let lease = storage.reserve(length_amount(bytes))?;
+    let mut occurrences = Vec::new();
+    occurrences.try_reserve_exact(elements.len()).map_err(|_| Stop::Physical(crate::PhysicalStop::Allocation { requested_bytes: bytes }))?;
     for element in elements {
         bounds.admit(SizeChecks::new())?;
         let value = element(bounds).into_stop()?;
@@ -814,7 +823,7 @@ fn construct(
         }
         occurrences.push(value);
     }
-    form_stop(collection_type, occurrences, bounds)
+    form_stop(collection_type, occurrences, bounds, storage, Some(lease))
 }
 
 /// Form a collection of `collection_type` from completed occurrences in
@@ -828,20 +837,28 @@ pub fn form_collection(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Result<Outcome<Value>, ConstructionRefusal> {
-    if let Some(index) = occurrences
-        .iter()
-        .position(|value| !admits_element(collection_type, value))
-    {
+    let bytes = u128::from(length_amount(occurrences.capacity())) * core::mem::size_of::<Value>() as u128;
+    let source_lease = match u64::try_from(bytes).map_err(|_| Stop::Physical(crate::PhysicalStop::Capacity { requested: crate::Needed::Unrepresentable })).and_then(|bytes| storage.reserve(bytes)) {
+        Ok(lease) => lease,
+        Err(stop) => return Ok(Outcome::Stopped(stop)),
+    };
+    for (index, value) in occurrences.iter().enumerate() {
+        if let Err(stop) = bounds.poll() { return Ok(Outcome::Stopped(stop)); }
+        if !admits_element(collection_type, value) {
         return Err(ConstructionRefusal {
             component: Component::Element(index),
             cause: ConstructionCause::TypeMismatch,
         });
+        }
     }
     Ok(Outcome::from_stop(form_stop(
         collection_type,
         occurrences,
         bounds,
+        storage,
+        Some(source_lease),
     )))
 }
 
@@ -861,6 +878,7 @@ pub fn build_typed_prestate(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
     authority: Option<&mut ElementAdmission<'_>>,
 ) -> Result<Outcome<Value>, ConstructionRefusal> {
     let Some(authority) = authority else {
@@ -888,7 +906,7 @@ pub fn build_typed_prestate(
             }
         }
     }
-    form_collection(collection_type, occurrences, bounds)
+    form_collection(collection_type, occurrences, bounds, storage)
 }
 
 /// Inspect a produced collection without replacing or normalizing its value.
@@ -995,8 +1013,9 @@ pub fn form(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Outcome<Value> {
-    Outcome::from_stop(form_stop(collection_type, occurrences, bounds))
+    Outcome::from_stop(form_stop(collection_type, occurrences, bounds, storage, None))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
@@ -1004,9 +1023,11 @@ fn form_stop(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
+    source_lease: Option<crate::StorageLease>,
 ) -> Result<Value, Stop> {
-    permitting(|funding| {
-        crate::scalar_funding::split(form_funded(collection_type, occurrences, bounds, funding))
+    crate::value_funding::bounded(bounds, storage, |funding| {
+        crate::scalar_funding::split(form_funded(collection_type, occurrences, bounds, source_lease, funding))
     })
 }
 
@@ -1017,14 +1038,12 @@ pub fn form_with_funding<E>(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<Value>, crate::ValueFundingError<E>> {
-    crate::scalar_funding::finish(form_funded(
-        collection_type,
-        occurrences,
-        bounds,
-        &mut Funding::new(before),
-    ))
+    let mut funding = Funding::new(before);
+    funding.storage(storage);
+    crate::scalar_funding::finish(form_funded(collection_type, occurrences, bounds, None, &mut funding))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
@@ -1032,22 +1051,33 @@ fn form_funded<E>(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
     bounds: &Bounds,
+    source_lease: Option<crate::StorageLease>,
     funding: &mut Funding<'_, E>,
 ) -> Result<Value, Failure<E>> {
-    funding.work(1)?;
+    funding.observe(bounds.cancel().clone());
+    bounds.poll()?;
     let kind = collection_type.kind;
     let occurrence_count = length_amount(occurrences.len());
-    let elements = if kind == CollectionKind::Sequence {
-        occurrences
+    let source_lease = match source_lease {
+        Some(lease) => Some(lease),
+        None => funding.workspace(occurrences.capacity(), core::mem::size_of::<Value>())?,
+    };
+    if !kind.is_unique() {
+        bounds.check(LimitKind::ValueOccurrences, occurrence_count)?;
+    }
+    let (elements, lease) = if kind == CollectionKind::Sequence {
+        (occurrences, source_lease)
     } else {
-        coalesce_funded(kind, occurrences, bounds, funding)?
+        let formed = coalesce_funded(kind, occurrences, bounds, funding)?;
+        drop(source_lease);
+        formed
     };
     let count = if kind.is_unique() {
         length_amount(elements.len())
     } else {
         occurrence_count
     };
-    bound_and_retain_funded(collection_type, elements, count, bounds, funding)
+    bound_and_retain_funded(collection_type, elements, count, lease, bounds, funding)
 }
 
 /// Form a collection from occurrences that are already distinct members
@@ -1064,8 +1094,9 @@ pub fn form_grouped(
     collection_type: &CollectionType,
     elements: Vec<Value>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Outcome<Value> {
-    Outcome::from_stop(form_grouped_stop(collection_type, elements, bounds))
+    Outcome::from_stop(form_grouped_stop(collection_type, elements, bounds, storage))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
@@ -1073,8 +1104,9 @@ fn form_grouped_stop(
     collection_type: &CollectionType,
     elements: Vec<Value>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Result<Value, Stop> {
-    permitting(|funding| {
+    crate::value_funding::bounded(bounds, storage, |funding| {
         crate::scalar_funding::split(form_grouped_funded(
             collection_type,
             elements,
@@ -1090,14 +1122,12 @@ pub fn form_grouped_with_funding<E>(
     collection_type: &CollectionType,
     elements: Vec<Value>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<Value>, crate::ValueFundingError<E>> {
-    crate::scalar_funding::finish(form_grouped_funded(
-        collection_type,
-        elements,
-        bounds,
-        &mut Funding::new(before),
-    ))
+    let mut funding = Funding::new(before);
+    funding.storage(storage);
+    crate::scalar_funding::finish(form_grouped_funded(collection_type, elements, bounds, &mut funding))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
@@ -1107,7 +1137,9 @@ fn form_grouped_funded<E>(
     bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<Value, Failure<E>> {
-    funding.work(1)?;
+    funding.observe(bounds.cancel().clone());
+    bounds.poll()?;
+    let lease = funding.workspace(elements.capacity(), core::mem::size_of::<Value>())?;
     let count = length_amount(elements.len());
     bound_and_retain_funded(collection_type, elements, count, bounds, funding)
 }
@@ -1117,6 +1149,7 @@ fn bound_and_retain_funded<E>(
     collection_type: &CollectionType,
     mut elements: Vec<Value>,
     count: u64,
+    lease: Option<crate::StorageLease>,
     bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<Value, Failure<E>> {
@@ -1156,6 +1189,7 @@ fn bound_and_retain_funded<E>(
             collection_type,
             elements,
             occ,
+            _storage: lease,
             drop_frame: None,
         },
         funding,
@@ -1169,38 +1203,63 @@ fn coalesce_funded<E>(
     occurrences: Vec<Value>,
     bounds: &Bounds,
     funding: &mut Funding<'_, E>,
-) -> Result<Vec<Value>, Failure<E>> {
-    let mut members: Vec<(Value, usize)> = Vec::new();
-    for candidate in occurrences {
+) -> Result<(Vec<Value>, Option<crate::StorageLease>), Failure<E>> {
+    // Key equality determines contiguous candidate groups. The merge sort is
+    // stable, so the first source occurrence owns each group's retained value.
+    let order = funding.sorted_indices::<Failure<E>>(occurrences.len(), |left, right, funding| {
+        compare_membership_keys_funded(&occurrences[left], &occurrences[right], funding)?
+            .ok_or_else(|| Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
+                cause: CheckedInvariantCause::CanonicalKeyUnavailable,
+            })).into())
+    })?;
+    let _groups_lease = funding.workspace(occurrences.len(), core::mem::size_of::<usize>())?;
+    let mut counts = funding.vector(crate::ValueRetention::Temporary, occurrences.len())?;
+    for _ in 0..occurrences.len() {
         funding.work(1)?;
-        let mut equal_member = None;
-        for (index, (member, _)) in members.iter().enumerate() {
+        counts.push(0_usize);
+    }
+    let mut start = 0;
+    let mut distinct = 0_u64;
+    while start < order.len() {
+        let representative = order[start];
+        let mut end = start + 1;
+        while end < order.len() {
             funding.work(1)?;
-            if member_equal_funded(&candidate, member, bounds, funding)? {
-                equal_member = Some(index);
+            if !member_equal_funded(&occurrences[order[end]], &occurrences[representative], bounds, funding)? {
                 break;
             }
+            end += 1;
         }
-        match equal_member.and_then(|index| members.get_mut(index)) {
-            Some((_, multiplicity)) => {
-                funding.work(1)?;
-                if kind == CollectionKind::Bag {
-                    *multiplicity = multiplicity.saturating_add(1);
-                }
-            }
-            None => funding.push(&mut members, (candidate, 1))?,
+        distinct = distinct.checked_add(1).ok_or(Stop::ValueLimit {
+            limit: LimitKind::ValueOccurrences,
+            bound: bounds.limits().value_occurrences,
+            needed: crate::Needed::Unrepresentable,
+        })?;
+        if kind.is_unique() {
+            bounds.check(LimitKind::ValueOccurrences, distinct)?;
         }
+        counts[representative] = if kind == CollectionKind::Bag { end - start } else { 1 };
+        start = end;
     }
-    let mut elements = Vec::new();
-    for (member, multiplicity) in members {
+    let retained = if kind == CollectionKind::Bag { occurrences.len() } else {
+        usize::try_from(distinct).map_err(|_| crate::IdentityCopyError::Capacity { requested: usize::MAX })?
+    };
+    let output_lease = funding.workspace(retained, core::mem::size_of::<Value>())?;
+    let mut elements = funding.vector(crate::ValueRetention::Kept, retained)?;
+    for (index, member) in occurrences.into_iter().enumerate() {
+        funding.work(1)?;
+        let multiplicity = counts[index];
+        if multiplicity == 0 {
+            continue;
+        }
         for _ in 1..multiplicity {
             funding.work(1)?;
             let copy = member.copy_funded(funding)?;
-            funding.push(&mut elements, copy)?;
+            elements.push(copy);
         }
-        funding.push(&mut elements, member)?;
+        elements.push(member);
     }
-    Ok(elements)
+    Ok((elements, output_lease))
 }
 
 /// One charged membership comparison; float leaves retain bit identity.
@@ -1241,6 +1300,8 @@ fn member_equal_funded<E>(
     bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<bool, Failure<E>> {
+    funding.observe(bounds.cancel().clone());
+    bounds.poll()?;
     let candidate_occ = candidate.occ_funded(funding)?;
     let member_occ = member.occ_funded(funding)?;
     let maximum = if candidate_occ.compare_funded(&member_occ, funding)?.is_lt() {
@@ -1258,14 +1319,6 @@ fn member_equal_funded<E>(
     )?;
     // The retained member owns the required universe, as in the legacy relation.
     let plan = plan_pairs_funded(member, candidate, LeafRelation::Membership, funding)?;
-    let size = funding.copy_integer(&plan.pairs)?;
-    Bounds::admit_funded(
-        bounds,
-        SizeChecks::new()
-            .exact_size(LimitKind::ValueOccurrences, size)
-            ,
-        funding,
-    )?;
     Ok(plan.equal)
 }
 
@@ -1286,11 +1339,12 @@ fn sort_by_key_funded<E>(
         )
     })?;
     let mut inverse = funding.vector::<usize>(crate::ValueRetention::Temporary, order.len())?;
-    for _ in &order {
+    let _inverse_lease = funding.workspace(order.len(), core::mem::size_of::<usize>())?;
+    for _ in order.iter() {
         funding.work(1)?;
         inverse.push(0);
     }
-    for (destination, source) in order.into_iter().enumerate() {
+    for (destination, source) in order.iter().copied().enumerate() {
         funding.work(1)?;
         inverse[source] = destination;
     }

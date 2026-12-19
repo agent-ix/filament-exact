@@ -22,7 +22,6 @@
 use crate::bounds::{Stop, LimitKind, Bounds, SizeChecks};
 use crate::integer::Integer;
 use crate::native_fraction::{is_canonical_pair, reduce};
-use crate::native_integer::{admit_native_integer_schedule, NativeIntegerSchedule};
 use crate::numeric::OrderingOperator;
 use crate::outcome::Outcome;
 use crate::rational::Rational;
@@ -216,16 +215,11 @@ fn operand_bits(left: &NativeRational, right: &NativeRational) -> u64 {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures verus_proofs::admit_arithmetic_post(verus_proofs::arithmetic_bits(operation, left.numerator, left.denominator, right.numerator, right.denominator), left.numerator, left.denominator, right.numerator, right.denominator, unreduced, *old(bounds), *final(bounds), r)))]
 fn admit_arithmetic(
-    operation: Operation,
     left: &NativeRational,
     right: &NativeRational,
-    unreduced: (i128, i128),
     bounds: &Bounds,
 ) -> Result<(), Stop> {
-    bounds.admit(SizeChecks::two((LimitKind::IntegerBits, operand_bits(left, right)), (LimitKind::ValueOccurrences, 2)))?;
-    bounds.admit(SizeChecks::one(LimitKind::IntegerBits, arithmetic_bits(operation, left, right)))?;
-    bounds.admit(SizeChecks::one(LimitKind::IntegerBits, bits(unreduced.0).max(bits(unreduced.1))))?;
-    bounds.admit(SizeChecks::new())
+    bounds.admit(SizeChecks::two((LimitKind::IntegerBits, operand_bits(left, right)), (LimitKind::ValueOccurrences, 1)))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => requires left.denominator > 0, right.denominator > 0, ensures verus_proofs::arithmetic_post(verus_proofs::form(operation, left.numerator, left.denominator, right.numerator, right.denominator), verus_proofs::arithmetic_bits(operation, left.numerator, left.denominator, right.numerator, right.denominator), left.numerator, left.denominator, right.numerator, right.denominator, *old(bounds), *final(bounds), r)))]
@@ -235,21 +229,17 @@ fn arithmetic(
     right: &NativeRational,
     bounds: &Bounds,
 ) -> Result<Outcome<NativeRational>, NativeRationalRefusal> {
+    if let Err(stop) = admit_arithmetic(left, right, bounds) {
+        return Ok(Outcome::Stopped(stop));
+    }
     let unreduced = form(operation, left, right)?;
     #[cfg(verus_keep_ghost)]
     vstd::prelude::proof! { verus_proofs::lemma_positive_product(left.denominator, right.denominator); }
-    Ok(
-        match admit_arithmetic(operation, left, right, unreduced, bounds) {
-            Ok(()) => {
-                let (numerator, denominator) = reduce(unreduced.0, unreduced.1);
-                Outcome::Completed(NativeRational {
-                    numerator,
-                    denominator,
-                })
-            }
-            Err(record) => Outcome::Stopped(record),
-        },
-    )
+    let (numerator, denominator) = reduce(unreduced.0, unreduced.1);
+    Ok(Outcome::from_stop(
+        bounds.check(LimitKind::IntegerBits, bits(numerator).max(bits(denominator)))
+            .map(|()| NativeRational { numerator, denominator })
+    ))
 }
 
 /// `a/p + c/q`: `rational-arithmetic.operands`, `.arithmetic`, `.normalize`,
@@ -289,11 +279,8 @@ fn admit_ordering(
     right: &NativeRational,
     bounds: &Bounds,
 ) -> Result<(), Stop> {
-    bounds.admit(SizeChecks::two((LimitKind::IntegerBits, operand_bits(left, right)), (LimitKind::ValueOccurrences, 2)))?;
-    let cross = (bits(left.numerator) + bits(right.denominator))
-        .max(bits(right.numerator) + bits(left.denominator));
-    bounds.admit(SizeChecks::one(LimitKind::IntegerBits, cross))?;
-    bounds.admit(SizeChecks::new())
+    bounds.admit(SizeChecks::two((LimitKind::IntegerBits, operand_bits(left, right)), (LimitKind::ValueOccurrences, 1)))?;
+    bounds.poll()
 }
 
 /// Order two carriers: `ordering.operands`, `ordering.arithmetic`, then
@@ -306,6 +293,9 @@ pub fn native_rational_order(
     bounds: &Bounds,
 ) -> Result<Outcome<bool>, NativeRationalRefusal> {
     use NativeRationalCapacity as Capacity;
+    if let Err(stop) = admit_ordering(left, right, bounds) {
+        return Ok(Outcome::Stopped(stop));
+    }
     let first = left
         .numerator
         .checked_mul(right.denominator)
@@ -314,10 +304,7 @@ pub fn native_rational_order(
         .numerator
         .checked_mul(left.denominator)
         .ok_or(NativeRationalRefusal::Capacity(Capacity::RightProduct))?;
-    Ok(match admit_ordering(left, right, bounds) {
-        Ok(()) => Outcome::Completed(operator.holds(first.cmp(&second))),
-        Err(record) => Outcome::Stopped(record),
-    })
+    Ok(Outcome::Completed(operator.holds(first.cmp(&second))))
 }
 
 /// Equality of two carriers on the owner's equality schedule for two scalar
@@ -327,11 +314,7 @@ pub fn native_rational_equal(
     right: &NativeRational,
     bounds: &Bounds,
 ) -> Outcome<bool> {
-    Outcome::from_stop(
-        admit_native_integer_schedule(NativeIntegerSchedule::Equality, bounds)
-            .into_stop()
-            .map(|()| left == right),
-    )
+    Outcome::from_stop(admit_ordering(left, right, bounds).map(|()| left == right))
 }
 
 #[cfg(kani)]

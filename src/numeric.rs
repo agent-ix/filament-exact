@@ -123,12 +123,7 @@ fn order<E>(
                 bounds,
                 SizeChecks::new()
                     .size(LimitKind::IntegerBits, bits)
-                    .size(occurrences, 2),
-                funding,
-            )?;
-            Bounds::admit_funded(
-                bounds,
-                SizeChecks::new().size(LimitKind::IntegerBits, bits),
+                    .size(occurrences, 1),
                 funding,
             )?;
             left.compare_funded(right, funding)?
@@ -139,12 +134,7 @@ fn order<E>(
                 bounds,
                 SizeChecks::new()
                     .size(LimitKind::IntegerBits, bits)
-                    .size(occurrences, 2),
-                funding,
-            )?;
-            Bounds::admit_funded(
-                bounds,
-                SizeChecks::new().exact_size(LimitKind::IntegerBits, rational_ordering_bits_funded(left, right, funding)?),
+                    .size(occurrences, 1),
                 funding,
             )?;
             left.compare_funded(right, funding)?
@@ -169,9 +159,12 @@ pub(crate) fn admit_decimal_order<E>(
     bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
+    funding.observe(bounds.cancel().clone());
+    bounds.poll()?;
     let occurrences = LimitKind::ValueOccurrences;
     let (left_repr, right_repr) = (left.representation(), right.representation());
     let (left_coefficient, right_coefficient) = (left_repr.coefficient(), right_repr.coefficient());
+    bounds.check(LimitKind::IntegerBits, left_coefficient.magnitude_bits().max(right_coefficient.magnitude_bits()))?;
     Bounds::admit_funded(
         bounds,
         SizeChecks::new()
@@ -181,24 +174,13 @@ pub(crate) fn admit_decimal_order<E>(
             .size(LimitKind::DecimalDigits, left_coefficient
                     .decimal_digits_funded(funding)?
                     .max(right_coefficient.decimal_digits_funded(funding)?))
-            .size(occurrences, 2),
+            .size(occurrences, 1),
         funding,
     )?;
     let (left_scale, right_scale) = (u64::from(left_repr.scale()), u64::from(right_repr.scale()));
     let aligned = left_scale.max(right_scale);
     let (left_shift, right_shift) = (aligned - left_scale, aligned - right_scale);
-    Bounds::admit_funded(
-        bounds,
-        SizeChecks::new()
-            .size(LimitKind::ScaleExpansion, left_shift.max(right_shift))
-            .exact_size(LimitKind::IntegerBits, crate::decimal::sbits_funded(left_coefficient, left_shift, funding)?.max(
-                    crate::decimal::sbits_funded(right_coefficient, right_shift, funding)?,
-                ))
-            .exact_size(LimitKind::DecimalDigits, crate::decimal::sdigits_funded(left_coefficient, left_shift, funding)?.max(
-                    crate::decimal::sdigits_funded(right_coefficient, right_shift, funding)?,
-                )),
-        funding,
-    )?;
+    bounds.check(LimitKind::ScaleExpansion, left_shift.max(right_shift))?;
     Ok(())
 }
 
@@ -251,31 +233,6 @@ fn cross_bits_funded<E>(
     let numerator = bits_funded(left.numerator(), funding)?;
     let denominator = bits_funded(right.denominator(), funding)?;
     funding.add(&numerator, &denominator)
-}
-
-/// The `integer-arithmetic.arithmetic` admission, derived from operand sizes:
-/// `bits(a)+bits(b)` for `*`, `max(bits(a),bits(b))+1` for `+` and `-`, and
-/// `bits(a)` for unary `-`.
-fn integer_arithmetic_admission(operation: IntegerArithmetic<'_>) -> SizeChecks {
-    let (left, right) = match operation {
-        IntegerArithmetic::Add(left, right) | IntegerArithmetic::Subtract(left, right) => {
-            (left.magnitude_bits().max(right.magnitude_bits()), 1)
-        }
-        IntegerArithmetic::Multiply(left, right) => (left.magnitude_bits(), right.magnitude_bits()),
-        IntegerArithmetic::Negate(operand) => (operand.magnitude_bits(), 0),
-    };
-    integer_bit_sum_admission(left, right)
-}
-
-// Two u64 bit counts sum to at most 2^65 - 2, exactly representable in i128.
-// Widen before addition; oversized amounts remain exact requests to the Bounds.
-fn integer_bit_sum_admission(left: u64, right: u64) -> SizeChecks {
-    let amount = i128::from(left) + i128::from(right);
-    let admission = SizeChecks::new();
-    match u64::try_from(amount) {
-        Ok(amount) => admission.size(LimitKind::IntegerBits, amount),
-        Err(_) => admission.exact_size(LimitKind::IntegerBits, Integer::from(amount)),
-    }
 }
 
 /// The `integer_bits` amount of `rational-arithmetic.arithmetic` for `a/b`
@@ -355,8 +312,9 @@ pub fn evaluate_integer_arithmetic(
     operation: IntegerArithmetic<'_>,
     bound: Option<&IntegerInterval>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Outcome<Integer> {
-    crate::value_funding::permitting(|funding| {
+    crate::value_funding::bounded(bounds, storage, |funding| {
         crate::scalar_funding::finish(integer_arithmetic(operation, bound, bounds, funding))
     })
 }
@@ -368,13 +326,16 @@ pub fn evaluate_integer_arithmetic_with_funding<E>(
     operation: IntegerArithmetic<'_>,
     bound: Option<&IntegerInterval>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<Integer>, crate::ValueFundingError<E>> {
+    let mut funding = crate::value_funding::Funding::new(before);
+    funding.storage(storage);
     crate::scalar_funding::finish(integer_arithmetic(
         operation,
         bound,
         bounds,
-        &mut crate::value_funding::Funding::new(before),
+        &mut funding,
     ))
 }
 
@@ -385,28 +346,34 @@ fn integer_arithmetic<E>(
     bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Integer, crate::scalar_funding::Failure<E>> {
-    let (bits, count) = match operation {
+    let bits = match operation {
         IntegerArithmetic::Add(left, right)
         | IntegerArithmetic::Subtract(left, right)
         | IntegerArithmetic::Multiply(left, right) => {
-            (left.magnitude_bits().max(right.magnitude_bits()), 2)
+            left.magnitude_bits().max(right.magnitude_bits())
         }
-        IntegerArithmetic::Negate(operand) => (operand.magnitude_bits(), 1),
+        IntegerArithmetic::Negate(operand) => operand.magnitude_bits(),
     };
     Bounds::admit_funded(
         bounds,
         SizeChecks::new()
             .size(LimitKind::IntegerBits, bits)
-            .size(LimitKind::ValueOccurrences, count),
+            .size(LimitKind::ValueOccurrences, 1),
         funding,
     )?;
-    Bounds::admit_funded(bounds, integer_arithmetic_admission(operation), funding)?;
+    if let IntegerArithmetic::Multiply(left, right) = operation {
+        if !left.is_zero() && !right.is_zero() {
+            let lower = u128::from(left.magnitude_bits()) + u128::from(right.magnitude_bits()) - 1;
+            bounds.check_needed(LimitKind::IntegerBits, u64::try_from(lower).map_or(crate::Needed::Unrepresentable, crate::Needed::AtLeast))?;
+        }
+    }
     let result = match operation {
         IntegerArithmetic::Add(left, right) => funding.add(left, right)?,
         IntegerArithmetic::Subtract(left, right) => funding.subtract(left, right)?,
         IntegerArithmetic::Negate(operand) => funding.subtract(&Integer::zero(), operand)?,
         IntegerArithmetic::Multiply(left, right) => funding.multiply(left, right)?,
     };
+    bounds.check(LimitKind::IntegerBits, result.magnitude_bits())?;
     if let Some(bound) = bound {
         if !bound.contains_funded(&result, funding)? {
             let target = bound.copy_funded(funding)?;
@@ -448,8 +415,9 @@ pub fn evaluate_rational_arithmetic(
     operation: RationalArithmetic<'_>,
     domain: Option<&RationalDomain>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Outcome<Rational> {
-    crate::value_funding::permitting(|funding| {
+    crate::value_funding::bounded(bounds, storage, |funding| {
         crate::scalar_funding::finish(rational_arithmetic(operation, domain, bounds, funding))
     })
 }
@@ -461,13 +429,16 @@ pub fn evaluate_rational_arithmetic_with_funding<E>(
     operation: RationalArithmetic<'_>,
     domain: Option<&RationalDomain>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<Rational>, crate::ValueFundingError<E>> {
+    let mut funding = crate::value_funding::Funding::new(before);
+    funding.storage(storage);
     crate::scalar_funding::finish(rational_arithmetic(
         operation,
         domain,
         bounds,
-        &mut crate::value_funding::Funding::new(before),
+        &mut funding,
     ))
 }
 
@@ -478,20 +449,20 @@ fn rational_arithmetic<E>(
     bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Rational, crate::scalar_funding::Failure<E>> {
-    let (bits, count) = match operation {
+    let bits = match operation {
         RationalArithmetic::Add(left, right)
         | RationalArithmetic::Subtract(left, right)
         | RationalArithmetic::Multiply(left, right)
         | RationalArithmetic::Divide(left, right) => {
-            (left.max_part_bits().max(right.max_part_bits()), 2)
+            left.max_part_bits().max(right.max_part_bits())
         }
-        RationalArithmetic::Negate(operand) => (operand.max_part_bits(), 1),
+        RationalArithmetic::Negate(operand) => operand.max_part_bits(),
     };
     Bounds::admit_funded(
         bounds,
         SizeChecks::new()
             .size(LimitKind::IntegerBits, bits)
-            .size(LimitKind::ValueOccurrences, count),
+            .size(LimitKind::ValueOccurrences, 1),
         funding,
     )?;
     if let RationalArithmetic::Divide(_, divisor) = operation {
@@ -499,11 +470,6 @@ fn rational_arithmetic<E>(
             return Err(Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)).into());
         }
     }
-    Bounds::admit_funded(
-        bounds,
-        SizeChecks::new().exact_size(LimitKind::IntegerBits, rational_arithmetic_bits_funded(operation, funding)?),
-        funding,
-    )?;
     let (numerator, denominator) = Rational::arithmetic_parts_funded(operation, funding)?;
     finish_rational_funded(&numerator, &denominator, domain, bounds, funding)
 }
@@ -537,13 +503,11 @@ fn finish_rational_funded<E>(
     bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Rational, crate::scalar_funding::Failure<E>> {
-    Bounds::admit_funded(
-        bounds,
-        SizeChecks::new().size(LimitKind::IntegerBits, numerator.magnitude_bits().max(denominator.magnitude_bits())),
-        funding,
-    )?;
+    funding.observe(bounds.cancel().clone());
+    bounds.poll()?;
     let result = Rational::normalize_funded(numerator, denominator, funding)?
         .map_err(|_| Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)))?;
+    bounds.check(LimitKind::IntegerBits, result.max_part_bits())?;
     if let Some(domain) = domain {
         if !domain.contains_funded(&result, funding)? {
             let target = domain.copy_funded(funding)?;

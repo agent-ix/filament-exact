@@ -272,7 +272,7 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
                         )
                     })?;
             let mut previous: Option<&str> = None;
-            for index in &ordered {
+            for index in ordered.iter() {
                 self.funding.work(1)?;
                 let child = &frame.children[*index];
                 let key = child.key.as_deref().ok_or(Failure::Invalid)?;
@@ -290,7 +290,7 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
         let mut output = String::new();
         append(&mut output, if object { "{" } else { "[" }, self.funding)?;
         if let Some(ordered) = ordered {
-            for (position, index) in ordered.into_iter().enumerate() {
+            for (position, index) in ordered.iter().copied().enumerate() {
                 self.funding.work(1)?;
                 let child = &frame.children[index];
                 let key = child.key.as_deref().ok_or(Failure::Invalid)?;
