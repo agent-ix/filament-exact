@@ -287,13 +287,8 @@ impl MapValue {
         &self.entries
     }
 
-    #[implements("FR-379-AC-8")]
     pub(crate) fn measure(&self) -> &crate::value::Measure {
         &self.measure
-    }
-
-    pub(crate) fn entries_capacity(&self) -> usize {
-        self.entries.capacity()
     }
 
     /// `occ` of the map.
@@ -582,11 +577,11 @@ impl CollectionValue {
         &self.elements
     }
 
-    #[implements("FR-379-AC-8")]
     pub(crate) fn measure(&self) -> &crate::value::Measure {
         &self.measure
     }
 
+    #[implements("FR-379-AC-8")]
     pub(crate) fn elements_capacity(&self) -> usize {
         self.elements.capacity()
     }

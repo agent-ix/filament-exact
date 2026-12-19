@@ -59,7 +59,7 @@ use crate::ieee::{FloatType, IeeeValue};
 use crate::integer::{Integer, IntegerInterval};
 use crate::node::NodeKey;
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop};
-use crate::quantity::{BoundedQuantityType, CarriedQuantityType, Quantity, QuantityCarrier};
+use crate::quantity::{BoundedQuantityType, CarriedQuantityType, Quantity};
 use crate::rational::{Rational, RationalDomain};
 use crate::reference::ObjectReference;
 use crate::text::{Text, TextType};
@@ -678,12 +678,12 @@ impl ValueType {
         storage: &crate::StorageBudget,
     ) -> Result<Self, Stop> {
         crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split(
-                context
+            crate::scalar_funding::split((|| {
+                let measure = collection_type.element().graph_measure(context)?;
+                Ok(context
                     .boxed(collection_type)
-                    .map(Self::Collection)
-                    .map_err(Into::into),
-            )
+                    .map(|link| Self::Collection(link.with_measure(measure)))?)
+            })())
         })
     }
 
@@ -726,7 +726,12 @@ impl ValueType {
         storage: &crate::StorageBudget,
     ) -> Result<Self, Stop> {
         crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split(context.boxed(map_type).map(Self::Map).map_err(Into::into))
+            crate::scalar_funding::split((|| {
+                let measure = map_type.link_measure(context)?;
+                Ok(context
+                    .boxed(map_type)
+                    .map(|link| Self::Map(link.with_measure(measure)))?)
+            })())
         })
     }
 
@@ -737,14 +742,20 @@ impl ValueType {
         storage: &crate::StorageBudget,
     ) -> Result<Self, Stop> {
         crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split(
-                context.boxed(payload).map(Self::Option).map_err(Into::into),
-            )
+            crate::scalar_funding::split((|| {
+                let measure = payload.graph_measure(context)?;
+                Ok(context
+                    .boxed(payload)
+                    .map(|link| Self::Option(link.with_measure(measure)))?)
+            })())
         })
     }
 
     pub(crate) fn collection_fixture(collection_type: CollectionType) -> Self {
-        Self::Collection(crate::StorageBox::new(collection_type))
+        let measure = crate::value_funding::permitting(|funding| {
+            collection_type.element().graph_measure(funding)
+        });
+        Self::Collection(crate::StorageBox::new(collection_type).with_measure(measure))
     }
     pub(crate) fn bounded_quantity_fixture(bounded: BoundedQuantityType) -> Self {
         Self::BoundedQuantity(crate::StorageBox::new(bounded))
@@ -753,10 +764,12 @@ impl ValueType {
         Self::CarriedQuantity(crate::StorageBox::new(carried))
     }
     pub(crate) fn map_fixture(map_type: MapType) -> Self {
-        Self::Map(crate::StorageBox::new(map_type))
+        let measure = crate::value_funding::permitting(|funding| map_type.link_measure(funding));
+        Self::Map(crate::StorageBox::new(map_type).with_measure(measure))
     }
     pub(crate) fn option_fixture(payload: Self) -> Self {
-        Self::Option(crate::StorageBox::new(payload))
+        let measure = crate::value_funding::permitting(|funding| payload.graph_measure(funding));
+        Self::Option(crate::StorageBox::new(payload).with_measure(measure))
     }
 
     /// Evaluate exact type membership with operand and traversal admission.
@@ -1228,7 +1241,7 @@ impl Value {
     ///
     /// An aggregate carries its measure from when it was formed, so admitting
     /// it costs one comparison however deep it nests.
-    #[implements("FR-379-AC-8", "FR-418-AC-23")]
+    #[implements("FR-379-AC-8", "FR-418-AC-23", "FR-418-AC-24")]
     pub(crate) fn retained_bytes_funded<E>(
         &self,
         bounds: Option<&crate::Bounds>,
@@ -4151,6 +4164,100 @@ mod tests {
             polls.load(core::sync::atomic::Ordering::Relaxed) - before
         };
         assert_eq!(cost(shallow), cost(deep));
+    }
+
+    /// Polls made under `polls` while `step` runs.
+    fn polled(polls: &std::sync::Arc<AtomicUsize>, step: impl FnOnce()) -> usize {
+        let before = polls.load(core::sync::atomic::Ordering::Relaxed);
+        step();
+        polls.load(core::sync::atomic::Ordering::Relaxed) - before
+    }
+
+    fn counting_bounds() -> (std::sync::Arc<AtomicUsize>, Bounds) {
+        let polls = std::sync::Arc::new(AtomicUsize::new(0));
+        let observed = polls.clone();
+        let bounds = Bounds::new(
+            deep_limits(),
+            crate::Cancel::observing(move || {
+                observed.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            }),
+        );
+        (polls, bounds)
+    }
+
+    /// One more option level over a deep nested option costs the polls it
+    /// costs over a shallow one: the payload descriptor is not walked again.
+    #[trace("TC-909", "FR-418-AC-24")]
+    #[test]
+    fn admitting_an_option_level_does_not_walk_the_payload_type_again() {
+        let (polls, bounds) = counting_bounds();
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30);
+        let nest = |levels: usize| {
+            let mut payload_type = ValueType::Boolean;
+            let mut value = Value::Boolean(true);
+            for _ in 0..levels {
+                value = OptionValue::construct_admitted(
+                    payload_type.clone(),
+                    Some(value),
+                    &bounds,
+                    &storage,
+                )
+                .completed()
+                .expect("the option is admitted");
+                payload_type = ValueType::option_fixture(payload_type);
+            }
+            (payload_type, value)
+        };
+        let cost = |(payload_type, value): (ValueType, Value)| {
+            polled(&polls, || {
+                let _ =
+                    OptionValue::construct_admitted(payload_type, Some(value), &bounds, &storage)
+                        .completed()
+                        .expect("the option is admitted");
+            })
+        };
+        assert_eq!(cost(nest(4)), cost(nest(1_000)));
+    }
+
+    /// One more list level over a deep list of lists costs the polls it costs
+    /// over a shallow one.
+    #[trace("TC-909", "FR-418-AC-24")]
+    #[test]
+    fn admitting_a_list_level_does_not_walk_the_element_type_again() {
+        let (polls, bounds) = counting_bounds();
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30);
+        let sequence = |element: ValueType| {
+            CollectionType::new(crate::collection::CollectionKind::Sequence, element, None)
+        };
+        let nest = |levels: usize| {
+            let mut element_type = ValueType::Boolean;
+            let mut value = Value::Boolean(true);
+            for _ in 0..levels {
+                value = crate::collection::form(
+                    &sequence(element_type.clone()),
+                    vec![value],
+                    &bounds,
+                    &storage,
+                )
+                .completed()
+                .expect("the list is admitted");
+                element_type = ValueType::collection_fixture(sequence(element_type));
+            }
+            (element_type, value)
+        };
+        let cost = |(element_type, value): (ValueType, Value)| {
+            polled(&polls, || {
+                let _ = crate::collection::form(
+                    &sequence(element_type),
+                    vec![value],
+                    &bounds,
+                    &storage,
+                )
+                .completed()
+                .expect("the list is admitted");
+            })
+        };
+        assert_eq!(cost(nest(4)), cost(nest(1_000)));
     }
 
     /// A bound a leaf deep in the record exceeds refuses the parent, however

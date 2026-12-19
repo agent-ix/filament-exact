@@ -2229,12 +2229,11 @@ mod tests {
             .expect("a small budget fits");
         let copy = loss.checked_copy(&bounds, &storage(fit)).unwrap();
         assert_eq!(copy, loss);
-        if fit > 0 {
-            assert!(matches!(
-                loss.checked_copy(&bounds, &storage(fit - 1)),
-                Err(crate::Stop::Physical(_))
-            ));
-        }
+        assert!(fit > 0, "a copy retains bytes");
+        assert!(matches!(
+            loss.checked_copy(&bounds, &storage(fit - 1)),
+            Err(crate::Stop::Physical(_))
+        ));
         let widest = loss.rounded_coefficient().magnitude_bits();
         assert!(loss
             .checked_copy(&bounds_with(widest, u64::MAX), &storage(1 << 20))
@@ -2245,6 +2244,34 @@ mod tests {
                 limit: LimitKind::IntegerBits,
                 ..
             })
+        ));
+    }
+
+    /// With the scale admitted, a storage budget too small for the power of
+    /// ten refuses with a physical stop before the power is built; the
+    /// budget that fits it reads the denominator.
+    #[test]
+    #[trace("TC-909", "FR-418-AC-25")]
+    fn loss_denominator_over_the_storage_bound_is_refused() {
+        let loss = DecimalLoss::from_factored(
+            (Integer::one(), Integer::one()),
+            (0, 4_096),
+            DecimalRepresentation::new(Integer::one(), 0),
+            RoundingMode::TowardZero,
+        );
+        let bounds = generous_meter();
+        let fit = (0..(1_u64 << 20))
+            .step_by(8)
+            .find(|bytes| loss.exact_denominator(&bounds, &storage(*bytes)).is_ok())
+            .expect("a modest budget holds 5^4096");
+        assert!(fit > 0);
+        assert!(matches!(
+            loss.exact_denominator(&bounds, &storage(fit - 8)),
+            Err(crate::Stop::Physical(_))
+        ));
+        assert!(matches!(
+            loss.exact_denominator(&bounds, &storage(0)),
+            Err(crate::Stop::Physical(_))
         ));
     }
 

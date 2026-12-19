@@ -72,7 +72,7 @@ impl Measure {
     }
 
     /// Refuse when any measured quantity exceeds the caller's limit.
-    #[implements("FR-418-AC-23")]
+    #[implements("FR-418-AC-23", "FR-418-AC-24")]
     pub(crate) fn check(&self, bounds: &Bounds) -> Result<(), Stop> {
         bounds.poll()?;
         bounds.check(LimitKind::IntegerBits, self.integer_bits)?;
@@ -214,68 +214,76 @@ impl ValueType {
     }
 
     /// Bytes and limited quantities of this descriptor and every descriptor
-    /// nested in it, walked without recursion.
-    #[implements("FR-379-AC-8", "FR-418-AC-23")]
+    /// nested in it. A nested link retains the measure of the subtree it
+    /// holds, so this reads one node whatever the depth.
+    #[implements("FR-418-AC-23", "FR-418-AC-24")]
     pub(super) fn graph_measure<E>(
         &self,
         funding: &mut Funding<'_, E>,
     ) -> Result<Measure, OperationError<E>> {
-        let mut measure = Measure::default();
-        let mut pending = Worklist::new();
-        funding.push_pending(&mut pending, self)?;
-        while let Some(node) = pending.pop() {
-            funding.poll()?;
-            measure.absorb(&node.node_measure(funding)?);
-            match node {
-                Self::Int(interval) => measure.add_bytes(interval_bytes(interval)),
-                Self::Rational(domain) => measure.add_bytes(rational_domain_bytes(domain)),
-                Self::Decimal(domain) => measure.add_bytes(decimal_type_bytes(domain)),
-                Self::Quantity(unit) => measure.add_bytes(unit.retained_bytes_funded(funding)?),
-                Self::CarriedQuantity(quantity) => {
-                    measure.add_bytes(retained_arc_bytes::<CarriedQuantityType>());
-                    measure.add_bytes(carried_quantity_bytes(quantity, funding)?);
-                }
-                Self::Enum(shape) => {
-                    measure.add_bytes(retained_capacity_bytes::<crate::identity::VariantId>(
-                        shape.variants.capacity(),
-                    ));
-                    for variant in shape.variants() {
-                        funding.poll()?;
-                        measure.add_bytes(variant.retained_bytes());
-                    }
-                }
-                Self::Option(payload) => {
-                    measure.add_bytes(retained_arc_bytes::<ValueType>());
-                    funding.push_pending(&mut pending, &**payload)?;
-                }
-                Self::Composite(key) => measure.add_bytes(key.retained_bytes()),
-                Self::Collection(collection) => {
-                    measure.add_bytes(retained_arc_bytes::<CollectionType>());
-                    funding.push_pending(&mut pending, collection.element())?;
-                }
-                Self::Map(map) => {
-                    measure.add_bytes(retained_arc_bytes::<MapType>());
-                    funding.push_pending(&mut pending, map.key())?;
-                    funding.push_pending(&mut pending, map.values())?;
-                }
-                Self::BoundedQuantity(quantity) => {
-                    measure.add_bytes(retained_arc_bytes::<BoundedQuantityType>());
-                    measure.add_bytes(quantity_type_bytes(quantity, funding)?);
-                }
-                Self::Reference(reference) => measure.add_bytes(reference.retained_bytes()),
-                Self::Boolean
-                | Self::Integer
-                | Self::Float(_)
-                | Self::Text(_)
-                | Self::String
-                | Self::Bytes
-                | Self::JsonObject
-                | Self::ClockReference
-                | Self::Uuid
-                | Self::Timestamp
-                | Self::Population(_) => {}
+        funding.poll()?;
+        let mut measure = self.node_measure(funding)?;
+        match self {
+            Self::Int(interval) => measure.add_bytes(interval_bytes(interval)),
+            Self::Rational(domain) => measure.add_bytes(rational_domain_bytes(domain)),
+            Self::Decimal(domain) => measure.add_bytes(decimal_type_bytes(domain)),
+            Self::Quantity(unit) => measure.add_bytes(unit.retained_bytes_funded(funding)?),
+            Self::CarriedQuantity(quantity) => {
+                measure.add_bytes(retained_arc_bytes::<CarriedQuantityType>());
+                measure.add_bytes(carried_quantity_bytes(quantity, funding)?);
             }
+            Self::Enum(shape) => {
+                measure.add_bytes(retained_capacity_bytes::<crate::identity::VariantId>(
+                    shape.variants.capacity(),
+                ));
+                for variant in shape.variants() {
+                    funding.poll()?;
+                    measure.add_bytes(variant.retained_bytes());
+                }
+            }
+            Self::Option(link) => {
+                measure.add_bytes(retained_arc_bytes::<ValueType>());
+                measure.absorb(link.measure());
+            }
+            Self::Composite(key) => measure.add_bytes(key.retained_bytes()),
+            Self::Collection(link) => {
+                measure.add_bytes(retained_arc_bytes::<CollectionType>());
+                measure.absorb(link.measure());
+            }
+            Self::Map(link) => {
+                measure.add_bytes(retained_arc_bytes::<MapType>());
+                measure.absorb(link.measure());
+            }
+            Self::BoundedQuantity(quantity) => {
+                measure.add_bytes(retained_arc_bytes::<BoundedQuantityType>());
+                measure.add_bytes(quantity_type_bytes(quantity, funding)?);
+            }
+            Self::Reference(reference) => measure.add_bytes(reference.retained_bytes()),
+            Self::Boolean
+            | Self::Integer
+            | Self::Float(_)
+            | Self::Text(_)
+            | Self::String
+            | Self::Bytes
+            | Self::JsonObject
+            | Self::ClockReference
+            | Self::Uuid
+            | Self::Timestamp
+            | Self::Population(_) => {}
         }
+        Ok(measure)
+    }
+}
+
+impl MapType {
+    /// The measure of the key and value descriptors a map link holds.
+    #[implements("FR-418-AC-24")]
+    pub(crate) fn link_measure<E>(
+        &self,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Measure, OperationError<E>> {
+        let mut measure = self.key().graph_measure(funding)?;
+        measure.absorb(&self.values().graph_measure(funding)?);
         Ok(measure)
     }
 }
@@ -283,7 +291,7 @@ impl ValueType {
 impl Value {
     /// The measure of a node that holds no child value, or the retained
     /// measure of an aggregate, formed when it was built.
-    #[implements("FR-379-AC-8", "FR-418-AC-23")]
+    #[implements("FR-418-AC-23", "FR-418-AC-24")]
     pub(crate) fn measure_funded<E>(
         &self,
         funding: &mut Funding<'_, E>,
@@ -371,6 +379,7 @@ impl Value {
 }
 
 impl OptionValue {
+    #[implements("FR-418-AC-24")]
     pub(super) fn measure_of<E>(
         payload_type: &ValueType,
         payload: Option<&Value>,
@@ -389,6 +398,7 @@ impl OptionValue {
 }
 
 impl super::CompositeValue {
+    #[implements("FR-418-AC-24")]
     pub(super) fn measure_of<E>(
         declaration: &NodeKey,
         slots: &[FieldValue],
@@ -411,6 +421,7 @@ impl super::CompositeValue {
 }
 
 impl UnionValue {
+    #[implements("FR-418-AC-24")]
     pub(super) fn measure_of<E>(
         member: &UnionMember,
         payload: &[Value],
@@ -432,6 +443,7 @@ impl UnionValue {
 }
 
 impl CollectionValue {
+    #[implements("FR-418-AC-24")]
     pub(crate) fn measure_of<E>(
         collection_type: &CollectionType,
         elements: &[Value],
@@ -452,6 +464,7 @@ impl CollectionValue {
 }
 
 impl MapValue {
+    #[implements("FR-418-AC-24")]
     pub(crate) fn measure_of<E>(
         map_type: &MapType,
         entries: &[(Value, Value)],
