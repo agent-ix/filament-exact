@@ -878,8 +878,9 @@ pub fn decimal_to_rational_v2_with_funding<E>(
 /// [`decimal_to_rational_v2_with_funding`] without the result retention: the
 /// same census, size gate, power of ten and normalization, and the same
 /// refusals, but the chain ends at the normalization's last grant and no
-/// result unit is consumed. The caller is a child of an owner, which retains
-/// its own value once, at the ordinal the cursor is then pending at.
+/// result unit is consumed (R = 0). It is a child of an Equality, which owns
+/// the one R = 1 comparison result and retains it once, at the ordinal the
+/// cursor is then pending at.
 ///
 /// Ordinals: the retaining route's retention grant sits at the cursor's
 /// pending ordinal after the normalization, so on completion this route leaves
