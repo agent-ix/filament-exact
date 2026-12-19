@@ -424,7 +424,7 @@ fn loss_denominator_and_conversion_scale_boundaries() {
 #[trace("TC-909", "FR-418-AC-20")]
 fn nested_collection_leaves_precede_schema_authority() {
     let owner = storage();
-    let element_type = ValueType::option(ValueType::Integer);
+    let element_type = ValueType::option_fixture(ValueType::Integer);
     let ty = CollectionType::new(CollectionKind::Sequence, element_type, None);
     let configured = bounded(ValueLimits {
         integer_bits: 3,
@@ -496,7 +496,7 @@ fn one_occurrence_type_graph_admits_exact_live_peak() {
     };
     let mut payload = ValueType::Integer;
     for _ in 0..128 {
-        payload = ValueType::option(payload);
+        payload = ValueType::option_fixture(payload);
     }
     let value = crate::OptionValue::none(payload);
     let configured = ValueLimits {
@@ -1433,5 +1433,138 @@ fn evaluator_occurrence_key_and_slots_public_routes() {
         })
     ));
     drop((left, right));
+    assert_eq!(owner.live(), 0);
+}
+
+#[test]
+#[trace(
+    "FR-418-AC-1",
+    "FR-418-AC-2",
+    "FR-418-AC-15",
+    "FR-418-AC-16",
+    "FR-390-AC-10"
+)]
+fn bounded_host_copy_and_type_owner_routes() {
+    let bounds = bounded(limits());
+    let source = storage();
+    let integer = Integer::parse_canonical(&"9".repeat(120), &bounds, &source).unwrap();
+    let owner = storage();
+    let copied = integer.checked_copy(&bounds, &owner).unwrap();
+    assert_eq!(integer, copied);
+    let bytes = owner.live();
+    assert!(bytes > 0);
+    drop(copied);
+    assert_eq!(owner.live(), 0);
+    let exact = StorageBudget::new(StorageClass::Workspace, bytes);
+    let short = StorageBudget::new(StorageClass::Workspace, bytes - 1);
+    assert_eq!(integer.checked_copy(&bounds, &exact).unwrap(), integer);
+    assert!(matches!(
+        integer.checked_copy(&bounds, &short),
+        Err(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+    ));
+    assert_eq!(short.live(), 0);
+    let ratio = Rational::from_parts(&integer, &Integer::one(), &bounds, &source).unwrap();
+    let copied = ratio.checked_copy(&bounds, &owner).unwrap();
+    assert_eq!(copied, ratio);
+    assert!(owner.live() > 0);
+    drop(copied);
+    assert_eq!(owner.live(), 0);
+    let ty = ValueType::option(ValueType::Integer, &bounds, &owner).unwrap();
+    let bytes = owner.live();
+    assert!(bytes > 0);
+    let shared = ty.checked_copy(&bounds, &owner).unwrap();
+    assert_eq!(owner.live(), bytes);
+    drop(ty);
+    assert_eq!(owner.live(), bytes);
+    drop(shared);
+    assert_eq!(owner.live(), 0);
+    let short = StorageBudget::new(StorageClass::Workspace, bytes - 1);
+    assert!(matches!(
+        ValueType::option(ValueType::Integer, &bounds, &short),
+        Err(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+    ));
+    assert_eq!(short.live(), 0);
+    let payload = crate::TextPayload::construct("é", Some("\\u00e9"), &bounds, &owner).unwrap();
+    let text = crate::admit_text(
+        &payload,
+        &TextType::new(0, 8, TextProfile::Nfd).unwrap(),
+        &bounds,
+        &owner,
+    )
+    .completed()
+    .unwrap();
+    let copied = text.checked_copy(&bounds, &owner).unwrap();
+    assert_eq!(copied.retained(), text.retained());
+    drop((payload, text, copied));
+    assert_eq!(owner.live(), 0);
+}
+
+#[test]
+#[trace("FR-420-AC-5", "FR-418-AC-15", "FR-421-AC-1")]
+fn bounded_canonical_identity_render_matches_host_fixture() {
+    use std::sync::{
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Arc, OnceLock,
+    };
+    let owner = storage();
+    let bounds = bounded(limits());
+    let node = crate::NodeKey::new(
+        "pkg",
+        vec![
+            crate::PathSegment::Text("\\'\t\"é\n\u{301}".into()),
+            crate::PathSegment::Node(crate::NodeKey::fixture(3)),
+        ],
+        7,
+    )
+    .unwrap();
+    let peak = Arc::new(AtomicU64::new(0));
+    let observed = peak.clone();
+    let measured_owner = owner.clone();
+    let measured = Bounds::new(
+        limits(),
+        Cancel::observing(move || {
+            observed.fetch_max(measured_owner.live(), Ordering::Relaxed);
+        }),
+    );
+    let rendered = node.to_identity_text(&measured, &owner).unwrap();
+    assert_eq!(rendered.as_str(), node.to_string());
+    let maximum = peak.load(Ordering::Relaxed).max(owner.live());
+    assert!(maximum > 0);
+    drop(rendered);
+    assert_eq!(owner.live(), 0);
+    let exact = StorageBudget::new(StorageClass::Workspace, maximum);
+    assert_eq!(
+        node.to_identity_text(&bounds, &exact).unwrap().as_str(),
+        node.to_string()
+    );
+    let short = StorageBudget::new(StorageClass::Workspace, maximum - 1);
+    assert!(matches!(
+        node.to_identity_text(&bounds, &short),
+        Err(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+    ));
+    assert_eq!(short.live(), 0);
+    let debug = node.to_debug_text(&bounds, &owner).unwrap();
+    assert_eq!(debug.as_str(), alloc::format!("{node:?}"));
+    drop(debug);
+    let id = crate::EffectiveId::new(None, crate::OriginalDeclarationKey::new("pkg", "node"));
+    let debug = id.to_debug_text(&bounds, &owner).unwrap();
+    assert_eq!(debug.as_str(), alloc::format!("{id:?}"));
+    drop(debug);
+    let slot = Arc::new(OnceLock::<Cancel>::new());
+    let observed = slot.clone();
+    let count = AtomicUsize::new(0);
+    let cancel = Cancel::observing(move || {
+        if count.fetch_add(1, Ordering::Relaxed) == 20 {
+            observed.get().unwrap().cancel(CancelCause::Requested);
+        }
+    });
+    slot.set(cancel.clone()).unwrap();
+    assert_eq!(
+        node.to_identity_text(&Bounds::new(limits(), cancel), &owner)
+            .unwrap_err(),
+        Stop::Cancelled {
+            cause: CancelCause::Requested
+        }
+    );
     assert_eq!(owner.live(), 0);
 }

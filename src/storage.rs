@@ -151,6 +151,13 @@ impl<T> StorageBox<T> {
         }))
     }
 
+    pub(crate) fn get_mut(value: &mut Self) -> Option<&mut T> {
+        triomphe::Arc::get_mut(&mut value.0).map(|inner| &mut inner.value)
+    }
+    #[cfg(test)]
+    pub(crate) fn as_ptr(value: &Self) -> *const T {
+        &value.0.value
+    }
     pub(crate) fn try_unwrap(self) -> Result<(T, Option<StorageLease>), Self> {
         triomphe::Arc::try_unwrap(self.0)
             .map(|inner| (inner.value, inner._storage))

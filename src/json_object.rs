@@ -37,10 +37,38 @@ impl fmt::Debug for JsonObject {
     }
 }
 
-impl Clone for JsonObject {
+impl JsonObject {
+    /// Copy the admitted payload under the caller's live owner and cancellation.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                bounds.check(
+                    crate::LimitKind::TextInputBytes,
+                    crate::length_amount(self.canonical_text().len()),
+                )?;
+                bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+                Ok(self.copy_funded(context)?)
+            })())
+        })
+    }
+}
+
+impl JsonObject {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn clone(&self) -> Self {
+    pub(crate) fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for JsonObject {
+    fn clone(&self) -> Self {
+        JsonObject::clone(self)
     }
 }
 impl JsonObject {

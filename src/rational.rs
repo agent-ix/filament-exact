@@ -44,6 +44,24 @@ pub enum RationalReserveError {
 }
 
 impl Rational {
+    /// Copy the admitted payload under the caller's live owner and cancellation.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                bounds.check(crate::LimitKind::IntegerBits, self.max_part_bits())?;
+                bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+                Ok(context.copy_rational(self)?)
+            })())
+        })
+    }
+}
+
+impl Rational {
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn equal_funded<E>(
         &self,
@@ -514,10 +532,41 @@ pub struct RationalDomain {
 #[error("rational denominator bound below one")]
 pub struct NonPositiveDenominatorBound;
 
-impl Clone for RationalDomain {
+impl RationalDomain {
+    /// Copy the admitted payload under the caller's live owner and cancellation.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                for endpoint in [
+                    self.numerator().lower(),
+                    self.numerator().upper(),
+                    self.denominator().lower(),
+                    self.denominator().upper(),
+                ] {
+                    bounds.check(crate::LimitKind::IntegerBits, endpoint.magnitude_bits())?;
+                }
+                Ok(self.copy_funded(context)?)
+            })())
+        })
+    }
+}
+
+impl RationalDomain {
     #[implements("FR-418-AC-9")]
-    fn clone(&self) -> Self {
+    pub(crate) fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for RationalDomain {
+    fn clone(&self) -> Self {
+        RationalDomain::clone(self)
     }
 }
 
@@ -548,7 +597,7 @@ impl RationalDomain {
 impl RationalDomain {
     /// Construct the domain, refusing a denominator interval that reaches
     /// below one, since a reduced denominator is always positive.
-    pub fn new(
+    pub(crate) fn new(
         numerator: IntegerInterval,
         denominator: IntegerInterval,
     ) -> Result<Self, NonPositiveDenominatorBound> {
@@ -558,6 +607,42 @@ impl RationalDomain {
         Ok(Self {
             numerator,
             denominator,
+        })
+    }
+
+    /// Construct a reduced rational domain with checked endpoint dimensions.
+    pub fn construct(
+        numerator: IntegerInterval,
+        denominator: IntegerInterval,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                for endpoint in [
+                    numerator.lower(),
+                    numerator.upper(),
+                    denominator.lower(),
+                    denominator.upper(),
+                ] {
+                    bounds.check(crate::LimitKind::IntegerBits, endpoint.magnitude_bits())?;
+                }
+                if denominator
+                    .lower()
+                    .compare_funded(&Integer::one(), context)?
+                    .is_lt()
+                {
+                    return Err(crate::Stop::Semantic(
+                        crate::SemanticStop::NonPositiveDenominatorBound,
+                    )
+                    .into());
+                }
+                Ok(Self {
+                    numerator,
+                    denominator,
+                })
+            })())
         })
     }
 
@@ -727,10 +812,17 @@ impl core::hash::Hash for RationalDomain {
     }
 }
 
-impl Clone for Rational {
+impl Rational {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn clone(&self) -> Self {
+    pub(crate) fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| funding.copy_rational(self))
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for Rational {
+    fn clone(&self) -> Self {
+        Rational::clone(self)
     }
 }
 

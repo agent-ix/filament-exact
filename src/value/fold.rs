@@ -217,8 +217,9 @@ mod tests {
     #[test]
     fn a_deep_option_type_folds_on_a_small_stack() {
         on_small_stack(|| {
-            let value_type =
-                (0..DEEP).fold(ValueType::Boolean, |inner, _| ValueType::option(inner));
+            let value_type = (0..DEEP).fold(ValueType::Boolean, |inner, _| {
+                ValueType::option_fixture(inner)
+            });
             let count = value_type
                 .fold(|_, children: &[usize]| 1 + children.iter().copied().sum::<usize>());
             assert_eq!(count, DEEP + 1);
@@ -233,7 +234,7 @@ mod tests {
             let mut value_type = ValueType::Integer;
             for _ in 0..DEEP {
                 value = OptionValue::from_admitted(value_type.clone(), Some(value));
-                value_type = ValueType::option(value_type);
+                value_type = ValueType::option_fixture(value_type);
             }
             let count =
                 value.fold(|_, children: &[usize]| 1 + children.iter().copied().sum::<usize>());
@@ -353,12 +354,12 @@ mod tests {
     #[trace("TC-964", "FR-262-AC-4")]
     #[test]
     fn value_type_fold_keeps_map_key_as_current_node_metadata() {
-        let values = ValueType::collection(CollectionType::new(
+        let values = ValueType::collection_fixture(CollectionType::new(
             CollectionKind::Sequence,
-            ValueType::option(ValueType::Boolean),
+            ValueType::option_fixture(ValueType::Boolean),
             None,
         ));
-        let map = ValueType::map(
+        let map = ValueType::map_fixture(
             MapType::new(ValueType::String, values, None).expect("String is a leaf map key"),
         );
         let mut variants = Vec::new();

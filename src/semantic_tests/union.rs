@@ -505,7 +505,9 @@ fn deep(levels: usize) -> Value {
     let mut value = make(empty(), &[]);
     for _ in 0..levels {
         value = union(
-            &[ValueType::option(ValueType::Composite(declaration()))],
+            &[ValueType::option_fixture(ValueType::Composite(
+                declaration(),
+            ))],
             fixture("Link"),
             vec![OptionValue::present(ValueType::Composite(declaration()), value).unwrap()],
         )

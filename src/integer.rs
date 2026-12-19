@@ -1508,10 +1508,36 @@ pub struct IntegerInterval {
 #[error("empty integer interval")]
 pub struct EmptyInterval;
 
-impl Clone for IntegerInterval {
+impl IntegerInterval {
+    /// Copy the admitted payload under the caller's live owner and cancellation.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                for endpoint in [self.lower(), self.upper()] {
+                    bounds.check(crate::LimitKind::IntegerBits, endpoint.magnitude_bits())?;
+                }
+                Ok(self.copy_funded(context)?)
+            })())
+        })
+    }
+}
+
+impl IntegerInterval {
     #[implements("FR-418-AC-9")]
-    fn clone(&self) -> Self {
+    pub(crate) fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for IntegerInterval {
+    fn clone(&self) -> Self {
+        IntegerInterval::clone(self)
     }
 }
 
@@ -1545,11 +1571,35 @@ impl IntegerInterval {
 
 impl IntegerInterval {
     /// Construct `[lower, upper]`, refusing an empty interval.
-    pub fn new(lower: Integer, upper: Integer) -> Result<Self, EmptyInterval> {
+    pub(crate) fn new(lower: Integer, upper: Integer) -> Result<Self, EmptyInterval> {
         if lower > upper {
             return Err(EmptyInterval);
         }
         Ok(Self { lower, upper })
+    }
+
+    /// Construct an interval, checking endpoint sizes and ordering with cancellation.
+    pub fn construct(
+        lower: Integer,
+        upper: Integer,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                bounds.check(
+                    crate::LimitKind::IntegerBits,
+                    lower.magnitude_bits().max(upper.magnitude_bits()),
+                )?;
+                if lower.compare_funded(&upper, context)?.is_gt() {
+                    return Err(
+                        crate::Stop::Semantic(crate::SemanticStop::EmptyIntegerInterval).into(),
+                    );
+                }
+                Ok(Self { lower, upper })
+            })())
+        })
     }
 
     /// Retain the ordered endpoints certified by the native interval constructor.
@@ -1656,7 +1706,8 @@ impl BoundedInteger {
 }
 
 /// The domain of an integer consumer.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug, Eq, PartialEq)]
 pub enum IntegerDomain {
     /// Unbounded mathematical integers; evaluation has no overflow.
     Mathematical,

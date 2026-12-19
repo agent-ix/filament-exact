@@ -28,12 +28,25 @@ use crate::node::NodeKey;
 /// `"declaration"`, `"reference"`). The kernel does not enumerate roles; it
 /// carries whichever lexical role string the caller attached to the occurrence.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct Role(String);
+pub struct Role(crate::StorageBox<String>);
 
 impl Role {
     /// Wrap an already-known role string.
     pub(crate) fn new(role: impl Into<String>) -> Self {
-        Self(role.into())
+        Self(crate::StorageBox::new(role.into()))
+    }
+
+    /// Retain a role string under the supplied live owner.
+    pub fn construct(
+        role: String,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split(
+                crate::identity::retain_identity_text(role, bounds, context).map(Self),
+            )
+        })
     }
 
     /// The role's lexical spelling.
@@ -44,16 +57,18 @@ impl Role {
 
 impl fmt::Display for Role {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
+        f.write_str(self.as_str())
     }
 }
 
+#[cfg(any(test, kani))]
 impl From<&str> for Role {
     fn from(role: &str) -> Self {
         Self::new(role)
     }
 }
 
+#[cfg(any(test, kani))]
 impl From<String> for Role {
     fn from(role: String) -> Self {
         Self::new(role)
@@ -75,6 +90,17 @@ impl Origin {
     /// Name a source occurrence by role and ordinal.
     pub(crate) fn new(role: Role, ordinal: u64) -> Self {
         Self { role, ordinal }
+    }
+
+    /// Carry an admitted role and ordinal.
+    pub fn construct(
+        role: Role,
+        ordinal: u64,
+        bounds: &crate::Bounds,
+        _storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        bounds.poll()?;
+        Ok(Self::new(role, ordinal))
     }
 
     /// The occurrence's role.
@@ -104,6 +130,17 @@ impl Location {
     /// Name a location by node and occurrence.
     pub(crate) fn new(node: NodeKey, occurrence: Origin) -> Self {
         Self { node, occurrence }
+    }
+
+    /// Carry the admitted node and occurrence identity.
+    pub fn construct(
+        node: NodeKey,
+        occurrence: Origin,
+        bounds: &crate::Bounds,
+        _storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        bounds.poll()?;
+        Ok(Self::new(node, occurrence))
     }
 
     /// The located node.

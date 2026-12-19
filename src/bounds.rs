@@ -108,6 +108,14 @@ pub enum SemanticStop {
     EmptyMemberName,
     /// An authored object identity is empty.
     EmptyObjectIdentity,
+    /// A lexical identifier is invalid.
+    InvalidIdentifier,
+    /// Integer interval endpoints are reversed.
+    EmptyIntegerInterval,
+    /// A rational denominator domain reaches below one.
+    NonPositiveDenominatorBound,
+    /// A bounded quantity endpoint uses another unit.
+    MalformedBoundedQuantityType,
     /// Fixed-capacity text parts do not meet their admission contract.
     NativeText(crate::NativeTextRefusal),
     /// The structural node identity has an invalid shape.

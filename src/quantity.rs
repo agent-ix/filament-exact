@@ -44,10 +44,38 @@ pub struct QuantityResultInterval {
     max: Rational,
 }
 
-impl Clone for QuantityResultInterval {
+impl QuantityResultInterval {
+    /// Copy the admitted payload under the caller's live owner and cancellation.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                bounds.check(
+                    crate::LimitKind::IntegerBits,
+                    self.min().max_part_bits().max(self.max().max_part_bits()),
+                )?;
+                self.unit().admit_bounds(bounds)?;
+                Ok(self.copy_funded(context)?)
+            })())
+        })
+    }
+}
+
+impl QuantityResultInterval {
     #[implements("FR-418-AC-9")]
-    fn clone(&self) -> Self {
+    pub(crate) fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for QuantityResultInterval {
+    fn clone(&self) -> Self {
+        QuantityResultInterval::clone(self)
     }
 }
 
@@ -138,7 +166,8 @@ fn admit_result_funded<E>(
 /// integer domain itself has no scale or rounding metadata. Decimal and
 /// rational carriers retain their complete declared types, including bounds,
 /// scale range and rounding mode where applicable.
-#[derive(Clone, Debug, Eq)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug, Eq)]
 pub enum QuantityCarrier {
     /// A bounded `Decimal[lo, hi; smin, smax; mode]` carrier.
     Decimal(DecimalType),
@@ -158,7 +187,8 @@ pub enum QuantityCarrier {
 /// Identity includes the unit, every carrier bound and scale, and the
 /// rounding mode. This is a type descriptor; the caller performs conversion
 /// and carrier membership when producing a carried quantity value.
-#[derive(Clone, Debug, Eq)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug, Eq)]
 pub struct CarriedQuantityType {
     unit: UnitId,
     carrier: QuantityCarrier,
@@ -190,6 +220,28 @@ impl CarriedQuantityType {
     /// The bounded scalar carrier and its rounding mode.
     pub fn carrier(&self) -> &QuantityCarrier {
         &self.carrier
+    }
+}
+
+impl Quantity {
+    /// Copy the admitted payload under the caller's live owner and cancellation.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                bounds.check(
+                    crate::LimitKind::IntegerBits,
+                    self.magnitude().max_part_bits(),
+                )?;
+                self.unit().admit_bounds(bounds)?;
+                bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+                Ok(context.copy_quantity(self)?)
+            })())
+        })
     }
 }
 
@@ -250,7 +302,8 @@ impl Quantity {
 /// empty type that admits nothing; the kernel does not normalise empty
 /// types, so `[5, 3]` and `[4, 2]` are different types. Type identity is
 /// the unit plus both bounds, and bound presence is part of it.
-#[derive(Clone, Debug, Eq)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug, Eq)]
 pub struct BoundedQuantityType {
     unit: UnitId,
     min: Option<Quantity>,
@@ -287,7 +340,7 @@ impl BoundedQuantityType {
     /// `Quantity<unit>[min, max]`. Refused with
     /// [`IllTypedCause::MalformedBoundedQuantityType`] only when a present
     /// bound is a quantity in a unit other than `unit`.
-    pub fn new(
+    pub(crate) fn new(
         unit: UnitId,
         min: Option<Quantity>,
         max: Option<Quantity>,
@@ -300,6 +353,35 @@ impl BoundedQuantityType {
                 cause: IllTypedCause::MalformedBoundedQuantityType,
             })
         }
+    }
+
+    /// Retain endpoints whose units agree with the bounded descriptor.
+    pub fn construct(
+        unit: UnitId,
+        min: Option<Quantity>,
+        max: Option<Quantity>,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                unit.admit_bounds(bounds)?;
+                for endpoint in [&min, &max].into_iter().flatten() {
+                    endpoint.unit().admit_bounds(bounds)?;
+                    bounds.check(
+                        crate::LimitKind::IntegerBits,
+                        endpoint.magnitude().max_part_bits(),
+                    )?;
+                    if !endpoint.unit().equal_funded(&unit, context)? {
+                        return Err(crate::Stop::Semantic(
+                            crate::SemanticStop::MalformedBoundedQuantityType,
+                        )
+                        .into());
+                    }
+                }
+                Ok(Self { unit, min, max })
+            })())
+        })
     }
 
     /// The unit.
@@ -544,10 +626,17 @@ impl core::hash::Hash for QuantityCarrier {
     }
 }
 
-impl Clone for Quantity {
+impl Quantity {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn clone(&self) -> Self {
+    pub(crate) fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| funding.copy_quantity(self))
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for Quantity {
+    fn clone(&self) -> Self {
+        Quantity::clone(self)
     }
 }
 

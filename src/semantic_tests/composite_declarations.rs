@@ -860,7 +860,7 @@ fn collections_are_not_covariant_and_stored_collections_behave() {
     };
     let set_p = set_of(P, vec![p100(), c100()]);
     let type_of = |element: u8| {
-        ValueType::collection(CollectionType::new(
+        ValueType::collection_fixture(CollectionType::new(
             CollectionKind::Set,
             ValueType::Composite(key(element)),
             None,

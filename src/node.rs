@@ -96,7 +96,7 @@ pub(crate) fn is_identifier(text: &str) -> bool {
 /// invalid identifier is refused at construction rather than reaching a
 /// schema-invalid wire shape.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct Identifier(String);
+pub struct Identifier(crate::StorageBox<String>);
 
 /// A string that is not `^[A-Za-z_][A-Za-z0-9_]*$`.
 #[derive(Clone, Debug, Eq, Hash, PartialEq, thiserror::Error)]
@@ -109,10 +109,45 @@ impl Identifier {
     pub(crate) fn new(value: impl Into<String>) -> Result<Self, InvalidIdentifier> {
         let value = value.into();
         if is_identifier(&value) {
-            Ok(Self(value))
+            Ok(Self(crate::StorageBox::new(value)))
         } else {
             Err(InvalidIdentifier)
         }
+    }
+
+    /// Admit a lexical identifier under the caller's text and storage limits.
+    pub fn construct(
+        value: String,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        bounds.poll()?;
+        bounds.check(
+            crate::LimitKind::TextInputBytes,
+            crate::length_amount(value.len()),
+        )?;
+        let mut chars = value.bytes();
+        let valid = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_');
+        if !valid {
+            return Err(crate::Stop::Semantic(
+                crate::SemanticStop::InvalidIdentifier,
+            ));
+        }
+        for c in chars {
+            bounds.poll()?;
+            if !c.is_ascii_alphanumeric() && c != b'_' {
+                return Err(crate::Stop::Semantic(
+                    crate::SemanticStop::InvalidIdentifier,
+                ));
+            }
+        }
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split(
+                crate::identity::retain_identity_text(value, bounds, context).map(Self),
+            )
+        })
     }
 
     /// The identifier's own text.
@@ -122,7 +157,8 @@ impl Identifier {
 }
 
 /// One segment of a structural node path. Text sorts before a nested node id.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum PathSegment {
     /// An exact UTF-8 segment, including the empty string where admitted.
     Text(String),
@@ -1713,6 +1749,22 @@ enum RenderPart<'a> {
 }
 
 impl NodeKey {
+    /// Render the canonical structural spelling with a bounded output owner.
+    pub fn to_identity_text(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<crate::IdentityText, crate::Stop> {
+        crate::identity_render::render_bounded(&DisplayKey(self), bounds, storage)
+    }
+    /// Render the canonical debugging spelling with a bounded output owner.
+    pub fn to_debug_text(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<crate::IdentityText, crate::Stop> {
+        crate::identity_render::render_bounded(&DebugKey(self), bounds, storage)
+    }
     // The one original Display core. Ordinary rendering runs it over the
     // formatter; the funded route runs it over a sink that admits each step.
     fn render_display<S: RenderSink>(&self, sink: &mut S) -> fmt::Result {
@@ -1729,7 +1781,10 @@ impl NodeKey {
                         sink.push(&mut pending, RenderPart::Segment(segment))?;
                     }
                 }
-                RenderPart::Segment(FlatSegment::Text(text)) => write!(sink, "{text:?},")?,
+                RenderPart::Segment(FlatSegment::Text(text)) => {
+                    sink.debug_text(text)?;
+                    sink.write_str(",")?;
+                }
                 RenderPart::Segment(FlatSegment::Node(node)) => {
                     sink.write_str("node(")?;
                     sink.push(&mut pending, RenderPart::CloseSegment)?;
@@ -1764,6 +1819,7 @@ impl Render for DebugKey<'_> {
     }
 }
 
+#[cfg(any(test, kani))]
 impl fmt::Display for NodeKey {
     #[implements("FR-420-AC-5")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1774,7 +1830,17 @@ impl fmt::Display for NodeKey {
 impl fmt::Debug for NodeKey {
     #[implements("FR-420-AC-5")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.render_debug(&mut Plain(f))
+        #[cfg(any(test, kani))]
+        {
+            return self.render_debug(&mut Plain(f));
+        }
+        #[cfg(not(any(test, kani)))]
+        {
+            f.debug_struct("NodeKey")
+                .field("ordinal", &self.ordinal())
+                .field("direct_segments", &self.inner.path.len())
+                .finish()
+        }
     }
 }
 

@@ -694,7 +694,8 @@ pub enum IeeeExactLoss {
 }
 
 /// The exact value of a finite IEEE operand.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug, Eq, Hash, PartialEq)]
 pub struct IeeeExact {
     value: Rational,
     loss: Option<IeeeExactLoss>,

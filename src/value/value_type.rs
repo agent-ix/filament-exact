@@ -18,7 +18,7 @@
 
 use crate::value_funding::{permitting, Funding};
 use crate::OperationError;
-use alloc::{sync::Arc, vec::Vec};
+use alloc::vec::Vec;
 use core::fmt;
 use core::hash::{Hash, Hasher};
 use ix_trace_rs::implements;
@@ -26,6 +26,23 @@ use ix_trace_rs::implements;
 use super::{
     schedule, tuple_steps, Bracket, CollectionType, DebugWriter, MapType, Step, ValueType,
 };
+
+impl ValueType {
+    /// Copy the admitted payload under the caller's live owner and cancellation.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+
+                Ok(self.copy_funded(context)?)
+            })())
+        })
+    }
+}
 
 impl ValueType {
     /// The one type nested directly in this type, if any.
@@ -69,11 +86,13 @@ impl ValueType {
     /// in turn.
     fn take_unshared_child(&mut self) -> Option<ValueType> {
         match self {
-            Self::Option(payload) => Arc::get_mut(payload).map(take_type),
+            Self::Option(payload) => crate::StorageBox::get_mut(payload).map(take_type),
             Self::Collection(collection) => {
-                Arc::get_mut(collection).map(|owned| take_type(owned.element_mut()))
+                crate::StorageBox::get_mut(collection).map(|owned| take_type(owned.element_mut()))
             }
-            Self::Map(map) => Arc::get_mut(map).map(|owned| take_type(owned.values_mut())),
+            Self::Map(map) => {
+                crate::StorageBox::get_mut(map).map(|owned| take_type(owned.values_mut()))
+            }
             Self::Boolean
             | Self::Integer
             | Self::Uuid
@@ -207,12 +226,19 @@ impl ValueType {
     }
 }
 
-impl Clone for ValueType {
+impl ValueType {
     /// Copies this link: a nested type is shared, not copied, so the clone
     /// costs one `Arc` increment however deep the chain below it runs.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn clone(&self) -> Self {
+    pub(crate) fn clone(&self) -> Self {
         permitting(|funding| self.copy_funded(funding))
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for ValueType {
+    fn clone(&self) -> Self {
+        ValueType::clone(self)
     }
 }
 
@@ -248,15 +274,15 @@ impl ValueType {
             Self::Decimal(declared) => Self::Decimal(declared.copy_funded(funding)?),
             Self::Float(declared) => Self::Float(*declared),
             Self::Quantity(unit) => Self::Quantity(funding.copy_unit(unit)?),
-            Self::CarriedQuantity(carried) => Self::CarriedQuantity(Arc::clone(carried)),
-            Self::BoundedQuantity(bounded) => Self::BoundedQuantity(Arc::clone(bounded)),
+            Self::CarriedQuantity(carried) => Self::CarriedQuantity(carried.clone()),
+            Self::BoundedQuantity(bounded) => Self::BoundedQuantity(bounded.clone()),
             Self::Text(declared) => Self::Text(*declared),
             Self::Enum(shape) => Self::Enum(shape.copy_funded(funding)?),
-            Self::Option(payload) => Self::Option(Arc::clone(payload)),
+            Self::Option(payload) => Self::Option(payload.clone()),
             Self::Composite(declaration) => Self::Composite(declaration.clone()),
-            Self::Collection(collection) => Self::Collection(Arc::clone(collection)),
-            Self::Map(map) => Self::Map(Arc::clone(map)),
-            Self::Reference(object_type) => Self::Reference(object_type.copy_controlled(funding)?),
+            Self::Collection(collection) => Self::Collection(collection.clone()),
+            Self::Map(map) => Self::Map(map.clone()),
+            Self::Reference(object_type) => Self::Reference(object_type.clone()),
             Self::Population(maximum) => Self::Population(*maximum),
         })
     }
@@ -476,7 +502,9 @@ mod tests {
 
     /// `DEEP` `Option`s around `Boolean`, built bottom-up by a loop.
     fn deep_option() -> ValueType {
-        (0..DEEP).fold(ValueType::Boolean, |inner, _| ValueType::option(inner))
+        (0..DEEP).fold(ValueType::Boolean, |inner, _| {
+            ValueType::option_fixture(inner)
+        })
     }
 
     /// `DEEP` links alternating `Option` and unbounded `Sequence` around
@@ -484,9 +512,13 @@ mod tests {
     fn deep_mixed() -> ValueType {
         (0..DEEP).fold(ValueType::Boolean, |inner, level| {
             if level % 2 == 0 {
-                ValueType::option(inner)
+                ValueType::option_fixture(inner)
             } else {
-                ValueType::collection(CollectionType::new(CollectionKind::Sequence, inner, None))
+                ValueType::collection_fixture(CollectionType::new(
+                    CollectionKind::Sequence,
+                    inner,
+                    None,
+                ))
             }
         })
     }
@@ -494,9 +526,9 @@ mod tests {
     /// One type per variant, plus a bounded collection nested in options.
     fn samples() -> Vec<ValueType> {
         let key = NodeKey::fixture(9);
-        let nested = ValueType::option(ValueType::collection(CollectionType::new(
+        let nested = ValueType::option_fixture(ValueType::collection_fixture(CollectionType::new(
             CollectionKind::Set,
-            ValueType::option(ValueType::Int(interval(0, 9))),
+            ValueType::option_fixture(ValueType::Int(interval(0, 9))),
             Some(CardinalityBound::new(1, 3).expect("ordered")),
         )));
         vec![
@@ -525,21 +557,21 @@ mod tests {
             ValueType::Reference(EffectiveId::fixture(6)),
             ValueType::Population(Some(5)),
             ValueType::Population(None),
-            ValueType::carried_quantity(CarriedQuantityType::new(
+            ValueType::carried_quantity_fixture(CarriedQuantityType::new(
                 UnitId::declared(NodeKey::fixture(11)),
                 QuantityCarrier::Integer {
                     domain: interval(-2, 2),
                     rounding: RoundingMode::Exact,
                 },
             )),
-            ValueType::carried_quantity(CarriedQuantityType::new(
+            ValueType::carried_quantity_fixture(CarriedQuantityType::new(
                 UnitId::declared(NodeKey::fixture(12)),
                 QuantityCarrier::Rational(
                     RationalDomain::new(interval(-2, 2), interval(1, 4))
                         .expect("well formed rational carrier"),
                 ),
             )),
-            ValueType::collection(CollectionType::new(
+            ValueType::collection_fixture(CollectionType::new(
                 CollectionKind::Sequence,
                 ValueType::Boolean,
                 None,
@@ -580,7 +612,7 @@ mod tests {
             let copy = value_type.clone();
             assert!(value_type == copy);
             assert_eq!(hash_of(&value_type), hash_of(&copy));
-            let wrapped = ValueType::option(copy.clone());
+            let wrapped = ValueType::option_fixture(copy.clone());
             assert!(value_type != wrapped);
             assert_ne!(hash_of(&value_type), hash_of(&wrapped));
             drop(wrapped);
@@ -673,7 +705,7 @@ mod tests {
             }
         }
         let bounded = |maximum| {
-            ValueType::collection(CollectionType::new(
+            ValueType::collection_fixture(CollectionType::new(
                 CollectionKind::Set,
                 ValueType::Boolean,
                 Some(CardinalityBound::new(0, maximum).expect("ordered")),
@@ -715,8 +747,9 @@ mod tests {
                 .expect("well formed rational carrier"),
             )
         };
-        let carried =
-            |unit, carrier| ValueType::carried_quantity(CarriedQuantityType::new(unit, carrier));
+        let carried = |unit, carrier| {
+            ValueType::carried_quantity_fixture(CarriedQuantityType::new(unit, carrier))
+        };
 
         let exact_decimal = carried(unit.clone(), decimal(-100, 100, 2, 4, RoundingMode::Exact));
         let differing = [

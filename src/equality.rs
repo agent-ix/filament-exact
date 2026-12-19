@@ -577,8 +577,8 @@ mod tests {
         )
         .unwrap();
         assert!(!plan_pairs(&first, &bounded).unwrap());
-        assert!(ValueType::map(map_type.clone()).admits(&first));
-        assert!(!ValueType::map(
+        assert!(ValueType::map_fixture(map_type.clone()).admits(&first));
+        assert!(!ValueType::map_fixture(
             MapType::new(ValueType::String, ValueType::Boolean, None).unwrap()
         )
         .admits(&first));
@@ -840,7 +840,7 @@ mod tests {
             Some(CardinalityBound::at_most(1)),
         )
         .unwrap();
-        let declared = ValueType::map(bounded_type.clone());
+        let declared = ValueType::map_fixture(bounded_type.clone());
         let one = from_admitted_map(
             bounded_type.clone(),
             vec![(Value::String("a".to_owned()), Value::Integer(1_i64.into()))],
@@ -984,10 +984,12 @@ mod tests {
         )
         .unwrap();
         for kind in CollectionKind::ALL {
-            assert!(
-                !ValueType::collection(CollectionType::new(kind, ValueType::Integer, None,))
-                    .admits(&map)
-            );
+            assert!(!ValueType::collection_fixture(CollectionType::new(
+                kind,
+                ValueType::Integer,
+                None,
+            ))
+            .admits(&map));
         }
     }
 
@@ -1030,7 +1032,7 @@ mod tests {
         let smaller = make_inner(&[("a", 0)]);
         let set_type = CollectionType::new(
             CollectionKind::Set,
-            ValueType::map(inner_type.clone()),
+            ValueType::map_fixture(inner_type.clone()),
             None,
         );
         let set = form(
@@ -1054,8 +1056,12 @@ mod tests {
                 if key == "a" && value == &Integer::zero()
         ));
 
-        let outer_type =
-            MapType::new(ValueType::String, ValueType::map(inner_type.clone()), None).unwrap();
+        let outer_type = MapType::new(
+            ValueType::String,
+            ValueType::map_fixture(inner_type.clone()),
+            None,
+        )
+        .unwrap();
         let outer_left = from_admitted_map(
             outer_type.clone(),
             vec![(Value::String("nested".to_owned()), first)],
@@ -1150,7 +1156,8 @@ mod tests {
             Some(Ordering::Equal)
         );
 
-        let set_type = CollectionType::new(CollectionKind::Set, ValueType::map(map_type), None);
+        let set_type =
+            CollectionType::new(CollectionKind::Set, ValueType::map_fixture(map_type), None);
         let set = form(
             &set_type,
             vec![negative_zero, positive_zero],

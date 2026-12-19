@@ -49,7 +49,7 @@ fn bounded_type(
 }
 
 fn bounded(of: UnitId, min: Option<i64>, max: Option<i64>) -> ValueType {
-    ValueType::bounded_quantity(bounded_type(of, min, max).expect("bounds in the unit"))
+    ValueType::bounded_quantity_fixture(bounded_type(of, min, max).expect("bounds in the unit"))
 }
 
 fn hash_of(value_type: &ValueType) -> u64 {
@@ -124,7 +124,8 @@ fn a_bounded_quantity_type_reports_its_unit_and_bounds() {
         assert_eq!(built.unit(), &u);
         assert_eq!(built.min(), min.map(|m| whole(m, u.clone())).as_ref());
         assert_eq!(built.max(), max.map(|m| whole(m, u.clone())).as_ref());
-        let ValueType::BoundedQuantity(ref wrapped) = ValueType::bounded_quantity(built.clone())
+        let ValueType::BoundedQuantity(ref wrapped) =
+            ValueType::bounded_quantity_fixture(built.clone())
         else {
             panic!("ValueType::bounded_quantity builds a BoundedQuantity");
         };
@@ -176,7 +177,7 @@ fn bounded_quantity_types_are_equal_exactly_when_unit_and_bounds_are_equal() {
     assert_eq!(hash_of(&reference), hash_of(&same));
 
     // Equal magnitudes in different spellings normalise to the same bound.
-    let spelled = ValueType::bounded_quantity(
+    let spelled = ValueType::bounded_quantity_fixture(
         BoundedQuantityType::new(
             u.clone(),
             Some(amount(0, 5, u.clone())),
@@ -203,8 +204,8 @@ fn bounded_quantity_types_are_equal_exactly_when_unit_and_bounds_are_equal() {
     assert!(ValueType::Quantity(u.clone()) != bounded(u.clone(), None, None));
     assert!(bounded(u.clone(), None, None) != rational_type());
     for each in [&reference, &differing[3]] {
-        assert!(*each != ValueType::option(each.clone()));
-        assert!(ValueType::option(each.clone()) != *each);
+        assert!(*each != ValueType::option_fixture(each.clone()));
+        assert!(ValueType::option_fixture(each.clone()) != *each);
     }
 }
 
@@ -214,19 +215,23 @@ fn a_bounded_quantity_type_compares_by_its_whole_nested_chain() {
     let u = unit(1);
     let nested = |inner: ValueType| {
         [
-            ValueType::option(inner.clone()),
-            ValueType::collection(CollectionType::new(
+            ValueType::option_fixture(inner.clone()),
+            ValueType::collection_fixture(CollectionType::new(
                 CollectionKind::Sequence,
                 inner.clone(),
                 None,
             )),
-            ValueType::map(
+            ValueType::map_fixture(
                 MapType::new(ValueType::String, inner.clone(), None).expect("a leaf key"),
             ),
-            ValueType::option(ValueType::map(
+            ValueType::option_fixture(ValueType::map_fixture(
                 MapType::new(
                     ValueType::String,
-                    ValueType::collection(CollectionType::new(CollectionKind::Set, inner, None)),
+                    ValueType::collection_fixture(CollectionType::new(
+                        CollectionKind::Set,
+                        inner,
+                        None,
+                    )),
                     None,
                 )
                 .expect("a leaf key"),
@@ -249,7 +254,7 @@ fn a_bounded_quantity_type_compares_by_its_whole_nested_chain() {
 }
 
 fn deep(innermost: ValueType) -> ValueType {
-    (0..DEEP).fold(innermost, |inner, _| ValueType::option(inner))
+    (0..DEEP).fold(innermost, |inner, _| ValueType::option_fixture(inner))
 }
 
 /// Counts opening and closing parentheses without buffering the output.
@@ -420,7 +425,7 @@ fn identity_is_the_effective_bounds_whatever_the_caller_folded_them_from() {
     assert_eq!(first.max(), second.max());
 
     let refined = bounded(u.clone(), Some(0), Some(50));
-    assert!(ValueType::bounded_quantity(first) != refined);
+    assert!(ValueType::bounded_quantity_fixture(first) != refined);
     assert!(bounded(u.clone(), Some(0), Some(100)) != refined);
 
     // The only constructor refusal is a unit mismatch, never inverted bounds.
@@ -441,7 +446,7 @@ fn an_inverted_type_is_a_valid_empty_type_that_keeps_both_bounds() {
     let inverted = bounded_type(u.clone(), Some(5), Some(3)).expect("valid, empty");
     assert_eq!(inverted.min(), Some(&whole(5, u.clone())));
     assert_eq!(inverted.max(), Some(&whole(3, u.clone())));
-    let empty = ValueType::bounded_quantity(inverted);
+    let empty = ValueType::bounded_quantity_fixture(inverted);
     for magnitude in [2, 3, 4, 5, 100] {
         assert!(!empty.admits(&quantity_value(magnitude, u.clone())));
     }

@@ -864,7 +864,7 @@ mod tests {
 
         let ty = crate::MapType::new(
             crate::ValueType::String,
-            crate::ValueType::option(crate::ValueType::Integer),
+            crate::ValueType::option_fixture(crate::ValueType::Integer),
             None,
         )
         .unwrap();
@@ -887,7 +887,7 @@ mod tests {
         let first = map(1_i64);
         let equal = map(1);
         let changed = map(2);
-        let declared = crate::ValueType::map(ty);
+        let declared = crate::ValueType::map_fixture(ty);
         assert!(declared.admits_funded(&first, &mut context).unwrap());
         assert_eq!(
             compare_keys_with_relation(&first, &equal, KeyRelation::Equality, &mut context)

@@ -198,6 +198,7 @@ pub use identity::{
     ObjectId, OriginalDeclarationKey, PopulationId, UnitDomain, UnitId, UniverseId, VariantId,
 };
 pub(crate) use identity_copy::IdentityCopyError;
+pub use identity_render::IdentityText;
 pub use ieee::{
     compare_ieee, convert_ieee_width, evaluate_ieee, exact_to_ieee, ieee_intrinsic_identities,
     ieee_to_exact, ExactScalar, FloatType, IeeeComparison, IeeeExact, IeeeExactLoss, IeeeFlag,
@@ -280,7 +281,7 @@ pub use text::{
     TextReservationError, TextType, UNICODE_TEXT_DEFINITION, UNICODE_VERSION,
 };
 /// The native fallible shared owner used by retained Value payload nodes.
-/// Descriptor links retain their existing standard Arc type. This owner offers
+/// Descriptor links carry shared StorageBox owners. This owner offers
 /// count/as_ptr/ptr_eq and shared Clone; it does not expose Weak pointers.
 pub use triomphe::Arc as ValueArc;
 

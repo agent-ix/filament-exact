@@ -129,9 +129,29 @@ pub struct EffectiveId {
 }
 
 impl EffectiveId {
+    /// Render the exact owner chain under a bounded output owner.
+    pub fn to_debug_text(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<crate::IdentityText, crate::Stop> {
+        crate::identity_render::render_bounded(&DebugId(self), bounds, storage)
+    }
     // The one original Debug core; the funded route runs it over a sink.
     fn render_debug<S: RenderSink>(&self, sink: &mut S) -> fmt::Result {
-        write!(sink, "EffectiveId({:?})", self.chain)
+        sink.write_str("EffectiveId([")?;
+        for (index, part) in self.chain.iter().enumerate() {
+            sink.step()?;
+            if index != 0 {
+                sink.write_str(", ")?;
+            }
+            sink.write_str("OriginalDeclarationKey { package: ")?;
+            sink.debug_text(part.package())?;
+            sink.write_str(", node: ")?;
+            sink.debug_text(part.node())?;
+            sink.write_str(" }")?;
+        }
+        sink.write_str("])")
     }
 }
 
@@ -146,7 +166,16 @@ impl Render for DebugId<'_> {
 impl fmt::Debug for EffectiveId {
     #[implements("FR-420-AC-5")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.render_debug(&mut Plain(f))
+        #[cfg(any(test, kani))]
+        {
+            return self.render_debug(&mut Plain(f));
+        }
+        #[cfg(not(any(test, kani)))]
+        {
+            f.debug_struct("EffectiveId")
+                .field("owner_depth", &self.chain.len())
+                .finish()
+        }
     }
 }
 
@@ -534,6 +563,21 @@ impl UnitId {
     /// normalizing or validating unit algebra. An empty list is dimensionless.
     pub(crate) fn compound(terms: Vec<(NodeKey, Integer)>) -> Self {
         Self::Compound(crate::StorageBox::new(terms))
+    }
+
+    pub(crate) fn admit_bounds(&self, bounds: &crate::Bounds) -> Result<(), crate::Stop> {
+        bounds.poll()?;
+        if let Self::Compound(terms) = self {
+            bounds.check(
+                crate::LimitKind::UnitEdges,
+                crate::length_amount(terms.len()),
+            )?;
+            for (_, exponent) in terms.iter() {
+                bounds.poll()?;
+                bounds.check(crate::LimitKind::IntegerBits, exponent.magnitude_bits())?;
+            }
+        }
+        Ok(())
     }
 
     /// Carry caller-admitted canonical terms with checked edge and exponent

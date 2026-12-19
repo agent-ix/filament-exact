@@ -20,7 +20,7 @@ fn bound(minimum: u64, maximum: u64) -> Option<CardinalityBound> {
 }
 
 fn keyed_map_of(key: ValueType, values: ValueType, bound: Option<CardinalityBound>) -> ValueType {
-    ValueType::map(MapType::new(key, values, bound).expect("a leaf key"))
+    ValueType::map_fixture(MapType::new(key, values, bound).expect("a leaf key"))
 }
 
 fn map_of(values: ValueType, bound: Option<CardinalityBound>) -> ValueType {
@@ -85,12 +85,15 @@ fn a_map_type_is_not_a_collection_or_option_type() {
     for declared in [None, bound(1, 3)] {
         let map = map_of(ValueType::Boolean, declared);
         for kind in CollectionKind::ALL {
-            let collection =
-                ValueType::collection(CollectionType::new(kind, ValueType::Boolean, declared));
+            let collection = ValueType::collection_fixture(CollectionType::new(
+                kind,
+                ValueType::Boolean,
+                declared,
+            ));
             assert!(map != collection);
             assert!(collection != map);
         }
-        let option = ValueType::option(ValueType::Boolean);
+        let option = ValueType::option_fixture(ValueType::Boolean);
         assert!(map != option);
     }
 }
@@ -101,9 +104,13 @@ fn a_map_type_compares_by_its_whole_nested_chain() {
     let nested = |inner: ValueType| {
         [
             map_of(map_of(inner.clone(), None), bound(0, 2)),
-            map_of(ValueType::option(inner.clone()), None),
+            map_of(ValueType::option_fixture(inner.clone()), None),
             map_of(
-                ValueType::collection(CollectionType::new(CollectionKind::Sequence, inner, None)),
+                ValueType::collection_fixture(CollectionType::new(
+                    CollectionKind::Sequence,
+                    inner,
+                    None,
+                )),
                 None,
             ),
         ]
@@ -132,8 +139,12 @@ fn deep_map(innermost: ValueType) -> ValueType {
 fn deep_mixed(innermost: ValueType) -> ValueType {
     (0..DEEP).fold(innermost, |inner, level| match level % 3 {
         0 => map_of(inner, bound(0, 1)),
-        1 => ValueType::option(inner),
-        _ => ValueType::collection(CollectionType::new(CollectionKind::Sequence, inner, None)),
+        1 => ValueType::option_fixture(inner),
+        _ => ValueType::collection_fixture(CollectionType::new(
+            CollectionKind::Sequence,
+            inner,
+            None,
+        )),
     })
 }
 
@@ -192,7 +203,7 @@ fn a_map_type_debug_names_the_value_type_and_bound() {
     assert_eq!(
         format!(
             "{:?}",
-            map_of(ValueType::option(ValueType::Boolean), bound(1, 3))
+            map_of(ValueType::option_fixture(ValueType::Boolean), bound(1, 3))
         ),
         "Map(MapType { key: String, values: Option(Boolean), bound: Some(CardinalityBound { minimum: 1, \
          maximum: 3 }) })"
@@ -209,7 +220,7 @@ fn a_map_type_alternate_debug_names_the_value_type_and_bound() {
     assert_eq!(
         format!(
             "{:#?}",
-            map_of(ValueType::option(ValueType::Boolean), bound(1, 3))
+            map_of(ValueType::option_fixture(ValueType::Boolean), bound(1, 3))
         ),
         "Map(\n    MapType {\n        key: String,\n        values: Option(\n            Boolean,\n        ),\n        \
          bound: Some(\n            CardinalityBound {\n                minimum: 1,\n                \
@@ -269,13 +280,13 @@ fn every_leaf_key_type_is_kept_as_declared() {
 #[test]
 #[trace("TC-935", "FR-386-AC-9")]
 fn a_map_key_that_nests_another_type_is_refused() {
-    let sequence = ValueType::collection(CollectionType::new(
+    let sequence = ValueType::collection_fixture(CollectionType::new(
         CollectionKind::Sequence,
         ValueType::Boolean,
         None,
     ));
     for key in [
-        ValueType::option(ValueType::Boolean),
+        ValueType::option_fixture(ValueType::Boolean),
         sequence,
         map_of(ValueType::Boolean, None),
     ] {

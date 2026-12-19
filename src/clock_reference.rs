@@ -64,10 +64,38 @@ pub struct ClockPlaceReference {
     _storage: Option<crate::StorageLease>,
 }
 
-impl Clone for ClockPlaceReference {
+impl ClockPlaceReference {
+    /// Copy the admitted payload under the caller's live owner and cancellation.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                bounds.check(
+                    crate::LimitKind::TextInputBytes,
+                    crate::length_amount(self.text().len()),
+                )?;
+                bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+                Ok(self.copy_funded(context)?)
+            })())
+        })
+    }
+}
+
+impl ClockPlaceReference {
     #[implements("FR-418-AC-2", "FR-418-AC-10")]
-    fn clone(&self) -> Self {
+    pub(crate) fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for ClockPlaceReference {
+    fn clone(&self) -> Self {
+        ClockPlaceReference::clone(self)
     }
 }
 impl ClockPlaceReference {
@@ -1159,9 +1187,7 @@ mod tests {
         let clock = val(u1(), A);
         let option =
             crate::OptionValue::from_admitted(ValueType::ClockReference, Some(clock.clone()));
-        assert!(
-            ValueType::Option(alloc::sync::Arc::new(ValueType::ClockReference)).admits(&option)
-        );
+        assert!(ValueType::option_fixture(ValueType::ClockReference).admits(&option));
 
         let sequence_type = CollectionType::new(
             CollectionKind::Sequence,
@@ -1169,7 +1195,7 @@ mod tests {
             Some(CardinalityBound::new(0, 3).unwrap()),
         );
         let sequence = from_admitted(sequence_type.clone(), vec![clock.clone()]);
-        assert!(ValueType::collection(sequence_type).admits(&sequence));
+        assert!(ValueType::collection_fixture(sequence_type).admits(&sequence));
 
         let values_type = MapType::new(ValueType::String, ValueType::ClockReference, None).unwrap();
         let by_string = from_admitted_map(
@@ -1191,7 +1217,7 @@ mod tests {
             &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
-        assert!(ValueType::map(values_type).admits(&by_string));
+        assert!(ValueType::map_fixture(values_type).admits(&by_string));
 
         let map_type = MapType::new(ValueType::ClockReference, ValueType::Integer, None)
             .expect("a clock reference is a leaf key type");
@@ -1215,7 +1241,7 @@ mod tests {
             &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
-        assert!(ValueType::map(map_type).admits(&map));
+        assert!(ValueType::map_fixture(map_type).admits(&map));
         let Value::Map(map) = map else {
             panic!("a map value");
         };

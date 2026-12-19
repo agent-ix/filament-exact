@@ -127,10 +127,34 @@ pub struct CollectionType {
     bound: Option<CardinalityBound>,
 }
 
-impl Clone for CollectionType {
+impl CollectionType {
+    /// Copy the admitted payload under the caller's live owner and cancellation.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+
+                Ok(self.copy_funded(context)?)
+            })())
+        })
+    }
+}
+
+impl CollectionType {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn clone(&self) -> Self {
+    pub(crate) fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for CollectionType {
+    fn clone(&self) -> Self {
+        CollectionType::clone(self)
     }
 }
 
@@ -234,7 +258,8 @@ fn admits_element(collection_type: &CollectionType, value: &Value) -> bool {
 /// element is the value. Two map types are the same type exactly when the
 /// key type, the value type and the bound are equal, and bound presence is
 /// part of that identity, as for [`CollectionType`].
-#[derive(Clone, Debug, Eq)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug, Eq)]
 pub struct MapType {
     key: ValueType,
     values: ValueType,
@@ -311,6 +336,29 @@ impl Drop for MapValue {
 #[error("a map key type must not nest another type")]
 pub struct NestedMapKey;
 
+impl MapType {
+    /// Copy the two admitted descriptor components under a live owner.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        Ok(Self {
+            key: self.key.checked_copy(bounds, storage)?,
+            values: self.values.checked_copy(bounds, storage)?,
+            bound: self.bound,
+        })
+    }
+}
+impl MapType {
+    pub(crate) fn clone(&self) -> Self {
+        Self {
+            key: self.key.clone(),
+            values: self.values.clone(),
+            bound: self.bound,
+        }
+    }
+}
 impl MapType {
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn same_outer_funded<E>(
@@ -1342,7 +1390,7 @@ mod tests {
             [Value::Integer(_), Value::UnavailableSequenceOccurrence]
         ));
         assert_eq!(collection.occ(), &Integer::from(2_i64));
-        assert!(ValueType::collection(collection_type).admits(&value));
+        assert!(ValueType::collection_fixture(collection_type).admits(&value));
     }
 
     /// The marker is a sequence position, never a set member value.

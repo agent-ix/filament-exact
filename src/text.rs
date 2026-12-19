@@ -384,6 +384,67 @@ pub struct TextPayload {
 }
 
 impl TextPayload {
+    /// Copy already-decoded UTF-8 with its optional source spelling under live admission.
+    pub fn construct(
+        text: &str,
+        source_spelling: Option<&str>,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<crate::StorageBox<Self>, Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                bounds.check(LimitKind::TextInputBytes, crate::length_amount(text.len()))?;
+                let mut scalars = 0;
+                for _ in text.chars() {
+                    bounds.poll()?;
+                    scalars += 1;
+                    bounds.check(LimitKind::TextScalars, scalars)?;
+                }
+                let size = text
+                    .len()
+                    .checked_add(source_spelling.map_or(0, str::len))
+                    .ok_or(crate::OperationError::Capacity {
+                        requested: usize::MAX,
+                    })?;
+                let lease = context.workspace(size, 1)?;
+                let text = crate::identity_copy::copy_text_controlled(
+                    text,
+                    context,
+                    crate::ValueRetention::Kept,
+                )?;
+                let provenance = if let Some(spelling) = source_spelling {
+                    TextProvenance::SourceLiteral(
+                        crate::identity_copy::copy_text_controlled(
+                            spelling,
+                            context,
+                            crate::ValueRetention::Kept,
+                        )?
+                        .into_boxed_str(),
+                    )
+                } else {
+                    TextProvenance::Runtime
+                };
+                Ok(context.boxed_with_storage(Self { text, provenance }, lease)?)
+            })())
+        })
+    }
+
+    /// Copy a payload with its provenance and live allocation owner.
+    pub fn checked_copy(
+        &self,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<crate::StorageBox<Self>, Stop> {
+        let source = match &self.provenance {
+            TextProvenance::Runtime => None,
+            TextProvenance::SourceLiteral(spelling) => Some(spelling.as_ref()),
+        };
+        Self::construct(&self.text, source, bounds, storage)
+    }
+}
+
+impl TextPayload {
     /// Read runtime payload bytes; invalid UTF-8 refuses before any profile.
     pub(crate) fn from_utf8(bytes: &[u8]) -> Result<Self, InvalidUtf8> {
         match Self::from_utf8_reserved(bytes, &mut Unlimited) {
@@ -969,10 +1030,17 @@ fn check_length_funded<E>(
     Ok(())
 }
 
-impl Clone for TextProvenance {
+impl TextProvenance {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn clone(&self) -> Self {
+    pub(crate) fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for TextProvenance {
+    fn clone(&self) -> Self {
+        TextProvenance::clone(self)
     }
 }
 impl TextProvenance {
@@ -997,10 +1065,17 @@ impl TextProvenance {
         })
     }
 }
-impl Clone for TextPayload {
+impl TextPayload {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn clone(&self) -> Self {
+    pub(crate) fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for TextPayload {
+    fn clone(&self) -> Self {
+        TextPayload::clone(self)
     }
 }
 impl TextPayload {
@@ -1018,10 +1093,52 @@ impl TextPayload {
         Ok(Self { text, provenance })
     }
 }
-impl Clone for Text {
+impl Text {
+    /// Copy the admitted payload under the caller's live owner and cancellation.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                bounds.check(
+                    crate::LimitKind::TextInputBytes,
+                    crate::length_amount(self.payload().bytes().len()),
+                )?;
+                let mut scalars = 0;
+                for _ in self.payload().as_str().chars() {
+                    bounds.poll()?;
+                    scalars += 1;
+                    bounds.check(crate::LimitKind::TextScalars, scalars)?;
+                }
+                if self.text_type().profile().normalization().is_some() {
+                    let mut normalized = 0;
+                    for _ in self.retained().chars() {
+                        bounds.poll()?;
+                        normalized += 1;
+                        bounds.check(crate::LimitKind::NormalizedScalars, normalized)?;
+                    }
+                }
+                bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+                Ok(self.copy_funded(context)?)
+            })())
+        })
+    }
+}
+
+impl Text {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn clone(&self) -> Self {
+    pub(crate) fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for Text {
+    fn clone(&self) -> Self {
+        Text::clone(self)
     }
 }
 impl Text {

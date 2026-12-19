@@ -45,7 +45,6 @@
 use crate::clock_reference::ClockPlaceReference;
 use crate::JsonObject;
 use crate::ValueArc;
-use alloc::sync::Arc;
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::alloc::Layout;
 use core::fmt;
@@ -70,10 +69,7 @@ fn retained_capacity_bytes<T>(capacity: usize) -> usize {
 }
 
 fn retained_arc_bytes<T>() -> usize {
-    Layout::new::<[AtomicUsize; 2]>()
-        .extend(Layout::new::<T>())
-        .map(|(layout, _)| layout.pad_to_align().size())
-        .unwrap_or(usize::MAX)
+    crate::StorageBox::<T>::allocation_bytes().unwrap_or(usize::MAX)
 }
 
 mod fold;
@@ -535,7 +531,10 @@ pub struct EnumMember {
 impl Clone for EnumMember {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        Self {
+            variant: self.variant.clone(),
+            rank: self.rank,
+        }
     }
 }
 impl EnumMember {
@@ -605,7 +604,7 @@ pub enum ValueType {
     /// A `Quantity<unit, carrier>` whose carrier identity is retained inline.
     /// Conversion and carrier membership are performed by the caller's unit
     /// evaluation layer.
-    CarriedQuantity(Arc<CarriedQuantityType>),
+    CarriedQuantity(crate::StorageBox<CarriedQuantityType>),
     /// A `Text[min, max; profile]`.
     Text(TextType),
     /// An unbounded native Unicode scalar sequence, compared without text normalization.
@@ -623,15 +622,15 @@ pub enum ValueType {
     /// An `Enum` type admitting exactly this inline variant set.
     Enum(EnumShape),
     /// `Option<T>`: `none` or a present `T`.
-    Option(Arc<ValueType>),
+    Option(crate::StorageBox<ValueType>),
     /// The record, tuple or union declaration with this node key.
     Composite(NodeKey),
     /// A collection type `K<T>[min, max]`, or the unbounded `K<T>`.
-    Collection(Arc<CollectionType>),
+    Collection(crate::StorageBox<CollectionType>),
     /// A map type `Map<K, V>[min, max]`, or the unbounded `Map<K, V>`.
-    Map(Arc<MapType>),
+    Map(crate::StorageBox<MapType>),
     /// A bounded quantity type `Quantity<U>[min, max]`.
-    BoundedQuantity(Arc<BoundedQuantityType>),
+    BoundedQuantity(crate::StorageBox<BoundedQuantityType>),
     /// `Reference<T>` to an object of the object type with this effective
     /// identity.
     Reference(EffectiveId),
@@ -642,29 +641,108 @@ pub enum ValueType {
 }
 
 impl ValueType {
-    /// `K<element>[bound]`.
-    pub fn collection(collection_type: CollectionType) -> Self {
-        Self::Collection(Arc::new(collection_type))
+    /// Construct a collection type with its shared descriptor storage.
+    pub fn collection(
+        collection_type: CollectionType,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split(
+                context
+                    .boxed(collection_type)
+                    .map(Self::Collection)
+                    .map_err(Into::into),
+            )
+        })
     }
 
-    /// `Quantity<U>[min, max]`.
-    pub fn bounded_quantity(bounded: BoundedQuantityType) -> Self {
-        Self::BoundedQuantity(Arc::new(bounded))
+    /// Construct a bounded quantity descriptor with its shared storage.
+    pub fn bounded_quantity(
+        bounded: BoundedQuantityType,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split(
+                context
+                    .boxed(bounded)
+                    .map(Self::BoundedQuantity)
+                    .map_err(Into::into),
+            )
+        })
     }
 
-    /// `Quantity<unit, carrier>` with structural carrier identity.
-    pub fn carried_quantity(carried: CarriedQuantityType) -> Self {
-        Self::CarriedQuantity(Arc::new(carried))
+    /// Construct a carried quantity descriptor with its shared storage.
+    pub fn carried_quantity(
+        carried: CarriedQuantityType,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split(
+                context
+                    .boxed(carried)
+                    .map(Self::CarriedQuantity)
+                    .map_err(Into::into),
+            )
+        })
     }
 
-    /// `Map<key, values>[bound]`.
-    pub fn map(map_type: MapType) -> Self {
-        Self::Map(Arc::new(map_type))
+    /// Construct a map descriptor with its shared storage.
+    pub fn map(
+        map_type: MapType,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split(context.boxed(map_type).map(Self::Map).map_err(Into::into))
+        })
     }
 
-    /// `Option<payload>`.
-    pub fn option(payload: Self) -> Self {
-        Self::Option(Arc::new(payload))
+    /// Construct an option descriptor with its shared storage.
+    pub fn option(
+        payload: Self,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split(
+                context.boxed(payload).map(Self::Option).map_err(Into::into),
+            )
+        })
+    }
+
+    pub(crate) fn collection_fixture(collection_type: CollectionType) -> Self {
+        Self::Collection(crate::StorageBox::new(collection_type))
+    }
+    pub(crate) fn bounded_quantity_fixture(bounded: BoundedQuantityType) -> Self {
+        Self::BoundedQuantity(crate::StorageBox::new(bounded))
+    }
+    pub(crate) fn carried_quantity_fixture(carried: CarriedQuantityType) -> Self {
+        Self::CarriedQuantity(crate::StorageBox::new(carried))
+    }
+    pub(crate) fn map_fixture(map_type: MapType) -> Self {
+        Self::Map(crate::StorageBox::new(map_type))
+    }
+    pub(crate) fn option_fixture(payload: Self) -> Self {
+        Self::Option(crate::StorageBox::new(payload))
+    }
+
+    /// Evaluate exact type membership with operand and traversal admission.
+    pub fn checked_admits(
+        &self,
+        value: &Value,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<bool, Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                let mut occurrences = 0;
+                preflight_component(value, bounds, context, &mut occurrences)?;
+                Ok(self.admits_funded(value, context)?)
+            })())
+        })
     }
 
     /// Whether `value` is a member of this declared type. This is the exact
@@ -986,10 +1064,6 @@ impl Value {
         match self {
             Self::String(value) => value.len(),
             Self::Bytes(value) => value.len(),
-            Self::JsonObject(value) => value.retained_bytes(),
-            Self::ClockReference(value) => value.retained_bytes(),
-            Self::Enum(value) => value.variant().retained_bytes(),
-            Self::Reference(value) => value.retained_bytes(),
             _ => 0,
         }
     }
@@ -2193,7 +2267,8 @@ pub enum FieldValue {
 /// human-readable label for `Debug`/diagnostics, and no public semantic
 /// dispatch here keys on it -- every
 /// lookup, refusal component and slot match below keys on `member`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug, Eq, PartialEq)]
 pub struct FieldDeclaration {
     member: MemberId,
     name: crate::StorageBox<String>,
@@ -3270,7 +3345,7 @@ mod tests {
             Value::Text(text),
             Value::Enum(EnumMember::new(VariantId::fixture(3), 0)),
             Value::Population(PopulationId::fixture(4)),
-            OptionValue::none(ValueType::option(ValueType::Boolean)),
+            OptionValue::none(ValueType::option_fixture(ValueType::Boolean)),
             from_admitted_slots_fixture(key, vec![FieldValue::Absent].into_boxed_slice()),
             crate::collection::from_admitted(
                 CollectionType::new(
@@ -3495,7 +3570,7 @@ mod tests {
             object_type.clone(),
             crate::identity::ObjectId::new("o-1").expect("non-empty"),
         );
-        let option_type = ValueType::option(ValueType::Boolean);
+        let option_type = ValueType::option_fixture(ValueType::Boolean);
         let set_type = CollectionType::new(
             crate::collection::CollectionKind::Set,
             ValueType::Boolean,
@@ -3533,7 +3608,7 @@ mod tests {
                 (4, 1, 5, 1),
             ),
             (
-                ValueType::collection(set_type.clone()),
+                ValueType::collection_fixture(set_type.clone()),
                 crate::collection::from_admitted(set_type, vec![Value::Boolean(true)]),
                 Integer::from(2_i64),
                 (5, 2, 8, 1),
@@ -3954,7 +4029,7 @@ mod tests {
         let empty = crate::collection::from_admitted(boolean_sequence, vec![]);
         let present =
             OptionValue::from_admitted(ValueType::Integer, Some(Value::Integer(Integer::one())));
-        let none = OptionValue::none(ValueType::option(ValueType::Boolean));
+        let none = OptionValue::none(ValueType::option_fixture(ValueType::Boolean));
         let half = Rational::new(Integer::one(), Integer::from(2_i64)).expect("non-zero");
         let text_type =
             TextType::new(0, 10, crate::text::TextProfile::UnicodeScalars).expect("bounds");
@@ -3991,7 +4066,8 @@ mod tests {
             vec![FieldValue::Present(Value::Boolean(true))].into_boxed_slice(),
         );
         let nodes = crate::collection::from_admitted(node_sequence.clone(), vec![leaf_node]);
-        let nested = OptionValue::from_admitted(ValueType::collection(node_sequence), Some(nodes));
+        let nested =
+            OptionValue::from_admitted(ValueType::collection_fixture(node_sequence), Some(nodes));
         let mut slots = vec![
             FieldValue::Present(present),
             FieldValue::Absent,
@@ -4072,7 +4148,7 @@ mod tests {
         while level < DEEP {
             let sequence = crate::collection::from_admitted(sequence_type.clone(), vec![value]);
             let next = OptionValue::from_admitted(
-                ValueType::collection(sequence_type.clone()),
+                ValueType::collection_fixture(sequence_type.clone()),
                 Some(sequence),
             );
             value = from_admitted_slots_fixture(
@@ -4251,7 +4327,7 @@ mod tests {
         for level in 0..levels {
             if level % 2 == 0 {
                 value = OptionValue::from_admitted(value_type.clone(), Some(value));
-                value_type = ValueType::option(value_type);
+                value_type = ValueType::option_fixture(value_type);
             } else {
                 let sequence_type = CollectionType::new(
                     crate::collection::CollectionKind::Sequence,
@@ -4259,7 +4335,7 @@ mod tests {
                     None,
                 );
                 value = crate::collection::from_admitted(sequence_type.clone(), vec![value]);
-                value_type = ValueType::collection(sequence_type);
+                value_type = ValueType::collection_fixture(sequence_type);
             }
         }
         (value_type, value)
@@ -4276,10 +4352,10 @@ mod tests {
             while let Some(current) = link {
                 link = match current {
                     ValueType::Option(payload) => seen
-                        .insert(Arc::as_ptr(payload) as usize)
+                        .insert(crate::StorageBox::as_ptr(payload) as usize)
                         .then_some(&**payload),
                     ValueType::Collection(collection) => seen
-                        .insert(Arc::as_ptr(collection) as usize)
+                        .insert(crate::StorageBox::as_ptr(collection) as usize)
                         .then(|| collection.element()),
                     _ => None,
                 };

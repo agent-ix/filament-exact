@@ -203,6 +203,29 @@ pub struct Decimal {
 }
 
 impl Decimal {
+    /// Copy the admitted payload under the caller's live owner and cancellation.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                let coefficient = self.representation().coefficient();
+                bounds.check(crate::LimitKind::IntegerBits, coefficient.magnitude_bits())?;
+                bounds.check(
+                    crate::LimitKind::DecimalDigits,
+                    coefficient.decimal_digits_funded(context)?,
+                )?;
+                bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+                Ok(context.copy_decimal(self)?)
+            })())
+        })
+    }
+}
+
+impl Decimal {
     #[implements("FR-379-AC-8")]
     pub(crate) fn retained_bytes(&self) -> usize {
         self.representation
@@ -594,10 +617,40 @@ pub struct DecimalType {
     rounding: RoundingMode,
 }
 
-impl Clone for DecimalType {
+impl DecimalType {
+    /// Copy the admitted payload under the caller's live owner and cancellation.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                for endpoint in [self.lower(), self.upper()] {
+                    bounds.check(crate::LimitKind::IntegerBits, endpoint.magnitude_bits())?;
+                    bounds.check(
+                        crate::LimitKind::DecimalDigits,
+                        endpoint.decimal_digits_funded(context)?,
+                    )?;
+                }
+                Ok(self.copy_funded(context)?)
+            })())
+        })
+    }
+}
+
+impl DecimalType {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn clone(&self) -> Self {
+    pub(crate) fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for DecimalType {
+    fn clone(&self) -> Self {
+        DecimalType::clone(self)
     }
 }
 
@@ -1753,10 +1806,17 @@ impl core::hash::Hash for DecimalType {
     }
 }
 
-impl Clone for Decimal {
+impl Decimal {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn clone(&self) -> Self {
+    pub(crate) fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| funding.copy_decimal(self))
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for Decimal {
+    fn clone(&self) -> Self {
+        Decimal::clone(self)
     }
 }
 
