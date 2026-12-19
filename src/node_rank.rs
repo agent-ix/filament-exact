@@ -69,6 +69,11 @@ pub enum RankedSegment<'a, N: ?Sized> {
 /// proper prefix first), then ordinal. The segments a node yields and its
 /// sharing address must not change while the node is borrowed, and two
 /// borrowed nodes with one sharing address must be the same node.
+///
+/// Implementors supply identities already admitted under the caller's value
+/// and raw-input bounds. Nested identities must form a finite acyclic graph,
+/// and segment iterators must be finite and yield promptly. A root iterator
+/// supplied to a build obeys the same finite, promptly yielding contract.
 pub trait RankedNode {
     /// The kind position of a nested node among the leaf kinds.
     const CHILD_KIND: u8;
@@ -105,7 +110,7 @@ pub trait RankedNode {
 /// let storage = StorageBudget::new(StorageClass::Workspace, 4096);
 /// let leaf = |text: &str| NodeKey::construct("p".into(), vec![PathSegment::Text(text.into())], 0, &bounds, &storage).unwrap();
 /// let (a, c) = (leaf("a"), leaf("c"));
-/// let table = NodeRankTable::build_bounded(&[&c, &a], 2, &bounds, &storage).unwrap();
+/// let table = NodeRankTable::build_bounded([&c, &a], 2, &bounds, &storage).unwrap();
 /// assert_eq!(table.rank_index(&c.clone()), Some(1));
 /// assert_eq!(table.rank_probe_bounded(&leaf("c"), &bounds, &storage), Ok(Some(1)));
 /// assert_eq!(table.rank_index(&leaf("b")), None);
@@ -146,7 +151,7 @@ impl Rank<'_> {
 /// let bounds = Bounds::new(limits, Cancel::new());
 /// let storage = StorageBudget::new(StorageClass::Workspace, 4096);
 /// let key = NodeKey::construct("p".into(), vec![PathSegment::Text("a".into())], 0, &bounds, &storage).unwrap();
-/// let table = NodeRankTable::build_bounded(&[&key], 1, &bounds, &storage).unwrap();
+/// let table = NodeRankTable::build_bounded([&key], 1, &bounds, &storage).unwrap();
 /// table.with_ranks(|outer| {
 ///     let x = outer.rank(&key).unwrap();
 ///     table.with_ranks(|inner| {
@@ -1198,10 +1203,16 @@ fn rank_stop(error: RankError<crate::Stop>) -> crate::Stop {
     }
 }
 
-impl<'k> NodeRankTable<'k, crate::NodeKey> {
-    /// Rank pointer-distinct reachable structural nodes under live storage and cancellation.
+impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
+    /// Rank reachable structural nodes under live storage and cancellation.
+    ///
+    /// Consumes a finite iterator directly. The caller supplies admitted
+    /// acyclic identities as specified by [`RankedNode`]. Room for
+    /// `capacity` nodes is reserved up front, and the retained table owns
+    /// its reservation until drop.
+    #[implements("FR-389-AC-16", "FR-389-AC-18")]
     pub fn build_bounded(
-        inputs: &[&'k crate::NodeKey],
+        inputs: impl IntoIterator<Item = &'k N>,
         capacity: usize,
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
@@ -1209,35 +1220,40 @@ impl<'k> NodeRankTable<'k, crate::NodeKey> {
         bounds.poll()?;
         let mut owner = RankStorage::new(bounds, storage);
         let mut result = Self::build_controlled(
-            inputs.iter().copied(),
+            inputs,
             capacity,
             &mut |request| owner.apply(request),
             &mut |_| true,
         )
         .map_err(rank_stop)?;
+        bounds.poll()?;
         result._storage = owner.retained();
         Ok(result)
     }
     /// Find the dense rank of an independently built probe, with temporary traversal storage.
+    #[implements("FR-389-AC-16", "FR-389-AC-18")]
     pub fn rank_probe_bounded(
         &self,
-        probe: &crate::NodeKey,
+        probe: &N,
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Option<usize>, crate::Stop> {
         bounds.poll()?;
         let mut owner = RankStorage::new(bounds, storage);
-        self.probe(probe, &mut |request| owner.apply(request), &mut |_| true)
-            .map(|index| index.map(|index| self.rank_of(index)))
-            .map_err(rank_stop)
+        let index = self
+            .probe(probe, &mut |request| owner.apply(request), &mut |_| true)
+            .map_err(rank_stop)?;
+        bounds.poll()?;
+        Ok(index.map(|entry| self.rank_of(entry)))
     }
 }
 
-impl<'t> NodeRanks<'_, 't, crate::NodeKey> {
+impl<'t, N: RankedNode + ?Sized> NodeRanks<'_, 't, N> {
     /// Find a probe's rank in this branded scope using a bounded owner.
+    #[implements("FR-389-AC-17", "FR-389-AC-18")]
     pub fn rank_probe_bounded(
         &self,
-        probe: &crate::NodeKey,
+        probe: &N,
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Option<Rank<'t>>, crate::Stop> {
@@ -1297,7 +1313,7 @@ mod tests {
             }),
         );
         let roots = [&second, &first];
-        let table = NodeRankTable::build_bounded(&roots, 2, &bounds, &owner).unwrap();
+        let table = NodeRankTable::build_bounded(roots, 2, &bounds, &owner).unwrap();
         assert_eq!(table.rank_index(&first), Some(0));
         assert_eq!(table.rank_index(&second), Some(1));
         let maximum = peak.load(AtomicOrdering::Relaxed).max(owner.live());
@@ -1320,11 +1336,11 @@ mod tests {
         assert_eq!(owner.live(), 0);
         let exact = crate::StorageBudget::new(crate::StorageClass::Workspace, maximum);
         let ordinary = crate::Bounds::new(limits, crate::Cancel::new());
-        drop(NodeRankTable::build_bounded(&roots, 2, &ordinary, &exact).unwrap());
+        drop(NodeRankTable::build_bounded(roots, 2, &ordinary, &exact).unwrap());
         assert_eq!(exact.live(), 0);
         let short = crate::StorageBudget::new(crate::StorageClass::Workspace, maximum - 1);
         assert!(matches!(
-            NodeRankTable::build_bounded(&roots, 2, &ordinary, &short),
+            NodeRankTable::build_bounded(roots, 2, &ordinary, &short),
             Err(crate::Stop::Physical(
                 crate::PhysicalStop::WorkspaceLimit { .. }
             ))
@@ -1343,7 +1359,7 @@ mod tests {
         });
         slot.set(cancel.clone()).unwrap();
         assert!(matches!(
-            NodeRankTable::build_bounded(&roots, 2, &crate::Bounds::new(limits, cancel), &owner),
+            NodeRankTable::build_bounded(roots, 2, &crate::Bounds::new(limits, cancel), &owner),
             Err(crate::Stop::Cancelled {
                 cause: crate::CancelCause::Requested
             })
@@ -1787,7 +1803,9 @@ mod tests {
                 measured.fetch_max(measured_owner.live(), AtomicOrdering::Relaxed);
             }),
         );
-        let table = NodeRankTable::build_bounded(inputs, nodes.len(), &bounds, &owner).unwrap();
+        let table =
+            NodeRankTable::build_bounded(inputs.iter().copied(), nodes.len(), &bounds, &owner)
+                .unwrap();
         assert!(table.len() <= nodes.len());
         let records = owner.live() as usize;
         let maximum = peak.load(AtomicOrdering::Relaxed).max(owner.live()) as usize;
