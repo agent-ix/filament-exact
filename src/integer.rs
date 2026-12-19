@@ -1153,20 +1153,14 @@ impl Integer {
     }
 
     /// Exact `10^exponent`.
-    pub fn power_of_ten(exponent: u64) -> Self {
-        let mut result = BigInt::one();
-        let mut base = BigInt::from(10_u8);
-        let mut remaining = exponent;
-        while remaining > 0 {
-            if remaining & 1 == 1 {
-                result *= &base;
-            }
-            remaining >>= 1;
-            if remaining > 0 {
-                base = &base * &base;
-            }
-        }
-        Self::from_big_normalized(result)
+    pub fn power_of_ten(
+        exponent: u64,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        bounds.poll()?;
+        bounds.check(crate::LimitKind::ScaleExpansion, exponent)?;
+        Self::from(10_i64).pow(&Self::from(exponent), bounds, storage)
     }
 
     /// `bits(|factor| × |base|^exponent)` for a nonnegative `exponent`, derived

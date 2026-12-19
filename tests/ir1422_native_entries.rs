@@ -158,8 +158,20 @@ fn division_and_modulus_match_the_integer_path() {
                                 m,
                             ))
                         };
-                        let existing =
-                            |m: &mut Bounds| divide(profile, member, &ia, &ib, &general_domain, m);
+                        let existing = |m: &mut Bounds| {
+                            divide(
+                                profile,
+                                member,
+                                &ia,
+                                &ib,
+                                &general_domain,
+                                m,
+                                &filament_exact::StorageBudget::new(
+                                    filament_exact::StorageClass::Workspace,
+                                    1 << 30,
+                                ),
+                            )
+                        };
                         let leaves_i128 = member == DivisionMember::Quotient
                             && a == i128::MIN
                             && b == -1
@@ -196,7 +208,18 @@ fn division_and_modulus_match_the_integer_path() {
                             m,
                         ))
                     },
-                    &|m| modulo(&ia, &ib, &general_domain, m),
+                    &|m| {
+                        modulo(
+                            &ia,
+                            &ib,
+                            &general_domain,
+                            m,
+                            &filament_exact::StorageBudget::new(
+                                filament_exact::StorageClass::Workspace,
+                                1 << 30,
+                            ),
+                        )
+                    },
                 );
             }
         }

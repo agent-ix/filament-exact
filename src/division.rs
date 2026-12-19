@@ -104,8 +104,9 @@ pub fn divide(
     divisor: &Integer,
     domain: &IntegerDomain,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Outcome<Integer> {
-    crate::value_funding::permitting(|funding| {
+    crate::value_funding::bounded(bounds, storage, |funding| {
         crate::scalar_funding::finish(member_of(
             profile, member, dividend, divisor, domain, bounds, funding,
         ))
@@ -121,8 +122,9 @@ pub fn modulo(
     divisor: &Integer,
     domain: &IntegerDomain,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Outcome<Integer> {
-    crate::value_funding::permitting(|funding| {
+    crate::value_funding::bounded(bounds, storage, |funding| {
         crate::scalar_funding::finish(euclidean_remainder(
             dividend, divisor, domain, bounds, funding,
         ))
@@ -138,8 +140,12 @@ pub fn divide_with_funding<E>(
     divisor: &Integer,
     domain: &IntegerDomain,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<Integer>, crate::ValueFundingError<E>> {
+    let mut funding = crate::value_funding::Funding::new(before);
+    funding.storage(storage);
+    funding.observe(bounds.cancel().clone());
     crate::scalar_funding::finish(member_of(
         profile,
         member,
@@ -147,7 +153,7 @@ pub fn divide_with_funding<E>(
         divisor,
         domain,
         bounds,
-        &mut crate::value_funding::Funding::new(before),
+        &mut funding,
     ))
 }
 
@@ -158,14 +164,18 @@ pub fn modulo_with_funding<E>(
     divisor: &Integer,
     domain: &IntegerDomain,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<Integer>, crate::ValueFundingError<E>> {
+    let mut funding = crate::value_funding::Funding::new(before);
+    funding.storage(storage);
+    funding.observe(bounds.cancel().clone());
     crate::scalar_funding::finish(euclidean_remainder(
         dividend,
         divisor,
         domain,
         bounds,
-        &mut crate::value_funding::Funding::new(before),
+        &mut funding,
     ))
 }
 
@@ -204,7 +214,7 @@ pub(crate) fn admit_operands_funded<E>(
 fn operands_request(_schedule: DivisionSchedule, bits: u64) -> SizeChecks {
     SizeChecks::two(
         (LimitKind::IntegerBits, bits),
-        (LimitKind::ValueOccurrences, 2),
+        (LimitKind::ValueOccurrences, 1),
     )
 }
 
@@ -348,6 +358,7 @@ fn member_of<E>(
             .into(),
         );
     }
+    bounds.check(LimitKind::IntegerBits, exposed.magnitude_bits())?;
     admit_result_retain_funded(DivisionSchedule::Division, bounds, funding)?;
     Ok(exposed)
 }
@@ -384,6 +395,7 @@ fn euclidean_remainder<E>(
             .into(),
         );
     }
+    bounds.check(LimitKind::IntegerBits, remainder.magnitude_bits())?;
     admit_result_retain_funded(DivisionSchedule::Modulus, bounds, funding)?;
     Ok(remainder)
 }
@@ -396,16 +408,19 @@ mod tests {
     use crate::ValueLimits;
 
     fn generous_meter() -> Bounds {
-        Bounds::new(ValueLimits {
-            integer_bits: u64::MAX,
-            decimal_digits: u64::MAX,
-            scale_expansion: u64::MAX,
-            text_input_bytes: u64::MAX,
-            text_scalars: u64::MAX,
-            normalized_scalars: u64::MAX,
-            unit_edges: u64::MAX,
-            value_occurrences: u64::MAX,
-        }, crate::Cancel::new())
+        Bounds::new(
+            ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            crate::Cancel::new(),
+        )
     }
 
     fn int(value: i64) -> Integer {
@@ -427,9 +442,11 @@ mod tests {
         };
         assert_eq!(
             refused(&IntegerDomain::Mathematical),
-            Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
-                cause: CheckedInvariantCause::BoundedDivisionExpected,
-            })))
+            Err(Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::CheckedInvariant {
+                    cause: CheckedInvariantCause::BoundedDivisionExpected,
+                }
+            )))
         );
         let interval = IntegerInterval::new(int(0), int(1)).unwrap();
         assert_eq!(
@@ -452,6 +469,7 @@ mod tests {
             &int(b),
             domain,
             &mut generous_meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
     }
 
@@ -469,7 +487,9 @@ mod tests {
             for member in [DivisionMember::Quotient, DivisionMember::Remainder] {
                 assert!(matches!(
                     run(profile, member, 1, 0, &domain),
-                    Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)))
+                    Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(
+                        Undefined::DivisionByZero
+                    )))
                 ));
             }
         }
@@ -561,7 +581,6 @@ mod tests {
     /// result-retain, a zero divisor stops after operands, and a result limit
     /// one too small reports `integer-division.result-retain`.
     #[trace("TC-905", "FR-357-AC-6")]
-    
 
     /// Euclidean `mod` never returns a negative remainder for a
     /// negative dividend, unlike truncating `rem`.
@@ -571,7 +590,13 @@ mod tests {
         let mut meter = generous_meter();
         let dividend = Integer::zero().sub(&Integer::from(7_u64));
         let divisor = Integer::from(3_u64);
-        let outcome = modulo(&dividend, &divisor, &domain, &mut meter);
+        let outcome = modulo(
+            &dividend,
+            &divisor,
+            &domain,
+            &mut meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        );
         let remainder = outcome
             .completed()
             .expect("euclidean mod is total for a nonzero divisor");

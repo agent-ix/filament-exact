@@ -810,6 +810,7 @@ fn native_division(
             )));
         }
     };
+    bounds.check(LimitKind::IntegerBits, result.bits())?;
     division::admit_result_retain(schedule, bounds)?;
     Ok(result)
 }

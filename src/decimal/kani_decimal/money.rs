@@ -96,6 +96,7 @@ fn compare() {
         crate::OrderingOperator::Less,
         crate::OrderedOperands::Decimals(&a, &b),
         &mut meter(),
+        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
     ));
     assert!(matches!(&*actual, Outcome::Completed(value) if *value == less));
     kani::cover!(less);

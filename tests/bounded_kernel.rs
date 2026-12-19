@@ -404,7 +404,27 @@ fn cancellation_mid_operation_releases_live_workspace() {
         let b = Decimal::new(Integer::one(), 1024);
         let target = DecimalType::new(
             Integer::zero(),
-            Integer::power_of_ten(1025),
+            Integer::power_of_ten(
+                1025,
+                &filament_exact::Bounds::new(
+                    filament_exact::ValueLimits {
+                        integer_bits: 65536,
+                        decimal_digits: 65536,
+                        scale_expansion: 65536,
+                        text_input_bytes: 65536,
+                        text_scalars: 65536,
+                        normalized_scalars: 65536,
+                        unit_edges: 65536,
+                        value_occurrences: 65536,
+                    },
+                    filament_exact::Cancel::new(),
+                ),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 24,
+                ),
+            )
+            .unwrap(),
             0,
             1024,
             RoundingMode::Exact,
@@ -518,7 +538,24 @@ fn fixture_poll_gap_measurements() {
     let right = Decimal::new(Integer::one(), 1024);
     let target = DecimalType::new(
         Integer::zero(),
-        Integer::power_of_ten(1025),
+        Integer::power_of_ten(
+            1025,
+            &filament_exact::Bounds::new(
+                filament_exact::ValueLimits {
+                    integer_bits: 65536,
+                    decimal_digits: 65536,
+                    scale_expansion: 65536,
+                    text_input_bytes: 65536,
+                    text_scalars: 65536,
+                    normalized_scalars: 65536,
+                    unit_edges: 65536,
+                    value_occurrences: 65536,
+                },
+                filament_exact::Cancel::new(),
+            ),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
+        )
+        .unwrap(),
         0,
         1024,
         RoundingMode::Exact,

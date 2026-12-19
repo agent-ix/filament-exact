@@ -3,7 +3,10 @@
 
 use core::num::NonZeroU64;
 
-use filament_exact::{order_numbers, Decimal, Integer, LimitKind, Bounds, OrderedOperands, OrderingOperator, Outcome, ValueLimits};
+use filament_exact::{
+    order_numbers, Bounds, Decimal, Integer, LimitKind, OrderedOperands, OrderingOperator, Outcome,
+    ValueLimits,
+};
 
 fn limits() -> ValueLimits {
     ValueLimits {
@@ -28,7 +31,12 @@ fn compare(
     right: &Decimal,
     meter: &mut Bounds,
 ) -> Outcome<bool> {
-    order_numbers(operator, OrderedOperands::Decimals(left, right), meter)
+    order_numbers(
+        operator,
+        OrderedOperands::Decimals(left, right),
+        meter,
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+    )
 }
 
 /// Trace: FR-363-AC-1
@@ -59,7 +67,13 @@ fn decimal_ordering_matches_independent_scaled_integer_oracle() {
             OrderingOperator::GreaterOrEqual,
         ] {
             assert_eq!(
-                compare(operator, &left, &right, &mut Bounds::new(limits(), filament_exact::Cancel::new())).completed(),
+                compare(
+                    operator,
+                    &left,
+                    &right,
+                    &mut Bounds::new(limits(), filament_exact::Cancel::new())
+                )
+                .completed(),
                 Some(operator.holds(reference)),
                 "{a}/{sa} against {b}/{sb}"
             );
@@ -68,8 +82,6 @@ fn decimal_ordering_matches_independent_scaled_integer_oracle() {
         }
     }
 }
-
-
 
 /// Trace: FR-363-AC-4
 #[test]
@@ -92,8 +104,4 @@ fn huge_retained_scale_refuses_analytically_before_comparison() {
         "{} requested bytes",
         allocations.bytes_total
     );
-    
-    
-    
-    
-    }
+}

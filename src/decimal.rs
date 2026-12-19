@@ -718,36 +718,25 @@ impl DecimalType {
 }
 
 /// Compare `value × 10^shift` with `bound` without materializing the power.
-pub fn compare_shifted(value: &Integer, shift: u64, bound: &Integer) -> Ordering {
-    let sign = |integer: &Integer| {
-        if integer.is_zero() {
-            Ordering::Equal
-        } else if integer.is_negative() {
-            Ordering::Less
-        } else {
-            Ordering::Greater
-        }
-    };
-    match sign(value).cmp(&sign(bound)) {
-        Ordering::Equal if value.is_zero() => Ordering::Equal,
-        Ordering::Equal => {
-            let magnitude = shifted_digits(value, shift)
-                .cmp(&bound.decimal_digits())
-                .then_with(|| {
-                    // Equal digit counts bound `shift` by the materialized bound.
-                    value
-                        .abs()
-                        .mul(&Integer::power_of_ten(shift))
-                        .cmp(&bound.abs())
-                });
-            if value.is_negative() {
-                magnitude.reverse()
-            } else {
-                magnitude
-            }
-        }
-        unequal => unequal,
-    }
+pub fn compare_shifted(
+    value: &Integer,
+    shift: u64,
+    bound: &Integer,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+) -> Result<Ordering, Stop> {
+    bounds.poll()?;
+    bounds.check(
+        LimitKind::IntegerBits,
+        value.magnitude_bits().max(bound.magnitude_bits()),
+    )?;
+    bounds.check(LimitKind::ScaleExpansion, shift)?;
+    crate::value_funding::bounded(bounds, storage, |funding| {
+        crate::scalar_funding::split(
+            crate::decimal_membership::compare_shifted_funded(value, shift, bound, funding)
+                .map_err(Into::into),
+        )
+    })
 }
 
 /// One QSpec-FR-140 decimal operation.
@@ -1096,9 +1085,27 @@ fn admit_retention<E>(
     bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
-    bounds.check(LimitKind::ScaleExpansion, placed.lift(target))?;
-    let admission = placed.retained_size_funded(target, funding)?;
-    Bounds::admit_funded(bounds, admission, funding)
+    let lift = placed.lift(target);
+    bounds.check(LimitKind::ScaleExpansion, lift)?;
+    if placed.coefficient.is_zero() {
+        bounds.check(LimitKind::IntegerBits, 1)?;
+        bounds.check(LimitKind::DecimalDigits, 1)?;
+    } else {
+        let lower = u128::from(placed.coefficient.magnitude_bits()) + 3 * u128::from(lift);
+        if lower > u128::from(bounds.limits().integer_bits) {
+            bounds.check_needed(
+                LimitKind::IntegerBits,
+                match u64::try_from(lower) {
+                    Ok(bits) => crate::Needed::AtLeast(bits),
+                    Err(_) => crate::Needed::Unrepresentable,
+                },
+            )?;
+        }
+        let digits =
+            u128::from(placed.coefficient.decimal_digits_funded(funding)?) + u128::from(lift);
+        bounds.check_needed(LimitKind::DecimalDigits, crate::Needed::from_size(digits))?;
+    }
+    Ok(())
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -1122,7 +1129,16 @@ fn evaluate<E>(
         return Err(Stop::Semantic(crate::SemanticStop::Refused(refusal)).into());
     }
     admit_retention(&placed, target, bounds, funding)?;
-    Ok(placed.retain_funded(target, funding)?)
+    let result = placed.retain_funded(target, funding)?;
+    let coefficient = result.value().representation().coefficient();
+    bounds.poll()?;
+    bounds.check(LimitKind::IntegerBits, coefficient.magnitude_bits())?;
+    bounds.check(
+        LimitKind::DecimalDigits,
+        coefficient.decimal_digits_funded(funding)?,
+    )?;
+    bounds.check(LimitKind::ValueOccurrences, 1)?;
+    Ok(result)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -1503,26 +1519,6 @@ impl Coefficient {
     /// `integer_bits=sbits(c,k)`, `decimal_digits=sdigits(c,k)`, sized before
     /// `c × 10^k` exists.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn retained_size_funded<E>(
-        &self,
-        target: &DecimalType,
-        funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<SizeChecks, crate::ValueFundingError<E>> {
-        funding.poll()?;
-        let lift = self.lift(target);
-        Ok(SizeChecks::new()
-            .size(LimitKind::ScaleExpansion, lift)
-            .exact_size(
-                LimitKind::IntegerBits,
-                sbits_funded(&self.coefficient, lift, funding)?,
-            )
-            .exact_size(
-                LimitKind::DecimalDigits,
-                sdigits_funded(&self.coefficient, lift, funding)?,
-            )
-            .size(LimitKind::ValueOccurrences, 1))
-    }
-
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn check_membership_funded<E>(
         &self,

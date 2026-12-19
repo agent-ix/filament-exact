@@ -404,11 +404,11 @@ impl Operand {
 
 // ---- accounting --------------------------------------------------------------
 
-fn admit_operands(bounds: &Bounds, fmt: Fmt, arity: u64) -> Result<(), Stop> {
+fn admit_operands(bounds: &Bounds, fmt: Fmt, _arity: u64) -> Result<(), Stop> {
     bounds.admit(
         SizeChecks::new()
             .size(LimitKind::IntegerBits, fmt.width_bits)
-            .size(LimitKind::ValueOccurrences, arity),
+            .size(LimitKind::ValueOccurrences, 1),
     )?;
     Ok(())
 }

@@ -188,7 +188,7 @@ fn planned_equality_funded<E>(
     let left_occ = left.occ_funded(funding)?;
     let right_occ = right.occ_funded(funding)?;
     admit_plan_form_funded(&left_occ, &right_occ, bounds, funding)?;
-    let plan = plan_pairs_funded(left, right, LeafRelation::Ordinary, funding)?;
+    let plan = plan_pairs_funded(left, right, LeafRelation::Ordinary, Some(bounds), funding)?;
     Ok(EqualityEvaluation {
         equal: plan.equal,
         plan: EqualityPlan {
@@ -262,7 +262,8 @@ fn plan_pairs_with_relation(
     relation: LeafRelation,
 ) -> Result<PlannedPairs, Refusal> {
     permitting(|funding| {
-        match crate::scalar_funding::split(plan_pairs_funded(left, right, relation, funding))? {
+        match crate::scalar_funding::split(plan_pairs_funded(left, right, relation, None, funding))?
+        {
             Ok(plan) => Ok(Ok(plan)),
             Err(Stop::Semantic(crate::SemanticStop::Refused(refusal))) => Ok(Err(refusal)),
             Err(_) => unreachable!("pair planning has no semantic bounds"),
@@ -275,10 +276,11 @@ pub(crate) fn plan_pairs_funded<E>(
     left: &Value,
     right: &Value,
     relation: LeafRelation,
+    bounds: Option<&Bounds>,
     funding: &mut Funding<'_, E>,
 ) -> Result<PlannedPairs, Failure<E>> {
-    let (_, _left_payload) = left.retained_bytes_funded(funding)?;
-    let (_, _right_payload) = right.retained_bytes_funded(funding)?;
+    let (_, _left_payload) = left.retained_bytes_funded(bounds, funding)?;
+    let (_, _right_payload) = right.retained_bytes_funded(bounds, funding)?;
     let mut pairs = Integer::zero();
     let mut equal = true;
     let mut pending = crate::value_funding::Worklist::new();

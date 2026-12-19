@@ -907,6 +907,10 @@ fn shared_ieee_integer_and_decimal_conversion_owners_fund_every_actual_event() {
                 IeeeWidth::Binary64,
                 RoundingMode::NearestEven,
                 &mut meter,
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
                 &mut |event| {
                     assert!(events.len() < events.capacity());
                     events.push(event);
@@ -936,6 +940,10 @@ fn shared_ieee_integer_and_decimal_conversion_owners_fund_every_actual_event() {
                 IeeeWidth::Binary64,
                 RoundingMode::NearestEven,
                 &mut Bounds::new(limits(u64::MAX), filament_exact::Cancel::new()),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
                 &mut |event| {
                     assert_eq!(event, events[seen]);
                     let at = seen;

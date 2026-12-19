@@ -182,6 +182,7 @@ bridge!(ordering, {
         op,
         OrderedOperands::Integers(&a, &b),
         &mut meter(),
+        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
     ));
     let native = ManuallyDrop::new(evaluate_native_integer_ordering(op, x, y, &mut meter()));
     assert!(matches!((&*public,&*native),(Outcome::Completed(l), Outcome::Completed(r)) if l == r));
@@ -311,8 +312,22 @@ fn division(member: Option<DivisionMember>) {
         Some(interval) => IntegerDomain::Bounded(IntegerInterval::from_native_interval(interval)),
     });
     let public = ManuallyDrop::new(match member {
-        Some(m) => divide(profile, m, &a, &b, &domain, &mut meter()),
-        None => modulo(&a, &b, &domain, &mut meter()),
+        Some(m) => divide(
+            profile,
+            m,
+            &a,
+            &b,
+            &domain,
+            &mut meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        ),
+        None => modulo(
+            &a,
+            &b,
+            &domain,
+            &mut meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        ),
     });
     let native = ManuallyDrop::new(match member {
         Some(m) => evaluate_native_integer_division(profile, m, x, y, target, &mut meter()),

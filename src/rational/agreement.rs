@@ -127,6 +127,7 @@ fn ordering() {
         op,
         OrderedOperands::Rationals(&left, &right),
         &mut meter(),
+        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
     ));
     finish_products(2);
     let (Outcome::Completed(a), Ok(Outcome::Completed(b))) = (&*public, &*native) else {

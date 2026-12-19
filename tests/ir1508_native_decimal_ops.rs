@@ -198,6 +198,7 @@ fn owner_on(t: Ty, op: Op, meter: &mut Bounds) -> Res {
             operator,
             OrderedOperands::Decimals(&owner_d(a), &owner_d(b)),
             meter,
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
         )),
     }
 }
@@ -582,7 +583,24 @@ fn all_ops(a: Pair, b: Pair) -> Vec<Op> {
 }
 
 fn pow10(exponent: u64) -> Integer {
-    Integer::power_of_ten(exponent)
+    Integer::power_of_ten(
+        exponent,
+        &filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: 65536,
+                decimal_digits: 65536,
+                scale_expansion: 65536,
+                text_input_bytes: 65536,
+                text_scalars: 65536,
+                normalized_scalars: 65536,
+                unit_edges: 65536,
+                value_occurrences: 65536,
+            },
+            filament_exact::Cancel::new(),
+        ),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
+    )
+    .unwrap()
 }
 
 fn fits(value: &Integer) -> bool {

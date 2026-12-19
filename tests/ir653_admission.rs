@@ -7,7 +7,12 @@
 
 use core::num::NonZeroU64;
 
-use filament_exact::{divide, evaluate_decimal, evaluate_integer_arithmetic, evaluate_rational_arithmetic, modulo, Decimal, DecimalOperation, DecimalType, DivisionMember, DivisionProfile, Integer, IntegerArithmetic, IntegerDomain, LimitKind, Bounds, Outcome, Rational, RationalArithmetic, RoundingMode, ValueLimits};
+use filament_exact::{
+    divide, evaluate_decimal, evaluate_integer_arithmetic, evaluate_rational_arithmetic, modulo,
+    Bounds, Decimal, DecimalOperation, DecimalType, DivisionMember, DivisionProfile, Integer,
+    IntegerArithmetic, IntegerDomain, LimitKind, Outcome, Rational, RationalArithmetic,
+    RoundingMode, ValueLimits,
+};
 
 const LARGE_BITS: u64 = 65_536;
 const DECIMAL_SHIFT: u32 = 1 << 20;
@@ -25,8 +30,6 @@ fn limits() -> ValueLimits {
     }
 }
 
-
-
 fn measure<T>(call: impl FnOnce() -> T) -> (T, u64) {
     let mut outcome = None;
     let allocations = allocation_counter::measure(|| outcome = Some(call()));
@@ -43,12 +46,6 @@ fn assert_small(total_bytes: u64, ceiling: u64) {
     );
 }
 
-
-
-
-
-
-
 fn decimal(value: i64, scale: u32) -> Decimal {
     Decimal::new(Integer::from(value), scale)
 }
@@ -63,12 +60,6 @@ fn target(scale: u32) -> DecimalType {
     )
     .unwrap()
 }
-
-
-
-
-
-
 
 /// Trace: TC-909, FR-361-AC-7, FR-361-AC-8
 #[test]
@@ -86,12 +77,13 @@ fn large_floor_quotient_completes_at_exact_operand_bit_limit_and_denies_below() 
             &dividend,
             &divisor,
             &IntegerDomain::Mathematical,
-            &mut meter
+            &mut meter,
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
         )
         .completed(),
         Some(reference)
     );
-    
+
     configured.integer_bits = LARGE_BITS - 1;
     let mut meter = Bounds::new(configured, filament_exact::Cancel::new());
     let (outcome, bytes) = measure(|| {
@@ -102,13 +94,13 @@ fn large_floor_quotient_completes_at_exact_operand_bit_limit_and_denies_below() 
             &divisor,
             &IntegerDomain::Mathematical,
             &mut meter,
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
         )
     });
     let Outcome::Stopped(stop) = outcome else {
         panic!("operand charge must stop")
     };
-    
-    
+
     assert_small(bytes, (LARGE_BITS / 8) / 8);
 }
 
@@ -128,13 +120,16 @@ fn huge_decimal_target_denies_retain_before_power_allocation() {
     configured.decimal_digits = u64::from(DECIMAL_SHIFT);
     let mut meter = Bounds::new(configured, filament_exact::Cancel::new());
     let (outcome, bytes) = measure(|| {
-        evaluate_decimal(DecimalOperation::Multiply(&left, &right), &target, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
+        evaluate_decimal(
+            DecimalOperation::Multiply(&left, &right),
+            &target,
+            &mut meter,
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+        )
     });
     let Outcome::Stopped(stop) = outcome else {
         panic!("result retention must stop")
     };
-    
-    
-    
+
     assert_small(bytes, 4096);
 }

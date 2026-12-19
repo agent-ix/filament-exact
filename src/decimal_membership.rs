@@ -511,9 +511,44 @@ mod tests {
                 let oracle = if u64::from(aligned_scale) > max {
                     false
                 } else {
-                    let denominator = Integer::power_of_ten(u64::from(scale));
-                    let lifted_numerator = Integer::from(coefficient)
-                        .mul(&Integer::power_of_ten(u64::from(aligned_scale)));
+                    let denominator = Integer::power_of_ten(
+                        u64::from(scale),
+                        &crate::Bounds::new(
+                            crate::ValueLimits {
+                                integer_bits: 65536,
+                                decimal_digits: 65536,
+                                scale_expansion: 65536,
+                                text_input_bytes: 65536,
+                                text_scalars: 65536,
+                                normalized_scalars: 65536,
+                                unit_edges: 65536,
+                                value_occurrences: 65536,
+                            },
+                            crate::Cancel::new(),
+                        ),
+                        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24),
+                    )
+                    .unwrap();
+                    let lifted_numerator = Integer::from(coefficient).mul(
+                        &Integer::power_of_ten(
+                            u64::from(aligned_scale),
+                            &crate::Bounds::new(
+                                crate::ValueLimits {
+                                    integer_bits: 65536,
+                                    decimal_digits: 65536,
+                                    scale_expansion: 65536,
+                                    text_input_bytes: 65536,
+                                    text_scalars: 65536,
+                                    normalized_scalars: 65536,
+                                    unit_edges: 65536,
+                                    value_occurrences: 65536,
+                                },
+                                crate::Cancel::new(),
+                            ),
+                            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24),
+                        )
+                        .unwrap(),
+                    );
                     Integer::from(lo).mul(&denominator) <= lifted_numerator
                         && lifted_numerator <= Integer::from(hi).mul(&denominator)
                 };

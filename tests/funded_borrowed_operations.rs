@@ -527,6 +527,7 @@ fn funded_numeric_ordering_preserves_independent_integer_rational_decimal_relati
             OrderingOperator::Less,
             operands,
             &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
             &mut permit
         )
         .unwrap()
@@ -536,6 +537,7 @@ fn funded_numeric_ordering_preserves_independent_integer_rational_decimal_relati
             OrderingOperator::Greater,
             operands,
             &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
             &mut permit
         )
         .unwrap()
@@ -567,6 +569,10 @@ fn funded_integer_division_retains_each_native_law_and_independent_modulus() {
                 &Integer::from(b),
                 &IntegerDomain::Mathematical,
                 &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
                 &mut permit,
             )
             .unwrap()
@@ -579,6 +585,7 @@ fn funded_integer_division_retains_each_native_law_and_independent_modulus() {
             &Integer::from(b),
             &IntegerDomain::Mathematical,
             &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
             &mut permit,
         )
         .unwrap()
@@ -608,6 +615,7 @@ fn funded_quantity_result_keeps_unit_typing_and_interval_answers() {
             quantity,
             &target,
             &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
             &mut permit,
         )
         .unwrap()
@@ -622,6 +630,7 @@ fn funded_quantity_result_keeps_unit_typing_and_interval_answers() {
         other,
         &target,
         &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
         &mut permit
     )
     .unwrap()
@@ -677,6 +686,7 @@ fn funded_ieee_operations_preserve_independent_bits_flags_and_conversion_answers
             operation,
             RoundingMode::NearestEven,
             &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
             &mut permit,
         )
         .unwrap()
@@ -691,6 +701,7 @@ fn funded_ieee_operations_preserve_independent_bits_flags_and_conversion_answers
         IeeeWidth::Binary64,
         RoundingMode::NearestEven,
         &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
         &mut permit,
     )
     .unwrap()
@@ -708,6 +719,7 @@ fn funded_ieee_operations_preserve_independent_bits_flags_and_conversion_answers
             negative_zero,
             IeeeValue::binary64(0),
             &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
             &mut permit,
         )
         .unwrap()
@@ -727,6 +739,7 @@ fn funded_ieee_operations_preserve_independent_bits_flags_and_conversion_answers
             IeeeWidth::Binary64,
             RoundingMode::NearestEven,
             &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
             &mut permit,
         )
         .unwrap()
@@ -744,6 +757,7 @@ fn funded_ieee_operations_preserve_independent_bits_flags_and_conversion_answers
         two,
         &domain,
         &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
         &mut permit,
     )
     .unwrap()
@@ -765,6 +779,7 @@ fn funded_ieee_arithmetic_stops_at_each_actual_work_or_storage_request() {
         operation,
         RoundingMode::NearestEven,
         &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
         &mut |_| {
             events += 1;
             Ok::<_, usize>(())
@@ -777,6 +792,7 @@ fn funded_ieee_arithmetic_stops_at_each_actual_work_or_storage_request() {
             operation,
             RoundingMode::NearestEven,
             &mut Bounds::new(scalar_limits(), filament_exact::Cancel::new()),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
             &mut |_| {
                 let at = seen;
                 seen += 1;

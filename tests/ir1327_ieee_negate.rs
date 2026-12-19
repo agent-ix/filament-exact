@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Public IEEE sign negation and native meter evidence.
 
-use filament_exact::{evaluate_ieee, IeeeOperation, IeeeOperationKind, IeeeValue, IeeeWidth, Bounds, RoundingMode, ValueLimits};
+use filament_exact::{
+    evaluate_ieee, Bounds, IeeeOperation, IeeeOperationKind, IeeeValue, IeeeWidth, RoundingMode,
+    ValueLimits,
+};
 use filament_exact::{Integer, LimitKind, Outcome};
 
 fn limits(width: u64, work: u64) -> ValueLimits {
@@ -64,7 +67,14 @@ fn negate_flips_only_sign_for_qspec_patterns_under_every_mode() {
                 let result = evaluate_ieee(
                     IeeeOperation::Negate(source),
                     mode,
-                    &mut Bounds::new(limits(width.bits().into(), 2), filament_exact::Cancel::new()),
+                    &mut Bounds::new(
+                        limits(width.bits().into(), 2),
+                        filament_exact::Cancel::new(),
+                    ),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        1 << 30,
+                    ),
                 )
                 .unwrap()
                 .completed()
@@ -82,7 +92,14 @@ fn negate_flips_only_sign_for_qspec_patterns_under_every_mode() {
                 let restored = evaluate_ieee(
                     IeeeOperation::Negate(result.value()),
                     mode,
-                    &mut Bounds::new(limits(width.bits().into(), 2), filament_exact::Cancel::new()),
+                    &mut Bounds::new(
+                        limits(width.bits().into(), 2),
+                        filament_exact::Cancel::new(),
+                    ),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        1 << 30,
+                    ),
                 )
                 .unwrap()
                 .completed()

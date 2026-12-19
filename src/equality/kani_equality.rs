@@ -91,6 +91,7 @@ fn decision(left: Value, right: Value, expected_pairs: i128) -> bool {
             &left,
             &right,
             LeafRelation::Ordinary,
+            None,
             funding,
         )))
     });

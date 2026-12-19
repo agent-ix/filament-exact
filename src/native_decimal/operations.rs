@@ -918,32 +918,19 @@ fn operands_admission(sizes: &Sizes) -> SizeChecks {
     SizeChecks::new()
         .size(LimitKind::IntegerBits, sizes.operand_bits)
         .size(LimitKind::DecimalDigits, sizes.operand_digits)
-        .size(LimitKind::ValueOccurrences, sizes.operand_count)
+        .size(LimitKind::ValueOccurrences, 1)
 }
-
 fn expansion_admission(sizes: &Sizes) -> SizeChecks {
-    let admission = SizeChecks::new().size(LimitKind::ScaleExpansion, sizes.shift);
-    match sizes.shifted {
-        Some((bits, digits)) => admission
-            .size(LimitKind::IntegerBits, bits)
-            .size(LimitKind::DecimalDigits, digits),
-        None => admission,
-    }
+    SizeChecks::new().size(LimitKind::ScaleExpansion, sizes.shift)
 }
 
 /// `decimal.arithmetic` and `decimal.rounding` carry the same two amounts.
-fn amounts_admission(sizes: &Sizes) -> SizeChecks {
-    SizeChecks::new()
-        .size(LimitKind::IntegerBits, sizes.arithmetic_bits)
-        .size(LimitKind::DecimalDigits, sizes.arithmetic_digits)
-}
-
-fn retain_admission(retain: Retain) -> SizeChecks {
-    let magnitude = retain.coefficient.unsigned_abs();
+fn retain_admission(result: &NativeDecimalResult, retain: Retain) -> SizeChecks {
+    let magnitude = result.value.coefficient.unsigned_abs();
     SizeChecks::new()
         .size(LimitKind::ScaleExpansion, u64::from(retain.lift))
-        .size(LimitKind::IntegerBits, sbits(magnitude, retain.lift))
-        .size(LimitKind::DecimalDigits, sdigits(magnitude, retain.lift))
+        .size(LimitKind::IntegerBits, bits_of(magnitude))
+        .size(LimitKind::DecimalDigits, digits_of(magnitude))
         .size(LimitKind::ValueOccurrences, 1)
 }
 
@@ -952,28 +939,19 @@ pub(super) fn evaluate(
     operation: AdmittedNativeDecimalOperation,
     bounds: &Bounds,
 ) -> Result<NativeDecimalResult, NativeStop> {
-    let settled = settle(&operation);
     let sizes = &operation.sizes;
     bounds.admit(operands_admission(sizes))?;
+    let settled = settle(&operation);
     if settled == Settled::DivisionByZero {
         return Err(NativeStop::DivisionByZero);
     }
     bounds.admit(expansion_admission(sizes))?;
-    bounds.admit(amounts_admission(sizes))?;
     match settled {
         Settled::DivisionByZero => Err(NativeStop::DivisionByZero),
         Settled::Inexact => Err(NativeStop::Inexact),
-        Settled::OutOfDomain { rounding } => {
-            if rounding {
-                bounds.admit(amounts_admission(sizes))?;
-            }
-            Err(NativeStop::OutOfDomain)
-        }
+        Settled::OutOfDomain { .. } => Err(NativeStop::OutOfDomain),
         Settled::Completed(result, retain) => {
-            if result.loss.is_some() {
-                bounds.admit(amounts_admission(sizes))?;
-            }
-            bounds.admit(retain_admission(retain))?;
+            bounds.admit(retain_admission(&result, retain))?;
             Ok(result)
         }
     }
@@ -1066,25 +1044,14 @@ pub(super) fn order(
         SizeChecks::new()
             .size(LimitKind::IntegerBits, bits_of(x).max(bits_of(y)))
             .size(LimitKind::DecimalDigits, digits_of(x).max(digits_of(y)))
-            .size(LimitKind::ValueOccurrences, 2),
+            .size(LimitKind::ValueOccurrences, 1),
     )?;
     let aligned = left.scale.max(right.scale);
     let (left_shift, right_shift) = (aligned - left.scale, aligned - right.scale);
-    bounds.admit(
-        SizeChecks::new()
-            .size(
-                LimitKind::ScaleExpansion,
-                u64::from(left_shift.max(right_shift)),
-            )
-            .size(
-                LimitKind::IntegerBits,
-                sbits(x, left_shift).max(sbits(y, right_shift)),
-            )
-            .size(
-                LimitKind::DecimalDigits,
-                sdigits(x, left_shift).max(sdigits(y, right_shift)),
-            ),
-    )?;
+    bounds.admit(SizeChecks::new().size(
+        LimitKind::ScaleExpansion,
+        u64::from(left_shift.max(right_shift)),
+    ))?;
     bounds.admit(SizeChecks::new())?;
     Ok(operator.holds(order_values(left, right)))
 }

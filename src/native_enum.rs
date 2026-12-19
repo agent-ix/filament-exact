@@ -142,7 +142,6 @@ fn compare(
     bounds: &Bounds,
 ) -> Result<bool, Stop> {
     bounds.admit(SizeChecks::new().size(LimitKind::ValueOccurrences, 1))?;
-    bounds.admit(SizeChecks::new().size(LimitKind::ValueOccurrences, 2))?;
     let holds = operator.holds(left.rank.cmp(&right.rank));
     bounds.admit(SizeChecks::new())?;
     Ok(holds)

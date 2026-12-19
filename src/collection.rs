@@ -1327,7 +1327,13 @@ fn member_equal_funded<E>(
         funding,
     )?;
     // The retained member owns the required universe, as in the legacy relation.
-    let plan = plan_pairs_funded(member, candidate, LeafRelation::Membership, funding)?;
+    let plan = plan_pairs_funded(
+        member,
+        candidate,
+        LeafRelation::Membership,
+        Some(bounds),
+        funding,
+    )?;
     Ok(plan.equal)
 }
 

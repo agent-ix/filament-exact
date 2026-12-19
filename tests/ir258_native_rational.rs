@@ -567,7 +567,15 @@ fn owner_side(
             Answer::Value,
         ),
         Op::Order(operator) => map_outcome(
-            order_numbers(operator, OrderedOperands::Rationals(&l, &r), &mut meter),
+            order_numbers(
+                operator,
+                OrderedOperands::Rationals(&l, &r),
+                &mut meter,
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
+            ),
             Answer::Flag,
         ),
         Op::Equal => map_outcome(

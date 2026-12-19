@@ -3,7 +3,11 @@
 
 use std::{collections::HashSet, num::NonZeroU64};
 
-use filament_exact::{divide, form_collection, modulo, BoundViolation, CardinalityBound, CollectionKind, CollectionType, DivisionMember, DivisionProfile, Integer, IntegerDomain, LimitKind, Bounds, Outcome, Refusal, ValueLimits, Value, ValueType};
+use filament_exact::{
+    divide, form_collection, modulo, BoundViolation, Bounds, CardinalityBound, CollectionKind,
+    CollectionType, DivisionMember, DivisionProfile, Integer, IntegerDomain, LimitKind, Outcome,
+    Refusal, Value, ValueLimits, ValueType,
+};
 use ix_trace_rs::trace;
 
 fn limits() -> ValueLimits {
@@ -36,10 +40,18 @@ fn public_cardinality_query_is_inclusive_and_agrees_with_admission() {
         let values = (0..count)
             .map(|v| Value::Integer(Integer::from(v)))
             .collect();
-        let result = form_collection(&ty, values, &mut Bounds::new(limits(), filament_exact::Cancel::new()), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)).unwrap();
+        let result = form_collection(
+            &ty,
+            values,
+            &mut Bounds::new(limits(), filament_exact::Cancel::new()),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+        )
+        .unwrap();
         match expected {
             None => assert!(matches!(result, Outcome::Completed(_))),
-            Some(violation) => assert!(matches!(result, Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::CardinalityOutOfBound { violation: actual, count: actual_count, .. }))) if actual == violation && actual_count == count)),
+            Some(violation) => assert!(
+                matches!(result, Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::CardinalityOutOfBound { violation: actual, count: actual_count, .. }))) if actual == violation && actual_count == count)
+            ),
         }
     }
     let singleton = CardinalityBound::new(2, 2).unwrap();
@@ -74,6 +86,10 @@ fn modulo_is_euclidean_after_every_division_profile() {
                 &b,
                 &IntegerDomain::Mathematical,
                 &mut Bounds::new(limits(), filament_exact::Cancel::new()),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
             )
             .completed()
             .unwrap();
@@ -82,7 +98,11 @@ fn modulo_is_euclidean_after_every_division_profile() {
                     &a,
                     &b,
                     &IntegerDomain::Mathematical,
-                    &mut Bounds::new(limits(), filament_exact::Cancel::new())
+                    &mut Bounds::new(limits(), filament_exact::Cancel::new()),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        1 << 30
+                    )
                 )
                 .completed(),
                 Some(Integer::from(expected))

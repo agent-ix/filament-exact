@@ -158,9 +158,40 @@ impl Combo {
     ) -> Outcome<Integer> {
         let (ia, ib, dom) = (Integer::from(a), Integer::from(b), general(domain));
         match self {
-            Self::Quotient(p) => divide(p, DivisionMember::Quotient, &ia, &ib, &dom, meter),
-            Self::Remainder(p) => divide(p, DivisionMember::Remainder, &ia, &ib, &dom, meter),
-            Self::Modulo => modulo(&ia, &ib, &dom, meter),
+            Self::Quotient(p) => divide(
+                p,
+                DivisionMember::Quotient,
+                &ia,
+                &ib,
+                &dom,
+                meter,
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
+            ),
+            Self::Remainder(p) => divide(
+                p,
+                DivisionMember::Remainder,
+                &ia,
+                &ib,
+                &dom,
+                meter,
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
+            ),
+            Self::Modulo => modulo(
+                &ia,
+                &ib,
+                &dom,
+                meter,
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
+            ),
         }
     }
     /// The plan-free native evaluator.

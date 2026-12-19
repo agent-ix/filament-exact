@@ -1000,14 +1000,21 @@ impl Value {
     #[implements("FR-379-AC-8")]
     pub fn retained_bytes(&self) -> usize {
         crate::value_funding::permitting(|funding| {
-            self.retained_bytes_funded(funding).map(|(bytes, _)| bytes)
+            match self.retained_bytes_funded(None, funding) {
+                Ok((bytes, _)) => Ok(bytes),
+                Err(crate::scalar_funding::Failure::Funding(error)) => Err(error),
+                Err(crate::scalar_funding::Failure::Semantic(_)) => {
+                    unreachable!("no bounds supplied")
+                }
+            }
         })
     }
 
     pub(crate) fn retained_bytes_funded<E>(
         &self,
+        bounds: Option<&crate::Bounds>,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<(usize, Option<crate::StorageLease>), crate::ValueFundingError<E>> {
+    ) -> Result<(usize, Option<crate::StorageLease>), crate::scalar_funding::Failure<E>> {
         enum Task<'a> {
             Value(&'a Value),
             Type(&'a ValueType),
@@ -1066,114 +1073,121 @@ impl Value {
                 funding.grow_workspace(&mut payload, core::mem::size_of::<ValueType>())?;
             }
             match task {
-                Task::Value(value) => match value {
-                    Self::Integer(integer) => {
-                        bytes = bytes.saturating_add(integer.retained_bytes());
+                Task::Value(value) => {
+                    if let Some(bounds) = bounds {
+                        value.admit_leaf_bounds(bounds, funding)?;
                     }
-                    Self::Rational(rational) => {
-                        bytes = bytes.saturating_add(rational.retained_bytes());
-                    }
-                    Self::Decimal(decimal) => {
-                        bytes = bytes.saturating_add(decimal.retained_bytes());
-                    }
-                    Self::Quantity(quantity) => {
-                        bytes = bytes.saturating_add(quantity.retained_bytes());
-                    }
-                    Self::Text(text) => {
-                        bytes = bytes.saturating_add(text.retained_bytes());
-                    }
-                    Self::String(text) => {
-                        bytes = bytes.saturating_add(text.capacity());
-                    }
-                    Self::Bytes(value) => {
-                        bytes = bytes.saturating_add(value.capacity());
-                    }
-                    Self::JsonObject(value) => {
-                        bytes = bytes.saturating_add(value.retained_bytes());
-                    }
-                    Self::ClockReference(value) => {
-                        bytes = bytes.saturating_add(value.retained_bytes());
-                    }
-                    Self::Enum(member) => {
-                        bytes = bytes.saturating_add(member.variant().retained_bytes());
-                    }
-                    Self::Population(population) => {
-                        bytes = bytes.saturating_add(population.retained_bytes());
-                    }
-                    Self::Reference(reference) => {
-                        bytes = bytes.saturating_add(reference.retained_bytes());
-                    }
-                    Self::Option(option) => {
-                        bytes = bytes.saturating_add(retained_value_arc_bytes::<OptionValue>());
-                        bytes = bytes.saturating_add(option.occ.retained_bytes());
-                        funding.push_pending(&mut pending, Task::Type(option.payload_type()))?;
-                        if let Some(payload) = option.payload() {
-                            funding.push_pending(&mut pending, Task::Value(payload))?;
+                    match value {
+                        Self::Integer(integer) => {
+                            bytes = bytes.saturating_add(integer.retained_bytes());
                         }
-                    }
-                    Self::Composite(composite) => {
-                        bytes = bytes
-                            .saturating_add(retained_value_arc_bytes::<CompositeValue>())
-                            .saturating_add(retained_capacity_bytes::<FieldValue>(
-                                composite.slots.capacity(),
-                            ))
-                            .saturating_add(composite.declaration().retained_bytes())
-                            .saturating_add(composite.occ.retained_bytes());
-                        for slot in composite.slots() {
-                            if let FieldValue::Present(value) = slot {
+                        Self::Rational(rational) => {
+                            bytes = bytes.saturating_add(rational.retained_bytes());
+                        }
+                        Self::Decimal(decimal) => {
+                            bytes = bytes.saturating_add(decimal.retained_bytes());
+                        }
+                        Self::Quantity(quantity) => {
+                            bytes = bytes.saturating_add(quantity.retained_bytes());
+                        }
+                        Self::Text(text) => {
+                            bytes = bytes.saturating_add(text.retained_bytes());
+                        }
+                        Self::String(text) => {
+                            bytes = bytes.saturating_add(text.capacity());
+                        }
+                        Self::Bytes(value) => {
+                            bytes = bytes.saturating_add(value.capacity());
+                        }
+                        Self::JsonObject(value) => {
+                            bytes = bytes.saturating_add(value.retained_bytes());
+                        }
+                        Self::ClockReference(value) => {
+                            bytes = bytes.saturating_add(value.retained_bytes());
+                        }
+                        Self::Enum(member) => {
+                            bytes = bytes.saturating_add(member.variant().retained_bytes());
+                        }
+                        Self::Population(population) => {
+                            bytes = bytes.saturating_add(population.retained_bytes());
+                        }
+                        Self::Reference(reference) => {
+                            bytes = bytes.saturating_add(reference.retained_bytes());
+                        }
+                        Self::Option(option) => {
+                            bytes = bytes.saturating_add(retained_value_arc_bytes::<OptionValue>());
+                            bytes = bytes.saturating_add(option.occ.retained_bytes());
+                            funding
+                                .push_pending(&mut pending, Task::Type(option.payload_type()))?;
+                            if let Some(payload) = option.payload() {
+                                funding.push_pending(&mut pending, Task::Value(payload))?;
+                            }
+                        }
+                        Self::Composite(composite) => {
+                            bytes = bytes
+                                .saturating_add(retained_value_arc_bytes::<CompositeValue>())
+                                .saturating_add(retained_capacity_bytes::<FieldValue>(
+                                    composite.slots.capacity(),
+                                ))
+                                .saturating_add(composite.declaration().retained_bytes())
+                                .saturating_add(composite.occ.retained_bytes());
+                            for slot in composite.slots() {
+                                if let FieldValue::Present(value) = slot {
+                                    funding.push_pending(&mut pending, Task::Value(value))?;
+                                }
+                            }
+                        }
+                        Self::Union(union) => {
+                            bytes = bytes
+                                .saturating_add(retained_value_arc_bytes::<UnionValue>())
+                                .saturating_add(retained_capacity_bytes::<Value>(
+                                    union.payload.capacity(),
+                                ))
+                                .saturating_add(union.member().declaration().retained_bytes())
+                                .saturating_add(union.member().variant().retained_bytes())
+                                .saturating_add(union.member().identifier.capacity())
+                                .saturating_add(union.occ.retained_bytes());
+                            for value in union.payload() {
                                 funding.push_pending(&mut pending, Task::Value(value))?;
                             }
                         }
-                    }
-                    Self::Union(union) => {
-                        bytes = bytes
-                            .saturating_add(retained_value_arc_bytes::<UnionValue>())
-                            .saturating_add(retained_capacity_bytes::<Value>(
-                                union.payload.capacity(),
-                            ))
-                            .saturating_add(union.member().declaration().retained_bytes())
-                            .saturating_add(union.member().variant().retained_bytes())
-                            .saturating_add(union.member().identifier.capacity())
-                            .saturating_add(union.occ.retained_bytes());
-                        for value in union.payload() {
-                            funding.push_pending(&mut pending, Task::Value(value))?;
+                        Self::Collection(collection) => {
+                            bytes = bytes
+                                .saturating_add(retained_value_arc_bytes::<CollectionValue>())
+                                .saturating_add(retained_capacity_bytes::<Value>(
+                                    collection.elements_capacity(),
+                                ));
+                            funding.push_pending(
+                                &mut pending,
+                                Task::Type(collection.collection_type().element()),
+                            )?;
+                            for value in collection.elements() {
+                                funding.push_pending(&mut pending, Task::Value(value))?;
+                            }
+                            bytes = bytes.saturating_add(collection.occ().retained_bytes());
                         }
-                    }
-                    Self::Collection(collection) => {
-                        bytes = bytes
-                            .saturating_add(retained_value_arc_bytes::<CollectionValue>())
-                            .saturating_add(retained_capacity_bytes::<Value>(
-                                collection.elements_capacity(),
-                            ));
-                        funding.push_pending(
-                            &mut pending,
-                            Task::Type(collection.collection_type().element()),
-                        )?;
-                        for value in collection.elements() {
-                            funding.push_pending(&mut pending, Task::Value(value))?;
+                        Self::Map(map) => {
+                            bytes = bytes
+                                .saturating_add(retained_value_arc_bytes::<MapValue>())
+                                .saturating_add(retained_capacity_bytes::<(Value, Value)>(
+                                    map.entries_capacity(),
+                                ));
+                            funding.push_pending(&mut pending, Task::Type(map.map_type().key()))?;
+                            funding
+                                .push_pending(&mut pending, Task::Type(map.map_type().values()))?;
+                            for (key, value) in map.entries() {
+                                funding.push_pending(&mut pending, Task::Value(key))?;
+                                funding.push_pending(&mut pending, Task::Value(value))?;
+                            }
+                            bytes = bytes.saturating_add(map.occ().retained_bytes());
                         }
-                        bytes = bytes.saturating_add(collection.occ().retained_bytes());
+                        Self::Boolean(_)
+                        | Self::Float(_)
+                        | Self::Uuid(_)
+                        | Self::Timestamp(_)
+                        | Self::UnavailableSequenceOccurrence => {}
                     }
-                    Self::Map(map) => {
-                        bytes = bytes
-                            .saturating_add(retained_value_arc_bytes::<MapValue>())
-                            .saturating_add(retained_capacity_bytes::<(Value, Value)>(
-                                map.entries_capacity(),
-                            ));
-                        funding.push_pending(&mut pending, Task::Type(map.map_type().key()))?;
-                        funding.push_pending(&mut pending, Task::Type(map.map_type().values()))?;
-                        for (key, value) in map.entries() {
-                            funding.push_pending(&mut pending, Task::Value(key))?;
-                            funding.push_pending(&mut pending, Task::Value(value))?;
-                        }
-                        bytes = bytes.saturating_add(map.occ().retained_bytes());
-                    }
-                    Self::Boolean(_)
-                    | Self::Float(_)
-                    | Self::Uuid(_)
-                    | Self::Timestamp(_)
-                    | Self::UnavailableSequenceOccurrence => {}
-                },
+                }
                 Task::Type(value_type) => match value_type {
                     ValueType::Int(interval) => {
                         bytes = bytes.saturating_add(interval_bytes(interval));
@@ -1245,6 +1259,53 @@ impl Value {
             funding.grow_workspace(&mut payload, bytes - previous_bytes)?;
         }
         Ok((bytes, payload))
+    }
+
+    /// Admit each scalar payload before using it in a bounded equality walk.
+    fn admit_leaf_bounds<E>(
+        &self,
+        bounds: &crate::Bounds,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<(), crate::scalar_funding::Failure<E>> {
+        use crate::LimitKind;
+        match self {
+            Self::Integer(value) => bounds.check(LimitKind::IntegerBits, value.magnitude_bits())?,
+            Self::Rational(value) => bounds.check(LimitKind::IntegerBits, value.max_part_bits())?,
+            Self::Quantity(value) => {
+                bounds.check(LimitKind::IntegerBits, value.magnitude().max_part_bits())?
+            }
+            Self::Decimal(value) => {
+                let coefficient = value.representation().coefficient();
+                bounds.check(LimitKind::IntegerBits, coefficient.magnitude_bits())?;
+                bounds.check(
+                    LimitKind::DecimalDigits,
+                    coefficient.decimal_digits_funded(funding)?,
+                )?;
+            }
+            Self::Float(value) => {
+                bounds.check(LimitKind::IntegerBits, u64::from(value.width().bits()))?
+            }
+            Self::Text(text) => {
+                let input = text.payload().as_str();
+                bounds.check(LimitKind::TextInputBytes, crate::length_amount(input.len()))?;
+                let mut scalars = 0;
+                for _ in input.chars() {
+                    funding.poll()?;
+                    scalars += 1;
+                    bounds.check(LimitKind::TextScalars, scalars)?;
+                }
+                if text.text_type().profile().normalization().is_some() {
+                    let mut normalized = 0;
+                    for _ in text.retained().chars() {
+                        funding.poll()?;
+                        normalized += 1;
+                        bounds.check(LimitKind::NormalizedScalars, normalized)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// `occ(v)` of `filament.value.accounting/v1`: one for the value itself plus

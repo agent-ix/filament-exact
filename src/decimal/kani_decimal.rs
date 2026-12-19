@@ -234,6 +234,7 @@ fn compare_dispatch() {
         crate::OrderingOperator::Less,
         crate::OrderedOperands::Decimals(&a, &b),
         &mut meter(),
+        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
     ));
     assert!(matches!(&*result, Outcome::Completed(value) if *value != reverse));
     kani::cover!(reverse);

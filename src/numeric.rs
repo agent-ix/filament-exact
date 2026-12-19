@@ -85,8 +85,9 @@ pub fn order_numbers(
     operator: OrderingOperator,
     operands: OrderedOperands<'_>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Outcome<bool> {
-    crate::value_funding::permitting(|funding| {
+    crate::value_funding::bounded(bounds, storage, |funding| {
         crate::scalar_funding::finish(order(operator, operands, bounds, funding))
     })
 }
@@ -98,14 +99,13 @@ pub fn order_numbers_with_funding<E>(
     operator: OrderingOperator,
     operands: OrderedOperands<'_>,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<bool>, crate::ValueFundingError<E>> {
-    crate::scalar_funding::finish(order(
-        operator,
-        operands,
-        bounds,
-        &mut crate::value_funding::Funding::new(before),
-    ))
+    let mut funding = crate::value_funding::Funding::new(before);
+    funding.storage(storage);
+    funding.observe(bounds.cancel().clone());
+    crate::scalar_funding::finish(order(operator, operands, bounds, &mut funding))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]

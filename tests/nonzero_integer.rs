@@ -158,10 +158,28 @@ enum Evaluation {
 impl Evaluation {
     fn run(self, a: i64, b: i64, domain: &IntegerDomain, meter: &mut Bounds) -> Outcome<Integer> {
         match self {
-            Self::Division(profile, member) => {
-                divide(profile, member, &int(a), &int(b), domain, meter)
-            }
-            Self::Modulo => modulo(&int(a), &int(b), domain, meter),
+            Self::Division(profile, member) => divide(
+                profile,
+                member,
+                &int(a),
+                &int(b),
+                domain,
+                meter,
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
+            ),
+            Self::Modulo => modulo(
+                &int(a),
+                &int(b),
+                domain,
+                meter,
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
+            ),
         }
     }
 }

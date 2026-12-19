@@ -194,7 +194,13 @@ fn owner_outcome(
     rounding: RoundingMode,
     meter: &mut Bounds,
 ) -> NativeOutcome {
-    evaluate_ieee(owner_operation(operation), rounding, meter).map(|outcome| match outcome {
+    evaluate_ieee(
+        owner_operation(operation),
+        rounding,
+        meter,
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+    )
+    .map(|outcome| match outcome {
         Outcome::Completed(result) => {
             assert_eq!(result.provenance().rounding(), rounding);
             assert_eq!(result.provenance().width(), result.value().width());
@@ -691,6 +697,10 @@ fn comparisons_equal_the_owner_with_charges_on_the_grid_and_at_limits() {
                             nf(width, a).to_ieee_value(),
                             nf(width, b).to_ieee_value(),
                             &mut owner,
+                            &filament_exact::StorageBudget::new(
+                                filament_exact::StorageClass::Workspace,
+                                1 << 30,
+                            ),
                         );
                         assert_eq!(n, o, "{comparison:?} {a:#x} {b:#x} {kind:?}");
                         assert_eq!(native, owner);

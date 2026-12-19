@@ -181,6 +181,10 @@ mod golden {
                     &b,
                     &mathematical,
                     m,
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        1 << 30,
+                    ),
                 )
             }),
             case("integer.divide.floor.remainder", limits(u64::MAX), |m| {
@@ -192,11 +196,24 @@ mod golden {
                     &b,
                     &mathematical,
                     m,
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        1 << 30,
+                    ),
                 )
             }),
             case("integer.modulo", limits(u64::MAX), |m| {
                 let minus = n(-7);
-                modulo(&minus, &b, &mathematical, m)
+                modulo(
+                    &minus,
+                    &b,
+                    &mathematical,
+                    m,
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        1 << 30,
+                    ),
+                )
             }),
             case("integer.divide.by-zero", limits(u64::MAX), |m| {
                 divide(
@@ -206,10 +223,23 @@ mod golden {
                     &zero,
                     &mathematical,
                     m,
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        1 << 30,
+                    ),
                 )
             }),
             case("integer.modulo.by-zero", limits(u64::MAX), |m| {
-                modulo(&a, &zero, &mathematical, m)
+                modulo(
+                    &a,
+                    &zero,
+                    &mathematical,
+                    m,
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        1 << 30,
+                    ),
+                )
             }),
         ];
 
@@ -221,7 +251,18 @@ mod golden {
             grid.push(case(
                 &format!("compare.{operator:?}"),
                 limits(u64::MAX),
-                |m| compare_quantity(operator, &half, &third, m),
+                |m| {
+                    compare_quantity(
+                        operator,
+                        &half,
+                        &third,
+                        m,
+                        &filament_exact::StorageBudget::new(
+                            filament_exact::StorageClass::Workspace,
+                            1 << 30,
+                        ),
+                    )
+                },
             ));
         }
         grid.push(case("quantity.unit-mismatch", limits(u64::MAX), |m| {
@@ -230,6 +271,10 @@ mod golden {
                 &half,
                 &Quantity::new(ratio(1, 3), unit("s")),
                 m,
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
             )
         }));
         grid.push(case("ordering.integers", limits(u64::MAX), |m| {
@@ -237,6 +282,10 @@ mod golden {
                 OrderingOperator::Less,
                 filament_exact::OrderedOperands::Integers(&b, &a),
                 m,
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
             )
         }));
 
@@ -328,7 +377,15 @@ mod golden {
 
         grid.push(case("ieee.add.inexact-overflow", limits(u64::MAX), |m| {
             let max = IeeeValue::binary32(0x7f7f_ffff);
-            evaluate_ieee(IeeeOperation::Add(max, max), RoundingMode::NearestEven, m)
+            evaluate_ieee(
+                IeeeOperation::Add(max, max),
+                RoundingMode::NearestEven,
+                m,
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
+            )
         }));
         grid.push(case("ieee.add.tie-to-even", limits(u64::MAX), |m| {
             // 1.0 + 2^-24 lies exactly between two binary32 values.
@@ -338,6 +395,10 @@ mod golden {
                 IeeeOperation::Add(one, half_ulp),
                 RoundingMode::NearestEven,
                 m,
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
             )
         }));
 

@@ -4,7 +4,12 @@
 use core::num::NonZeroU64;
 use core::str::FromStr;
 
-use filament_exact::{evaluate_boolean, evaluate_integer_arithmetic, evaluate_rational_arithmetic, order_numbers, retain_boolean, BooleanConnective, Integer, IntegerArithmetic, LimitKind, Bounds, OrderedOperands, OrderingOperator, Outcome, Rational, RationalArithmetic, ValueLimits, Undefined};
+use filament_exact::{
+    evaluate_boolean, evaluate_integer_arithmetic, evaluate_rational_arithmetic, order_numbers,
+    retain_boolean, BooleanConnective, Bounds, Integer, IntegerArithmetic, LimitKind,
+    OrderedOperands, OrderingOperator, Outcome, Rational, RationalArithmetic, Undefined,
+    ValueLimits,
+};
 
 fn limits() -> ValueLimits {
     ValueLimits {
@@ -22,8 +27,6 @@ fn limits() -> ValueLimits {
 fn meter() -> Bounds {
     Bounds::new(limits(), filament_exact::Cancel::new())
 }
-
-
 
 fn rational(n: i128, d: i128) -> Rational {
     Rational::new(Integer::from(n), Integer::from(d)).unwrap()
@@ -45,9 +48,14 @@ fn samples() -> Vec<i128> {
 }
 
 fn completed_integer(operation: IntegerArithmetic<'_>) -> Integer {
-    evaluate_integer_arithmetic(operation, None, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
-        .completed()
-        .expect("unbounded integer arithmetic completes")
+    evaluate_integer_arithmetic(
+        operation,
+        None,
+        &mut meter(),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+    )
+    .completed()
+    .expect("unbounded integer arithmetic completes")
 }
 
 /// Trace: FR-362-AC-1
@@ -151,15 +159,27 @@ fn rational_arithmetic_matches_reduced_fraction_oracle() {
             ),
         ];
         for ((n, d), operation) in checks {
-            let actual = evaluate_rational_arithmetic(operation, None, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
-                .completed()
-                .unwrap();
+            let actual = evaluate_rational_arithmetic(
+                operation,
+                None,
+                &mut meter(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
+            )
+            .completed()
+            .unwrap();
             assert_eq!(rational_parts(actual), (Integer::from(n), Integer::from(d)));
         }
-        let negated =
-            evaluate_rational_arithmetic(RationalArithmetic::Negate(&left), None, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
-                .completed()
-                .unwrap();
+        let negated = evaluate_rational_arithmetic(
+            RationalArithmetic::Negate(&left),
+            None,
+            &mut meter(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
+        )
+        .completed()
+        .unwrap();
         assert_eq!(rational_parts(negated), {
             let (n, d) = reduced(-a, p);
             (Integer::from(n), Integer::from(d))
@@ -169,7 +189,15 @@ fn rational_arithmetic_matches_reduced_fraction_oracle() {
             if d < 0 {
                 (n, d) = (-n, -d);
             }
-            let actual = evaluate_rational_arithmetic(RationalArithmetic::Divide(&left, &right), None, &mut meter(), &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30))
+            let actual = evaluate_rational_arithmetic(
+                RationalArithmetic::Divide(&left, &right),
+                None,
+                &mut meter(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1 << 30,
+                ),
+            )
             .completed()
             .unwrap();
             assert_eq!(rational_parts(actual), (Integer::from(n), Integer::from(d)));
@@ -178,11 +206,16 @@ fn rational_arithmetic_matches_reduced_fraction_oracle() {
     let zero = rational(0, 1);
     let mut meter = meter();
     assert_eq!(
-        evaluate_rational_arithmetic(RationalArithmetic::Divide(&rational(1, 2), &zero), None, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)),
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(Undefined::DivisionByZero)))
+        evaluate_rational_arithmetic(
+            RationalArithmetic::Divide(&rational(1, 2), &zero),
+            None,
+            &mut meter,
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
+        ),
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(Undefined::DivisionByZero)
+        ))
     );
-    
-    
 }
 
 /// Trace: FR-362-AC-4
@@ -211,7 +244,16 @@ fn integer_and_rational_ordering_match_checked_oracle() {
                 OrderingOperator::GreaterOrEqual,
             ] {
                 assert_eq!(
-                    order_numbers(operator, operands, &mut meter()).completed(),
+                    order_numbers(
+                        operator,
+                        operands,
+                        &mut meter(),
+                        &filament_exact::StorageBudget::new(
+                            filament_exact::StorageClass::Workspace,
+                            1 << 30
+                        )
+                    )
+                    .completed(),
                     Some(operator.holds(expected))
                 );
             }
@@ -233,7 +275,16 @@ fn integer_and_rational_ordering_match_checked_oracle() {
             (OrderingOperator::GreaterOrEqual, true),
         ] {
             assert_eq!(
-                order_numbers(operator, operands, &mut meter()).completed(),
+                order_numbers(
+                    operator,
+                    operands,
+                    &mut meter(),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        1 << 30
+                    )
+                )
+                .completed(),
                 Some(expected)
             );
         }

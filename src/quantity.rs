@@ -95,8 +95,11 @@ pub fn admit_quantity_result(
     result: Quantity,
     target: &QuantityResultInterval,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Result<Outcome<Quantity>, IllTyped> {
-    crate::value_funding::permitting(|funding| admit_result_funded(result, target, bounds, funding))
+    crate::value_funding::bounded(bounds, storage, |funding| {
+        admit_result_funded(result, target, bounds, funding)
+    })
 }
 
 /// Admit a converted result through the original Bounds and caller funding.
@@ -106,14 +109,13 @@ pub fn admit_quantity_result_with_funding<E>(
     result: Quantity,
     target: &QuantityResultInterval,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Result<Outcome<Quantity>, IllTyped>, crate::ValueFundingError<E>> {
-    admit_result_funded(
-        result,
-        target,
-        bounds,
-        &mut crate::value_funding::Funding::new(before),
-    )
+    let mut funding = crate::value_funding::Funding::new(before);
+    funding.storage(storage);
+    funding.observe(bounds.cancel().clone());
+    admit_result_funded(result, target, bounds, &mut funding)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
@@ -428,29 +430,26 @@ pub fn compare_quantity(
     left: &Quantity,
     right: &Quantity,
     bounds: &Bounds,
+    storage: &crate::StorageBudget,
 ) -> Result<Outcome<bool>, IllTyped> {
-    same_unit(left, right)?;
-    Ok(Outcome::from_stop(compare(operator, left, right, bounds)))
-}
-
-fn compare(
-    operator: ComparisonOperator,
-    left: &Quantity,
-    right: &Quantity,
-    bounds: &Bounds,
-) -> Result<bool, Stop> {
-    let ordering = order_rationals(&left.magnitude, &right.magnitude, bounds)?;
-    Ok(operator.holds(ordering))
-}
-
-#[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-fn order_rationals(
-    left: &Rational,
-    right: &Rational,
-    bounds: &Bounds,
-) -> Result<core::cmp::Ordering, Stop> {
-    crate::value_funding::permitting(|funding| {
-        crate::scalar_funding::split(order_rationals_funded(left, right, bounds, funding))
+    crate::value_funding::bounded(bounds, storage, |funding| {
+        let result = (|| {
+            if !left.unit.equal_funded(&right.unit, funding)? {
+                return Ok(Err(IllTyped {
+                    cause: IllTypedCause::DistinctUnits,
+                }));
+            }
+            Ok(Ok(operator.holds(order_rationals_funded(
+                &left.magnitude,
+                &right.magnitude,
+                bounds,
+                funding,
+            )?)))
+        })();
+        match crate::scalar_funding::finish(result)? {
+            Outcome::Completed(result) => Ok(result.map(Outcome::Completed)),
+            Outcome::Stopped(stop) => Ok(Ok(Outcome::Stopped(stop))),
+        }
     })
 }
 
@@ -466,17 +465,10 @@ fn order_rationals_funded<E>(
         bounds,
         SizeChecks::new()
             .size(LimitKind::IntegerBits, bits)
-            .size(LimitKind::ValueOccurrences, 2),
+            .size(LimitKind::ValueOccurrences, 1),
         funding,
     )?;
-    Bounds::admit_funded(
-        bounds,
-        SizeChecks::new().exact_size(
-            LimitKind::IntegerBits,
-            rational_ordering_bits_funded(left, right, funding)?,
-        ),
-        funding,
-    )?;
+
     let ordering = left.compare_funded(right, funding)?;
     Bounds::admit_funded(bounds, SizeChecks::new(), funding)?;
     Ok(ordering)
@@ -586,20 +578,23 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
-    use crate::ValueLimits;
     use crate::integer::Integer;
+    use crate::ValueLimits;
 
     fn generous_meter() -> Bounds {
-        Bounds::new(ValueLimits {
-            integer_bits: u64::MAX,
-            decimal_digits: u64::MAX,
-            scale_expansion: u64::MAX,
-            text_input_bytes: u64::MAX,
-            text_scalars: u64::MAX,
-            normalized_scalars: u64::MAX,
-            unit_edges: u64::MAX,
-            value_occurrences: u64::MAX,
-        }, crate::Cancel::new())
+        Bounds::new(
+            ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            crate::Cancel::new(),
+        )
     }
 
     fn unit(byte: u8) -> UnitId {
@@ -621,6 +616,7 @@ mod tests {
                 Quantity::new(boundary.clone(), metres.clone()),
                 &target,
                 &mut generous_meter(),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .expect("same unit");
             assert_eq!(
@@ -630,14 +626,23 @@ mod tests {
         }
 
         let outside = Quantity::new(Rational::from_integer(Integer::from(2_u64)), metres.clone());
-        let refusal =
-            admit_quantity_result(outside, &target, &mut generous_meter()).expect("same unit");
-        let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(reason))) = &refusal else {
+        let refusal = admit_quantity_result(
+            outside,
+            &target,
+            &mut generous_meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .expect("same unit");
+        let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(reason))) =
+            &refusal
+        else {
             panic!("outside result must refuse without a value");
         };
         assert_eq!(reason.code(), Some("rational_out_of_domain"));
         assert_eq!(reason.cause(), Some("outside-domain"));
-        let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(Refusal::BoundedQuantityOutOfDomain { target: retained }))) = refusal
+        let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+            Refusal::BoundedQuantityOutOfDomain { target: retained },
+        ))) = refusal
         else {
             panic!("outside result must refuse without a value");
         };
@@ -646,9 +651,16 @@ mod tests {
         assert_eq!(retained.max(), &max);
 
         let lower = Quantity::new(Rational::from_integer(Integer::from(-2_i64)), metres);
-        let refusal =
-            admit_quantity_result(lower, &target, &mut generous_meter()).expect("same unit");
-        let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(Refusal::BoundedQuantityOutOfDomain { target: retained }))) = refusal
+        let refusal = admit_quantity_result(
+            lower,
+            &target,
+            &mut generous_meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .expect("same unit");
+        let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+            Refusal::BoundedQuantityOutOfDomain { target: retained },
+        ))) = refusal
         else {
             panic!("lower outside result must refuse");
         };
@@ -671,10 +683,16 @@ mod tests {
             Integer::from(6_u64),
         ] {
             let result = Quantity::new(Rational::from_integer(value), metres.clone());
-            let outcome =
-                admit_quantity_result(result, &target, &mut generous_meter()).expect("same unit");
-            let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(Refusal::BoundedQuantityOutOfDomain { target: retained }))) =
-                outcome
+            let outcome = admit_quantity_result(
+                result,
+                &target,
+                &mut generous_meter(),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
+            .expect("same unit");
+            let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::BoundedQuantityOutOfDomain { target: retained },
+            ))) = outcome
             else {
                 panic!("empty target must refuse every value");
             };
@@ -692,13 +710,21 @@ mod tests {
             Rational::from_integer(Integer::from(-1_i64)),
             Rational::from_integer(Integer::one()),
         );
-        let mut meter = Bounds::new(ValueLimits {
-            integer_bits: 0,
-            ..*generous_meter().limits()
-        }, crate::Cancel::new());
+        let mut meter = Bounds::new(
+            ValueLimits {
+                integer_bits: 0,
+                ..*generous_meter().limits()
+            },
+            crate::Cancel::new(),
+        );
         let result = Quantity::new(Rational::from_integer(Integer::one()), metres);
         assert!(matches!(
-            admit_quantity_result(result, &target, &mut meter),
+            admit_quantity_result(
+                result,
+                &target,
+                &mut meter,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+            ),
             Ok(Outcome::Stopped(_))
         ));
     }
@@ -711,9 +737,12 @@ mod tests {
         let left = Quantity::new(Rational::from_integer(Integer::one()), metres.clone());
         let right = Quantity::new(Rational::from_integer(Integer::one()), metres.clone());
         let mut meter = generous_meter();
-        let outcome =
-            evaluate_quantity_arithmetic(QuantityArithmetic::Add(&left, &right), &mut meter, &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30))
-                .expect("same unit");
+        let outcome = evaluate_quantity_arithmetic(
+            QuantityArithmetic::Add(&left, &right),
+            &mut meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .expect("same unit");
         let sum = outcome.completed().expect("charges available");
         assert_eq!(sum.unit(), &metres);
         assert_eq!(
@@ -730,8 +759,14 @@ mod tests {
         let metres = Quantity::new(Rational::from_integer(Integer::one()), unit(1));
         let seconds = Quantity::new(Rational::from_integer(Integer::one()), unit(2));
         let mut meter = generous_meter();
-        let err =
-            compare_quantity(ComparisonOperator::Equal, &metres, &seconds, &mut meter).unwrap_err();
+        let err = compare_quantity(
+            ComparisonOperator::Equal,
+            &metres,
+            &seconds,
+            &mut meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .unwrap_err();
         assert_eq!(err.cause, IllTypedCause::DistinctUnits);
     }
 
@@ -747,16 +782,31 @@ mod tests {
         let right = Quantity::new(Rational::from_integer(Integer::from(2_u64)), metres);
 
         let mut generous = generous_meter();
-        let outcome = compare_quantity(ComparisonOperator::Less, &left, &right, &mut generous)
-            .expect("same unit");
+        let outcome = compare_quantity(
+            ComparisonOperator::Less,
+            &left,
+            &right,
+            &mut generous,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .expect("same unit");
         assert!(outcome.completed().expect("charges available"));
 
-        let mut tight = Bounds::new(ValueLimits {
-            integer_bits: 0,
-            ..*generous.limits()
-        }, crate::Cancel::new());
-        let outcome = compare_quantity(ComparisonOperator::Less, &left, &right, &mut tight)
-            .expect("same unit");
+        let mut tight = Bounds::new(
+            ValueLimits {
+                integer_bits: 0,
+                ..*generous.limits()
+            },
+            crate::Cancel::new(),
+        );
+        let outcome = compare_quantity(
+            ComparisonOperator::Less,
+            &left,
+            &right,
+            &mut tight,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .expect("same unit");
         assert!(matches!(outcome, Outcome::Stopped(_)));
     }
 }
