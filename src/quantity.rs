@@ -578,28 +578,42 @@ impl QuantityCarrier {
 impl PartialEq for Quantity {
     #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+        self.magnitude == other.magnitude && self.unit == other.unit
     }
 }
 
 impl PartialEq for QuantityCarrier {
     #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+        match (self, other) {
+            (Self::Decimal(a), Self::Decimal(b)) => a == b,
+            (
+                Self::Integer {
+                    domain: a,
+                    rounding: x,
+                },
+                Self::Integer {
+                    domain: b,
+                    rounding: y,
+                },
+            ) => a == b && x == y,
+            (Self::Rational(a), Self::Rational(b)) => a == b,
+            _ => false,
+        }
     }
 }
 
 impl PartialEq for CarriedQuantityType {
     #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+        self.unit == other.unit && self.carrier == other.carrier
     }
 }
 
 impl PartialEq for BoundedQuantityType {
     #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+        self.unit == other.unit && self.min == other.min && self.max == other.max
     }
 }
 

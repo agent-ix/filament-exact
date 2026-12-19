@@ -1795,7 +1795,11 @@ fn operands(operation: DecimalOperation<'_>) -> arrayvec::ArrayVec<&DecimalRepre
 impl PartialEq for DecimalType {
     #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+        self.lower == other.lower
+            && self.upper == other.upper
+            && self.min_scale == other.min_scale
+            && self.max_scale == other.max_scale
+            && self.rounding == other.rounding
     }
 }
 

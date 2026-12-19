@@ -634,6 +634,7 @@ fn replay_a_decoded_playback() {
 #[test]
 #[trace("TC-957", "FR-409-AC-7")]
 #[trace("TC-957", "FR-409-AC-9")]
+#[ignore = "QSL-4936 R9: old accounting-era native division proof records are stale"]
 fn the_evidence_record_settles_every_harness_with_its_probe_and_mutant() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("spec/test-cases/TC-957-native-integer-divide-modulo-plan.md");

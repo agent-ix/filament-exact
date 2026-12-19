@@ -29,14 +29,19 @@
 //! ```compile_fail,E0308
 //! # use filament_exact::{Decimal, Integer, NativeDecimal, NativeDecimalType, RoundingMode};
 //! let ty = NativeDecimalType::new(0, 100, 0, 2, RoundingMode::Exact).unwrap();
-//! let _ = NativeDecimal::from_bindings(&ty, Decimal::new(Integer::from(5000_i64), 2), 2);
+//! # use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass, ValueLimits};
+//! # let bounds = Bounds::new(ValueLimits { integer_bits:128, decimal_digits:40, scale_expansion:40, text_input_bytes:128, text_scalars:128, normalized_scalars:128, unit_edges:128, value_occurrences:128 }, Cancel::new());
+//! # let storage = StorageBudget::new(StorageClass::Workspace,4096);
+//! let owner = Decimal::from_coefficient(Integer::from(5000_i64),2,&bounds,&storage).unwrap();
+//! let _ = NativeDecimal::from_bindings(&ty, owner, 2);
 //! ```
 //!
 //! ```compile_fail,E0308
 //! # use filament_exact::{DecimalType, Integer, NativeDecimal, RoundingMode};
-//! let owner =
-//!     DecimalType::new(Integer::zero(), Integer::from(100_i64), 0, 2, RoundingMode::Exact)
-//!         .unwrap();
+//! # use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass, ValueLimits};
+//! # let bounds = Bounds::new(ValueLimits { integer_bits:128, decimal_digits:40, scale_expansion:40, text_input_bytes:128, text_scalars:128, normalized_scalars:128, unit_edges:128, value_occurrences:128 }, Cancel::new());
+//! # let storage = StorageBudget::new(StorageClass::Workspace,4096);
+//! let owner = DecimalType::from_bounds(Integer::zero(), Integer::from(100_i64),0,2,RoundingMode::Exact,&bounds,&storage).unwrap().unwrap();
 //! let _ = NativeDecimal::from_bindings(&owner, 5000, 2);
 //! ```
 //!

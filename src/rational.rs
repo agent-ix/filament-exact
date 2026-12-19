@@ -789,14 +789,14 @@ fn product(left: &IntegerInterval, right: &IntegerInterval) -> IntegerInterval {
 impl PartialEq for RationalDomain {
     #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+        self.numerator == other.numerator && self.denominator == other.denominator
     }
 }
 
 impl PartialEq for Rational {
     #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+        self.numerator == other.numerator && self.denominator == other.denominator
     }
 }
 

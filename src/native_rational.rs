@@ -330,7 +330,19 @@ pub fn native_rational_equal(
     right: &NativeRational,
     bounds: &Bounds,
 ) -> Outcome<bool> {
-    Outcome::from_stop(admit_ordering(left, right, bounds).map(|()| left == right))
+    Outcome::from_stop((|| {
+        bounds.poll()?;
+        bounds.check(LimitKind::ValueOccurrences, 1)?;
+        bounds.check(
+            LimitKind::IntegerBits,
+            bits(left.numerator).max(bits(left.denominator)),
+        )?;
+        bounds.check(
+            LimitKind::IntegerBits,
+            bits(right.numerator).max(bits(right.denominator)),
+        )?;
+        Ok(left == right)
+    })())
 }
 
 #[cfg(kani)]

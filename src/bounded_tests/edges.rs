@@ -1916,3 +1916,85 @@ fn native_refusal_targets_own_live_metadata_and_readout_is_bounded() {
     ));
     assert_eq!(owner.live(), 0);
 }
+
+#[test]
+#[trace("FR-418-AC-1", "FR-418-AC-2", "FR-372-AC-1")]
+fn bounded_decimal_membership_enum_admission_and_timestamp_scan() {
+    let owner = storage();
+    let bounds = bounded(limits());
+    let target = DecimalType::from_bounds(
+        integer(0),
+        integer(100),
+        0,
+        2,
+        RoundingMode::Exact,
+        &bounds,
+        &owner,
+    )
+    .unwrap()
+    .unwrap();
+    let admitted = Decimal::from_coefficient(integer(100), 2, &bounds, &owner).unwrap();
+    assert!(target.try_contains(&admitted, &bounds, &owner).unwrap());
+    let variant =
+        crate::VariantId::construct(crate::NodeKey::fixture(3), "red".into(), &bounds, &owner)
+            .unwrap();
+    let shape = crate::EnumShape::construct(true, vec![variant.clone()], &bounds, &owner).unwrap();
+    let member = crate::EnumMember::construct(variant, 0, &bounds, &owner).unwrap();
+    assert_eq!(
+        crate::NativeEnum::from_member(1, &shape, &member, &bounds, &owner)
+            .unwrap()
+            .index(),
+        0
+    );
+    let cancel = Cancel::new();
+    cancel.cancel(CancelCause::Deadline);
+    let stopped = Bounds::new(limits(), cancel);
+    assert_eq!(
+        target.try_contains(&admitted, &stopped, &owner),
+        Err(Stop::Cancelled {
+            cause: CancelCause::Deadline
+        })
+    );
+    assert_eq!(
+        crate::NativeEnum::from_member(1, &shape, &member, &stopped, &owner),
+        Err(Stop::Cancelled {
+            cause: CancelCause::Deadline
+        })
+    );
+    assert_eq!(
+        crate::Timestamp::from_canonical_text(
+            "-170141183460469231731687303715884105728",
+            &bounds,
+            &owner
+        )
+        .unwrap()
+        .nanoseconds(),
+        i128::MIN
+    );
+    assert!(matches!(
+        crate::Timestamp::from_canonical_text(&"9".repeat(128), &bounds, &owner),
+        Err(Stop::Semantic(SemanticStop::Construction(
+            crate::ConstructionRefusal {
+                cause: ConstructionCause::TimestampOutOfDomain,
+                ..
+            }
+        )))
+    ));
+    assert!(matches!(
+        crate::Timestamp::from_canonical_text(&("9".repeat(128) + "x"), &bounds, &owner),
+        Err(Stop::Semantic(SemanticStop::Construction(
+            crate::ConstructionRefusal {
+                cause: ConstructionCause::TimestampNoncanonical,
+                ..
+            }
+        )))
+    ));
+    assert_eq!(
+        crate::Timestamp::from_canonical_text("12", &stopped, &owner),
+        Err(Stop::Cancelled {
+            cause: CancelCause::Deadline
+        })
+    );
+    drop((target, admitted, shape, member));
+    assert_eq!(owner.live(), 0);
+}

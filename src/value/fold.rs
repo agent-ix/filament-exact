@@ -129,7 +129,7 @@ impl ValueType {
     /// The fold's traversal is stack-safe; the callback is responsible for
     /// its own stack use.
     #[implements("FR-262-AC-4")]
-    pub fn fold<T>(&self, visit: impl FnMut(&ValueType, &[T]) -> T) -> T {
+    pub(crate) fn fold<T>(&self, visit: impl FnMut(&ValueType, &[T]) -> T) -> T {
         fold_postorder(
             self,
             |value_type| match value_type {
@@ -153,7 +153,7 @@ impl Value {
     /// The fold's traversal is stack-safe; the callback is responsible for
     /// its own stack use.
     #[implements("FR-262-AC-4")]
-    pub fn fold<T>(&self, visit: impl FnMut(&Value, &[T]) -> T) -> T {
+    pub(crate) fn fold<T>(&self, visit: impl FnMut(&Value, &[T]) -> T) -> T {
         fold_postorder(
             self,
             |value| match value {

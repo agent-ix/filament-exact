@@ -118,7 +118,10 @@ impl Clone for ObjectReference {
 impl Ord for ObjectReference {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+        self.universe
+            .cmp(&other.universe)
+            .then_with(|| self.object_type.cmp(&other.object_type))
+            .then_with(|| self.object.cmp(&other.object))
     }
 }
 impl PartialOrd for ObjectReference {

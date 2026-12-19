@@ -798,7 +798,27 @@ impl PartialOrd for Integer {
 impl Ord for Integer {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+        {
+            let negative = self.is_negative();
+            if negative != other.is_negative() {
+                return if negative {
+                    core::cmp::Ordering::Less
+                } else {
+                    core::cmp::Ordering::Greater
+                };
+            }
+            let (left, right) = (self.magnitude(), other.magnitude());
+            let (left, right) = (left.as_slice(), right.as_slice());
+            let order = left
+                .len()
+                .cmp(&right.len())
+                .then_with(|| left.iter().rev().cmp(right.iter().rev()));
+            if negative {
+                order.reverse()
+            } else {
+                order
+            }
+        }
     }
 }
 
@@ -1777,7 +1797,7 @@ impl Integer {
 impl PartialEq for IntegerInterval {
     #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+        self.lower == other.lower && self.upper == other.upper
     }
 }
 

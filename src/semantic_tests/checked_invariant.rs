@@ -22,7 +22,6 @@ fn expected_name(cause: CheckedInvariantCause) -> &'static str {
         CheckedInvariantCause::ValueKindMismatch => "value-kind",
         CheckedInvariantCause::UnknownCheckedFunction => "unknown-function",
         CheckedInvariantCause::ForeignCheckedExpression => "foreign-expression",
-        CheckedInvariantCause::MeterBorrowConflict => "meter-borrow",
         CheckedInvariantCause::PackageReentry => "package-reentry",
         CheckedInvariantCause::EqualityScheduleMismatch => "equality-schedule",
         CheckedInvariantCause::ScheduledComparisonRefused { .. } => "scheduled-comparison",
@@ -89,7 +88,6 @@ fn all_typed_causes_are_distinct_internal_faults_with_required_traits() {
             CheckedInvariantCause::ForeignCheckedExpression,
             "foreign-expression",
         ),
-        (CheckedInvariantCause::MeterBorrowConflict, "meter-borrow"),
         (CheckedInvariantCause::PackageReentry, "package-reentry"),
         (
             CheckedInvariantCause::EqualityScheduleMismatch,
@@ -176,7 +174,7 @@ fn all_typed_causes_are_distinct_internal_faults_with_required_traits() {
             "generated-descriptor",
         ),
     ];
-    assert_eq!(cases.len(), 31);
+    assert_eq!(cases.len(), 30);
     let mut names = std::collections::BTreeSet::new();
     for (index, (cause, name)) in cases.iter().enumerate() {
         assert!(

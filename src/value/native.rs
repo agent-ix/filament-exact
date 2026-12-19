@@ -90,7 +90,7 @@ pub struct Timestamp(i128);
 
 impl Timestamp {
     /// Admit only canonical ASCII decimal text within the full signed `i128` range.
-    pub fn from_canonical_text(text: &str) -> Result<Self, ConstructionRefusal> {
+    pub(crate) fn from_canonical_text_fixture(text: &str) -> Result<Self, ConstructionRefusal> {
         let invalid = || ConstructionRefusal {
             component: Component::Value,
             cause: ConstructionCause::TimestampNoncanonical,
@@ -114,6 +114,48 @@ impl Timestamp {
                 component: Component::Value,
                 cause: ConstructionCause::TimestampOutOfDomain,
             })
+    }
+
+    /// Admit a canonical timestamp with bounded lexical scanning.
+    pub fn from_canonical_text(
+        text: &str,
+        bounds: &crate::Bounds,
+        _storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        use crate::{LimitKind, SemanticStop, Stop};
+        bounds.poll()?;
+        bounds.check(LimitKind::TextInputBytes, crate::length_amount(text.len()))?;
+        let malformed = || {
+            Stop::Semantic(SemanticStop::Construction(ConstructionRefusal {
+                component: Component::Value,
+                cause: ConstructionCause::TimestampNoncanonical,
+            }))
+        };
+        let overflow = || {
+            Stop::Semantic(SemanticStop::Construction(ConstructionRefusal {
+                component: Component::Value,
+                cause: ConstructionCause::TimestampOutOfDomain,
+            }))
+        };
+        let bytes = text.as_bytes();
+        let negative = bytes.first() == Some(&b'-');
+        let digits = if negative { &bytes[1..] } else { bytes };
+        if digits.is_empty()
+            || (digits.len() > 1 && digits[0] == b'0')
+            || (negative && digits == b"0")
+        {
+            return Err(malformed());
+        }
+        for byte in digits {
+            bounds.poll()?;
+            if !byte.is_ascii_digit() {
+                return Err(malformed());
+            }
+        }
+        if digits.len() > 39 {
+            return Err(overflow());
+        }
+        text.parse::<i128>().map(Self).map_err(|_| overflow())
     }
 
     /// Exact signed POSIX-epoch nanoseconds.
@@ -230,7 +272,7 @@ mod tests {
             ("1", 1),
             ("170141183460469231731687303715884105727", i128::MAX),
         ] {
-            let value = Timestamp::from_canonical_text(text).expect("canonical timestamp");
+            let value = Timestamp::from_canonical_text_fixture(text).expect("canonical timestamp");
             assert_eq!(value.nanoseconds(), expected);
             assert_eq!(value.to_string(), text);
         }
@@ -250,7 +292,7 @@ mod tests {
             "0170141183460469231731687303715884105728",
         ] {
             assert_eq!(
-                Timestamp::from_canonical_text(text),
+                Timestamp::from_canonical_text_fixture(text),
                 Err(ConstructionRefusal {
                     component: Component::Value,
                     cause: ConstructionCause::TimestampNoncanonical,
@@ -263,7 +305,7 @@ mod tests {
             "170141183460469231731687303715884105728",
         ] {
             assert_eq!(
-                Timestamp::from_canonical_text(text),
+                Timestamp::from_canonical_text_fixture(text),
                 Err(ConstructionRefusal {
                     component: Component::Value,
                     cause: ConstructionCause::TimestampOutOfDomain,

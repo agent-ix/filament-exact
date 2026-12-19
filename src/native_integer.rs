@@ -534,7 +534,7 @@ fn plan_division(
 
 /// Admit the operand magnitudes and occurrence before native arithmetic.
 fn admit_arithmetic_prefix(
-    _kind: NativeIntegerOperationKind,
+    kind: NativeIntegerOperationKind,
     operands: NativeIntegerOperands,
     bounds: &Bounds,
 ) -> Result<(), Stop> {
@@ -545,7 +545,18 @@ fn admit_arithmetic_prefix(
     bounds.admit(SizeChecks::two(
         (LimitKind::IntegerBits, bits),
         (LimitKind::ValueOccurrences, 1),
-    ))
+    ))?;
+    if kind == NativeIntegerOperationKind::Multiply {
+        if let NativeIntegerOperands::Binary { left, right } = operands {
+            if left.0 != 0 && right.0 != 0 {
+                bounds.check_needed(
+                    LimitKind::IntegerBits,
+                    crate::Needed::AtLeast(left.bits() + right.bits() - 1),
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn admit_arithmetic_retain(bounds: &Bounds) -> Result<(), Stop> {
@@ -791,7 +802,8 @@ fn native_division(
         // A bounded domain excludes the member, including the quotient
         // outside i128, which no native interval contains.
         (_, Some(domain)) => {
-            let domain = crate::StorageBox::new(domain.to_integer_interval());
+            let domain =
+                crate::StorageBox::admitted(domain.to_integer_interval(), bounds, storage)?;
             return Err(Stop::Semantic(crate::SemanticStop::Refused(
                 match is_modulo {
                     false => Refusal::DivisionOutOfDomain { domain, member },
@@ -810,14 +822,13 @@ pub fn evaluate_native_integer_equality(
     right: NativeInteger,
     bounds: &Bounds,
 ) -> Outcome<bool> {
-    Outcome::from_stop(
-        bounds
-            .admit(SizeChecks::two(
-                (LimitKind::IntegerBits, left.bits().max(right.bits())),
-                (LimitKind::ValueOccurrences, 1),
-            ))
-            .map(|()| left == right),
-    )
+    Outcome::from_stop((|| {
+        bounds.poll()?;
+        bounds.check(LimitKind::ValueOccurrences, 1)?;
+        bounds.check(LimitKind::IntegerBits, left.bits())?;
+        bounds.check(LimitKind::IntegerBits, right.bits())?;
+        Ok(left == right)
+    })())
 }
 
 /// Decide native Boolean equality after checking its one occurrence.

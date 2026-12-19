@@ -203,6 +203,7 @@ struct Placement {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AdmittedNativeDecimalOperation {
     pub(super) ty: NativeDecimalType,
+    source: NativeDecimalOperation,
     sizes: Sizes,
     tail: Tail,
 }
@@ -842,6 +843,7 @@ impl NativeDecimalType {
         };
         Ok(AdmittedNativeDecimalOperation {
             ty: *self,
+            source: operation,
             sizes: planned.sizes,
             tail,
         })
@@ -939,18 +941,59 @@ pub(super) fn evaluate(
     operation: AdmittedNativeDecimalOperation,
     bounds: &Bounds,
 ) -> Result<NativeDecimalResult, NativeStop> {
-    let sizes = &operation.sizes;
-    bounds.admit(operands_admission(sizes))?;
+    bounds.poll()?;
+    let (left, right) = match operation.source {
+        NativeDecimalOperation::Add(a, b)
+        | NativeDecimalOperation::Subtract(a, b)
+        | NativeDecimalOperation::Multiply(a, b)
+        | NativeDecimalOperation::Divide(a, b) => (a, Some(b)),
+        NativeDecimalOperation::Negate(a) | NativeDecimalOperation::Round(a) => (a, None),
+    };
+    for value in [Some(left), right].into_iter().flatten() {
+        bounds.poll()?;
+        let magnitude = value.coefficient.unsigned_abs();
+        bounds.check(LimitKind::IntegerBits, bits_of(magnitude))?;
+        bounds.check(LimitKind::DecimalDigits, digits_of(magnitude))?;
+    }
+    bounds.check(LimitKind::ValueOccurrences, 1)?;
     let settled = settle(&operation);
     if settled == Settled::DivisionByZero {
         return Err(NativeStop::DivisionByZero);
     }
-    bounds.admit(expansion_admission(sizes))?;
+    let target = u64::from(operation.ty.max_scale);
+    match operation.source {
+        NativeDecimalOperation::Add(a, b) | NativeDecimalOperation::Subtract(a, b) => {
+            let (a, b) = (u64::from(a.scale), u64::from(b.scale));
+            bounds.check(LimitKind::ScaleExpansion, a.abs_diff(b))?;
+            bounds.check(LimitKind::ScaleExpansion, a.max(b).abs_diff(target))?;
+        }
+        NativeDecimalOperation::Multiply(a, b) => {
+            let scale = u64::from(a.scale) + u64::from(b.scale);
+            bounds.check(LimitKind::ScaleExpansion, scale.abs_diff(target))?;
+        }
+        NativeDecimalOperation::Divide(a, b) => {
+            bounds.check(
+                LimitKind::ScaleExpansion,
+                (target + u64::from(b.scale)).abs_diff(u64::from(a.scale)),
+            )?;
+        }
+        NativeDecimalOperation::Negate(a) | NativeDecimalOperation::Round(a) => {
+            bounds.check(
+                LimitKind::ScaleExpansion,
+                u64::from(a.scale).abs_diff(target),
+            )?;
+        }
+    }
     match settled {
         Settled::DivisionByZero => Err(NativeStop::DivisionByZero),
         Settled::Inexact => Err(NativeStop::Inexact),
         Settled::OutOfDomain { .. } => Err(NativeStop::OutOfDomain),
         Settled::Completed(result, retain) => {
+            bounds.check(LimitKind::ScaleExpansion, u64::from(retain.lift))?;
+            if retain.coefficient != 0 {
+                let lower = bits_of(retain.coefficient.unsigned_abs()) + 3 * u64::from(retain.lift);
+                bounds.check_needed(LimitKind::IntegerBits, crate::Needed::AtLeast(lower))?;
+            }
             bounds.admit(retain_admission(&result, retain))?;
             Ok(result)
         }

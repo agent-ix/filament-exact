@@ -558,8 +558,8 @@ recorded("rational.reduction", "Completed(Rational { numerator: Integer(1), deno
 recorded("ieee.add.inexact-overflow", "Ok(Completed(IeeeResult { value: IeeeValue { width: Binary32, bits: 2139095040 }, flags: IeeeFlags(20), provenance: IeeeProvenance { width: Binary32, rounding: NearestEven } }))"),
 recorded("ieee.add.tie-to-even", "Ok(Completed(IeeeResult { value: IeeeValue { width: Binary32, bits: 1065353216 }, flags: IeeeFlags(16), provenance: IeeeProvenance { width: Binary32, rounding: NearestEven } }))"),
 recorded("text.compare.prefix", "Ok(Completed(true))"),
-recorded("collection.insert-past-bound", "Ok(Stopped(Semantic(Refused(CardinalityOutOfBound { violation: AboveMaximum, kind: Sequence, bound: CardinalityBound { minimum: 1, maximum: 2 }, count: 3 }))))"),
-recorded("collection.typed-prestate", "Ok(Completed(Collection(CollectionValue { collection_type: CollectionType { kind: Sequence, element: Integer, bound: Some(CardinalityBound { minimum: 1, maximum: 2 }) }, elements: [Integer(Integer(1)), Integer(Integer(2))], occ: Integer(3) })))"),
+recorded("collection.insert-past-bound", "Stopped(Semantic(Refused(CardinalityOutOfBound { violation: AboveMaximum, kind: Sequence, bound: CardinalityBound { minimum: 1, maximum: 2 }, count: 3 })))"),
+recorded("collection.typed-prestate", "Completed(Collection(CollectionValue { collection_type: CollectionType { kind: Sequence, element: Integer, bound: Some(CardinalityBound { minimum: 1, maximum: 2 }) }, elements: [Integer(Integer(1)), Integer(Integer(2))], occ: Integer(3) }))"),
 recorded("identity.construction", "EffectiveId([OriginalDeclarationKey { package: \"acme/orders\", node: \"Order\" }]) ObjectId(\"o1\")"),
 recorded("meter.denied-at-exact-limit", "Stopped(ValueLimit { limit: IntegerBits, bound: 4, needed: Exact(5) })"),
         ]

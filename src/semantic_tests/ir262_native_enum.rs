@@ -143,7 +143,7 @@ fn from_member_agrees_with_from_index_and_takes_count_and_flag_from_the_shape() 
             let rank = rank as u32;
             let member = EnumMember::new(variant(name), rank);
             assert_eq!(
-                NativeEnum::from_member(5, &shape, &member),
+                NativeEnum::from_member_fixture(5, &shape, &member),
                 NativeEnum::from_index(5, ordered, rank, 3)
             );
         }
@@ -156,18 +156,18 @@ fn from_member_refuses_wrong_rank_and_foreign_variant() {
     let shape = shape(true);
     let wrong_rank = EnumMember::new(variant("Mid"), 2);
     assert_eq!(
-        NativeEnum::from_member(5, &shape, &wrong_rank),
+        NativeEnum::from_member_fixture(5, &shape, &wrong_rank),
         Err(NativeEnumRefusal::MemberNotInShape)
     );
     let foreign = EnumMember::new(variant("Other"), 1);
     assert_eq!(
-        NativeEnum::from_member(5, &shape, &foreign),
+        NativeEnum::from_member_fixture(5, &shape, &foreign),
         Err(NativeEnumRefusal::MemberNotInShape)
     );
     let other_owner = NodeKey::new("test", vec![PathSegment::Text("Other".into())], 0).unwrap();
     let minted = EnumMember::new(VariantId::new(other_owner, "Mid").unwrap(), 1);
     assert_eq!(
-        NativeEnum::from_member(5, &shape, &minted),
+        NativeEnum::from_member_fixture(5, &shape, &minted),
         Err(NativeEnumRefusal::MemberNotInShape)
     );
 }

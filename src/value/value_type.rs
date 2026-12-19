@@ -319,7 +319,47 @@ impl ValueType {
 impl PartialEq for ValueType {
     #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
-        permitting(|funding| self.equal_funded(other, funding))
+        let (mut left, mut right) = (self, other);
+        loop {
+            let same = match (left, right) {
+                (Self::Boolean, Self::Boolean)
+                | (Self::Integer, Self::Integer)
+                | (Self::Uuid, Self::Uuid)
+                | (Self::String, Self::String)
+                | (Self::Timestamp, Self::Timestamp)
+                | (Self::Bytes, Self::Bytes)
+                | (Self::JsonObject, Self::JsonObject)
+                | (Self::ClockReference, Self::ClockReference)
+                | (Self::Option(_), Self::Option(_)) => true,
+                (Self::Int(a), Self::Int(b)) => a == b,
+                (Self::Rational(a), Self::Rational(b)) => a == b,
+                (Self::Decimal(a), Self::Decimal(b)) => a == b,
+                (Self::Float(a), Self::Float(b)) => a == b,
+                (Self::Quantity(a), Self::Quantity(b)) => a == b,
+                (Self::CarriedQuantity(a), Self::CarriedQuantity(b)) => a == b,
+                (Self::BoundedQuantity(a), Self::BoundedQuantity(b)) => a == b,
+                (Self::Text(a), Self::Text(b)) => a == b,
+                (Self::Enum(a), Self::Enum(b)) => a == b,
+                (Self::Composite(a), Self::Composite(b)) => a == b,
+                (Self::Reference(a), Self::Reference(b)) => a == b,
+                (Self::Population(a), Self::Population(b)) => a == b,
+                (Self::Collection(a), Self::Collection(b)) => {
+                    a.kind() == b.kind() && a.bound() == b.bound()
+                }
+                (Self::Map(a), Self::Map(b)) => a.key() == b.key() && a.bound() == b.bound(),
+                _ => false,
+            };
+            if !same {
+                return false;
+            }
+            match (left.child(), right.child()) {
+                (Some(a), Some(b)) => {
+                    left = a;
+                    right = b;
+                }
+                _ => return true,
+            }
+        }
     }
 }
 

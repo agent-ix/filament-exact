@@ -68,15 +68,27 @@ fn production_host_diagnostics_and_integer_hash_do_not_allocate() {
 }
 
 #[test]
-#[trace("FR-418-AC-1","FR-389-AC-7")]
-fn downstream_bounded_entry_exports_are_importable_from_production(){
-    use filament_exact::{compare_shifted,is_identifier};
+#[trace("FR-418-AC-1", "FR-389-AC-7")]
+fn downstream_bounded_entry_exports_are_importable_from_production() {
     use core::cmp::Ordering;
-    let bounds=bounds();
-    let owner=StorageBudget::new(StorageClass::Workspace,1<<20);
-    assert_eq!(compare_shifted(&Integer::from(2_i64),2,&Integer::from(300_i64),&bounds,&owner).unwrap(),Ordering::Less);
-    assert!(is_identifier("valid_name",&bounds,&owner).unwrap());
-    assert!(!is_identifier("1invalid",&bounds,&owner).unwrap());
-    assert!(ValueType::Integer.admits(&Value::Integer(Integer::one()),&bounds,&owner).unwrap());
-    assert_eq!(owner.live(),0);
+    use filament_exact::{compare_shifted, is_identifier};
+    let bounds = bounds();
+    let owner = StorageBudget::new(StorageClass::Workspace, 1 << 20);
+    assert_eq!(
+        compare_shifted(
+            &Integer::from(2_i64),
+            2,
+            &Integer::from(300_i64),
+            &bounds,
+            &owner
+        )
+        .unwrap(),
+        Ordering::Less
+    );
+    assert!(is_identifier("valid_name", &bounds, &owner).unwrap());
+    assert!(!is_identifier("1invalid", &bounds, &owner).unwrap());
+    assert!(ValueType::Integer
+        .admits(&Value::Integer(Integer::one()), &bounds, &owner)
+        .unwrap());
+    assert_eq!(owner.live(), 0);
 }

@@ -110,6 +110,8 @@ pub enum SemanticStop {
     EmptyObjectIdentity,
     /// A lexical identifier is invalid.
     InvalidIdentifier,
+    /// An enum member could not be admitted into its declared native shape.
+    NativeEnum(crate::NativeEnumRefusal),
     /// Integer interval endpoints are reversed.
     EmptyIntegerInterval,
     /// A rational denominator domain reaches below one.

@@ -1310,14 +1310,14 @@ fn sort_by_key_funded<E>(
 impl PartialEq for CollectionType {
     #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+        self.kind == other.kind && self.bound == other.bound && self.element == other.element
     }
 }
 
 impl PartialEq for MapType {
     #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+        self.key == other.key && self.values == other.values && self.bound == other.bound
     }
 }
 

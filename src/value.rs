@@ -155,7 +155,7 @@ impl UnionMember {
 impl PartialEq for UnionMember {
     #[implements("FR-418-AC-6")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.same_funded(other, funding))
+        self.variant == other.variant
     }
 }
 
@@ -516,6 +516,10 @@ impl EnumShape {
     }
 
     /// The admitted variants, in canonical (rank) order.
+    pub(crate) fn member_count(&self) -> usize {
+        self.variants.len()
+    }
+
     pub fn variants(&self) -> impl Iterator<Item = &VariantId> + '_ {
         self.variants.iter()
     }
@@ -567,6 +571,17 @@ impl EnumMember {
     }
 
     /// The variant identity: the only component identity and equality use.
+    /// Carry an already-admitted variant and rank under the caller's cancellation handle.
+    pub fn construct(
+        variant: VariantId,
+        rank: u32,
+        bounds: &Bounds,
+        _storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        bounds.poll()?;
+        Ok(Self { variant, rank })
+    }
+
     pub fn variant(&self) -> &VariantId {
         &self.variant
     }
@@ -3069,7 +3084,9 @@ impl Drop for CompositeValue {
 impl Ord for EnumShape {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+        self.ordered
+            .cmp(&other.ordered)
+            .then_with(|| self.variants.as_slice().cmp(other.variants.as_slice()))
     }
 }
 impl PartialOrd for EnumShape {
@@ -3150,7 +3167,7 @@ mod tests {
     }
 
     fn timestamp(text: &str) -> Value {
-        Value::Timestamp(Timestamp::from_canonical_text(text).expect("canonical Timestamp"))
+        Value::Timestamp(Timestamp::from_canonical_text_fixture(text).expect("canonical Timestamp"))
     }
 
     #[trace("TC-927", "FR-379-AC-8")]

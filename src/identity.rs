@@ -904,13 +904,17 @@ impl core::hash::Hash for MemberId {
 impl PartialEq for MemberOwner {
     #[implements("FR-389-AC-5", "FR-418-AC-2", "FR-418-AC-9")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.same_funded(other, funding))
+        match (self, other) {
+            (Self::Node(left), Self::Node(right)) => left == right,
+            (Self::Effective(left), Self::Effective(right)) => left == right,
+            _ => false,
+        }
     }
 }
 impl PartialEq for MemberId {
     #[implements("FR-389-AC-5", "FR-418-AC-2", "FR-418-AC-9")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.same_funded(other, funding))
+        self.owner == other.owner && self.member == other.member
     }
 }
 impl MemberOwner {
@@ -1166,7 +1170,9 @@ impl fmt::Display for ObjectId {
 impl Ord for OriginalDeclarationKey {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+        self.package()
+            .cmp(other.package())
+            .then_with(|| self.node().cmp(other.node()))
     }
 }
 impl PartialOrd for OriginalDeclarationKey {
@@ -1185,7 +1191,10 @@ impl PartialEq for OriginalDeclarationKey {
 impl Ord for EffectiveId {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+        self.chain
+            .len()
+            .cmp(&other.chain.len())
+            .then_with(|| self.chain.as_slice().cmp(other.chain.as_slice()))
     }
 }
 impl PartialOrd for EffectiveId {
@@ -1204,7 +1213,7 @@ impl PartialEq for EffectiveId {
 impl Ord for UniverseId {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+        self.root_type().cmp(other.root_type())
     }
 }
 impl PartialOrd for UniverseId {
@@ -1223,7 +1232,12 @@ impl PartialEq for UniverseId {
 impl Ord for UnitId {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+        match (self, other) {
+            (Self::Declared(left), Self::Declared(right)) => left.cmp(right),
+            (Self::Declared(_), Self::Compound(_)) => core::cmp::Ordering::Less,
+            (Self::Compound(_), Self::Declared(_)) => core::cmp::Ordering::Greater,
+            (Self::Compound(left), Self::Compound(right)) => left.as_slice().cmp(right.as_slice()),
+        }
     }
 }
 impl PartialOrd for UnitId {
@@ -1242,7 +1256,9 @@ impl PartialEq for UnitId {
 impl Ord for VariantId {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+        self.owner
+            .cmp(&other.owner)
+            .then_with(|| self.case.as_str().cmp(other.case.as_str()))
     }
 }
 impl PartialOrd for VariantId {
@@ -1261,7 +1277,7 @@ impl PartialEq for VariantId {
 impl Ord for ObjectId {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+        self.as_str().cmp(other.as_str())
     }
 }
 impl PartialOrd for ObjectId {

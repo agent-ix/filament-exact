@@ -138,8 +138,6 @@ pub enum CheckedInvariantCause {
     UnknownCheckedFunction,
     /// An expression was checked against another package.
     ForeignCheckedExpression,
-    /// A checked call cannot borrow its shared meter mutably.
-    MeterBorrowConflict,
     /// A checked package was entered again while one of its bodies was active.
     PackageReentry,
     /// A checked equality schedule received another value shape.

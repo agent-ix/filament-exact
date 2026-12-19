@@ -47,6 +47,41 @@ pub enum DecimalMembershipFailure {
 }
 
 impl DecimalType {
+    /// Bounded inclusive membership of a retained decimal.
+    pub fn try_contains(
+        &self,
+        value: &Decimal,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<bool, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                let authored = value.representation().coefficient();
+                let normalized = value.normalized();
+                for coefficient in [
+                    authored,
+                    normalized.coefficient(),
+                    self.lower(),
+                    self.upper(),
+                ] {
+                    bounds.check(crate::LimitKind::IntegerBits, coefficient.magnitude_bits())?;
+                    bounds.check(
+                        crate::LimitKind::DecimalDigits,
+                        coefficient.decimal_digits_funded(context)?,
+                    )?;
+                }
+                bounds.check(
+                    crate::LimitKind::ScaleExpansion,
+                    u64::from(self.min_scale().saturating_sub(normalized.scale())),
+                )?;
+                Ok(self.contains_funded(value, context)?)
+            })())
+        })
+    }
+}
+
+impl DecimalType {
     /// Fallible inclusive membership using the existing normalized representation.
     ///
     /// The caller establishes admitted finite magnitude and alignment-shift bounds
@@ -56,7 +91,7 @@ impl DecimalType {
     /// Neither operand is changed. Cancellation
     /// polls bound arithmetic response to one fixed-width limb step; allocation
     /// and release are indivisible allocator calls.
-    pub fn try_contains(
+    pub(crate) fn try_contains_fixture(
         &self,
         value: &Decimal,
         cancel: &Cancel,
@@ -553,7 +588,10 @@ mod tests {
                         && lifted_numerator <= Integer::from(hi).mul(&denominator)
                 };
                 assert_eq!(oracle, expected);
-                assert_eq!(declared.try_contains(&value, &Cancel::new()), Ok(expected));
+                assert_eq!(
+                    declared.try_contains_fixture(&value, &Cancel::new()),
+                    Ok(expected)
+                );
                 assert_eq!(value.representation(), &original);
                 assert_eq!(value.normalized(), &normalized);
                 assert_eq!(declared, original_type);
@@ -637,7 +675,7 @@ mod tests {
         for (declared, value, expected) in cases {
             let mut result = None;
             let allocation = allocation_counter::measure(|| {
-                result = Some(declared.try_contains(&value, &cancel));
+                result = Some(declared.try_contains_fixture(&value, &cancel));
             });
             assert_eq!(result, Some(Ok(expected)));
             assert_eq!(allocation.count_total, 0);
@@ -675,7 +713,10 @@ mod tests {
         state.deny.set(false);
         let recovered = contains_in(&declared, &value, &cancel, &allocator, &counts);
         assert_eq!(recovered, Ok(true));
-        assert_eq!(recovered, declared.try_contains(&value, &Cancel::new()));
+        assert_eq!(
+            recovered,
+            declared.try_contains_fixture(&value, &Cancel::new())
+        );
         assert_eq!(state.requests.get(), 2);
         assert_eq!(counts.reservations.get(), 1);
     }
