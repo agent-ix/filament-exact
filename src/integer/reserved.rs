@@ -778,7 +778,7 @@ impl Integer {
         bounds.check(crate::LimitKind::IntegerBits, self.magnitude_bits())?;
         bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
         let mut reservation = crate::reservation::BoundedReservation::new(bounds, storage);
-        let result = self.copy_reserved(&mut reservation);
+        let result = self.try_clone_with_budget(&mut reservation);
         reservation.finish(result)
     }
 

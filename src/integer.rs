@@ -442,9 +442,37 @@ impl Integer {
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
     ) -> Result<Self, crate::IntegerReserveError> {
-        self.try_clone_with_budget_using(budget, Integer::try_clone)
+        budget.poll()?;
+        budget.initialize_integer(0, self.magnitude().as_slice().len().max(1))?;
+        match &self.0 {
+            IntegerRepr::Small64 { value, .. } => Ok(Self::small64(*value)),
+            IntegerRepr::Small128 { value, .. } => Ok(Self::small128(*value)),
+            IntegerRepr::LargeDigits { sign, limbs, .. } => {
+                let requested = limbs.len().checked_mul(core::mem::size_of::<u32>()).ok_or(
+                    crate::IntegerReserveError::Allocation {
+                        requested: usize::MAX,
+                    },
+                )?;
+                let lease = budget.reserve_block(requested)?;
+                let mut copied = Vec::new();
+                copied
+                    .try_reserve_exact(limbs.len())
+                    .map_err(|_| crate::IntegerReserveError::Allocation { requested })?;
+                for limb in limbs {
+                    budget.poll()?;
+                    copied.push(*limb);
+                }
+                Ok(Self(IntegerRepr::LargeDigits {
+                    sign: *sign,
+                    limbs: copied,
+                    _storage: lease,
+                    cache: once_cell::race::OnceBox::new(),
+                }))
+            }
+        }
     }
 
+    #[cfg(test)]
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn try_clone_with_budget_using(
         &self,
