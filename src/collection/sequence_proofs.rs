@@ -20,6 +20,7 @@ impl CollectionValue {
             ),
             elements,
             occ: Integer::from(len + 1),
+            measure: crate::value::Measure::default(),
             _storage: None,
             drop_frame: Some(Box::new(crate::drop_queue::DropFrame {
                 pending: ValueChildren::Empty,

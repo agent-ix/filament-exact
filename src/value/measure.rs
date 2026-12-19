@@ -1,0 +1,474 @@
+//! The admission measure of a value graph, taken once per node.
+//!
+//! Admitting a value into a parent checks every leaf and descriptor below it
+//! against the caller's limits and charges the bytes it retains. Walking the
+//! child again for each parent makes a value nested to depth `n` cost
+//! `O(n^2)`. A [`Measure`] is independent of any bounds: it records the bytes
+//! and the largest amount of each limited quantity in a subtree. Every
+//! aggregate node measures itself once, from its children's retained
+//! measures, when it is formed, so admitting a node later is one comparison
+//! against the caller's bounds.
+
+use ix_trace_rs::implements;
+
+use super::{
+    retained_arc_bytes, retained_capacity_bytes, retained_value_arc_bytes, CollectionType,
+    CollectionValue, FieldValue, MapValue, NodeKey, OptionValue, UnionMember, UnionValue, Value,
+    ValueType,
+};
+use crate::bounds::{Bounds, LimitKind};
+use crate::collection::MapType;
+use crate::decimal::DecimalType;
+use crate::integer::{Integer, IntegerInterval};
+use crate::quantity::{BoundedQuantityType, CarriedQuantityType, QuantityCarrier};
+use crate::rational::RationalDomain;
+use crate::value_funding::{Funding, Worklist};
+use crate::{OperationError, Stop};
+
+/// Retained bytes and the largest amount of each limited quantity in a
+/// subtree, independent of any caller's bounds.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Measure {
+    bytes: usize,
+    occurrence: u64,
+    integer_bits: u64,
+    decimal_digits: u64,
+    text_input_bytes: u64,
+    text_scalars: u64,
+    normalized_scalars: u64,
+    unit_edges: u64,
+}
+
+impl Measure {
+    /// Heap bytes retained below the root's own inline storage.
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    fn add_bytes(&mut self, bytes: usize) {
+        self.bytes = self.bytes.saturating_add(bytes);
+    }
+
+    /// Fold in a nested measure: bytes add, every maximum stays a maximum.
+    fn absorb(&mut self, other: &Self) {
+        self.bytes = self.bytes.saturating_add(other.bytes);
+        self.occurrence = self.occurrence.max(other.occurrence);
+        self.integer_bits = self.integer_bits.max(other.integer_bits);
+        self.decimal_digits = self.decimal_digits.max(other.decimal_digits);
+        self.text_input_bytes = self.text_input_bytes.max(other.text_input_bytes);
+        self.text_scalars = self.text_scalars.max(other.text_scalars);
+        self.normalized_scalars = self.normalized_scalars.max(other.normalized_scalars);
+        self.unit_edges = self.unit_edges.max(other.unit_edges);
+    }
+
+    fn integer_bits(&mut self, bits: u64) {
+        self.integer_bits = self.integer_bits.max(bits);
+    }
+
+    fn unit(&mut self, unit: &crate::identity::UnitId) {
+        let (edges, bits) = unit.bound_amounts();
+        self.unit_edges = self.unit_edges.max(edges);
+        self.integer_bits(bits);
+    }
+
+    /// Refuse when any measured quantity exceeds the caller's limit.
+    #[implements("FR-418-AC-23")]
+    pub(crate) fn check(&self, bounds: &Bounds) -> Result<(), Stop> {
+        bounds.poll()?;
+        bounds.check(LimitKind::IntegerBits, self.integer_bits)?;
+        bounds.check(LimitKind::DecimalDigits, self.decimal_digits)?;
+        bounds.check(LimitKind::TextInputBytes, self.text_input_bytes)?;
+        bounds.check(LimitKind::TextScalars, self.text_scalars)?;
+        bounds.check(LimitKind::NormalizedScalars, self.normalized_scalars)?;
+        bounds.check(LimitKind::UnitEdges, self.unit_edges)?;
+        if self.occurrence > 0 {
+            bounds.check(LimitKind::ValueOccurrences, self.occurrence)?;
+        }
+        Ok(())
+    }
+}
+
+fn interval(measure: &mut Measure, interval: &IntegerInterval) {
+    for endpoint in [interval.lower(), interval.upper()] {
+        measure.integer_bits(endpoint.magnitude_bits());
+    }
+}
+
+fn interval_bytes(interval: &IntegerInterval) -> usize {
+    interval
+        .lower()
+        .retained_bytes()
+        .saturating_add(interval.upper().retained_bytes())
+}
+
+fn rational(measure: &mut Measure, domain: &RationalDomain) {
+    interval(measure, domain.numerator());
+    interval(measure, domain.denominator());
+}
+
+fn rational_domain_bytes(domain: &RationalDomain) -> usize {
+    interval_bytes(domain.numerator()).saturating_add(interval_bytes(domain.denominator()))
+}
+
+fn decimal<E>(
+    measure: &mut Measure,
+    domain: &DecimalType,
+    funding: &mut Funding<'_, E>,
+) -> Result<(), OperationError<E>> {
+    for endpoint in [domain.lower(), domain.upper()] {
+        funding.poll()?;
+        measure.integer_bits(endpoint.magnitude_bits());
+        measure.decimal_digits = measure
+            .decimal_digits
+            .max(endpoint.decimal_digits_funded(funding)?);
+    }
+    Ok(())
+}
+
+fn decimal_type_bytes(decimal: &DecimalType) -> usize {
+    decimal
+        .lower()
+        .retained_bytes()
+        .saturating_add(decimal.upper().retained_bytes())
+}
+
+fn quantity_type_bytes<E>(
+    quantity: &BoundedQuantityType,
+    funding: &mut Funding<'_, E>,
+) -> Result<usize, OperationError<E>> {
+    let mut bytes = quantity.unit().retained_bytes_funded(funding)?;
+    for bound in [quantity.min(), quantity.max()].into_iter().flatten() {
+        bytes = bytes.saturating_add(bound.retained_bytes());
+    }
+    Ok(bytes)
+}
+
+fn carried_quantity_bytes<E>(
+    quantity: &CarriedQuantityType,
+    funding: &mut Funding<'_, E>,
+) -> Result<usize, OperationError<E>> {
+    let mut bytes = quantity.unit().retained_bytes_funded(funding)?;
+    match quantity.carrier() {
+        QuantityCarrier::Decimal(domain) => {
+            bytes = bytes.saturating_add(decimal_type_bytes(domain));
+        }
+        QuantityCarrier::Integer { domain, .. } => {
+            bytes = bytes.saturating_add(interval_bytes(domain));
+        }
+        QuantityCarrier::Rational(domain) => {
+            bytes = bytes.saturating_add(rational_domain_bytes(domain));
+        }
+    }
+    Ok(bytes)
+}
+
+impl ValueType {
+    /// The quantities of this one descriptor node that `Bounds` limit; its
+    /// child links are the caller's to follow.
+    #[implements("FR-418-AC-23")]
+    pub(super) fn node_measure<E>(
+        &self,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Measure, OperationError<E>> {
+        funding.poll()?;
+        let mut measure = Measure::default();
+        match self {
+            Self::Int(domain) => interval(&mut measure, domain),
+            Self::Rational(domain) => rational(&mut measure, domain),
+            Self::Decimal(domain) => decimal(&mut measure, domain, funding)?,
+            Self::Float(domain) => measure.integer_bits(u64::from(domain.width().bits())),
+            Self::Quantity(unit) => measure.unit(unit),
+            Self::CarriedQuantity(quantity) => {
+                measure.unit(quantity.unit());
+                match quantity.carrier() {
+                    QuantityCarrier::Decimal(domain) => decimal(&mut measure, domain, funding)?,
+                    QuantityCarrier::Integer { domain, .. } => interval(&mut measure, domain),
+                    QuantityCarrier::Rational(domain) => rational(&mut measure, domain),
+                }
+            }
+            Self::BoundedQuantity(quantity) => {
+                measure.unit(quantity.unit());
+                for endpoint in [quantity.min(), quantity.max()].into_iter().flatten() {
+                    measure.unit(endpoint.unit());
+                    measure.integer_bits(endpoint.magnitude().max_part_bits());
+                }
+            }
+            Self::Boolean
+            | Self::Integer
+            | Self::Text(_)
+            | Self::String
+            | Self::Bytes
+            | Self::JsonObject
+            | Self::ClockReference
+            | Self::Uuid
+            | Self::Timestamp
+            | Self::Enum(_)
+            | Self::Option(_)
+            | Self::Composite(_)
+            | Self::Collection(_)
+            | Self::Map(_)
+            | Self::Reference(_)
+            | Self::Population(_) => {}
+        }
+        Ok(measure)
+    }
+
+    /// Bytes and limited quantities of this descriptor and every descriptor
+    /// nested in it, walked without recursion.
+    #[implements("FR-379-AC-8", "FR-418-AC-23")]
+    pub(super) fn graph_measure<E>(
+        &self,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Measure, OperationError<E>> {
+        let mut measure = Measure::default();
+        let mut pending = Worklist::new();
+        funding.push_pending(&mut pending, self)?;
+        while let Some(node) = pending.pop() {
+            funding.poll()?;
+            measure.absorb(&node.node_measure(funding)?);
+            match node {
+                Self::Int(interval) => measure.add_bytes(interval_bytes(interval)),
+                Self::Rational(domain) => measure.add_bytes(rational_domain_bytes(domain)),
+                Self::Decimal(domain) => measure.add_bytes(decimal_type_bytes(domain)),
+                Self::Quantity(unit) => measure.add_bytes(unit.retained_bytes_funded(funding)?),
+                Self::CarriedQuantity(quantity) => {
+                    measure.add_bytes(retained_arc_bytes::<CarriedQuantityType>());
+                    measure.add_bytes(carried_quantity_bytes(quantity, funding)?);
+                }
+                Self::Enum(shape) => {
+                    measure.add_bytes(retained_capacity_bytes::<crate::identity::VariantId>(
+                        shape.variants.capacity(),
+                    ));
+                    for variant in shape.variants() {
+                        funding.poll()?;
+                        measure.add_bytes(variant.retained_bytes());
+                    }
+                }
+                Self::Option(payload) => {
+                    measure.add_bytes(retained_arc_bytes::<ValueType>());
+                    funding.push_pending(&mut pending, &**payload)?;
+                }
+                Self::Composite(key) => measure.add_bytes(key.retained_bytes()),
+                Self::Collection(collection) => {
+                    measure.add_bytes(retained_arc_bytes::<CollectionType>());
+                    funding.push_pending(&mut pending, collection.element())?;
+                }
+                Self::Map(map) => {
+                    measure.add_bytes(retained_arc_bytes::<MapType>());
+                    funding.push_pending(&mut pending, map.key())?;
+                    funding.push_pending(&mut pending, map.values())?;
+                }
+                Self::BoundedQuantity(quantity) => {
+                    measure.add_bytes(retained_arc_bytes::<BoundedQuantityType>());
+                    measure.add_bytes(quantity_type_bytes(quantity, funding)?);
+                }
+                Self::Reference(reference) => measure.add_bytes(reference.retained_bytes()),
+                Self::Boolean
+                | Self::Integer
+                | Self::Float(_)
+                | Self::Text(_)
+                | Self::String
+                | Self::Bytes
+                | Self::JsonObject
+                | Self::ClockReference
+                | Self::Uuid
+                | Self::Timestamp
+                | Self::Population(_) => {}
+            }
+        }
+        Ok(measure)
+    }
+}
+
+impl Value {
+    /// The measure of a node that holds no child value, or the retained
+    /// measure of an aggregate, formed when it was built.
+    #[implements("FR-379-AC-8", "FR-418-AC-23")]
+    pub(crate) fn measure_funded<E>(
+        &self,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Measure, OperationError<E>> {
+        funding.poll()?;
+        let mut measure = Measure::default();
+        match self {
+            Self::Option(option) => return Ok(option.measure),
+            Self::Composite(composite) => return Ok(composite.measure),
+            Self::Union(union) => return Ok(union.measure),
+            Self::Collection(collection) => return Ok(*collection.measure()),
+            Self::Map(map) => return Ok(*map.measure()),
+            Self::Integer(integer) => {
+                measure.integer_bits(integer.magnitude_bits());
+                measure.add_bytes(integer.retained_bytes());
+            }
+            Self::Rational(rational) => {
+                measure.integer_bits(rational.max_part_bits());
+                measure.add_bytes(rational.retained_bytes());
+            }
+            Self::Decimal(value) => {
+                let coefficient = value.representation().coefficient();
+                measure.integer_bits(coefficient.magnitude_bits());
+                measure.decimal_digits = coefficient.decimal_digits_funded(funding)?;
+                measure.add_bytes(value.retained_bytes());
+            }
+            Self::Quantity(quantity) => {
+                measure.integer_bits(quantity.magnitude().max_part_bits());
+                measure.unit(quantity.unit());
+                measure.add_bytes(
+                    quantity
+                        .magnitude()
+                        .retained_bytes()
+                        .saturating_add(quantity.unit().retained_bytes_funded(funding)?),
+                );
+            }
+            Self::Float(value) => measure.integer_bits(u64::from(value.width().bits())),
+            Self::Text(text) => {
+                let input = text.payload().as_str();
+                measure.text_input_bytes = crate::length_amount(input.len());
+                for _ in input.chars() {
+                    funding.poll()?;
+                    measure.text_scalars += 1;
+                }
+                if text.text_type().profile().normalization().is_some() {
+                    for _ in text.retained().chars() {
+                        funding.poll()?;
+                        measure.normalized_scalars += 1;
+                    }
+                }
+                measure.add_bytes(text.retained_bytes());
+            }
+            Self::String(text) => {
+                measure.occurrence = 1;
+                measure.text_input_bytes = crate::length_amount(text.len());
+                for _ in text.chars() {
+                    funding.poll()?;
+                    measure.text_scalars += 1;
+                }
+                measure.add_bytes(text.capacity());
+            }
+            Self::Bytes(bytes) => {
+                measure.occurrence = 1;
+                measure.text_input_bytes = crate::length_amount(bytes.len());
+                measure.add_bytes(bytes.capacity());
+            }
+            Self::JsonObject(json) => {
+                measure.text_input_bytes = crate::length_amount(json.canonical_text().len());
+                measure.add_bytes(json.retained_bytes());
+            }
+            Self::ClockReference(reference) => {
+                measure.text_input_bytes = crate::length_amount(reference.text().len());
+                measure.add_bytes(reference.retained_bytes());
+            }
+            Self::Enum(member) => measure.add_bytes(member.variant().retained_bytes()),
+            Self::Population(population) => measure.add_bytes(population.retained_bytes()),
+            Self::Reference(reference) => measure.add_bytes(reference.retained_bytes()),
+            Self::Boolean(_)
+            | Self::Uuid(_)
+            | Self::Timestamp(_)
+            | Self::UnavailableSequenceOccurrence => {}
+        }
+        Ok(measure)
+    }
+}
+
+impl OptionValue {
+    pub(super) fn measure_of<E>(
+        payload_type: &ValueType,
+        payload: Option<&Value>,
+        occ: &Integer,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Measure, OperationError<E>> {
+        let mut measure = Measure::default();
+        measure.add_bytes(retained_value_arc_bytes::<OptionValue>());
+        measure.add_bytes(occ.retained_bytes());
+        measure.absorb(&payload_type.graph_measure(funding)?);
+        if let Some(payload) = payload {
+            measure.absorb(&payload.measure_funded(funding)?);
+        }
+        Ok(measure)
+    }
+}
+
+impl super::CompositeValue {
+    pub(super) fn measure_of<E>(
+        declaration: &NodeKey,
+        slots: &[FieldValue],
+        capacity: usize,
+        occ: &Integer,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Measure, OperationError<E>> {
+        let mut measure = Measure::default();
+        measure.add_bytes(retained_value_arc_bytes::<super::CompositeValue>());
+        measure.add_bytes(retained_capacity_bytes::<FieldValue>(capacity));
+        measure.add_bytes(declaration.retained_bytes());
+        measure.add_bytes(occ.retained_bytes());
+        for slot in slots {
+            if let FieldValue::Present(value) = slot {
+                measure.absorb(&value.measure_funded(funding)?);
+            }
+        }
+        Ok(measure)
+    }
+}
+
+impl UnionValue {
+    pub(super) fn measure_of<E>(
+        member: &UnionMember,
+        payload: &[Value],
+        capacity: usize,
+        occ: &Integer,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Measure, OperationError<E>> {
+        let mut measure = Measure::default();
+        measure.add_bytes(retained_value_arc_bytes::<UnionValue>());
+        measure.add_bytes(retained_capacity_bytes::<Value>(capacity));
+        measure.add_bytes(member.declaration().retained_bytes());
+        measure.add_bytes(member.variant().retained_bytes());
+        measure.add_bytes(occ.retained_bytes());
+        for value in payload {
+            measure.absorb(&value.measure_funded(funding)?);
+        }
+        Ok(measure)
+    }
+}
+
+impl CollectionValue {
+    pub(crate) fn measure_of<E>(
+        collection_type: &CollectionType,
+        elements: &[Value],
+        capacity: usize,
+        occ: &Integer,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Measure, OperationError<E>> {
+        let mut measure = Measure::default();
+        measure.add_bytes(retained_value_arc_bytes::<CollectionValue>());
+        measure.add_bytes(retained_capacity_bytes::<Value>(capacity));
+        measure.add_bytes(occ.retained_bytes());
+        measure.absorb(&collection_type.element().graph_measure(funding)?);
+        for value in elements {
+            measure.absorb(&value.measure_funded(funding)?);
+        }
+        Ok(measure)
+    }
+}
+
+impl MapValue {
+    pub(crate) fn measure_of<E>(
+        map_type: &MapType,
+        entries: &[(Value, Value)],
+        capacity: usize,
+        occ: &Integer,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Measure, OperationError<E>> {
+        let mut measure = Measure::default();
+        measure.add_bytes(retained_value_arc_bytes::<MapValue>());
+        measure.add_bytes(retained_capacity_bytes::<(Value, Value)>(capacity));
+        measure.add_bytes(occ.retained_bytes());
+        measure.absorb(&map_type.key().graph_measure(funding)?);
+        measure.absorb(&map_type.values().graph_measure(funding)?);
+        for (key, value) in entries {
+            measure.absorb(&key.measure_funded(funding)?);
+            measure.absorb(&value.measure_funded(funding)?);
+        }
+        Ok(measure)
+    }
+}

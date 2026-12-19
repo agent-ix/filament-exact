@@ -43,6 +43,7 @@ fn unordered(raw: &[i64; 2], len: usize, kind: CollectionKind) -> CollectionValu
         ),
         elements,
         occ: Integer::from(used + 1),
+        measure: crate::value::Measure::default(),
         drop_frame: Some(Box::new(crate::drop_queue::DropFrame {
             pending: ValueChildren::Empty,
             next: None,

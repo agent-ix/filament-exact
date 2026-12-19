@@ -271,6 +271,7 @@ pub struct MapValue {
     map_type: MapType,
     entries: Vec<(Value, Value)>,
     occ: Integer,
+    measure: crate::value::Measure,
     _storage: Option<crate::StorageLease>,
     drop_frame: Option<Box<crate::drop_queue::DropFrame<ValueChildren>>>,
 }
@@ -287,6 +288,10 @@ impl MapValue {
     }
 
     #[implements("FR-379-AC-8")]
+    pub(crate) fn measure(&self) -> &crate::value::Measure {
+        &self.measure
+    }
+
     pub(crate) fn entries_capacity(&self) -> usize {
         self.entries.capacity()
     }
@@ -303,6 +308,7 @@ impl MapValue {
             map_type,
             entries,
             occ,
+            measure: _,
             _storage: _,
             drop_frame: _,
         } = self;
@@ -537,11 +543,13 @@ fn from_admitted_map_funded<E>(
     )?;
 
     bounds.poll()?;
+    let measure = MapValue::measure_of(&map_type, &entries, entries.capacity(), &occ, funding)?;
     Ok(Value::Map(value_arc_funded(
         MapValue {
             map_type,
             entries,
             occ,
+            measure,
             _storage: lease,
             drop_frame: None,
         },
@@ -554,6 +562,7 @@ pub struct CollectionValue {
     collection_type: CollectionType,
     elements: Vec<Value>,
     occ: Integer,
+    measure: crate::value::Measure,
     _storage: Option<crate::StorageLease>,
     drop_frame: Option<Box<crate::drop_queue::DropFrame<ValueChildren>>>,
 }
@@ -574,6 +583,10 @@ impl CollectionValue {
     }
 
     #[implements("FR-379-AC-8")]
+    pub(crate) fn measure(&self) -> &crate::value::Measure {
+        &self.measure
+    }
+
     pub(crate) fn elements_capacity(&self) -> usize {
         self.elements.capacity()
     }
@@ -592,6 +605,7 @@ impl CollectionValue {
             collection_type,
             elements,
             occ,
+            measure: _,
             _storage: _,
             drop_frame: _,
         } = self;
@@ -682,11 +696,19 @@ fn from_admitted_funded<E>(
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Value, crate::OperationError<E>> {
     let occ = elements_occ_funded(&elements, funding)?;
+    let measure = CollectionValue::measure_of(
+        &collection_type,
+        &elements,
+        elements.capacity(),
+        &occ,
+        funding,
+    )?;
     value_arc_funded(
         CollectionValue {
             collection_type,
             elements,
             occ,
+            measure,
             _storage: None,
             drop_frame: None,
         },
@@ -1113,11 +1135,19 @@ fn bound_and_retain_funded<E>(
         funding,
     )?;
     let collection_type = collection_type.copy_funded(funding)?;
+    let measure = CollectionValue::measure_of(
+        &collection_type,
+        &elements,
+        elements.capacity(),
+        &occ,
+        funding,
+    )?;
     Ok(Value::Collection(value_arc_funded(
         CollectionValue {
             collection_type,
             elements,
             occ,
+            measure,
             _storage: lease,
             drop_frame: None,
         },

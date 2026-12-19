@@ -565,6 +565,21 @@ impl UnitId {
         Self::Compound(crate::StorageBox::new(terms))
     }
 
+    /// Edge count and the widest exponent, the amounts `admit_bounds` checks.
+    pub(crate) fn bound_amounts(&self) -> (u64, u64) {
+        match self {
+            Self::Declared(_) => (0, 0),
+            Self::Compound(terms) => (
+                crate::length_amount(terms.len()),
+                terms
+                    .iter()
+                    .map(|(_, exponent)| exponent.magnitude_bits())
+                    .max()
+                    .unwrap_or(0),
+            ),
+        }
+    }
+
     pub(crate) fn admit_bounds(&self, bounds: &crate::Bounds) -> Result<(), crate::Stop> {
         bounds.poll()?;
         if let Self::Compound(terms) = self {
