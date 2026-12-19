@@ -13,8 +13,6 @@ relationships:
 ---
 # FR-373: Rational-target IEEE conversion returns Outcome directly
 
-> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
-
 ## Description
 
 When a caller converts an IEEE value to a declared Rational domain, the exact
@@ -25,14 +23,11 @@ its public `ieee_to_exact` operation.
 
 - An `IeeeValue`, retaining its binary32 or binary64 bit pattern.
 - A borrowed, well-formed `RationalDomain`.
-- The caller's borrowed mutable `Meter`, including its already-spent counters,
-  injected denial and original shared cancellation handle when installed.
+- The caller's immutable Bounds, live StorageBudget and original cancellation handle.
 
 ## Outputs
 
-`Outcome<IeeeExact>`: a completed reduced rational and optional negative-zero
-loss, typed undefined, typed refusal or the original meter's incomplete record.
-There is no outer `Result` or cancellation variant.
+`Outcome<IeeeExact>` completes with a reduced rational and optional negative-zero loss or stops with the typed reason, including cancellation or a physical storage failure.
 
 ## Behavior
 
@@ -81,7 +76,7 @@ temporary defensive outer-error mapping. No numeric default changes.
 | FR-373-AC-4 | Converting 3/2 to numerator domain [-1,1], denominator domain [1,2], and to numerator domain [-3,3], denominator domain [1,1], returns IeeeRationalOutOfDomain with the corresponding exact target. | Test |
 | FR-373-AC-5 | Finite IEEE conversion checks source width, actual reduced numerator and denominator widths, and result domain. Exact fit admits; one over returns a typed value-limit stop. Smallest positive subnormal at either width retains the exact rational when all applicable bounds and workspace fit. | Test |
 | FR-373-AC-6 | Requested and Deadline cancellation through the original shared Bounds before entry and during conversion propagate the observed cause without retaining a rational. A live handle under sufficient bounds completes. | Test |
-| FR-373-AC-7 | ⛔ RETIRED (QSL-4936) — former numbered accounting points, charge-only interface or cumulative counters. | Retired |
+| FR-373-AC-7 | ⛔ RETIRED (QSL-4936) — former numbered accounting points, charge-only interface or cumulative counters. | Withdrawn |
 
 ## Dependencies
 

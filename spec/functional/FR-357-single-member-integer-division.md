@@ -6,8 +6,6 @@ relationships: []
 ---
 # FR-357: Kernel integer division and Euclidean modulo
 
-> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
-
 ## Description
 
 The `filament-exact` kernel SHALL offer `divide`, which evaluates the one member of the `(q, r)` pair that an expression exposes, under the selected `DivisionProfile` (truncating, floor or Euclidean). Both members are computed exactly. The kernel checks only the exposed member against the consumer's domain. The quotient is exposed by `div` and the remainder by `rem`. The language-level rule is the caller's and keeps the id `FR-147` in the repository that owns it.
@@ -24,7 +22,7 @@ A caller evaluates `10 div y` over `1..=10` at `y = 5`. The remainder 0 is outsi
 1. **Typed outcomes.** A zero divisor is `Undefined(DivisionByZero)`. An exposed member outside a bounded domain is `Refused(DivisionOutOfDomain { member })`, whose cause is `quotient-outside-domain` or `remainder-outside-domain`. Otherwise the member value completes.
 2. **Laws.** Truncating rounds the quotient toward zero, floor toward negative infinity, and Euclidean leaves a nonnegative remainder.
 3. **Exact.** `i64::MIN div -1` is the exact integer 2^63, never an overflow. In a signed 64-bit domain the quotient refuses and the remainder, 0, completes.
-4. **Charges.** The admitted charge points are, in order, `integer-division.operands`, `integer-division.arithmetic`, `integer-division.domain` (one value occurrence) and `integer-division.result-retain` (one result unit). A zero divisor stops after operands, and a refusal stops after domain.
+4. **Failure precedence.** Poll entry cancellation, admit the operand magnitude and occurrence dimensions, then check the zero divisor. Admit quotient and remainder workspace before computation, check the exposed member's domain and result magnitude, and publish the exact result. A stop exposes no partial value.
 
 ## Acceptance Criteria
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Retained decimal ordering evidence for FR-363.
 
-use core::num::NonZeroU64;
+use ix_trace_rs::trace;
 use std::prelude::v1::*;
 
 use filament_exact::{
@@ -40,7 +40,7 @@ fn compare(
     )
 }
 
-/// Trace: FR-363-AC-1
+#[trace("FR-363-AC-1", "FR-363-AC-3", "TC-911")]
 #[test]
 fn decimal_ordering_matches_independent_scaled_integer_oracle() {
     let cases = [
@@ -84,12 +84,12 @@ fn decimal_ordering_matches_independent_scaled_integer_oracle() {
     }
 }
 
-/// Trace: FR-363-AC-4
+#[trace("FR-363-AC-4", "TC-911")]
 #[test]
 fn huge_retained_scale_refuses_analytically_before_comparison() {
     let (left, right) = (decimal(1, 0), decimal(1, u32::MAX));
     let mut configured = limits();
-    configured.decimal_digits = 64;
+    configured.scale_expansion = 64;
     let mut meter = Bounds::new(configured, filament_exact::Cancel::new());
     let mut outcome = None;
     let allocations = allocation_counter::measure(|| {
@@ -99,6 +99,13 @@ fn huge_retained_scale_refuses_analytically_before_comparison() {
         Outcome::Stopped(record) => record,
         _ => panic!("large alignment must refuse at arithmetic"),
     };
+    assert!(matches!(
+        denial,
+        crate::Stop::ValueLimit {
+            limit: LimitKind::ScaleExpansion,
+            ..
+        }
+    ));
     // Total requested bytes bound every individual request in this thread.
     assert!(
         allocations.bytes_total < 4096,

@@ -29,11 +29,11 @@ The fixed-capacity proof path preserves the existing admitted representation, ca
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-399-AC-1 | ⛔ RETIRED (QSL-4936). The unbounded public owner constructor is removed; bounded text admission is FR-417. | Retired |
-| FR-399-AC-2 | ⛔ RETIRED (QSL-4936). The former unbounded constructor is removed. | Retired |
-| FR-399-AC-3 | ⛔ RETIRED (QSL-4936). The former unbounded constructor is removed. | Retired |
-| FR-399-AC-4 | ⛔ RETIRED (QSL-4936). The former unbounded constructor is removed. | Retired |
-| FR-399-AC-5 | ⛔ RETIRED (QSL-4936). The former unbounded constructor is removed. | Retired |
+| FR-399-AC-1 | ⛔ RETIRED (QSL-4936). The unbounded public owner constructor is removed; bounded text admission is FR-417. | Withdrawn |
+| FR-399-AC-2 | ⛔ RETIRED (QSL-4936). The former unbounded constructor is removed. | Withdrawn |
+| FR-399-AC-3 | ⛔ RETIRED (QSL-4936). The former unbounded constructor is removed. | Withdrawn |
+| FR-399-AC-4 | ⛔ RETIRED (QSL-4936). The former unbounded constructor is removed. | Withdrawn |
+| FR-399-AC-5 | ⛔ RETIRED (QSL-4936). The former unbounded constructor is removed. | Withdrawn |
 | FR-399-AC-6 | The host-callable proof-path fixed-capacity constructor agrees with the independent host normalization and admission reference for every string and retained candidate in the CG FR-052-AC-2 enumeration and the FR-400 input-boundary family. Capacity overflow is read separately. | Test (TC-947) |
 | FR-399-AC-7 | When the carrier of [FR-404](./FR-404-kani-tractable-native-text-carrier.md) exists, the proof-path counterpart of the constructor is checked by the methods of FR-401-AC-3 and FR-401-AC-4: zero allocations under a per-thread counting allocator over the AC-6 inputs of the profiles the proof path supports (the four normalizing profiles take the host-only path of FR-404 Behavior 10 and are not measured), and a comment-stripped source scan of its module for the banned constructs and the loop-header form of FR-401-AC-4. | Test (TC-947) |
 

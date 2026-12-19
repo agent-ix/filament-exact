@@ -25,7 +25,7 @@ Admit operand magnitude and result occurrence bounds, refuse a zero denominator,
 | FR-416-AC-2 | For all sign combinations, reduced, unreduced, coprime and large parts, and the inline minimum and adjacent boundaries, the returned parts match an independent mathematical oracle, are coprime, have a positive denominator and preserve the input fraction. The unreserved constructor returns the same canonical values. | Test |
 | FR-416-AC-3 | Actual allocated bytes and block counts equal storage admissions by the supplied reservation across gcd, sign normalization and short and multi-digit quotient paths. Refusing each caller admission request in turn stops further requests, returns `Reserve(Denied)` without partial success, releases temporary storage and preserves operands and the reservation's retained cause. An exact byte provision succeeds when the optional hooks permit. | Test |
 | FR-416-AC-4 | Allocator errors retain `IntegerReserveError::Allocation { requested }` within `RationalReserveError::Reserve`; zero-denominator and reservation-denial errors remain distinct typed variants. | Test |
-| FR-416-AC-5 | ⛔ RETIRED (QSL-4936). Optional work and initialized-length notification hooks are removed from the public seam. FR-418 governs bounded arithmetic, storage and cancellation. | Retired |
+| FR-416-AC-5 | ⛔ RETIRED (QSL-4936). Optional work and initialized-length notification hooks are removed from the public seam. FR-418 governs bounded arithmetic, storage and cancellation. | Withdrawn |
 
 ## Dependencies
 

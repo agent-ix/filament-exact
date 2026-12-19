@@ -75,7 +75,7 @@ fn rational_denominator_is_admitted_after_reduction() {
 }
 
 #[test]
-#[trace("TC-909", "FR-418-AC-19", "FR-359-AC-3")]
+#[trace("TC-909", "FR-418-AC-19", "FR-359-AC-3", "FR-361-AC-6")]
 fn retained_decimal_uses_actual_bits_and_digits_on_both_carriers() {
     let target = DecimalType::new(integer(-100), integer(100), 0, 2, RoundingMode::Exact).unwrap();
     let native_target = NativeDecimalType::new(-100, 100, 0, 2, RoundingMode::Exact).unwrap();
@@ -461,7 +461,7 @@ fn pending_growth_admits_the_old_and_new_blocks_before_allocation() {
 }
 
 #[test]
-#[trace("TC-909", "FR-418-AC-22")]
+#[trace("TC-909", "FR-418-AC-22", "FR-418-AC-5")]
 fn one_occurrence_type_graph_admits_exact_live_peak() {
     use std::sync::{
         atomic::{AtomicU64, Ordering},
@@ -563,4 +563,354 @@ fn deferred_composite_storage_and_operand_admission() {
     assert!(owner.live() >= core::mem::size_of::<crate::FieldValue>() as u64);
     drop(tuple);
     assert_eq!(owner.live(), 0);
+}
+
+#[test]
+#[trace(
+    "TC-910",
+    "FR-362-AC-9",
+    "FR-362-AC-11",
+    "FR-362-AC-14",
+    "FR-362-AC-15",
+    "FR-362-AC-16",
+    "FR-362-AC-18",
+    "FR-362-AC-19",
+    "FR-362-AC-20",
+    "FR-361-AC-1",
+    "FR-361-AC-3",
+    "FR-361-AC-7"
+)]
+fn remaining_scalar_criteria_use_actual_bounds_and_independent_expected_values() {
+    use crate::{
+        evaluate_boolean, evaluate_integer_arithmetic, BooleanConnective, IntegerArithmetic,
+        Undefined,
+    };
+    let owner = storage();
+    let ample = bounded(limits());
+    for a in [false, true] {
+        assert_eq!(
+            evaluate_boolean(BooleanConnective::Not(a), &ample),
+            Outcome::Completed(!a)
+        );
+        for b in [false, true] {
+            for (op, expected) in [
+                (BooleanConnective::And(a, b), a && b),
+                (BooleanConnective::Or(a, b), a || b),
+                (BooleanConnective::Implies(a, b), !a || b),
+            ] {
+                assert_eq!(evaluate_boolean(op, &ample), Outcome::Completed(expected));
+            }
+        }
+    }
+    let (zero, one, two, three, seven, eight) = (
+        integer(0),
+        integer(1),
+        integer(2),
+        integer(3),
+        integer(7),
+        integer(8),
+    );
+    for (op, expected, bits) in [
+        (IntegerArithmetic::Add(&eight, &three), 11, 4),
+        (IntegerArithmetic::Add(&three, &eight), 11, 4),
+        (IntegerArithmetic::Subtract(&eight, &seven), 1, 4),
+        (IntegerArithmetic::Multiply(&eight, &three), 24, 5),
+    ] {
+        let exact = bounded(ValueLimits {
+            integer_bits: bits,
+            ..limits()
+        });
+        let over = bounded(ValueLimits {
+            integer_bits: bits - 1,
+            ..limits()
+        });
+        assert_eq!(
+            evaluate_integer_arithmetic(op, None, &exact, &owner),
+            Outcome::Completed(integer(expected))
+        );
+        assert!(matches!(
+            evaluate_integer_arithmetic(op, None, &over, &owner),
+            Outcome::Stopped(Stop::ValueLimit {
+                limit: LimitKind::IntegerBits,
+                ..
+            })
+        ));
+    }
+    for (op, expected) in [
+        (IntegerArithmetic::Subtract(&two, &one), 1),
+        (IntegerArithmetic::Subtract(&one, &one), 0),
+        (IntegerArithmetic::Add(&zero, &one), 1),
+        (IntegerArithmetic::Add(&one, &two), 3),
+    ] {
+        assert_eq!(
+            evaluate_integer_arithmetic(op, None, &ample, &owner),
+            Outcome::Completed(integer(expected))
+        );
+    }
+    for (a, expected) in [(&two, true), (&one, true), (&zero, false)] {
+        assert_eq!(
+            order_numbers(
+                OrderingOperator::Greater,
+                OrderedOperands::Integers(a, &zero),
+                &ample,
+                &owner
+            ),
+            Outcome::Completed(expected)
+        );
+    }
+    for k in [63_u64, 64, 65, 127, 128, 200, 511] {
+        let reference = num_bigint::BigInt::from(1) << usize::try_from(k).unwrap();
+        let a: Integer = reference.to_string().parse().unwrap();
+        let b: Integer = (&reference - num_bigint::BigInt::from(1))
+            .to_string()
+            .parse()
+            .unwrap();
+        let exact = bounded(ValueLimits {
+            integer_bits: k + 1,
+            ..limits()
+        });
+        assert_eq!(
+            evaluate_integer_arithmetic(IntegerArithmetic::Subtract(&a, &b), None, &exact, &owner),
+            Outcome::Completed(one.clone())
+        );
+    }
+    let rat = |n, d| Rational::new(integer(n), integer(d)).unwrap();
+    let (half, thirds, five7, four7, three2, three4, five8, negative5_8, three1, two1) = (
+        rat(1, 2),
+        rat(2, 3),
+        rat(5, 7),
+        rat(4, 7),
+        rat(3, 2),
+        rat(3, 4),
+        rat(5, 8),
+        rat(-5, 8),
+        rat(3, 1),
+        rat(2, 1),
+    );
+    for (operation, expected) in [
+        (RationalArithmetic::Add(&half, &thirds), rat(7, 6)),
+        (RationalArithmetic::Subtract(&five7, &four7), rat(1, 7)),
+        (RationalArithmetic::Multiply(&thirds, &three2), rat(1, 1)),
+        (RationalArithmetic::Divide(&three4, &five7), rat(21, 20)),
+        (RationalArithmetic::Negate(&negative5_8), five8),
+        (RationalArithmetic::Subtract(&half, &half), rat(0, 1)),
+        (RationalArithmetic::Divide(&three1, &two1), rat(3, 2)),
+    ] {
+        assert_eq!(
+            evaluate_rational_arithmetic(operation, None, &ample, &owner),
+            Outcome::Completed(expected)
+        );
+    }
+    assert_eq!(
+        divide(
+            DivisionProfile::Floor,
+            DivisionMember::Quotient,
+            &integer(-7),
+            &two,
+            &IntegerDomain::Mathematical,
+            &ample,
+            &owner
+        ),
+        Outcome::Completed(integer(-4))
+    );
+    assert_eq!(
+        divide(
+            DivisionProfile::Floor,
+            DivisionMember::Remainder,
+            &one,
+            &zero,
+            &IntegerDomain::Mathematical,
+            &ample,
+            &owner
+        ),
+        Outcome::Stopped(Stop::Semantic(SemanticStop::Undefined(
+            Undefined::DivisionByZero
+        )))
+    );
+    let bit_limit = bounded(ValueLimits {
+        integer_bits: 3,
+        ..limits()
+    });
+    let no_storage = StorageBudget::new(StorageClass::Workspace, 0);
+    assert!(matches!(
+        evaluate_integer_arithmetic(
+            IntegerArithmetic::Multiply(&seven, &seven),
+            None,
+            &bit_limit,
+            &no_storage
+        ),
+        Outcome::Stopped(Stop::ValueLimit {
+            limit: LimitKind::IntegerBits,
+            ..
+        })
+    ));
+    assert!(matches!(
+        divide(
+            DivisionProfile::Floor,
+            DivisionMember::Quotient,
+            &eight,
+            &two,
+            &IntegerDomain::Mathematical,
+            &bit_limit,
+            &no_storage
+        ),
+        Outcome::Stopped(Stop::ValueLimit {
+            limit: LimitKind::IntegerBits,
+            ..
+        })
+    ));
+    let interval = crate::IntegerInterval::new(zero.clone(), one.clone()).unwrap();
+    assert!(matches!(
+        evaluate_integer_arithmetic(
+            IntegerArithmetic::Add(&one, &one),
+            Some(&interval),
+            &ample,
+            &owner
+        ),
+        Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(_)))
+    ));
+    let cancelled = Cancel::new();
+    cancelled.cancel(CancelCause::Requested);
+    assert_eq!(
+        evaluate_integer_arithmetic(
+            IntegerArithmetic::Add(&one, &one),
+            None,
+            &Bounds::new(limits(), cancelled),
+            &owner
+        ),
+        Outcome::Stopped(Stop::Cancelled {
+            cause: CancelCause::Requested
+        })
+    );
+    let large = integer(2).pow(&integer(500), &ample, &owner).unwrap();
+    assert!(matches!(
+        evaluate_integer_arithmetic(
+            IntegerArithmetic::Multiply(&large, &large),
+            None,
+            &ample,
+            &no_storage
+        ),
+        Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+    ));
+    assert_eq!(owner.live(), 0);
+}
+
+#[test]
+#[trace("TC-911", "FR-363-AC-6", "FR-363-AC-7", "FR-418-AC-8")]
+fn retained_decimal_construction_and_authored_alignment() {
+    let owner = storage();
+    let exact = bounded(ValueLimits {
+        integer_bits: 7,
+        decimal_digits: 3,
+        scale_expansion: 1,
+        ..limits()
+    });
+    let a = Decimal::from_coefficient(integer(110), 2, &exact, &owner).unwrap();
+    let b = Decimal::from_coefficient(integer(11), 1, &exact, &owner).unwrap();
+    assert_eq!(a.representation().coefficient(), &integer(110));
+    assert_eq!(a.representation().scale(), 2);
+    assert_eq!(a.normalized().coefficient(), &integer(11));
+    assert_eq!(a.normalized().scale(), 1);
+    assert_eq!(a.compare(&b), core::cmp::Ordering::Equal);
+    assert!(a.numerically_equal(&b));
+    assert_eq!(
+        order_numbers(
+            OrderingOperator::Less,
+            OrderedOperands::Decimals(&a, &b),
+            &exact,
+            &owner
+        ),
+        Outcome::Completed(false)
+    );
+    assert_eq!(
+        order_numbers(
+            OrderingOperator::Less,
+            OrderedOperands::Decimals(&b, &b),
+            &exact,
+            &owner
+        ),
+        Outcome::Completed(false)
+    );
+    assert_eq!(a.representation().coefficient(), &integer(110));
+    let over = bounded(ValueLimits {
+        decimal_digits: 2,
+        ..*exact.limits()
+    });
+    assert!(matches!(
+        Decimal::from_coefficient(integer(110), 2, &over, &owner),
+        Err(Stop::ValueLimit {
+            limit: LimitKind::DecimalDigits,
+            ..
+        })
+    ));
+    let ample = bounded(limits());
+    for (coefficient, scale, expected, expected_scale) in [
+        (integer(0), 5, integer(0), 0),
+        (integer(-120), 2, integer(-12), 1),
+        (
+            "123456789012345678901234567890".parse().unwrap(),
+            1,
+            "12345678901234567890123456789".parse().unwrap(),
+            0,
+        ),
+    ] {
+        let value = Decimal::from_coefficient(coefficient.clone(), scale, &ample, &owner).unwrap();
+        assert_eq!(value.representation().coefficient(), &coefficient);
+        assert_eq!(value.representation().scale(), scale);
+        assert_eq!(value.normalized().coefficient(), &expected);
+        assert_eq!(value.normalized().scale(), expected_scale);
+    }
+}
+
+#[test]
+#[trace("TC-909", "FR-361-AC-9")]
+fn decimal_product_retained_lift_checks_actual_result() {
+    let owner = storage();
+    let target =
+        DecimalType::new(integer(-1000), integer(1000), 3, 3, RoundingMode::Exact).unwrap();
+    let one = Decimal::new(integer(1), 0);
+    let zero = Decimal::new(integer(0), 0);
+    let exact = bounded(ValueLimits {
+        integer_bits: 10,
+        decimal_digits: 4,
+        scale_expansion: 3,
+        ..limits()
+    });
+    let over = bounded(ValueLimits {
+        integer_bits: 9,
+        ..*exact.limits()
+    });
+    let result = evaluate_decimal(
+        DecimalOperation::Multiply(&one, &one),
+        &target,
+        &exact,
+        &owner,
+    )
+    .completed()
+    .unwrap();
+    assert_eq!(
+        result.value().representation().coefficient(),
+        &integer(1000)
+    );
+    assert!(matches!(
+        evaluate_decimal(
+            DecimalOperation::Multiply(&one, &one),
+            &target,
+            &over,
+            &owner
+        ),
+        Outcome::Stopped(Stop::ValueLimit {
+            limit: LimitKind::IntegerBits,
+            ..
+        })
+    ));
+    let result = evaluate_decimal(
+        DecimalOperation::Multiply(&zero, &one),
+        &target,
+        &over,
+        &owner,
+    )
+    .completed()
+    .unwrap();
+    assert_eq!(result.value().representation().coefficient(), &integer(0));
 }

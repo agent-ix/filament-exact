@@ -32,11 +32,11 @@ The kernel SHALL admit size-dependent allocation and traversal from checked oper
 | FR-418-AC-4 | Unrepresentable count/layout requests and native allocation failures have distinct typed physical causes, retain no partial result and release temporary storage. | Test |
 | FR-418-AC-5 | Deep nested maps, values and type descriptors compare and admit using iterative bounded workspace. | Test |
 | FR-418-AC-6 | Independently constructed identity, canonical byte, unit, integer and rational keys preserve their mathematical and structural comparison relations. | Test |
-| FR-418-AC-7 | Funded numeric interval membership preserves boundary, interior, outside and first-refusal answers independently of production rounding. | Test |
+| FR-418-AC-7 | Bounded numeric interval membership preserves boundary, interior, outside and first-refusal answers independently of production rounding. | Test |
 | FR-418-AC-8 | Fresh Decimal construction preserves authored and normalized pairs for zero, signed, trailing-zero and multi-limb coefficients, through the shared bounded owner. | Test |
 | FR-418-AC-9 | Native and general scalar routes agree on mathematical results and typed stops for common admitted carriers. Bounded construction preserves independent domain, rounding, loss and retention outcomes. | Test |
 | FR-418-AC-10 | Clock-place validation preserves its typed canonicality causes and checks cancellation during validation and storage before copying. | Test |
-| FR-418-AC-11 | ⛔ RETIRED (QSL-4936). The initialized-length notification contract has been removed. | Retired |
+| FR-418-AC-11 | ⛔ RETIRED (QSL-4936). The initialized-length notification contract has been removed. | Withdrawn |
 | FR-418-AC-12 | Normalization checks storage before combining-run and sorting growth, polls internal traversal, and distinguishes capacity from allocation failure. | Test |
 | FR-418-AC-13 | Text and JSON construction preserve typed input causes, admit requested physical storage before growth and release temporary ownership on failure or cancellation. | Test |
 | FR-418-AC-14 | Checked small-integer collection formation agrees with ordinary grouping, kind-specific order and multiplicity, declared type and cardinality, and the applicable bounded outcome. | Test |

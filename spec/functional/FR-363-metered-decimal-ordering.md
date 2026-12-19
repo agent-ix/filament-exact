@@ -25,10 +25,10 @@ For retained pairs (c1,s1) and (c2,s2), check each coefficient's actual magnitud
 | ID | Criteria | Verification |
 | --- | --- | --- |
 | FR-363-AC-1 | Decimal pairs with equal values and different retained scales and signed or zero values at differing scales agree with independent exact rational ordering for every operator. Retained representations remain unchanged. | Test |
-| FR-363-AC-2 | ⛔ RETIRED (QSL-4936) — ordered accounting points and totals. | Retired |
+| FR-363-AC-2 | ⛔ RETIRED (QSL-4936) — ordered accounting points and totals. | Withdrawn |
 | FR-363-AC-3 | Comparing (0,5) >= (0,0) and (100,2) <= (2,0) completes true within actual admitted operand and alignment limits. | Test |
 | FR-363-AC-4 | Comparing (1,0) < (1,u32::MAX) with a smaller scale-expansion allowance stops before materializing a scale-alignment power. | Test |
-| FR-363-AC-5 | ⛔ RETIRED (QSL-4936) — injection of numbered charge denials. | Retired |
+| FR-363-AC-5 | ⛔ RETIRED (QSL-4936) — injection of numbered charge denials. | Withdrawn |
 | FR-363-AC-6 | For retained decimals (110,2) and (11,1), compare returns Equal, numeric equality is true, their normalized representations are (11,1), and retained representations are unchanged. | Test |
 | FR-363-AC-7 | Both (110,2) < (11,1) and (11,1) < (11,1) complete false; operand size and alignment checks use the authored representations. | Test |
 

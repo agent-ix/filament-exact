@@ -25,7 +25,7 @@ Given two admitted operands, the kernel SHALL return their exact Boolean equalit
 | --- | --- | --- |
 | FR-375-AC-7 | No cross-crate Kani contract, stub, or assumed postcondition is treated as checked unless a focused tool control demonstrates both a passing and a deliberately failing dependency-contract case through the actual dependency boundary. Until that evidence exists, the proof status remains unsupported at that boundary. | Inspection |
 | FR-375-AC-9 | On equal and first-head-unequal bounded operands, planned_equality returns the exact Boolean relation from one traversal. | Test |
-| FR-375-AC-10 | ⛔ RETIRED (QSL-4936). The planned pair count and charge-prefix schedule have been removed. | Retired |
+| FR-375-AC-10 | ⛔ RETIRED (QSL-4936). The planned pair count and charge-prefix schedule have been removed. | Withdrawn |
 
 ## Dependencies
 

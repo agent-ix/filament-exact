@@ -48,10 +48,10 @@ When a generated-code consumer evaluates an operation on native operands (FR-384
 | FR-397-AC-1 | For each of the three division laws and both members, and modulo, native results, zero-divisor undefined causes and domain refusals agree with Integer divide/modulo over every sign combination, zero, i128::MIN/MAX, -1 and width boundaries, on the common admitted domain. | Test (TC-944) |
 | FR-397-AC-2 | Wide native i64 multiply agrees with general exact integer multiplication at (3037000499,3037000499), (-3037000499,3037000499), (i64::MIN,1), (i64::MIN,-1), (3037000500,3037000500), zero and one, subject to its declared carrier admission. | Test (TC-944) |
 | FR-397-AC-3 | Native integer equality agrees with planned equality for equal, unequal, signed and mixed-width operands. Boolean evaluation agrees with complete And, Or, Implies and Not truth tables. | Test (TC-944) |
-| FR-397-AC-4 | ⛔ RETIRED (QSL-4936) — former numbered accounting points, charge-only interface or cumulative counters. | Retired |
+| FR-397-AC-4 | ⛔ RETIRED (QSL-4936) — former numbered accounting points, charge-only interface or cumulative counters. | Withdrawn |
 | FR-397-AC-5 | Native Boolean equality over all four pairs agrees with planned equality under fitting scalar occurrences and refuses zero occurrences. | Test (TC-944) |
-| FR-397-AC-6 | ⛔ RETIRED (QSL-4936) — former numbered accounting points, charge-only interface or cumulative counters. | Retired |
-| FR-397-AC-7 | ⛔ RETIRED (QSL-4936) — former numbered accounting points, charge-only interface or cumulative counters. | Retired |
+| FR-397-AC-6 | ⛔ RETIRED (QSL-4936) — former numbered accounting points, charge-only interface or cumulative counters. | Withdrawn |
+| FR-397-AC-7 | ⛔ RETIRED (QSL-4936) — former numbered accounting points, charge-only interface or cumulative counters. | Withdrawn |
 
 ## Notes
 

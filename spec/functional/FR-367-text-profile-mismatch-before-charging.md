@@ -6,15 +6,13 @@ relationships: []
 ---
 # FR-367: Text comparison rejects distinct profiles before charging
 
-> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
-
 ## Description
 
-When `compare_text` receives admitted text values with distinct profiles, the kernel SHALL return `Err(IllTyped { cause: DistinctTextProfiles })` before any meter charge.
+When `compare_text` receives admitted text values with distinct profiles, the kernel SHALL return `Err(IllTyped { cause: DistinctTextProfiles })` before comparison or storage admission.
 
 ## Behavior
 
-The profile check precedes comparison and budget enforcement even when the text sequences are identical or every comparison limit is zero. The fault is an `IllTyped` result beside `Outcome`, not an evaluator outcome. Operand admission is measured on separate meters from the comparison.
+The profile check precedes comparison and budget enforcement even when the text sequences are identical or every comparison limit is zero. The fault is an `IllTyped` result beside `Outcome`, not an evaluator outcome. Both source operands are independently admitted under their own applicable limits before this comparison is selected.
 
 ## Acceptance Criteria
 

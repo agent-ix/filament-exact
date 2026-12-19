@@ -18,29 +18,29 @@ The kernel uses the shared Bounds cancellation handle and typed Stop. No ordered
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-358-AC-1 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-2 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-3 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-4 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-5 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-6 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-8 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-9 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-10 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-11 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-12 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-13 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-14 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-15 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-16 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-17 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-18 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-19 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-20 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-21 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-22 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-23 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
-| FR-358-AC-24 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Retired |
+| FR-358-AC-1 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-2 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-3 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-4 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-5 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-6 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-8 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-9 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-10 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-11 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-12 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-13 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-14 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-15 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-16 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-17 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-18 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-19 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-20 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-21 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-22 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-23 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
+| FR-358-AC-24 | ⛔ RETIRED (QSL-4936) — accounting-specific diagnostic or numbered charge-denial obligation. | Withdrawn |
 
 ## Status
 

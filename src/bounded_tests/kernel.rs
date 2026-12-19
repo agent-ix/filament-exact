@@ -40,7 +40,7 @@ fn bounds(limits: ValueLimits) -> Bounds {
 }
 
 #[test]
-#[trace("TC-909", "FR-418-AC-15", "FR-418-AC-16")]
+#[trace("TC-909", "FR-418-AC-15", "FR-418-AC-16", "FR-419-AC-1")]
 fn live_reservations_reclaim_and_transfer() {
     let owner = StorageBudget::new(StorageClass::Builder, 8);
     let mut first = owner.reserve(8).unwrap();
@@ -68,7 +68,14 @@ fn live_reservations_reclaim_and_transfer() {
 }
 
 #[test]
-#[trace("TC-909", "FR-359-AC-2", "FR-359-AC-3", "FR-418-AC-17")]
+#[trace(
+    "TC-909",
+    "FR-359-AC-2",
+    "FR-359-AC-3",
+    "FR-418-AC-17",
+    "FR-361-AC-2",
+    "FR-361-AC-8"
+)]
 fn arithmetic_refuses_the_unfit_semantic_value() {
     let configured = bounds(ValueLimits {
         integer_bits: 3,
@@ -176,7 +183,7 @@ fn power_admits_exact_size_before_construction() {
 }
 
 #[test]
-#[trace("TC-909", "FR-418-AC-19")]
+#[trace("TC-909", "FR-418-AC-19", "FR-361-AC-4")]
 fn decimal_scale_is_admitted_before_expansion() {
     let owner = storage();
     let exact = bounds(ValueLimits {

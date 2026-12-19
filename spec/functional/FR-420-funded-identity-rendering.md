@@ -27,10 +27,10 @@ NodeKey Display and Debug and EffectiveId Debug SHALL preserve canonical renderi
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-420-AC-1 | ⛔ RETIRED (QSL-4936). The parallel callback-funded rendering route is removed. | Retired |
-| FR-420-AC-2 | ⛔ RETIRED (QSL-4936). Callback event refusal is removed. | Retired |
-| FR-420-AC-3 | ⛔ RETIRED (QSL-4936). Cumulative grant and notification prefix are removed. | Retired |
-| FR-420-AC-4 | ⛔ RETIRED (QSL-4936). Bounded storage failure taxonomy is owned by FR-418; this former parallel renderer is removed. | Retired |
+| FR-420-AC-1 | ⛔ RETIRED (QSL-4936). The parallel callback-funded rendering route is removed. | Withdrawn |
+| FR-420-AC-2 | ⛔ RETIRED (QSL-4936). Callback event refusal is removed. | Withdrawn |
+| FR-420-AC-3 | ⛔ RETIRED (QSL-4936). Cumulative grant and notification prefix are removed. | Withdrawn |
+| FR-420-AC-4 | ⛔ RETIRED (QSL-4936). Bounded storage failure taxonomy is owned by FR-418; this former parallel renderer is removed. | Withdrawn |
 | FR-420-AC-5 | Ordinary rendering preserves canonical spelling and deep keys render on a small stack. | Test |
 
 ## Dependencies

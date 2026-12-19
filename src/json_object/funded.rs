@@ -55,7 +55,8 @@ pub(super) fn append<E>(
     let growth = if required > out.text.capacity() {
         // Doubling is an amortized copy policy, not an input ceiling. Near the
         // native layout limit use the representable required block instead.
-        let doubled = out.text
+        let doubled = out
+            .text
             .capacity()
             .max(4)
             .checked_mul(2)

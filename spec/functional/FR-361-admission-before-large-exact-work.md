@@ -28,7 +28,7 @@ Large input operands are constructed before the test's measured operation. The o
 | FR-361-AC-2 | A subtraction whose actual result fits succeeds with admitted raw workspace; an over-bound operand is refused first. | Test |
 | FR-361-AC-3 | Division and modulus refuse an oversized operand or denied workspace before its growth. | Test |
 | FR-361-AC-4 | Decimal scale expansion admits exact fit and refuses one-over before constructing a power. | Test |
-| FR-361-AC-5 | ⛔ RETIRED (QSL-4936) — predicted raw arithmetic size treated as a semantic limit. | Retired |
+| FR-361-AC-5 | ⛔ RETIRED (QSL-4936) — predicted raw arithmetic size treated as a semantic limit. | Withdrawn |
 | FR-361-AC-6 | Retained Decimal coefficient limits use actual bits and digits, with cheap decisive lower-bound admission before a lift. | Test |
 | FR-361-AC-7 | A floor division with admitted operand bits and sufficient workspace returns the independently calculated quotient. | Test |
 | FR-361-AC-8 | One below an operand's actual bit length refuses before operand use. | Test |
