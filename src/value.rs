@@ -52,7 +52,7 @@ use core::fmt;
 use core::sync::atomic::AtomicUsize;
 use ix_trace_rs::implements;
 
-use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
+use crate::bounds::{SizeChecks, LimitKind, Bounds};
 use crate::collection::{CollectionType, CollectionValue, MapType, MapValue};
 use crate::decimal::{Decimal, DecimalType};
 use crate::identity::{EffectiveId, EmptyVariantName, MemberId, PopulationId, UnitId, VariantId};
@@ -177,7 +177,7 @@ impl UnionValue {
     /// declared positions by the caller's type environment. This is the path
     /// for a caller-admitted payload, including a conforming descendant: it
     /// checks nothing. The caller owns membership, arity, reference
-    /// validation and any construction charge (FR-378).
+    /// validation and any construction admission (FR-378).
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
     pub fn from_admitted(member: UnionMember, payload: Vec<Value>) -> Value {
         crate::value_funding::permitting(|funding| {
@@ -321,26 +321,26 @@ fn union_funded<E>(
 }
 
 /// Evaluate a checked union member in position order, stopping at the first
-/// unavailable argument, then charge `composite.result-retain`. Arity is
+/// unavailable argument, then admission `composite.result-retain`. Arity is
 /// checked before evaluating any argument. The member and shape must have
 /// been resolved together by the caller's type environment.
 pub fn evaluate_union(
     shape: &[ValueType],
     member: UnionMember,
     payload: Vec<Deferred<'_>>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<Value>, ConstructionRefusal> {
     check_union_arity(shape, payload.len())?;
     let mut values = Vec::with_capacity(shape.len());
     for (value_type, expression) in shape.iter().zip(payload) {
-        match admitted(value_type, expression(meter)) {
+        match admitted(value_type, expression(bounds)) {
             Ok(value) => values.push(value),
             Err(stop) => return Ok(Outcome::from_stop(Err(stop))),
         }
     }
     Ok(retain_composite(
         UnionValue::from_admitted(member, values),
-        meter,
+        bounds,
     ))
 }
 
@@ -2095,7 +2095,7 @@ pub fn evaluate_record(
     shape: &[FieldDeclaration],
     declaration: NodeKey,
     fields: Vec<(MemberId, FieldExpression<'_>)>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<Value>, ConstructionRefusal> {
     let mut supplied = match_members(shape, fields)?;
     let mut plan = Vec::with_capacity(shape.len());
@@ -2119,7 +2119,7 @@ pub fn evaluate_record(
             None => FieldValue::Absent,
             Some(FieldExpression::Null) => FieldValue::Null,
             Some(FieldExpression::Evaluate(expression)) => {
-                match admitted(&field.value_type, expression(meter)) {
+                match admitted(&field.value_type, expression(bounds)) {
                     Ok(value) => FieldValue::Present(value),
                     Err(stop) => return Ok(Outcome::from_stop(Err(stop))),
                 }
@@ -2129,7 +2129,7 @@ pub fn evaluate_record(
     }
     Ok(retain_composite(
         composite(declaration, slots.into_boxed_slice()),
-        meter,
+        bounds,
     ))
 }
 
@@ -2141,7 +2141,7 @@ pub fn evaluate_tuple(
     shape: &[ValueType],
     declaration: NodeKey,
     positions: Vec<Deferred<'_>>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<Value>, ConstructionRefusal> {
     if shape.len() != positions.len() {
         return refuse(
@@ -2154,19 +2154,19 @@ pub fn evaluate_tuple(
     }
     let mut slots = Vec::with_capacity(shape.len());
     for (value_type, expression) in shape.iter().zip(positions) {
-        match admitted(value_type, expression(meter)) {
+        match admitted(value_type, expression(bounds)) {
             Ok(value) => slots.push(FieldValue::Present(value)),
             Err(stop) => return Ok(Outcome::from_stop(Err(stop))),
         }
     }
     Ok(retain_composite(
         composite(declaration, slots.into_boxed_slice()),
-        meter,
+        bounds,
     ))
 }
 
 /// A deferred expression: it runs only when construction reaches it.
-pub type Deferred<'a> = Box<dyn FnOnce(&mut Meter) -> Outcome<Value> + 'a>;
+pub type Deferred<'a> = Box<dyn FnOnce(&Bounds) -> Outcome<Value> + 'a>;
 
 /// A record field in a record value expression. Omitting a `?` field
 /// constructs `absent`.
@@ -2193,53 +2193,53 @@ fn admitted(value_type: &ValueType, outcome: Outcome<Value>) -> Result<Value, St
     if value_type.admits(&value) {
         Ok(value)
     } else {
-        Err(Stop::Refused(Refusal::CheckedInvariant {
+        Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
             cause: CheckedInvariantCause::DeferredResultNotAdmitted,
-        }))
+        })))
     }
 }
 
-/// Charge `composite.result-retain` with `occ(result)`, then expose it.
+/// SizeChecks `composite.result-retain` with `occ(result)`, then expose it.
 /// `pub`, not `pub(crate)`: a caller's name-keyed record/tuple evaluation
-/// and expression evaluator build composites outside this crate and charge the same point
+/// and expression evaluator build composites outside this crate and admission the same point
 /// through this one function.
-pub fn retain_composite(value: Value, meter: &mut Meter) -> Outcome<Value> {
-    Outcome::from_stop(retain_composite_stop(value, meter))
+pub fn retain_composite(value: Value, bounds: &Bounds) -> Outcome<Value> {
+    Outcome::from_stop(retain_composite_stop(value, bounds))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-fn retain_composite_stop(value: Value, meter: &mut Meter) -> Result<Value, Stop> {
+fn retain_composite_stop(value: Value, bounds: &Bounds) -> Result<Value, Stop> {
     crate::value_funding::permitting(|funding| {
-        crate::scalar_funding::split(retain_composite_funded(value, meter, funding))
+        crate::scalar_funding::split(retain_composite_funded(value, bounds, funding))
     })
 }
 
-/// Retain an existing composite under the original semantic meter and funding.
+/// Retain an existing composite under the original semantic bounds and funding.
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn retain_composite_with_funding<E>(
     value: Value,
-    meter: &mut Meter,
+    bounds: &Bounds,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<Value>, crate::ValueFundingError<E>> {
     crate::scalar_funding::finish(retain_composite_funded(
         value,
-        meter,
+        bounds,
         &mut crate::value_funding::Funding::new(before),
     ))
 }
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn retain_composite_funded<E>(
     value: Value,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Value, crate::scalar_funding::Failure<E>> {
     let occ = value.occ_funded(funding)?;
     let size = funding.copy_integer(&occ)?;
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::CompositeResultRetain)
-            .exact_size_funded(LimitKind::ValueOccurrences, size, funding)?
-            .exact_results(occ),
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new()
+            .exact_size(LimitKind::ValueOccurrences, size)
+            ,
         funding,
     )?;
     Ok(value)

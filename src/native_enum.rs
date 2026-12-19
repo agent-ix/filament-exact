@@ -7,7 +7,7 @@
 //! `compare_enum` over two carriers with a loop-free, allocation-free body and
 //! one source for host and Kani builds.
 
-use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
+use crate::bounds::{SizeChecks, LimitKind, Bounds};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::outcome::{Outcome, Stop};
 use crate::value::{EnumMember, EnumShape};
@@ -117,7 +117,7 @@ pub fn compare_native_enum(
     operator: ComparisonOperator,
     left: &NativeEnum,
     right: &NativeEnum,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<bool>, IllTyped> {
     if left.declaration != right.declaration
         || left.count != right.count
@@ -132,20 +132,20 @@ pub fn compare_native_enum(
             cause: IllTypedCause::UnorderedEnumOrdering,
         });
     }
-    Ok(Outcome::from_stop(compare(operator, left, right, meter)))
+    Ok(Outcome::from_stop(compare(operator, left, right, bounds)))
 }
 
 fn compare(
     operator: ComparisonOperator,
     left: &NativeEnum,
     right: &NativeEnum,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<bool, Stop> {
-    meter
-        .charge(Charge::new(ChargePoint::EnumIdentityRead).size(LimitKind::ValueOccurrences, 1))?;
-    meter
-        .charge(Charge::new(ChargePoint::EnumIdentityRead).size(LimitKind::ValueOccurrences, 2))?;
+    bounds
+        .admit(SizeChecks::new().size(LimitKind::ValueOccurrences, 1))?;
+    bounds
+        .admit(SizeChecks::new().size(LimitKind::ValueOccurrences, 2))?;
     let holds = operator.holds(left.rank.cmp(&right.rank));
-    meter.charge(Charge::new(ChargePoint::EnumResultRetain).results(1))?;
+    bounds.admit(SizeChecks::new())?;
     Ok(holds)
 }

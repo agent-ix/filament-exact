@@ -100,7 +100,6 @@ use vstd::prelude::*;
 /// which review has to catch.
 pub const KERNEL_VERSION: u32 = 6;
 
-mod accounting;
 mod bounds;
 mod cancel;
 mod clock_reference;
@@ -185,19 +184,8 @@ mod verus_std_specs;
 // arithmetic or comparison, the same discipline `Integer`'s own arithmetic
 // carries, so a caller charges or bounds its inputs before calling any of
 // them.
-#[cfg(feature = "test-support")]
-pub use accounting::AdmittedCharge;
-pub use accounting::{
-    length_amount, Charge, ChargeAccounting, ChargeAdmission, ChargeCapture, ChargeEvent,
-    ChargePoint, Incomplete, InjectedDenial, LimitKind, Meter, MeterCell, ScalarLimits,
-    TruncatedChargeCapture, WorkScope, WorkScopeAdmission, WorkScopeAdmissionTurn, WorkScopeBatch,
-    WorkScopeTicket, WorkScopeTicketError, WorkScopeTurn, METER_CELL_COUNTER_COUNT,
-    METER_CELL_LAYOUT_VERSION,
-};
-#[cfg(feature = "meter-profile")]
-pub use accounting::{MeterChargeProfile, MeterProfileScope};
-pub use bounds::{Bounds, Needed, PhysicalStop, SemanticStop, Stop, StorageClass, ValueLimits};
-pub use cancel::{Cancel, CancelCause, ChargeCount};
+pub use bounds::{length_amount, Bounds, LimitKind, Needed, PhysicalStop, SemanticStop, Stop, StorageClass, ValueLimits};
+pub use cancel::{Cancel, CancelCause};
 pub use clock_reference::{
     ClockPlaceReference, ClockPlaceReferenceError, ClockPlaceReferenceReserveError,
 };
@@ -258,7 +246,7 @@ pub use native_float::{
 #[doc(hidden)]
 pub use native_integer::{__fsl_truncating_pair, TRUNCATING_PAIR_SOURCE};
 pub use native_integer::{
-    charge_native_integer_schedule, evaluate_native_boolean_equality,
+    admit_native_integer_schedule, evaluate_native_boolean_equality,
     evaluate_native_integer_arithmetic, evaluate_native_integer_division,
     evaluate_native_integer_equality, evaluate_native_integer_modulo,
     evaluate_native_integer_multiply_i64, evaluate_native_integer_non_division,

@@ -4,7 +4,7 @@
 //! A collection type `K<T>[min, max]` includes its bound, and `K<T>` with no
 //! bound is a different, unbounded type. An
 //! unbounded collection's construction never refuses for cardinality: it
-//! still charges `collection.bound`, and stops only when the caller's meter
+//! still charges `collection.bound`, and stops only when the caller's bounds
 //! does. Construction
 //! charges the `filament.value.accounting/v1` collection family: one
 //! `collection.element` before each element expression; for a set, bag or
@@ -24,7 +24,7 @@
 //! [`form_grouped`] uses): [`form`] (an evaluator builds occurrences from a
 //! checked, already-typed expression and forms them with no re-admission check)
 //! and [`member_equal`] (one charged membership comparison for `Contains`, under
-//! the same `collection.member-walk`/`collection.member-test` charge points).
+//! the same `collection.member-walk`/`collection.member-test` admission points).
 //! Neither kernel `Stop` (this crate's private early-exit carrier) nor
 //! `bound_and_retain`/`coalesce`/`sort_by_key` (their private helpers) are
 //! exposed: a caller adapts the `Outcome` return with its own helpers, the same
@@ -34,7 +34,7 @@ use alloc::{boxed::Box, vec::Vec};
 use core::cmp::Ordering;
 use ix_trace_rs::implements;
 
-use crate::accounting::{length_amount, Charge, ChargePoint, LimitKind, Meter, UnitsCharge};
+use crate::bounds::{length_amount, SizeChecks, LimitKind, Bounds};
 use crate::equality::{plan_pairs_funded, LeafRelation};
 use crate::integer::Integer;
 use crate::key::compare_membership_keys_funded;
@@ -124,7 +124,7 @@ impl CardinalityBound {
         self.maximum
     }
 
-    /// Reports whether `count` falls outside this inclusive bound without charging a meter.
+    /// Reports whether `count` falls outside this inclusive bound without charging a bounds.
     pub fn violation(self, count: u64) -> Option<BoundViolation> {
         if count < self.minimum {
             Some(BoundViolation::BelowMinimum)
@@ -580,7 +580,7 @@ impl Drop for CollectionValue {
 /// Materialize an already-charged, already-ordered result as a
 /// `Value::Collection`, charging nothing and checking no bound: the caller
 /// must already have charged its own `collection.bound`/
-/// `collection.result-retain` against this same meter and already checked
+/// `collection.result-retain` against this same bounds and already checked
 /// its own declared maximum, and `elements` must already be the
 /// collection's exact canonical-key order with no duplicate.
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
@@ -594,7 +594,7 @@ pub fn from_admitted(collection_type: CollectionType, elements: Vec<Value>) -> V
 ///
 /// This is a specialized, checked counterpart to [`form_collection`] for a
 /// homogeneous integer slice. It validates the declared element type before
-/// charging the original scalar meter, then applies the same membership,
+/// charging the original scalar bounds, then applies the same membership,
 /// bound and result-retention schedule as `form`. Set and ordered-set
 /// duplicates are coalesced; bags retain multiplicity. Unordered results are
 /// stored in ascending integer order. The returned collection uses the same
@@ -603,7 +603,7 @@ pub fn from_admitted(collection_type: CollectionType, elements: Vec<Value>) -> V
 pub fn from_admitted_small_ints(
     collection_type: CollectionType,
     raw: &[i64],
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<Value>, ConstructionRefusal> {
     let first_invalid = raw
         .iter()
@@ -626,13 +626,13 @@ pub fn from_admitted_small_ints(
     // A pair needs exactly one walk and test. Coalesce before charging the
     // bound, without allocating a membership list or a sorting buffer.
     if let (CollectionKind::Set | CollectionKind::Bag, &[a, b]) = (kind, raw) {
-        if let Err(incomplete) = charge_small_int_member(meter) {
-            return Ok(Outcome::Incomplete(incomplete));
+        if let Err(incomplete) = admit_small_int_member(bounds) {
+            return Ok(Outcome::Stopped(incomplete));
         }
         if kind == CollectionKind::Set && a == b {
-            return finish_small_ints(collection_type, &mut [a], meter);
+            return finish_small_ints(collection_type, &mut [a], bounds);
         }
-        return finish_small_ints(collection_type, &mut [a, b], meter);
+        return finish_small_ints(collection_type, &mut [a, b], bounds);
     }
     let mut members = Vec::<i64>::new();
     let mut canonical = Vec::<i64>::new();
@@ -642,8 +642,8 @@ pub fn from_admitted_small_ints(
         for &candidate in raw {
             let mut found = false;
             for &member in &members {
-                if let Err(incomplete) = charge_small_int_member(meter) {
-                    return Ok(Outcome::Incomplete(incomplete));
+                if let Err(incomplete) = admit_small_int_member(bounds) {
+                    return Ok(Outcome::Stopped(incomplete));
                 }
                 if candidate == member {
                     found = true;
@@ -662,49 +662,37 @@ pub fn from_admitted_small_ints(
             CollectionKind::Sequence => canonical.extend_from_slice(raw),
         }
     }
-    finish_small_ints(collection_type, &mut canonical, meter)
+    finish_small_ints(collection_type, &mut canonical, bounds)
 }
 
 #[implements("FR-418-AC-14")]
-fn charge_small_int_member(meter: &mut Meter) -> Result<(), crate::Incomplete> {
-    meter.charge_units(
-        UnitsCharge::one(
-            ChargePoint::CollectionMemberWalk,
-            LimitKind::ValueOccurrences,
-            1,
-        )
-        .work(2),
+fn admit_small_int_member(bounds: &Bounds) -> Result<(), Stop> {
+    bounds.admit(
+        SizeChecks::one(LimitKind::ValueOccurrences, 1)
+        ,
     )?;
-    meter.charge_units(UnitsCharge::one(
-        ChargePoint::CollectionMemberTest,
-        LimitKind::ValueOccurrences,
-        1,
-    ))
+    bounds.admit(SizeChecks::one(LimitKind::ValueOccurrences, 1))
 }
 
 #[implements("FR-418-AC-14")]
 fn finish_small_ints(
     collection_type: CollectionType,
     canonical: &mut [i64],
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<Value>, ConstructionRefusal> {
     let kind = collection_type.kind;
     let count = length_amount(canonical.len());
-    if let Err(incomplete) = meter.charge_units(UnitsCharge::one(
-        ChargePoint::CollectionBound,
-        LimitKind::ValueOccurrences,
-        count,
-    )) {
-        return Ok(Outcome::Incomplete(incomplete));
+    if let Err(incomplete) = bounds.admit(SizeChecks::one(LimitKind::ValueOccurrences, count)) {
+        return Ok(Outcome::Stopped(incomplete));
     }
     if let Some(bound) = collection_type.bound {
         if let Some(violation) = bound.violation(count) {
-            return Ok(Outcome::Refused(Refusal::CardinalityOutOfBound {
+            return Ok(Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CardinalityOutOfBound {
                 violation,
                 kind,
                 bound,
                 count,
-            }));
+            }))));
         }
     }
     if !kind.is_ordered() {
@@ -720,17 +708,13 @@ fn finish_small_ints(
     }
 
     // Each i64 occupies eight bytes. Its Vec length is bounded by isize::MAX / 8,
-    // so even with the collection's own occurrence this charge fits in u64.
+    // so even with the collection's own occurrence this admission fits in u64.
     let retained_occurrences = length_amount(canonical.len()) + 1;
-    if let Err(incomplete) = meter.charge_units(
-        UnitsCharge::one(
-            ChargePoint::CollectionResultRetain,
-            LimitKind::ValueOccurrences,
-            retained_occurrences,
-        )
-        .results(retained_occurrences),
+    if let Err(incomplete) = bounds.admit(
+        SizeChecks::one(LimitKind::ValueOccurrences, retained_occurrences)
+        ,
     ) {
-        return Ok(Outcome::Incomplete(incomplete));
+        return Ok(Outcome::Stopped(incomplete));
     }
 
     let mut elements = Vec::with_capacity(canonical.len());
@@ -809,41 +793,41 @@ fn from_admitted_funded<E>(
 pub fn construct_collection(
     collection_type: &CollectionType,
     elements: Vec<Deferred<'_>>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Outcome<Value> {
-    Outcome::from_stop(construct(collection_type, elements, meter))
+    Outcome::from_stop(construct(collection_type, elements, bounds))
 }
 
 fn construct(
     collection_type: &CollectionType,
     elements: Vec<Deferred<'_>>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Value, Stop> {
     let mut occurrences = Vec::with_capacity(elements.len());
     for element in elements {
-        meter.charge(Charge::new(ChargePoint::CollectionElement))?;
-        let value = element(meter).into_stop()?;
+        bounds.admit(SizeChecks::new())?;
+        let value = element(bounds).into_stop()?;
         if !admits_element(collection_type, &value) {
-            return Err(Stop::Refused(Refusal::CheckedInvariant {
+            return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
                 cause: CheckedInvariantCause::CollectionElementNotAdmitted,
-            }));
+            })));
         }
         occurrences.push(value);
     }
-    form_stop(collection_type, occurrences, meter)
+    form_stop(collection_type, occurrences, bounds)
 }
 
 /// Form a collection of `collection_type` from completed occurrences in
 /// source or visiting order: membership comparisons, `collection.bound`,
 /// the bound check and `collection.result-retain`. An occurrence outside
-/// the element type refuses before any charge. The test is the exact
+/// the element type refuses before any admission. The test is the exact
 /// [`ValueType::admits`], which compares composite declaration keys exactly,
 /// so a conforming descendant is refused here; [`form`] is the path for
 /// members the caller has admitted.
 pub fn form_collection(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<Value>, ConstructionRefusal> {
     if let Some(index) = occurrences
         .iter()
@@ -857,7 +841,7 @@ pub fn form_collection(
     Ok(Outcome::from_stop(form_stop(
         collection_type,
         occurrences,
-        meter,
+        bounds,
     )))
 }
 
@@ -876,7 +860,7 @@ pub type ElementAdmission<'a> = dyn FnMut(&ValueType, &Value) -> Result<(), Cons
 pub fn build_typed_prestate(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
-    meter: &mut Meter,
+    bounds: &Bounds,
     authority: Option<&mut ElementAdmission<'_>>,
 ) -> Result<Outcome<Value>, ConstructionRefusal> {
     let Some(authority) = authority else {
@@ -904,7 +888,7 @@ pub fn build_typed_prestate(
             }
         }
     }
-    form_collection(collection_type, occurrences, meter)
+    form_collection(collection_type, occurrences, bounds)
 }
 
 /// Inspect a produced collection without replacing or normalizing its value.
@@ -912,11 +896,11 @@ pub fn build_typed_prestate(
 /// The returned view borrows the original collection. The caller authenticates
 /// `authority` against its checked schema; a missing authority refuses. Exact
 /// outer and element types are checked before collection membership and bound
-/// charges. A denied charge yields `Incomplete` without a view.
+/// charges. A denied admission yields `Stop` without a view.
 pub fn inspect_typed_poststate<'a>(
     collection_type: &CollectionType,
     value: &'a Value,
-    meter: &mut Meter,
+    bounds: &Bounds,
     authority: Option<&mut ElementAdmission<'_>>,
 ) -> Result<Outcome<&'a CollectionValue>, ConstructionRefusal> {
     let Value::Collection(collection) = value else {
@@ -960,7 +944,7 @@ pub fn inspect_typed_poststate<'a>(
     if collection_type.kind == CollectionKind::OrderedSet {
         for (index, candidate) in elements.iter().enumerate() {
             for member in &elements[..index] {
-                match member_equal_stop(candidate, member, meter) {
+                match member_equal_stop(candidate, member, bounds) {
                     Ok(true) => {
                         return Err(ConstructionRefusal {
                             component: Component::Element(index),
@@ -974,19 +958,19 @@ pub fn inspect_typed_poststate<'a>(
         }
     }
     let count = length_amount(elements.len());
-    if let Err(incomplete) = meter
-        .charge(Charge::new(ChargePoint::CollectionBound).size(LimitKind::ValueOccurrences, count))
+    if let Err(incomplete) = bounds
+        .admit(SizeChecks::new().size(LimitKind::ValueOccurrences, count))
     {
-        return Ok(Outcome::Incomplete(incomplete));
+        return Ok(Outcome::Stopped(incomplete));
     }
     if let Some(bound) = collection_type.bound {
         if let Some(violation) = bound.violation(count) {
-            return Ok(Outcome::Refused(Refusal::CardinalityOutOfBound {
+            return Ok(Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CardinalityOutOfBound {
                 violation,
                 kind: collection_type.kind,
                 bound,
                 count,
-            }));
+            }))));
         }
     }
     Ok(Outcome::Completed(collection))
@@ -1010,19 +994,19 @@ pub fn inspect_typed_poststate<'a>(
 pub fn form(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Outcome<Value> {
-    Outcome::from_stop(form_stop(collection_type, occurrences, meter))
+    Outcome::from_stop(form_stop(collection_type, occurrences, bounds))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn form_stop(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Value, Stop> {
     permitting(|funding| {
-        crate::scalar_funding::split(form_funded(collection_type, occurrences, meter, funding))
+        crate::scalar_funding::split(form_funded(collection_type, occurrences, bounds, funding))
     })
 }
 
@@ -1032,13 +1016,13 @@ fn form_stop(
 pub fn form_with_funding<E>(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
-    meter: &mut Meter,
+    bounds: &Bounds,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<Value>, crate::ValueFundingError<E>> {
     crate::scalar_funding::finish(form_funded(
         collection_type,
         occurrences,
-        meter,
+        bounds,
         &mut Funding::new(before),
     ))
 }
@@ -1047,7 +1031,7 @@ pub fn form_with_funding<E>(
 fn form_funded<E>(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<Value, Failure<E>> {
     funding.work(1)?;
@@ -1056,14 +1040,14 @@ fn form_funded<E>(
     let elements = if kind == CollectionKind::Sequence {
         occurrences
     } else {
-        coalesce_funded(kind, occurrences, meter, funding)?
+        coalesce_funded(kind, occurrences, bounds, funding)?
     };
     let count = if kind.is_unique() {
         length_amount(elements.len())
     } else {
         occurrence_count
     };
-    bound_and_retain_funded(collection_type, elements, count, meter, funding)
+    bound_and_retain_funded(collection_type, elements, count, bounds, funding)
 }
 
 /// Form a collection from occurrences that are already distinct members
@@ -1079,22 +1063,22 @@ fn form_funded<E>(
 pub fn form_grouped(
     collection_type: &CollectionType,
     elements: Vec<Value>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Outcome<Value> {
-    Outcome::from_stop(form_grouped_stop(collection_type, elements, meter))
+    Outcome::from_stop(form_grouped_stop(collection_type, elements, bounds))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 fn form_grouped_stop(
     collection_type: &CollectionType,
     elements: Vec<Value>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Value, Stop> {
     permitting(|funding| {
         crate::scalar_funding::split(form_grouped_funded(
             collection_type,
             elements,
-            meter,
+            bounds,
             funding,
         ))
     })
@@ -1105,13 +1089,13 @@ fn form_grouped_stop(
 pub fn form_grouped_with_funding<E>(
     collection_type: &CollectionType,
     elements: Vec<Value>,
-    meter: &mut Meter,
+    bounds: &Bounds,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<Value>, crate::ValueFundingError<E>> {
     crate::scalar_funding::finish(form_grouped_funded(
         collection_type,
         elements,
-        meter,
+        bounds,
         &mut Funding::new(before),
     ))
 }
@@ -1120,12 +1104,12 @@ pub fn form_grouped_with_funding<E>(
 fn form_grouped_funded<E>(
     collection_type: &CollectionType,
     elements: Vec<Value>,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<Value, Failure<E>> {
     funding.work(1)?;
     let count = length_amount(elements.len());
-    bound_and_retain_funded(collection_type, elements, count, meter, funding)
+    bound_and_retain_funded(collection_type, elements, count, bounds, funding)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
@@ -1133,28 +1117,24 @@ fn bound_and_retain_funded<E>(
     collection_type: &CollectionType,
     mut elements: Vec<Value>,
     count: u64,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<Value, Failure<E>> {
     let kind = collection_type.kind;
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::CollectionBound).push_units_funded(
-            LimitKind::ValueOccurrences,
-            count,
-            funding,
-        )?,
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new().size(LimitKind::ValueOccurrences, count),
         funding,
     )?;
     funding.work(1)?;
     if let Some(bound) = collection_type.bound {
         if let Some(violation) = bound.violation(count) {
-            return Err(Stop::Refused(Refusal::CardinalityOutOfBound {
+            return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CardinalityOutOfBound {
                 violation,
                 kind,
                 bound,
                 count,
-            })
+            }))
             .into());
         }
     }
@@ -1164,11 +1144,11 @@ fn bound_and_retain_funded<E>(
     let occ = elements_occ_funded(&elements, funding)?;
     let size = funding.copy_integer(&occ)?;
     let result = funding.copy_integer(&occ)?;
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::CollectionResultRetain)
-            .exact_size_funded(LimitKind::ValueOccurrences, size, funding)?
-            .exact_results(result),
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new()
+            .exact_size(LimitKind::ValueOccurrences, size)
+            ,
         funding,
     )?;
     let collection_type = collection_type.copy_funded(funding)?;
@@ -1188,7 +1168,7 @@ fn bound_and_retain_funded<E>(
 fn coalesce_funded<E>(
     kind: CollectionKind,
     occurrences: Vec<Value>,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<Vec<Value>, Failure<E>> {
     let mut members: Vec<(Value, usize)> = Vec::new();
@@ -1197,7 +1177,7 @@ fn coalesce_funded<E>(
         let mut equal_member = None;
         for (index, (member, _)) in members.iter().enumerate() {
             funding.work(1)?;
-            if member_equal_funded(&candidate, member, meter, funding)? {
+            if member_equal_funded(&candidate, member, bounds, funding)? {
                 equal_member = Some(index);
                 break;
             }
@@ -1226,32 +1206,32 @@ fn coalesce_funded<E>(
 
 /// One charged membership comparison; float leaves retain bit identity.
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn member_equal(candidate: &Value, member: &Value, meter: &mut Meter) -> Outcome<bool> {
+pub fn member_equal(candidate: &Value, member: &Value, bounds: &Bounds) -> Outcome<bool> {
     permitting(|funding| {
-        crate::scalar_funding::finish(member_equal_funded(candidate, member, meter, funding))
+        crate::scalar_funding::finish(member_equal_funded(candidate, member, bounds, funding))
     })
 }
 
-/// Compare collection members through the original semantic meter and funding.
+/// Compare collection members through the original semantic bounds and funding.
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn member_equal_with_funding<E>(
     candidate: &Value,
     member: &Value,
-    meter: &mut Meter,
+    bounds: &Bounds,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<bool>, crate::ValueFundingError<E>> {
     crate::scalar_funding::finish(member_equal_funded(
         candidate,
         member,
-        meter,
+        bounds,
         &mut Funding::new(before),
     ))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-fn member_equal_stop(candidate: &Value, member: &Value, meter: &mut Meter) -> Result<bool, Stop> {
+fn member_equal_stop(candidate: &Value, member: &Value, bounds: &Bounds) -> Result<bool, Stop> {
     permitting(|funding| {
-        crate::scalar_funding::split(member_equal_funded(candidate, member, meter, funding))
+        crate::scalar_funding::split(member_equal_funded(candidate, member, bounds, funding))
     })
 }
 
@@ -1259,7 +1239,7 @@ fn member_equal_stop(candidate: &Value, member: &Value, meter: &mut Meter) -> Re
 fn member_equal_funded<E>(
     candidate: &Value,
     member: &Value,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<bool, Failure<E>> {
     let candidate_occ = candidate.occ_funded(funding)?;
@@ -1271,21 +1251,21 @@ fn member_equal_funded<E>(
     };
     let size = funding.copy_integer(maximum)?;
     let work = funding.add(&candidate_occ, &member_occ)?;
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::CollectionMemberWalk)
-            .exact_size_funded(LimitKind::ValueOccurrences, size, funding)?
-            .work(work),
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new()
+            .exact_size(LimitKind::ValueOccurrences, size)
+            ,
         funding,
     )?;
     // The retained member owns the required universe, as in the legacy relation.
     let plan = plan_pairs_funded(member, candidate, LeafRelation::Membership, funding)?;
     let size = funding.copy_integer(&plan.pairs)?;
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::CollectionMemberTest)
-            .exact_size_funded(LimitKind::ValueOccurrences, size, funding)?
-            .work(plan.pairs),
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new()
+            .exact_size(LimitKind::ValueOccurrences, size)
+            ,
         funding,
     )?;
     Ok(plan.equal)
@@ -1300,9 +1280,9 @@ fn sort_by_key_funded<E>(
     let order = funding.sorted_indices::<Failure<E>>(elements.len(), |left, right, funding| {
         compare_membership_keys_funded(&elements[left], &elements[right], funding)?.ok_or_else(
             || {
-                Stop::Refused(Refusal::CheckedInvariant {
+                Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
                     cause: CheckedInvariantCause::CanonicalKeyUnavailable,
-                })
+                }))
                 .into()
             },
         )

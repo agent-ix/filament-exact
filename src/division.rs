@@ -9,7 +9,7 @@
 //! operation and is not here. [`divide`] takes the selected [`DivisionProfile`]
 //! directly.
 
-use crate::accounting::{ChargePoint, Incomplete, LimitKind, Meter, UnitsCharge};
+use crate::bounds::{LimitKind, Bounds, SizeChecks};
 use crate::integer::{Integer, IntegerDomain, IntegerInterval, NonZeroInteger};
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop, Undefined};
 use alloc::boxed::Box;
@@ -103,11 +103,11 @@ pub fn divide(
     dividend: &Integer,
     divisor: &Integer,
     domain: &IntegerDomain,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Outcome<Integer> {
     crate::value_funding::permitting(|funding| {
         crate::scalar_funding::finish(member_of(
-            profile, member, dividend, divisor, domain, meter, funding,
+            profile, member, dividend, divisor, domain, bounds, funding,
         ))
     })
 }
@@ -120,16 +120,16 @@ pub fn modulo(
     dividend: &Integer,
     divisor: &Integer,
     domain: &IntegerDomain,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Outcome<Integer> {
     crate::value_funding::permitting(|funding| {
         crate::scalar_funding::finish(euclidean_remainder(
-            dividend, divisor, domain, meter, funding,
+            dividend, divisor, domain, bounds, funding,
         ))
     })
 }
 
-/// Evaluate the selected division member with original Meter and funding.
+/// Evaluate the selected division member with original Bounds and funding.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn divide_with_funding<E>(
     profile: DivisionProfile,
@@ -137,7 +137,7 @@ pub fn divide_with_funding<E>(
     dividend: &Integer,
     divisor: &Integer,
     domain: &IntegerDomain,
-    meter: &mut Meter,
+    bounds: &Bounds,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<Integer>, crate::ValueFundingError<E>> {
     crate::scalar_funding::finish(member_of(
@@ -146,31 +146,31 @@ pub fn divide_with_funding<E>(
         dividend,
         divisor,
         domain,
-        meter,
+        bounds,
         &mut crate::value_funding::Funding::new(before),
     ))
 }
 
-/// Evaluate Euclidean modulus with original Meter and funding.
+/// Evaluate Euclidean modulus with original Bounds and funding.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn modulo_with_funding<E>(
     dividend: &Integer,
     divisor: &Integer,
     domain: &IntegerDomain,
-    meter: &mut Meter,
+    bounds: &Bounds,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<Integer>, crate::ValueFundingError<E>> {
     crate::scalar_funding::finish(euclidean_remainder(
         dividend,
         divisor,
         domain,
-        meter,
+        bounds,
         &mut crate::value_funding::Funding::new(before),
     ))
 }
 
-/// Which of the two named division charge families a step belongs to. The
-/// `Integer` and native entry points charge through the same four request constructors
+/// Which of the two named division admission families a step belongs to. The
+/// `Integer` and native entry points admission through the same four request constructors
 /// below, so the amounts and order cannot drift apart.
 #[derive(Clone, Copy)]
 pub(crate) enum DivisionSchedule {
@@ -182,118 +182,98 @@ pub(crate) enum DivisionSchedule {
 
 /// `*.operands`: `max(bits(a), bits(b))` integer bits and two occurrences.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub(crate) fn charge_operands(
+pub(crate) fn admit_operands(
     schedule: DivisionSchedule,
     bits: u64,
-    meter: &mut Meter,
-) -> Result<(), Incomplete> {
-    meter.charge_units(operands_request(schedule, bits))
+    bounds: &Bounds,
+) -> Result<(), Stop> {
+    bounds.admit(operands_request(schedule, bits))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub(crate) fn charge_operands_funded<E>(
+pub(crate) fn admit_operands_funded<E>(
     schedule: DivisionSchedule,
     bits: u64,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
-    meter.charge_units_funded(operands_request(schedule, bits), funding)
+    bounds.admit_funded(operands_request(schedule, bits), funding)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn operands_request(schedule: DivisionSchedule, bits: u64) -> UnitsCharge {
-    let point = match schedule {
-        DivisionSchedule::Division => ChargePoint::IntegerDivisionOperands,
-        DivisionSchedule::Modulus => ChargePoint::IntegerModulusOperands,
-    };
-    UnitsCharge::two(
-        point,
-        (LimitKind::IntegerBits, bits),
-        (LimitKind::ValueOccurrences, 2),
-    )
+fn operands_request(_schedule: DivisionSchedule, bits: u64) -> SizeChecks {
+    SizeChecks::two((LimitKind::IntegerBits, bits), (LimitKind::ValueOccurrences, 2))
 }
 
 /// `*.arithmetic`: the integer bits that bound both quotient and remainder.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub(crate) fn charge_arithmetic(
+pub(crate) fn admit_arithmetic(
     schedule: DivisionSchedule,
     bits: u64,
-    meter: &mut Meter,
-) -> Result<(), Incomplete> {
-    meter.charge_units(arithmetic_request(schedule, bits))
+    bounds: &Bounds,
+) -> Result<(), Stop> {
+    bounds.admit(arithmetic_request(schedule, bits))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub(crate) fn charge_arithmetic_funded<E>(
+pub(crate) fn admit_arithmetic_funded<E>(
     schedule: DivisionSchedule,
     bits: u64,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
-    meter.charge_units_funded(arithmetic_request(schedule, bits), funding)
+    bounds.admit_funded(arithmetic_request(schedule, bits), funding)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn arithmetic_request(schedule: DivisionSchedule, bits: u64) -> UnitsCharge {
-    let point = match schedule {
-        DivisionSchedule::Division => ChargePoint::IntegerDivisionArithmetic,
-        DivisionSchedule::Modulus => ChargePoint::IntegerModulusArithmetic,
-    };
-    UnitsCharge::one(point, LimitKind::IntegerBits, bits)
+fn arithmetic_request(_schedule: DivisionSchedule, bits: u64) -> SizeChecks {
+    SizeChecks::one(LimitKind::IntegerBits, bits)
 }
 
 /// `*.domain`: one occurrence, charged before the membership decision.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub(crate) fn charge_domain(
+pub(crate) fn admit_domain(
     schedule: DivisionSchedule,
-    meter: &mut Meter,
-) -> Result<(), Incomplete> {
-    meter.charge_units(domain_request(schedule))
+    bounds: &Bounds,
+) -> Result<(), Stop> {
+    bounds.admit(domain_request(schedule))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub(crate) fn charge_domain_funded<E>(
+pub(crate) fn admit_domain_funded<E>(
     schedule: DivisionSchedule,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
-    meter.charge_units_funded(domain_request(schedule), funding)
+    bounds.admit_funded(domain_request(schedule), funding)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn domain_request(schedule: DivisionSchedule) -> UnitsCharge {
-    let point = match schedule {
-        DivisionSchedule::Division => ChargePoint::IntegerDivisionDomain,
-        DivisionSchedule::Modulus => ChargePoint::IntegerModulusDomain,
-    };
-    UnitsCharge::one(point, LimitKind::ValueOccurrences, 1)
+fn domain_request(_schedule: DivisionSchedule) -> SizeChecks {
+    SizeChecks::one(LimitKind::ValueOccurrences, 1)
 }
 
 /// `*.result-retain`: one result unit.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub(crate) fn charge_result_retain(
+pub(crate) fn admit_result_retain(
     schedule: DivisionSchedule,
-    meter: &mut Meter,
-) -> Result<(), Incomplete> {
-    meter.charge_units(result_retain_request(schedule))
+    bounds: &Bounds,
+) -> Result<(), Stop> {
+    bounds.admit(result_retain_request(schedule))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub(crate) fn charge_result_retain_funded<E>(
+pub(crate) fn admit_result_retain_funded<E>(
     schedule: DivisionSchedule,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
-    meter.charge_units_funded(result_retain_request(schedule), funding)
+    bounds.admit_funded(result_retain_request(schedule), funding)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn result_retain_request(schedule: DivisionSchedule) -> UnitsCharge {
-    let point = match schedule {
-        DivisionSchedule::Division => ChargePoint::IntegerDivisionResultRetain,
-        DivisionSchedule::Modulus => ChargePoint::IntegerModulusResultRetain,
-    };
-    UnitsCharge::new(point).results(1)
+fn result_retain_request(_schedule: DivisionSchedule) -> SizeChecks {
+    SizeChecks::new()
 }
 
 fn operand_bits(dividend: &Integer, divisor: &Integer) -> u64 {
@@ -308,7 +288,7 @@ fn arithmetic_bits(dividend: &Integer, divisor: &Integer) -> u64 {
 }
 
 fn admit_divisor(divisor: &Integer) -> Result<NonZeroInteger<'_>, Stop> {
-    NonZeroInteger::try_from(divisor).map_err(|_| Stop::Undefined(Undefined::DivisionByZero))
+    NonZeroInteger::try_from(divisor).map_err(|_| Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)))
 }
 
 /// The bounded consumer interval a failed membership decision was made
@@ -324,14 +304,14 @@ fn refused_interval<E>(
             let target = interval.copy_funded(funding)?;
             Ok(funding.boxed(target)?)
         }
-        IntegerDomain::Mathematical => Err(Stop::Refused(Refusal::CheckedInvariant {
+        IntegerDomain::Mathematical => Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
             cause: CheckedInvariantCause::BoundedDivisionExpected,
-        })
+        }))
         .into()),
     }
 }
 
-/// Charge, compute and admit the exposed member. Membership is decided after
+/// SizeChecks, compute and admit the exposed member. Membership is decided after
 /// `integer-division.domain` and before `integer-division.result-retain`.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn member_of<E>(
@@ -340,33 +320,33 @@ fn member_of<E>(
     dividend: &Integer,
     divisor: &Integer,
     domain: &IntegerDomain,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Integer, crate::scalar_funding::Failure<E>> {
-    charge_operands_funded(
+    admit_operands_funded(
         DivisionSchedule::Division,
         operand_bits(dividend, divisor),
-        meter,
+        bounds,
         funding,
     )?;
     let admitted_divisor = admit_divisor(divisor)?;
-    charge_arithmetic_funded(
+    admit_arithmetic_funded(
         DivisionSchedule::Division,
         arithmetic_bits(dividend, divisor),
-        meter,
+        bounds,
         funding,
     )?;
     let (quotient, remainder) = profile.apply_funded(dividend, admitted_divisor, funding)?;
     let exposed = member.select(quotient, remainder);
-    charge_domain_funded(DivisionSchedule::Division, meter, funding)?;
+    admit_domain_funded(DivisionSchedule::Division, bounds, funding)?;
     if !domain.contains_funded(&exposed, funding)? {
-        return Err(Stop::Refused(Refusal::DivisionOutOfDomain {
+        return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::DivisionOutOfDomain {
             domain: refused_interval(domain, funding)?,
             member,
-        })
+        }))
         .into());
     }
-    charge_result_retain_funded(DivisionSchedule::Division, meter, funding)?;
+    admit_result_retain_funded(DivisionSchedule::Division, bounds, funding)?;
     Ok(exposed)
 }
 
@@ -375,32 +355,32 @@ fn euclidean_remainder<E>(
     dividend: &Integer,
     divisor: &Integer,
     domain: &IntegerDomain,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Integer, crate::scalar_funding::Failure<E>> {
-    charge_operands_funded(
+    admit_operands_funded(
         DivisionSchedule::Modulus,
         operand_bits(dividend, divisor),
-        meter,
+        bounds,
         funding,
     )?;
     let admitted_divisor = admit_divisor(divisor)?;
-    charge_arithmetic_funded(
+    admit_arithmetic_funded(
         DivisionSchedule::Modulus,
         arithmetic_bits(dividend, divisor),
-        meter,
+        bounds,
         funding,
     )?;
     let (_, remainder) =
         DivisionProfile::Euclidean.apply_funded(dividend, admitted_divisor, funding)?;
-    charge_domain_funded(DivisionSchedule::Modulus, meter, funding)?;
+    admit_domain_funded(DivisionSchedule::Modulus, bounds, funding)?;
     if !domain.contains_funded(&remainder, funding)? {
-        return Err(Stop::Refused(Refusal::ModuloOutOfDomain {
+        return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::ModuloOutOfDomain {
             domain: refused_interval(domain, funding)?,
-        })
+        }))
         .into());
     }
-    charge_result_retain_funded(DivisionSchedule::Modulus, meter, funding)?;
+    admit_result_retain_funded(DivisionSchedule::Modulus, bounds, funding)?;
     Ok(remainder)
 }
 

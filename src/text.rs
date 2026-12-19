@@ -33,7 +33,7 @@ use ix_trace_rs::implements;
 
 use unicode_normalization::{Decompositions, Recompositions, UnicodeNormalization};
 
-use crate::accounting::{length_amount, Charge, ChargePoint, LimitKind, Meter};
+use crate::bounds::{length_amount, SizeChecks, LimitKind, Bounds};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::outcome::{Outcome, Refusal, Stop};
 use crate::reservation::{Reservation, ReservationDenied, Unlimited};
@@ -530,13 +530,13 @@ impl Text {
 }
 
 /// Admit `payload` into `text_type` under `filament.value.accounting/v1`.
-pub fn admit_text(payload: &TextPayload, text_type: &TextType, meter: &mut Meter) -> Outcome<Text> {
-    Outcome::from_stop(admit(payload, text_type, meter))
+pub fn admit_text(payload: &TextPayload, text_type: &TextType, bounds: &Bounds) -> Outcome<Text> {
+    Outcome::from_stop(admit(payload, text_type, bounds))
 }
 
 /// Construct a runtime Text literal using the original caller's mechanical
 /// funding policy. This constructs a value without scalar evaluation charges;
-/// Meter-taking admission and comparison retain their original accounting.
+/// Bounds-taking admission and comparison retain their original accounting.
 ///
 /// # Errors
 ///
@@ -585,36 +585,36 @@ fn construct_text_funded<E>(
 
 /// Admit an owned payload while reserving every normalization workspace and
 /// output buffer before it grows. The payload and its provenance move into the
-/// returned `Text`; scalar meter outcomes remain `Outcome` values, while caller
+/// returned `Text`; scalar bounds outcomes remain `Outcome` values, while caller
 /// storage denial is returned separately.
 #[implements("FR-417-AC-2", "FR-418-AC-11", "FR-418-AC-12")]
 pub fn admit_text_reserved(
     payload: TextPayload,
     text_type: &TextType,
-    meter: &mut Meter,
+    bounds: &Bounds,
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<Outcome<Text>, TextReservationError> {
     let retained = match prepare_admission_reserved(
         text_type.profile,
         &payload,
         Some(text_type),
-        meter,
+        bounds,
         reservation,
     ) {
         Ok(retained) => retained,
-        Err(ReservedTextFailure::Meter(stop)) => {
+        Err(ReservedTextFailure::Bounds(stop)) => {
             return Ok(Outcome::from_stop(Err(stop)));
         }
         Err(ReservedTextFailure::Storage(error)) => return Err(error),
     };
     match with_text_reservation(reservation, |funding| {
-        meter.charge_funded(
-            Charge::new(ChargePoint::TextResultRetain).results(1),
+        bounds.admit_funded(
+            SizeChecks::new(),
             funding,
         )
     }) {
         Ok(()) => {}
-        Err(ReservedTextFailure::Meter(stop)) => return Ok(Outcome::from_stop(Err(stop))),
+        Err(ReservedTextFailure::Bounds(stop)) => return Ok(Outcome::from_stop(Err(stop))),
         Err(ReservedTextFailure::Storage(error)) => return Err(error),
     }
     Ok(Outcome::Completed(Text {
@@ -698,7 +698,7 @@ impl<E> FundedTextReservation<'_, '_, E> {
 }
 
 enum ReservedTextFailure {
-    Meter(Stop),
+    Bounds(Stop),
     Storage(TextReservationError),
 }
 
@@ -816,7 +816,7 @@ fn with_text_reservation<T>(
         } => reservation.initialize_integer(previous_limbs32, initialized_limbs32),
     };
     operation(&mut crate::value_funding::Funding::new(&mut before)).map_err(|error| match error {
-        crate::scalar_funding::Failure::Semantic(stop) => ReservedTextFailure::Meter(stop),
+        crate::scalar_funding::Failure::Semantic(stop) => ReservedTextFailure::Bounds(stop),
         crate::scalar_funding::Failure::Funding(crate::IdentityCopyError::Policy(_)) => {
             ReservedTextFailure::Storage(TextReservationError::Denied)
         }
@@ -832,7 +832,7 @@ fn prepare_admission_reserved(
     profile: TextProfile,
     payload: &TextPayload,
     bound: Option<&TextType>,
-    meter: &mut Meter,
+    bounds: &Bounds,
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<Option<String>, ReservedTextFailure> {
     with_text_reservation(reservation, |funding| {
@@ -840,7 +840,7 @@ fn prepare_admission_reserved(
             profile,
             [payload],
             bound,
-            Some(meter),
+            Some(bounds),
             funding,
             TextPreparation::BorrowNonnormal,
         )?;
@@ -855,14 +855,14 @@ pub fn compare_text(
     operator: ComparisonOperator,
     left: &Text,
     right: &Text,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<bool>, IllTyped> {
     crate::value_funding::permitting(|funding| {
-        compare_text_funded(operator, left, right, meter, funding)
+        compare_text_funded(operator, left, right, bounds, funding)
     })
 }
 
-/// Compare through Exact-owned work/storage boundaries and the original Meter.
+/// Compare through Exact-owned work/storage boundaries and the original Bounds.
 /// Normalizing profiles admit their decomposition workspace, canonical
 /// reordering, composition work, and output storage through the same callback.
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-12")]
@@ -870,14 +870,14 @@ pub fn compare_text_with_funding<E>(
     operator: ComparisonOperator,
     left: &Text,
     right: &Text,
-    meter: &mut Meter,
+    bounds: &Bounds,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Result<Outcome<bool>, IllTyped>, crate::ValueFundingError<E>> {
     compare_text_funded(
         operator,
         left,
         right,
-        meter,
+        bounds,
         &mut crate::value_funding::Funding::new(before),
     )
 }
@@ -887,7 +887,7 @@ fn compare_text_funded<E>(
     operator: ComparisonOperator,
     left: &Text,
     right: &Text,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Result<Outcome<bool>, IllTyped>, crate::ValueFundingError<E>> {
     funding.work(1)?;
@@ -901,15 +901,15 @@ fn compare_text_funded<E>(
         operator,
         profile,
         [&left.payload, &right.payload],
-        meter,
+        bounds,
         funding,
     ))
     .map(Ok)
 }
 
-fn admit(payload: &TextPayload, text_type: &TextType, meter: &mut Meter) -> Result<Text, Stop> {
-    let [retained] = prepare(text_type.profile, [payload], Some(text_type), meter)?;
-    meter.charge(Charge::new(ChargePoint::TextResultRetain).results(1))?;
+fn admit(payload: &TextPayload, text_type: &TextType, bounds: &Bounds) -> Result<Text, Stop> {
+    let [retained] = prepare(text_type.profile, [payload], Some(text_type), bounds)?;
+    bounds.admit(SizeChecks::new())?;
     Ok(Text {
         text_type: *text_type,
         payload: payload.clone(),
@@ -921,20 +921,20 @@ fn compare<E>(
     operator: ComparisonOperator,
     profile: TextProfile,
     payloads: [&TextPayload; 2],
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<bool, crate::scalar_funding::Failure<E>> {
-    let [left, right] = prepare_funded(profile, payloads, None, meter, funding)?;
+    let [left, right] = prepare_funded(profile, payloads, None, bounds, funding)?;
     let ordering = profile.order_funded(&left, &right, funding)?;
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::TextResultRetain).results(1),
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new(),
         funding,
     )?;
     Ok(operator.holds(ordering))
 }
 
-/// Charge `text.input-bytes` and `text.decode-scalars`, then (for a normalizing
+/// SizeChecks `text.input-bytes` and `text.decode-scalars`, then (for a normalizing
 /// profile) `text.normalize-input` and one `text.normalize-output` before each
 /// emitted scalar across all operands.
 ///
@@ -947,10 +947,10 @@ fn prepare<const N: usize>(
     profile: TextProfile,
     payloads: [&TextPayload; N],
     bound: Option<&TextType>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<[String; N], Stop> {
     crate::value_funding::permitting(|funding| {
-        crate::scalar_funding::split(prepare_funded(profile, payloads, bound, meter, funding))
+        crate::scalar_funding::split(prepare_funded(profile, payloads, bound, bounds, funding))
     })
 }
 
@@ -959,14 +959,14 @@ fn prepare_funded<const N: usize, E>(
     profile: TextProfile,
     payloads: [&TextPayload; N],
     bound: Option<&TextType>,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<[String; N], crate::scalar_funding::Failure<E>> {
     let sequences = prepare_selected_funded(
         profile,
         payloads,
         bound,
-        Some(meter),
+        Some(bounds),
         funding,
         TextPreparation::Copy,
     )?;
@@ -992,7 +992,7 @@ fn prepare_selected_funded<const N: usize, E>(
     profile: TextProfile,
     payloads: [&TextPayload; N],
     bound: Option<&TextType>,
-    mut meter: Option<&mut Meter>,
+    mut bounds: Option<&Bounds>,
     funding: &mut crate::value_funding::Funding<'_, E>,
     preparation: TextPreparation,
 ) -> Result<[Option<String>; N], crate::scalar_funding::Failure<E>> {
@@ -1005,12 +1005,12 @@ fn prepare_selected_funded<const N: usize, E>(
             .checked_add(length_amount(input.len()))
             .expect("one text operation has at most two native payloads");
     }
-    if let Some(meter) = meter.as_deref_mut() {
-        Meter::charge_funded(
-            meter,
-            Charge::new(ChargePoint::TextInputBytes)
-                .push_units_funded(LimitKind::TextInputBytes, input_bytes, funding)?
-                .push_units_funded(LimitKind::ValueOccurrences, length_amount(N), funding)?,
+    if let Some(bounds) = bounds.as_deref_mut() {
+        Bounds::admit_funded(
+            bounds,
+            SizeChecks::new()
+                .size(LimitKind::TextInputBytes, input_bytes)
+                .size(LimitKind::ValueOccurrences, length_amount(N)),
             funding,
         )?;
     }
@@ -1023,14 +1023,10 @@ fn prepare_selected_funded<const N: usize, E>(
             .checked_add(length_amount(scalar_count_funded(input, funding)?))
             .expect("one text operation has at most two native payloads");
     }
-    if let Some(meter) = meter.as_deref_mut() {
-        Meter::charge_funded(
-            meter,
-            Charge::new(ChargePoint::TextDecodeScalars).push_units_funded(
-                LimitKind::TextScalars,
-                scalar_count,
-                funding,
-            )?,
+    if let Some(bounds) = bounds.as_deref_mut() {
+        Bounds::admit_funded(
+            bounds,
+            SizeChecks::new().size(LimitKind::TextScalars, scalar_count),
             funding,
         )?;
     }
@@ -1050,8 +1046,8 @@ fn prepare_selected_funded<const N: usize, E>(
         }
         return Ok(sequences);
     };
-    if let Some(meter) = meter.as_deref_mut() {
-        Meter::charge_funded(meter, Charge::new(ChargePoint::TextNormalizeInput), funding)?;
+    if let Some(bounds) = bounds.as_deref_mut() {
+        Bounds::admit_funded(bounds, SizeChecks::new(), funding)?;
     }
     let mut emitted = 0_u64;
     for (input, prepared) in inputs.iter().zip(sequences.iter_mut()) {
@@ -1081,14 +1077,10 @@ fn prepare_selected_funded<const N: usize, E>(
             let scalar = char::from_u32(normalized.scalar)
                 .expect("the Exact normalization tables contain only Unicode scalars");
             emitted = emitted.saturating_add(1);
-            if let Some(meter) = meter.as_deref_mut() {
-                Meter::charge_funded(
-                    meter,
-                    Charge::new(ChargePoint::TextNormalizeOutput).push_units_funded(
-                        LimitKind::NormalizedScalars,
-                        emitted,
-                        funding,
-                    )?,
+            if let Some(bounds) = bounds.as_deref_mut() {
+                Bounds::admit_funded(
+                    bounds,
+                    SizeChecks::new().size(LimitKind::NormalizedScalars, emitted),
                     funding,
                 )?;
             }
@@ -1130,7 +1122,7 @@ fn check_length_funded<E>(
             funding.work(1)?;
             if !text_type.admits_funded(sequence, funding)? {
                 return Err(
-                    Stop::Refused(Refusal::TextLengthOutOfDomain { target: *text_type }).into(),
+                    Stop::Semantic(crate::SemanticStop::Refused(Refusal::TextLengthOutOfDomain { target: *text_type })).into(),
                 );
             }
         }

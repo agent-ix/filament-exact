@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Metered exact numeric kernels: `Integer`/`Int[..]` arithmetic,
 //! `Rational[..]` arithmetic, numeric ordering and Boolean connectives, in the
-//! `filament.value.accounting/v1` charge order.
+//! `filament.value.accounting/v1` admission order.
 //!
 //! Every size amount is derived before the value it measures is retained; no
 //! power of ten is allocated to measure an aligned decimal coefficient.
@@ -19,7 +19,7 @@ use ix_trace_rs::implements;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::verus_spec;
 
-use crate::accounting::{Charge, ChargePoint, LimitKind, Meter, UnitsCharge};
+use crate::bounds::{SizeChecks, LimitKind, Bounds};
 use crate::decimal::Decimal;
 use crate::integer::{Integer, IntegerInterval};
 use crate::outcome::{Outcome, Refusal, Stop, Undefined};
@@ -84,26 +84,26 @@ pub enum OrderedOperands<'a> {
 pub fn order_numbers(
     operator: OrderingOperator,
     operands: OrderedOperands<'_>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Outcome<bool> {
     crate::value_funding::permitting(|funding| {
-        crate::scalar_funding::finish(order(operator, operands, meter, funding))
+        crate::scalar_funding::finish(order(operator, operands, bounds, funding))
     })
 }
 
-/// Order exact numbers using the original Meter and caller-funded native work
+/// Order exact numbers using the original Bounds and caller-funded native work
 /// and storage, including decimal size measurement and rational products.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn order_numbers_with_funding<E>(
     operator: OrderingOperator,
     operands: OrderedOperands<'_>,
-    meter: &mut Meter,
+    bounds: &Bounds,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<bool>, crate::ValueFundingError<E>> {
     crate::scalar_funding::finish(order(
         operator,
         operands,
-        meter,
+        bounds,
         &mut crate::value_funding::Funding::new(before),
     ))
 }
@@ -112,125 +112,97 @@ pub fn order_numbers_with_funding<E>(
 fn order<E>(
     operator: OrderingOperator,
     operands: OrderedOperands<'_>,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<bool, crate::scalar_funding::Failure<E>> {
     let occurrences = LimitKind::ValueOccurrences;
     let ordering = match operands {
         OrderedOperands::Integers(left, right) => {
             let bits = left.magnitude_bits().max(right.magnitude_bits());
-            Meter::charge_funded(
-                meter,
-                Charge::new(ChargePoint::OrderingOperands)
-                    .push_units_funded(LimitKind::IntegerBits, bits, funding)?
-                    .push_units_funded(occurrences, 2, funding)?,
+            Bounds::admit_funded(
+                bounds,
+                SizeChecks::new()
+                    .size(LimitKind::IntegerBits, bits)
+                    .size(occurrences, 2),
                 funding,
             )?;
-            Meter::charge_funded(
-                meter,
-                Charge::new(ChargePoint::OrderingArithmetic).push_units_funded(
-                    LimitKind::IntegerBits,
-                    bits,
-                    funding,
-                )?,
+            Bounds::admit_funded(
+                bounds,
+                SizeChecks::new().size(LimitKind::IntegerBits, bits),
                 funding,
             )?;
             left.compare_funded(right, funding)?
         }
         OrderedOperands::Rationals(left, right) => {
             let bits = left.max_part_bits().max(right.max_part_bits());
-            Meter::charge_funded(
-                meter,
-                Charge::new(ChargePoint::OrderingOperands)
-                    .push_units_funded(LimitKind::IntegerBits, bits, funding)?
-                    .push_units_funded(occurrences, 2, funding)?,
+            Bounds::admit_funded(
+                bounds,
+                SizeChecks::new()
+                    .size(LimitKind::IntegerBits, bits)
+                    .size(occurrences, 2),
                 funding,
             )?;
-            Meter::charge_funded(
-                meter,
-                Charge::new(ChargePoint::OrderingArithmetic).exact_size_funded(
-                    LimitKind::IntegerBits,
-                    rational_ordering_bits_funded(left, right, funding)?,
-                    funding,
-                )?,
+            Bounds::admit_funded(
+                bounds,
+                SizeChecks::new().exact_size(LimitKind::IntegerBits, rational_ordering_bits_funded(left, right, funding)?),
                 funding,
             )?;
             left.compare_funded(right, funding)?
         }
         OrderedOperands::Decimals(left, right) => {
-            charge_decimal_order(left, right, meter, funding)?;
+            admit_decimal_order(left, right, bounds, funding)?;
             left.compare_funded(right, funding)?
         }
     };
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::OrderingResultRetain).results(1),
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new(),
         funding,
     )?;
     Ok(operator.holds(ordering))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
-pub(crate) fn charge_decimal_order<E>(
+pub(crate) fn admit_decimal_order<E>(
     left: &Decimal,
     right: &Decimal,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<(), crate::scalar_funding::Failure<E>> {
     let occurrences = LimitKind::ValueOccurrences;
     let (left_repr, right_repr) = (left.representation(), right.representation());
     let (left_coefficient, right_coefficient) = (left_repr.coefficient(), right_repr.coefficient());
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::OrderingOperands)
-            .push_units_funded(
-                LimitKind::IntegerBits,
-                left_coefficient
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new()
+            .size(LimitKind::IntegerBits, left_coefficient
                     .magnitude_bits()
-                    .max(right_coefficient.magnitude_bits()),
-                funding,
-            )?
-            .push_units_funded(
-                LimitKind::DecimalDigits,
-                left_coefficient
+                    .max(right_coefficient.magnitude_bits()))
+            .size(LimitKind::DecimalDigits, left_coefficient
                     .decimal_digits_funded(funding)?
-                    .max(right_coefficient.decimal_digits_funded(funding)?),
-                funding,
-            )?
-            .push_units_funded(occurrences, 2, funding)?,
+                    .max(right_coefficient.decimal_digits_funded(funding)?))
+            .size(occurrences, 2),
         funding,
     )?;
     let (left_scale, right_scale) = (u64::from(left_repr.scale()), u64::from(right_repr.scale()));
     let aligned = left_scale.max(right_scale);
     let (left_shift, right_shift) = (aligned - left_scale, aligned - right_scale);
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::OrderingArithmetic)
-            .push_units_funded(
-                LimitKind::ScaleExpansion,
-                left_shift.max(right_shift),
-                funding,
-            )?
-            .exact_size_funded(
-                LimitKind::IntegerBits,
-                crate::decimal::sbits_funded(left_coefficient, left_shift, funding)?.max(
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new()
+            .size(LimitKind::ScaleExpansion, left_shift.max(right_shift))
+            .exact_size(LimitKind::IntegerBits, crate::decimal::sbits_funded(left_coefficient, left_shift, funding)?.max(
                     crate::decimal::sbits_funded(right_coefficient, right_shift, funding)?,
-                ),
-                funding,
-            )?
-            .exact_size_funded(
-                LimitKind::DecimalDigits,
-                crate::decimal::sdigits_funded(left_coefficient, left_shift, funding)?.max(
+                ))
+            .exact_size(LimitKind::DecimalDigits, crate::decimal::sdigits_funded(left_coefficient, left_shift, funding)?.max(
                     crate::decimal::sdigits_funded(right_coefficient, right_shift, funding)?,
-                ),
-                funding,
-            )?,
+                )),
         funding,
     )?;
     Ok(())
 }
 
-// Arithmetic charge amounts: one function per charge point, so an amount rule
+// Arithmetic admission amounts: one function per admission point, so an amount rule
 // changes in exactly one place. Every amount derives from operand sizes.
 
 /// `bits(n)` as a newly initialized exact amount.
@@ -281,10 +253,10 @@ fn cross_bits_funded<E>(
     funding.add(&numerator, &denominator)
 }
 
-/// The `integer-arithmetic.arithmetic` charge, derived from operand sizes:
+/// The `integer-arithmetic.arithmetic` admission, derived from operand sizes:
 /// `bits(a)+bits(b)` for `*`, `max(bits(a),bits(b))+1` for `+` and `-`, and
 /// `bits(a)` for unary `-`.
-fn integer_arithmetic_charge(operation: IntegerArithmetic<'_>) -> Charge {
+fn integer_arithmetic_admission(operation: IntegerArithmetic<'_>) -> SizeChecks {
     let (left, right) = match operation {
         IntegerArithmetic::Add(left, right) | IntegerArithmetic::Subtract(left, right) => {
             (left.magnitude_bits().max(right.magnitude_bits()), 1)
@@ -292,32 +264,32 @@ fn integer_arithmetic_charge(operation: IntegerArithmetic<'_>) -> Charge {
         IntegerArithmetic::Multiply(left, right) => (left.magnitude_bits(), right.magnitude_bits()),
         IntegerArithmetic::Negate(operand) => (operand.magnitude_bits(), 0),
     };
-    integer_bit_sum_charge(left, right)
+    integer_bit_sum_admission(left, right)
 }
 
 // Two u64 bit counts sum to at most 2^65 - 2, exactly representable in i128.
-// Widen before addition; oversized amounts remain exact requests to the Meter.
-fn integer_bit_sum_charge(left: u64, right: u64) -> Charge {
+// Widen before addition; oversized amounts remain exact requests to the Bounds.
+fn integer_bit_sum_admission(left: u64, right: u64) -> SizeChecks {
     let amount = i128::from(left) + i128::from(right);
-    let charge = Charge::new(ChargePoint::IntegerArithmeticArithmetic);
+    let admission = SizeChecks::new();
     match u64::try_from(amount) {
-        Ok(amount) => charge.size(LimitKind::IntegerBits, amount),
-        Err(_) => charge.exact_size(LimitKind::IntegerBits, Integer::from(amount)),
+        Ok(amount) => admission.size(LimitKind::IntegerBits, amount),
+        Err(_) => admission.exact_size(LimitKind::IntegerBits, Integer::from(amount)),
     }
 }
 
 /// The `integer_bits` amount of `rational-arithmetic.arithmetic` for `a/b`
 /// and `c/d`: `max(N,D)`, with `N` and `D` bounding the unreduced parts, and
 /// `max(bits(a),bits(b))` for unary `-`. A caller's
-/// `unit.rational-arithmetic` charge can reuse it, sized before the event.
+/// `unit.rational-arithmetic` admission can reuse it, sized before the event.
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn rational_arithmetic_bits(operation: RationalArithmetic<'_>) -> Integer {
     crate::value_funding::permitting(|funding| rational_arithmetic_bits_funded(operation, funding))
 }
 
 /// Derive the raw Rational arithmetic size through the original caller.
-/// This admits sizing work and initialized numeric temporaries without a Meter
-/// or semantic charge, so a unit operation can retain its own charge schedule.
+/// This admits sizing work and initialized numeric temporaries without a Bounds
+/// or semantic admission, so a unit operation can retain its own admission schedule.
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
 pub fn rational_arithmetic_bits_with_funding<E>(
     operation: RationalArithmetic<'_>,
@@ -382,26 +354,26 @@ pub enum IntegerArithmetic<'a> {
 pub fn evaluate_integer_arithmetic(
     operation: IntegerArithmetic<'_>,
     bound: Option<&IntegerInterval>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Outcome<Integer> {
     crate::value_funding::permitting(|funding| {
-        crate::scalar_funding::finish(integer_arithmetic(operation, bound, meter, funding))
+        crate::scalar_funding::finish(integer_arithmetic(operation, bound, bounds, funding))
     })
 }
 
-/// Evaluate native integer arithmetic with the original semantic Meter and
+/// Evaluate native integer arithmetic with the original semantic Bounds and
 /// caller funding for actual work, output and refusal storage.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn evaluate_integer_arithmetic_with_funding<E>(
     operation: IntegerArithmetic<'_>,
     bound: Option<&IntegerInterval>,
-    meter: &mut Meter,
+    bounds: &Bounds,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<Integer>, crate::ValueFundingError<E>> {
     crate::scalar_funding::finish(integer_arithmetic(
         operation,
         bound,
-        meter,
+        bounds,
         &mut crate::value_funding::Funding::new(before),
     ))
 }
@@ -410,7 +382,7 @@ pub fn evaluate_integer_arithmetic_with_funding<E>(
 fn integer_arithmetic<E>(
     operation: IntegerArithmetic<'_>,
     bound: Option<&IntegerInterval>,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Integer, crate::scalar_funding::Failure<E>> {
     let (bits, count) = match operation {
@@ -421,14 +393,14 @@ fn integer_arithmetic<E>(
         }
         IntegerArithmetic::Negate(operand) => (operand.magnitude_bits(), 1),
     };
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::IntegerArithmeticOperands)
-            .push_units_funded(LimitKind::IntegerBits, bits, funding)?
-            .push_units_funded(LimitKind::ValueOccurrences, count, funding)?,
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new()
+            .size(LimitKind::IntegerBits, bits)
+            .size(LimitKind::ValueOccurrences, count),
         funding,
     )?;
-    Meter::charge_funded(meter, integer_arithmetic_charge(operation), funding)?;
+    Bounds::admit_funded(bounds, integer_arithmetic_admission(operation), funding)?;
     let result = match operation {
         IntegerArithmetic::Add(left, right) => funding.add(left, right)?,
         IntegerArithmetic::Subtract(left, right) => funding.subtract(left, right)?,
@@ -439,12 +411,12 @@ fn integer_arithmetic<E>(
         if !bound.contains_funded(&result, funding)? {
             let target = bound.copy_funded(funding)?;
             let target = funding.boxed(target)?;
-            return Err(Stop::Refused(Refusal::IntegerOutOfDomain { target }).into());
+            return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::IntegerOutOfDomain { target })).into());
         }
     }
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::IntegerArithmeticResultRetain).results(1),
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new(),
         funding,
     )?;
     Ok(result)
@@ -475,26 +447,26 @@ pub enum RationalArithmetic<'a> {
 pub fn evaluate_rational_arithmetic(
     operation: RationalArithmetic<'_>,
     domain: Option<&RationalDomain>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Outcome<Rational> {
     crate::value_funding::permitting(|funding| {
-        crate::scalar_funding::finish(rational_arithmetic(operation, domain, meter, funding))
+        crate::scalar_funding::finish(rational_arithmetic(operation, domain, bounds, funding))
     })
 }
 
-/// Evaluate rational arithmetic through the original scalar Meter and caller
+/// Evaluate rational arithmetic through the original scalar Bounds and caller
 /// funding, retaining semantic outcomes separately from funding failure.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn evaluate_rational_arithmetic_with_funding<E>(
     operation: RationalArithmetic<'_>,
     domain: Option<&RationalDomain>,
-    meter: &mut Meter,
+    bounds: &Bounds,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<Rational>, crate::ValueFundingError<E>> {
     crate::scalar_funding::finish(rational_arithmetic(
         operation,
         domain,
-        meter,
+        bounds,
         &mut crate::value_funding::Funding::new(before),
     ))
 }
@@ -503,7 +475,7 @@ pub fn evaluate_rational_arithmetic_with_funding<E>(
 fn rational_arithmetic<E>(
     operation: RationalArithmetic<'_>,
     domain: Option<&RationalDomain>,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Rational, crate::scalar_funding::Failure<E>> {
     let (bits, count) = match operation {
@@ -515,29 +487,25 @@ fn rational_arithmetic<E>(
         }
         RationalArithmetic::Negate(operand) => (operand.max_part_bits(), 1),
     };
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::RationalArithmeticOperands)
-            .push_units_funded(LimitKind::IntegerBits, bits, funding)?
-            .push_units_funded(LimitKind::ValueOccurrences, count, funding)?,
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new()
+            .size(LimitKind::IntegerBits, bits)
+            .size(LimitKind::ValueOccurrences, count),
         funding,
     )?;
     if let RationalArithmetic::Divide(_, divisor) = operation {
         if divisor.is_zero() {
-            return Err(Stop::Undefined(Undefined::DivisionByZero).into());
+            return Err(Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)).into());
         }
     }
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::RationalArithmeticArithmetic).exact_size_funded(
-            LimitKind::IntegerBits,
-            rational_arithmetic_bits_funded(operation, funding)?,
-            funding,
-        )?,
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new().exact_size(LimitKind::IntegerBits, rational_arithmetic_bits_funded(operation, funding)?),
         funding,
     )?;
     let (numerator, denominator) = Rational::arithmetic_parts_funded(operation, funding)?;
-    finish_rational_funded(&numerator, &denominator, domain, meter, funding)
+    finish_rational_funded(&numerator, &denominator, domain, bounds, funding)
 }
 
 /// Finish already checked machine parts after operand and arithmetic charges.
@@ -549,14 +517,14 @@ pub fn finish_rational_arithmetic_with_funding<E>(
     numerator: i128,
     denominator: i128,
     domain: Option<&RationalDomain>,
-    meter: &mut Meter,
+    bounds: &Bounds,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<Rational>, crate::ValueFundingError<E>> {
     crate::scalar_funding::finish(finish_rational_funded(
         &Integer::from(numerator),
         &Integer::from(denominator),
         domain,
-        meter,
+        bounds,
         &mut crate::value_funding::Funding::new(before),
     ))
 }
@@ -566,30 +534,26 @@ fn finish_rational_funded<E>(
     numerator: &Integer,
     denominator: &Integer,
     domain: Option<&RationalDomain>,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Rational, crate::scalar_funding::Failure<E>> {
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::RationalArithmeticNormalize).push_units_funded(
-            LimitKind::IntegerBits,
-            numerator.magnitude_bits().max(denominator.magnitude_bits()),
-            funding,
-        )?,
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new().size(LimitKind::IntegerBits, numerator.magnitude_bits().max(denominator.magnitude_bits())),
         funding,
     )?;
     let result = Rational::normalize_funded(numerator, denominator, funding)?
-        .map_err(|_| Stop::Undefined(Undefined::DivisionByZero))?;
+        .map_err(|_| Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)))?;
     if let Some(domain) = domain {
         if !domain.contains_funded(&result, funding)? {
             let target = domain.copy_funded(funding)?;
             let target = funding.boxed(target)?;
-            return Err(Stop::Refused(Refusal::RationalOutOfDomain { target }).into());
+            return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::RationalOutOfDomain { target })).into());
         }
     }
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::RationalArithmeticResultRetain).results(1),
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new(),
         funding,
     )?;
     Ok(result)
@@ -608,32 +572,32 @@ pub enum BooleanConnective {
     Not(bool),
 }
 
-/// Decide a connective, then charge `boolean.result-retain`.
+/// Decide a connective, then admission `boolean.result-retain`.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub fn evaluate_boolean(connective: BooleanConnective, meter: &mut Meter) -> Outcome<bool> {
+pub fn evaluate_boolean(connective: BooleanConnective, bounds: &Bounds) -> Outcome<bool> {
     crate::value_funding::permitting(|funding| {
-        crate::scalar_funding::finish(evaluate_boolean_funded(connective, meter, funding))
+        crate::scalar_funding::finish(evaluate_boolean_funded(connective, bounds, funding))
     })
 }
 
 /// Decide the connective and admit actual result-retention metadata through
-/// the original caller, keeping the existing Boolean semantic charge.
+/// the original caller, keeping the existing Boolean semantic admission.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn evaluate_boolean_with_funding<E>(
     connective: BooleanConnective,
-    meter: &mut Meter,
+    bounds: &Bounds,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<bool>, crate::ValueFundingError<E>> {
     crate::scalar_funding::finish(evaluate_boolean_funded(
         connective,
-        meter,
+        bounds,
         &mut crate::value_funding::Funding::new(before),
     ))
 }
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn evaluate_boolean_funded<E>(
     connective: BooleanConnective,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<bool, crate::scalar_funding::Failure<E>> {
     funding.work(1)?;
@@ -643,10 +607,10 @@ fn evaluate_boolean_funded<E>(
         BooleanConnective::Implies(left, right) => !left || right,
         BooleanConnective::Not(operand) => !operand,
     };
-    retain_boolean_funded(result, meter, funding)
+    retain_boolean_funded(result, bounds, funding)
 }
 
-/// Charge `boolean.result-retain` for a decided connective result.
+/// SizeChecks `boolean.result-retain` for a decided connective result.
 ///
 /// `pub`, not `pub(crate)`: a caller's own `and`/`or` short-circuit
 /// evaluation, which
@@ -654,39 +618,39 @@ fn evaluate_boolean_funded<E>(
 /// have evaluated its second operand, retains its already-decided `bool`
 /// through this function directly -- the same `OrderingOperator::holds`/
 /// `TextProfile::length` reasoning already applied: a pure
-/// metering charge over an already-decided value, so widening it exposes no
+/// metering admission over an already-decided value, so widening it exposes no
 /// unmetered computation.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn retain_boolean(
     result: bool,
-    meter: &mut Meter,
-) -> Result<bool, crate::accounting::Incomplete> {
-    meter.charge_units(UnitsCharge::new(ChargePoint::BooleanResultRetain).results(1))?;
+    bounds: &Bounds,
+) -> Result<bool, Stop> {
+    bounds.admit(SizeChecks::new())?;
     Ok(result)
 }
 
-/// Retain an already-decided Boolean, admitting native Meter capture storage.
+/// Retain an already-decided Boolean, admitting native Bounds capture storage.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn retain_boolean_with_funding<E>(
     result: bool,
-    meter: &mut Meter,
+    bounds: &Bounds,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Result<bool, crate::accounting::Incomplete>, crate::ValueFundingError<E>> {
-    crate::scalar_funding::incomplete(retain_boolean_funded(
+) -> Result<Result<bool, Stop>, crate::ValueFundingError<E>> {
+    crate::scalar_funding::stopped(retain_boolean_funded(
         result,
-        meter,
+        bounds,
         &mut crate::value_funding::Funding::new(before),
     ))
 }
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn retain_boolean_funded<E>(
     result: bool,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<bool, crate::scalar_funding::Failure<E>> {
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::BooleanResultRetain).results(1),
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new(),
         funding,
     )?;
     Ok(result)

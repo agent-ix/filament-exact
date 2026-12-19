@@ -70,6 +70,7 @@ pub fn compare_bytes_with_funding<E>(
 pub(crate) struct Funding<'a, E> {
     policy: &'a mut dyn FnMut(ValueFundingRequest) -> Result<(), E>,
     pub(crate) native: fn(usize) -> bool,
+    cancel: Option<crate::Cancel>,
 }
 
 impl<'a, E> Funding<'a, E> {
@@ -77,7 +78,12 @@ impl<'a, E> Funding<'a, E> {
         Self {
             policy,
             native: |_| true,
+            cancel: None,
         }
+    }
+
+    pub(crate) fn observe(&mut self, cancel: crate::Cancel) {
+        self.cancel = Some(cancel);
     }
 
     #[implements("FR-418-AC-11", "FR-418-AC-13")]
@@ -308,8 +314,15 @@ impl<'a, E> Funding<'a, E> {
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-3", "FR-418-AC-4", "FR-418-AC-9")]
-    pub(crate) fn work(&mut self, units: u64) -> Result<(), ValueFundingError<E>> {
-        (self.policy)(ValueFundingRequest::Work { units }).map_err(IdentityCopyError::Policy)
+    pub(crate) fn work(&mut self, _units: u64) -> Result<(), ValueFundingError<E>> {
+        if let Some(cancel) = &self.cancel {
+            if cancel.poll() {
+                if let Some(cause) = cancel.cause() {
+                    return Err(IdentityCopyError::Cancelled(cause));
+                }
+            }
+        }
+        Ok(())
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
@@ -335,7 +348,7 @@ impl<'a, E> Funding<'a, E> {
         let bytes = array_bytes::<T>(capacity).map_err(retype)?;
         // A native reallocation may copy every initialized element once.
         // Admit that finite copy bound before asking for the new block.
-        self.work(crate::accounting::length_amount(values.len()))?;
+        self.work(crate::length_amount(values.len()))?;
         (self.policy)(ValueFundingRequest::Reserve { bytes }).map_err(IdentityCopyError::Policy)?;
         #[cfg(test)]
         native_trace::allocate();
@@ -482,6 +495,7 @@ pub(crate) fn permitting<T>(
     match operation(&mut Funding::new(&mut |_| Ok(()))) {
         Ok(value) => value,
         Err(IdentityCopyError::Policy(never)) => match never {},
+        Err(IdentityCopyError::Cancelled(_)) => unreachable!("unbounded copy has no cancel handle"),
         Err(
             IdentityCopyError::Allocation { requested } | IdentityCopyError::Capacity { requested },
         ) => {

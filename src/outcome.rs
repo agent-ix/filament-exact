@@ -27,7 +27,7 @@
 //! `EffectiveId` would still leave a dispatch-resolution cause in the kernel's
 //! closed `Undefined` set, so the variant is omitted, not retyped.
 
-use crate::accounting::Incomplete;
+pub(crate) use crate::bounds::Stop;
 use crate::collection::{CardinalityBound, CollectionKind};
 use crate::comparison::IllTypedCause;
 use crate::decimal::DecimalType;
@@ -40,7 +40,7 @@ use crate::rational::RationalDomain;
 use crate::text::TextType;
 use alloc::boxed::Box;
 
-/// Exactly one of a completed value, undefined, refused or incomplete.
+/// Either a completed value or a typed stop.
 ///
 /// filament:canonical
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -53,12 +53,8 @@ pub enum Outcome<T> {
     /// occurrence provenance holds it itself, the way a call locus is
     /// already the caller's own concept.
     Completed(T),
-    /// The operation has no mathematical value.
-    Undefined(Undefined),
-    /// The operation is defined but its result is not admitted.
-    Refused(Refusal),
-    /// A named charge was unavailable; no partial value exists.
-    Incomplete(Incomplete),
+    /// The operation stopped before producing a value.
+    Stopped(Stop),
 }
 
 impl<T> Outcome<T> {
@@ -66,7 +62,7 @@ impl<T> Outcome<T> {
     pub fn completed(self) -> Option<T> {
         match self {
             Self::Completed(value) => Some(value),
-            Self::Undefined(_) | Self::Refused(_) | Self::Incomplete(_) => None,
+            Self::Stopped(_) => None,
         }
     }
 }
@@ -75,18 +71,14 @@ impl<T> Outcome<T> {
     pub(crate) fn from_stop(result: Result<T, Stop>) -> Self {
         match result {
             Ok(value) => Self::Completed(value),
-            Err(Stop::Undefined(reason)) => Self::Undefined(reason),
-            Err(Stop::Refused(reason)) => Self::Refused(reason),
-            Err(Stop::Incomplete(record)) => Self::Incomplete(record),
+            Err(reason) => Self::Stopped(reason),
         }
     }
 
     pub(crate) fn into_stop(self) -> Result<T, Stop> {
         match self {
             Self::Completed(value) => Ok(value),
-            Self::Undefined(reason) => Err(Stop::Undefined(reason)),
-            Self::Refused(reason) => Err(Stop::Refused(reason)),
-            Self::Incomplete(record) => Err(Stop::Incomplete(record)),
+            Self::Stopped(reason) => Err(reason),
         }
     }
 }
@@ -410,20 +402,6 @@ impl BoundViolation {
             Self::BelowMinimum => "below-minimum",
             Self::AboveMaximum => "above-maximum",
         }
-    }
-}
-
-/// Internal early-exit carrier converted into [`Outcome`].
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum Stop {
-    Undefined(Undefined),
-    Refused(Refusal),
-    Incomplete(Incomplete),
-}
-
-impl From<Incomplete> for Stop {
-    fn from(record: Incomplete) -> Self {
-        Self::Incomplete(record)
     }
 }
 

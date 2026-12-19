@@ -10,6 +10,8 @@ use ix_trace_rs::implements;
 pub enum IdentityCopyError<PolicyRefusal> {
     /// The caller's original refusal, without conversion to an allocation error.
     Policy(PolicyRefusal),
+    /// The operation observed cancellation.
+    Cancelled(crate::CancelCause),
     /// A representable native reservation was denied by the allocator.
     Allocation {
         /// The minimum additional payload bytes requested at that site.
@@ -51,6 +53,7 @@ pub(crate) fn retype<E>(
 ) -> IdentityCopyError<E> {
     match error {
         IdentityCopyError::Policy(never) => match never {},
+        IdentityCopyError::Cancelled(cause) => IdentityCopyError::Cancelled(cause),
         IdentityCopyError::Allocation { requested } => IdentityCopyError::Allocation { requested },
         IdentityCopyError::Capacity { requested } => IdentityCopyError::Capacity { requested },
     }

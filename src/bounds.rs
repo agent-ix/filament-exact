@@ -3,7 +3,70 @@
 
 use ix_trace_rs::implements;
 
-use crate::{Cancel, CancelCause, LimitKind, Refusal, Undefined};
+use crate::{Cancel, CancelCause, Refusal, Undefined};
+
+/// The dimensions of a value or a session's separate live occurrence limit.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum LimitKind {
+    /// Integer magnitude bits.
+    IntegerBits,
+    /// Decimal coefficient digits.
+    DecimalDigits,
+    /// Decimal scale expansion.
+    ScaleExpansion,
+    /// Input text bytes.
+    TextInputBytes,
+    /// Decoded text scalars.
+    TextScalars,
+    /// Normalized text scalars.
+    NormalizedScalars,
+    /// Unit path edges.
+    UnitEdges,
+    /// Value occurrences.
+    ValueOccurrences,
+    /// The independently owned session live occurrence limit.
+    LiveOccurrences,
+}
+
+impl LimitKind {
+    /// The complete value-limit vocabulary, in bounds field order.
+    pub const ALL: [Self; 8] = [
+        Self::IntegerBits,
+        Self::DecimalDigits,
+        Self::ScaleExpansion,
+        Self::TextInputBytes,
+        Self::TextScalars,
+        Self::NormalizedScalars,
+        Self::UnitEdges,
+        Self::ValueOccurrences,
+    ];
+
+    /// The normative setting spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::IntegerBits => "integer_bits",
+            Self::DecimalDigits => "decimal_digits",
+            Self::ScaleExpansion => "scale_expansion",
+            Self::TextInputBytes => "text_input_bytes",
+            Self::TextScalars => "text_scalars",
+            Self::NormalizedScalars => "normalized_scalars",
+            Self::UnitEdges => "unit_edges",
+            Self::ValueOccurrences => "value_occurrences",
+            Self::LiveOccurrences => "live_occurrences",
+        }
+    }
+
+    /// Resolve an exact value-limit spelling.
+    #[implements("FR-368-AC-1", "FR-388-AC-1", "FR-412-AC-1")]
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == code)
+    }
+}
+
+/// A native length expressed in the limit's numeric representation.
+pub fn length_amount(length: usize) -> u64 {
+    u64::try_from(length).expect("supported targets have at most 64-bit pointers")
+}
 
 /// The cause of a failed bounded kernel operation.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -178,10 +241,7 @@ impl Bounds {
             LimitKind::NormalizedScalars => self.limits.normalized_scalars,
             LimitKind::UnitEdges => self.limits.unit_edges,
             LimitKind::ValueOccurrences => self.limits.value_occurrences,
-            LimitKind::LiveOccurrences
-            | LimitKind::WorkUnits
-            | LimitKind::ResultUnits
-            | LimitKind::ProjectionBytes => unreachable!("not a value limit"),
+            LimitKind::LiveOccurrences => unreachable!("session limit is not a value limit"),
         };
         if needed.exceeds(bound) {
             return Err(Stop::ValueLimit {
@@ -191,5 +251,57 @@ impl Bounds {
             });
         }
         Ok(())
+    }
+
+    /// Apply the value dimensions that are simultaneously known at a boundary.
+    pub(crate) fn admit(&self, requests: SizeChecks) -> Result<(), Stop> {
+        self.poll()?;
+        for (kind, needed) in LimitKind::ALL.into_iter().zip(requests.sizes) {
+            if let Some(needed) = needed {
+                self.check_needed(kind, needed)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn admit_funded<E>(
+        &self,
+        requests: SizeChecks,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<(), crate::scalar_funding::Failure<E>> {
+        funding.observe(self.cancel.clone());
+        self.admit(requests).map_err(Into::into)
+    }
+}
+
+/// A fixed set of simultaneously known semantic dimensions. These values are
+/// checked once and discarded at their operation boundary.
+pub(crate) struct SizeChecks {
+    sizes: [Option<Needed>; LimitKind::ALL.len()],
+}
+
+impl SizeChecks {
+    pub(crate) fn new() -> Self {
+        Self { sizes: [None; LimitKind::ALL.len()] }
+    }
+
+    pub(crate) fn one(kind: LimitKind, amount: u64) -> Self {
+        Self::new().size(kind, amount)
+    }
+
+    pub(crate) fn two(first: (LimitKind, u64), second: (LimitKind, u64)) -> Self {
+        Self::new().size(first.0, first.1).size(second.0, second.1)
+    }
+
+    pub(crate) fn size(mut self, kind: LimitKind, amount: u64) -> Self {
+        self.sizes[kind as usize] = Some(Needed::Exact(amount));
+        self
+    }
+
+    pub(crate) fn exact_size(mut self, kind: LimitKind, amount: crate::Integer) -> Self {
+        self.sizes[kind as usize] = Some(
+            amount.to_u64().map_or(Needed::Unrepresentable, Needed::Exact)
+        );
+        self
     }
 }

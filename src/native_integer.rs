@@ -6,7 +6,7 @@ use alloc::boxed::Box;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::{int, SpecNeg};
 
-use crate::accounting::{ChargePoint, LimitKind, Meter, UnitsCharge};
+use crate::bounds::{LimitKind, Bounds, SizeChecks};
 use crate::division::{self, DivisionMember, DivisionProfile, DivisionSchedule};
 use crate::integer::{Integer, IntegerInterval};
 use crate::numeric::OrderingOperator;
@@ -322,7 +322,7 @@ impl NativeIntegerPlan {
     pub const fn capacity(self) -> NativeIntegerInterval {
         self.capacity
     }
-    /// Check the exact payloads against this plan before any evaluator charge.
+    /// Check the exact payloads against this plan before any evaluator admission.
     pub fn admit(
         self,
         operands: NativeIntegerOperands,
@@ -401,7 +401,7 @@ pub struct AdmittedNativeIntegerOperation {
 impl AdmittedNativeIntegerOperation {
     /// Select the checked arithmetic route for addition, subtraction,
     /// multiplication or negation. Division and modulo have a separate
-    /// charge schedule and do not produce this capability.
+    /// admission schedule and do not produce this capability.
     #[implements("FR-384-AC-1")]
     pub const fn into_non_division(self) -> Option<AdmittedNativeIntegerNonDivision> {
         match self.plan.operation {
@@ -437,7 +437,7 @@ impl AdmittedNativeIntegerOperation {
     }
 }
 
-/// An admitted native operation with the ordinary arithmetic charge schedule.
+/// An admitted native operation with the ordinary arithmetic admission schedule.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AdmittedNativeIntegerNonDivision(AdmittedNativeIntegerOperation);
 
@@ -446,39 +446,39 @@ pub struct AdmittedNativeIntegerNonDivision(AdmittedNativeIntegerOperation);
 #[implements("FR-384-AC-3")]
 pub fn evaluate_native_integer_non_division(
     operation: AdmittedNativeIntegerNonDivision,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Outcome<NativeInteger> {
-    Outcome::from_stop(native_non_division(operation.0, meter))
+    Outcome::from_stop(native_non_division(operation.0, bounds))
 }
 
-/// Evaluate one admitted operation with the actual production Meter schedule.
+/// Evaluate one admitted operation with the actual production Bounds schedule.
 pub fn evaluate_native_integer_arithmetic(
     operation: AdmittedNativeIntegerOperation,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Outcome<NativeInteger> {
-    Outcome::from_stop(native_arithmetic(operation, meter))
+    Outcome::from_stop(native_arithmetic(operation, bounds))
 }
 
 fn native_arithmetic(
     operation: AdmittedNativeIntegerOperation,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<NativeInteger, Stop> {
-    if let Some(division) = plan_division(operation, meter) {
+    if let Some(division) = plan_division(operation, bounds) {
         return division;
     }
-    native_non_division(operation, meter)
+    native_non_division(operation, bounds)
 }
 
 fn native_non_division(
     operation: AdmittedNativeIntegerOperation,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<NativeInteger, Stop> {
-    charge_arithmetic_prefix(operation.plan.operation.kind(), operation.operands, meter)?;
+    admit_arithmetic_prefix(operation.plan.operation.kind(), operation.operands, bounds)?;
     finish_arithmetic(
         operation.calculate(),
         operation.plan.capacity,
         operation.plan.result_domain,
-        meter,
+        bounds,
     )
 }
 
@@ -488,7 +488,7 @@ fn native_non_division(
 /// (FR-409 Behavior 4 and 5); the breach arm is the checked invariant.
 fn plan_division(
     operation: AdmittedNativeIntegerOperation,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Option<Result<NativeInteger, Stop>> {
     let NativeIntegerOperands::Binary { left, right } = operation.operands else {
         return None;
@@ -512,15 +512,15 @@ fn plan_division(
             left,
             right,
             operation.plan.result_domain,
-            meter,
+            bounds,
         )
         .and_then(|value| {
             if operation.plan.capacity.contains(value) {
                 Ok(value)
             } else {
-                Err(Stop::Refused(Refusal::CheckedInvariant {
+                Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
                     cause: CheckedInvariantCause::NativeIntegerCapacityBreach,
-                }))
+                })))
             }
         }),
     )
@@ -528,43 +528,35 @@ fn plan_division(
 
 /// The `integer-arithmetic.operands` and `integer-arithmetic.arithmetic`
 /// charges of one native operation, shared by every arithmetic entry and by
-/// [`charge_native_integer_schedule`].
-fn charge_arithmetic_prefix(
+/// [`admit_native_integer_schedule`].
+fn admit_arithmetic_prefix(
     kind: NativeIntegerOperationKind,
     operands: NativeIntegerOperands,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<(), Stop> {
     let (left_bits, right_bits, count) = match operands {
         NativeIntegerOperands::Binary { left, right } => (left.bits(), right.bits(), 2),
         NativeIntegerOperands::Unary { operand } => (operand.bits(), 0, 1),
     };
-    meter.charge_units(UnitsCharge::two(
-        ChargePoint::IntegerArithmeticOperands,
-        (LimitKind::IntegerBits, left_bits.max(right_bits)),
-        (LimitKind::ValueOccurrences, count),
-    ))?;
+    bounds.admit(SizeChecks::two((LimitKind::IntegerBits, left_bits.max(right_bits)), (LimitKind::ValueOccurrences, count)))?;
     let (first, second) = match kind {
         NativeIntegerOperationKind::Add | NativeIntegerOperationKind::Subtract => {
             (left_bits.max(right_bits), 1)
         }
         NativeIntegerOperationKind::Multiply => (left_bits, right_bits),
         NativeIntegerOperationKind::Negate => (left_bits, 0),
-        // Division plans charge through `plan_division`, never this prefix.
+        // Division plans admission through `plan_division`, never this prefix.
         NativeIntegerOperationKind::Divide | NativeIntegerOperationKind::Modulo => (0, 0),
     };
     // Native magnitudes are at most 128 bits, so every amount here is at
-    // most 256. Retain a units charge directly; no general Integer amount
+    // most 256. Retain a units admission directly; no general Integer amount
     // continuation is needed for this closed native domain.
-    meter.charge_units(UnitsCharge::one(
-        ChargePoint::IntegerArithmeticArithmetic,
-        LimitKind::IntegerBits,
-        first + second,
-    ))?;
+    bounds.admit(SizeChecks::one(LimitKind::IntegerBits, first + second))?;
     Ok(())
 }
 
-fn charge_arithmetic_retain(meter: &mut Meter) -> Result<(), Stop> {
-    meter.charge_units(UnitsCharge::new(ChargePoint::IntegerArithmeticResultRetain).results(1))?;
+fn admit_arithmetic_retain(bounds: &Bounds) -> Result<(), Stop> {
+    bounds.admit(SizeChecks::new())?;
     Ok(())
 }
 
@@ -573,19 +565,19 @@ fn finish_arithmetic(
     calculated: Option<NativeInteger>,
     capacity: NativeIntegerInterval,
     result_domain: Option<NativeIntegerInterval>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<NativeInteger, Stop> {
     let result = calculated
         .filter(|value| capacity.contains(*value))
-        .ok_or(Stop::Refused(Refusal::CheckedInvariant {
+        .ok_or(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
             cause: CheckedInvariantCause::NativeIntegerCapacityBreach,
-        }))?;
+        })))?;
     if let Some(domain) = result_domain.filter(|domain| !domain.contains(result)) {
-        return Err(Stop::Refused(Refusal::IntegerOutOfDomain {
+        return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::IntegerOutOfDomain {
             target: Box::new(domain.to_integer_interval()),
-        }));
+        })));
     }
-    charge_arithmetic_retain(meter)?;
+    admit_arithmetic_retain(bounds)?;
     Ok(result)
 }
 
@@ -601,7 +593,7 @@ const I64_RANGE: NativeIntegerInterval = NativeIntegerInterval {
 /// fit signed 64-bit, which holds for every pair within
 /// `[-3037000499, 3037000499]` and fails for `3037000500` squared. A pair
 /// outside that capacity is a typed admission failure returned before any
-/// charge, never a wrapped or saturated product. Charges, result-domain
+/// admission, never a wrapped or saturated product. Charges, result-domain
 /// refusal and result-retain are exactly those of
 /// [`evaluate_native_integer_arithmetic`] and
 /// [`crate::evaluate_integer_arithmetic`] for `Multiply`.
@@ -609,7 +601,7 @@ pub fn evaluate_native_integer_multiply_i64(
     left: NativeInteger,
     right: NativeInteger,
     result_domain: Option<NativeIntegerInterval>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<NativeInteger>, NativeIntegerAdmissionError> {
     let check = |value: NativeInteger, operand| {
         if I64_RANGE.contains(value) {
@@ -629,12 +621,12 @@ pub fn evaluate_native_integer_multiply_i64(
             operation: NativeIntegerOperationKind::Multiply,
         })?;
     Ok(Outcome::from_stop(
-        charge_arithmetic_prefix(
+        admit_arithmetic_prefix(
             NativeIntegerOperationKind::Multiply,
             NativeIntegerOperands::Binary { left, right },
-            meter,
+            bounds,
         )
-        .and_then(|()| finish_arithmetic(Some(product), I64_RANGE, result_domain, meter)),
+        .and_then(|()| finish_arithmetic(Some(product), I64_RANGE, result_domain, bounds)),
     ))
 }
 
@@ -730,19 +722,19 @@ fn native_division_bits(dividend: NativeInteger, divisor: NativeInteger) -> u64 
 ///
 /// Identical to [`crate::divide`] on the same values: the same charges in the
 /// same order (`integer-division.operands`, `.arithmetic`, `.domain`,
-/// `.result-retain`), `Undefined(DivisionByZero)` after the operands charge for
+/// `.result-retain`), `Undefined(DivisionByZero)` after the operands admission for
 /// a zero divisor, and `DivisionOutOfDomain` for a `domain` that excludes the
 /// exposed member (`None` is the mathematical domain). The one quotient that
 /// leaves the i128 carrier, `i128::MIN / -1`, is outside every native domain:
 /// it is refused as out of `domain`, or, with no `domain`, as the native
-/// capacity breach, after the same charge prefix.
+/// capacity breach, after the same admission prefix.
 pub fn evaluate_native_integer_division(
     profile: DivisionProfile,
     member: DivisionMember,
     dividend: NativeInteger,
     divisor: NativeInteger,
     domain: Option<NativeIntegerInterval>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Outcome<NativeInteger> {
     Outcome::from_stop(native_division(
         DivisionSchedule::Division,
@@ -751,7 +743,7 @@ pub fn evaluate_native_integer_division(
         dividend,
         divisor,
         domain,
-        meter,
+        bounds,
     ))
 }
 
@@ -762,7 +754,7 @@ pub fn evaluate_native_integer_modulo(
     dividend: NativeInteger,
     divisor: NativeInteger,
     domain: Option<NativeIntegerInterval>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Outcome<NativeInteger> {
     Outcome::from_stop(native_division(
         DivisionSchedule::Modulus,
@@ -771,7 +763,7 @@ pub fn evaluate_native_integer_modulo(
         dividend,
         divisor,
         domain,
-        meter,
+        bounds,
     ))
 }
 
@@ -782,41 +774,41 @@ fn native_division(
     dividend: NativeInteger,
     divisor: NativeInteger,
     domain: Option<NativeIntegerInterval>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<NativeInteger, Stop> {
     let bits = native_division_bits(dividend, divisor);
-    division::charge_operands(schedule, bits, meter)?;
+    division::admit_operands(schedule, bits, bounds)?;
     if divisor.0 == 0 {
-        return Err(Stop::Undefined(Undefined::DivisionByZero));
+        return Err(Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)));
     }
-    division::charge_arithmetic(schedule, bits, meter)?;
+    division::admit_arithmetic(schedule, bits, bounds)?;
     let (quotient, remainder) = native_div_rem(profile, dividend.0, divisor.0);
     let exposed = match member {
         DivisionMember::Quotient => quotient,
         DivisionMember::Remainder => Some(remainder),
     };
-    division::charge_domain(schedule, meter)?;
+    division::admit_domain(schedule, bounds)?;
     let result = match (exposed, domain) {
         (Some(value), None) => NativeInteger(value),
         (Some(value), Some(domain)) if domain.contains(NativeInteger(value)) => {
             NativeInteger(value)
         }
         (None, None) => {
-            return Err(Stop::Refused(Refusal::CheckedInvariant {
+            return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
                 cause: CheckedInvariantCause::NativeIntegerCapacityBreach,
-            }))
+            })))
         }
         // A bounded domain excludes the member, including the quotient
         // outside i128, which no native interval contains.
         (_, Some(domain)) => {
             let domain = Box::new(domain.to_integer_interval());
-            return Err(Stop::Refused(match schedule {
+            return Err(Stop::Semantic(crate::SemanticStop::Refused(match schedule {
                 DivisionSchedule::Division => Refusal::DivisionOutOfDomain { domain, member },
                 DivisionSchedule::Modulus => Refusal::ModuloOutOfDomain { domain },
-            }));
+            })));
         }
     };
-    division::charge_result_retain(schedule, meter)?;
+    division::admit_result_retain(schedule, bounds)?;
     Ok(result)
 }
 
@@ -826,10 +818,10 @@ fn native_division(
 pub fn evaluate_native_integer_equality(
     left: NativeInteger,
     right: NativeInteger,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Outcome<bool> {
     Outcome::from_stop(
-        charge_equality_schedule(meter)
+        admit_equality_schedule(bounds)
             .map(|()| left == right)
             .map_err(Stop::from),
     )
@@ -839,31 +831,30 @@ pub fn evaluate_native_integer_equality(
 /// [`crate::planned_equality`] charges for a pair of `Boolean` values:
 /// `plan-form`, `plan`, one `pair`, `result-retain`. It makes the same four
 /// charges as [`evaluate_native_integer_equality`] because a `Boolean` is one
-/// value occurrence, and not the one `boolean.result-retain` charge of
+/// value occurrence, and not the one `boolean.result-retain` admission of
 /// [`crate::retain_boolean`].
 pub fn evaluate_native_boolean_equality(
     left: bool,
     right: bool,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Outcome<bool> {
     Outcome::from_stop(
-        charge_equality_schedule(meter)
+        admit_equality_schedule(bounds)
             .map(|()| left == right)
             .map_err(Stop::from),
     )
 }
 
-fn charge_equality_schedule(meter: &mut Meter) -> Result<(), crate::accounting::Incomplete> {
+fn admit_equality_schedule(bounds: &Bounds) -> Result<(), Stop> {
     // One value occurrence per operand: plan-form, a one-pair plan, the pair
     // and the retain, charged in `u64` units with no arbitrary-precision
     // arithmetic.
-    meter.charge_units(UnitsCharge::equality_plan_form())?;
-    meter.charge_plan_one_pair()?;
-    meter.charge_units(UnitsCharge::equality_pair())?;
-    meter.charge_units(UnitsCharge::equality_result_retain())
+    bounds.admit(SizeChecks::equality_plan_form())?;
+    bounds.admit(SizeChecks::equality_pair())?;
+    bounds.admit(SizeChecks::equality_result_retain())
 }
 
-/// One native operation whose complete success-path charge schedule is
+/// One native operation whose complete success-path admission schedule is
 /// requested without computing a result.
 ///
 /// Non-exhaustive: consumers must handle future variants.
@@ -904,22 +895,22 @@ pub enum NativeIntegerSchedule {
     Equality,
 }
 
-/// Charge the kernel's schedule for `schedule` on `meter` and compute nothing.
+/// SizeChecks the kernel's schedule for `schedule` on `bounds` and compute nothing.
 ///
 /// A caller that has proved by checked bounds that the result fits (so it
-/// skips the kernel call) charges through this entry and the meter sees the
+/// skips the kernel call) charges through this entry and the bounds sees the
 /// identical points, amounts and order as the evaluator: the evaluators call
-/// the same charge functions. A zero divisor stops after the operands charge
+/// the same admission functions. A zero divisor stops after the operands admission
 /// with `Undefined(DivisionByZero)` as the evaluator does; a result-domain
 /// refusal cannot arise because no result is formed.
-pub fn charge_native_integer_schedule(
+pub fn admit_native_integer_schedule(
     schedule: NativeIntegerSchedule,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Outcome<()> {
-    Outcome::from_stop(charge_schedule(schedule, meter))
+    Outcome::from_stop(admit_schedule(schedule, bounds))
 }
 
-fn charge_schedule(schedule: NativeIntegerSchedule, meter: &mut Meter) -> Result<(), Stop> {
+fn admit_schedule(schedule: NativeIntegerSchedule, bounds: &Bounds) -> Result<(), Stop> {
     match schedule {
         NativeIntegerSchedule::Arithmetic(operation) => {
             if let (
@@ -933,66 +924,58 @@ fn charge_schedule(schedule: NativeIntegerSchedule, meter: &mut Meter) -> Result
                     } else {
                         DivisionSchedule::Division
                     };
-                return charge_division_schedule(schedule, left, right, meter);
+                return admit_division_schedule(schedule, left, right, bounds);
             }
-            charge_arithmetic_prefix(operation.plan.operation.kind(), operation.operands, meter)?;
-            charge_arithmetic_retain(meter)
+            admit_arithmetic_prefix(operation.plan.operation.kind(), operation.operands, bounds)?;
+            admit_arithmetic_retain(bounds)
         }
         NativeIntegerSchedule::MultiplyI64 { left, right } => {
-            charge_arithmetic_prefix(
+            admit_arithmetic_prefix(
                 NativeIntegerOperationKind::Multiply,
                 NativeIntegerOperands::Binary { left, right },
-                meter,
+                bounds,
             )?;
-            charge_arithmetic_retain(meter)
+            admit_arithmetic_retain(bounds)
         }
         NativeIntegerSchedule::Division { dividend, divisor } => {
-            charge_division_schedule(DivisionSchedule::Division, dividend, divisor, meter)
+            admit_division_schedule(DivisionSchedule::Division, dividend, divisor, bounds)
         }
         NativeIntegerSchedule::Modulus { dividend, divisor } => {
-            charge_division_schedule(DivisionSchedule::Modulus, dividend, divisor, meter)
+            admit_division_schedule(DivisionSchedule::Modulus, dividend, divisor, bounds)
         }
         NativeIntegerSchedule::Ordering { left, right } => {
-            Ok(charge_ordering_schedule(left, right, meter)?)
+            Ok(admit_ordering_schedule(left, right, bounds)?)
         }
-        NativeIntegerSchedule::Equality => Ok(charge_equality_schedule(meter)?),
+        NativeIntegerSchedule::Equality => Ok(admit_equality_schedule(bounds)?),
     }
 }
 
-fn charge_division_schedule(
+fn admit_division_schedule(
     schedule: DivisionSchedule,
     dividend: NativeInteger,
     divisor: NativeInteger,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<(), Stop> {
     let bits = native_division_bits(dividend, divisor);
-    division::charge_operands(schedule, bits, meter)?;
+    division::admit_operands(schedule, bits, bounds)?;
     if divisor.0 == 0 {
-        return Err(Stop::Undefined(Undefined::DivisionByZero));
+        return Err(Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)));
     }
-    division::charge_arithmetic(schedule, bits, meter)?;
-    division::charge_domain(schedule, meter)?;
-    division::charge_result_retain(schedule, meter)?;
+    division::admit_arithmetic(schedule, bits, bounds)?;
+    division::admit_domain(schedule, bounds)?;
+    division::admit_result_retain(schedule, bounds)?;
     Ok(())
 }
 
-fn charge_ordering_schedule(
+fn admit_ordering_schedule(
     left: NativeInteger,
     right: NativeInteger,
-    meter: &mut Meter,
-) -> Result<(), crate::accounting::Incomplete> {
+    bounds: &Bounds,
+) -> Result<(), Stop> {
     let bits = left.bits().max(right.bits());
-    meter.charge_units(UnitsCharge::two(
-        ChargePoint::OrderingOperands,
-        (LimitKind::IntegerBits, bits),
-        (LimitKind::ValueOccurrences, 2),
-    ))?;
-    meter.charge_units(UnitsCharge::one(
-        ChargePoint::OrderingArithmetic,
-        LimitKind::IntegerBits,
-        bits,
-    ))?;
-    meter.charge_units(UnitsCharge::new(ChargePoint::OrderingResultRetain).results(1))
+    bounds.admit(SizeChecks::two((LimitKind::IntegerBits, bits), (LimitKind::ValueOccurrences, 2)))?;
+    bounds.admit(SizeChecks::one(LimitKind::IntegerBits, bits))?;
+    bounds.admit(SizeChecks::new())
 }
 
 /// Order native values under the ordinary three-point integer ordering schedule.
@@ -1000,10 +983,10 @@ pub fn evaluate_native_integer_ordering(
     operator: OrderingOperator,
     left: NativeInteger,
     right: NativeInteger,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Outcome<bool> {
     Outcome::from_stop(
-        charge_ordering_schedule(left, right, meter)
+        admit_ordering_schedule(left, right, bounds)
             .map(|()| operator.holds(left.0.cmp(&right.0)))
             .map_err(Stop::from),
     )

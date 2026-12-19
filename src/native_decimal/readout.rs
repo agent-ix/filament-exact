@@ -7,7 +7,7 @@ use super::operations::{
     NativeStop,
 };
 use super::{NativeDecimal, NativeDecimalType};
-use crate::accounting::Meter;
+use crate::Bounds;
 use crate::decimal::{DecimalLoss, DecimalRepresentation, DecimalResult, DecimalType};
 use crate::integer::Integer;
 use crate::numeric::OrderingOperator;
@@ -50,17 +50,17 @@ impl NativeDecimalResult {
     }
 }
 
-/// Evaluate an admitted operation under the owner's charge schedule.
+/// Evaluate an admitted operation under the owner's admission schedule.
 pub fn evaluate_native_decimal(
     operation: AdmittedNativeDecimalOperation,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Outcome<NativeDecimalResult> {
     let ty = operation.ty;
-    Outcome::from_stop(evaluate(operation, meter).map_err(|stop| match stop {
-        NativeStop::Incomplete(record) => Stop::Incomplete(record),
-        NativeStop::DivisionByZero => Stop::Undefined(Undefined::DivisionByZero),
-        NativeStop::Inexact => Stop::Refused(ty.to_decimal_type().inexact()),
-        NativeStop::OutOfDomain => Stop::Refused(ty.to_decimal_type().out_of_domain()),
+    Outcome::from_stop(evaluate(operation, bounds).map_err(|stop| match stop {
+        NativeStop::Stop(record) => record,
+        NativeStop::DivisionByZero => Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)),
+        NativeStop::Inexact => Stop::Semantic(crate::SemanticStop::Refused(ty.to_decimal_type().inexact())),
+        NativeStop::OutOfDomain => Stop::Semantic(crate::SemanticStop::Refused(ty.to_decimal_type().out_of_domain())),
     }))
 }
 
@@ -70,7 +70,7 @@ pub fn order_native_decimals(
     operator: OrderingOperator,
     left: NativeDecimal,
     right: NativeDecimal,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Outcome<bool> {
-    Outcome::from_stop(order(operator, left, right, meter).map_err(Stop::Incomplete))
+    Outcome::from_stop(order(operator, left, right, bounds).map_err(Stop::Stop))
 }

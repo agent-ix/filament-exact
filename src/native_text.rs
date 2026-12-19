@@ -10,7 +10,7 @@
 //! recursion or data-dependent loop bound, and one body for host and Kani
 //! builds.
 
-use crate::accounting::{length_amount, Charge, ChargePoint, LimitKind, Meter};
+use crate::bounds::{length_amount, SizeChecks, LimitKind, Bounds};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::outcome::{Outcome, Stop};
 use crate::text::{TextNotAdmittedCause, TextProfile, TextType};
@@ -220,49 +220,49 @@ pub fn compare_native_text(
     operator: ComparisonOperator,
     left: &NativeText,
     right: &NativeText,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<bool>, IllTyped> {
     if left.profile != right.profile {
         return Err(IllTyped {
             cause: IllTypedCause::DistinctTextProfiles,
         });
     }
-    Ok(Outcome::from_stop(compare(operator, left, right, meter)))
+    Ok(Outcome::from_stop(compare(operator, left, right, bounds)))
 }
 
 fn compare(
     operator: ComparisonOperator,
     left: &NativeText,
     right: &NativeText,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<bool, Stop> {
     let inputs = length_amount(left.payload_len) + length_amount(right.payload_len);
-    meter.charge(
-        Charge::new(ChargePoint::TextInputBytes)
+    bounds.admit(
+        SizeChecks::new()
             .size(LimitKind::TextInputBytes, inputs)
             .size(LimitKind::ValueOccurrences, 2),
     )?;
     let decoded = length_amount(scalar_starts(left.payload()))
         + length_amount(scalar_starts(right.payload()));
-    meter.charge(
-        Charge::new(ChargePoint::TextDecodeScalars).size(LimitKind::TextScalars, decoded),
+    bounds.admit(
+        SizeChecks::new().size(LimitKind::TextScalars, decoded),
     )?;
     if left.profile.normalization().is_some() {
-        meter.charge(Charge::new(ChargePoint::TextNormalizeInput))?;
+        bounds.admit(SizeChecks::new())?;
         let first = scalar_starts(left.retained());
         let total = first + scalar_starts(right.retained());
         for index in 0..NORMALIZED_OUTPUT_BOUND {
             let emitted = index + 1;
             if emitted <= total {
-                meter.charge(
-                    Charge::new(ChargePoint::TextNormalizeOutput)
+                bounds.admit(
+                    SizeChecks::new()
                         .size(LimitKind::NormalizedScalars, length_amount(emitted)),
                 )?;
             }
         }
     }
     let ordering = order_bytes(left.retained(), right.retained());
-    meter.charge(Charge::new(ChargePoint::TextResultRetain).results(1))?;
+    bounds.admit(SizeChecks::new())?;
     // `holds` maps an ordering that `order_bytes` already decided to the
     // operator's truth value; it decides neither equality nor order.
     Ok(operator.holds(ordering))

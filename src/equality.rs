@@ -28,7 +28,7 @@
 //! composite against a non-composite, and two composites of one declaration
 //! with different slot counts, still refuse with the checked invariant.
 
-use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
+use crate::bounds::{SizeChecks, LimitKind, Bounds};
 use crate::integer::Integer;
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop};
 use crate::scalar_funding::Failure;
@@ -78,7 +78,7 @@ impl EqualityPlan {
     /// Wrap an already-computed pair count. `pub`, not merely a private
     /// struct literal: `EqualityPlan` is a plain data holder with no
     /// invariant beyond "this many pairs were planned", so it carries no
-    /// accounting charge of its own; a caller's own occurrence-pair walk (over its
+    /// accounting admission of its own; a caller's own occurrence-pair walk (over its
     /// own `Value`, a distinct type from this crate's) needs this to build
     /// one from a count it computed itself, the same way this module's own
     /// [`plan_equality`] does internally.
@@ -111,15 +111,15 @@ impl EqualityEvaluation {
     }
 }
 
-/// Form the plan of two completed operands of one type, without charge. A
+/// Form the plan of two completed operands of one type, without admission. A
 /// reference pair of different universes refuses with `foreign_reference`.
 ///
 /// **Stays `pub` and unmetered.** This
 /// walks the whole occurrence-pair tree of caller-supplied values with no
-/// meter, which is the risk profile of any unmetered walk. The difference
-/// here is that "without charge" is this function's entire documented purpose: it lets a caller size an equality check's cost
+/// bounds, which is the risk profile of any unmetered walk. The difference
+/// here is that "without admission" is this function's entire documented purpose: it lets a caller size an equality check's cost
 /// (via [`EqualityPlan::pair_events`]) *before* spending [`planned_equality`]'s
-/// metered budget on it. Giving it a `&mut Meter` would defeat that purpose,
+/// metered budget on it. Giving it a `&Bounds` would defeat that purpose,
 /// and demoting it to `pub(crate)` deletes a capability callers rely on that has
 /// no in-crate substitute (`planned_equality` needs the `equal` bool this
 /// plan discards, so it cannot be rewritten to call this instead). Left
@@ -142,42 +142,42 @@ pub fn plan_equality(left: &Value, right: &Value) -> Result<EqualityPlan, Refusa
 /// The equality schedule over completed operands of one type: charges
 /// `equality.plan-form`, `equality.plan`, one `equality.pair` per planned
 /// occurrence-path pair and `equality.result-retain`.
-pub fn planned_equality(left: &Value, right: &Value, meter: &mut Meter) -> Outcome<bool> {
-    match planned_equality_with_plan(left, right, meter) {
+pub fn planned_equality(left: &Value, right: &Value, bounds: &Bounds) -> Outcome<bool> {
+    match planned_equality_with_plan(left, right, bounds) {
         Outcome::Completed(result) => Outcome::Completed(result.equal()),
-        Outcome::Undefined(reason) => Outcome::Undefined(reason),
-        Outcome::Refused(reason) => Outcome::Refused(reason),
-        Outcome::Incomplete(record) => Outcome::Incomplete(record),
+        Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Undefined(reason))) => Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Undefined(reason))),
+        Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(reason))) => Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(reason))),
+        Outcome::Stopped(record) => Outcome::Stopped(record),
     }
 }
 
 /// Evaluate equality and return the relation and pair count from the same plan.
-/// The returned record exists only after every scheduled meter charge succeeds.
+/// The returned record exists only after every scheduled bounds admission succeeds.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn planned_equality_with_plan(
     left: &Value,
     right: &Value,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Outcome<EqualityEvaluation> {
     permitting(|funding| {
-        crate::scalar_funding::finish(planned_equality_funded(left, right, meter, funding))
+        crate::scalar_funding::finish(planned_equality_funded(left, right, bounds, funding))
     })
 }
 
 /// Form the native equality plan and retain its relation and pair count using
-/// the original Meter schedule and caller mechanical admission.
+/// the original Bounds schedule and caller mechanical admission.
 /// Funding failure preserves the original callback error separately from Outcome.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub fn planned_equality_with_plan_with_funding<E>(
     left: &Value,
     right: &Value,
-    meter: &mut Meter,
+    bounds: &Bounds,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Outcome<EqualityEvaluation>, crate::ValueFundingError<E>> {
     crate::scalar_funding::finish(planned_equality_funded(
         left,
         right,
-        meter,
+        bounds,
         &mut Funding::new(before),
     ))
 }
@@ -186,14 +186,14 @@ pub fn planned_equality_with_plan_with_funding<E>(
 fn planned_equality_funded<E>(
     left: &Value,
     right: &Value,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<EqualityEvaluation, Failure<E>> {
     let left_occ = left.occ_funded(funding)?;
     let right_occ = right.occ_funded(funding)?;
-    charge_plan_form_funded(&left_occ, &right_occ, meter, funding)?;
+    admit_plan_form_funded(&left_occ, &right_occ, bounds, funding)?;
     let plan = plan_pairs_funded(left, right, LeafRelation::Ordinary, funding)?;
-    charge_pairs_funded(&plan.pairs, meter, funding)?;
+    admit_pairs_funded(&plan.pairs, bounds, funding)?;
     Ok(EqualityEvaluation {
         equal: plan.equal,
         plan: EqualityPlan {
@@ -203,10 +203,10 @@ fn planned_equality_funded<E>(
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn charge_plan_form_funded<E>(
+fn admit_plan_form_funded<E>(
     left_occ: &Integer,
     right_occ: &Integer,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<(), Failure<E>> {
     let size = if left_occ.compare_funded(right_occ, funding)?.is_lt() {
@@ -215,41 +215,25 @@ fn charge_plan_form_funded<E>(
         left_occ
     };
     let size = funding.copy_integer(size)?;
-    let work = funding.add(left_occ, right_occ)?;
     funding.work(1)?;
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::EqualityPlanForm)
-            .exact_size_funded(LimitKind::ValueOccurrences, size, funding)?
-            .work(work),
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new()
+            .exact_size(LimitKind::ValueOccurrences, size)
+,
         funding,
     )?;
     Ok(())
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn charge_pairs_funded<E>(
+fn admit_pairs_funded<E>(
     pairs: &Integer,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<(), Failure<E>> {
     funding.work(1)?;
-    meter.charge_plan_funded(pairs, funding)?;
-    let mut remaining = funding.copy_integer(pairs)?;
-    loop {
-        funding.work(1)?;
-        if remaining.is_zero() {
-            break;
-        }
-        Meter::charge_funded(meter, Charge::new(ChargePoint::EqualityPair), funding)?;
-        remaining = funding.subtract(&remaining, &Integer::one())?;
-    }
-    funding.work(1)?;
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::EqualityResultRetain).results(1),
-        funding,
-    )?;
+    bounds.admit_funded(SizeChecks::new().exact_size(LimitKind::ValueOccurrences, funding.copy_integer(pairs)?), funding)?;
     Ok(())
 }
 
@@ -296,8 +280,8 @@ fn plan_pairs_with_relation(
     permitting(|funding| {
         match crate::scalar_funding::split(plan_pairs_funded(left, right, relation, funding))? {
             Ok(plan) => Ok(Ok(plan)),
-            Err(Stop::Refused(refusal)) => Ok(Err(refusal)),
-            Err(_) => unreachable!("pair planning has no semantic meter"),
+            Err(Stop::Semantic(crate::SemanticStop::Refused(refusal))) => Ok(Err(refusal)),
+            Err(_) => unreachable!("pair planning has no semantic bounds"),
         }
     })
 }
@@ -384,12 +368,10 @@ pub(crate) fn plan_pairs_funded<E>(
             (Value::Enum(l), Value::Enum(r)) => l.variant().equal_funded(r.variant(), funding)?,
             (Value::Reference(l), Value::Reference(r)) => {
                 if !l.universe().compare_funded(r.universe(), funding)?.is_eq() {
-                    return Err(Failure::Semantic(Stop::Refused(
-                        Refusal::ForeignReference {
+                    return Err(Failure::Semantic(Stop::Semantic(crate::SemanticStop::Refused(Refusal::ForeignReference {
                             required: l.universe().copy_funded(funding)?,
                             supplied: r.universe().copy_funded(funding)?,
-                        },
-                    )));
+                        }))));
                 }
                 l.compare_funded(r, funding)?.is_eq()
             }
@@ -429,11 +411,9 @@ pub(crate) fn plan_pairs_funded<E>(
                 if !l.variant().equal_funded(r.variant(), funding)? {
                     false
                 } else if l.payload().len() != r.payload().len() {
-                    return Err(Failure::Semantic(Stop::Refused(
-                        Refusal::CheckedInvariant {
+                    return Err(Failure::Semantic(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
                             cause: CheckedInvariantCause::ValueKindMismatch,
-                        },
-                    )));
+                        }))));
                 } else {
                     for (l, r) in l.payload().iter().zip(r.payload()).rev() {
                         funding.push(&mut pending, Pair::Values(l, r, relation))?;
@@ -444,11 +424,9 @@ pub(crate) fn plan_pairs_funded<E>(
             (Value::Collection(l), Value::Collection(r)) => {
                 let kind = l.collection_type().kind();
                 if kind != r.collection_type().kind() {
-                    return Err(Failure::Semantic(Stop::Refused(
-                        Refusal::CheckedInvariant {
+                    return Err(Failure::Semantic(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
                             cause: CheckedInvariantCause::CollectionKindMismatch,
-                        },
-                    )));
+                        }))));
                 }
                 let (l, r) = (l.elements(), r.elements());
                 if l.len() != r.len() {
@@ -492,11 +470,9 @@ pub(crate) fn plan_pairs_funded<E>(
                 }
             }
             (Value::Population(_), Value::Population(_)) => {
-                return Err(Failure::Semantic(Stop::Refused(
-                    Refusal::CheckedInvariant {
+                return Err(Failure::Semantic(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
                         cause: CheckedInvariantCause::PopulationPair,
-                    },
-                )));
+                    }))));
             }
             (
                 Value::Boolean(_)
@@ -523,11 +499,9 @@ pub(crate) fn plan_pairs_funded<E>(
                 | Value::Map(_),
                 _,
             ) => {
-                return Err(Failure::Semantic(Stop::Refused(
-                    Refusal::CheckedInvariant {
+                return Err(Failure::Semantic(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
                         cause: CheckedInvariantCause::ValueKindMismatch,
-                    },
-                )));
+                    }))));
             }
         };
         equal = fold_equal(equal, leaf);
@@ -543,9 +517,9 @@ fn map_entry_matches_funded<'a, E>(
     funding: &mut Funding<'_, E>,
 ) -> Result<Option<Vec<MapEntryMatch<'a>>>, Failure<E>> {
     let invariant = || {
-        Failure::Semantic(Stop::Refused(Refusal::CheckedInvariant {
+        Failure::Semantic(Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
             cause: CheckedInvariantCause::ValueKindMismatch,
-        }))
+        })))
     };
     let sort = |entries: &[(Value, Value)], funding: &mut Funding<'_, E>| {
         funding.sorted_indices::<Failure<E>>(entries.len(), |l, r, funding| {

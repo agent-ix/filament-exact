@@ -13,7 +13,7 @@
 //! arithmetic, comparison or equality), mirroring the Enum-ordering and
 //! Reference-identity limits in `crate::value`'s and `crate::key`'s module docs.
 
-use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
+use crate::bounds::{SizeChecks, LimitKind, Bounds};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::decimal::{DecimalType, RoundingMode};
 use crate::identity::UnitId;
@@ -94,24 +94,24 @@ impl QuantityResultInterval {
 pub fn admit_quantity_result(
     result: Quantity,
     target: &QuantityResultInterval,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<Quantity>, IllTyped> {
-    crate::value_funding::permitting(|funding| admit_result_funded(result, target, meter, funding))
+    crate::value_funding::permitting(|funding| admit_result_funded(result, target, bounds, funding))
 }
 
-/// Admit a converted result through the original Meter and caller funding.
+/// Admit a converted result through the original Bounds and caller funding.
 /// Ill-typed unit mismatch retains its separate original result channel.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 pub fn admit_quantity_result_with_funding<E>(
     result: Quantity,
     target: &QuantityResultInterval,
-    meter: &mut Meter,
+    bounds: &Bounds,
     before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
 ) -> Result<Result<Outcome<Quantity>, IllTyped>, crate::ValueFundingError<E>> {
     admit_result_funded(
         result,
         target,
-        meter,
+        bounds,
         &mut crate::value_funding::Funding::new(before),
     )
 }
@@ -120,7 +120,7 @@ pub fn admit_quantity_result_with_funding<E>(
 fn admit_result_funded<E>(
     result: Quantity,
     target: &QuantityResultInterval,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Result<Outcome<Quantity>, IllTyped>, crate::ValueFundingError<E>> {
     if !result.unit.equal_funded(&target.unit, funding)? {
@@ -129,12 +129,12 @@ fn admit_result_funded<E>(
         }));
     }
     let admission = (|| -> Result<Quantity, crate::scalar_funding::Failure<E>> {
-        let below = order_rationals_funded(&result.magnitude, &target.min, meter, funding)?.is_lt();
-        let above = order_rationals_funded(&result.magnitude, &target.max, meter, funding)?.is_gt();
+        let below = order_rationals_funded(&result.magnitude, &target.min, bounds, funding)?.is_lt();
+        let above = order_rationals_funded(&result.magnitude, &target.max, bounds, funding)?.is_gt();
         if below || above {
             let target = target.copy_funded(funding)?;
             let target = funding.boxed(target)?;
-            return Err(Stop::Refused(Refusal::BoundedQuantityOutOfDomain { target }).into());
+            return Err(Stop::Semantic(crate::SemanticStop::Refused(Refusal::BoundedQuantityOutOfDomain { target })).into());
         }
         Ok(result)
     })();
@@ -373,7 +373,7 @@ fn same_unit(left: &Quantity, right: &Quantity) -> Result<(), IllTyped> {
 /// units are ill-typed and consume nothing.
 pub fn evaluate_quantity_arithmetic(
     operation: QuantityArithmetic<'_>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<Quantity>, IllTyped> {
     let (left, right, add) = match operation {
         QuantityArithmetic::Add(left, right) => (left, right, true),
@@ -385,17 +385,17 @@ pub fn evaluate_quantity_arithmetic(
     } else {
         RationalArithmetic::Subtract(&left.magnitude, &right.magnitude)
     };
-    let outcome = evaluate_rational_arithmetic(arithmetic, None, meter);
+    let outcome = evaluate_rational_arithmetic(arithmetic, None, bounds);
     Ok(match outcome {
         Outcome::Completed(magnitude) => {
-            match meter.charge(Charge::new(ChargePoint::UnitResultRetain).results(1)) {
+            match bounds.admit(SizeChecks::new()) {
                 Ok(()) => Outcome::Completed(Quantity::new(magnitude, left.unit.clone())),
-                Err(incomplete) => Outcome::Incomplete(incomplete),
+                Err(incomplete) => Outcome::Stopped(incomplete),
             }
         }
-        Outcome::Undefined(reason) => Outcome::Undefined(reason),
-        Outcome::Refused(reason) => Outcome::Refused(reason),
-        Outcome::Incomplete(record) => Outcome::Incomplete(record),
+        Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Undefined(reason))) => Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Undefined(reason))),
+        Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(reason))) => Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(reason))),
+        Outcome::Stopped(record) => Outcome::Stopped(record),
     })
 }
 
@@ -419,19 +419,19 @@ pub fn compare_quantity(
     operator: ComparisonOperator,
     left: &Quantity,
     right: &Quantity,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<bool>, IllTyped> {
     same_unit(left, right)?;
-    Ok(Outcome::from_stop(compare(operator, left, right, meter)))
+    Ok(Outcome::from_stop(compare(operator, left, right, bounds)))
 }
 
 fn compare(
     operator: ComparisonOperator,
     left: &Quantity,
     right: &Quantity,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<bool, Stop> {
-    let ordering = order_rationals(&left.magnitude, &right.magnitude, meter)?;
+    let ordering = order_rationals(&left.magnitude, &right.magnitude, bounds)?;
     Ok(operator.holds(ordering))
 }
 
@@ -439,10 +439,10 @@ fn compare(
 fn order_rationals(
     left: &Rational,
     right: &Rational,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<core::cmp::Ordering, Stop> {
     crate::value_funding::permitting(|funding| {
-        crate::scalar_funding::split(order_rationals_funded(left, right, meter, funding))
+        crate::scalar_funding::split(order_rationals_funded(left, right, bounds, funding))
     })
 }
 
@@ -450,30 +450,26 @@ fn order_rationals(
 fn order_rationals_funded<E>(
     left: &Rational,
     right: &Rational,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<core::cmp::Ordering, crate::scalar_funding::Failure<E>> {
     let bits = left.max_part_bits().max(right.max_part_bits());
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::OrderingOperands)
-            .push_units_funded(LimitKind::IntegerBits, bits, funding)?
-            .push_units_funded(LimitKind::ValueOccurrences, 2, funding)?,
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new()
+            .size(LimitKind::IntegerBits, bits)
+            .size(LimitKind::ValueOccurrences, 2),
         funding,
     )?;
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::OrderingArithmetic).exact_size_funded(
-            LimitKind::IntegerBits,
-            rational_ordering_bits_funded(left, right, funding)?,
-            funding,
-        )?,
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new().exact_size(LimitKind::IntegerBits, rational_ordering_bits_funded(left, right, funding)?),
         funding,
     )?;
     let ordering = left.compare_funded(right, funding)?;
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::OrderingResultRetain).results(1),
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new(),
         funding,
     )?;
     Ok(ordering)

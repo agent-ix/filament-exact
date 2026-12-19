@@ -5,10 +5,10 @@
 //! A [`NativeRational`] is a canonical fraction of two `i128` (lowest terms,
 //! positive denominator, zero as `0/1`), `Copy` and without a heap type. The
 //! operations refine the owner's `evaluate_rational_arithmetic`,
-//! `order_numbers` and equality path on the Meter charges and on the exact
+//! `order_numbers` and equality path on the Bounds charges and on the exact
 //! value wherever the formed integers fit `i128`; where one does not, the
 //! operation returns a typed [`NativeRationalCapacity`] refusal before any
-//! charge. The proof-path bodies use fixed-width arithmetic only: no loop,
+//! admission. The proof-path bodies use fixed-width arithmetic only: no loop,
 //! iterator adapter, recursion or allocation, and one body for host and
 //! `cfg(kani)` builds. The owner-facing conversions allocate and sit outside
 //! that path.
@@ -19,10 +19,10 @@
 //! let _ = filament_exact::NativeRational { numerator: 1, denominator: 1 };
 //! ```
 
-use crate::accounting::{ChargePoint, Incomplete, LimitKind, Meter, UnitsCharge};
+use crate::bounds::{Stop, LimitKind, Bounds, SizeChecks};
 use crate::integer::Integer;
 use crate::native_fraction::{is_canonical_pair, reduce};
-use crate::native_integer::{charge_native_integer_schedule, NativeIntegerSchedule};
+use crate::native_integer::{admit_native_integer_schedule, NativeIntegerSchedule};
 use crate::numeric::OrderingOperator;
 use crate::outcome::Outcome;
 use crate::rational::Rational;
@@ -159,7 +159,7 @@ enum Operation {
 }
 
 /// The unreduced result fraction. The checks run in the order of the
-/// capacity quantities; no charge precedes them.
+/// capacity quantities; no admission precedes them.
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == verus_proofs::form(operation, left.numerator, left.denominator, right.numerator, right.denominator)))]
 fn form(
     operation: Operation,
@@ -214,44 +214,32 @@ fn operand_bits(left: &NativeRational, right: &NativeRational) -> u64 {
         .max(bits(right.denominator))
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures verus_proofs::charge_arithmetic_post(verus_proofs::arithmetic_bits(operation, left.numerator, left.denominator, right.numerator, right.denominator), left.numerator, left.denominator, right.numerator, right.denominator, unreduced, *old(meter), *final(meter), r)))]
-fn charge_arithmetic(
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures verus_proofs::admit_arithmetic_post(verus_proofs::arithmetic_bits(operation, left.numerator, left.denominator, right.numerator, right.denominator), left.numerator, left.denominator, right.numerator, right.denominator, unreduced, *old(bounds), *final(bounds), r)))]
+fn admit_arithmetic(
     operation: Operation,
     left: &NativeRational,
     right: &NativeRational,
     unreduced: (i128, i128),
-    meter: &mut Meter,
-) -> Result<(), Incomplete> {
-    meter.charge_units(UnitsCharge::two(
-        ChargePoint::RationalArithmeticOperands,
-        (LimitKind::IntegerBits, operand_bits(left, right)),
-        (LimitKind::ValueOccurrences, 2),
-    ))?;
-    meter.charge_units(UnitsCharge::one(
-        ChargePoint::RationalArithmeticArithmetic,
-        LimitKind::IntegerBits,
-        arithmetic_bits(operation, left, right),
-    ))?;
-    meter.charge_units(UnitsCharge::one(
-        ChargePoint::RationalArithmeticNormalize,
-        LimitKind::IntegerBits,
-        bits(unreduced.0).max(bits(unreduced.1)),
-    ))?;
-    meter.charge_units(UnitsCharge::new(ChargePoint::RationalArithmeticResultRetain).results(1))
+    bounds: &Bounds,
+) -> Result<(), Stop> {
+    bounds.admit(SizeChecks::two((LimitKind::IntegerBits, operand_bits(left, right)), (LimitKind::ValueOccurrences, 2)))?;
+    bounds.admit(SizeChecks::one(LimitKind::IntegerBits, arithmetic_bits(operation, left, right)))?;
+    bounds.admit(SizeChecks::one(LimitKind::IntegerBits, bits(unreduced.0).max(bits(unreduced.1))))?;
+    bounds.admit(SizeChecks::new())
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r => requires left.denominator > 0, right.denominator > 0, ensures verus_proofs::arithmetic_post(verus_proofs::form(operation, left.numerator, left.denominator, right.numerator, right.denominator), verus_proofs::arithmetic_bits(operation, left.numerator, left.denominator, right.numerator, right.denominator), left.numerator, left.denominator, right.numerator, right.denominator, *old(meter), *final(meter), r)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => requires left.denominator > 0, right.denominator > 0, ensures verus_proofs::arithmetic_post(verus_proofs::form(operation, left.numerator, left.denominator, right.numerator, right.denominator), verus_proofs::arithmetic_bits(operation, left.numerator, left.denominator, right.numerator, right.denominator), left.numerator, left.denominator, right.numerator, right.denominator, *old(bounds), *final(bounds), r)))]
 fn arithmetic(
     operation: Operation,
     left: &NativeRational,
     right: &NativeRational,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<NativeRational>, NativeRationalRefusal> {
     let unreduced = form(operation, left, right)?;
     #[cfg(verus_keep_ghost)]
     vstd::prelude::proof! { verus_proofs::lemma_positive_product(left.denominator, right.denominator); }
     Ok(
-        match charge_arithmetic(operation, left, right, unreduced, meter) {
+        match admit_arithmetic(operation, left, right, unreduced, bounds) {
             Ok(()) => {
                 let (numerator, denominator) = reduce(unreduced.0, unreduced.1);
                 Outcome::Completed(NativeRational {
@@ -259,71 +247,63 @@ fn arithmetic(
                     denominator,
                 })
             }
-            Err(record) => Outcome::Incomplete(record),
+            Err(record) => Outcome::Stopped(record),
         },
     )
 }
 
 /// `a/p + c/q`: `rational-arithmetic.operands`, `.arithmetic`, `.normalize`,
 /// then `.result-retain`.
-#[cfg_attr(verus_keep_ghost, verus_spec(r => requires left.parts().1 > 0, right.parts().1 > 0, ensures verus_proofs::arithmetic_post(verus_proofs::form_add(left.parts().0, left.parts().1, right.parts().0, right.parts().1), verus_proofs::sum_bits(left.parts().0, left.parts().1, right.parts().0, right.parts().1), left.parts().0, left.parts().1, right.parts().0, right.parts().1, *old(meter), *final(meter), r)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => requires left.parts().1 > 0, right.parts().1 > 0, ensures verus_proofs::arithmetic_post(verus_proofs::form_add(left.parts().0, left.parts().1, right.parts().0, right.parts().1), verus_proofs::sum_bits(left.parts().0, left.parts().1, right.parts().0, right.parts().1), left.parts().0, left.parts().1, right.parts().0, right.parts().1, *old(bounds), *final(bounds), r)))]
 pub fn native_rational_add(
     left: &NativeRational,
     right: &NativeRational,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<NativeRational>, NativeRationalRefusal> {
-    arithmetic(Operation::Add, left, right, meter)
+    arithmetic(Operation::Add, left, right, bounds)
 }
 
 /// `a/p - c/q`, on the schedule of [`native_rational_add`].
-#[cfg_attr(verus_keep_ghost, verus_spec(r => requires left.parts().1 > 0, right.parts().1 > 0, ensures verus_proofs::arithmetic_post(verus_proofs::form_subtract(left.parts().0, left.parts().1, right.parts().0, right.parts().1), verus_proofs::sum_bits(left.parts().0, left.parts().1, right.parts().0, right.parts().1), left.parts().0, left.parts().1, right.parts().0, right.parts().1, *old(meter), *final(meter), r)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => requires left.parts().1 > 0, right.parts().1 > 0, ensures verus_proofs::arithmetic_post(verus_proofs::form_subtract(left.parts().0, left.parts().1, right.parts().0, right.parts().1), verus_proofs::sum_bits(left.parts().0, left.parts().1, right.parts().0, right.parts().1), left.parts().0, left.parts().1, right.parts().0, right.parts().1, *old(bounds), *final(bounds), r)))]
 pub fn native_rational_subtract(
     left: &NativeRational,
     right: &NativeRational,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<NativeRational>, NativeRationalRefusal> {
-    arithmetic(Operation::Subtract, left, right, meter)
+    arithmetic(Operation::Subtract, left, right, bounds)
 }
 
 /// `a/p * c/q`, on the schedule of [`native_rational_add`].
-#[cfg_attr(verus_keep_ghost, verus_spec(r => requires left.parts().1 > 0, right.parts().1 > 0, ensures verus_proofs::arithmetic_post(verus_proofs::form_multiply(left.parts().0, left.parts().1, right.parts().0, right.parts().1), verus_proofs::product_bits(left.parts().0, left.parts().1, right.parts().0, right.parts().1), left.parts().0, left.parts().1, right.parts().0, right.parts().1, *old(meter), *final(meter), r)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => requires left.parts().1 > 0, right.parts().1 > 0, ensures verus_proofs::arithmetic_post(verus_proofs::form_multiply(left.parts().0, left.parts().1, right.parts().0, right.parts().1), verus_proofs::product_bits(left.parts().0, left.parts().1, right.parts().0, right.parts().1), left.parts().0, left.parts().1, right.parts().0, right.parts().1, *old(bounds), *final(bounds), r)))]
 pub fn native_rational_multiply(
     left: &NativeRational,
     right: &NativeRational,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<NativeRational>, NativeRationalRefusal> {
-    arithmetic(Operation::Multiply, left, right, meter)
+    arithmetic(Operation::Multiply, left, right, bounds)
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures verus_proofs::charge_ordering_post(left.numerator, left.denominator, right.numerator, right.denominator, *old(meter), *final(meter), r)))]
-fn charge_ordering(
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures verus_proofs::admit_ordering_post(left.numerator, left.denominator, right.numerator, right.denominator, *old(bounds), *final(bounds), r)))]
+fn admit_ordering(
     left: &NativeRational,
     right: &NativeRational,
-    meter: &mut Meter,
-) -> Result<(), Incomplete> {
-    meter.charge_units(UnitsCharge::two(
-        ChargePoint::OrderingOperands,
-        (LimitKind::IntegerBits, operand_bits(left, right)),
-        (LimitKind::ValueOccurrences, 2),
-    ))?;
+    bounds: &Bounds,
+) -> Result<(), Stop> {
+    bounds.admit(SizeChecks::two((LimitKind::IntegerBits, operand_bits(left, right)), (LimitKind::ValueOccurrences, 2)))?;
     let cross = (bits(left.numerator) + bits(right.denominator))
         .max(bits(right.numerator) + bits(left.denominator));
-    meter.charge_units(UnitsCharge::one(
-        ChargePoint::OrderingArithmetic,
-        LimitKind::IntegerBits,
-        cross,
-    ))?;
-    meter.charge_units(UnitsCharge::new(ChargePoint::OrderingResultRetain).results(1))
+    bounds.admit(SizeChecks::one(LimitKind::IntegerBits, cross))?;
+    bounds.admit(SizeChecks::new())
 }
 
 /// Order two carriers: `ordering.operands`, `ordering.arithmetic`, then
 /// `ordering.result-retain`. The Boolean compares `a q` with `c p`.
-#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures verus_proofs::order_post(operator, left.parts().0, left.parts().1, right.parts().0, right.parts().1, *old(meter), *final(meter), r)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures verus_proofs::order_post(operator, left.parts().0, left.parts().1, right.parts().0, right.parts().1, *old(bounds), *final(bounds), r)))]
 pub fn native_rational_order(
     operator: OrderingOperator,
     left: &NativeRational,
     right: &NativeRational,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<bool>, NativeRationalRefusal> {
     use NativeRationalCapacity as Capacity;
     let first = left
@@ -334,9 +314,9 @@ pub fn native_rational_order(
         .numerator
         .checked_mul(left.denominator)
         .ok_or(NativeRationalRefusal::Capacity(Capacity::RightProduct))?;
-    Ok(match charge_ordering(left, right, meter) {
+    Ok(match admit_ordering(left, right, bounds) {
         Ok(()) => Outcome::Completed(operator.holds(first.cmp(&second))),
-        Err(record) => Outcome::Incomplete(record),
+        Err(record) => Outcome::Stopped(record),
     })
 }
 
@@ -345,10 +325,10 @@ pub fn native_rational_order(
 pub fn native_rational_equal(
     left: &NativeRational,
     right: &NativeRational,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Outcome<bool> {
     Outcome::from_stop(
-        charge_native_integer_schedule(NativeIntegerSchedule::Equality, meter)
+        admit_native_integer_schedule(NativeIntegerSchedule::Equality, bounds)
             .into_stop()
             .map(|()| left == right),
     )
@@ -382,7 +362,7 @@ pub fn rational_divide_parts_i64(
     positive_denominator(p)?;
     positive_denominator(q)?;
     if c == 0 {
-        return Ok(Outcome::Undefined(crate::Undefined::DivisionByZero));
+        return Ok(Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Undefined(crate::Undefined::DivisionByZero))));
     }
     let n = i128::from(a)
         .checked_mul(i128::from(q))

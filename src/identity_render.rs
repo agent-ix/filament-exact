@@ -84,7 +84,7 @@ impl<E> Funded<'_, '_, E> {
             // The reallocation copies the initialized prefix once.
             if !self.out.is_empty() {
                 self.funding
-                    .work(crate::accounting::length_amount(self.out.len()))?;
+                    .work(crate::length_amount(self.out.len()))?;
             }
             self.funding.block(capacity)?;
             self.out
@@ -94,7 +94,7 @@ impl<E> Funded<'_, '_, E> {
                 })?;
         }
         self.funding
-            .work(crate::accounting::length_amount(text.len()))?;
+            .work(crate::length_amount(text.len()))?;
         self.out.push_str(text);
         self.funding.wrote();
         Ok(())
