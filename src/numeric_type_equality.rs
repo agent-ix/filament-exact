@@ -1,66 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Bounded, cancellable equality of retained numeric type domains (FR-381).
 //!
-//! The caller authenticates a finite magnitude ceiling for every endpoint.
 //! Borrowed sign, bit length and limb iteration use constant auxiliary storage;
 //! neither a native-size conversion nor an allocation is needed.
 
-use crate::{Cancel, CancelCause, DecimalType, Integer, IntegerInterval, RationalDomain};
-
-/// The position of a retained numeric type endpoint.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NumericTypeEndpoint {
-    /// Expected Integer interval lower endpoint.
-    IntegerExpectedLower,
-    /// Expected Integer interval upper endpoint.
-    IntegerExpectedUpper,
-    /// Actual Integer interval lower endpoint.
-    IntegerActualLower,
-    /// Actual Integer interval upper endpoint.
-    IntegerActualUpper,
-    /// Expected Rational numerator interval lower endpoint.
-    RationalExpectedNumeratorLower,
-    /// Expected Rational numerator interval upper endpoint.
-    RationalExpectedNumeratorUpper,
-    /// Expected Rational denominator interval lower endpoint.
-    RationalExpectedDenominatorLower,
-    /// Expected Rational denominator interval upper endpoint.
-    RationalExpectedDenominatorUpper,
-    /// Actual Rational numerator interval lower endpoint.
-    RationalActualNumeratorLower,
-    /// Actual Rational numerator interval upper endpoint.
-    RationalActualNumeratorUpper,
-    /// Actual Rational denominator interval lower endpoint.
-    RationalActualDenominatorLower,
-    /// Actual Rational denominator interval upper endpoint.
-    RationalActualDenominatorUpper,
-    /// Expected Decimal type lower coefficient endpoint.
-    DecimalExpectedLower,
-    /// Expected Decimal type upper coefficient endpoint.
-    DecimalExpectedUpper,
-    /// Actual Decimal type lower coefficient endpoint.
-    DecimalActualLower,
-    /// Actual Decimal type upper coefficient endpoint.
-    DecimalActualUpper,
-}
-
-/// A size or cancellation stop before retained numeric type equality completes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum NumericTypeEqualityFailure {
-    /// An endpoint exceeds the caller-authenticated magnitude ceiling.
-    #[error("numeric type endpoint {position:?} has {measured_bits} bits, above {limit_bits}")]
-    UnsupportedSize {
-        /// The first oversized endpoint in expected-before-actual order.
-        position: NumericTypeEndpoint,
-        /// Measured magnitude bits, counting zero as one.
-        measured_bits: u64,
-        /// Caller-authenticated ceiling in magnitude bits.
-        limit_bits: u64,
-    },
-    /// The original caller handle observed cancellation.
-    #[error("numeric type equality cancelled: {0:?}")]
-    Cancelled(CancelCause),
-}
+use crate::{Bounds, DecimalType, Integer, IntegerInterval, LimitKind, RationalDomain, Stop};
+use ix_trace_rs::implements;
 
 impl IntegerInterval {
     /// Compare this expected interval with an actual interval under the caller's finite ceiling.
@@ -68,13 +13,15 @@ impl IntegerInterval {
     /// All four endpoints are checked before comparison. At most
     /// `2 * ceil(magnitude_bits / 32)` borrowed limb pairs are visited.
     /// This method allocates nothing and borrows the original cancellation handle.
-    pub fn try_eq_bounded(
-        &self,
-        actual: &Self,
-        magnitude_bits: u64,
-        cancel: &Cancel,
-    ) -> Result<bool, NumericTypeEqualityFailure> {
-        integer_equal(self, actual, magnitude_bits, cancel, &Unobserved)
+    #[implements(
+        "FR-381-AC-1",
+        "FR-381-AC-2",
+        "FR-381-AC-3",
+        "FR-381-AC-4",
+        "FR-381-AC-5"
+    )]
+    pub fn try_eq_bounded(&self, actual: &Self, bounds: &Bounds) -> Result<bool, Stop> {
+        integer_equal(self, actual, bounds, &Unobserved)
     }
 }
 
@@ -84,13 +31,15 @@ impl RationalDomain {
     /// All eight endpoints are checked before comparison. At most
     /// `4 * ceil(magnitude_bits / 32)` borrowed limb pairs are visited.
     /// This method allocates nothing and borrows the original cancellation handle.
-    pub fn try_eq_bounded(
-        &self,
-        actual: &Self,
-        magnitude_bits: u64,
-        cancel: &Cancel,
-    ) -> Result<bool, NumericTypeEqualityFailure> {
-        rational_equal(self, actual, magnitude_bits, cancel, &Unobserved)
+    #[implements(
+        "FR-381-AC-1",
+        "FR-381-AC-2",
+        "FR-381-AC-3",
+        "FR-381-AC-4",
+        "FR-381-AC-5"
+    )]
+    pub fn try_eq_bounded(&self, actual: &Self, bounds: &Bounds) -> Result<bool, Stop> {
+        rational_equal(self, actual, bounds, &Unobserved)
     }
 }
 
@@ -101,13 +50,9 @@ impl DecimalType {
     /// All four coefficient endpoints are checked before comparison. At most
     /// `2 * ceil(magnitude_bits / 32)` borrowed limb pairs are visited. This method
     /// allocates nothing and borrows the original cancellation handle.
-    pub fn try_eq_bounded(
-        &self,
-        actual: &Self,
-        magnitude_bits: u64,
-        cancel: &Cancel,
-    ) -> Result<bool, NumericTypeEqualityFailure> {
-        decimal_equal(self, actual, magnitude_bits, cancel, &Unobserved)
+    #[implements("FR-382-AC-1", "FR-382-AC-2", "FR-382-AC-3", "FR-382-AC-4")]
+    pub fn try_eq_bounded(&self, actual: &Self, bounds: &Bounds) -> Result<bool, Stop> {
+        decimal_equal(self, actual, bounds, &Unobserved)
     }
 }
 
@@ -118,30 +63,11 @@ trait Observation {
 struct Unobserved;
 impl Observation for Unobserved {}
 
-fn poll(cancel: &Cancel) -> Result<(), NumericTypeEqualityFailure> {
-    cancel.poll();
-    match cancel.cause() {
-        Some(cause) => Err(NumericTypeEqualityFailure::Cancelled(cause)),
-        None => Ok(()),
-    }
-}
-
-fn check_endpoints(
-    endpoints: &[(&Integer, NumericTypeEndpoint)],
-    magnitude_bits: u64,
-    cancel: &Cancel,
-) -> Result<(), NumericTypeEqualityFailure> {
-    poll(cancel)?;
-    for &(endpoint, position) in endpoints {
-        poll(cancel)?;
-        let measured_bits = endpoint.magnitude_bits();
-        if measured_bits > magnitude_bits {
-            return Err(NumericTypeEqualityFailure::UnsupportedSize {
-                position,
-                measured_bits,
-                limit_bits: magnitude_bits,
-            });
-        }
+fn check_endpoints(endpoints: &[&Integer], bounds: &Bounds) -> Result<(), Stop> {
+    bounds.poll()?;
+    for endpoint in endpoints {
+        bounds.poll()?;
+        bounds.check(LimitKind::IntegerBits, endpoint.magnitude_bits())?;
     }
     Ok(())
 }
@@ -149,129 +75,99 @@ fn check_endpoints(
 fn integer_equal<O: Observation>(
     expected: &IntegerInterval,
     actual: &IntegerInterval,
-    magnitude_bits: u64,
-    cancel: &Cancel,
+    bounds: &Bounds,
     observation: &O,
-) -> Result<bool, NumericTypeEqualityFailure> {
+) -> Result<bool, Stop> {
     check_endpoints(
         &[
-            (expected.lower(), NumericTypeEndpoint::IntegerExpectedLower),
-            (expected.upper(), NumericTypeEndpoint::IntegerExpectedUpper),
-            (actual.lower(), NumericTypeEndpoint::IntegerActualLower),
-            (actual.upper(), NumericTypeEndpoint::IntegerActualUpper),
+            expected.lower(),
+            expected.upper(),
+            actual.lower(),
+            actual.upper(),
         ],
-        magnitude_bits,
-        cancel,
+        bounds,
     )?;
-    let equal = equal_integer(expected.lower(), actual.lower(), cancel, observation)?
-        && equal_integer(expected.upper(), actual.upper(), cancel, observation)?;
-    poll(cancel)?;
+    let equal = equal_integer(expected.lower(), actual.lower(), bounds, observation)?
+        && equal_integer(expected.upper(), actual.upper(), bounds, observation)?;
+    bounds.poll()?;
     Ok(equal)
 }
 
 fn rational_equal<O: Observation>(
     expected: &RationalDomain,
     actual: &RationalDomain,
-    magnitude_bits: u64,
-    cancel: &Cancel,
+    bounds: &Bounds,
     observation: &O,
-) -> Result<bool, NumericTypeEqualityFailure> {
+) -> Result<bool, Stop> {
     check_endpoints(
         &[
-            (
-                expected.numerator().lower(),
-                NumericTypeEndpoint::RationalExpectedNumeratorLower,
-            ),
-            (
-                expected.numerator().upper(),
-                NumericTypeEndpoint::RationalExpectedNumeratorUpper,
-            ),
-            (
-                expected.denominator().lower(),
-                NumericTypeEndpoint::RationalExpectedDenominatorLower,
-            ),
-            (
-                expected.denominator().upper(),
-                NumericTypeEndpoint::RationalExpectedDenominatorUpper,
-            ),
-            (
-                actual.numerator().lower(),
-                NumericTypeEndpoint::RationalActualNumeratorLower,
-            ),
-            (
-                actual.numerator().upper(),
-                NumericTypeEndpoint::RationalActualNumeratorUpper,
-            ),
-            (
-                actual.denominator().lower(),
-                NumericTypeEndpoint::RationalActualDenominatorLower,
-            ),
-            (
-                actual.denominator().upper(),
-                NumericTypeEndpoint::RationalActualDenominatorUpper,
-            ),
+            expected.numerator().lower(),
+            expected.numerator().upper(),
+            expected.denominator().lower(),
+            expected.denominator().upper(),
+            actual.numerator().lower(),
+            actual.numerator().upper(),
+            actual.denominator().lower(),
+            actual.denominator().upper(),
         ],
-        magnitude_bits,
-        cancel,
+        bounds,
     )?;
     let equal = equal_integer(
         expected.numerator().lower(),
         actual.numerator().lower(),
-        cancel,
+        bounds,
         observation,
     )? && equal_integer(
         expected.numerator().upper(),
         actual.numerator().upper(),
-        cancel,
+        bounds,
         observation,
     )? && equal_integer(
         expected.denominator().lower(),
         actual.denominator().lower(),
-        cancel,
+        bounds,
         observation,
     )? && equal_integer(
         expected.denominator().upper(),
         actual.denominator().upper(),
-        cancel,
+        bounds,
         observation,
     )?;
-    poll(cancel)?;
+    bounds.poll()?;
     Ok(equal)
 }
 
 fn decimal_equal<O: Observation>(
     expected: &DecimalType,
     actual: &DecimalType,
-    magnitude_bits: u64,
-    cancel: &Cancel,
+    bounds: &Bounds,
     observation: &O,
-) -> Result<bool, NumericTypeEqualityFailure> {
+) -> Result<bool, Stop> {
     check_endpoints(
         &[
-            (expected.lower(), NumericTypeEndpoint::DecimalExpectedLower),
-            (expected.upper(), NumericTypeEndpoint::DecimalExpectedUpper),
-            (actual.lower(), NumericTypeEndpoint::DecimalActualLower),
-            (actual.upper(), NumericTypeEndpoint::DecimalActualUpper),
+            expected.lower(),
+            expected.upper(),
+            actual.lower(),
+            actual.upper(),
         ],
-        magnitude_bits,
-        cancel,
+        bounds,
     )?;
-    let equal = equal_integer(expected.lower(), actual.lower(), cancel, observation)?
-        && equal_integer(expected.upper(), actual.upper(), cancel, observation)?
+    let equal = equal_integer(expected.lower(), actual.lower(), bounds, observation)?
+        && equal_integer(expected.upper(), actual.upper(), bounds, observation)?
         && expected.min_scale() == actual.min_scale()
         && expected.max_scale() == actual.max_scale()
         && expected.rounding() == actual.rounding();
-    poll(cancel)?;
+    bounds.poll()?;
     Ok(equal)
 }
 
 fn equal_integer<O: Observation>(
     expected: &Integer,
     actual: &Integer,
-    cancel: &Cancel,
+    bounds: &Bounds,
     observation: &O,
-) -> Result<bool, NumericTypeEqualityFailure> {
-    poll(cancel)?;
+) -> Result<bool, Stop> {
+    bounds.poll()?;
     if expected.is_negative() != actual.is_negative() {
         return Ok(false);
     }
@@ -283,7 +179,7 @@ fn equal_integer<O: Observation>(
     let mut actual_limbs = actual.magnitude_limbs();
     let mut equal = true;
     for _ in 0..bits.div_ceil(32) {
-        poll(cancel)?;
+        bounds.poll()?;
         equal &= expected_limbs.next() == actual_limbs.next();
         observation.limb_pair();
     }
@@ -296,7 +192,32 @@ mod tests {
     use core::str::FromStr;
 
     use super::*;
-    use crate::RoundingMode;
+    use crate::{Cancel, CancelCause, Needed, RoundingMode, ValueLimits};
+    use ix_trace_rs::trace;
+
+    fn test_bounds(bits: u64, cancel: &Cancel) -> Bounds {
+        Bounds::new(
+            ValueLimits {
+                integer_bits: bits,
+                decimal_digits: 1024,
+                scale_expansion: 1024,
+                text_input_bytes: 4096,
+                text_scalars: 4096,
+                normalized_scalars: 4096,
+                unit_edges: 128,
+                value_occurrences: 128,
+            },
+            cancel.clone(),
+        )
+    }
+
+    fn size_stop(bits: u64, needed: u64) -> Stop {
+        Stop::ValueLimit {
+            limit: LimitKind::IntegerBits,
+            bound: bits,
+            needed: Needed::Exact(needed),
+        }
+    }
 
     fn interval(lower: Integer, upper: Integer) -> IntegerInterval {
         IntegerInterval::new(lower, upper).unwrap()
@@ -350,8 +271,8 @@ mod tests {
         }
     }
 
-    /// Trace: FR-381-AC-1
     #[test]
+    #[trace("FR-381-AC-1")]
     fn arithmetic_endpoint_equality_preserves_borrowed_domains() {
         let cancel = Cancel::new();
         let expected = interval(Integer::from(-7_i64), Integer::zero());
@@ -361,8 +282,14 @@ mod tests {
         );
         let different = interval(Integer::from(-7_i64), Integer::one());
         let original = expected.clone();
-        assert_eq!(expected.try_eq_bounded(&same, 3, &cancel), Ok(true));
-        assert_eq!(expected.try_eq_bounded(&different, 3, &cancel), Ok(false));
+        assert_eq!(
+            expected.try_eq_bounded(&same, &test_bounds(3, &cancel)),
+            Ok(true)
+        );
+        assert_eq!(
+            expected.try_eq_bounded(&different, &test_bounds(3, &cancel)),
+            Ok(false)
+        );
         assert_eq!(expected, original);
         assert_eq!(same, original);
 
@@ -379,7 +306,10 @@ mod tests {
             Integer::from_str("7").unwrap(),
         );
         let original = expected.clone();
-        assert_eq!(expected.try_eq_bounded(&same, 3, &cancel), Ok(true));
+        assert_eq!(
+            expected.try_eq_bounded(&same, &test_bounds(3, &cancel)),
+            Ok(true)
+        );
         for different in [
             domain(
                 Integer::from(-6_i64),
@@ -406,92 +336,81 @@ mod tests {
                 Integer::from(6_i64),
             ),
         ] {
-            assert_eq!(expected.try_eq_bounded(&different, 3, &cancel), Ok(false));
+            assert_eq!(
+                expected.try_eq_bounded(&different, &test_bounds(3, &cancel)),
+                Ok(false)
+            );
         }
         assert_eq!(expected, original);
         assert_eq!(same, original);
     }
 
-    /// Trace: FR-381-AC-2
     #[test]
+    #[trace("FR-381-AC-2")]
     fn integer_positions_accept_exact_b_and_report_first_one_over_b() {
         let cancel = Cancel::new();
+        let bounds = test_bounds(8, &cancel);
         let exact = Integer::one().shifted_left(7);
         let over = Integer::one().shifted_left(8);
+        let larger = Integer::one().shifted_left(9);
         let baseline = interval(exact.neg(), exact.clone());
         assert_eq!(
-            baseline.try_eq_bounded(&baseline.clone(), 8, &cancel),
+            baseline.try_eq_bounded(&baseline.clone(), &bounds),
             Ok(true)
         );
-        for (expected, actual, position) in [
-            (
-                interval(over.neg(), exact.clone()),
-                baseline.clone(),
-                NumericTypeEndpoint::IntegerExpectedLower,
-            ),
-            (
-                interval(exact.neg(), over.clone()),
-                baseline.clone(),
-                NumericTypeEndpoint::IntegerExpectedUpper,
-            ),
-            (
-                baseline.clone(),
-                interval(over.neg(), exact.clone()),
-                NumericTypeEndpoint::IntegerActualLower,
-            ),
-            (
-                baseline.clone(),
-                interval(exact.neg(), over.clone()),
-                NumericTypeEndpoint::IntegerActualUpper,
-            ),
+        for variant in [
+            interval(over.neg(), exact.clone()),
+            interval(exact.neg(), over.clone()),
         ] {
             assert_eq!(
-                expected.try_eq_bounded(&actual, 8, &cancel),
-                Err(NumericTypeEqualityFailure::UnsupportedSize {
-                    position,
-                    measured_bits: 9,
-                    limit_bits: 8,
-                })
+                variant.try_eq_bounded(&variant, &test_bounds(9, &cancel)),
+                Ok(true)
+            );
+            assert_eq!(
+                variant.try_eq_bounded(&baseline, &bounds),
+                Err(size_stop(8, 9))
+            );
+            assert_eq!(
+                baseline.try_eq_bounded(&variant, &bounds),
+                Err(size_stop(8, 9))
             );
         }
-        let double_over = interval(over.neg(), over);
+        // Distinct magnitudes make precedence observable in the direct Stop.
+        let both = interval(over.neg(), larger.clone());
+        let later = interval(larger.neg(), larger.clone());
+        assert_eq!(both.try_eq_bounded(&later, &bounds), Err(size_stop(8, 9)));
         assert_eq!(
-            double_over.try_eq_bounded(&double_over, 8, &cancel),
-            Err(NumericTypeEqualityFailure::UnsupportedSize {
-                position: NumericTypeEndpoint::IntegerExpectedLower,
-                measured_bits: 9,
-                limit_bits: 8,
-            })
+            baseline.try_eq_bounded(&both, &bounds),
+            Err(size_stop(8, 9))
         );
+        let expected_upper = interval(exact.neg(), over);
         assert_eq!(
-            interval(Integer::zero(), Integer::zero()).try_eq_bounded(
-                &interval(Integer::zero(), Integer::zero()),
-                0,
-                &cancel
-            ),
-            Err(NumericTypeEqualityFailure::UnsupportedSize {
-                position: NumericTypeEndpoint::IntegerExpectedLower,
-                measured_bits: 1,
-                limit_bits: 0,
-            })
+            expected_upper.try_eq_bounded(&later, &bounds),
+            Err(size_stop(8, 9))
+        );
+        let zero = interval(Integer::zero(), Integer::zero());
+        assert_eq!(
+            zero.try_eq_bounded(&zero, &test_bounds(0, &cancel)),
+            Err(size_stop(0, 1))
         );
     }
 
-    /// Trace: FR-381-AC-2
     #[test]
+    #[trace("FR-381-AC-2")]
     fn rational_positions_accept_exact_b_and_report_first_one_over_b() {
         let cancel = Cancel::new();
+        let bounds = test_bounds(8, &cancel);
         let exact = Integer::one().shifted_left(7);
         let over = Integer::one().shifted_left(8);
+        let larger = Integer::one().shifted_left(9);
         let baseline = domain(exact.neg(), exact.clone(), Integer::one(), exact.clone());
         assert_eq!(
-            baseline.try_eq_bounded(&baseline.clone(), 8, &cancel),
+            baseline.try_eq_bounded(&baseline.clone(), &bounds),
             Ok(true)
         );
-        let exact_denominator_lower =
-            domain(exact.neg(), exact.clone(), exact.clone(), exact.clone());
+        let exact_denominator = domain(exact.neg(), exact.clone(), exact.clone(), exact.clone());
         assert_eq!(
-            exact_denominator_lower.try_eq_bounded(&exact_denominator_lower.clone(), 8, &cancel),
+            exact_denominator.try_eq_bounded(&exact_denominator.clone(), &bounds),
             Ok(true)
         );
         let variants = [
@@ -500,75 +419,43 @@ mod tests {
             domain(exact.neg(), exact.clone(), over.clone(), over.clone()),
             domain(exact.neg(), exact.clone(), Integer::one(), over.clone()),
         ];
-        let positions = [
-            NumericTypeEndpoint::RationalExpectedNumeratorLower,
-            NumericTypeEndpoint::RationalExpectedNumeratorUpper,
-            NumericTypeEndpoint::RationalExpectedDenominatorLower,
-            NumericTypeEndpoint::RationalExpectedDenominatorUpper,
-        ];
-        for (variant, position) in variants.iter().zip(positions) {
-            for (expected, actual, expected_position) in [
-                (variant, &baseline, position),
-                (
-                    &baseline,
-                    variant,
-                    match position {
-                        NumericTypeEndpoint::RationalExpectedNumeratorLower => {
-                            NumericTypeEndpoint::RationalActualNumeratorLower
-                        }
-                        NumericTypeEndpoint::RationalExpectedNumeratorUpper => {
-                            NumericTypeEndpoint::RationalActualNumeratorUpper
-                        }
-                        NumericTypeEndpoint::RationalExpectedDenominatorLower => {
-                            NumericTypeEndpoint::RationalActualDenominatorLower
-                        }
-                        NumericTypeEndpoint::RationalExpectedDenominatorUpper => {
-                            NumericTypeEndpoint::RationalActualDenominatorUpper
-                        }
-                        _ => unreachable!(),
-                    },
-                ),
-            ] {
-                assert_eq!(
-                    expected.try_eq_bounded(actual, 8, &cancel),
-                    Err(NumericTypeEqualityFailure::UnsupportedSize {
-                        position: expected_position,
-                        measured_bits: 9,
-                        limit_bits: 8,
-                    })
-                );
-            }
+        for variant in &variants {
+            assert_eq!(
+                variant.try_eq_bounded(variant, &test_bounds(9, &cancel)),
+                Ok(true)
+            );
+            assert_eq!(
+                variant.try_eq_bounded(&baseline, &bounds),
+                Err(size_stop(8, 9))
+            );
+            assert_eq!(
+                baseline.try_eq_bounded(variant, &bounds),
+                Err(size_stop(8, 9))
+            );
         }
-        let double_over = domain(over.neg(), over, Integer::one(), exact);
+        let all_over = domain(over.neg(), larger.clone(), larger.clone(), larger.clone());
+        let later = domain(larger.neg(), larger.clone(), larger.clone(), larger.clone());
         assert_eq!(
-            double_over.try_eq_bounded(&double_over, 8, &cancel),
-            Err(NumericTypeEqualityFailure::UnsupportedSize {
-                position: NumericTypeEndpoint::RationalExpectedNumeratorLower,
-                measured_bits: 9,
-                limit_bits: 8,
-            })
-        );
-        let denominator_over = domain(
-            Integer::zero(),
-            Integer::zero(),
-            Integer::one().shifted_left(8),
-            Integer::one().shifted_left(8),
+            all_over.try_eq_bounded(&later, &bounds),
+            Err(size_stop(8, 9))
         );
         assert_eq!(
-            denominator_over.try_eq_bounded(&denominator_over, 8, &cancel),
-            Err(NumericTypeEqualityFailure::UnsupportedSize {
-                position: NumericTypeEndpoint::RationalExpectedDenominatorLower,
-                measured_bits: 9,
-                limit_bits: 8,
-            })
+            baseline.try_eq_bounded(&all_over, &bounds),
+            Err(size_stop(8, 9))
+        );
+        let numerator_first = domain(exact.neg(), over.clone(), larger.clone(), larger.clone());
+        assert_eq!(
+            numerator_first.try_eq_bounded(&later, &bounds),
+            Err(size_stop(8, 9))
+        );
+        let denominator_first = domain(Integer::zero(), Integer::zero(), over, larger);
+        assert_eq!(
+            denominator_first.try_eq_bounded(&later, &bounds),
+            Err(size_stop(8, 9))
         );
         assert_eq!(
-            baseline.try_eq_bounded(&denominator_over, 8, &cancel),
-            Err(NumericTypeEqualityFailure::UnsupportedSize {
-                position: NumericTypeEndpoint::RationalActualDenominatorLower,
-                measured_bits: 9,
-                limit_bits: 8,
-            })
+            baseline.try_eq_bounded(&denominator_first, &bounds),
+            Err(size_stop(8, 9))
         );
         let zero = domain(
             Integer::zero(),
@@ -577,17 +464,13 @@ mod tests {
             Integer::one(),
         );
         assert_eq!(
-            zero.try_eq_bounded(&zero, 0, &cancel),
-            Err(NumericTypeEqualityFailure::UnsupportedSize {
-                position: NumericTypeEndpoint::RationalExpectedNumeratorLower,
-                measured_bits: 1,
-                limit_bits: 0,
-            })
+            zero.try_eq_bounded(&zero, &test_bounds(0, &cancel)),
+            Err(size_stop(0, 1))
         );
     }
 
-    /// Trace: FR-381-AC-3, FR-381-AC-5
     #[test]
+    #[trace("FR-381-AC-3", "FR-381-AC-5")]
     fn borrowed_limb_work_and_storage_are_bounded_at_repr_boundaries() {
         for bits in [32_u64, 33, 128, 129, 257] {
             let value = Integer::one().shifted_left(bits - 1).add(&Integer::one());
@@ -597,7 +480,12 @@ mod tests {
             let steps = Steps::default();
             let mut result = None;
             let allocation = allocation_counter::measure(|| {
-                result = Some(integer_equal(&integer, &integer, bits, &cancel, &steps));
+                result = Some(integer_equal(
+                    &integer,
+                    &integer,
+                    &test_bounds(bits, &cancel),
+                    &steps,
+                ));
             });
             assert_eq!(result, Some(Ok(true)));
             assert_eq!(steps.0.get(), 2 * bits.div_ceil(32));
@@ -606,7 +494,12 @@ mod tests {
             let steps = Steps::default();
             let mut result = None;
             let allocation = allocation_counter::measure(|| {
-                result = Some(rational_equal(&rational, &rational, bits, &cancel, &steps));
+                result = Some(rational_equal(
+                    &rational,
+                    &rational,
+                    &test_bounds(bits, &cancel),
+                    &steps,
+                ));
             });
             assert_eq!(result, Some(Ok(true)));
             assert_eq!(steps.0.get(), 4 * bits.div_ceil(32));
@@ -621,21 +514,26 @@ mod tests {
             );
             let steps = Steps::default();
             assert_eq!(
-                integer_equal(&integer, &late_integer, bits, &cancel, &steps),
+                integer_equal(&integer, &late_integer, &test_bounds(bits, &cancel), &steps),
                 Ok(false)
             );
             assert_eq!(steps.0.get(), 2 * bits.div_ceil(32));
             let steps = Steps::default();
             assert_eq!(
-                rational_equal(&rational, &late_rational, bits, &cancel, &steps),
+                rational_equal(
+                    &rational,
+                    &late_rational,
+                    &test_bounds(bits, &cancel),
+                    &steps
+                ),
                 Ok(false)
             );
             assert_eq!(steps.0.get(), 4 * bits.div_ceil(32));
         }
     }
 
-    /// Trace: FR-381-AC-4, FR-381-AC-5
     #[test]
+    #[trace("FR-381-AC-4", "FR-381-AC-5")]
     fn original_cancel_preempts_size_and_late_comparison_then_retry_completes() {
         let value = Integer::one().shifted_left(256).add(&Integer::one());
         let integer = interval(value.neg(), value.clone());
@@ -644,20 +542,20 @@ mod tests {
             let cancel = Cancel::new();
             cancel.cancel(cause);
             assert_eq!(
-                integer.try_eq_bounded(&integer, 0, &cancel),
-                Err(NumericTypeEqualityFailure::Cancelled(cause))
+                integer.try_eq_bounded(&integer, &test_bounds(0, &cancel)),
+                Err(Stop::Cancelled { cause })
             );
             assert_eq!(
-                rational.try_eq_bounded(&rational, 0, &cancel),
-                Err(NumericTypeEqualityFailure::Cancelled(cause))
+                rational.try_eq_bounded(&rational, &test_bounds(0, &cancel)),
+                Err(Stop::Cancelled { cause })
             );
             assert_eq!(
-                integer.try_eq_bounded(&integer, 257, &cancel),
-                Err(NumericTypeEqualityFailure::Cancelled(cause))
+                integer.try_eq_bounded(&integer, &test_bounds(257, &cancel)),
+                Err(Stop::Cancelled { cause })
             );
             assert_eq!(
-                rational.try_eq_bounded(&rational, 257, &cancel),
-                Err(NumericTypeEqualityFailure::Cancelled(cause))
+                rational.try_eq_bounded(&rational, &test_bounds(257, &cancel)),
+                Err(Stop::Cancelled { cause })
             );
             assert_eq!(cancel.tripped(), Some(cause));
             for (at, rational_case) in [(18, false), (36, true)] {
@@ -669,22 +567,28 @@ mod tests {
                     cause,
                 };
                 let result = if rational_case {
-                    rational_equal(&rational, &rational, 257, &cancel, &observer)
+                    rational_equal(&rational, &rational, &test_bounds(257, &cancel), &observer)
                 } else {
-                    integer_equal(&integer, &integer, 257, &cancel, &observer)
+                    integer_equal(&integer, &integer, &test_bounds(257, &cancel), &observer)
                 };
-                assert_eq!(result, Err(NumericTypeEqualityFailure::Cancelled(cause)));
+                assert_eq!(result, Err(Stop::Cancelled { cause }));
                 assert_eq!(observer.steps.0.get(), at);
                 assert_eq!(cancel.tripped(), Some(cause));
                 let fresh = Cancel::new();
-                assert_eq!(integer.try_eq_bounded(&integer, 257, &fresh), Ok(true));
-                assert_eq!(rational.try_eq_bounded(&rational, 257, &fresh), Ok(true));
+                assert_eq!(
+                    integer.try_eq_bounded(&integer, &test_bounds(257, &fresh)),
+                    Ok(true)
+                );
+                assert_eq!(
+                    rational.try_eq_bounded(&rational, &test_bounds(257, &fresh)),
+                    Ok(true)
+                );
             }
         }
     }
 
-    /// Trace: FR-382-AC-1
     #[test]
+    #[trace("FR-382-AC-1")]
     fn retained_decimal_fields_decide_equality_without_changing_borrowed_inputs() {
         let expected = decimal(
             Integer::from(-7_i64),
@@ -703,7 +607,10 @@ mod tests {
         let expected_before = expected.clone();
         let same_before = same.clone();
         let cancel = Cancel::new();
-        assert_eq!(expected.try_eq_bounded(&same, 3, &cancel), Ok(true));
+        assert_eq!(
+            expected.try_eq_bounded(&same, &test_bounds(3, &cancel)),
+            Ok(true)
+        );
         for actual in [
             decimal(
                 Integer::from(-6_i64),
@@ -735,14 +642,17 @@ mod tests {
             ),
         ] {
             let actual_before = actual.clone();
-            assert_eq!(expected.try_eq_bounded(&actual, 3, &cancel), Ok(false));
+            assert_eq!(
+                expected.try_eq_bounded(&actual, &test_bounds(3, &cancel)),
+                Ok(false)
+            );
             assert_eq!(actual, actual_before);
         }
         for rounding in RoundingMode::ALL {
             let actual = decimal(Integer::from(-7_i64), Integer::from(7_i64), 1, 2, rounding);
             let actual_before = actual.clone();
             assert_eq!(
-                expected.try_eq_bounded(&actual, 3, &cancel),
+                expected.try_eq_bounded(&actual, &test_bounds(3, &cancel)),
                 Ok(rounding == RoundingMode::Exact)
             );
             assert_eq!(actual, actual_before);
@@ -751,74 +661,47 @@ mod tests {
         assert_eq!(same, same_before);
     }
 
-    /// Trace: FR-382-AC-2
     #[test]
+    #[trace("FR-382-AC-2")]
     fn decimal_endpoints_accept_exact_b_and_report_first_one_over_b() {
         let cancel = Cancel::new();
+        let bounds = test_bounds(8, &cancel);
         let exact = Integer::one().shifted_left(7);
         let over = Integer::one().shifted_left(8);
+        let larger = Integer::one().shifted_left(9);
         let baseline = decimal(exact.neg(), exact.clone(), 0, 2, RoundingMode::Exact);
         assert_eq!(
-            baseline.try_eq_bounded(&baseline.clone(), 8, &cancel),
+            baseline.try_eq_bounded(&baseline.clone(), &bounds),
             Ok(true)
         );
-        for (expected, actual, position) in [
-            (
-                decimal(over.neg(), exact.clone(), 0, 2, RoundingMode::Exact),
-                baseline.clone(),
-                NumericTypeEndpoint::DecimalExpectedLower,
-            ),
-            (
-                decimal(exact.neg(), over.clone(), 0, 2, RoundingMode::Exact),
-                baseline.clone(),
-                NumericTypeEndpoint::DecimalExpectedUpper,
-            ),
-            (
-                baseline.clone(),
-                decimal(over.neg(), exact.clone(), 0, 2, RoundingMode::Exact),
-                NumericTypeEndpoint::DecimalActualLower,
-            ),
-            (
-                baseline.clone(),
-                decimal(exact.neg(), over.clone(), 0, 2, RoundingMode::Exact),
-                NumericTypeEndpoint::DecimalActualUpper,
-            ),
+        for variant in [
+            decimal(over.neg(), exact.clone(), 0, 2, RoundingMode::Exact),
+            decimal(exact.neg(), over.clone(), 0, 2, RoundingMode::Exact),
         ] {
             assert_eq!(
-                expected.try_eq_bounded(&actual, 8, &cancel),
-                Err(NumericTypeEqualityFailure::UnsupportedSize {
-                    position,
-                    measured_bits: 9,
-                    limit_bits: 8,
-                })
+                variant.try_eq_bounded(&variant, &test_bounds(9, &cancel)),
+                Ok(true)
+            );
+            assert_eq!(
+                variant.try_eq_bounded(&baseline, &bounds),
+                Err(size_stop(8, 9))
+            );
+            assert_eq!(
+                baseline.try_eq_bounded(&variant, &bounds),
+                Err(size_stop(8, 9))
             );
         }
-        let double_over = decimal(over.neg(), over.clone(), 0, 2, RoundingMode::Exact);
+        let both = decimal(over.neg(), larger.clone(), 0, 2, RoundingMode::Exact);
+        let later = decimal(larger.neg(), larger, 0, 3, RoundingMode::NearestEven);
+        assert_eq!(both.try_eq_bounded(&later, &bounds), Err(size_stop(8, 9)));
         assert_eq!(
-            double_over.try_eq_bounded(&double_over, 8, &cancel),
-            Err(NumericTypeEqualityFailure::UnsupportedSize {
-                position: NumericTypeEndpoint::DecimalExpectedLower,
-                measured_bits: 9,
-                limit_bits: 8,
-            })
+            baseline.try_eq_bounded(&both, &bounds),
+            Err(size_stop(8, 9))
         );
-        let expected_upper_over = decimal(exact.neg(), over.clone(), 0, 2, RoundingMode::Exact);
-        let actual_lower_over = decimal(over.neg(), exact.clone(), 0, 2, RoundingMode::Exact);
+        let expected_upper = decimal(exact.neg(), over.clone(), 0, 2, RoundingMode::Exact);
         assert_eq!(
-            expected_upper_over.try_eq_bounded(&actual_lower_over, 8, &cancel),
-            Err(NumericTypeEqualityFailure::UnsupportedSize {
-                position: NumericTypeEndpoint::DecimalExpectedUpper,
-                measured_bits: 9,
-                limit_bits: 8,
-            })
-        );
-        assert_eq!(
-            baseline.try_eq_bounded(&double_over, 8, &cancel),
-            Err(NumericTypeEqualityFailure::UnsupportedSize {
-                position: NumericTypeEndpoint::DecimalActualLower,
-                measured_bits: 9,
-                limit_bits: 8,
-            })
+            expected_upper.try_eq_bounded(&later, &bounds),
+            Err(size_stop(8, 9))
         );
         let actual_over = decimal(exact.neg(), over, 0, 3, RoundingMode::NearestEven);
         let small_expected = decimal(
@@ -829,27 +712,22 @@ mod tests {
             RoundingMode::Exact,
         );
         assert_eq!(
-            small_expected.try_eq_bounded(&actual_over, 8, &cancel),
-            Err(NumericTypeEqualityFailure::UnsupportedSize {
-                position: NumericTypeEndpoint::DecimalActualUpper,
-                measured_bits: 9,
-                limit_bits: 8,
-            })
+            small_expected.try_eq_bounded(&actual_over, &bounds),
+            Err(size_stop(8, 9))
         );
         let zero = decimal(Integer::zero(), Integer::zero(), 0, 0, RoundingMode::Exact);
-        assert_eq!(zero.try_eq_bounded(&zero, 1, &cancel), Ok(true));
         assert_eq!(
-            zero.try_eq_bounded(&zero, 0, &cancel),
-            Err(NumericTypeEqualityFailure::UnsupportedSize {
-                position: NumericTypeEndpoint::DecimalExpectedLower,
-                measured_bits: 1,
-                limit_bits: 0,
-            })
+            zero.try_eq_bounded(&zero, &test_bounds(1, &cancel)),
+            Ok(true)
+        );
+        assert_eq!(
+            zero.try_eq_bounded(&zero, &test_bounds(0, &cancel)),
+            Err(size_stop(0, 1))
         );
     }
 
-    /// Trace: FR-382-AC-3
     #[test]
+    #[trace("FR-382-AC-3")]
     fn decimal_borrowed_limb_work_and_storage_stay_bounded() {
         for bits in [32_u64, 33, 128, 129, 257] {
             let value = Integer::one().shifted_left(bits - 1).add(&Integer::one());
@@ -859,7 +737,7 @@ mod tests {
             let steps = Steps::default();
             let allocation = allocation_counter::measure(|| {
                 assert_eq!(
-                    decimal_equal(&expected, &actual, bits, &cancel, &steps),
+                    decimal_equal(&expected, &actual, &test_bounds(bits, &cancel), &steps),
                     Ok(true)
                 );
             });
@@ -875,15 +753,15 @@ mod tests {
             );
             let steps = Steps::default();
             assert_eq!(
-                decimal_equal(&expected, &late, bits, &cancel, &steps),
+                decimal_equal(&expected, &late, &test_bounds(bits, &cancel), &steps),
                 Ok(false)
             );
             assert_eq!(steps.0.get(), 2 * bits.div_ceil(32));
         }
     }
 
-    /// Trace: FR-382-AC-4
     #[test]
+    #[trace("FR-382-AC-4")]
     fn decimal_original_cancel_preempts_size_and_late_comparison() {
         let value = Integer::one().shifted_left(256).add(&Integer::one());
         let expected = decimal(value.neg(), value, 0, 2, RoundingMode::Exact);
@@ -891,12 +769,12 @@ mod tests {
             let cancelled = Cancel::new();
             cancelled.cancel(cause);
             assert_eq!(
-                expected.try_eq_bounded(&expected, 0, &cancelled),
-                Err(NumericTypeEqualityFailure::Cancelled(cause))
+                expected.try_eq_bounded(&expected, &test_bounds(0, &cancelled)),
+                Err(Stop::Cancelled { cause })
             );
             assert_eq!(
-                expected.try_eq_bounded(&expected, 257, &cancelled),
-                Err(NumericTypeEqualityFailure::Cancelled(cause))
+                expected.try_eq_bounded(&expected, &test_bounds(257, &cancelled)),
+                Err(Stop::Cancelled { cause })
             );
             assert_eq!(cancelled.tripped(), Some(cause));
 
@@ -909,14 +787,14 @@ mod tests {
                     cause,
                 };
                 assert_eq!(
-                    decimal_equal(&expected, &expected, 257, &cancel, &observer),
-                    Err(NumericTypeEqualityFailure::Cancelled(cause))
+                    decimal_equal(&expected, &expected, &test_bounds(257, &cancel), &observer),
+                    Err(Stop::Cancelled { cause })
                 );
                 assert_eq!(observer.steps.0.get(), at);
                 assert_eq!(cancel.tripped(), Some(cause));
             }
             assert_eq!(
-                expected.try_eq_bounded(&expected, 257, &Cancel::new()),
+                expected.try_eq_bounded(&expected, &test_bounds(257, &Cancel::new())),
                 Ok(true)
             );
         }

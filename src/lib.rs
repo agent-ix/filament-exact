@@ -252,17 +252,14 @@ pub use node::{
     is_identifier, Identifier, InvalidIdentifier, InvalidNodeKey, NodeKey, NodeKeySegments,
     NodeKeyView, NodePathIter, PathSegment, PathSegmentView, MAX_NODE_ORDINAL,
 };
-pub(crate) use node_rank::{
-    with_node_ranks, RankError, RankRequest, RankReservation, RankedNode, RankedSegment,
-};
-pub use node_rank::{NodeRankTable, NodeRanks, Rank};
+pub(crate) use node_rank::{with_node_ranks, RankError, RankRequest, RankReservation};
+pub use node_rank::{NodeRankTable, NodeRanks, Rank, RankedNode, RankedSegment};
 pub use numeric::{
     evaluate_boolean, evaluate_integer_arithmetic, evaluate_rational_arithmetic,
     finish_rational_arithmetic, order_numbers, ArithmeticOperator, BooleanConnective,
     IntegerArithmetic, OrderedOperands, OrderingOperator, RationalArithmetic,
 };
 pub use numeric_membership::{NumericMembershipFailure, NumericMembershipOperand};
-pub use numeric_type_equality::{NumericTypeEndpoint, NumericTypeEqualityFailure};
 pub use outcome::{
     BoundViolation, CheckedInvariantCause, InexactTarget, Outcome, Refusal, Undefined,
 };

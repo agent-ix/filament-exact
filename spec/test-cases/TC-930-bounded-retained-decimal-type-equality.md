@@ -22,9 +22,8 @@ Construct valid retained types before observing the helper.
    derive equality from retained fields and check both borrowed inputs are
    unchanged.
 2. For each of four endpoint positions, construct valid types with that
-   endpoint exactly `B` bits and then `B+1` bits. Assert the typed position,
-   measured bits and limit, including a small expected type with oversized
-   actual endpoints, two oversized endpoints in different positions, and
+   endpoint exactly `B` bits and then `B+1` bits. Assert direct `Stop::ValueLimit` with `IntegerBits`, bound B and exact needed bits, including a small expected type with oversized
+   actual endpoints, two oversized endpoints with distinct bit lengths in different positions, and
    unlike scales that must not hide an oversized endpoint. With `B = 0`,
    assert an all-zero type refuses at expected lower with measured one bit.
 3. Observe production limb-pair steps on equal and late-unequal types at
