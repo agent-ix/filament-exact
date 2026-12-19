@@ -380,3 +380,17 @@ fn normalization_workspace_exact_fit_one_over_and_internal_cancel() {
         Err(NormalizeRefusal::ExceedsCapacity)
     );
 }
+
+#[test]
+#[trace("FR-418-AC-31")]
+fn cancellation_inside_the_byte_loop_stops_compare_bytes() {
+    let left = vec![b'a'; 2048];
+    let right = left.clone();
+    let (bounds, _slot) = cancelling(16, CancelCause::Deadline);
+    assert_eq!(
+        filament_exact::compare_bytes(&left, &right, &bounds, &storage()),
+        Err(Stop::Cancelled {
+            cause: CancelCause::Deadline
+        })
+    );
+}
