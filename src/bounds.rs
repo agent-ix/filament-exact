@@ -264,7 +264,7 @@ impl Bounds {
     }
 
     /// Check a known exact size or decisive lower bound.
-    #[implements("FR-359-AC-4")]
+    #[implements("FR-359-AC-4", "FR-412-AC-1")]
     pub(crate) fn check_needed(&self, kind: LimitKind, needed: Needed) -> Result<(), Stop> {
         let bound = match kind {
             LimitKind::IntegerBits => self.limits.integer_bits,

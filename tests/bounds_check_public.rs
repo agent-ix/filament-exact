@@ -46,7 +46,7 @@ fn exact_fit_is_admitted_and_one_over_is_a_value_limit_stop() {
 }
 
 #[test]
-#[trace("FR-359-AC-1")]
+#[trace("FR-412-AC-1")]
 fn session_limit_kind_is_refused_without_panicking() {
     assert_eq!(
         bounds().check(LimitKind::LiveOccurrences, 1),
