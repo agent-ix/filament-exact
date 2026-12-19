@@ -9,6 +9,8 @@ relationships:
 ---
 # TC-924: Check equality of composite values across declarations
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Verify [FR-376](../functional/FR-376-composite-equality-across-declarations.md) through the public kernel equality paths: `plan_equality`, `planned_equality`, `planned_equality_with_plan` and `member_equal`. Build values with `from_admitted_slots`, `OptionValue::from_admitted` and `collection::from_admitted`, so no declaration registry is involved.

@@ -13,6 +13,8 @@ relationships:
 ---
 # FR-395: A bounded quantity result refuses with its exact target
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 The kernel SHALL check the already converted exact magnitude against a bounded quantity result type and return a typed refusal if it is outside the inclusive interval. QSpec FR-322-AC-384 and BQ-09 own the checked-package conversion and diagnostic location. The caller owns unit conversion, the FR-154 unit identity spelling and the `/body/result_type` locus; the kernel owns exact membership and the target facts carried by its refusal.

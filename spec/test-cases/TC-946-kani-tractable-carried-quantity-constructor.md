@@ -9,6 +9,8 @@ relationships:
 ---
 # TC-946: The carried-quantity constructor matches the owner route and verifies without allocation
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Verify FR-398-AC-1 through FR-398-AC-11 through the public kernel API, the host differential, the Kani proofs and the recorded fit measurement. Every mutant below is a real buildable variant of the constructor in a scratch copy of the shared body. Each names the input, or the inspection, that fails it; a mutant that no input and no inspection distinguishes from the unmutated constructor is not admitted. What has and has not run is stated under Status.

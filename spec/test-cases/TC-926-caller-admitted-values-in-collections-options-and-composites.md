@@ -9,6 +9,8 @@ relationships:
 ---
 # TC-926: Check caller-admitted values in collections, Options and composites
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Verify [FR-378](../functional/FR-378-caller-admitted-values-in-collections-options-and-composites.md) through `form`, `form_grouped`, `OptionValue::from_admitted`, `from_admitted_slots` and `retain_composite`, and through the exact paths that stay exact. Reuse the fixtures of [TC-924](./TC-924-composite-equality-across-declarations.md) (`p100`, `c100`, `P = [1; 32]`, `C = [2; 32]`). The collection types have element type `Composite(P)` and no cardinality bound. The meter is a test meter with a recorded charge log. A record declaration `R = [5; 32]` has one field of declared type `Composite(P)`.

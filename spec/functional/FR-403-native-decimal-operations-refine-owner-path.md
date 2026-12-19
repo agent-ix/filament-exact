@@ -23,6 +23,8 @@ relationships:
 ---
 # FR-403: Native Decimal operations refine the owner's metered Decimal path
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Where a caller selects the native Decimal API over the carried Decimals of [FR-402](./FR-402-kani-tractable-native-decimal-carrier.md), the kernel SHALL evaluate the six Decimal operations and the four ordering comparisons with fixed-width native arithmetic, returning the typed outcome, the retained representation, the loss record and the ordered Meter charges that the owner's `evaluate_decimal` and `order_numbers` return for the same operands and target. The native API is a production facility available under ordinary builds, in the manner of [FR-384](./FR-384-admitted-native-integer-refinement.md). It is not a verification-only implementation and it does not replace the owner's arbitrary-precision path, which is unchanged.

@@ -9,6 +9,8 @@ relationships:
 ---
 # TC-927: Check the kernel union carrier
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Verify [FR-379](../functional/FR-379-carry-a-union-member-and-its-positional-payload-as-a-kernel-value.md) through the public kernel: `UnionMember::from_admitted`, `union`, `evaluate_union`, `UnionValue::from_admitted`, `plan_equality`, `planned_equality`, `compare_keys`, `form`, `form_grouped`, `form_collection` and `OptionValue::present`. Member identities are caller-admitted; the kernel mints and validates none.

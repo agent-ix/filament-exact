@@ -8,6 +8,8 @@ relationships:
 ---
 # TC-911: Decimal ordering values, retained charges and analytic refusal
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Verify [FR-363](../functional/FR-363-metered-decimal-ordering.md), AC-1 through AC-7, through `order_numbers` with decimal operands.

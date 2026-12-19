@@ -15,6 +15,8 @@ relationships:
 ---
 # FR-378: Collections, Options and composites hold values the caller admitted by conformance
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Where a caller has admitted a composite element, payload or slot by conformance with knowledge the kernel does not hold (which declaration conforms to which), the `filament-exact` kernel SHALL store that value unchanged when the caller builds a collection with `form` or `form_grouped`, an `Option` with `OptionValue::from_admitted`, or a composite with `from_admitted_slots`.

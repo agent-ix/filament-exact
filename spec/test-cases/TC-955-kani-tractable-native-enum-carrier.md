@@ -9,6 +9,8 @@ relationships:
 ---
 # TC-955: The native enum carrier matches the owner's compare_enum and verifies
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Verify FR-407-AC-1 through FR-407-AC-9 through the public kernel API, a literal-charge test, the owner differential and the recorded Kani measurement. The differential lives in filament-semantic-value's `tests/` under its own QSV ticket; filament-exact cannot depend on it. Each mutant names the input or inspection that fails it.

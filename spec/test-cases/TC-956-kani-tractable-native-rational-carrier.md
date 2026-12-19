@@ -9,6 +9,8 @@ relationships:
 ---
 # TC-956: The native Rational carrier matches the owner route and verifies
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Verify FR-408-AC-1 through FR-408-AC-15 through the public kernel API, a literal-charge test, the owner differential, the recorded Kani measurement and the recorded Verus run. The differential lives in filament-exact's `tests/`, because the owner route (`Rational`, `evaluate_rational_arithmetic`, `order_numbers`, `planned_equality`) is in the same crate. Each mutant names the input or inspection that fails it.

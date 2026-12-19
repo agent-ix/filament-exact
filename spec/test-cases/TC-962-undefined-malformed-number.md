@@ -9,6 +9,8 @@ relationships:
 ---
 # TC-962: Undefined::MalformedNumber carries the FSpec reason malformed-number
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Verify FR-414-AC-1 through FR-414-AC-3: the public unit variant `Undefined::MalformedNumber`, its distinctness from every other undefined reason, the outcome it forms, and by inspection that it has no payload and no string spelling, and that one variant covers every text that is not a number.

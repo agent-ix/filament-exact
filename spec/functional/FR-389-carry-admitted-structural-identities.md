@@ -15,6 +15,8 @@ relationships:
 ---
 # FR-389: Carry admitted structural identities without digest constructors
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 When the caller supplies an admitted semantic identity, the `filament-exact` kernel SHALL carry its structural components through the matching typed identity constructor, compare them by that identity's componentwise rule, and preserve the existing value admission, equality, key ordering and refusal behavior of [FR-088](./FR-088-enum-and-unit-identity-in-the-kernel.md), [FR-089](./FR-089-kernel-refuses-a-population-pair.md), [FR-377](./FR-377-composite-canonical-key-across-declarations.md) and [FR-379](./FR-379-carry-a-union-member-and-its-positional-payload-as-a-kernel-value.md). No kernel identity constructor accepts a digest or checks an identity preimage. The caller, not the kernel, joins an identity to an admitted package, declaration, model selection or population binding.

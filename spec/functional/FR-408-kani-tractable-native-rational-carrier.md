@@ -19,6 +19,8 @@ relationships:
 ---
 # FR-408: A Kani-tractable native Rational carrier and add, subtract, multiply, compare and equality refining the owner path
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 The kernel SHALL provide a native Rational carrier, a small `Copy` canonical fraction of two signed 128-bit integers with no heap type, and native `add`, `subtract`, `multiply`, ordering comparison and equality over two such carriers that refine the owner's arithmetic, ordering and equality path (Behavior 1 to 20).

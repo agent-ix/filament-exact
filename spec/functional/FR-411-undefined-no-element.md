@@ -11,6 +11,8 @@ relationships:
 ---
 # FR-411: The kernel carries the undefined reason no-element as Undefined::NoElement
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 The `filament-exact` kernel SHALL provide `Undefined::NoElement`, the exact carrier of the FSpec undefined reason `no-element`: an index read `c[i]` whose index obligation is unmet, so the element it names does not exist (QSpec FR-144 "Indexing"). It is the value an evaluator returns as `Outcome::Undefined(Undefined::NoElement)` for such a read, so the reason has one typed spelling from the evaluator to FSL's outcome writer.

@@ -10,6 +10,8 @@ relationships:
 ---
 # FR-361: The kernel admits size charges before large exact work
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 When a size charge for integer or rational arithmetic, integer division or modulus, or decimal scale expansion, arithmetic or result retention is denied, the `filament-exact` kernel SHALL return `Incomplete` at that point before requesting an allocation as large as the value being bounded.

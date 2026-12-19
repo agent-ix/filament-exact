@@ -15,6 +15,8 @@ relationships:
 ---
 # FR-401: Normalize text on the Kani proof path without allocation or iterator loops
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 When the Kani text carrier ([FR-404](./FR-404-kani-tractable-native-text-carrier.md)) needs the retained sequence of a payload under `nfc`, `nfd`, `nfkc` or `nfkd`, the kernel SHALL provide a normalization over fixed-capacity buffers whose scalars, order and count equal those of the shipped `NormalizationForm::apply`. The shipped `apply` streams through `unicode-normalization` iterators and `prepare` collects into `String`s, which the IR-1436 design review (D4) bans from a Kani carrier. Contract Codegen (CG FR-052, prerequisite P4, ticket IR-1501) gates every normalizing-profile criterion on this requirement, and without it those profiles are `unsupported`.

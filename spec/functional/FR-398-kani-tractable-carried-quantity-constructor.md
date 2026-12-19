@@ -23,6 +23,8 @@ relationships:
 ---
 # FR-398: A Kani-tractable carried-quantity constructor from physical bindings
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 The kernel SHALL provide a carried-quantity constructor that builds a carried quantity of a `CarriedQuantityType` from the physical bindings of that type's carrier (Behavior 1 to 4).

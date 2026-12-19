@@ -9,6 +9,8 @@ relationships:
 ---
 # TC-965: Reserved text payload construction and admission
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Verify FR-417-AC-1 through FR-417-AC-4 through the public `TextPayload` and

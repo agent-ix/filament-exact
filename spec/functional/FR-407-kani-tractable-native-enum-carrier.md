@@ -17,6 +17,8 @@ relationships:
 ---
 # FR-407: A Kani-tractable native enum carrier and a compare_enum replacement
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 The kernel SHALL provide a native enum carrier, a small `Copy` value holding a member's rank, its declaration's member count and ordered flag, and an opaque declaration tag, with no `NodeKey`, `Arc`, `String`, `Box` or other heap type, and a replacement of the owner's `compare_enum` over two such carriers (Behavior 1 to 10).

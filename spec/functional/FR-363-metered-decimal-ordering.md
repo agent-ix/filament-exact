@@ -10,6 +10,8 @@ relationships:
 ---
 # FR-363: Decimal ordering compares values and charges retained representations
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 When `order_numbers` receives two decimal operands, the `filament-exact` kernel SHALL compare their exact mathematical values and charge the retained operand representations before exposing the Boolean result.

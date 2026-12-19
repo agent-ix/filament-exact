@@ -21,6 +21,8 @@ relationships:
 ---
 # FR-404: A Kani-tractable native Text carrier with fixed capacity and a host-callable compare_text replacement
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 The kernel SHALL provide a native Text carrier, a fixed-capacity value that holds a payload of at most C bytes, with no allocation and no drop glue, and a proof-path replacement of `compare_text` over two such carriers. The carrier is the representation on which [FR-399](./FR-399-non-metered-text-constructor-from-admitted-parts.md)'s proof-path constructor and [FR-401](./FR-401-loop-free-proof-path-text-normalization.md)'s normalization operate, and the operand of the Contract CodeGen text row (CG FR-052). No other requirement owns the carrier itself: FR-399 and FR-401 defer its capacity C, its refusal of an oversize payload and its memory evidence to this one. This requirement owns them, and states none of the behavior of FR-399, FR-400 or FR-401 again.

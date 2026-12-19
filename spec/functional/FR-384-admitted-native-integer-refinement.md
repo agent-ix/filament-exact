@@ -12,6 +12,8 @@ relationships:
 ---
 # FR-384: Admitted native integer evaluation refines arbitrary precision
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Where a caller selects the additive admitted native integer API, the kernel SHALL evaluate only certified finite integer operations and preserve the mathematical result, real Meter accounting and refusal semantics of its arbitrary-precision API.

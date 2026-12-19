@@ -13,6 +13,8 @@ relationships:
 ---
 # FR-397: Native integer division, i64-wide multiply, Integer and Boolean equality and charge schedule entries charge identically to the Integer path
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 When a generated-code consumer evaluates an operation on native operands (FR-384) that its checked bounds prove fits a machine word, the exact kernel SHALL expose a native entry for division, modulus, an i64-wide multiply, Integer equality and Boolean equality, and a charge-only entry, so that the consumer can skip the arbitrary-precision call and still produce the value, the refusal and the Meter charge sequence of the existing `Integer` path. FSL FR-562 (AC-2, AC-3, AC-4) is the consuming requirement. This requirement adds no new charge point, amount or refusal type.

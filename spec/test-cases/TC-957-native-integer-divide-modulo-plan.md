@@ -9,6 +9,8 @@ relationships:
 ---
 # TC-957: The native integer Divide and Modulo plan matches divide and modulo and settles each Kani harness
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Verify FR-409-AC-1 through FR-409-AC-12. The procedure runs the plan path beside `divide` and `modulo` over `Integer` and beside the plan-free evaluators, inspects the harness and plan source, and records the Kani probe, the verdicts and the peaks. Each mutant below is a buildable variant of the named site in a scratch copy. Each names the input that fails it and the step at which it fails, and a mutant that no input distinguishes is not admitted. A timeout, memory exhaustion, missing cover or missing run is inconclusive and never a pass.

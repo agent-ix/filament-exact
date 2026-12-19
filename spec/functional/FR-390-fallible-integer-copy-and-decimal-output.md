@@ -9,6 +9,8 @@ relationships:
 ---
 # FR-390: Copy and render arbitrary-precision integers with typed allocation refusal
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 When a consumer copies an admitted `Integer` or an exact composite value that owns it, learns what that copy will reserve, or renders its decimal spelling for a bounded identity preimage, the exact kernel SHALL expose fallible operations that preserve the stored value and distinguish a failed storage reservation from a byte-limit refusal. The consumer remains responsible for its enclosing identity's admission, ordering, encoding and total byte limit.

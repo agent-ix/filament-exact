@@ -11,6 +11,8 @@ relationships:
 ---
 # FR-396: Charge integer operation storage to a caller reservation
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 When a consumer parses a signed decimal integer or performs arithmetic on admitted `Integer` values under a memory budget, the exact kernel SHALL expose a variant of each operation that asks a caller `Reservation` for the full size of every limb block before requesting it from the allocator, and that returns the denial with no partial value. The consumer owns the budget, its locus and the refusal it reports; the kernel owns the amounts asked and their order. IR FR-038 ("Owner prerequisites of the budget-charged read") is the consuming requirement.

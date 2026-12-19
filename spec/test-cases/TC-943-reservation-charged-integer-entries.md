@@ -9,6 +9,8 @@ relationships:
 ---
 # TC-943: Reservation-charged integer parse and arithmetic
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Verify FR-396-AC-1 through FR-396-AC-11 through the public `Integer` API with a recording reservation and an allocation counter. Prepare operands, the independent `num-bigint` oracle and both large storage forms outside each measurement window.

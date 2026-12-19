@@ -9,6 +9,8 @@ relationships:
 ---
 # TC-948: Payload-byte bound per text profile
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Verify FR-400-AC-1 through FR-400-AC-6 through `TextProfile::payload_scalar_ratio`, `TextProfile::payload_byte_bound`, `NormalizationForm::apply` and `admit_text`. The enumeration builds its one-scalar strings once, outside the assertions, and runs under the default `cargo test` profile (about 1.1 million short normalizations per form).

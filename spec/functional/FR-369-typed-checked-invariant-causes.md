@@ -16,6 +16,8 @@ relationships:
 ---
 # FR-369: Carry the precise cause of a checked-invariant failure
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 The shared cause carrier and kernel producers are owned here. The producer controls formerly FR-369-AC-3/4, AC-7 and AC-9 are allocated without weakening their text to [RT FR-278](ix://agent-ix/filament-contract-runtime/FR-278), [CG FR-042](ix://agent-ix/filament-contract-codegen/FR-042) and [QSV FR-122](ix://agent-ix/filament-semantic-value/FR-122), respectively. Their tests remain PLANNED at those owners.
 
 ## Description

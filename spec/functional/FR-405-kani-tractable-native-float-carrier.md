@@ -19,6 +19,8 @@ relationships:
 ---
 # FR-405: A Kani-tractable native IEEE float carrier and operations refining the owner's float path
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 The kernel SHALL provide a native IEEE float carrier and native operations over it: a fixed-width, integer-only reimplementation of `evaluate_ieee` and `compare_ieee` (`src/ieee.rs`, the owners of IEEE arithmetic, flags and charges) that uses no arbitrary-precision integer, no `Integer`, no `Rational` and no allocation, so that a generated Kani proof can draw operand bit patterns symbolically and reach a result without arbitrary-precision work (Behavior 1 to 22).

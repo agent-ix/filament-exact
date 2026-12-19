@@ -8,6 +8,8 @@ relationships:
 ---
 # TC-932: Report one kernel equality plan and only admitted pair charges
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Direct kernel controls for FR-375-AC-9 and AC-10. RT TC-203 owns checked-evaluator controls.

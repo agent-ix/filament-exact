@@ -10,6 +10,8 @@ relationships:
 ---
 # TC-919: Bounded integer execution preserves the mathematical kernel contract
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 This planned case checks [FR-371](../functional/FR-371-bounded-integer-representation-refinement.md) at real kernel entry points. It separates exact semantic refinement, implementation resource observations and genuine consumer proof qualification. This document does not execute or replace consumer-owned CG TC025/TC027.

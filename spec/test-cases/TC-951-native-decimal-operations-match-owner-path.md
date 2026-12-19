@@ -9,6 +9,8 @@ relationships:
 ---
 # TC-951: Native Decimal operations match the owner's metered path
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Verify FR-403-AC-1 through FR-403-AC-14 by running the native operations beside the owner's `evaluate_decimal` and `order_numbers`, each under a `Meter` with the same limits. Verify FR-403-AC-15 and FR-403-AC-16 by running the Verus proofs and their mutants (steps 12 and 13), and FR-403-AC-17 and FR-403-AC-18 by inspecting FR-403 (steps 14 and 15). Each mutant below is a buildable variant of the named site in a scratch copy and names the input, or the inspection, that fails it and the step at which it fails; a mutant that no input and no inspection distinguishes from the unmutated body is not admitted. The host steps have run (see Status); the CG measurement has not, and no Kani harness remains.

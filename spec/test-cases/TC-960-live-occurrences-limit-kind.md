@@ -9,6 +9,8 @@ relationships:
 ---
 # TC-960: LimitKind::LiveOccurrences is named live_occurrences and stays outside LimitKind::ALL
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Verify FR-412-AC-1 through FR-412-AC-4: the name, order and cumulativity of `LimitKind::LiveOccurrences`, its absence from `LimitKind::ALL` and from the `from_code` reader, that no charge vector or meter carries it, and that a caller builds the session's `Incomplete` record with it.

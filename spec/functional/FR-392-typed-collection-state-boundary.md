@@ -13,6 +13,8 @@ relationships:
 ---
 # FR-392: Typed collection state construction and poststate inspection
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 When a caller supplies a collection-valued subject state, `filament-exact` SHALL construct and inspect it through the single `Value::Collection` representation carrying `CollectionType`. This boundary does not define a generated subject function signature or claim that a code generator uses it.

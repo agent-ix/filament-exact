@@ -9,6 +9,8 @@ relationships:
 ---
 # TC-950: The native Decimal carrier matches the owner route and verifies without allocation
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Verify FR-402-AC-1 through FR-402-AC-15 through the public kernel API, the host differential and the recorded measurement. Every mutant below is a real buildable variant of the shared body in a scratch copy. Each names the input, or the inspection, that fails it; a mutant that no input and no inspection distinguishes from the unmutated body is not admitted. Steps 1 to 4 run on the host; see Status for what has and has not run.

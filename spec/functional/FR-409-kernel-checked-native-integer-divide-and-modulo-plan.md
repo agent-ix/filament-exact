@@ -21,6 +21,8 @@ relationships:
 ---
 # FR-409: A kernel-checked native integer Divide and Modulo plan with measured Kani verdicts
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 The kernel SHALL extend the checked native integer plan of [FR-384](./FR-384-admitted-native-integer-refinement.md) with a `Divide` operation per `DivisionProfile` and a `Modulo` operation, so that a consumer can admit native division operands through `NativeIntegerPlan::new` and `NativeIntegerPlan::admit` and evaluate the admitted operation with the value, refusals and Meter charges of the exact `divide` and `modulo` (Behavior 1 to 12). Each Kani harness over the plan SHALL settle as an executed VERIFIED verdict or as a measured not-tractable row (Behavior 13 to 20).

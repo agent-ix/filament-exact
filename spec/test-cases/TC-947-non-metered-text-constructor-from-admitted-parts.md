@@ -9,6 +9,8 @@ relationships:
 ---
 # TC-947: Non-metered Text constructor from admitted parts
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Verify FR-399-AC-1 through FR-399-AC-7 through the public `filament_exact` API: `Text::from_admitted`, `admit_text`, `compare_text`, `NormalizationForm::apply` and `TextType::admits`. Operands, retained sequences and the counting allocator are prepared outside each measurement window.

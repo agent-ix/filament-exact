@@ -17,6 +17,8 @@ relationships:
 ---
 # FR-399: Construct an owner Text from already-admitted parts without a Meter
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 When a consumer requests a `Text` from a `TextPayload`, the retained sequence of that payload under a `TextType` and that type, the kernel SHALL return a `Text` from those parts without a `Meter`, a charge or a clone. The constructor refuses parts that `admit_text` would not have produced. The only public way to obtain a `Text` today is the metered `admit_text`, so a consumer that builds an operand as setup (a Kani harness drawing a symbolic operand, ticket IR-1499) pays an admission per operand. This requirement is prerequisite P2 of the Contract Codegen text row (CG FR-052). It is not a way to skip validation: the constructor decides what `admit_text` decides about the retained sequence and the declared bounds, and it spends nothing.

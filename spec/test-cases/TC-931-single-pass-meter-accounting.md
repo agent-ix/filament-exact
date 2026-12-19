@@ -8,6 +8,8 @@ relationships:
 ---
 # TC-931: Request-proportional meter accounting and bounded integer-arithmetic proof
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Verify FR-359-AC-8, AC-11 and AC-12 (delivered), AC-9 (IR-844 standalone proof and mutation controls, with the IR-810 persistent gate), AC-21 and AC-22, and record the permanently external AC-10 receipt. Kernel accounting and its Kani obligation belong to filament-exact. The five unchanged CG scalar tests are a separate consumer-owned IR-705/IR-17 acceptance receipt, not kernel test cases.

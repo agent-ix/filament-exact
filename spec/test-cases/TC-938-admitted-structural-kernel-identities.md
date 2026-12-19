@@ -9,6 +9,8 @@ relationships:
 ---
 # TC-938: Admitted structural identities replace kernel digest constructors
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 Verify [FR-389](../functional/FR-389-carry-admitted-structural-identities.md) through the public exact API with caller-authored structural identities. Use the authoritative QSpec identity contracts and selected producer outputs for the final admitted-component cases; this repository stores no copy of another repository's schema or vector.

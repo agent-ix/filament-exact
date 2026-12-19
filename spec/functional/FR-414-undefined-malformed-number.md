@@ -9,6 +9,8 @@ relationships:
 ---
 # FR-414: The kernel carries the undefined reason malformed-number as Undefined::MalformedNumber
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 The `filament-exact` kernel SHALL provide `Undefined::MalformedNumber`, the exact carrier of the FSpec undefined reason `malformed-number`: a text-to-number `convert<T>(e)` whose operand is not a number in the production of `T`'s kind, the empty text included (FSpec FR-478 "Number grammar"). It is the value an evaluator returns as `Outcome::Undefined(Undefined::MalformedNumber)` for such a conversion, so the reason has one typed spelling from the evaluator to FSL's outcome writer.

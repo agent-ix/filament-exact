@@ -13,6 +13,8 @@ relationships:
 ---
 # FR-413: Node key text and JSON wire form
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 The `filament-exact` kernel SHALL provide the module `filament_exact::node_wire`, behind the optional cargo feature `json`, which converts a structural `NodeKey` to and from its JSON object form `{"package": string, "path": [string | node-identity object, ...], "ordinal": u64}` and to and from the compact JSON text of that object. The module is the one shared codec for the form, and it is `no_std` plus `alloc`. Every conversion walks nested path segments with an explicit stack and reserves its own storage fallibly, so nesting depth is bounded only by memory and no input makes it recurse or abort on allocation failure.

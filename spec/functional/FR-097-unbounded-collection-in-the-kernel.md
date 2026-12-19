@@ -6,6 +6,8 @@ relationships: []
 ---
 # FR-097: Collection cardinality bounds and unbounded construction
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 The `filament-exact` kernel SHALL treat a collection type with no bound as unbounded: its construction never refuses for cardinality, still charges `collection.bound`, and stops only when the caller's meter runs out. The kernel SHALL expose the pure count check as `pub fn violation(self, count: u64) -> Option<BoundViolation>` as an inherent method of `CardinalityBound` for callers that form their own collection values. The checker's typing of `map`, `flatMap`, `filter` and `flatten` over an unbounded source keeps the id `FR-097` in the repository that owns it.
