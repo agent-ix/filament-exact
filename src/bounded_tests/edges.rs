@@ -1568,3 +1568,36 @@ fn bounded_canonical_identity_render_matches_host_fixture() {
     );
     assert_eq!(owner.live(), 0);
 }
+
+#[test]
+#[trace("FR-390-AC-2", "FR-390-AC-3", "FR-390-AC-5", "TC-945")]
+fn bounded_decimal_output_owns_exact_spelling_and_separate_byte_limit() {
+    let owner = storage();
+    let literal = "-1234567890123456789012345678901234567890123456789";
+    let number = Integer::parse_canonical(literal, &bounded(limits()), &owner).unwrap();
+    let output_owner = storage();
+    let exact = bounded(ValueLimits {
+        text_input_bytes: literal.len() as u64,
+        ..limits()
+    });
+    let rendered = number.to_decimal_text(&exact, &output_owner).unwrap();
+    assert_eq!(rendered.as_str(), literal);
+    assert!(output_owner.live() >= literal.len() as u64);
+    drop(rendered);
+    assert_eq!(output_owner.live(), 0);
+    let tight = bounded(ValueLimits {
+        text_input_bytes: literal.len() as u64 - 1,
+        ..limits()
+    });
+    assert_eq!(
+        number.to_decimal_text(&tight, &output_owner).unwrap_err(),
+        Stop::ValueLimit {
+            limit: LimitKind::TextInputBytes,
+            bound: literal.len() as u64 - 1,
+            needed: Needed::Exact(literal.len() as u64)
+        }
+    );
+    assert_eq!(output_owner.live(), 0);
+    drop(number);
+    assert_eq!(owner.live(), 0);
+}
