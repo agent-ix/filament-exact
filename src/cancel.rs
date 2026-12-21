@@ -7,7 +7,7 @@
 //!
 //! Operations poll the shared handle directly at their bounded traversal points.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::fmt;
@@ -57,7 +57,7 @@ struct Shared {
     tripped: AtomicU8,
     /// Called at every [`Cancel::poll`], so a caller can watch the polls
     /// an operation makes.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     observer: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
@@ -68,20 +68,21 @@ impl Cancel {
             shared: Arc::new(Shared {
                 state: AtomicU8::new(LIVE),
                 tripped: AtomicU8::new(LIVE),
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 observer: None,
             }),
         }
     }
 
-    /// A live handle that calls `observer` at every poll made under
-    /// it, before the poll reads the handle.
-    #[cfg(test)]
-    pub(crate) fn observing(observer: impl Fn() + Send + Sync + 'static) -> Self {
+    /// A live handle that calls `observer` at every poll made under it, before
+    /// the poll reads the handle. This is intended for deterministic
+    /// cancellation tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn observing(observer: impl Fn() + Send + Sync + 'static) -> Self {
         Self::with_observer(Some(Box::new(observer)))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn with_observer(observer: Option<Box<dyn Fn() + Send + Sync>>) -> Self {
         Self {
             shared: Arc::new(Shared {
@@ -113,7 +114,7 @@ impl Cancel {
     /// One poll: `true` when the poll must be denied because this
     /// handle is cancelled. A denial is recorded for [`Self::tripped`].
     pub fn poll(&self) -> bool {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(observer) = &self.shared.observer {
             observer();
         }
@@ -204,5 +205,33 @@ mod tests {
         assert!(!cancel.poll());
         assert!(!cancel.poll());
         assert_eq!(seen.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn the_observer_can_cancel_at_the_exact_poll() {
+        use alloc::sync::{Arc, Weak};
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Mutex;
+
+        let slot = Arc::new(Mutex::new(None::<Cancel>));
+        let observed_slot: Weak<Mutex<Option<Cancel>>> = Arc::downgrade(&slot);
+        let polls = Arc::new(AtomicUsize::new(0));
+        let observed_polls = Arc::clone(&polls);
+        let cancel = Cancel::observing(move || {
+            if observed_polls.fetch_add(1, Ordering::Relaxed) == 1 {
+                if let Some(cancel) = observed_slot
+                    .upgrade()
+                    .and_then(|slot| slot.lock().ok().and_then(|guard| guard.clone()))
+                {
+                    cancel.cancel(CancelCause::Requested);
+                }
+            }
+        });
+        *slot.lock().expect("fresh cancellation slot") = Some(cancel.clone());
+
+        assert!(!cancel.poll());
+        assert!(cancel.poll());
+        assert_eq!(polls.load(Ordering::Relaxed), 2);
+        assert_eq!(cancel.tripped(), Some(CancelCause::Requested));
     }
 }
