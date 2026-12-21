@@ -129,6 +129,37 @@ pub struct EffectiveId {
 }
 
 impl EffectiveId {
+    /// Copy the admitted owner chain under the caller's live value and storage limits.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+                let lease = context.workspace(
+                    self.chain.len(),
+                    core::mem::size_of::<OriginalDeclarationKey>(),
+                )?;
+                let mut chain = context.vector(crate::ValueRetention::Kept, self.chain.len())?;
+                for part in self.chain.iter() {
+                    bounds.poll()?;
+                    chain.push(OriginalDeclarationKey {
+                        package: checked_copy_identity_text(&part.package, bounds, context)?,
+                        node: checked_copy_identity_text(&part.node, bounds, context)?,
+                    });
+                }
+                let retained_bytes = effective_chain_bytes(&chain);
+                Ok(Self {
+                    chain: context.boxed_with_storage(chain, lease)?,
+                    retained_bytes,
+                })
+            })())
+        })
+    }
+
     /// Render the exact owner chain under a bounded output owner.
     pub fn to_debug_text(
         &self,
@@ -153,6 +184,32 @@ impl EffectiveId {
         }
         sink.write_str("])")
     }
+}
+
+fn checked_copy_identity_text<E>(
+    text: &str,
+    bounds: &crate::Bounds,
+    context: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<crate::StorageBox<String>, crate::scalar_funding::Failure<E>> {
+    bounds.poll()?;
+    bounds.check(
+        crate::LimitKind::TextInputBytes,
+        crate::length_amount(text.len()),
+    )?;
+    let lease = context.workspace(text.len(), 1)?;
+    let mut copy = String::new();
+    if !text.is_empty() {
+        context.block(text.len())?;
+        copy.try_reserve_exact(text.len())
+            .map_err(|_| crate::IdentityCopyError::Allocation {
+                requested: text.len(),
+            })?;
+        for scalar in text.chars() {
+            bounds.poll()?;
+            copy.push(scalar);
+        }
+    }
+    Ok(context.boxed_with_storage(copy, lease)?)
 }
 
 struct DebugId<'a>(&'a EffectiveId);
@@ -1396,6 +1453,34 @@ mod tests {
     use ix_trace_rs::trace;
     use std::collections::{hash_map::DefaultHasher, HashSet};
     use std::hash::{Hash, Hasher};
+
+    #[test]
+    fn checked_effective_copy_preserves_text_limit_stop() {
+        let id = EffectiveId::new(None, OriginalDeclarationKey::new("package", "node"));
+        let bounds = crate::Bounds::new(
+            crate::ValueLimits {
+                integer_bits: 64,
+                decimal_digits: 64,
+                scale_expansion: 64,
+                text_input_bytes: 3,
+                text_scalars: 64,
+                normalized_scalars: 64,
+                unit_edges: 64,
+                value_occurrences: 64,
+            },
+            crate::Cancel::new(),
+        );
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 4096);
+
+        assert_eq!(
+            id.checked_copy(&bounds, &storage),
+            Err(crate::Stop::ValueLimit {
+                limit: crate::LimitKind::TextInputBytes,
+                bound: 3,
+                needed: crate::Needed::Exact(7),
+            })
+        );
+    }
 
     /// Trace: FR-391-AC-1, TC-940.
     #[trace("FR-391-AC-1", "TC-940")]
