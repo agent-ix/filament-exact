@@ -9,6 +9,8 @@ relationships:
 ---
 # FR-394: IEEE negation flips only the sign bit
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 When evaluating negation of a binary32 or binary64 IEEE value, the exact kernel SHALL
@@ -59,10 +61,10 @@ new source-language operation identity.
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-394-AC-1 | For each binary32 and binary64 bit pattern identified by [QSpec FR-148-AC-11](ix://agent-ix/filament-specification/FR-148), public `evaluate_ieee(IeeeOperation::Negate(value), mode, meter)` completes with the same width and bits equal to the operand bits XOR the width's sign mask (`0x80000000` or `0x8000000000000000`). `IeeeOperation::Negate(value).kind()` is `IeeeOperationKind::Negate`; a second public negation returns the original bits, including each NaN's signaling bit and payload. The test asserts completed value bits for every input. | Test |
+| FR-394-AC-1 | Negating each binary32 and binary64 bit pattern in QSpec FR-148-AC-11 through evaluate_ieee returns the same width with only the sign bit toggled. Negating twice reproduces all original bits, including NaN signaling bits and payloads. | Test |
 | FR-394-AC-2 | For every rounding mode selected by [QSpec FR-148-AC-11](ix://agent-ix/filament-specification/FR-148), including strict `Exact`, public negation of the referenced patterns completes with the AC-1 sign-bit result, empty flags and provenance recording that mode and the input width. No mode causes a refusal or quiets a signaling NaN. | Test |
-| FR-394-AC-3 | On a fresh meter with `IntegerBits = 32`, `ValueOccurrences = 1`, `WorkUnits = 2` and `ResultUnits = 1`, with unrelated limits zero, negating binary32 `0x40000000` completes with bits `0xc0000000`; the only admitted points are `ieee.operands` and `ieee.result-retain`, in that order, consuming two work units and one result unit. The analogous binary64 case uses `0x4000000000000000`, completes with `0xc000000000000000` at `IntegerBits = 64`, and has the same other limits and charge order. | Test |
-| FR-394-AC-4 | For the binary32 control in AC-3, `WorkUnits = 1` denies `ieee.result-retain` with `limit_kind = WorkUnits`, `limit = consumed = 1`, `next_charge = 1`, only `ieee.operands` admitted and no result unit or bits. `WorkUnits = 0` denies `ieee.operands` with no admitted charge or bits. An `IntegerBits` limit of 31 also denies `ieee.operands` with `next_charge = 32` and no admitted charge or bits. | Test |
+| FR-394-AC-3 | With actual source-width bits and one value occurrence admitted, binary32 negation maps 0x40000000 to 0xc0000000 and analogous binary64 patterns toggle their sign bit without numeric conversion. | Test |
+| FR-394-AC-4 | A binary32 negation under integer_bits=31 or value_occurrences=0 returns ValueLimit with no returned bits. Entry cancellation returns its typed cancelled stop. | Test |
 
 ## Dependencies
 

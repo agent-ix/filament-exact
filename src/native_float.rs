@@ -18,7 +18,7 @@
 //! holds at least `fraction_bits + 3` bits, so the rounding quantum and two
 //! guard bits lie inside `mag`.
 
-use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
+use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::comparison::{IllTyped, IllTypedCause};
 use crate::decimal::RoundingMode;
 use crate::ieee::{IeeeComparison, IeeeFlag, IeeeFlags, IeeeValue, IeeeWidth};
@@ -54,7 +54,7 @@ pub struct NativeFloat {
 }
 
 impl NativeFloat {
-    /// Build a carried float. Takes no `Meter` and charges nothing.
+    /// Build a carried float from its fixed-width bit pattern.
     pub const fn new(width: IeeeWidth, bits: u64) -> Result<Self, NativeFloatRefusal> {
         match width {
             IeeeWidth::Binary32 if bits > u32::MAX as u64 => {
@@ -150,7 +150,7 @@ pub struct NativeFloatResult {
 pub fn evaluate_native_float(
     operation: NativeFloatOperation,
     rounding: RoundingMode,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<NativeFloatResult>, IllTyped> {
     let width = match operation {
         NativeFloatOperation::Negate(a) | NativeFloatOperation::SquareRoot(a) => a.width,
@@ -168,7 +168,7 @@ pub fn evaluate_native_float(
         }
     };
     Ok(Outcome::from_stop(arithmetic(
-        operation, width, rounding, meter,
+        operation, width, rounding, bounds,
     )))
 }
 
@@ -178,10 +178,10 @@ pub fn compare_native_float(
     comparison: IeeeComparison,
     left: NativeFloat,
     right: NativeFloat,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<bool>, IllTyped> {
     same_width(left.width, right.width)?;
-    Ok(Outcome::from_stop(compare(comparison, left, right, meter)))
+    Ok(Outcome::from_stop(compare(comparison, left, right, bounds)))
 }
 
 fn same_width(first: IeeeWidth, second: IeeeWidth) -> Result<(), IllTyped> {
@@ -404,22 +404,22 @@ impl Operand {
 
 // ---- accounting --------------------------------------------------------------
 
-fn charge_operands(meter: &mut Meter, fmt: Fmt, arity: u64) -> Result<(), Stop> {
-    meter.charge(
-        Charge::new(ChargePoint::IeeeOperands)
+fn admit_operands(bounds: &Bounds, fmt: Fmt, _arity: u64) -> Result<(), Stop> {
+    bounds.admit(
+        SizeChecks::new()
             .size(LimitKind::IntegerBits, fmt.width_bits)
-            .size(LimitKind::ValueOccurrences, arity),
+            .size(LimitKind::ValueOccurrences, 1),
     )?;
     Ok(())
 }
 
-fn charge_width(meter: &mut Meter, point: ChargePoint, fmt: Fmt) -> Result<(), Stop> {
-    meter.charge(Charge::new(point).size(LimitKind::IntegerBits, fmt.width_bits))?;
+fn admit_width(bounds: &Bounds, fmt: Fmt) -> Result<(), Stop> {
+    bounds.admit(SizeChecks::new().size(LimitKind::IntegerBits, fmt.width_bits))?;
     Ok(())
 }
 
-fn charge_result(meter: &mut Meter) -> Result<(), Stop> {
-    meter.charge(Charge::new(ChargePoint::IeeeResultRetain).results(1))?;
+fn admit_result(bounds: &Bounds) -> Result<(), Stop> {
+    bounds.admit(SizeChecks::new())?;
     Ok(())
 }
 
@@ -439,10 +439,10 @@ fn compare(
     comparison: IeeeComparison,
     left: NativeFloat,
     right: NativeFloat,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<bool, Stop> {
     let fmt = Fmt::of(left.width);
-    charge_operands(meter, fmt, 2)?;
+    admit_operands(bounds, fmt, 2)?;
     let result = match comparison {
         IeeeComparison::NumericEqual => {
             let nan = matches!(decode(fmt, left.bits), Operand::Nan { .. })
@@ -455,7 +455,7 @@ fn compare(
         }
         IeeeComparison::BitIdentical => left.bits == right.bits,
     };
-    charge_result(meter)?;
+    admit_result(bounds)?;
     Ok(result)
 }
 
@@ -466,7 +466,7 @@ fn compare(
 enum Step {
     /// Decided by classification alone: bits and flags, no rounding.
     Decided(u64, IeeeFlags),
-    /// A finite operation: charge `ieee.exact-intermediate` and `ieee.round`.
+    /// A finite operation: admission `ieee.exact-intermediate` and `ieee.round`.
     Finite(Exact),
 }
 
@@ -500,7 +500,7 @@ fn arithmetic(
     operation: NativeFloatOperation,
     width: IeeeWidth,
     rounding: RoundingMode,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<NativeFloatResult, Stop> {
     let fmt = Fmt::of(width);
     let arity = match operation {
@@ -508,9 +508,9 @@ fn arithmetic(
         NativeFloatOperation::FusedMultiplyAdd(..) => 3,
         _ => 2,
     };
-    charge_operands(meter, fmt, arity)?;
+    admit_operands(bounds, fmt, arity)?;
     if let NativeFloatOperation::Negate(value) = operation {
-        charge_result(meter)?;
+        admit_result(bounds)?;
         return Ok(NativeFloatResult {
             value: NativeFloat {
                 width,
@@ -540,7 +540,7 @@ fn arithmetic(
     };
     match step {
         Step::Decided(bits, flags) => {
-            charge_result(meter)?;
+            admit_result(bounds)?;
             Ok(NativeFloatResult {
                 value: NativeFloat { width, bits },
                 flags,
@@ -548,17 +548,19 @@ fn arithmetic(
             })
         }
         Step::Finite(exact) => {
-            charge_width(meter, ChargePoint::IeeeExactIntermediate, fmt)?;
-            charge_width(meter, ChargePoint::IeeeRound, fmt)?;
+            admit_width(bounds, fmt)?;
+            admit_width(bounds, fmt)?;
             let (bits, flags) = round(fmt, exact, rounding);
             // Strict `exact` refuses after `ieee.round`, before the retain.
             if rounding == RoundingMode::Exact && !flags.is_empty() {
-                return Err(Stop::Refused(Refusal::IeeeNotExact {
-                    target: width,
-                    would_be: flags,
-                }));
+                return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                    Refusal::IeeeNotExact {
+                        target: width,
+                        would_be: flags,
+                    },
+                )));
             }
-            charge_result(meter)?;
+            admit_result(bounds)?;
             Ok(NativeFloatResult {
                 value: NativeFloat { width, bits },
                 flags,

@@ -19,6 +19,8 @@ relationships:
 ---
 # FR-410: Map values
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 The `filament-exact` kernel SHALL provide a map value: the variant `Value::Map` holding a `MapValue`, which carries its declared `MapType` (FR-386) and its entries as `(key, value)` pairs. A map is a finite function from keys of type `K` to values of type `V` that holds one entry for each key it holds (QSpec FR-144 "Map values", lines 267-280). The kernel builds a map from caller-admitted entries and refuses a repeated key, admits a map value at its map type, compares two maps independently of entry order (QSpec FR-149 `Map` row, line 92), and gives every map a canonical key over its entries in ascending key order (QSpec FR-144 canonical-key table, line 164), so that a `Set<Map<K, V>>` and a map whose values are maps are ordinary kernel values (QSpec FR-144 lines 294-295).

@@ -17,7 +17,6 @@ help:
 	@echo "  make lint             - Clippy with -D warnings"
 	@echo "  make test             - cargo test"
 	@echo "  make test-exhaustive  - Exhaustive FR-401 composition pair sweep (release, ignored tests)"
-	@echo "  make kani-meter-gate  - Run the units Kani proofs (not part of make ci)"
 	@echo "  make verus            - Run the Verus proofs (not part of make ci; needs VERUS=<binary>)"
 	@echo "  make verus-mutants    - Check that each recorded mutant fails the Verus proofs"
 	@echo "  make build-no-std     - Build for $(NO_STD_TARGET)"
@@ -42,22 +41,18 @@ fmt-check:
 .PHONY: lint
 lint:
 	$(CARGO) clippy --all-targets -- -D warnings
-	$(CARGO) clippy --all-targets --features test-support -- -D warnings
-	$(CARGO) clippy --all-targets --features funding-replay -- -D warnings
 	$(CARGO) clippy --all-targets --features json-object -- -D warnings
 	$(CARGO) clippy --lib --target $(NO_STD_TARGET) -- -D warnings
 
 .PHONY: test
 test:
 	$(CARGO) test
-	$(CARGO) test --features test-support
-	$(CARGO) test --features funding-replay
 	$(CARGO) test --features json-object
 
 # The exhaustive pair sweep of FR-401-AC-8; not part of `make ci`.
 .PHONY: test-exhaustive
 test-exhaustive:
-	$(CARGO) test --release --test ir1501_normalize -- --ignored
+	$(CARGO) test --release --lib semantic_tests::ir1501_normalize -- --ignored
 
 # `filament-exact` is `#![no_std]` + `alloc`, with every dependency's default
 # features off, so it builds for a bare-metal target.
@@ -101,11 +96,6 @@ docs:
 
 .PHONY: ci
 ci: fmt-check lint test build-no-std deny docs
-
-# Kani proof lane; intentionally separate from make ci. Run one heavy job at a time.
-.PHONY: kani-meter-gate
-kani-meter-gate:
-	cargo test --locked --test meter_kani_gate -- --ignored
 
 # Verus proof lane (docs/verus-proofs.md); intentionally separate from make ci.
 # VERUS names the Verus binary.

@@ -12,8 +12,7 @@ relationships:
 ## Description
 
 Verify [FR-390-AC-10](../functional/FR-390-fallible-integer-copy-and-decimal-output.md)
-through the public `try_clone_with_budget` methods on `Rational`, `Decimal`,
-`Quantity` and `UnitId`.
+through bounded public scalar copies and the internal composite native-allocation fault-injection fixture.
 
 ## Test Procedure
 
@@ -25,8 +24,8 @@ through the public `try_clone_with_budget` methods on `Rational`, `Decimal`,
    Compare the Rational's parts, both Decimal representations, Quantity
    magnitude and unit, and UnitId domain and ordered terms with the source.
    Assert every recorded work and storage request occurs before its associated
-   operation; compound UnitId storage is reserved once for the term array and
-   each copied Integer reserves its own exact limb bytes. Declared NodeKeys
+   operation; compound UnitId storage admits the term array and the shared metadata block;
+   each copied Integer retains its own exact limb bytes. Declared NodeKeys
    remain the same admitted identities and do not request identity backing.
 3. For each copy, deny each observed work request and storage request in turn.
    Assert `IntegerReserveError::Denied`, no returned value, no request after the
@@ -39,9 +38,7 @@ through the public `try_clone_with_budget` methods on `Rational`, `Decimal`,
    denied native allocation makes no later request and leaves the source
    unchanged; composite callers propagate that typed Integer error unchanged.
 5. Check inline-only fields and a declared UnitId make no storage request.
-   Keep caller-retained node ownership and fixed object/collection bookkeeping
-   outside the native copy reservation record; those bytes are not copy
-   allocator requests. Confirm that reservations do not alter retained-length
+   Keep caller-retained node ownership and shared identity backing outside the native copy reservation record; the newly allocated shared metadata is included. Confirm that reservations do not alter retained-length
    accounting.
 
 ## Expected Results
@@ -56,5 +53,5 @@ through the public `try_clone_with_budget` methods on `Rational`, `Decimal`,
    `IntegerReserveError::Allocation { requested }` with the exact admitted
    byte amount; it is not changed to `Denied` by the composite-copy boundary.
 4. Storage request sizes are exactly the underlying Integer limb block sizes
-   and compound term-array byte size; declared NodeKey backing is not copied.
+   and compound term-array and owner metadata byte sizes; declared NodeKey backing is not copied.
    These physical requests remain distinct from FR-379 retained-length values.

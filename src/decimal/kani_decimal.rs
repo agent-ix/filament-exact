@@ -94,20 +94,20 @@ fn retention_decision() {
     kani::cover!(scale == u32::MAX);
 }
 
-fn meter() -> Meter {
-    Meter::new(crate::ScalarLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
-    })
+fn meter() -> Bounds {
+    Bounds::new(
+        crate::ValueLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+        },
+        crate::Cancel::new(),
+    )
 }
 
 // At scale zero the authored and normalized pairs coincide, including zero.
@@ -130,7 +130,12 @@ fn dispatch(operation: DecimalOperation<'_>, expected: i64) {
         max_scale: 0,
         rounding: RoundingMode::Exact,
     };
-    let actual = ManuallyDrop::new(evaluate_decimal(operation, &target, &mut meter()));
+    let actual = ManuallyDrop::new(evaluate_decimal(
+        operation,
+        &target,
+        &mut meter(),
+        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
+    ));
     match &*actual {
         Outcome::Completed(result) => {
             assert!(admit);
@@ -139,7 +144,9 @@ fn dispatch(operation: DecimalOperation<'_>, expected: i64) {
             assert!(retained.scale() == 0);
             assert!(retained.coefficient().native() == Some(i128::from(expected)));
         }
-        Outcome::Refused(Refusal::DecimalOutOfDomain { target }) => {
+        Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+            Refusal::DecimalOutOfDomain { target },
+        ))) => {
             assert!(!admit);
             assert!(target.lower().native() == Some(-10));
             assert!(target.upper().native() == Some(i128::from(upper)));
@@ -153,9 +160,6 @@ fn dispatch(operation: DecimalOperation<'_>, expected: i64) {
 }
 
 #[kani::proof]
-#[kani::stub(crate::decimal::charge_operands, permit_operands)]
-#[kani::stub(crate::decimal::charge_plan, permit_plan)]
-#[kani::stub(crate::decimal::charge_retention, permit_retention)]
 #[kani::stub(crate::decimal::place_rounded, unexpected_rounding)]
 #[kani::stub(crate::integer::reserved::limb_block, unexpected_limbs)]
 #[kani::stub(crate::integer::Integer::clone_large, unexpected_large_copy)]
@@ -176,9 +180,6 @@ fn add_dispatch() {
 }
 
 #[kani::proof]
-#[kani::stub(crate::decimal::charge_operands, permit_operands)]
-#[kani::stub(crate::decimal::charge_plan, permit_plan)]
-#[kani::stub(crate::decimal::charge_retention, permit_retention)]
 #[kani::stub(crate::decimal::place_rounded, unexpected_rounding)]
 #[kani::stub(crate::integer::reserved::limb_block, unexpected_limbs)]
 #[kani::stub(crate::integer::Integer::clone_large, unexpected_large_copy)]
@@ -199,9 +200,6 @@ fn subtract_dispatch() {
 }
 
 #[kani::proof]
-#[kani::stub(crate::decimal::charge_operands, permit_operands)]
-#[kani::stub(crate::decimal::charge_plan, permit_plan)]
-#[kani::stub(crate::decimal::charge_retention, permit_retention)]
 #[kani::stub(crate::decimal::place_rounded, unexpected_rounding)]
 #[kani::stub(crate::integer::reserved::limb_block, unexpected_limbs)]
 #[kani::stub(crate::integer::Integer::clone_large, unexpected_large_copy)]
@@ -221,7 +219,6 @@ fn negate_dispatch() {
 }
 
 #[kani::proof]
-#[kani::stub(crate::numeric::charge_decimal_order, permit_order)]
 #[kani::stub(
     crate::decimal_membership::compare_shifted_funded,
     unexpected_alignment
@@ -234,6 +231,7 @@ fn compare_dispatch() {
         crate::OrderingOperator::Less,
         crate::OrderedOperands::Decimals(&a, &b),
         &mut meter(),
+        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
     ));
     assert!(matches!(&*result, Outcome::Completed(value) if *value != reverse));
     kani::cover!(reverse);
@@ -242,47 +240,12 @@ fn compare_dispatch() {
 
 // The dispatch obligations are conditional on successful accounting. The
 // sizes returned by charge_plan are consumed only by the rounding charge.
-fn permit_operands<E>(
-    _: DecimalOperation<'_>,
-    _: &mut Meter,
-    _: &mut Funding<'_, E>,
-) -> Result<(), crate::scalar_funding::Failure<E>> {
-    Ok(())
-}
-
-fn permit_plan<E>(
-    _: &Plan<'_>,
-    _: &mut Meter,
-    _: &mut Funding<'_, E>,
-) -> Result<(Integer, Integer), crate::scalar_funding::Failure<E>> {
-    Ok((Integer::zero(), Integer::zero()))
-}
-
-fn permit_retention<E>(
-    _: &Coefficient,
-    _: &DecimalType,
-    _: &mut Meter,
-    _: &mut Funding<'_, E>,
-) -> Result<(), crate::scalar_funding::Failure<E>> {
-    Ok(())
-}
-
-fn permit_order<E>(
-    _: &Decimal,
-    _: &Decimal,
-    _: &mut Meter,
-    _: &mut Funding<'_, E>,
-) -> Result<(), crate::scalar_funding::Failure<E>> {
-    Ok(())
-}
 
 // Reaching any of these branches is a proof failure.
 fn unexpected_rounding<E>(
     _: Rational,
     _: &Intermediate,
     _: &DecimalType,
-    _: (Integer, Integer),
-    _: &mut Meter,
     _: &mut Funding<'_, E>,
 ) -> Result<Coefficient, crate::scalar_funding::Failure<E>> {
     panic!("unexpected rounding")
@@ -292,7 +255,7 @@ fn unexpected_reduction<E>(
     _: u64,
     _: u32,
     _: &mut Funding<'_, E>,
-) -> Result<TargetUnits, crate::ValueFundingError<E>> {
+) -> Result<TargetUnits, crate::OperationError<E>> {
     panic!("unexpected scale reduction")
 }
 impl<'a, E> Funding<'a, E> {
@@ -300,14 +263,14 @@ impl<'a, E> Funding<'a, E> {
         &mut self,
         _: &Integer,
         _: crate::NonZeroInteger<'_>,
-    ) -> Result<(Integer, Integer), crate::ValueFundingError<E>> {
+    ) -> Result<(Integer, Integer), crate::OperationError<E>> {
         panic!("unexpected division")
     }
     fn unexpected_power(
         &mut self,
         _: &Integer,
         _: u64,
-    ) -> Result<Integer, crate::ValueFundingError<E>> {
+    ) -> Result<Integer, crate::OperationError<E>> {
         panic!("unexpected Decimal scale expansion")
     }
 }
@@ -315,7 +278,7 @@ impl<'a, E> Funding<'a, E> {
 fn unexpected_limbs(
     _: usize,
     _: &mut (impl crate::reservation::Reservation + ?Sized),
-) -> Result<alloc::vec::Vec<u32>, crate::IntegerReserveError> {
+) -> Result<crate::integer::reserved::LimbBlock, crate::IntegerReserveError> {
     panic!("unexpected limb allocation")
 }
 
@@ -323,7 +286,7 @@ fn unexpected_interval<E>(
     _: &DecimalType,
     _: &Decimal,
     _: &mut Funding<'_, E>,
-) -> Result<bool, crate::ValueFundingError<E>> {
+) -> Result<bool, crate::OperationError<E>> {
     panic!("unexpected scale interval membership")
 }
 
@@ -342,7 +305,7 @@ fn unexpected_alignment<E>(
     _: u64,
     _: &Integer,
     _: &mut Funding<'_, E>,
-) -> Result<Ordering, crate::ValueFundingError<E>> {
+) -> Result<Ordering, crate::OperationError<E>> {
     panic!("unexpected aligned Decimal comparison")
 }
 

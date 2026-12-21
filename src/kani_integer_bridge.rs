@@ -9,56 +9,30 @@ impl Integer {
         &self,
         other: &Self,
         _: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         Ok(self.native().unwrap().cmp(&other.native().unwrap()))
     }
 }
 
-impl Charge {
-    fn skip_size<E>(
-        self,
-        _: LimitKind,
-        _: u64,
-        _: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
-        Ok(self)
-    }
+pub(crate) fn meter() -> Bounds {
+    Bounds::new(
+        crate::ValueLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+        },
+        crate::Cancel::new(),
+    )
 }
-
-fn skip_arithmetic(_: IntegerArithmetic<'_>) -> Charge {
-    Charge::new(ChargePoint::IntegerArithmeticArithmetic)
-}
-
-impl Meter {
-    fn permit_integer_charge<E>(
-        &mut self,
-        charge: Charge,
-        _: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<(), crate::scalar_funding::Failure<E>> {
-        let _charge = ManuallyDrop::new(charge);
-        Ok(())
-    }
-}
-
-pub(crate) fn meter() -> Meter {
-    Meter::new(crate::ScalarLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
-    })
-}
-fn unexpected_limbs(
+pub(crate) fn unexpected_limbs(
     _: usize,
     _: &mut (impl crate::reservation::Reservation + ?Sized),
-) -> Result<alloc::vec::Vec<u32>, crate::IntegerReserveError> {
+) -> Result<crate::integer::reserved::LimbBlock, crate::IntegerReserveError> {
     panic!("unexpected limb allocation")
 }
 
@@ -87,8 +61,12 @@ fn check(
     let agrees = match (&*public, &*native) {
         (Outcome::Completed(a), Outcome::Completed(b)) => a.native() == Some(b.value()),
         (
-            Outcome::Refused(Refusal::IntegerOutOfDomain { target: a }),
-            Outcome::Refused(Refusal::IntegerOutOfDomain { target: b }),
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::IntegerOutOfDomain { target: a },
+            ))),
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::IntegerOutOfDomain { target: b },
+            ))),
         ) => {
             target.is_some()
                 && NativeIntegerInterval::try_from(a.as_ref()).ok() == target
@@ -99,7 +77,10 @@ fn check(
     assert!(agrees, "public and native integer decisions agree");
     kani::cover!(target.is_none() && matches!(&*public, Outcome::Completed(_)));
     kani::cover!(target.is_some() && matches!(&*public, Outcome::Completed(_)));
-    kani::cover!(matches!(&*public, Outcome::Refused(_)));
+    kani::cover!(matches!(
+        &*public,
+        Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(_)))
+    ));
 }
 
 fn arithmetic(
@@ -109,12 +90,21 @@ fn arithmetic(
 ) {
     let target = bounds();
     let interval = ManuallyDrop::new(target.map(IntegerInterval::from_native_interval));
-    let public = evaluate_integer_arithmetic(kind, interval.as_ref(), &mut meter());
+    let public = evaluate_integer_arithmetic(
+        kind,
+        interval.as_ref(),
+        &mut meter(),
+        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
+    );
     let plan = NativeIntegerPlan::new(op, target).unwrap();
     let admitted = plan.admit(args).unwrap().into_non_division().unwrap();
     check(
         public,
-        evaluate_native_integer_non_division(admitted, &mut meter()),
+        evaluate_native_integer_non_division(
+            admitted,
+            &mut meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        ),
         target,
     );
 }
@@ -132,10 +122,6 @@ macro_rules! bridge {
     ($name:ident, $body:block $(, $path:path, $replacement:ident)?) => {
         #[kani::proof]
         #[kani::stub(crate::integer::Integer::compare_funded, crate::integer::Integer::inline_order)]
-
-        #[kani::stub(crate::Charge::push_units_funded, crate::Charge::skip_size)]
-        #[kani::stub(crate::numeric::integer_arithmetic_charge, skip_arithmetic)]
-        #[kani::stub(crate::Meter::charge_funded, crate::Meter::permit_integer_charge)]
         #[kani::stub(crate::integer::reserved::limb_block, unexpected_limbs)]
         #[kani::stub(crate::integer::Integer::clone_large, unexpected_large_copy)]
         $(#[kani::stub($path, $replacement)])?
@@ -182,6 +168,7 @@ bridge!(ordering, {
         op,
         OrderedOperands::Integers(&a, &b),
         &mut meter(),
+        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
     ));
     let native = ManuallyDrop::new(evaluate_native_integer_ordering(op, x, y, &mut meter()));
     assert!(matches!((&*public,&*native),(Outcome::Completed(l), Outcome::Completed(r)) if l == r));
@@ -262,8 +249,15 @@ bridge!(
             IntegerArithmetic::Multiply(&a, &b),
             interval.as_ref(),
             &mut meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
         );
-        let native = evaluate_native_integer_multiply_i64(x, y, target, &mut meter());
+        let native = evaluate_native_integer_multiply_i64(
+            x,
+            y,
+            target,
+            &mut meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        );
         let call = FIRST.get().unwrap();
         assert!(call.repeated && call.args == (x.value(), y.value()));
         // Outside the row's image there is no native evaluation. Codegen must
@@ -311,22 +305,54 @@ fn division(member: Option<DivisionMember>) {
         Some(interval) => IntegerDomain::Bounded(IntegerInterval::from_native_interval(interval)),
     });
     let public = ManuallyDrop::new(match member {
-        Some(m) => divide(profile, m, &a, &b, &domain, &mut meter()),
-        None => modulo(&a, &b, &domain, &mut meter()),
+        Some(m) => divide(
+            profile,
+            m,
+            &a,
+            &b,
+            &domain,
+            &mut meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        ),
+        None => modulo(
+            &a,
+            &b,
+            &domain,
+            &mut meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        ),
     });
     let native = ManuallyDrop::new(match member {
-        Some(m) => evaluate_native_integer_division(profile, m, x, y, target, &mut meter()),
-        None => evaluate_native_integer_modulo(x, y, target, &mut meter()),
+        Some(m) => evaluate_native_integer_division(
+            profile,
+            m,
+            x,
+            y,
+            target,
+            &mut meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        ),
+        None => evaluate_native_integer_modulo(
+            x,
+            y,
+            target,
+            &mut meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        ),
     });
     if y.value() == 0 {
         assert!(FIRST.get().is_none());
         assert!(matches!(
             &*public,
-            Outcome::Undefined(Undefined::DivisionByZero)
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(
+                Undefined::DivisionByZero
+            )))
         ));
         assert!(matches!(
             &*native,
-            Outcome::Undefined(Undefined::DivisionByZero)
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(
+                Undefined::DivisionByZero
+            )))
         ));
         kani::cover!(x.value() == i128::from(i64::MIN));
         return;
@@ -341,38 +367,39 @@ fn division(member: Option<DivisionMember>) {
     let agrees = match (&*public, &*native) {
         (Outcome::Completed(l), Outcome::Completed(r)) => l.native() == Some(r.value()),
         (
-            Outcome::Refused(Refusal::DivisionOutOfDomain {
-                domain: l,
-                member: m,
-            }),
-            Outcome::Refused(Refusal::DivisionOutOfDomain {
-                domain: r,
-                member: n,
-            }),
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::DivisionOutOfDomain {
+                    domain: l,
+                    member: m,
+                },
+            ))),
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::DivisionOutOfDomain {
+                    domain: r,
+                    member: n,
+                },
+            ))),
         ) => Some(*m) == member && m == n && same_target(l, r),
         (
-            Outcome::Refused(Refusal::ModuloOutOfDomain { domain: l }),
-            Outcome::Refused(Refusal::ModuloOutOfDomain { domain: r }),
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::ModuloOutOfDomain { domain: l },
+            ))),
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::ModuloOutOfDomain { domain: r },
+            ))),
         ) => member.is_none() && same_target(l, r),
         _ => false,
     };
     assert!(agrees, "public and native division decisions agree");
     kani::cover!(target.is_none() && matches!(&*public, Outcome::Completed(_)));
     kani::cover!(target.is_some() && matches!(&*public, Outcome::Completed(_)));
-    kani::cover!(matches!(&*public, Outcome::Refused(_)));
+    kani::cover!(matches!(
+        &*public,
+        Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(_)))
+    ));
     kani::cover!(x.value() < 0 && y.value() > 0 && call.result.1 != 0);
     kani::cover!(y.value() < 0 && call.result.1 != 0);
 }
-impl Meter {
-    fn permit_division_charge<E>(
-        &mut self,
-        _: crate::accounting::UnitsCharge,
-        _: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<(), crate::scalar_funding::Failure<E>> {
-        Ok(())
-    }
-}
-
 fn unexpected_limb_comparison(
     _: &[u32],
     _: &[u32],
@@ -385,7 +412,6 @@ macro_rules! division_bridge {
     ($name:ident, $body:block) => {
         #[kani::proof]
         #[kani::stub(crate::integer::Integer::compare_funded, crate::integer::Integer::inline_order)]
-        #[kani::stub(crate::Meter::charge_units_funded, crate::Meter::permit_division_charge)]
         #[kani::stub(crate::integer::reserved::limb_block, unexpected_limbs)]
         #[kani::stub(crate::integer::reserved::compare_magnitudes_reserved, unexpected_limb_comparison)]
         #[kani::stub(crate::integer::Integer::clone_large, unexpected_large_copy)]
@@ -397,46 +423,19 @@ division_bridge!(quotient, { division(Some(DivisionMember::Quotient)) });
 division_bridge!(remainder, { division(Some(DivisionMember::Remainder)) });
 division_bridge!(modulus, { division(None) });
 
-// FSL's Plan schedule consumes the funded public result. Exclude only the
-// two accounting stages. Still require the real plan to visit one root pair.
-fn permit_plan_form<E>(
-    _: &Integer,
-    _: &Integer,
-    _: &mut Meter,
-    _: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<(), crate::scalar_funding::Failure<E>> {
-    Ok(())
-}
-
-fn permit_pair_charges<E>(
-    _: &Integer,
-    _: &mut Meter,
-    _: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<(), crate::scalar_funding::Failure<E>> {
-    Ok(())
-}
-
 fn scalar_equality(left: Value, right: Value, native: Outcome<bool>) -> bool {
     let left = ManuallyDrop::new(left);
     let right = ManuallyDrop::new(right);
     let native = ManuallyDrop::new(native);
-    let planned = ManuallyDrop::new(planned_equality_with_plan_with_funding(
-        &left,
-        &right,
-        &mut meter(),
-        &mut |_| Ok::<(), core::convert::Infallible>(()),
-    ));
-    let (Ok(Outcome::Completed(result)), Outcome::Completed(equal)) = (&*planned, &*native) else {
+    let planned = ManuallyDrop::new(planned_equality(&left, &right, &mut meter()));
+    let (Outcome::Completed(result), Outcome::Completed(equal)) = (&*planned, &*native) else {
         panic!("admitted scalar equality must complete")
     };
-    assert!(result.plan().pair_events().native() == Some(1));
-    assert!(result.equal() == *equal);
+    assert!(*result == *equal);
     *equal
 }
 
 #[kani::proof]
-#[kani::stub(crate::equality::charge_plan_form_funded, permit_plan_form)]
-#[kani::stub(crate::equality::charge_pairs_funded, permit_pair_charges)]
 #[kani::stub(
     crate::integer::Integer::compare_funded,
     crate::integer::Integer::inline_order
@@ -461,8 +460,6 @@ fn integer_equality() {
 }
 
 #[kani::proof]
-#[kani::stub(crate::equality::charge_plan_form_funded, permit_plan_form)]
-#[kani::stub(crate::equality::charge_pairs_funded, permit_pair_charges)]
 fn boolean_equality() {
     let x = kani::any::<bool>();
     let y = kani::any::<bool>();

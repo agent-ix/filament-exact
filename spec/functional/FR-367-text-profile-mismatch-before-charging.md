@@ -8,17 +8,17 @@ relationships: []
 
 ## Description
 
-When `compare_text` receives admitted text values with distinct profiles, the kernel SHALL return `Err(IllTyped { cause: DistinctTextProfiles })` before any meter charge.
+When `compare_text` receives admitted text values with distinct profiles, the kernel SHALL return `Err(IllTyped { cause: DistinctTextProfiles })` before comparison or storage admission.
 
 ## Behavior
 
-The profile check precedes comparison and budget enforcement even when the text sequences are identical or every comparison limit is zero. The fault is an `IllTyped` result beside `Outcome`, not an evaluator outcome. Operand admission is measured on separate meters from the comparison.
+The profile check precedes comparison and budget enforcement even when the text sequences are identical or every comparison limit is zero. The fault is an `IllTyped` result beside `Outcome`, not an evaluator outcome. Both source operands are independently admitted under their own applicable limits before this comparison is selected.
 
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-367-AC-1 | Admit the same UTF-8 text "a" once with Nfc and once with BinaryUtf8 using separate sufficient meters. On a fresh comparison meter whose eleven limits are zero, public `compare_text(Equal, left, right)` returns precisely `Err(IllTyped { cause: DistinctTextProfiles })`. Every consumed counter and admission count remains zero; under `test-support` the charge log is empty and truncation is false. | Test |
+| FR-367-AC-1 | Admit UTF-8 a once with Nfc and once with BinaryUtf8. With all eight comparison bounds zero, compare_text(Equal,left,right) returns Err(IllTyped { cause: DistinctTextProfiles }) before comparison. | Test |
 
 ## Status
 

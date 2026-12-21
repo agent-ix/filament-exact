@@ -11,19 +11,20 @@ relationships:
 
 ## Description
 
-Verify FR-395-AC-1 through FR-395-AC-5 through the public kernel API.
+Verify the surviving criteria of [FR-395](../functional/FR-395-bounded-quantity-result-refusal.md) under the bounded-execution contract.
 
 ## Test Procedure
 
-1. Build a bounded result target over one `UnitId` with exact inclusive endpoints `-1/1` and `1/1`.
-2. Evaluate the two exact endpoints and `2/1` and `-2/1` against the target.
-3. Check a reversed `[5/1, 3/1]` target against `2/1`, `4/1`, and `6/1`, then deny the comparison charge and inspect the incomplete outcome.
-4. Inspect the refusal's typed target, code and cause, and compare the old plain rational refusal.
+- FR-395-AC-1. For a target `Quantity<U>[-1/1, 1/1]`, exact results at `-1/1` and `1/1` complete in `U`; results of `2/1` and `-2/1` refuse with no value.
+- FR-395-AC-2. The refusals from `2/1` and `-2/1` carry `U`, `-1/1` and `1/1` as typed values, returns `rational_out_of_domain`/`outside-domain`, and contains no converted magnitude.
+- FR-395-AC-4. For a reversed target `Quantity<U>[5/1, 3/1]`, construction retains `U`, `5/1`, and `3/1`, and results `2/1`, `4/1`, and `6/1` each refuse with that same target.
+- FR-395-AC-5. When an applicable operand bound or bounded comparison workspace refuses, result admission returns its typed Stop before the denied step.
+- FR-395-AC-3. The old `RationalOutOfDomain` variant still carries its `RationalDomain` and returns `rational_out_of_domain`/`outside-domain`.
 
 ## Expected Results
 
-The endpoints complete in the target unit. `2/1` and `-2/1` refuse without values, retaining the unit and both endpoints, with code `rational_out_of_domain` and cause `outside-domain`. The reversed target retains its ordered endpoints and refuses every tested magnitude. A denied comparison charge returns an incomplete outcome. The plain rational refusal retains its existing target and code/cause.
+The independent semantic controls in the procedure return the specified exact decisions, values or refusals. Where a case exercises size or storage admission, an admitted exact fit completes and the corresponding denied case returns its applicable typed stop, with no partial completed value and temporary reservations released.
 
 ## Status
 
-Implemented.
+Current evidence is identified by the executable trace bindings for the criteria above. The former cumulative accounting and notification assertions are retired.

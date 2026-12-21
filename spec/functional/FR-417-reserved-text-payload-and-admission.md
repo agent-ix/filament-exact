@@ -15,82 +15,33 @@ relationships:
 
 ## Description
 
-When a consumer prepares or admits a `TextPayload` under a memory budget, the
-exact kernel SHALL expose paths that ask the caller's existing
-[`Reservation`](./FR-396-reservation-charged-integer-entries.md) before each
-private String buffer grows. The scalar `Meter` still decides text input,
-normalization, length and result charges; storage admission is a separate typed
-result. A consumer can therefore preserve its own cancellation or denial cause
-without replacing the text kernel's scalar outcome.
-
-Native literal construction additionally SHALL expose a typed-str entry using
-the original caller's mechanical funding policy, without a scalar Meter. This
-entry constructs a native value; it does not execute a scalar text operation.
-The Meter obligations above continue to apply to the existing Meter-taking
-admission entries.
+Construct and compare exact text in the declared profile using per-operand raw UTF-8 bytes and decoded scalar bounds, normalized scalar bounds, and an independent live storage budget.
 
 ## Inputs
 
-- UTF-8 bytes for `TextPayload::from_utf8_reserved`, or an owned
-  `TextPayload`, a `TextType`, a `Meter` and a mutable `Reservation` for
-  `admit_text_reserved`.
-- A borrowed Rust `str`, `TextType` and original generic mechanical funding
-  callback for native literal construction.
+Borrowed source text or already-owned provenance-bearing text payload, the declared text type, immutable Bounds and a StorageBudget. Each source operand is checked independently.
 
 ## Outputs
 
-- `TextPayload::from_utf8_reserved(bytes, reservation)` returns a payload or
-  `TextPayloadError::{InvalidUtf8, Reservation}`.
-- `admit_text_reserved(payload, text_type, meter, reservation)` returns
-  `Result<Outcome<Text>, TextReservationError>`. Scalar meter outcomes remain
-  `Outcome::{Completed, Incomplete, Refused, Fault}`; storage denial and actual
-  allocation failure remain distinct `TextReservationError` variants.
-- Native literal construction returns `Result<Outcome<Text>,
-  ValueFundingError<E>>`, retaining semantic length refusal separately from
-  the original policy `E`, native capacity failure and allocation failure.
+An admitted Text or Boolean comparison, or a typed Stop preserving semantic bounds, cancellation, domain refusal and physical storage or allocator failure.
 
 ## Behavior
 
-1. UTF-8 validity is checked before requesting storage. For valid bytes, the
-   reserved payload constructor requests the full new String capacity before
-   copying. An empty input makes no reservation request.
-2. Reserved admission consumes its payload. It moves the original payload and
-   its `Runtime` or `SourceLiteral` provenance into the result; it does not
-   clone either. For `binary-utf8` and `unicode-scalars`, retained text is a
-   view of that payload and no second retained buffer is allocated. For a
-   normalizing profile, each growth of the retained String is preceded by one
-   reservation for its full required capacity and then a fallible exact
-   reservation. No normalization output is appended before both the scalar
-   meter charge and storage reservation admit it.
-3. The reserved path preserves the existing scalar meter charge order and
-   refusal values exactly. A scalar meter denial returns its original
-   `Outcome`; a storage denial returns `TextReservationError::Denied` and no
-   `Text`; allocator refusal returns `Allocation { requested }` and no `Text`.
-   No later storage request occurs after any denial.
-4. Existing unreserved constructors and admission retain their public behavior.
-   They perform the same decisions and meter charges as the reserved path when
-   the reservation admits every request.
-5. Native literal construction from a borrowed Rust `str` and `TextType` SHALL
-   share the existing payload-copy, profile interpretation, normalization,
-   length-domain and retention owners. It SHALL preserve Runtime provenance,
-   declared type, payload, retained scalar sequence and semantic refusal of
-   ordinary payload construction followed by all-permitting scalar admission.
-   It SHALL NOT create a Meter, scalar allowance or diagnostic custody bridge.
-   The original callback SHALL fund input visits, copies, normalization work
-   and workspace, length checks and temporary/output storage before action,
-   using FR-418's typed policy/capacity/allocation envelope. Existing
-   Meter-taking entries SHALL retain their charge order and outcomes.
+1. Poll cancellation and admit raw UTF-8 bytes before copying input. Check decoded scalar count while decoding.
+2. Perform Unicode 17 normalization under checked scratch storage, polling bounded traversal and sort loops. Preserve raw provenance and normalized retained text.
+3. Check normalized scalar size and declared profile length before publication. Text comparison checks profile compatibility and each operand's bounds.
+4. On failure, reclaim temporary leases and publish no partial result. The former caller-policy event interface and the unbounded owner constructor are retired.
 
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
 | FR-417-AC-1 | `from_utf8_reserved` rejects invalid UTF-8 before requesting storage; valid UTF-8 requests the full copied byte capacity once (zero times for empty input), preserves the exact scalar sequence, and distinguishes reservation denial from allocator refusal. | Test (TC-965) |
-| FR-417-AC-2 | For each text profile, `admit_text_reserved` returns the same type, payload, provenance, retained sequence and scalar meter outcomes as `admit_text` under an all-admitting reservation. Non-normalizing profiles retain the payload without a second buffer; normalized output is admitted before every buffer growth. | Test (TC-965) |
-| FR-417-AC-3 | Denying each actual storage request in turn returns the typed reservation denial with no `Text` and no later request. Scalar meter denial, length refusal, `Text`/`SourceLiteral` provenance and the original consumed meter prefix remain unchanged. | Test (TC-965) |
+| FR-417-AC-2 | For each text profile, admit_text_reserved and admit_text agree on type, payload, provenance, retained sequence and typed bounded outcome under all-admitting external storage policy. Non-normalizing profiles retain the source payload without a second buffer; normalized growth is admitted before allocation. | Test (TC-965) |
+| FR-417-AC-3 | Denying a storage request returns its typed reservation denial with no Text and no later request. Semantic size and declared length stops preserve their causes and source provenance. | Test (TC-965) |
 | FR-417-AC-4 | For every growth request observed on normalized output, the reservation receives the full required String capacity before allocation; an exact cumulative provision succeeds and a one-byte-short provision denies at the corresponding request. | Test (TC-965) |
-| FR-417-AC-5 | All-permit native literal construction preserves ordinary construction's Runtime provenance, type, payload, retained sequence and length refusal for binary-utf8, unicode-scalars, NFC, NFD, NFKC and NFKD, including empty, non-ASCII, supplementary, combining and compatibility inputs and exact/outside length bounds. It neither creates a Meter nor imposes a fixed native text capacity or Stream-Safe restriction. Existing Meter-taking entry charge/outcome vectors remain unchanged. | Test |
-| FR-417-AC-6 | Native literal construction funds each reached input/normalization/copy/check/storage action through the original callback. Per-event denial preserves the exact policy error and consumed prefix with no later action or Text; entry/final cancellation uses that same callback. Initialization requests classify normalization workspace as temporary and retained payload/output bytes as kept; physical allocation permission remains a separate request. Payload alias retention emits no second owned-buffer charge, while separately owned normalized retention funds its actual initialization and allocation. | Test |
+| FR-417-AC-5 | Native literal construction preserves Runtime provenance, type, payload, retained sequence and length refusal of the ordinary owner for all six profiles, including empty, non-ASCII, supplementary and combining/compatibility inputs. Both use applicable Bounds; normalization retains no fixed native-capacity restriction. | Test |
+| FR-417-AC-6 | Native literal construction uses original external storage policy and bounded cancellation through normalization, copying and checking. Each denied request stops before allocation without a partial Text. Initialization notifications distinguish temporary work and retained storage from physical requests. | Test |
 
 ## Status
 

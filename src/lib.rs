@@ -5,7 +5,7 @@
 //! The crate holds checked structural identity ([`NodeKey`] and value
 //! identities such as [`EffectiveId`]), provenance ([`Location`]), kernel
 //! outcomes and refusals ([`Outcome`], [`Refusal`]), bounds and accounting
-//! ([`Meter`], [`BoundedInteger`], [`CardinalityBound`]), and the exact
+//! ([`Bounds`], [`BoundedInteger`], [`CardinalityBound`]), and the exact
 //! semantic value kernel ([`Value`]/[`ValueType`] and every value-family
 //! module it composes: `numeric`, `rational`, `decimal`, `text`, `ieee`,
 //! `division`, `comparison`, `equality`, `key`, `quantity`, `reference`).
@@ -81,10 +81,10 @@ use vstd::prelude::*;
 /// when the change can alter, for some input:
 /// - the result of a public operation: a returned value, a flag, a refusal or
 ///   its cause, or an outcome kind;
-/// - a charge: its point, order, limit kind or amount;
+/// - an admission boundary, typed stop, or its failure precedence;
 /// - the cost or size of the verification problem a public operation presents
 ///   to a Kani harness (wall time or peak memory for harnesses that run
-///   `Value`, `Integer`, `Meter`, `build_typed_prestate` or the collection
+///   `Value`, `Integer`, `Bounds`, `build_typed_prestate` or the collection
 ///   types), including a semantics-preserving change of a carrier
 ///   representation.
 ///
@@ -94,13 +94,13 @@ use vstd::prelude::*;
 ///
 /// It is a plain integer literal, not a digest, so it depends on the source
 /// only: no build time, git revision or feature set changes it. The golden
-/// test in `tests/ir1532_kernel_version.rs` catches an unintended outcome or
-/// charge change inside its grid; it does not catch a change outside the grid,
+/// test in `tests/ir1532_kernel_version.rs` catches an unintended outcome
+/// change inside its grid; it does not catch a change outside the grid,
 /// a change to verification cost, or re-recorded expectations without a bump,
 /// which review has to catch.
-pub const KERNEL_VERSION: u32 = 5;
+pub const KERNEL_VERSION: u32 = 6;
 
-mod accounting;
+mod bounds;
 mod cancel;
 mod clock_reference;
 mod collection;
@@ -116,9 +116,6 @@ mod equality;
 #[cfg(kani)]
 #[doc(hidden)]
 pub use equality::kani_equality;
-// Enabled by the `funding-replay` feature in a dev-dependency.
-#[cfg(feature = "funding-replay")]
-pub mod funding_replay;
 mod identity;
 mod identity_copy;
 mod identity_render;
@@ -159,6 +156,7 @@ mod rational;
 mod reference;
 mod reservation;
 mod scalar_funding;
+mod storage;
 mod text;
 mod value;
 mod value_funding;
@@ -170,77 +168,52 @@ mod verus_std_specs;
 // Every submodule above is private except feature-gated `node_wire`; other
 // public surfaces are exposed only through this curated facade (private `mod`s
 // behind selective `pub use` re-exports) rather than `pub mod` wholesale.
-// `key::compare_keys` is `pub`
-// so a caller that groups adjacent equal elements uses the kernel's own key,
-// and grouping and canonical sort cannot drift apart. The decimal, rational,
-// numeric and equality helpers exported below (`rational::
-// divided_by_power_of_ten`/`divided_by_power_of_two`, `decimal::
-// DecimalRepresentation::to_rational`, `decimal::compare_shifted`,
-// `decimal::power_of_ten_bits`/`sbits`/`sdigits`, `decimal::DecimalType::
-// placement` with `Placement`/`Placed`/`Admitted`,
-// `numeric::rational_arithmetic_bits`, `decimal::DecimalLoss::exact`/
-// `exact_denominator` and `equality::plan_equality`) are each unmetered exact
-// arithmetic or comparison, the same discipline `Integer`'s own arithmetic
-// carries, so a caller charges or bounds its inputs before calling any of
-// them.
-#[cfg(feature = "test-support")]
-pub use accounting::AdmittedCharge;
-pub use accounting::{
-    length_amount, Charge, ChargeAccounting, ChargeAdmission, ChargeCapture, ChargeEvent,
-    ChargePoint, Incomplete, InjectedDenial, LimitKind, Meter, MeterCell, ScalarLimits,
-    TruncatedChargeCapture, WorkScope, WorkScopeAdmission, WorkScopeAdmissionTurn, WorkScopeBatch,
-    WorkScopeTicket, WorkScopeTicketError, WorkScopeTurn, METER_CELL_COUNTER_COUNT,
-    METER_CELL_LAYOUT_VERSION,
+// High-level bounded operations below accept immutable value bounds, the
+// original cancellation handle, and a live storage owner for growing buffers.
+// Structural accessors borrow admitted payloads.
+pub use bounds::{
+    length_amount, Bounds, LimitKind, Needed, PhysicalStop, SemanticStop, Stop, StorageClass,
+    ValueLimits,
 };
-#[cfg(feature = "meter-profile")]
-pub use accounting::{MeterChargeProfile, MeterProfileScope};
-pub use cancel::{Cancel, CancelCause, ChargeCount};
+pub use cancel::{Cancel, CancelCause};
 pub use clock_reference::{
     ClockPlaceReference, ClockPlaceReferenceError, ClockPlaceReferenceReserveError,
 };
 pub use collection::{
     build_typed_prestate, construct_collection, form, form_collection, form_grouped,
-    form_grouped_with_funding, form_with_funding, from_admitted, from_admitted_map,
-    from_admitted_map_with_funding, from_admitted_small_ints, from_admitted_with_funding,
-    inspect_typed_poststate, member_equal, member_equal_with_funding, CardinalityBound,
-    CollectionKind, CollectionType, CollectionValue, ElementAdmission, EmptyCardinalityBound,
-    MapType, MapValue, NestedMapKey,
+    from_admitted_map, from_admitted_small_ints, inspect_typed_poststate, member_equal,
+    CardinalityBound, CollectionKind, CollectionType, CollectionValue, ElementAdmission,
+    EmptyCardinalityBound, MapType, MapValue, NestedMapKey,
 };
 pub use comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 pub use decimal::{
-    compare_shifted, evaluate_decimal, evaluate_decimal_with_funding, power_of_ten_bits,
-    power_of_ten_bits_with_funding, sbits, sbits_with_funding, sdigits, sdigits_with_funding,
-    Admitted, Decimal, DecimalLoss, DecimalOperation, DecimalRepresentation, DecimalResult,
-    DecimalType, Placed, Placement, RoundingMode,
+    evaluate_decimal, Decimal, DecimalLoss, DecimalOperation, DecimalRepresentation, DecimalResult,
+    DecimalType, RoundingMode,
 };
 pub use decimal_membership::DecimalMembershipFailure;
-pub use division::{
-    divide, divide_with_funding, modulo, modulo_with_funding, DivisionMember, DivisionProfile,
-};
-pub use equality::{
-    plan_equality, planned_equality, planned_equality_with_plan,
-    planned_equality_with_plan_with_funding, EqualityEvaluation, EqualityPlan,
-};
+pub use division::{divide, modulo, DivisionMember, DivisionProfile};
+pub use equality::planned_equality;
 pub use identity::{
     EffectiveId, EmptyMemberName, EmptyObjectIdentity, EmptyVariantName, MemberId, MemberOwner,
     ObjectId, OriginalDeclarationKey, PopulationId, UnitDomain, UnitId, UniverseId, VariantId,
 };
-pub use identity_copy::IdentityCopyError;
+pub(crate) use identity_copy::IdentityCopyError;
+pub use identity_render::IdentityText;
 pub use ieee::{
-    compare_ieee, compare_ieee_with_funding, convert_ieee_width, convert_ieee_width_with_funding,
-    evaluate_ieee, evaluate_ieee_with_funding, exact_to_ieee, exact_to_ieee_with_funding,
-    ieee_intrinsic_identities, ieee_to_exact, ieee_to_exact_with_funding, ExactScalar, FloatType,
-    IeeeComparison, IeeeExact, IeeeExactLoss, IeeeFlag, IeeeFlags, IeeeOperand, IeeeOperation,
-    IeeeOperationKind, IeeeProvenance, IeeeResult, IeeeValue, IeeeWidth, IEEE_DEFINITION,
+    compare_ieee, convert_ieee_width, evaluate_ieee, exact_to_ieee, ieee_intrinsic_identities,
+    ieee_to_exact, ExactScalar, FloatType, IeeeComparison, IeeeExact, IeeeExactLoss, IeeeFlag,
+    IeeeFlags, IeeeOperand, IeeeOperation, IeeeOperationKind, IeeeProvenance, IeeeResult,
+    IeeeValue, IeeeWidth, IEEE_DEFINITION,
 };
 pub use integer::{
-    BoundedInteger, EmptyInterval, Integer, IntegerCopyError, IntegerCopyFootprint,
-    IntegerDecimalBudget, IntegerDecimalBudgetError, IntegerDecimalError, IntegerDomain,
-    IntegerInterval, IntegerParseError, IntegerReserveError, NonCanonicalInteger, NonZeroInteger,
-    OutOfDomain, ZeroDivisor,
+    BoundedInteger, DecimalText, EmptyInterval, Integer, IntegerCopyError, IntegerCopyFootprint,
+    IntegerDecimalBudgetError, IntegerDecimalError, IntegerDomain, IntegerInterval,
+    IntegerParseError, IntegerReserveError, NonCanonicalInteger, NonZeroInteger, OutOfDomain,
+    ZeroDivisor,
 };
 pub use json_object::{JsonObject, JsonObjectError};
-pub use key::{compare_keys, compare_keys_with_funding};
+pub use key::compare_keys;
+pub(crate) use key::compare_keys_fixture;
 pub use location::{Location, Origin, Role};
 pub use native_decimal::{
     evaluate_native_decimal, order_native_decimals, AdmittedNativeDecimalOperation, NativeDecimal,
@@ -255,15 +228,14 @@ pub use native_float::{
 #[doc(hidden)]
 pub use native_integer::{__fsl_truncating_pair, TRUNCATING_PAIR_SOURCE};
 pub use native_integer::{
-    charge_native_integer_schedule, evaluate_native_boolean_equality,
-    evaluate_native_integer_arithmetic, evaluate_native_integer_division,
-    evaluate_native_integer_equality, evaluate_native_integer_modulo,
-    evaluate_native_integer_multiply_i64, evaluate_native_integer_non_division,
-    evaluate_native_integer_ordering, AdmittedNativeIntegerNonDivision,
-    AdmittedNativeIntegerOperation, NativeInteger, NativeIntegerAdmissionError,
-    NativeIntegerEndpoint, NativeIntegerInterval, NativeIntegerOperandPosition,
-    NativeIntegerOperands, NativeIntegerOperation, NativeIntegerOperationKind, NativeIntegerPlan,
-    NativeIntegerSchedule,
+    evaluate_native_boolean_equality, evaluate_native_integer_arithmetic,
+    evaluate_native_integer_division, evaluate_native_integer_equality,
+    evaluate_native_integer_modulo, evaluate_native_integer_multiply_i64,
+    evaluate_native_integer_non_division, evaluate_native_integer_ordering,
+    AdmittedNativeIntegerNonDivision, AdmittedNativeIntegerOperation, NativeInteger,
+    NativeIntegerAdmissionError, NativeIntegerEndpoint, NativeIntegerInterval,
+    NativeIntegerOperandPosition, NativeIntegerOperands, NativeIntegerOperation,
+    NativeIntegerOperationKind, NativeIntegerPlan,
 };
 pub use native_quantity::{NativeQuantity, NativeQuantityRefusal, QuantityBindings};
 pub use native_rational::{
@@ -271,62 +243,80 @@ pub use native_rational::{
     native_rational_subtract, rational_divide_parts_i64, rational_negate_parts_i64, NativeRational,
     NativeRationalCapacity, NativeRationalRefusal,
 };
+pub(crate) use native_text::normalize_text;
 pub use native_text::{
-    compare_native_text, normalize_text, unwind_bound, NativeText, NativeTextRefusal,
-    NormalizeRefusal, NormalizedSize, NATIVE_TEXT_CAPACITY,
+    compare_native_text, unwind_bound, NativeText, NativeTextRefusal, NormalizeRefusal,
+    NormalizedSize, NATIVE_TEXT_CAPACITY,
 };
 pub use node::{
-    is_identifier, Identifier, InvalidIdentifier, InvalidNodeKey, NodeKey,
-    NodeKeyConstructionError, NodeKeySegments, NodeKeyView, NodePathIter, PathSegment,
-    PathSegmentView, MAX_NODE_ORDINAL,
+    is_identifier, Identifier, InvalidIdentifier, InvalidNodeKey, NodeKey, NodeKeySegments,
+    NodeKeyView, NodePathIter, PathSegment, PathSegmentView, MAX_NODE_ORDINAL,
 };
-pub use node_rank::{
-    with_node_ranks, NodeRankTable, NodeRanks, Rank, RankError, RankRequest, RankReservation,
-    RankedNode, RankedSegment,
-};
+pub(crate) use node_rank::{with_node_ranks, RankError, RankRequest, RankReservation};
+pub use node_rank::{NodeRankTable, NodeRanks, Rank, RankedNode, RankedSegment};
 pub use numeric::{
-    evaluate_boolean, evaluate_boolean_with_funding, evaluate_integer_arithmetic,
-    evaluate_integer_arithmetic_with_funding, evaluate_rational_arithmetic,
-    evaluate_rational_arithmetic_with_funding, finish_rational_arithmetic_with_funding,
-    order_numbers, order_numbers_with_funding, rational_arithmetic_bits,
-    rational_arithmetic_bits_with_funding, retain_boolean, retain_boolean_with_funding,
-    ArithmeticOperator, BooleanConnective, IntegerArithmetic, OrderedOperands, OrderingOperator,
-    RationalArithmetic,
+    evaluate_boolean, evaluate_integer_arithmetic, evaluate_rational_arithmetic,
+    finish_rational_arithmetic, order_numbers, ArithmeticOperator, BooleanConnective,
+    IntegerArithmetic, OrderedOperands, OrderingOperator, RationalArithmetic,
 };
 pub use numeric_membership::{NumericMembershipFailure, NumericMembershipOperand};
-pub use numeric_type_equality::{NumericTypeEndpoint, NumericTypeEqualityFailure};
 pub use outcome::{
     BoundViolation, CheckedInvariantCause, InexactTarget, Outcome, Refusal, Undefined,
 };
 pub use quantity::{
-    admit_quantity_result, admit_quantity_result_with_funding, compare_quantity,
-    evaluate_quantity_arithmetic, BoundedQuantityType, CarriedQuantityType, Quantity,
-    QuantityArithmetic, QuantityCarrier, QuantityResultInterval,
+    admit_quantity_result, compare_quantity, evaluate_quantity_arithmetic, BoundedQuantityType,
+    CarriedQuantityType, Quantity, QuantityArithmetic, QuantityCarrier, QuantityResultInterval,
 };
 pub use rational::{
     NonPositiveDenominatorBound, Rational, RationalDomain, RationalReserveError, ZeroDenominator,
 };
 pub use reference::ObjectReference;
-pub use reservation::{Reservation, ReservationDenied};
+pub(crate) use reservation::{Reservation, ReservationDenied};
+pub use storage::{StorageBox, StorageBudget, StorageLease};
 pub use text::{
-    admit_text, admit_text_reserved, compare_text, compare_text_with_funding,
-    text_from_str_with_funding, EmptyTextBounds, InvalidUtf8, NormalizationForm, Text,
-    TextNotAdmittedCause, TextPayload, TextPayloadError, TextProfile, TextProvenance,
-    TextReservationError, TextType, UNICODE_TEXT_DEFINITION, UNICODE_VERSION,
+    admit_text, compare_bytes, compare_text, text_from_str, EmptyTextBounds, InvalidUtf8,
+    NormalizationForm, Text, TextNotAdmittedCause, TextPayload, TextPayloadError, TextProfile,
+    TextProvenance, TextReservationError, TextType, UNICODE_TEXT_DEFINITION, UNICODE_VERSION,
 };
 /// The native fallible shared owner used by retained Value payload nodes.
-/// Descriptor links retain their existing standard Arc type. This owner offers
+/// Descriptor links carry shared StorageBox owners. This owner offers
 /// count/as_ptr/ptr_eq and shared Clone; it does not expose Weak pointers.
 pub use triomphe::Arc as ValueArc;
 
 pub use value::{
-    evaluate_record, evaluate_tuple, evaluate_union, fill_slots, from_admitted_slots,
-    from_admitted_slots_with_funding, record, record_with_funding, retain_composite,
-    retain_composite_with_funding, tuple, tuple_with_funding, union, union_with_funding, Component,
-    CompositeValue, ConstructionCause, ConstructionRefusal, Deferred, EnumMember, EnumShape,
-    FieldDeclaration, FieldExpression, FieldValue, OptionValue, Presence, Timestamp, UnionMember,
+    evaluate_record, evaluate_tuple, evaluate_union, Component, CompositeValue, ConstructionCause,
+    ConstructionRefusal, Deferred, EnumMember, EnumShape, FieldDeclaration, FieldExpression,
+    FieldValue, NativeBytes, NativeString, OptionValue, Presence, Timestamp, UnionMember,
     UnionValue, Uuid, Value, ValueType,
 };
-pub use value_funding::{
-    compare_bytes_with_funding, ValueFundingError, ValueFundingRequest, ValueRetention,
+pub(crate) use value_funding::{OperationError, ValueRetention};
+
+#[cfg(test)]
+mod bounded_tests;
+
+#[cfg(test)]
+pub(crate) use collection::from_admitted;
+pub use decimal::compare_shifted;
+#[cfg(test)]
+pub(crate) use decimal::{power_of_ten_bits, sbits, sdigits};
+#[cfg(test)]
+pub(crate) use equality::plan_equality;
+#[cfg(test)]
+pub(crate) use numeric::rational_arithmetic_bits;
+pub use value::from_admitted_slots;
+pub(crate) use value::{fill_slots, from_admitted_slots_fixture, record, tuple, union};
+#[cfg(test)]
+extern crate self as filament_exact;
+
+#[cfg(test)]
+mod semantic_tests;
+
+pub(crate) use integer::IntegerDecimalBudget;
+
+#[cfg(test)]
+pub(crate) use value::{
+    evaluate_record_fixture, evaluate_tuple_fixture, evaluate_union_fixture,
+    retain_composite_fixture,
 };
+
+pub(crate) use node::NodeKeyConstructionError;

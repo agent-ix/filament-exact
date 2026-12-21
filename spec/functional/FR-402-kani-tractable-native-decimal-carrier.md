@@ -21,6 +21,8 @@ relationships:
 ---
 # FR-402: A Kani-tractable native Decimal carrier built from the owner's Decimal bindings
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 The kernel SHALL provide a native Decimal carrier, a native Decimal type and a constructor that builds a carried value of that type from the two `i64` physical bindings of a Decimal operand, a coefficient then a scale (Behavior 1 to 7). The constructor SHALL use only fixed-width native arithmetic and no allocation, so that a generated Kani proof can draw the bindings symbolically and reach a retained Decimal without arbitrary-precision work.

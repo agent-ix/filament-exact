@@ -23,11 +23,13 @@ relationships:
 ---
 # FR-398: A Kani-tractable carried-quantity constructor from physical bindings
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 The kernel SHALL provide a carried-quantity constructor that builds a carried quantity of a `CarriedQuantityType` from the physical bindings of that type's carrier (Behavior 1 to 4).
 
-The constructor SHALL use only fixed-width native arithmetic and no allocation, so that a generated Kani proof can draw the bindings symbolically and reach the quantity without arbitrary-precision work (Behavior 1 and 2). The consumer is the quantity row of Contract CodeGen (FR-050, prerequisite P1, ticket IR-1443), which draws a carried-quantity leaf as the carrier's ordered `i64` bindings (CG FR-025-AC-18) and converts it to an exact `Quantity<u>`.
+The fixed-width carrier constructor SHALL use only native arithmetic and no allocation, so that a generated Kani proof can draw the bindings symbolically and reach the quantity without arbitrary-precision work (Behavior 1 and 2). The consumer is the quantity row of Contract CodeGen (FR-050, prerequisite P1, ticket IR-1443), which draws a carried-quantity leaf as the carrier's ordered `i64` bindings (CG FR-025-AC-18) and converts it to an exact `Quantity<u>`.
 
 The constructor SHALL be available in ordinary host builds, in the manner of [FR-384](./FR-384-admitted-native-integer-refinement.md), with one source for a host build and a `cfg(kani)` build (Behavior 1), so that a host test of it is a test of what Kani proves. It is not a verification-only replacement. The existing `CarriedQuantityType` (FR-088 `UnitId`, `QuantityCarrier`) is unchanged. Membership follows the owner's rules: [FR-372](./FR-372-fallible-bounded-decimal-membership.md) and QSpec FR-140 for Decimal, and the `IntegerInterval` and `RationalDomain` membership already shipped.
 
@@ -36,6 +38,8 @@ Three things are out of scope. Unit conversion, quantity arithmetic and comparis
 ## Use case
 
 A generated harness for `a + b`, each operand a `filament.op.quantity.convert` of an `Int[0, 100]` leaf in `cm`, calls `kani::any::<i64>()` once per leaf and constructs the carried quantity from that binding and the declared type. For `Decimal[0,100; 0,2]` the harness draws a coefficient then a scale, so `50` is the pair `(5000, 2)`, whose raw coefficient is outside `[0, 100]`. The constructor yields the exact magnitude `50`, and the owner's conversion takes it from there.
+
+The public `NativeQuantity::to_quantity` read-out takes Bounds and StorageBudget and returns a typed Stop or the owner's Quantity. The proof-only carrier construction remains fixed width.
 
 ## Behavior
 
@@ -76,7 +80,7 @@ A generated harness for `a + b`, each operand a `filament.op.quantity.convert` o
 
 ## Status
 
-Implemented (IR-1443) for the constructor, the read-out and the host tests of AC-1 to AC-9: `NativeQuantity::from_bindings`, `QuantityBindings`, `NativeQuantityRefusal`, `tests/ir1443_native_quantity.rs` and the in-crate grid in `src/native_quantity/tests.rs`. AC-10 Kani results, measured in the 24 GiB lane with a 1800 s timeout: `native_quantity_int_matches_reference` Verified in 0.77 s; the full native-width `native_quantity_decimal_matches_reference` and `native_quantity_rational_matches_reference` measured: did not finish at 1800 s, so no verdict and no credit. The bounded-domain companions `native_quantity_decimal_matches_reference_small` (coefficient within +-2^15, scale 0..=8, fixed type `Decimal[-1000, 1000; 1, 4]`) and `native_quantity_rational_matches_reference_small` (parts within +-2^7, fixed `Rational[-100, 100; 1, 100]`) are proof written, not executed; they run the same constructor and reference and are not a substitute for the full-width proofs. AC-11 waits for CG's composed harness (IR-263); no measurement exists and no fit is claimed.
+Implemented (IR-1443) for the constructor, the read-out and the host tests of AC-1 to AC-9: `NativeQuantity::from_bindings`, `QuantityBindings`, `NativeQuantityRefusal`, `src/semantic_tests/ir1443_native_quantity.rs` and the in-crate grid in `src/native_quantity/tests.rs`. AC-10 Kani results, measured in the 24 GiB lane with a 1800 s timeout: `native_quantity_int_matches_reference` Verified in 0.77 s; the full native-width `native_quantity_decimal_matches_reference` and `native_quantity_rational_matches_reference` measured: did not finish at 1800 s, so no verdict and no credit. The bounded-domain companions `native_quantity_decimal_matches_reference_small` (coefficient within +-2^15, scale 0..=8, fixed type `Decimal[-1000, 1000; 1, 4]`) and `native_quantity_rational_matches_reference_small` (parts within +-2^7, fixed `Rational[-100, 100; 1, 100]`) are proof written, not executed; they run the same constructor and reference and are not a substitute for the full-width proofs. AC-11 waits for CG's composed harness (IR-263); no measurement exists and no fit is claimed.
 
 ## Dependencies
 

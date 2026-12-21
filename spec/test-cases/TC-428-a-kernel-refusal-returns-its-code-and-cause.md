@@ -32,6 +32,6 @@ Scope: FR-096-AC-8.
 
 The existing `src/outcome.rs` test, tagged `#[trace("TC-428",
 "FR-096-AC-8")]`, covers the ordinary table. The current
-`tests/checked_invariant.rs` covers the target thirty-two typed causes and their
+`src/semantic_tests/checked_invariant.rs` covers the target thirty-two typed causes and their
 `None` mapping. Its compile-fail control rejects the removed
 `CallDepthExceeded` variant.

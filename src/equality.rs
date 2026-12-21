@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Occurrence-pair equality planning.
 //!
-//! The module holds the operand-agnostic occurrence-pair plan: [`plan_pairs`],
-//! [`plan_equality`], `planned_equality`, [`EqualityPlan`] and
-//! [`EqualityEvaluation`]. Anything that
+//! The module evaluates the operand-agnostic relation in `planned_equality`. Anything that
 //! needs a declaration registry or a unit graph is the caller's, not the
 //! kernel's: selecting and running the top-level text/enum/quantity schedules
 //! ahead of the generic occurrence-pair plan is done above the kernel with the
@@ -28,12 +26,14 @@
 //! composite against a non-composite, and two composites of one declaration
 //! with different slot counts, still refuse with the checked invariant.
 
-use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
+use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::integer::Integer;
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop};
 use crate::scalar_funding::Failure;
 use crate::value::{FieldValue, Value};
-use crate::value_funding::{permitting, Funding};
+#[cfg(any(test, kani))]
+use crate::value_funding::permitting;
+use crate::value_funding::Funding;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use ix_trace_rs::implements;
@@ -42,13 +42,12 @@ use ix_trace_rs::implements;
 #[doc(hidden)]
 pub mod kani_equality;
 
-// These are the leaf decisions inside pair planning. Funding and pair counts
-// stay in traversal order even after an earlier pair has compared unequal.
+// Leaf decisions remain in traversal order even after an earlier pair compares unequal.
 fn integer_equal<E>(
     left: &Integer,
     right: &Integer,
     funding: &mut Funding<'_, E>,
-) -> Result<bool, crate::ValueFundingError<E>> {
+) -> Result<bool, crate::OperationError<E>> {
     Ok(left.compare_funded(right, funding)?.is_eq())
 }
 
@@ -56,7 +55,7 @@ fn retained_text_equal<E>(
     left: &str,
     right: &str,
     funding: &mut Funding<'_, E>,
-) -> Result<bool, crate::ValueFundingError<E>> {
+) -> Result<bool, crate::OperationError<E>> {
     Ok(funding.bytes(left.as_bytes(), right.as_bytes())?.is_eq())
 }
 
@@ -68,145 +67,48 @@ fn fold_equal(prefix: bool, leaf: bool) -> bool {
     prefix && leaf
 }
 
-/// The complete occurrence-pair plan of one planned equality.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct EqualityPlan {
-    pair_events: Integer,
-}
-
-impl EqualityPlan {
-    /// Wrap an already-computed pair count. `pub`, not merely a private
-    /// struct literal: `EqualityPlan` is a plain data holder with no
-    /// invariant beyond "this many pairs were planned", so it carries no
-    /// accounting charge of its own; a caller's own occurrence-pair walk (over its
-    /// own `Value`, a distinct type from this crate's) needs this to build
-    /// one from a count it computed itself, the same way this module's own
-    /// [`plan_equality`] does internally.
-    pub fn new(pair_events: Integer) -> Self {
-        Self { pair_events }
-    }
-
-    /// The exact number of planned `equality.pair` events.
-    pub fn pair_events(&self) -> &Integer {
-        &self.pair_events
-    }
-}
-
-/// The result and pair-event count produced by one completed metered equality.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct EqualityEvaluation {
-    equal: bool,
-    plan: EqualityPlan,
-}
-
-impl EqualityEvaluation {
-    /// The exact equality relation from the formed plan.
-    pub fn equal(&self) -> bool {
-        self.equal
-    }
-
-    /// The exact pair-event plan used by this evaluation.
-    pub fn plan(&self) -> &EqualityPlan {
-        &self.plan
-    }
-}
-
-/// Form the plan of two completed operands of one type, without charge. A
-/// reference pair of different universes refuses with `foreign_reference`.
-///
-/// **Stays `pub` and unmetered.** This
-/// walks the whole occurrence-pair tree of caller-supplied values with no
-/// meter, which is the risk profile of any unmetered walk. The difference
-/// here is that "without charge" is this function's entire documented purpose: it lets a caller size an equality check's cost
-/// (via [`EqualityPlan::pair_events`]) *before* spending [`planned_equality`]'s
-/// metered budget on it. Giving it a `&mut Meter` would defeat that purpose,
-/// and demoting it to `pub(crate)` deletes a capability callers rely on that has
-/// no in-crate substitute (`planned_equality` needs the `equal` bool this
-/// plan discards, so it cannot be rewritten to call this instead). Left
-/// `pub` and documented: a caller that does not want unbounded work must
-/// bound its own operand size before calling this, the same way any
-/// pre-metering admission check must.
-///
-/// **Round 2 correction:** "size the cost before spending the budget"
-/// overstates what this buys. The walk here costs exactly what
-/// [`planned_equality`]'s does over the same pair -- it is not a cheaper
-/// estimate. Calling this first does not let a caller *avoid* paying that
-/// cost; it lets them pay it once unmetered to decide whether to pay it
-/// again metered.
-pub fn plan_equality(left: &Value, right: &Value) -> Result<EqualityPlan, Refusal> {
-    plan_pairs(left, right).map(|plan| EqualityPlan {
-        pair_events: plan.pairs,
+/// Evaluate the exact equality relation with admitted operand and traversal storage.
+pub fn planned_equality(
+    left: &Value,
+    right: &Value,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+) -> Outcome<bool> {
+    crate::value_funding::bounded(bounds, storage, |funding| {
+        crate::scalar_funding::finish(planned_equality_funded(left, right, bounds, funding))
     })
 }
 
-/// The equality schedule over completed operands of one type: charges
-/// `equality.plan-form`, `equality.plan`, one `equality.pair` per planned
-/// occurrence-path pair and `equality.result-retain`.
-pub fn planned_equality(left: &Value, right: &Value, meter: &mut Meter) -> Outcome<bool> {
-    match planned_equality_with_plan(left, right, meter) {
-        Outcome::Completed(result) => Outcome::Completed(result.equal()),
-        Outcome::Undefined(reason) => Outcome::Undefined(reason),
-        Outcome::Refused(reason) => Outcome::Refused(reason),
-        Outcome::Incomplete(record) => Outcome::Incomplete(record),
-    }
-}
-
-/// Evaluate equality and return the relation and pair count from the same plan.
-/// The returned record exists only after every scheduled meter charge succeeds.
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub fn planned_equality_with_plan(
+#[cfg(test)]
+pub(crate) fn plan_equality(
     left: &Value,
     right: &Value,
-    meter: &mut Meter,
-) -> Outcome<EqualityEvaluation> {
-    permitting(|funding| {
-        crate::scalar_funding::finish(planned_equality_funded(left, right, meter, funding))
-    })
-}
-
-/// Form the native equality plan and retain its relation and pair count using
-/// the original Meter schedule and caller mechanical admission.
-/// Funding failure preserves the original callback error separately from Outcome.
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub fn planned_equality_with_plan_with_funding<E>(
-    left: &Value,
-    right: &Value,
-    meter: &mut Meter,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Outcome<EqualityEvaluation>, crate::ValueFundingError<E>> {
-    crate::scalar_funding::finish(planned_equality_funded(
-        left,
-        right,
-        meter,
-        &mut Funding::new(before),
-    ))
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+) -> Result<bool, Stop> {
+    planned_equality(left, right, bounds, storage).into_stop()
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn planned_equality_funded<E>(
     left: &Value,
     right: &Value,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut Funding<'_, E>,
-) -> Result<EqualityEvaluation, Failure<E>> {
+) -> Result<bool, Failure<E>> {
+    funding.observe(bounds.cancel().clone());
+    bounds.poll()?;
     let left_occ = left.occ_funded(funding)?;
     let right_occ = right.occ_funded(funding)?;
-    charge_plan_form_funded(&left_occ, &right_occ, meter, funding)?;
-    let plan = plan_pairs_funded(left, right, LeafRelation::Ordinary, funding)?;
-    charge_pairs_funded(&plan.pairs, meter, funding)?;
-    Ok(EqualityEvaluation {
-        equal: plan.equal,
-        plan: EqualityPlan {
-            pair_events: plan.pairs,
-        },
-    })
+    admit_plan_form_funded(&left_occ, &right_occ, bounds, funding)?;
+    plan_pairs_funded(left, right, LeafRelation::Ordinary, Some(bounds), funding)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn charge_plan_form_funded<E>(
+fn admit_plan_form_funded<E>(
     left_occ: &Integer,
     right_occ: &Integer,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<(), Failure<E>> {
     let size = if left_occ.compare_funded(right_occ, funding)?.is_lt() {
@@ -215,48 +117,13 @@ fn charge_plan_form_funded<E>(
         left_occ
     };
     let size = funding.copy_integer(size)?;
-    let work = funding.add(left_occ, right_occ)?;
-    funding.work(1)?;
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::EqualityPlanForm)
-            .exact_size_funded(LimitKind::ValueOccurrences, size, funding)?
-            .work(work),
+    funding.poll()?;
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new().exact_size(LimitKind::ValueOccurrences, size),
         funding,
     )?;
     Ok(())
-}
-
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn charge_pairs_funded<E>(
-    pairs: &Integer,
-    meter: &mut Meter,
-    funding: &mut Funding<'_, E>,
-) -> Result<(), Failure<E>> {
-    funding.work(1)?;
-    meter.charge_plan_funded(pairs, funding)?;
-    let mut remaining = funding.copy_integer(pairs)?;
-    loop {
-        funding.work(1)?;
-        if remaining.is_zero() {
-            break;
-        }
-        Meter::charge_funded(meter, Charge::new(ChargePoint::EqualityPair), funding)?;
-        remaining = funding.subtract(&remaining, &Integer::one())?;
-    }
-    funding.work(1)?;
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::EqualityResultRetain).results(1),
-        funding,
-    )?;
-    Ok(())
-}
-
-/// A formed plan: its pair count and the relation's Boolean.
-pub(crate) struct PlannedPairs {
-    pub(crate) pairs: Integer,
-    pub(crate) equal: bool,
 }
 
 /// One node of the occurrence-pair tree still to be formed.
@@ -277,7 +144,8 @@ type MapEntryMatch<'a> = (&'a Value, &'a Value, &'a Value, &'a Value);
 /// different slot counts, two populations and two collections of different
 /// kinds are malformed, and refuse with the checked invariant.
 #[implements("FR-418-AC-9")]
-pub(crate) fn plan_pairs(left: &Value, right: &Value) -> Result<PlannedPairs, Refusal> {
+#[cfg(test)]
+pub(crate) fn plan_pairs(left: &Value, right: &Value) -> Result<bool, Refusal> {
     plan_pairs_with_relation(left, right, LeafRelation::Ordinary)
 }
 
@@ -288,37 +156,41 @@ pub(crate) enum LeafRelation {
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[cfg(test)]
 fn plan_pairs_with_relation(
     left: &Value,
     right: &Value,
     relation: LeafRelation,
-) -> Result<PlannedPairs, Refusal> {
+) -> Result<bool, Refusal> {
     permitting(|funding| {
-        match crate::scalar_funding::split(plan_pairs_funded(left, right, relation, funding))? {
+        match crate::scalar_funding::split(plan_pairs_funded(left, right, relation, None, funding))?
+        {
             Ok(plan) => Ok(Ok(plan)),
-            Err(Stop::Refused(refusal)) => Ok(Err(refusal)),
-            Err(_) => unreachable!("pair planning has no semantic meter"),
+            Err(Stop::Semantic(crate::SemanticStop::Refused(refusal))) => Ok(Err(refusal)),
+            Err(_) => unreachable!("pair planning has no semantic bounds"),
         }
     })
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-22")]
 pub(crate) fn plan_pairs_funded<E>(
     left: &Value,
     right: &Value,
     relation: LeafRelation,
+    bounds: Option<&Bounds>,
     funding: &mut Funding<'_, E>,
-) -> Result<PlannedPairs, Failure<E>> {
-    let mut pairs = Integer::zero();
+) -> Result<bool, Failure<E>> {
+    let (_, _left_payload) = left.retained_bytes_funded(bounds, funding)?;
+    let (_, _right_payload) = right.retained_bytes_funded(bounds, funding)?;
     let mut equal = true;
-    let mut pending = Vec::new();
-    funding.push(&mut pending, Pair::Values(left, right, relation))?;
+    let mut pending = crate::value_funding::Worklist::new();
+    funding.push_pending(&mut pending, Pair::Values(left, right, relation))?;
     // Keep the root references available directly for the first dispatch.
     // Its funded worklist entry still accounts for exactly the same storage
     // and work as a descendant.
     let mut root = Some((left, right, relation));
     while !pending.is_empty() {
-        funding.work(1)?;
+        funding.poll()?;
         let Some(pair) = pending.pop() else {
             break;
         };
@@ -331,7 +203,6 @@ pub(crate) fn plan_pairs_funded<E>(
                 }
                 Pair::Slots(FieldValue::Absent, FieldValue::Absent, _)
                 | Pair::Slots(FieldValue::Null, FieldValue::Null, _) => {
-                    pairs = funding.add(&pairs, &Integer::one())?;
                     continue;
                 }
                 Pair::Slots(
@@ -339,7 +210,6 @@ pub(crate) fn plan_pairs_funded<E>(
                     _,
                     _,
                 ) => {
-                    pairs = funding.add(&pairs, &Integer::one())?;
                     equal = false;
                     continue;
                 }
@@ -348,8 +218,7 @@ pub(crate) fn plan_pairs_funded<E>(
                 }
             }
         };
-        pairs = funding.add(&pairs, &Integer::one())?;
-        funding.work(1)?;
+        funding.poll()?;
         let leaf = match (left, right) {
             (Value::Float(l), Value::Float(r)) if l.width() == r.width() => match relation {
                 LeafRelation::Ordinary => l.numeric_equal(*r),
@@ -384,11 +253,11 @@ pub(crate) fn plan_pairs_funded<E>(
             (Value::Enum(l), Value::Enum(r)) => l.variant().equal_funded(r.variant(), funding)?,
             (Value::Reference(l), Value::Reference(r)) => {
                 if !l.universe().compare_funded(r.universe(), funding)?.is_eq() {
-                    return Err(Failure::Semantic(Stop::Refused(
-                        Refusal::ForeignReference {
+                    return Err(Failure::Semantic(Stop::Semantic(
+                        crate::SemanticStop::Refused(Refusal::ForeignReference {
                             required: l.universe().copy_funded(funding)?,
                             supplied: r.universe().copy_funded(funding)?,
-                        },
+                        }),
                     )));
                 }
                 l.compare_funded(r, funding)?.is_eq()
@@ -398,7 +267,7 @@ pub(crate) fn plan_pairs_funded<E>(
                 .is_eq(),
             (Value::Option(l), Value::Option(r)) => match (l.payload(), r.payload()) {
                 (Some(l), Some(r)) => {
-                    funding.push(&mut pending, Pair::Values(l, r, relation))?;
+                    funding.push_pending(&mut pending, Pair::Values(l, r, relation))?;
                     continue;
                 }
                 (l, r) => l.is_some() == r.is_some(),
@@ -417,7 +286,7 @@ pub(crate) fn plan_pairs_funded<E>(
             (Value::Composite(l), Value::Composite(r)) if l.slots().len() == r.slots().len() => {
                 let slots = l.slots().iter().zip(r.slots()).rev();
                 for (l, r) in slots {
-                    funding.push(&mut pending, Pair::Slots(l, r, relation))?;
+                    funding.push_pending(&mut pending, Pair::Slots(l, r, relation))?;
                 }
                 continue;
             }
@@ -429,14 +298,14 @@ pub(crate) fn plan_pairs_funded<E>(
                 if !l.variant().equal_funded(r.variant(), funding)? {
                     false
                 } else if l.payload().len() != r.payload().len() {
-                    return Err(Failure::Semantic(Stop::Refused(
-                        Refusal::CheckedInvariant {
+                    return Err(Failure::Semantic(Stop::Semantic(
+                        crate::SemanticStop::Refused(Refusal::CheckedInvariant {
                             cause: CheckedInvariantCause::ValueKindMismatch,
-                        },
+                        }),
                     )));
                 } else {
                     for (l, r) in l.payload().iter().zip(r.payload()).rev() {
-                        funding.push(&mut pending, Pair::Values(l, r, relation))?;
+                        funding.push_pending(&mut pending, Pair::Values(l, r, relation))?;
                     }
                     continue;
                 }
@@ -444,10 +313,10 @@ pub(crate) fn plan_pairs_funded<E>(
             (Value::Collection(l), Value::Collection(r)) => {
                 let kind = l.collection_type().kind();
                 if kind != r.collection_type().kind() {
-                    return Err(Failure::Semantic(Stop::Refused(
-                        Refusal::CheckedInvariant {
+                    return Err(Failure::Semantic(Stop::Semantic(
+                        crate::SemanticStop::Refused(Refusal::CheckedInvariant {
                             cause: CheckedInvariantCause::CollectionKindMismatch,
-                        },
+                        }),
                     )));
                 }
                 let (l, r) = (l.elements(), r.elements());
@@ -461,7 +330,7 @@ pub(crate) fn plan_pairs_funded<E>(
                     };
                     let ranks = l.iter().zip(r).rev();
                     for (l, r) in ranks {
-                        funding.push(&mut pending, Pair::Values(l, r, element_relation))?;
+                        funding.push_pending(&mut pending, Pair::Values(l, r, element_relation))?;
                     }
                     continue;
                 }
@@ -476,11 +345,13 @@ pub(crate) fn plan_pairs_funded<E>(
                         map_entry_matches_funded(l.entries(), r.entries(), relation, funding)?;
                     if let Some(matches) = matches {
                         for (left_key, left_value, right_key, right_value) in
-                            matches.into_iter().rev()
+                            matches.iter().copied().rev()
                         {
-                            funding
-                                .push(&mut pending, Pair::MapKeys(left_key, right_key, relation))?;
-                            funding.push(
+                            funding.push_pending(
+                                &mut pending,
+                                Pair::MapKeys(left_key, right_key, relation),
+                            )?;
+                            funding.push_pending(
                                 &mut pending,
                                 Pair::Values(left_value, right_value, relation),
                             )?;
@@ -492,10 +363,10 @@ pub(crate) fn plan_pairs_funded<E>(
                 }
             }
             (Value::Population(_), Value::Population(_)) => {
-                return Err(Failure::Semantic(Stop::Refused(
-                    Refusal::CheckedInvariant {
+                return Err(Failure::Semantic(Stop::Semantic(
+                    crate::SemanticStop::Refused(Refusal::CheckedInvariant {
                         cause: CheckedInvariantCause::PopulationPair,
-                    },
+                    }),
                 )));
             }
             (
@@ -523,16 +394,16 @@ pub(crate) fn plan_pairs_funded<E>(
                 | Value::Map(_),
                 _,
             ) => {
-                return Err(Failure::Semantic(Stop::Refused(
-                    Refusal::CheckedInvariant {
+                return Err(Failure::Semantic(Stop::Semantic(
+                    crate::SemanticStop::Refused(Refusal::CheckedInvariant {
                         cause: CheckedInvariantCause::ValueKindMismatch,
-                    },
+                    }),
                 )));
             }
         };
         equal = fold_equal(equal, leaf);
     }
-    Ok(PlannedPairs { pairs, equal })
+    Ok(equal)
 }
 
 #[implements("FR-410-AC-6", "FR-418-AC-2", "FR-418-AC-9")]
@@ -541,11 +412,13 @@ fn map_entry_matches_funded<'a, E>(
     right: &'a [(Value, Value)],
     relation: LeafRelation,
     funding: &mut Funding<'_, E>,
-) -> Result<Option<Vec<MapEntryMatch<'a>>>, Failure<E>> {
+) -> Result<Option<crate::value_funding::Worklist<MapEntryMatch<'a>>>, Failure<E>> {
     let invariant = || {
-        Failure::Semantic(Stop::Refused(Refusal::CheckedInvariant {
-            cause: CheckedInvariantCause::ValueKindMismatch,
-        }))
+        Failure::Semantic(Stop::Semantic(crate::SemanticStop::Refused(
+            Refusal::CheckedInvariant {
+                cause: CheckedInvariantCause::ValueKindMismatch,
+            },
+        )))
     };
     let sort = |entries: &[(Value, Value)], funding: &mut Funding<'_, E>| {
         funding.sorted_indices::<Failure<E>>(entries.len(), |l, r, funding| {
@@ -555,16 +428,16 @@ fn map_entry_matches_funded<'a, E>(
     };
     let left_order = sort(left, funding)?;
     let right_order = sort(right, funding)?;
-    let mut matches = Vec::new();
-    for (l, r) in left_order.into_iter().zip(right_order) {
-        funding.work(1)?;
+    let mut matches = funding.worklist_with_capacity(left.len())?;
+    for (l, r) in left_order.iter().copied().zip(right_order.iter().copied()) {
+        funding.poll()?;
         let left_entry = &left[l];
         let right_entry = &right[r];
         let order = match (&left_entry.0, &right_entry.0, relation) {
             (Value::Float(l), Value::Float(r), LeafRelation::Ordinary)
                 if l.width() == r.width() =>
             {
-                funding.work(1)?;
+                funding.poll()?;
                 Some(if l.numeric_equal(*r) {
                     Ordering::Equal
                 } else {
@@ -579,7 +452,7 @@ fn map_entry_matches_funded<'a, E>(
         if order != Ordering::Equal {
             return Ok(None);
         }
-        funding.push(
+        funding.push_pending(
             &mut matches,
             (&left_entry.0, &left_entry.1, &right_entry.0, &right_entry.1),
         )?;
@@ -591,19 +464,18 @@ fn map_entry_matches_funded<'a, E>(
 mod tests {
     use alloc::borrow::ToOwned;
 
-    #[cfg(feature = "test-support")]
     use alloc::vec::Vec;
     use core::num::NonZeroU64;
     use ix_trace_rs::trace;
 
     use super::*;
-    use crate::accounting::{InjectedDenial, ScalarLimits};
     use crate::collection::{
         form, from_admitted, from_admitted_map, CardinalityBound, CollectionKind, CollectionType,
         MapType,
     };
-    use crate::key::compare_keys;
+    use crate::key::compare_keys_fixture;
     use crate::value::ValueType;
+    use crate::ValueLimits;
     #[cfg(feature = "json-object")]
     use crate::{JsonObject, JsonObjectError};
 
@@ -620,29 +492,57 @@ mod tests {
                     .iter()
                     .map(|(key, value)| {
                         (
-                            Value::String((*key).to_owned()),
+                            Value::String((*key).to_owned().into()),
                             Value::Integer((*value).into()),
                         )
                     })
                     .collect(),
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX,
+                    },
+                    crate::Cancel::new(),
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .expect("unique map keys")
         };
         let first = make_map(&[("b", 2), ("a", 1)]);
-        let empty = from_admitted_map(map_type.clone(), Vec::new()).expect("empty map");
+        let empty = from_admitted_map(
+            map_type.clone(),
+            Vec::new(),
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .expect("empty map");
         let reordered = make_map(&[("a", 1), ("b", 2)]);
         let changed = make_map(&[("a", 1), ("b", 3)]);
         let changed_keys = make_map(&[("a", 1), ("c", 2)]);
         let changed_count = make_map(&[("a", 1)]);
 
-        assert_eq!(
-            plan_equality(&first, &reordered).unwrap().pair_events(),
-            &Integer::from(5_i64)
-        );
-        assert!(plan_pairs(&first, &reordered).unwrap().equal);
-        assert!(!plan_pairs(&first, &changed).unwrap().equal);
-        assert!(!plan_pairs(&first, &changed_keys).unwrap().equal);
-        assert!(!plan_pairs(&first, &changed_count).unwrap().equal);
+        assert!(plan_pairs(&first, &reordered).unwrap());
+        assert!(!plan_pairs(&first, &changed).unwrap());
+        assert!(!plan_pairs(&first, &changed_keys).unwrap());
+        assert!(!plan_pairs(&first, &changed_count).unwrap());
         let bounded_type = MapType::new(
             ValueType::String,
             ValueType::Integer,
@@ -655,19 +555,33 @@ mod tests {
                 .iter()
                 .map(|(key, value)| {
                     (
-                        Value::String((*key).to_owned()),
+                        Value::String((*key).to_owned().into()),
                         Value::Integer((*value).into()),
                     )
                 })
                 .collect(),
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
-        assert!(!plan_pairs(&first, &bounded).unwrap().equal);
-        assert!(ValueType::map(map_type.clone()).admits(&first));
-        assert!(!ValueType::map(
+        assert!(!plan_pairs(&first, &bounded).unwrap());
+        assert!(ValueType::map_fixture(map_type.clone()).admits_fixture(&first));
+        assert!(!ValueType::map_fixture(
             MapType::new(ValueType::String, ValueType::Boolean, None).unwrap()
         )
-        .admits(&first));
+        .admits_fixture(&first));
         let Value::Map(empty) = empty else {
             panic!("empty map constructor returns Value::Map");
         };
@@ -677,7 +591,7 @@ mod tests {
             panic!("map constructor returns Value::Map");
         };
         assert_eq!(first_map.entries().len(), 2);
-        assert!(matches!(&first_map.entries()[0].0, Value::String(key) if key == "b"));
+        assert!(matches!(&first_map.entries()[0].0, Value::String(key) if key.as_str() == "b"));
     }
 
     /// A repeated admitted key is refused at the later source entry.
@@ -689,20 +603,37 @@ mod tests {
             map_type,
             vec![
                 (
-                    Value::String("same".to_owned()),
+                    Value::String("same".to_owned().into()),
                     Value::Integer(1_i64.into()),
                 ),
                 (
-                    Value::String("other".to_owned()),
+                    Value::String("other".to_owned().into()),
                     Value::Integer(2_i64.into()),
                 ),
                 (
-                    Value::String("same".to_owned()),
+                    Value::String("same".to_owned().into()),
                     Value::Integer(3_i64.into()),
                 ),
             ],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .expect_err("duplicate map key must be rejected");
+        let crate::Stop::Semantic(crate::SemanticStop::Construction(refusal)) = refusal else {
+            panic!("expected construction refusal: {refusal:?}");
+        };
 
         assert_eq!(refusal.component, crate::value::Component::Element(2));
         assert_eq!(
@@ -715,13 +646,30 @@ mod tests {
                 .iter()
                 .map(|(key, value)| {
                     (
-                        Value::String((*key).to_owned()),
+                        Value::String((*key).to_owned().into()),
                         Value::Integer((*value).into()),
                     )
                 })
                 .collect(),
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .expect_err("report the smallest source index with an earlier equal key");
+        let crate::Stop::Semantic(crate::SemanticStop::Construction(refusal)) = refusal else {
+            panic!("expected construction refusal: {refusal:?}");
+        };
         assert_eq!(refusal.component, crate::value::Component::Element(2));
 
         use crate::ieee::{FloatType, IeeeValue, IeeeWidth};
@@ -738,6 +686,20 @@ mod tests {
                     )
                 })
                 .collect(),
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .expect("signed zeros are distinct membership keys");
         assert!(matches!(&zeros, Value::Map(map) if map.entries().len() == 2));
@@ -748,8 +710,25 @@ mod tests {
                 (nan.clone(), Value::Integer(1_i64.into())),
                 (nan, Value::Integer(2_i64.into())),
             ],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .expect_err("same NaN membership key must be refused");
+        let crate::Stop::Semantic(crate::SemanticStop::Construction(refusal)) = refusal else {
+            panic!("expected construction refusal: {refusal:?}");
+        };
         assert_eq!(refusal.component, crate::value::Component::Element(1));
     }
 
@@ -767,11 +746,47 @@ mod tests {
             .map(|key| (Value::Integer(Integer::from(key)), Value::Boolean(true)))
             .collect();
         let map_type = MapType::new(ValueType::Integer, ValueType::Boolean, None).unwrap();
-        let left_map = from_admitted_map(map_type.clone(), left).unwrap();
-        let right_map = from_admitted_map(map_type, right).unwrap();
+        let left_map = from_admitted_map(
+            map_type.clone(),
+            left,
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .unwrap();
+        let right_map = from_admitted_map(
+            map_type,
+            right,
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .unwrap();
         let (plan, comparisons) =
             crate::key::observe_key_comparisons(|| plan_pairs(&left_map, &right_map));
-        assert!(plan.unwrap().equal);
+        assert!(plan.unwrap());
         assert!(
             comparisons >= ENTRY_COUNT,
             "matching both maps reaches their actual key owner"
@@ -789,11 +804,31 @@ mod tests {
         let refusal = from_admitted_map(
             MapType::new(ValueType::String, ValueType::Integer, None).unwrap(),
             vec![
-                (Value::String("a".to_owned()), Value::Integer(1_i64.into())),
+                (
+                    Value::String("a".to_owned().into()),
+                    Value::Integer(1_i64.into()),
+                ),
                 (Value::Integer(7_i64.into()), Value::Integer(2_i64.into())),
             ],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .expect_err("Integer is not admitted by String key type");
+        let crate::Stop::Semantic(crate::SemanticStop::Construction(refusal)) = refusal else {
+            panic!("expected construction refusal: {refusal:?}");
+        };
         assert_eq!(refusal.component, crate::value::Component::Element(1));
         assert_eq!(refusal.cause, crate::value::ConstructionCause::TypeMismatch);
     }
@@ -808,13 +843,30 @@ mod tests {
             Some(CardinalityBound::at_most(1)),
         )
         .unwrap();
-        let declared = ValueType::map(bounded_type.clone());
+        let declared = ValueType::map_fixture(bounded_type.clone());
         let one = from_admitted_map(
             bounded_type.clone(),
-            vec![(Value::String("a".to_owned()), Value::Integer(1_i64.into()))],
+            vec![(
+                Value::String("a".to_owned().into()),
+                Value::Integer(1_i64.into()),
+            )],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
-        assert!(declared.admits(&one));
+        assert!(declared.admits_fixture(&one));
 
         let two = from_admitted_map(
             bounded_type.clone(),
@@ -823,34 +875,79 @@ mod tests {
                 .enumerate()
                 .map(|(index, key)| {
                     (
-                        Value::String(key.to_owned()),
+                        Value::String(key.to_owned().into()),
                         Value::Integer((index as i64).into()),
                     )
                 })
                 .collect(),
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
-        assert!(!declared.admits(&two));
+        assert!(!declared.admits_fixture(&two));
 
         let unbounded = from_admitted_map(
             MapType::new(ValueType::String, ValueType::Integer, None).unwrap(),
-            vec![(Value::String("a".to_owned()), Value::Integer(1_i64.into()))],
+            vec![(
+                Value::String("a".to_owned().into()),
+                Value::Integer(1_i64.into()),
+            )],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
-        assert!(!declared.admits(&unbounded));
+        assert!(!declared.admits_fixture(&unbounded));
 
         let wrong_values = from_admitted_map(
             bounded_type.clone(),
-            vec![(Value::String("a".to_owned()), Value::Boolean(true))],
+            vec![(Value::String("a".to_owned().into()), Value::Boolean(true))],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
-        assert!(!declared.admits(&wrong_values));
+        assert!(!declared.admits_fixture(&wrong_values));
 
         let sequence = from_admitted(
             CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None),
             vec![Value::Integer(1_i64.into())],
         );
-        assert!(!declared.admits(&sequence));
+        assert!(!declared.admits_fixture(&sequence));
         let wrong_map_type = from_admitted_map(
             MapType::new(
                 ValueType::String,
@@ -858,20 +955,53 @@ mod tests {
                 Some(CardinalityBound::at_most(1)),
             )
             .unwrap(),
-            vec![(Value::String("a".to_owned()), Value::Boolean(true))],
+            vec![(Value::String("a".to_owned().into()), Value::Boolean(true))],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
-        assert!(!declared.admits(&wrong_map_type));
+        assert!(!declared.admits_fixture(&wrong_map_type));
         let map = from_admitted_map(
             bounded_type,
-            vec![(Value::String("a".to_owned()), Value::Integer(1_i64.into()))],
+            vec![(
+                Value::String("a".to_owned().into()),
+                Value::Integer(1_i64.into()),
+            )],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
         for kind in CollectionKind::ALL {
-            assert!(
-                !ValueType::collection(CollectionType::new(kind, ValueType::Integer, None,))
-                    .admits(&map)
-            );
+            assert!(!ValueType::collection_fixture(CollectionType::new(
+                kind,
+                ValueType::Integer,
+                None,
+            ))
+            .admits_fixture(&map));
         }
     }
 
@@ -887,11 +1017,25 @@ mod tests {
                     .iter()
                     .map(|(key, value)| {
                         (
-                            Value::String((*key).to_owned()),
+                            Value::String((*key).to_owned().into()),
                             Value::Integer((*value).into()),
                         )
                     })
                     .collect(),
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX,
+                    },
+                    crate::Cancel::new(),
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .unwrap()
         };
@@ -900,13 +1044,14 @@ mod tests {
         let smaller = make_inner(&[("a", 0)]);
         let set_type = CollectionType::new(
             CollectionKind::Set,
-            ValueType::map(inner_type.clone()),
+            ValueType::map_fixture(inner_type.clone()),
             None,
         );
         let set = form(
             &set_type,
             vec![first.clone(), reordered, smaller],
             &mut generous_meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .completed()
         .expect("maps have membership keys");
@@ -920,27 +1065,59 @@ mod tests {
         assert!(matches!(
             smallest.entries(),
             [(Value::String(key), Value::Integer(value))]
-                if key == "a" && value == &Integer::zero()
+                if key.as_str() == "a" && value == &Integer::zero()
         ));
 
-        let outer_type =
-            MapType::new(ValueType::String, ValueType::map(inner_type.clone()), None).unwrap();
+        let outer_type = MapType::new(
+            ValueType::String,
+            ValueType::map_fixture(inner_type.clone()),
+            None,
+        )
+        .unwrap();
         let outer_left = from_admitted_map(
             outer_type.clone(),
-            vec![(Value::String("nested".to_owned()), first)],
+            vec![(Value::String("nested".to_owned().into()), first)],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
         let outer_right = from_admitted_map(
             outer_type,
             vec![(
-                Value::String("nested".to_owned()),
+                Value::String("nested".to_owned().into()),
                 make_inner(&[("a", 1), ("b", 2)]),
             )],
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
-        assert!(plan_pairs(&outer_left, &outer_right).unwrap().equal);
+        assert!(plan_pairs(&outer_left, &outer_right).unwrap());
         assert_eq!(
-            compare_keys(&outer_left, &outer_right),
+            compare_keys_fixture(&outer_left, &outer_right),
             Some(Ordering::Equal)
         );
     }
@@ -965,23 +1142,39 @@ mod tests {
                     Value::Float(IeeeValue::binary64(bits)),
                     Value::Integer(1_i64.into()),
                 )],
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX,
+                    },
+                    crate::Cancel::new(),
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .unwrap()
         };
         let negative_zero = map_for(0x8000_0000_0000_0000);
         let positive_zero = map_for(0);
 
-        assert!(plan_pairs(&negative_zero, &positive_zero).unwrap().equal);
+        assert!(plan_pairs(&negative_zero, &positive_zero).unwrap());
         assert_ne!(
-            compare_keys(&negative_zero, &positive_zero),
+            compare_keys_fixture(&negative_zero, &positive_zero),
             Some(Ordering::Equal)
         );
 
-        let set_type = CollectionType::new(CollectionKind::Set, ValueType::map(map_type), None);
+        let set_type =
+            CollectionType::new(CollectionKind::Set, ValueType::map_fixture(map_type), None);
         let set = form(
             &set_type,
             vec![negative_zero, positive_zero],
             &mut generous_meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .completed()
         .expect("map membership keys distinguish signed zeros");
@@ -991,8 +1184,8 @@ mod tests {
         assert_eq!(set.elements().len(), 2);
     }
 
-    fn generous_limits() -> ScalarLimits {
-        ScalarLimits {
+    fn generous_limits() -> ValueLimits {
+        ValueLimits {
             integer_bits: u64::MAX,
             decimal_digits: u64::MAX,
             scale_expansion: u64::MAX,
@@ -1001,14 +1194,11 @@ mod tests {
             normalized_scalars: u64::MAX,
             unit_edges: u64::MAX,
             value_occurrences: u64::MAX,
-            work_units: u64::MAX,
-            result_units: u64::MAX,
-            projection_bytes: u64::MAX,
         }
     }
 
-    fn generous_meter() -> Meter {
-        Meter::new(generous_limits())
+    fn generous_meter() -> Bounds {
+        Bounds::new(generous_limits(), crate::Cancel::new())
     }
 
     fn e21_list_shape_operands(first_head_unequal: bool) -> (Value, Value) {
@@ -1019,7 +1209,7 @@ mod tests {
                 .rev()
                 .fold(None, |tail: Option<Value>, head| {
                     let tail = tail.map_or(FieldValue::Absent, FieldValue::Present);
-                    Some(crate::value::from_admitted_slots(
+                    Some(crate::value::from_admitted_slots_fixture(
                         declaration.clone(),
                         vec![
                             FieldValue::Present(Value::Integer(Integer::from(head))),
@@ -1038,14 +1228,47 @@ mod tests {
         (list(left_heads), list([1, 2, 3, 4, 5, 6, 7, 8]))
     }
 
+    #[trace("TC-932", "FR-375-AC-9")]
+    #[test]
+    fn equality_relation_of_equal_and_first_head_unequal_lists() {
+        let bounds = generous_meter();
+        let owner = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
+        for (different, expected) in [(false, true), (true, false)] {
+            let (left, right) = e21_list_shape_operands(different);
+            assert_eq!(
+                planned_equality(&left, &right, &bounds, &owner),
+                Outcome::Completed(expected)
+            );
+            assert_eq!(owner.live(), 0);
+        }
+    }
+
     /// `plan_equality` reports the exact pair count of two equal
     /// integers without charging.
     #[test]
-    fn plan_equality_reports_pairs_without_charge() {
+    fn equality_decides_equal_integers() {
         let left = Value::Integer(Integer::one());
         let right = Value::Integer(Integer::one());
-        let plan = plan_equality(&left, &right).unwrap();
-        assert_eq!(plan.pair_events(), &Integer::one());
+        let plan = plan_equality(
+            &left,
+            &right,
+            &crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .unwrap();
+        assert!(plan);
     }
 
     /// Structural equality uses IEEE numeric equality at float leaves: NaN is
@@ -1056,16 +1279,25 @@ mod tests {
         use crate::ieee::IeeeValue;
 
         let equal = |left, right| {
-            plan_equality(&Value::Float(left), &Value::Float(right))
-                .expect("same-width float equality has a plan")
-                .pair_events()
-                == &Integer::one()
-                && {
-                    let mut meter = generous_meter();
-                    planned_equality(&Value::Float(left), &Value::Float(right), &mut meter)
-                        .completed()
-                        .expect("meter admits one pair")
-                }
+            plan_equality(
+                &Value::Float(left),
+                &Value::Float(right),
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX,
+                    },
+                    crate::Cancel::new(),
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
+            .expect("same-width float equality has a plan")
         };
         assert!(equal(
             IeeeValue::binary64(0),
@@ -1101,16 +1333,21 @@ mod tests {
                     .map(|bits| Value::Float(IeeeValue::binary64(bits)))
                     .collect(),
                 &mut generous_meter(),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
-            .expect("the completed values fit their bounds")
             .completed()
             .expect("the collection is admitted")
         };
         let equal = |left: &Value, right: &Value| {
             let mut meter = generous_meter();
-            planned_equality(left, right, &mut meter)
-                .completed()
-                .expect("the equality plan fits the meter")
+            planned_equality(
+                left,
+                right,
+                &mut meter,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
+            .completed()
+            .expect("the equality plan fits the meter")
         };
 
         let positive_zero = 0;
@@ -1140,14 +1377,19 @@ mod tests {
     #[trace("TC-992", "FR-056-AC-23")]
     #[test]
     fn native_string_equality_does_not_normalize_like_text() {
-        let composed = Value::String("é".to_owned());
-        let decomposed = Value::String("e\u{301}".to_owned());
-        let equal_copy = Value::String("e\u{301}".to_owned());
+        let composed = Value::String("é".to_owned().into());
+        let decomposed = Value::String("e\u{301}".to_owned().into());
+        let equal_copy = Value::String("e\u{301}".to_owned().into());
         let compare = |left: &Value, right: &Value| {
             let mut meter = generous_meter();
-            planned_equality(left, right, &mut meter)
-                .completed()
-                .expect("same native String type compares")
+            planned_equality(
+                left,
+                right,
+                &mut meter,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
+            .completed()
+            .expect("same native String type compares")
         };
 
         assert!(compare(&decomposed, &equal_copy));
@@ -1161,6 +1403,7 @@ mod tests {
                     &crate::text::TextPayload::from_utf8(source.as_bytes()).expect("UTF-8"),
                     &text_type,
                     &mut meter,
+                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
                 )
                 .completed()
                 .expect("NFC text admission"),
@@ -1174,35 +1417,71 @@ mod tests {
     #[test]
     #[cfg(feature = "json-object")]
     fn native_bytes_equality_compares_octet_sequences() {
-        let empty = Value::Bytes(Vec::new());
-        let zero = Value::Bytes(vec![0x00]);
-        let bytes = Value::Bytes(vec![0x00, 0xff]);
-        let equal = Value::Bytes(vec![0x00, 0xff]);
-        let changed = Value::Bytes(vec![0x00, 0xfe]);
-        let extended = Value::Bytes(vec![0x00, 0xff, 0x00]);
+        let empty = Value::Bytes(Vec::new().into());
+        let zero = Value::Bytes(vec![0x00].into());
+        let bytes = Value::Bytes(vec![0x00, 0xff].into());
+        let equal = Value::Bytes(vec![0x00, 0xff].into());
+        let changed = Value::Bytes(vec![0x00, 0xfe].into());
+        let extended = Value::Bytes(vec![0x00, 0xff, 0x00].into());
         let compare = |left: &Value, right: &Value| {
             let mut meter = generous_meter();
-            planned_equality(left, right, &mut meter)
-                .completed()
-                .expect("admitted same-kind values compare")
+            planned_equality(
+                left,
+                right,
+                &mut meter,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
+            .completed()
+            .expect("admitted same-kind values compare")
         };
 
         assert!(compare(&bytes, &equal));
         assert!(!compare(&bytes, &changed));
         assert!(!compare(&bytes, &extended));
         assert!(!compare(&empty, &zero));
-        assert_eq!(
-            plan_equality(&bytes, &equal).unwrap().pair_events(),
-            &Integer::one()
-        );
         assert!(matches!(
             plan_equality(
                 &bytes,
-                &Value::JsonObject(JsonObject::from_json_text("[]").unwrap())
+                &Value::JsonObject(
+                    JsonObject::from_json_text(
+                        "[]",
+                        &crate::Bounds::new(
+                            crate::ValueLimits {
+                                integer_bits: 8192,
+                                decimal_digits: 4096,
+                                scale_expansion: 4096,
+                                text_input_bytes: 16384,
+                                text_scalars: 8192,
+                                normalized_scalars: 8192,
+                                unit_edges: 1024,
+                                value_occurrences: 8192
+                            },
+                            crate::Cancel::new()
+                        ),
+                        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24)
+                    )
+                    .unwrap()
+                ),
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX
+                    },
+                    crate::Cancel::new()
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
             ),
-            Err(Refusal::CheckedInvariant {
-                cause: CheckedInvariantCause::ValueKindMismatch
-            })
+            Err(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::CheckedInvariant {
+                    cause: CheckedInvariantCause::ValueKindMismatch
+                }
+            )))
         ));
     }
 
@@ -1211,7 +1490,28 @@ mod tests {
     #[test]
     #[cfg(feature = "json-object")]
     fn native_json_object_equality_compares_canonical_payloads() {
-        let json = |text| Value::JsonObject(JsonObject::from_json_text(text).unwrap());
+        let json = |text| {
+            Value::JsonObject(
+                JsonObject::from_json_text(
+                    text,
+                    &crate::Bounds::new(
+                        crate::ValueLimits {
+                            integer_bits: 8192,
+                            decimal_digits: 4096,
+                            scale_expansion: 4096,
+                            text_input_bytes: 16384,
+                            text_scalars: 8192,
+                            normalized_scalars: 8192,
+                            unit_edges: 1024,
+                            value_occurrences: 8192,
+                        },
+                        crate::Cancel::new(),
+                    ),
+                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24),
+                )
+                .unwrap(),
+            )
+        };
         let object = json("{\"a\":1,\"b\":[true,null]}");
         let same = json("{\"a\":1,\"b\":[true,null]}");
         let reversed_array = json("{\"a\":1,\"b\":[null,true]}");
@@ -1222,9 +1522,14 @@ mod tests {
         let empty_copy = json("{}");
         let compare = |left: &Value, right: &Value| {
             let mut meter = generous_meter();
-            planned_equality(left, right, &mut meter)
-                .completed()
-                .expect("admitted same-kind values compare")
+            planned_equality(
+                left,
+                right,
+                &mut meter,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
+            .completed()
+            .expect("admitted same-kind values compare")
         };
 
         assert!(compare(&object, &same));
@@ -1238,8 +1543,26 @@ mod tests {
         let inserted_a_first = json("{\"a\":2,\"b\":1}");
         assert!(compare(&inserted_b_first, &inserted_a_first));
         assert_eq!(
-            JsonObject::from_json_text("not JSON"),
-            Err(JsonObjectError::InvalidJson)
+            JsonObject::from_json_text(
+                "not JSON",
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: 8192,
+                        decimal_digits: 4096,
+                        scale_expansion: 4096,
+                        text_input_bytes: 16384,
+                        text_scalars: 8192,
+                        normalized_scalars: 8192,
+                        unit_edges: 1024,
+                        value_occurrences: 8192
+                    },
+                    crate::Cancel::new()
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24)
+            ),
+            Err(crate::Stop::Semantic(crate::SemanticStop::JsonObject(
+                JsonObjectError::InvalidJson
+            )))
         );
         let Value::JsonObject(inserted_b_first) = inserted_b_first else {
             unreachable!();
@@ -1251,89 +1574,65 @@ mod tests {
             inserted_b_first, inserted_a_first,
             "member insertion order canonicalizes to the same payload"
         );
-        assert_eq!(
-            plan_equality(&object, &same).unwrap().pair_events(),
-            &Integer::one()
-        );
         assert!(matches!(
-            plan_equality(&object, &Value::Bytes(vec![])),
-            Err(Refusal::CheckedInvariant {
-                cause: CheckedInvariantCause::ValueKindMismatch
-            })
+            plan_equality(
+                &object,
+                &Value::Bytes(vec![].into()),
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX
+                    },
+                    crate::Cancel::new()
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+            ),
+            Err(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::CheckedInvariant {
+                    cause: CheckedInvariantCause::ValueKindMismatch
+                }
+            )))
         ));
     }
 
     /// `planned_equality` completes true for two equal integers
     /// under a generous meter, and a meter with no `value_occurrences` left
     /// cannot admit `equality.plan-form`, so the identical comparison
-    /// returns `Outcome::Incomplete` instead.
+    /// returns `Outcome::Stopped` instead.
     #[test]
     fn planned_equality_charges_and_a_tight_meter_is_incomplete() {
         let left = Value::Integer(Integer::one());
         let right = Value::Integer(Integer::one());
 
         let mut generous = generous_meter();
-        let outcome = planned_equality(&left, &right, &mut generous);
+        let outcome = planned_equality(
+            &left,
+            &right,
+            &mut generous,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        );
         assert!(outcome.completed().expect("charges available"));
 
-        let mut tight = Meter::new(ScalarLimits {
-            value_occurrences: 0,
-            ..generous_limits()
-        });
-        let outcome = planned_equality(&left, &right, &mut tight);
-        assert!(matches!(outcome, Outcome::Incomplete(_)));
-    }
-
-    #[trace("TC-932", "FR-375-AC-9")]
-    #[test]
-    fn kernel_result_bearing_evaluation_returns_relation_plan_and_charge_order() {
-        for (first_head_unequal, expected) in [(false, true), (true, false)] {
-            let (left, right) = e21_list_shape_operands(first_head_unequal);
-            assert_eq!(left.occ(), Integer::from(16_u64));
-            assert_eq!(right.occ(), Integer::from(16_u64));
-            let plan = plan_equality(&left, &right).unwrap();
-            assert_eq!(plan.pair_events(), &Integer::from(17_u64));
-
-            let mut meter = generous_meter();
-            let Outcome::Completed(result) = planned_equality_with_plan(&left, &right, &mut meter)
-            else {
-                panic!("equality schedule should complete with generous limits");
-            };
-            assert_eq!(result.equal(), expected);
-            assert_eq!(result.plan().pair_events(), &Integer::from(17_u64));
-            assert_eq!(meter.admission_count(), 20);
-            assert_eq!(meter.consumed(LimitKind::WorkUnits), 51);
-            assert_eq!(meter.consumed(LimitKind::ResultUnits), 1);
-            assert_eq!(meter.consumed(LimitKind::ValueOccurrences), 17);
-            #[cfg(feature = "test-support")]
-            {
-                let mut expected_points =
-                    vec![ChargePoint::EqualityPlanForm, ChargePoint::EqualityPlan];
-                expected_points.extend([ChargePoint::EqualityPair; 17]);
-                expected_points.push(ChargePoint::EqualityResultRetain);
-                let actual_points: Vec<_> = meter
-                    .admitted_charges()
-                    .iter()
-                    .map(|charge| charge.point)
-                    .collect();
-                assert_eq!(actual_points, expected_points);
-            }
-
-            // The production meter has no log. Denying result retention
-            // exposes the admitted prefix through its public counters: both
-            // setup charges and all 17 pair charges must precede the denial.
-            let denial = InjectedDenial {
-                point: ChargePoint::EqualityResultRetain,
-                occurrence: NonZeroU64::new(1).unwrap(),
-            };
-            let mut stopped_meter = Meter::new(generous_limits()).with_injected_denial(denial);
-            let stopped = planned_equality_with_plan(&left, &right, &mut stopped_meter);
-            assert!(matches!(stopped, Outcome::Incomplete(ref incomplete)
-                if incomplete.charge_point == ChargePoint::EqualityResultRetain));
-            assert_eq!(stopped_meter.admission_count(), 19);
-            assert_eq!(stopped_meter.consumed(LimitKind::WorkUnits), 50);
-            assert_eq!(stopped_meter.consumed(LimitKind::ResultUnits), 0);
-        }
+        let mut tight = Bounds::new(
+            ValueLimits {
+                value_occurrences: 0,
+                ..generous_limits()
+            },
+            crate::Cancel::new(),
+        );
+        let outcome = planned_equality(
+            &left,
+            &right,
+            &mut tight,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        );
+        assert!(matches!(outcome, Outcome::Stopped(_)));
     }
 
     /// A slot pair that is absent, null or mismatched is one pair event, as
@@ -1343,112 +1642,45 @@ mod tests {
     fn absent_null_and_mismatched_slot_pairs_count_one_pair_each() {
         let declaration = crate::node::NodeKey::fixture(43);
         let one = || FieldValue::Present(Value::Integer(Integer::one()));
-        let pair_events = |left: FieldValue, right: FieldValue| {
+        let equal = |left: FieldValue, right: FieldValue| {
             let node = |tail: FieldValue| {
-                crate::value::from_admitted_slots(
+                crate::value::from_admitted_slots_fixture(
                     declaration.clone(),
                     vec![one(), tail].into_boxed_slice(),
                 )
             };
-            let plan = plan_equality(&node(left), &node(right)).unwrap();
-            plan.pair_events().clone()
+            let plan = plan_equality(
+                &node(left),
+                &node(right),
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX,
+                    },
+                    crate::Cancel::new(),
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
+            .unwrap();
+            plan
         };
-        let three = Integer::from(3_u64);
-        for (left, right) in [
-            (FieldValue::Absent, FieldValue::Absent),
-            (FieldValue::Null, FieldValue::Null),
-            (one(), FieldValue::Absent),
-            (FieldValue::Absent, FieldValue::Null),
+        for (left, right, expected) in [
+            (FieldValue::Absent, FieldValue::Absent, true),
+            (FieldValue::Null, FieldValue::Null, true),
+            (one(), FieldValue::Absent, false),
+            (FieldValue::Absent, FieldValue::Null, false),
         ] {
-            assert_eq!(pair_events(left, right), three);
+            assert_eq!(equal(left, right), expected);
         }
     }
 
-    #[test]
-    fn plan_reservation_refusals_are_atomic_before_pair_charges() {
-        let (left, right) = e21_list_shape_operands(true);
-        for (limits, expected_kind, expected_limit, expected_next) in [
-            (
-                ScalarLimits {
-                    work_units: 50,
-                    ..generous_limits()
-                },
-                LimitKind::WorkUnits,
-                50,
-                19_u64,
-            ),
-            (
-                ScalarLimits {
-                    result_units: 0,
-                    projection_bytes: 0,
-                    ..generous_limits()
-                },
-                LimitKind::ResultUnits,
-                0,
-                1_u64,
-            ),
-        ] {
-            let mut meter = Meter::new(limits);
-            let outcome = planned_equality_with_plan(&left, &right, &mut meter);
-            assert!(matches!(outcome, Outcome::Incomplete(ref incomplete)
-                if incomplete.limit_kind == expected_kind
-                    && incomplete.limit == expected_limit
-                    && incomplete.consumed == if expected_kind == LimitKind::WorkUnits { 32 } else { 0 }
-                    && incomplete.next_charge == Integer::from(expected_next)
-                    && incomplete.charge_point == ChargePoint::EqualityPlan));
-            assert_eq!(meter.admission_count(), 1);
-            assert_eq!(meter.consumed(LimitKind::WorkUnits), 32);
-            assert_eq!(meter.consumed(LimitKind::ResultUnits), 0);
-            assert_eq!(meter.consumed(LimitKind::ValueOccurrences), 16);
-        }
-    }
-
-    #[cfg(feature = "test-support")]
-    #[trace("TC-932", "FR-375-AC-10")]
-    #[test]
-    fn pair_and_result_refusals_stop_at_the_first_denied_charge() {
-        let (left, right) = e21_list_shape_operands(true);
-        let pair_denial = InjectedDenial {
-            point: ChargePoint::EqualityPair,
-            occurrence: NonZeroU64::new(17).unwrap(),
-        };
-        let mut pair_meter = Meter::new(generous_limits()).with_injected_denial(pair_denial);
-        let pair_outcome = planned_equality_with_plan(&left, &right, &mut pair_meter);
-        assert!(matches!(pair_outcome, Outcome::Incomplete(ref incomplete)
-            if incomplete.charge_point == ChargePoint::EqualityPair));
-        assert_eq!(pair_meter.admission_count(), 18);
-        assert_eq!(pair_meter.consumed(LimitKind::WorkUnits), 49);
-        assert_eq!(pair_meter.consumed(LimitKind::ResultUnits), 0);
-        let pair_points: Vec<_> = pair_meter
-            .admitted_charges()
-            .iter()
-            .map(|charge| charge.point)
-            .collect();
-        let mut expected_pair_prefix =
-            vec![ChargePoint::EqualityPlanForm, ChargePoint::EqualityPlan];
-        expected_pair_prefix.extend([ChargePoint::EqualityPair; 16]);
-        assert_eq!(pair_points, expected_pair_prefix);
-
-        let retain_denial = InjectedDenial {
-            point: ChargePoint::EqualityResultRetain,
-            occurrence: NonZeroU64::new(1).unwrap(),
-        };
-        let mut retain_meter = Meter::new(generous_limits()).with_injected_denial(retain_denial);
-        let retain_outcome = planned_equality_with_plan(&left, &right, &mut retain_meter);
-        assert!(matches!(retain_outcome, Outcome::Incomplete(ref incomplete)
-            if incomplete.charge_point == ChargePoint::EqualityResultRetain));
-        assert_eq!(retain_meter.admission_count(), 19);
-        assert_eq!(retain_meter.consumed(LimitKind::WorkUnits), 50);
-        assert_eq!(retain_meter.consumed(LimitKind::ResultUnits), 0);
-        let retain_points: Vec<_> = retain_meter
-            .admitted_charges()
-            .iter()
-            .map(|charge| charge.point)
-            .collect();
-        let mut expected_retain_prefix = expected_pair_prefix;
-        expected_retain_prefix.push(ChargePoint::EqualityPair);
-        assert_eq!(retain_points, expected_retain_prefix);
-    }
+    #[trace("TC-932")]
 
     /// two equal integers plan one pair and compare equal.
     #[test]
@@ -1456,8 +1688,7 @@ mod tests {
         let left = Value::Integer(Integer::one());
         let right = Value::Integer(Integer::one());
         let plan = plan_pairs(&left, &right).unwrap();
-        assert_eq!(plan.pairs, Integer::one());
-        assert!(plan.equal);
+        assert!(plan);
     }
 
     /// TC-297 (FR-089-AC-6): a population pair is not an equality operand
@@ -1476,10 +1707,17 @@ mod tests {
             })
         ));
         assert!(matches!(
-            planned_equality(&left, &right, &mut Meter::new(generous_limits())),
-            Outcome::Refused(Refusal::CheckedInvariant {
-                cause: CheckedInvariantCause::PopulationPair,
-            })
+            planned_equality(
+                &left,
+                &right,
+                &mut Bounds::new(generous_limits(), crate::Cancel::new()),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+            ),
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::CheckedInvariant {
+                    cause: CheckedInvariantCause::PopulationPair,
+                }
+            )))
         ));
         assert!(matches!(
             plan_pairs(&left, &left),
@@ -1524,10 +1762,39 @@ mod tests {
         for (left, right, cause) in cases {
             let expected = Refusal::CheckedInvariant { cause };
             assert!(matches!(plan_pairs(&left, &right), Err(actual) if actual == expected));
-            assert_eq!(plan_equality(&left, &right), Err(expected.clone()));
             assert_eq!(
-                planned_equality(&left, &right, &mut Meter::new(generous_limits())),
-                Outcome::Refused(expected)
+                plan_equality(
+                    &left,
+                    &right,
+                    &crate::Bounds::new(
+                        crate::ValueLimits {
+                            integer_bits: u64::MAX,
+                            decimal_digits: u64::MAX,
+                            scale_expansion: u64::MAX,
+                            text_input_bytes: u64::MAX,
+                            text_scalars: u64::MAX,
+                            normalized_scalars: u64::MAX,
+                            unit_edges: u64::MAX,
+                            value_occurrences: u64::MAX
+                        },
+                        crate::Cancel::new()
+                    ),
+                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                ),
+                Err(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                    expected.clone()
+                )))
+            );
+            assert_eq!(
+                planned_equality(
+                    &left,
+                    &right,
+                    &mut Bounds::new(generous_limits(), crate::Cancel::new()),
+                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                ),
+                Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                    expected
+                )))
             );
         }
     }

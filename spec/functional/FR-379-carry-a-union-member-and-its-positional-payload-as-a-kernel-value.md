@@ -17,6 +17,8 @@ relationships:
 ---
 # FR-379: Carry a union member and its positional payload as a kernel value
 
+> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+
 ## Description
 
 The `filament-exact` kernel SHALL carry one active member of a union declaration, with its payload values in declared position order, as `Value::Union`, with construction, comparison, key order, clone, `Debug` and drop that do not grow the native stack with the depth.
@@ -52,8 +54,8 @@ This requirement states what the kernel does. The language-level source is FSL F
 | --- | --- | --- |
 | FR-379-AC-1 | A nullary member has an occurrence count of 1 and a two-position member over two integers has 3. The value reports its declaration, `VariantId`, identifier and payload in position order. `ValueType::Composite` of its declaration admits it, `Composite` of another declaration and `Integer` do not. | Test |
 | FR-379-AC-2 | `union` refuses an arity of 0 against 1 supplied and 2 against 1 supplied with `Value` `WrongArity`, and a `Boolean` at an `Integer` position with `Position(0)` `TypeMismatch`. | Test |
-| FR-379-AC-3 | `evaluate_union` returns `Undefined` for the first argument that is undefined, runs no later argument and admits no charge. A completed `Boolean` at an `Integer` position refuses `DeferredResultNotAdmitted`. A completed evaluation runs the arguments in order and admits one `composite.result-retain` with the occurrence count of the result, and a retain limit of one fewer returns `Incomplete` naming the charge point, the limit kind and the limit. | Test |
-| FR-379-AC-4 | Unions of one declaration and member with equal payloads are equal, with differing payload positions or members are not, and the pair count is one plus the payload pairs. | Test |
+| FR-379-AC-3 | evaluate_union stops on the first undefined argument and evaluates no later argument. A completed Boolean at an Integer position refuses DeferredResultNotAdmitted. A completed evaluation retains arguments in source order; an over-bound retained occurrence total stops without a union value. | Test |
+| FR-379-AC-4 | Unions of one declaration and member with equal payloads are equal. Differing payload positions or members yield false. | Test |
 | FR-379-AC-5 | A union against a union of another declaration, an enum member and a composite refuses `ValueKindMismatch` in `plan_equality` and gives `None` from `compare_keys`. One member with payload lengths 1 and 2 refuses `ValueKindMismatch` and gives `None`. | Test |
 | FR-379-AC-6 | Members `Alpha` and `Zulu` of one declaration order by identifier regardless of their payloads; one member orders by the payload positions in order. Declaration order does not reach the within-declaration order. The member `Alpha` of another union declaration is a different `VariantId`: `ValueType::Composite` of the first declaration refuses it, and `compare_keys` between the two unions gives `None` rather than ordering or equating them by their matching identifier. | Test |
 | FR-379-AC-7 | `Set`, `Bag`, `OrderedSet` and `Sequence` over four unions, from a supply order and its reverse, hold the stated elements. A union with an IEEE payload has no `compare_keys` key, forms through `form_grouped` for a `Set` with distinct payloads in totalOrder membership-key order from either supply order (QSpec FR-144-AC-6, FR-144-AC-25, FR-149-AC-26), `form` merges an identical pair to one member, and a `Sequence` keeps every occurrence. | Test |

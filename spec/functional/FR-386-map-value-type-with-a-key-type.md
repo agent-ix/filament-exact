@@ -21,7 +21,7 @@ The `filament-exact` kernel SHALL provide a value type `Map<K, V>[min, max]`, an
 
 ## Use case
 
-A package map type `Map<String, Timer>[0, 2]` is a field of an object type. The checker reads the field's type as `ValueType::map(MapType::new(String, Composite(Timer), Some(bound))?)`, asks for its value type to find the clock places and for its key type to refuse an ineligible key, and compares it with the same declaration read elsewhere.
+A package map type `Map<String, Timer>[0, 2]` is a field of an object type. The checker reads the field's type as `ValueType::map(MapType::new(String, Composite(Timer), Some(bound))?, bounds, storage)`, asks for its value type to find the clock places and for its key type to refuse an ineligible key, and compares it with the same declaration read elsewhere.
 
 ## Inputs
 
@@ -29,7 +29,7 @@ A package map type `Map<String, Timer>[0, 2]` is a field of an object type. The 
 
 ## Outputs
 
-- `ValueType::Map(Arc<MapType>)`, built by `ValueType::map(MapType::new(key, values, bound)?)`. `MapType::key()` returns `K`, `MapType::values()` returns `V` and `MapType::bound()` returns the bound.
+- `ValueType::Map(StorageBox<MapType>)`, built by `ValueType::map(MapType::new(key, values, bound)?, bounds, storage)`. `MapType::key()` returns `K`, `MapType::values()` returns `V` and `MapType::bound()` returns the bound.
 
 ## Behavior
 
@@ -46,7 +46,7 @@ A package map type `Map<String, Timer>[0, 2]` is a field of an object type. The 
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-386-AC-1 | `ValueType::map(MapType::new(K, V, bound)?)` returns a `ValueType::Map` whose `MapType::key()` equals `K`, whose `MapType::values()` equals `V` and whose `MapType::bound()` equals `bound`, for `bound` both `None` and `Some`. | Test (TC-935) |
+| FR-386-AC-1 | `ValueType::map(MapType::new(K, V, bound)?, bounds, storage)` returns a `ValueType::Map` whose `MapType::key()` equals `K`, whose `MapType::values()` equals `V` and whose `MapType::bound()` equals `bound`, for `bound` both `None` and `Some`. | Test (TC-935) |
 | FR-386-AC-2 | Two map types are equal exactly when key type, value type and bound are equal. Maps differing only in value type, only in bound, and only in bound presence (`None` against `Some([0, u64::MAX])`) are unequal, and equal maps hash equal. A map is unequal to every `Collection` type of every `CollectionKind` over the same value type and bound, and to `Option` of the same value type. | Test (TC-935) |
 | FR-386-AC-3 | A map whose value type is a map, an `Option` or a `Collection` compares by its whole nested chain: two such types differing only at the innermost link are unequal, and equal chains hash equal. | Test (TC-935) |
 | FR-386-AC-4 | On a thread with a 512 KiB stack, a `ValueType` of 100,000 nested `Map` links around `Boolean`, and one of 100,000 links cycling `Map`, `Option` and `Sequence`, clone, compare equal to their clones, hash equal to their clones, format for debug with balanced brackets, and drop. Two chains differing only at the innermost link are unequal. | Test (TC-935) |

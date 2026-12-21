@@ -23,36 +23,18 @@ pub struct ObjectReference {
 impl ObjectReference {
     /// Copy the original reference triple through the caller's work and
     /// storage policy. Structural NodeKey payload remains shared.
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
-    pub fn try_clone_with_funding<E>(
-        &self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
-        self.copy_funded(&mut crate::value_funding::Funding::new(before))
-    }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+    ) -> Result<Self, crate::OperationError<E>> {
+        funding.poll()?;
         Ok(Self {
             universe: self.universe.copy_funded(funding)?,
-            object_type: self.object_type.copy_controlled(funding)?,
+            object_type: self.object_type.clone(),
             object: self.object.copy_funded(funding)?,
         })
-    }
-
-    /// Compare the original borrowed identity through the caller's work and
-    /// native-storage policy, preserving the native order and typed refusal.
-    #[implements("FR-418-AC-2", "FR-418-AC-6")]
-    pub fn compare_with_funding<E>(
-        &self,
-        other: &Self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
-        self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
@@ -60,7 +42,7 @@ impl ObjectReference {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         let order = self.universe.compare_funded(&other.universe, funding)?;
         if order.is_ne() {
             return Ok(order);
@@ -78,12 +60,24 @@ impl ObjectReference {
 impl ObjectReference {
     /// The reference `(universe, object_type, object)` supplied by a bound
     /// model snapshot.
-    pub fn new(universe: UniverseId, object_type: EffectiveId, object: ObjectId) -> Self {
+    pub(crate) fn new(universe: UniverseId, object_type: EffectiveId, object: ObjectId) -> Self {
         Self {
             universe,
             object_type,
             object,
         }
+    }
+
+    /// Carry the three already admitted identity components.
+    pub fn construct(
+        universe: UniverseId,
+        object_type: EffectiveId,
+        object: ObjectId,
+        bounds: &crate::Bounds,
+        _storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        bounds.poll()?;
+        Ok(Self::new(universe, object_type, object))
     }
 
     /// The universe identity.
@@ -113,14 +107,21 @@ impl ObjectReference {
 impl Clone for ObjectReference {
     #[implements("FR-418-AC-6")]
     fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        Self {
+            universe: self.universe.clone(),
+            object_type: self.object_type.clone(),
+            object: self.object.clone(),
+        }
     }
 }
 
 impl Ord for ObjectReference {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+        self.universe
+            .cmp(&other.universe)
+            .then_with(|| self.object_type.cmp(&other.object_type))
+            .then_with(|| self.object.cmp(&other.object))
     }
 }
 impl PartialOrd for ObjectReference {

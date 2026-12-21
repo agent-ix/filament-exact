@@ -1,16 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Canonical exact rationals (QSpec FR-140 loss records).
+//! Reduced exact rationals with a positive denominator.
 //!
-//! `Rational`'s arithmetic (`add`/`sub`/`neg`/`mul`/`div`/`pow`,
-//! `divided_by_power_of_ten`/`divided_by_power_of_two`) is unmetered and
-//! exact, the same discipline [`crate::integer::Integer`]'s own arithmetic
-//! carries: a caller charges `filament.value.accounting/v1` before calling it.
-//! `divided_by_power_of_ten`/`divided_by_power_of_two` take a
-//! caller-supplied exponent with no bound of their own, so an uncharged call
-//! can build an arbitrarily large `BigInt`; callers bound or charge the
-//! exponent first, exactly as [`Integer::pow`](crate::integer::Integer::pow)
-//! and [`Integer::shifted_left`](crate::integer::Integer::shifted_left)
-//! already require of their own callers.
+//! Public arithmetic and scale/power construction use immutable value bounds,
+//! a live workspace owner and the original cancellation handle. Crate-private
+//! arithmetic primitives support those operations and independent fixtures.
 
 #[cfg(kani)]
 mod agreement;
@@ -51,12 +44,30 @@ pub enum RationalReserveError {
 }
 
 impl Rational {
+    /// Copy the admitted payload under the caller's live owner and cancellation.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                bounds.check(crate::LimitKind::IntegerBits, self.max_part_bits())?;
+                bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+                Ok(context.copy_rational(self)?)
+            })())
+        })
+    }
+}
+
+impl Rational {
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn equal_funded<E>(
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         Ok(self
             .numerator
             .compare_funded(&other.numerator, funding)?
@@ -77,11 +88,31 @@ impl Rational {
     }
 
     /// Normalize `numerator/denominator`, refusing a zero denominator.
-    pub fn new(numerator: Integer, denominator: Integer) -> Result<Self, ZeroDenominator> {
+    pub(crate) fn new(numerator: Integer, denominator: Integer) -> Result<Self, ZeroDenominator> {
         if denominator.is_zero() {
             return Err(ZeroDenominator);
         }
         Ok(Self::reduce(numerator, denominator))
+    }
+
+    /// Normalize admitted numerator and denominator using bounded arithmetic.
+    pub fn from_parts(
+        numerator: &Integer,
+        denominator: &Integer,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        bounds.poll()?;
+        bounds.check(
+            crate::LimitKind::IntegerBits,
+            numerator.magnitude_bits().max(denominator.magnitude_bits()),
+        )?;
+        bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+        let mut reservation = crate::reservation::BoundedReservation::new(bounds, storage);
+        let result = Self::new_reserved(numerator, denominator, &mut reservation);
+        let result = reservation.finish_rational(result)?;
+        bounds.check(crate::LimitKind::IntegerBits, result.max_part_bits())?;
+        Ok(result)
     }
 
     /// Normalize borrowed `numerator/denominator`, admitting every temporary
@@ -110,12 +141,10 @@ impl Rational {
         "FR-416-AC-2",
         "FR-416-AC-3",
         "FR-416-AC-4",
-        "FR-416-AC-5",
         "FR-418-AC-2",
-        "FR-418-AC-9",
-        "FR-418-AC-11"
+        "FR-418-AC-9"
     )]
-    pub fn new_reserved(
+    pub(crate) fn new_reserved(
         numerator: &Integer,
         denominator: &Integer,
         reservation: &mut (impl Reservation + ?Sized),
@@ -125,7 +154,7 @@ impl Rational {
         }
         if numerator.is_zero() {
             reservation
-                .mechanical_work(1)
+                .poll()
                 .map_err(|_| IntegerReserveError::Denied)?;
             reservation
                 .initialize_integer(0, 1)
@@ -153,8 +182,8 @@ impl Rational {
         numerator: &Integer,
         denominator: &Integer,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Result<Self, ZeroDenominator>, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+    ) -> Result<Result<Self, ZeroDenominator>, crate::OperationError<E>> {
+        funding.poll()?;
         let mut adapter = crate::value_funding::NumericReservation {
             funding,
             failure: None,
@@ -170,11 +199,11 @@ impl Rational {
     /// The stored fraction is preserved as-is; this does not reduce or
     /// otherwise reconstruct it.
     #[implements("FR-390-AC-10")]
-    pub fn try_clone_with_budget(
+    pub(crate) fn try_clone_with_budget(
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
-        budget.work(1).map_err(|_| IntegerReserveError::Denied)?;
+        budget.poll().map_err(|_| IntegerReserveError::Denied)?;
         Ok(Self {
             numerator: self.numerator.try_clone_with_budget(budget)?,
             denominator: self.denominator.try_clone_with_budget(budget)?,
@@ -191,16 +220,16 @@ impl Rational {
     }
 
     /// The exact integer `value/1`.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn from_integer(value: Integer) -> Self {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn from_integer(value: Integer) -> Self {
         crate::value_funding::permitting(|funding| Self::from_integer_funded(value, funding))
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn from_integer_funded<E>(
         value: Integer,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         let mut adapter = crate::value_funding::NumericReservation {
             funding,
             failure: None,
@@ -209,13 +238,13 @@ impl Rational {
         adapter.finish(result)
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn from_integer_reserved(
         value: Integer,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
         reservation
-            .mechanical_work(1)
+            .poll()
             .map_err(|_| IntegerReserveError::Denied)?;
         reservation
             .initialize_integer(0, 1)
@@ -241,18 +270,27 @@ impl Rational {
         self.denominator == Integer::one()
     }
 
-    /// The exact value `self / 10^exponent`. Callers bound or charge
-    /// `exponent` before calling.
-    pub fn divided_by_power_of_ten(&self, exponent: u64) -> Self {
-        let denominator = self.denominator.mul(&Integer::power_of_ten(exponent));
-        let divisor = self.numerator.gcd(&denominator);
-        // The positive denominator times 10^exponent stays positive, so its
-        // gcd is nonzero even when the numerator is zero.
-        let divisor = NonZeroInteger::from_proven_nonzero(&divisor);
-        Self {
-            numerator: self.numerator.exact_div(divisor),
-            denominator: denominator.exact_div(divisor),
-        }
+    /// The exact value `self / 10^exponent`. The scale is admitted before
+    /// power construction and the reduced result is checked before return.
+    #[implements("FR-418-AC-19")]
+    pub fn divided_by_power_of_ten(
+        &self,
+        exponent: u64,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        bounds.poll()?;
+        bounds.check(crate::LimitKind::ScaleExpansion, exponent)?;
+        bounds.check(crate::LimitKind::IntegerBits, self.max_part_bits())?;
+        let mut reservation = crate::reservation::BoundedReservation::new(bounds, storage);
+        let power = Integer::from(10_i64).pow_reserved(&Integer::from(exponent), &mut reservation);
+        let power = reservation.finish(power)?;
+        let denominator = self.denominator.mul_reserved(&power, &mut reservation);
+        let denominator = reservation.finish(denominator)?;
+        let result = Self::new_reserved(&self.numerator, &denominator, &mut reservation);
+        let result = reservation.finish_rational(result)?;
+        bounds.check(crate::LimitKind::IntegerBits, result.max_part_bits())?;
+        Ok(result)
     }
 
     /// Whether the value is zero.
@@ -263,12 +301,12 @@ impl Rational {
     /// The exact value `self / 2^exponent` (IEEE exact conversions). Total:
     /// the power-of-two denominator is never zero. Callers bound or charge
     /// `exponent` before calling.
-    pub fn divided_by_power_of_two(&self, exponent: u64) -> Self {
+    pub(crate) fn divided_by_power_of_two(&self, exponent: u64) -> Self {
         let power = Integer::from_big(num_bigint::BigInt::from(1_u8) << exponent);
         Self::reduce(self.numerator.clone(), self.denominator.mul(&power))
     }
 
-    /// `maxparts(r)` from `filament.value.accounting/v1`.
+    /// `maxparts(r)` from `bounded execution`.
     pub fn max_part_bits(&self) -> u64 {
         self.numerator
             .magnitude_bits()
@@ -279,7 +317,7 @@ impl Rational {
     pub(crate) fn arithmetic_parts_funded<E>(
         operation: crate::RationalArithmetic<'_>,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<(Integer, Integer), crate::ValueFundingError<E>> {
+    ) -> Result<(Integer, Integer), crate::OperationError<E>> {
         use crate::RationalArithmetic;
         Ok(match operation {
             RationalArithmetic::Add(left, right) => {
@@ -320,108 +358,52 @@ impl Rational {
 
     /// Exact `self + other`. Unmetered; a caller charges before calling.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub fn add(&self, other: &Self) -> Self {
+    pub(crate) fn add(&self, other: &Self) -> Self {
         Self::arithmetic_unlimited(crate::RationalArithmetic::Add(self, other))
     }
 
     /// Exact `self - other`. Unmetered; a caller charges before calling.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub fn sub(&self, other: &Self) -> Self {
+    pub(crate) fn sub(&self, other: &Self) -> Self {
         Self::arithmetic_unlimited(crate::RationalArithmetic::Subtract(self, other))
     }
 
     /// Exact `-self`.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub fn neg(&self) -> Self {
+    pub(crate) fn neg(&self) -> Self {
         crate::value_funding::permitting(|funding| self.neg_funded(funding))
     }
 
     /// Exact `self × other`. Unmetered; a caller charges before calling.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub fn mul(&self, other: &Self) -> Self {
+    pub(crate) fn mul(&self, other: &Self) -> Self {
         Self::arithmetic_unlimited(crate::RationalArithmetic::Multiply(self, other))
     }
 
     /// Exact `self / other`, or None for a zero divisor. Unmetered; a
     /// caller charges before calling.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub fn div(&self, other: &Self) -> Option<Self> {
+    pub(crate) fn div(&self, other: &Self) -> Option<Self> {
         crate::value_funding::permitting(|funding| self.div_funded(other, funding))
     }
 
-    /// Exact raw addition, admitting native work/storage without semantic Meter charges.
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub fn add_with_funding<E>(
-        &self,
-        other: &Self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
-        Self::arithmetic_funded(
-            crate::RationalArithmetic::Add(self, other),
-            &mut crate::value_funding::Funding::new(before),
-        )
-    }
-
-    /// Exact raw subtraction, admitting native work/storage without semantic Meter charges.
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub fn sub_with_funding<E>(
-        &self,
-        other: &Self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
-        Self::arithmetic_funded(
-            crate::RationalArithmetic::Subtract(self, other),
-            &mut crate::value_funding::Funding::new(before),
-        )
-    }
-
-    /// Exact raw multiplication, admitting native work/storage without semantic Meter charges.
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub fn mul_with_funding<E>(
-        &self,
-        other: &Self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
-        Self::arithmetic_funded(
-            crate::RationalArithmetic::Multiply(self, other),
-            &mut crate::value_funding::Funding::new(before),
-        )
-    }
-
-    /// Exact raw division, retaining None for a zero divisor.
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub fn div_with_funding<E>(
-        &self,
-        other: &Self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Option<Self>, crate::ValueFundingError<E>> {
-        self.div_funded(other, &mut crate::value_funding::Funding::new(before))
-    }
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn div_funded<E>(
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Option<Self>, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+    ) -> Result<Option<Self>, crate::OperationError<E>> {
+        funding.poll()?;
         if other.is_zero() {
             return Ok(None);
         }
         Self::arithmetic_funded(crate::RationalArithmetic::Divide(self, other), funding).map(Some)
     }
-    /// Exact raw negation without semantic Meter charges.
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub fn neg_with_funding<E>(
-        &self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
-        self.neg_funded(&mut crate::value_funding::Funding::new(before))
-    }
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn neg_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         let (numerator, denominator) =
             Self::arithmetic_parts_funded(crate::RationalArithmetic::Negate(self), funding)?;
         Ok(Self {
@@ -433,7 +415,7 @@ impl Rational {
     fn arithmetic_funded<E>(
         operation: crate::RationalArithmetic<'_>,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         let (numerator, denominator) = Self::arithmetic_parts_funded(operation, funding)?;
         Ok(Self::normalize_funded(&numerator, &denominator, funding)?
             .expect("rational operation has a proven nonzero denominator"))
@@ -441,29 +423,46 @@ impl Rational {
     /// Exact self^exponent, or None for zero raised to a negative power.
     /// Callers bound the result size before calling.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub fn pow(&self, exponent: &Integer) -> Option<Self> {
-        crate::value_funding::permitting(|funding| self.pow_funded(exponent, funding))
-    }
-    /// Raw Integer-exponent power with native admission and no scalar charges.
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub fn pow_with_funding<E>(
+    pub fn pow(
         &self,
         exponent: &Integer,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Option<Self>, crate::ValueFundingError<E>> {
-        self.pow_funded(exponent, &mut crate::value_funding::Funding::new(before))
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        use crate::LimitKind;
+        bounds.poll()?;
+        bounds.check(LimitKind::IntegerBits, self.max_part_bits())?;
+        bounds.check(LimitKind::IntegerBits, exponent.magnitude_bits())?;
+        bounds.check(LimitKind::ValueOccurrences, 1)?;
+        if self.is_zero() && exponent.is_negative() {
+            return Err(crate::Stop::Semantic(crate::SemanticStop::Undefined(
+                crate::Undefined::DivisionByZero,
+            )));
+        }
+        let numerator = self.numerator.pow(exponent, bounds, storage)?;
+        let denominator = self.denominator.pow(exponent, bounds, storage)?;
+        let (numerator, denominator) = if exponent.is_negative() {
+            (denominator, numerator)
+        } else {
+            (numerator, denominator)
+        };
+        let mut reservation = crate::reservation::BoundedReservation::new(bounds, storage);
+        let value = Self::new_reserved(&numerator, &denominator, &mut reservation);
+        let value = reservation.finish_rational(value)?;
+        bounds.check(LimitKind::IntegerBits, value.max_part_bits())?;
+        Ok(value)
     }
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn pow_funded<E>(
         &self,
         exponent: &Integer,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Option<Self>, crate::ValueFundingError<E>> {
+    ) -> Result<Option<Self>, crate::OperationError<E>> {
         let numerator = funding.power_integer(&self.numerator, exponent)?;
         let denominator = funding.power_integer(&self.denominator, exponent)?;
-        funding.work(1)?;
+        funding.poll()?;
         if exponent.is_negative() {
-            funding.work(1)?;
+            funding.poll()?;
             if numerator.is_zero() {
                 return Ok(None);
             }
@@ -471,26 +470,6 @@ impl Rational {
         } else {
             Self::normalize_funded(&numerator, &denominator, funding).map(Result::ok)
         }
-    }
-    /// Reduced-part native equality without cross-product allocation or
-    /// additional semantic Meter charges.
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub fn same_with_funding<E>(
-        &self,
-        other: &Self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
-        self.equal_funded(other, &mut crate::value_funding::Funding::new(before))
-    }
-
-    /// Borrowed native rational ordering without scalar Meter charges.
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub fn compare_with_funding<E>(
-        &self,
-        other: &Self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Ordering, crate::ValueFundingError<E>> {
-        self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
     }
 }
 
@@ -500,7 +479,7 @@ impl Rational {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<Ordering, crate::OperationError<E>> {
         let mut reservation = crate::value_funding::NumericReservation {
             funding,
             failure: None,
@@ -518,6 +497,7 @@ impl Rational {
     }
 }
 
+#[cfg(any(test, kani))]
 impl Ord for Rational {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> Ordering {
@@ -525,6 +505,7 @@ impl Ord for Rational {
     }
 }
 
+#[cfg(any(test, kani))]
 impl PartialOrd for Rational {
     #[implements("FR-418-AC-1")]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
@@ -532,6 +513,7 @@ impl PartialOrd for Rational {
     }
 }
 
+#[cfg(any(test, kani))]
 impl fmt::Display for Rational {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}/{}", self.numerator, self.denominator)
@@ -552,33 +534,51 @@ pub struct RationalDomain {
 #[error("rational denominator bound below one")]
 pub struct NonPositiveDenominatorBound;
 
-impl Clone for RationalDomain {
-    #[implements("FR-418-AC-9")]
-    fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+impl RationalDomain {
+    /// Copy the admitted payload under the caller's live owner and cancellation.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                for endpoint in [
+                    self.numerator().lower(),
+                    self.numerator().upper(),
+                    self.denominator().lower(),
+                    self.denominator().upper(),
+                ] {
+                    bounds.check(crate::LimitKind::IntegerBits, endpoint.magnitude_bits())?;
+                }
+                Ok(self.copy_funded(context)?)
+            })())
+        })
     }
 }
 
 impl RationalDomain {
-    /// Copy this validated domain into its native owned refusal target.
-    /// The caller moves the box into its original semantic refusal variant;
-    /// no endpoint validation or semantic Meter charge is repeated.
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn refusal_target_with_funding<E>(
-        &self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<alloc::boxed::Box<Self>, crate::ValueFundingError<E>> {
-        let mut funding = crate::value_funding::Funding::new(before);
-        let target = self.copy_funded(&mut funding)?;
-        funding.boxed(target)
+    #[implements("FR-418-AC-9")]
+    pub(crate) fn clone(&self) -> Self {
+        crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
+}
 
+#[cfg(any(test, kani))]
+impl Clone for RationalDomain {
+    fn clone(&self) -> Self {
+        RationalDomain::clone(self)
+    }
+}
+
+impl RationalDomain {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+    ) -> Result<Self, crate::OperationError<E>> {
+        funding.poll()?;
         Ok(Self {
             numerator: self.numerator.copy_funded(funding)?,
             denominator: self.denominator.copy_funded(funding)?,
@@ -590,7 +590,7 @@ impl RationalDomain {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         Ok(self.numerator.equal_funded(&other.numerator, funding)?
             && self.denominator.equal_funded(&other.denominator, funding)?)
     }
@@ -599,7 +599,7 @@ impl RationalDomain {
 impl RationalDomain {
     /// Construct the domain, refusing a denominator interval that reaches
     /// below one, since a reduced denominator is always positive.
-    pub fn new(
+    pub(crate) fn new(
         numerator: IntegerInterval,
         denominator: IntegerInterval,
     ) -> Result<Self, NonPositiveDenominatorBound> {
@@ -609,6 +609,42 @@ impl RationalDomain {
         Ok(Self {
             numerator,
             denominator,
+        })
+    }
+
+    /// Construct a reduced rational domain with checked endpoint dimensions.
+    pub fn construct(
+        numerator: IntegerInterval,
+        denominator: IntegerInterval,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                for endpoint in [
+                    numerator.lower(),
+                    numerator.upper(),
+                    denominator.lower(),
+                    denominator.upper(),
+                ] {
+                    bounds.check(crate::LimitKind::IntegerBits, endpoint.magnitude_bits())?;
+                }
+                if denominator
+                    .lower()
+                    .compare_funded(&Integer::one(), context)?
+                    .is_lt()
+                {
+                    return Err(crate::Stop::Semantic(
+                        crate::SemanticStop::NonPositiveDenominatorBound,
+                    )
+                    .into());
+                }
+                Ok(Self {
+                    numerator,
+                    denominator,
+                })
+            })())
         })
     }
 
@@ -624,18 +660,8 @@ impl RationalDomain {
 
     /// Whether the reduced `value` is a member.
     #[implements("FR-418-AC-2", "FR-418-AC-7")]
-    pub fn contains(&self, value: &Rational) -> bool {
+    pub(crate) fn contains(&self, value: &Rational) -> bool {
         crate::value_funding::permitting(|funding| self.contains_funded(value, funding))
-    }
-
-    /// Test the original reduced parts through the caller's policy.
-    #[implements("FR-418-AC-2", "FR-418-AC-7")]
-    pub fn contains_with_funding<E>(
-        &self,
-        value: &Rational,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
-        self.contains_funded(value, &mut crate::value_funding::Funding::new(before))
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-7")]
@@ -643,19 +669,62 @@ impl RationalDomain {
         &self,
         value: &Rational,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         Ok(self.numerator.contains_funded(value.numerator(), funding)?
             && self
                 .denominator
                 .contains_funded(value.denominator(), funding)?)
     }
 
-    /// Whether every member of `other` is a member of `self`.
-    pub fn contains_domain(&self, other: &Self) -> bool {
-        let within = |outer: &IntegerInterval, inner: &IntegerInterval| {
-            outer.lower() <= inner.lower() && inner.upper() <= outer.upper()
+    /// Whether every member of `other` is a member of `self`, admitting each
+    /// endpoint against the integer-bits limit before comparing.
+    #[implements("FR-418-AC-27")]
+    pub fn contains_domain(
+        &self,
+        other: &Self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<bool, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split(self.contains_domain_funded(other, bounds, funding))
+        })
+    }
+
+    fn contains_domain_funded<E>(
+        &self,
+        other: &Self,
+        bounds: &crate::Bounds,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<bool, crate::scalar_funding::Failure<E>> {
+        bounds.poll()?;
+        self.admit_endpoints(bounds)?;
+        other.admit_endpoints(bounds)?;
+        let mut within = |outer: &IntegerInterval, inner: &IntegerInterval| {
+            Ok::<_, crate::scalar_funding::Failure<E>>(
+                outer
+                    .lower()
+                    .compare_funded(inner.lower(), funding)?
+                    .is_le()
+                    && inner
+                        .upper()
+                        .compare_funded(outer.upper(), funding)?
+                        .is_le(),
+            )
         };
-        within(&self.numerator, &other.numerator) && within(&self.denominator, &other.denominator)
+        Ok(within(&self.numerator, &other.numerator)?
+            && within(&self.denominator, &other.denominator)?)
+    }
+
+    fn admit_endpoints(&self, bounds: &crate::Bounds) -> Result<(), crate::Stop> {
+        for endpoint in [
+            self.numerator.lower(),
+            self.numerator.upper(),
+            self.denominator.lower(),
+            self.denominator.upper(),
+        ] {
+            bounds.check(crate::LimitKind::IntegerBits, endpoint.magnitude_bits())?;
+        }
+        Ok(())
     }
 
     /// Whether no member is zero.
@@ -665,12 +734,31 @@ impl RationalDomain {
     }
 
     /// The domain of every reduced `-x` for a member `x`: negation keeps the
-    /// denominator and negates the numerator.
-    pub fn negated(&self) -> Self {
-        Self {
-            numerator: ordered(self.numerator.upper().neg(), self.numerator.lower().neg()),
-            denominator: self.denominator.clone(),
-        }
+    /// denominator and negates the numerator. Each materialized integer is
+    /// admitted against `bounds` and `storage`.
+    #[implements("FR-418-AC-27")]
+    pub fn negated(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split(self.negated_funded(bounds, funding))
+        })
+    }
+
+    fn negated_funded<E>(
+        &self,
+        bounds: &crate::Bounds,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::scalar_funding::Failure<E>> {
+        bounds.poll()?;
+        self.admit_endpoints(bounds)?;
+        let numerator = negated_interval(&self.numerator, bounds, funding)?;
+        Ok(Self {
+            numerator,
+            denominator: self.denominator.copy_funded(funding)?,
+        })
     }
 
     /// A domain containing every reduced `x op y` for members `x` of `self`
@@ -679,98 +767,226 @@ impl RationalDomain {
     /// numerator's sign and never grows either part, so a strictly positive
     /// numerator starts at one, a strictly negative numerator ends at minus
     /// one, and a zero-straddling numerator retains zero. The denominator is
-    /// in `[1, max]`.
-    pub fn result_of(&self, operator: ArithmeticOperator, other: &Self) -> Self {
+    /// in `[1, max]`. Each materialized integer is admitted against `bounds`
+    /// and `storage`.
+    #[implements("FR-418-AC-27")]
+    pub fn result_of(
+        &self,
+        operator: ArithmeticOperator,
+        other: &Self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split(self.result_of_funded(operator, other, bounds, funding))
+        })
+    }
+
+    fn result_of_funded<E>(
+        &self,
+        operator: ArithmeticOperator,
+        other: &Self,
+        bounds: &crate::Bounds,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::scalar_funding::Failure<E>> {
+        bounds.poll()?;
+        self.admit_endpoints(bounds)?;
+        other.admit_endpoints(bounds)?;
         let (numerator, denominator) = match operator {
             ArithmeticOperator::Multiply => (
-                product(&self.numerator, &other.numerator),
-                self.denominator.upper().mul(other.denominator.upper()),
+                product(&self.numerator, &other.numerator, bounds, funding)?,
+                multiply(
+                    self.denominator.upper(),
+                    other.denominator.upper(),
+                    bounds,
+                    funding,
+                )?,
             ),
             ArithmeticOperator::Add | ArithmeticOperator::Subtract => {
-                let left = product(&self.numerator, &other.denominator);
-                let right = product(&other.numerator, &self.denominator);
+                let left = product(&self.numerator, &other.denominator, bounds, funding)?;
+                let right = product(&other.numerator, &self.denominator, bounds, funding)?;
                 let right = if operator == ArithmeticOperator::Add {
                     right
                 } else {
-                    ordered(right.upper().neg(), right.lower().neg())
+                    negated_interval(&right, bounds, funding)?
                 };
                 (
-                    ordered(
-                        left.lower().add(right.lower()),
-                        left.upper().add(right.upper()),
+                    IntegerInterval::spanning(
+                        add(left.lower(), right.lower(), bounds, funding)?,
+                        add(left.upper(), right.upper(), bounds, funding)?,
                     ),
-                    self.denominator.upper().mul(other.denominator.upper()),
+                    multiply(
+                        self.denominator.upper(),
+                        other.denominator.upper(),
+                        bounds,
+                        funding,
+                    )?,
                 )
             }
             ArithmeticOperator::Divide => {
-                let scaled = product(&self.numerator, &other.denominator);
+                let scaled = product(&self.numerator, &other.denominator, bounds, funding)?;
                 let zero = Integer::zero();
                 let numerator = if other.numerator.lower() > &zero {
                     scaled
                 } else if other.numerator.upper() < &zero {
-                    ordered(scaled.upper().neg(), scaled.lower().neg())
+                    negated_interval(&scaled, bounds, funding)?
                 } else {
-                    let magnitude = scaled.lower().abs().max(scaled.upper().abs());
-                    ordered(magnitude.neg(), magnitude)
+                    let magnitude = larger(
+                        absolute(scaled.lower(), bounds, funding)?,
+                        absolute(scaled.upper(), bounds, funding)?,
+                    );
+                    let low = negate(&magnitude, bounds, funding)?;
+                    IntegerInterval::spanning(low, magnitude)
                 };
-                let divisor = other
-                    .numerator
-                    .lower()
-                    .abs()
-                    .max(other.numerator.upper().abs());
-                (numerator, self.denominator.upper().mul(&divisor))
+                let divisor = larger(
+                    absolute(other.numerator.lower(), bounds, funding)?,
+                    absolute(other.numerator.upper(), bounds, funding)?,
+                );
+                (
+                    numerator,
+                    multiply(self.denominator.upper(), &divisor, bounds, funding)?,
+                )
             }
         };
         let zero = Integer::zero();
-        let one = Integer::one();
         let reduced_numerator = if numerator.lower() > &zero {
-            ordered(one, numerator.upper().clone())
+            IntegerInterval::spanning(Integer::one(), copy(numerator.upper(), bounds, funding)?)
         } else if numerator.upper() < &zero {
-            ordered(numerator.lower().clone(), one.neg())
-        } else {
-            ordered(
-                numerator.lower().clone().min(zero.clone()),
-                numerator.upper().clone().max(zero),
+            IntegerInterval::spanning(
+                copy(numerator.lower(), bounds, funding)?,
+                negate(&Integer::one(), bounds, funding)?,
             )
+        } else {
+            let lower = if numerator.lower() < &zero {
+                copy(numerator.lower(), bounds, funding)?
+            } else {
+                Integer::zero()
+            };
+            let upper = if numerator.upper() > &zero {
+                copy(numerator.upper(), bounds, funding)?
+            } else {
+                zero
+            };
+            IntegerInterval::spanning(lower, upper)
         };
-        Self {
+        let denominator = if denominator < Integer::one() {
+            Integer::one()
+        } else {
+            denominator
+        };
+        Ok(Self {
             numerator: reduced_numerator,
-            denominator: ordered(Integer::one(), denominator.max(Integer::one())),
-        }
+            denominator: IntegerInterval::spanning(Integer::one(), denominator),
+        })
     }
 }
 
-/// The interval spanning two ends.
-fn ordered(lower: Integer, upper: Integer) -> IntegerInterval {
-    IntegerInterval::spanning(lower, upper)
+type Funding<'a, E> = crate::value_funding::Funding<'a, E>;
+type Failed<E> = crate::scalar_funding::Failure<E>;
+
+fn arithmetic<E>(
+    operation: crate::IntegerArithmetic<'_>,
+    bounds: &crate::Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<Integer, Failed<E>> {
+    crate::numeric::integer_arithmetic(operation, None, bounds, funding)
+}
+
+fn add<E>(
+    a: &Integer,
+    b: &Integer,
+    bounds: &crate::Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<Integer, Failed<E>> {
+    arithmetic(crate::IntegerArithmetic::Add(a, b), bounds, funding)
+}
+
+fn multiply<E>(
+    a: &Integer,
+    b: &Integer,
+    bounds: &crate::Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<Integer, Failed<E>> {
+    arithmetic(crate::IntegerArithmetic::Multiply(a, b), bounds, funding)
+}
+
+fn negate<E>(
+    a: &Integer,
+    bounds: &crate::Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<Integer, Failed<E>> {
+    arithmetic(crate::IntegerArithmetic::Negate(a), bounds, funding)
+}
+
+fn copy<E>(
+    a: &Integer,
+    bounds: &crate::Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<Integer, Failed<E>> {
+    bounds.check(crate::LimitKind::IntegerBits, a.magnitude_bits())?;
+    Ok(funding.copy_integer(a)?)
+}
+
+fn absolute<E>(
+    a: &Integer,
+    bounds: &crate::Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<Integer, Failed<E>> {
+    if a.is_negative() {
+        negate(a, bounds, funding)
+    } else {
+        copy(a, bounds, funding)
+    }
+}
+
+fn larger(a: Integer, b: Integer) -> Integer {
+    if a >= b {
+        a
+    } else {
+        b
+    }
+}
+
+/// The interval of every `-x` for a member `x` of `interval`.
+fn negated_interval<E>(
+    interval: &IntegerInterval,
+    bounds: &crate::Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<IntegerInterval, Failed<E>> {
+    let lower = negate(interval.upper(), bounds, funding)?;
+    let upper = negate(interval.lower(), bounds, funding)?;
+    Ok(IntegerInterval::spanning(lower, upper))
 }
 
 /// The hull of every product of a member of `left` and a member of `right`.
-fn product(left: &IntegerInterval, right: &IntegerInterval) -> IntegerInterval {
-    let [a, b, c, d] = [
-        left.lower().mul(right.lower()),
-        left.lower().mul(right.upper()),
-        left.upper().mul(right.lower()),
-        left.upper().mul(right.upper()),
+fn product<E>(
+    left: &IntegerInterval,
+    right: &IntegerInterval,
+    bounds: &crate::Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<IntegerInterval, Failed<E>> {
+    let mut corners = [
+        multiply(left.lower(), right.lower(), bounds, funding)?,
+        multiply(left.lower(), right.upper(), bounds, funding)?,
+        multiply(left.upper(), right.lower(), bounds, funding)?,
+        multiply(left.upper(), right.upper(), bounds, funding)?,
     ];
-    let (lower, upper) = (
-        a.clone().min(b.clone()).min(c.clone()).min(d.clone()),
-        a.max(b).max(c).max(d),
-    );
-    ordered(lower, upper)
+    corners.sort_unstable();
+    let [lower, _, _, upper] = corners;
+    Ok(IntegerInterval::spanning(lower, upper))
 }
 
 impl PartialEq for RationalDomain {
     #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+        self.numerator == other.numerator && self.denominator == other.denominator
     }
 }
 
 impl PartialEq for Rational {
     #[implements("FR-418-AC-1")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.equal_funded(other, funding))
+        self.numerator == other.numerator && self.denominator == other.denominator
     }
 }
 
@@ -788,10 +1004,17 @@ impl core::hash::Hash for RationalDomain {
     }
 }
 
-impl Clone for Rational {
+impl Rational {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn clone(&self) -> Self {
+    pub(crate) fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| funding.copy_rational(self))
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for Rational {
+    fn clone(&self) -> Self {
+        Rational::clone(self)
     }
 }
 
@@ -841,6 +1064,21 @@ mod tests {
 
     #[test]
     fn result_of_keeps_strict_numerator_sign_bounds() {
+        use crate::{Bounds, Cancel, StorageBudget, StorageClass, ValueLimits};
+        let bounds = Bounds::new(
+            ValueLimits {
+                integer_bits: 64,
+                decimal_digits: 32,
+                scale_expansion: 32,
+                text_input_bytes: 64,
+                text_scalars: 64,
+                normalized_scalars: 64,
+                unit_edges: 8,
+                value_occurrences: 8,
+            },
+            Cancel::new(),
+        );
+        let storage = StorageBudget::new(StorageClass::Builder, 1 << 20);
         let domain = |lower, upper| {
             RationalDomain::new(
                 IntegerInterval::new(Integer::from(lower), Integer::from(upper)).unwrap(),
@@ -848,33 +1086,29 @@ mod tests {
             )
             .unwrap()
         };
+        let times = |left: &RationalDomain, right: &RationalDomain| {
+            left.result_of(ArithmeticOperator::Multiply, right, &bounds, &storage)
+                .unwrap()
+        };
 
         let positive = domain(1_i64, 9_i64);
-        let positive_square = positive.result_of(ArithmeticOperator::Multiply, &positive);
         assert_eq!(
-            positive_square.numerator(),
+            times(&positive, &positive).numerator(),
             &IntegerInterval::new(Integer::one(), Integer::from(81_u64)).unwrap()
         );
-
         let negative = domain(-9_i64, -1_i64);
-        let negative_product = negative.result_of(ArithmeticOperator::Multiply, &positive);
         assert_eq!(
-            negative_product.numerator(),
+            times(&negative, &positive).numerator(),
             &IntegerInterval::new(Integer::from(-81_i64), Integer::from(-1_i64)).unwrap()
         );
-
         let mixed = domain(-2_i64, 3_i64);
-        let mixed_product = mixed.result_of(ArithmeticOperator::Multiply, &mixed);
         assert_eq!(
-            mixed_product.numerator(),
+            times(&mixed, &mixed).numerator(),
             &IntegerInterval::new(Integer::from(-6_i64), Integer::from(9_i64)).unwrap()
         );
-
         let zero_straddling = domain(0_i64, 3_i64);
-        let zero_product =
-            zero_straddling.result_of(ArithmeticOperator::Multiply, &zero_straddling);
         assert_eq!(
-            zero_product.numerator(),
+            times(&zero_straddling, &zero_straddling).numerator(),
             &IntegerInterval::new(Integer::zero(), Integer::from(9_u64)).unwrap()
         );
     }

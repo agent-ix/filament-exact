@@ -13,15 +13,15 @@ use ix_trace_rs::implements;
 use crate::identity_copy::{
     array_bytes, copy_text_controlled, retype, CopyControl, IdentityCopyError, LegacyCopy,
 };
-use crate::identity_render::{render_funded, Plain, Render, RenderSink};
+use crate::identity_render::{Plain, Render, RenderSink};
 use crate::integer::{Integer, IntegerDecimalBudget, IntegerReserveError};
 use crate::node::NodeKey;
 
 /// The original declaration key retained by model intake.
 #[derive(Clone, Debug, Eq)]
 pub struct OriginalDeclarationKey {
-    package: String,
-    node: String,
+    package: crate::StorageBox<String>,
+    node: crate::StorageBox<String>,
 }
 
 impl OriginalDeclarationKey {
@@ -30,7 +30,7 @@ impl OriginalDeclarationKey {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         let order = funding.bytes(self.package.as_bytes(), other.package.as_bytes())?;
         if order.is_ne() {
             return Ok(order);
@@ -41,11 +41,28 @@ impl OriginalDeclarationKey {
 
 impl OriginalDeclarationKey {
     /// Carry the admitted domain package identity and IR node identity.
-    pub fn new(package: impl Into<String>, node: impl Into<String>) -> Self {
+    pub(crate) fn new(package: impl Into<String>, node: impl Into<String>) -> Self {
         Self {
-            package: package.into(),
-            node: node.into(),
+            package: crate::StorageBox::new(package.into()),
+            node: crate::StorageBox::new(node.into()),
         }
+    }
+
+    /// Carry admitted original declaration parts under the supplied owner.
+    pub fn construct(
+        package: String,
+        node: String,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                Ok(Self {
+                    package: retain_identity_text(package, bounds, context)?,
+                    node: retain_identity_text(node, bounds, context)?,
+                })
+            })())
+        })
     }
 
     /// The owning domain package identity.
@@ -60,8 +77,45 @@ impl OriginalDeclarationKey {
 
     #[implements("FR-379-AC-8")]
     pub(crate) fn retained_bytes(&self) -> usize {
-        self.package.capacity().saturating_add(self.node.capacity())
+        self.package
+            .capacity()
+            .saturating_add(self.node.capacity())
+            .saturating_add(
+                crate::StorageBox::<String>::allocation_bytes()
+                    .unwrap_or(usize::MAX)
+                    .saturating_mul(2),
+            )
     }
+}
+
+pub(crate) fn retain_identity_text<E>(
+    text: String,
+    bounds: &crate::Bounds,
+    context: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<crate::StorageBox<String>, crate::scalar_funding::Failure<E>> {
+    bounds.poll()?;
+    bounds.check(
+        crate::LimitKind::TextInputBytes,
+        crate::length_amount(text.len()),
+    )?;
+    let lease = context.workspace(text.capacity(), 1)?;
+    Ok(context.boxed_with_storage(text, lease)?)
+}
+
+fn effective_chain_bytes(chain: &Vec<OriginalDeclarationKey>) -> usize {
+    crate::StorageBox::<Vec<OriginalDeclarationKey>>::allocation_bytes()
+        .unwrap_or(usize::MAX)
+        .saturating_add(
+            chain
+                .capacity()
+                .saturating_mul(core::mem::size_of::<OriginalDeclarationKey>()),
+        )
+        .saturating_add(
+            chain
+                .iter()
+                .map(OriginalDeclarationKey::retained_bytes)
+                .fold(0, usize::saturating_add),
+        )
 }
 
 /// A structural effective declaration identity from QSpec FR-150.
@@ -70,31 +124,92 @@ pub struct EffectiveId {
     // Root effective type first, then each member in owner order. This is
     // the recursive FR-150 value in flat form, so Clone and Drop use no
     // call stack proportional to owner depth.
-    chain: Vec<OriginalDeclarationKey>,
+    chain: crate::StorageBox<Vec<OriginalDeclarationKey>>,
+    retained_bytes: usize,
 }
 
 impl EffectiveId {
-    // The one original Debug core; the funded route runs it over a sink.
-    fn render_debug<S: RenderSink>(&self, sink: &mut S) -> fmt::Result {
-        write!(sink, "EffectiveId({:?})", self.chain)
+    /// Copy the admitted owner chain under the caller's live value and storage limits.
+    pub fn checked_copy(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+                let lease = context.workspace(
+                    self.chain.len(),
+                    core::mem::size_of::<OriginalDeclarationKey>(),
+                )?;
+                let mut chain = context.vector(crate::ValueRetention::Kept, self.chain.len())?;
+                for part in self.chain.iter() {
+                    bounds.poll()?;
+                    chain.push(OriginalDeclarationKey {
+                        package: checked_copy_identity_text(&part.package, bounds, context)?,
+                        node: checked_copy_identity_text(&part.node, bounds, context)?,
+                    });
+                }
+                let retained_bytes = effective_chain_bytes(&chain);
+                Ok(Self {
+                    chain: context.boxed_with_storage(chain, lease)?,
+                    retained_bytes,
+                })
+            })())
+        })
     }
 
-    /// Render the original `Debug` form under the caller's funding.
-    ///
-    /// The bytes equal `format!("{:?}")`. Each output write requests the
-    /// initialized length, then any block growth, then the copy's `Work` after
-    /// the allocation and before the write. The caller's first refusal returns
-    /// as `Policy` and no later request follows.
-    #[implements("FR-420-AC-1", "FR-420-AC-2", "FR-420-AC-3", "FR-420-AC-4")]
-    pub fn debug_with_funding<E>(
+    /// Render the exact owner chain under a bounded output owner.
+    pub fn to_debug_text(
         &self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<String, crate::ValueFundingError<E>> {
-        render_funded(
-            &mut crate::value_funding::Funding::new(before),
-            &DebugId(self),
-        )
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<crate::IdentityText, crate::Stop> {
+        crate::identity_render::render_bounded(&DebugId(self), bounds, storage)
     }
+    // The one original Debug core; the funded route runs it over a sink.
+    fn render_debug<S: RenderSink>(&self, sink: &mut S) -> fmt::Result {
+        sink.write_str("EffectiveId([")?;
+        for (index, part) in self.chain.iter().enumerate() {
+            sink.step()?;
+            if index != 0 {
+                sink.write_str(", ")?;
+            }
+            sink.write_str("OriginalDeclarationKey { package: ")?;
+            sink.debug_text(part.package())?;
+            sink.write_str(", node: ")?;
+            sink.debug_text(part.node())?;
+            sink.write_str(" }")?;
+        }
+        sink.write_str("])")
+    }
+}
+
+fn checked_copy_identity_text<E>(
+    text: &str,
+    bounds: &crate::Bounds,
+    context: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<crate::StorageBox<String>, crate::scalar_funding::Failure<E>> {
+    bounds.poll()?;
+    bounds.check(
+        crate::LimitKind::TextInputBytes,
+        crate::length_amount(text.len()),
+    )?;
+    let lease = context.workspace(text.len(), 1)?;
+    let mut copy = String::new();
+    if !text.is_empty() {
+        context.block(text.len())?;
+        copy.try_reserve_exact(text.len())
+            .map_err(|_| crate::IdentityCopyError::Allocation {
+                requested: text.len(),
+            })?;
+        for scalar in text.chars() {
+            bounds.poll()?;
+            copy.push(scalar);
+        }
+    }
+    Ok(context.boxed_with_storage(copy, lease)?)
 }
 
 struct DebugId<'a>(&'a EffectiveId);
@@ -108,37 +223,38 @@ impl Render for DebugId<'_> {
 impl fmt::Debug for EffectiveId {
     #[implements("FR-420-AC-5")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.render_debug(&mut Plain(f))
+        #[cfg(any(test, kani))]
+        {
+            return self.render_debug(&mut Plain(f));
+        }
+        #[cfg(not(any(test, kani)))]
+        {
+            f.debug_struct("EffectiveId")
+                .field("owner_depth", &self.chain.len())
+                .finish()
+        }
     }
 }
 
 impl EffectiveId {
     /// Compare the original borrowed identity through the caller's work and
     /// native-storage policy, preserving the native order and typed refusal.
-    #[implements("FR-418-AC-2", "FR-418-AC-6")]
-    pub fn compare_with_funding<E>(
-        &self,
-        other: &Self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
-        self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
-    }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         // Recursive owner identity reaches the null owner first: depth wins
         // before the root-to-leaf original declaration components.
-        funding.work(1)?;
+        funding.poll()?;
         let order = self.chain.len().cmp(&other.chain.len());
         if order.is_ne() {
             return Ok(order);
         }
         for (left, right) in self.chain.iter().zip(&other.chain) {
-            funding.work(1)?;
+            funding.poll()?;
             let order = left.compare_funded(right, funding)?;
             if order.is_ne() {
                 return Ok(order);
@@ -151,52 +267,119 @@ impl EffectiveId {
 impl EffectiveId {
     /// Carry an admitted effective identity. A type has no owner; a member
     /// carries the identity of its owning effective type.
-    pub fn new(
+    pub(crate) fn new(
         owner_effective_type: Option<EffectiveId>,
         original: OriginalDeclarationKey,
     ) -> Self {
-        let mut chain = owner_effective_type.map_or_else(Vec::new, |owner| owner.chain);
+        let mut chain =
+            owner_effective_type.map_or_else(Vec::new, |owner| match owner.chain.try_unwrap() {
+                Ok((chain, _lease)) => chain,
+                Err(shared) => shared.as_ref().clone(),
+            });
         chain.push(original);
-        Self { chain }
+        let retained_bytes = effective_chain_bytes(&chain);
+        Self {
+            chain: crate::StorageBox::new(chain),
+            retained_bytes,
+        }
+    }
+
+    /// Construct an identity in owner order with the live chain storage attached.
+    pub fn construct(
+        owner: Option<&Self>,
+        original: OriginalDeclarationKey,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        let prefix = owner.map_or(&[][..], |owner| owner.owner_chain());
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                let length =
+                    prefix
+                        .len()
+                        .checked_add(1)
+                        .ok_or(crate::OperationError::Capacity {
+                            requested: usize::MAX,
+                        })?;
+                let lease =
+                    context.workspace(length, core::mem::size_of::<OriginalDeclarationKey>())?;
+                let mut chain = context.vector(crate::ValueRetention::Kept, length)?;
+                let mut bytes =
+                    crate::StorageBox::<Vec<OriginalDeclarationKey>>::allocation_bytes()
+                        .unwrap_or(usize::MAX)
+                        .saturating_add(
+                            length.saturating_mul(core::mem::size_of::<OriginalDeclarationKey>()),
+                        );
+                for part in prefix {
+                    bounds.poll()?;
+                    bytes = bytes.saturating_add(part.retained_bytes());
+                    chain.push(part.clone());
+                }
+                bytes = bytes.saturating_add(original.retained_bytes());
+                chain.push(original);
+                Ok(Self {
+                    chain: context.boxed_with_storage(chain, lease)?,
+                    retained_bytes: bytes,
+                })
+            })())
+        })
+    }
+
+    /// Return an admitted owner prefix, where present.
+    pub fn checked_owner_effective_type(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Option<Self>, crate::Stop> {
+        bounds.poll()?;
+        if self.chain.len() < 2 {
+            return Ok(None);
+        }
+        let prefix = &self.chain[..self.chain.len() - 1];
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                let lease = context
+                    .workspace(prefix.len(), core::mem::size_of::<OriginalDeclarationKey>())?;
+                let mut chain = context.vector(crate::ValueRetention::Kept, prefix.len())?;
+                let mut bytes =
+                    crate::StorageBox::<Vec<OriginalDeclarationKey>>::allocation_bytes()
+                        .unwrap_or(usize::MAX)
+                        .saturating_add(
+                            prefix
+                                .len()
+                                .saturating_mul(core::mem::size_of::<OriginalDeclarationKey>()),
+                        );
+                for part in prefix {
+                    bounds.poll()?;
+                    bytes = bytes.saturating_add(part.retained_bytes());
+                    chain.push(part.clone());
+                }
+                Ok(Some(Self {
+                    chain: context.boxed_with_storage(chain, lease)?,
+                    retained_bytes: bytes,
+                }))
+            })())
+        })
     }
 
     /// Copy every owned component through fallible reservations, without a caller policy.
-    pub fn try_clone(&self) -> Result<Self, IdentityCopyError<core::convert::Infallible>> {
+    pub(crate) fn try_clone(&self) -> Result<Self, IdentityCopyError<core::convert::Infallible>> {
         self.try_clone_with(&mut |_| Ok(()))
     }
 
     #[implements("FR-379-AC-8")]
     pub(crate) fn retained_bytes(&self) -> usize {
-        self.chain
-            .capacity()
-            .saturating_mul(core::mem::size_of::<OriginalDeclarationKey>())
-            .saturating_add(
-                self.chain
-                    .iter()
-                    .map(OriginalDeclarationKey::retained_bytes)
-                    .fold(0, usize::saturating_add),
-            )
+        self.retained_bytes
     }
 
     /// Copy this identity, presenting each actual additional payload-byte request
     /// to `before_reserve` before attempting its native reservation.
     /// A caller refusal remains its original type inside [`IdentityCopyError::Policy`].
-    pub fn try_clone_with<E>(
+    pub(crate) fn try_clone_with<E>(
         &self,
         before_reserve: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Self, IdentityCopyError<E>> {
         self.try_clone_with_native_hook(before_reserve, &mut |_| true)
-    }
-
-    /// Copy the original flat identity chain through the caller's mechanical
-    /// work, initialized-length and native block admission. The reserve-only
-    /// copy method retains its storage-only callback contract.
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6", "FR-418-AC-11")]
-    pub fn try_clone_with_funding<E>(
-        &self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
-        self.copy_controlled(&mut crate::value_funding::Funding::new(before))
     }
 
     #[implements("FR-418-AC-6")]
@@ -216,7 +399,7 @@ impl EffectiveId {
         &self,
         control: &mut impl CopyControl<E>,
     ) -> Result<Self, IdentityCopyError<E>> {
-        control.work(1)?;
+        control.poll()?;
         let requested = array_bytes::<OriginalDeclarationKey>(self.chain.len()).map_err(retype)?;
         // The first initialized element precedes this allocation; later
         // elements use the admitted capacity without rebilling its prefix.
@@ -232,7 +415,7 @@ impl EffectiveId {
             .try_reserve_exact(self.chain.len())
             .map_err(|_| IdentityCopyError::Allocation { requested })?;
         for (index, original) in self.chain.iter().enumerate() {
-            control.work(1)?;
+            control.poll()?;
             if index != 0 {
                 control.initialize_payload(
                     crate::ValueRetention::Kept,
@@ -240,22 +423,35 @@ impl EffectiveId {
                 )?;
             }
             chain.push(OriginalDeclarationKey {
-                package: copy_text_controlled(
+                package: crate::StorageBox::new(copy_text_controlled(
                     &original.package,
                     control,
                     crate::ValueRetention::Kept,
-                )?,
-                node: copy_text_controlled(&original.node, control, crate::ValueRetention::Kept)?,
+                )?),
+                node: crate::StorageBox::new(copy_text_controlled(
+                    &original.node,
+                    control,
+                    crate::ValueRetention::Kept,
+                )?),
             });
         }
-        Ok(Self { chain })
+        let retained_bytes = effective_chain_bytes(&chain);
+        Ok(Self {
+            chain: crate::StorageBox::new(chain),
+            retained_bytes,
+        })
     }
 
     /// The owning effective type, when this is a member. Reconstructing the
     /// owner clones its flat prefix; use [`Self::owner_chain`] to borrow it.
-    pub fn owner_effective_type(&self) -> Option<EffectiveId> {
-        (self.chain.len() > 1).then(|| EffectiveId {
-            chain: self.chain[..self.chain.len() - 1].to_vec(),
+    pub(crate) fn owner_effective_type(&self) -> Option<EffectiveId> {
+        (self.chain.len() > 1).then(|| {
+            let chain = self.chain[..self.chain.len() - 1].to_vec();
+            let retained_bytes = effective_chain_bytes(&chain);
+            EffectiveId {
+                chain: crate::StorageBox::new(chain),
+                retained_bytes,
+            }
         })
     }
 
@@ -285,15 +481,15 @@ impl EffectiveId {
 /// The owned node is boxed so a refusal carrying two universe ids remains a
 /// small error value; the public identity and its component order are unchanged.
 #[derive(Debug, Eq)]
-pub struct UniverseId(Box<NodeKey>);
+pub struct UniverseId(crate::StorageBox<NodeKey>);
 
 impl UniverseId {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+    ) -> Result<Self, crate::OperationError<E>> {
+        funding.poll()?;
         let root = self.root_type().clone();
         funding.boxed(root).map(Self)
     }
@@ -303,15 +499,25 @@ impl UniverseId {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         self.0.compare_funded(&other.0, funding)
     }
 }
 
 impl UniverseId {
     /// Carry the admitted node id of the least root type declaration.
-    pub fn new(root_type: NodeKey) -> Self {
-        Self(Box::new(root_type))
+    pub fn construct(
+        root_type: NodeKey,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split(context.boxed(root_type).map(Self).map_err(Into::into))
+        })
+    }
+
+    pub(crate) fn new(root_type: NodeKey) -> Self {
+        Self(crate::StorageBox::new(root_type))
     }
 
     /// The least root type declaration node.
@@ -321,7 +527,9 @@ impl UniverseId {
 
     #[implements("FR-379-AC-8")]
     pub(crate) fn retained_bytes(&self) -> usize {
-        core::mem::size_of::<NodeKey>().saturating_add(self.0.retained_bytes())
+        crate::StorageBox::<NodeKey>::allocation_bytes()
+            .unwrap_or(usize::MAX)
+            .saturating_add(self.0.retained_bytes())
     }
 
     #[cfg(test)]
@@ -346,7 +554,7 @@ pub enum UnitId {
     /// One declared unit node.
     Declared(NodeKey),
     /// The evaluator-owned, ordered list of root-unit nodes and nonzero exponents.
-    Compound(Box<[(NodeKey, Integer)]>),
+    Compound(crate::StorageBox<Vec<(NodeKey, Integer)>>),
 }
 
 impl fmt::Debug for UnitId {
@@ -362,40 +570,22 @@ impl fmt::Debug for UnitId {
 
 impl UnitId {
     /// Compare borrowed unit identities through the original caller policy.
-    #[implements("FR-418-AC-2", "FR-418-AC-6")]
-    pub fn same_with_funding<E>(
-        &self,
-        other: &Self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
-        self.equal_funded(other, &mut crate::value_funding::Funding::new(before))
-    }
-
-    /// Borrowed native unit ordering through the original caller capability.
-    #[implements("FR-418-AC-2", "FR-418-AC-6")]
-    pub fn compare_with_funding<E>(
-        &self,
-        other: &Self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
-        self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
-    }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         use core::cmp::Ordering;
-        funding.work(1)?;
+        funding.poll()?;
         match (self, other) {
             (Self::Declared(left), Self::Declared(right)) => left.compare_funded(right, funding),
             (Self::Declared(_), Self::Compound(_)) => Ok(Ordering::Less),
             (Self::Compound(_), Self::Declared(_)) => Ok(Ordering::Greater),
             (Self::Compound(left), Self::Compound(right)) => {
                 for ((a, x), (b, y)) in left.iter().zip(right.iter()) {
-                    funding.work(1)?;
+                    funding.poll()?;
                     let order = a.compare_funded(b, funding)?;
                     if order.is_ne() {
                         return Ok(order);
@@ -414,7 +604,7 @@ impl UnitId {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         self.compare_funded(other, funding)
             .map(core::cmp::Ordering::is_eq)
     }
@@ -422,30 +612,93 @@ impl UnitId {
 
 impl UnitId {
     /// Carry the admitted node identity of one declared unit.
-    pub fn declared(key: NodeKey) -> Self {
+    pub(crate) fn declared(key: NodeKey) -> Self {
         Self::Declared(key)
     }
 
     /// Carry caller-admitted canonical compound-unit terms without
     /// normalizing or validating unit algebra. An empty list is dimensionless.
-    pub fn compound(terms: Vec<(NodeKey, Integer)>) -> Self {
-        Self::Compound(terms.into_boxed_slice())
+    pub(crate) fn compound(terms: Vec<(NodeKey, Integer)>) -> Self {
+        Self::Compound(crate::StorageBox::new(terms))
+    }
+
+    /// Edge count and the widest exponent, the amounts `admit_bounds` checks.
+    pub(crate) fn bound_amounts(&self) -> (u64, u64) {
+        match self {
+            Self::Declared(_) => (0, 0),
+            Self::Compound(terms) => (
+                crate::length_amount(terms.len()),
+                terms
+                    .iter()
+                    .map(|(_, exponent)| exponent.magnitude_bits())
+                    .max()
+                    .unwrap_or(0),
+            ),
+        }
+    }
+
+    pub(crate) fn admit_bounds(&self, bounds: &crate::Bounds) -> Result<(), crate::Stop> {
+        bounds.poll()?;
+        if let Self::Compound(terms) = self {
+            bounds.check(
+                crate::LimitKind::UnitEdges,
+                crate::length_amount(terms.len()),
+            )?;
+            for (_, exponent) in terms.iter() {
+                bounds.poll()?;
+                bounds.check(crate::LimitKind::IntegerBits, exponent.magnitude_bits())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Carry caller-admitted canonical terms with checked edge and exponent
+    /// dimensions, retaining the vector and its allocation owner.
+    pub fn from_compound_terms(
+        terms: Vec<(NodeKey, Integer)>,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                bounds.check(
+                    crate::LimitKind::UnitEdges,
+                    crate::length_amount(terms.len()),
+                )?;
+                let mut lease = context
+                    .workspace(terms.capacity(), core::mem::size_of::<(NodeKey, Integer)>())?;
+                for (_, exponent) in &terms {
+                    bounds.poll()?;
+                    bounds.check(crate::LimitKind::IntegerBits, exponent.magnitude_bits())?;
+                }
+                let bytes = crate::StorageBox::<Vec<(NodeKey, Integer)>>::allocation_bytes()
+                    .map_err(|_| crate::OperationError::Capacity {
+                        requested: usize::MAX,
+                    })?;
+                context.grow_workspace(&mut lease, bytes)?;
+                context.block(bytes)?;
+                let terms = crate::StorageBox::try_new(terms, lease)
+                    .map_err(|_| crate::OperationError::Allocation { requested: bytes })?;
+                Ok(Self::Compound(terms))
+            })())
+        })
     }
 
     /// Copy this unit identity through a caller budget without changing its
     /// declared node or the order and contents of its compound terms.
     #[implements("FR-390-AC-10")]
-    pub fn try_clone_with_budget(
+    pub(crate) fn try_clone_with_budget(
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
         match self {
             Self::Declared(node) => {
-                budget.work(1).map_err(|_| IntegerReserveError::Denied)?;
+                budget.poll().map_err(|_| IntegerReserveError::Denied)?;
                 Ok(Self::Declared(node.clone()))
             }
             Self::Compound(terms) => {
-                budget.work(1).map_err(|_| IntegerReserveError::Denied)?;
+                budget.poll().map_err(|_| IntegerReserveError::Denied)?;
                 let requested = terms
                     .len()
                     .saturating_mul(core::mem::size_of::<(NodeKey, Integer)>());
@@ -455,20 +708,38 @@ impl UnitId {
                 budget
                     .initialize_payload(crate::ValueRetention::Kept, requested)
                     .map_err(|_| IntegerReserveError::Denied)?;
-                if requested > 0 {
-                    budget
-                        .reserve(requested)
-                        .map_err(|_| IntegerReserveError::Denied)?;
-                }
+                let mut lease = budget
+                    .reserve_block(requested)
+                    .map_err(|_| IntegerReserveError::Denied)?;
                 let mut copied = Vec::new();
                 copied
                     .try_reserve_exact(terms.len())
                     .map_err(|_| IntegerReserveError::Allocation { requested })?;
                 for (node, exponent) in terms.iter() {
-                    budget.work(1).map_err(|_| IntegerReserveError::Denied)?;
+                    budget.poll().map_err(|_| IntegerReserveError::Denied)?;
                     copied.push((node.clone(), exponent.try_clone_with_budget(budget)?));
                 }
-                Ok(Self::Compound(copied.into_boxed_slice()))
+                let metadata = crate::StorageBox::<Vec<(NodeKey, Integer)>>::allocation_bytes()
+                    .map_err(|_| IntegerReserveError::Allocation {
+                        requested: usize::MAX,
+                    })?;
+                let metadata_lease = budget
+                    .reserve_block(metadata)
+                    .map_err(|_| IntegerReserveError::Denied)?;
+                if let Some(metadata_lease) = metadata_lease {
+                    if let Some(existing) = &mut lease {
+                        existing
+                            .merge(metadata_lease)
+                            .expect("same unit storage owner");
+                    } else {
+                        lease = Some(metadata_lease);
+                    }
+                }
+                crate::StorageBox::try_new(copied, lease)
+                    .map(Self::Compound)
+                    .map_err(|_| IntegerReserveError::Allocation {
+                        requested: metadata,
+                    })
             }
         }
     }
@@ -493,7 +764,32 @@ impl UnitId {
     pub fn compound_terms(&self) -> Option<&[(NodeKey, Integer)]> {
         match self {
             Self::Declared(_) => None,
-            Self::Compound(terms) => Some(terms),
+            Self::Compound(terms) => Some(terms.as_slice()),
+        }
+    }
+
+    pub(crate) fn retained_bytes_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<usize, crate::OperationError<E>> {
+        match self {
+            Self::Declared(node) => Ok(node.retained_bytes()),
+            Self::Compound(terms) => {
+                let mut bytes = terms
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<(NodeKey, Integer)>())
+                    .saturating_add(
+                        crate::StorageBox::<Vec<(NodeKey, Integer)>>::allocation_bytes()
+                            .unwrap_or(usize::MAX),
+                    );
+                for (node, integer) in terms.iter() {
+                    funding.poll()?;
+                    bytes = bytes
+                        .saturating_add(node.retained_bytes())
+                        .saturating_add(integer.retained_bytes());
+                }
+                Ok(bytes)
+            }
         }
     }
 
@@ -502,8 +798,12 @@ impl UnitId {
         match self {
             Self::Declared(node) => node.retained_bytes(),
             Self::Compound(terms) => terms
-                .len()
+                .capacity()
                 .saturating_mul(core::mem::size_of::<(NodeKey, Integer)>())
+                .saturating_add(
+                    crate::StorageBox::<Vec<(NodeKey, Integer)>>::allocation_bytes()
+                        .unwrap_or(usize::MAX),
+                )
                 .saturating_add(
                     terms
                         .iter()
@@ -526,7 +826,7 @@ pub struct EmptyVariantName;
 #[derive(Eq)]
 pub struct VariantId {
     owner: NodeKey,
-    case: String,
+    case: crate::StorageBox<String>,
 }
 
 impl fmt::Debug for VariantId {
@@ -536,33 +836,22 @@ impl fmt::Debug for VariantId {
 }
 
 impl Clone for VariantId {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
     fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        Self {
+            owner: self.owner.clone(),
+            case: self.case.clone(),
+        }
     }
 }
 
 impl VariantId {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
-        let owner = self.owner.clone();
-        let case = copy_text_controlled(&self.case, funding, crate::ValueRetention::Kept)?;
-        Ok(Self { owner, case })
-    }
-
-    /// Compare the original borrowed identity through the caller's work and
-    /// native-storage policy, preserving the native order and typed refusal.
-    #[implements("FR-418-AC-2", "FR-418-AC-6")]
-    pub fn compare_with_funding<E>(
-        &self,
-        other: &Self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
-        self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
+    ) -> Result<Self, crate::OperationError<E>> {
+        funding.poll()?;
+        Ok(self.clone())
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
@@ -570,7 +859,7 @@ impl VariantId {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         let order = self.owner.compare_funded(&other.owner, funding)?;
         if order.is_ne() {
             return Ok(order);
@@ -582,7 +871,7 @@ impl VariantId {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         self.compare_funded(other, funding)
             .map(core::cmp::Ordering::is_eq)
     }
@@ -590,12 +879,36 @@ impl VariantId {
 
 impl VariantId {
     /// Carry the admitted declaration and case. The caller checks membership.
-    pub fn new(owner: NodeKey, case: impl Into<String>) -> Result<Self, EmptyVariantName> {
+    pub(crate) fn new(owner: NodeKey, case: impl Into<String>) -> Result<Self, EmptyVariantName> {
         let case = case.into();
         if case.is_empty() {
             return Err(EmptyVariantName);
         }
-        Ok(Self { owner, case })
+        Ok(Self {
+            owner,
+            case: crate::StorageBox::new(case),
+        })
+    }
+
+    /// Carry the admitted declaration and nonempty member name.
+    pub fn construct(
+        owner: NodeKey,
+        case: String,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        bounds.poll()?;
+        if case.is_empty() {
+            return Err(crate::Stop::Semantic(crate::SemanticStop::EmptyVariantName));
+        }
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                Ok(Self {
+                    owner,
+                    case: retain_identity_text(case, bounds, context)?,
+                })
+            })())
+        })
     }
 
     /// The owning enum or union declaration node.
@@ -639,7 +952,7 @@ pub struct EmptyMemberName;
 #[derive(Debug, Eq, Ord, PartialOrd)]
 pub struct MemberId {
     owner: MemberOwner,
-    member: String,
+    member: crate::StorageBox<String>,
 }
 
 impl core::hash::Hash for MemberOwner {
@@ -663,13 +976,17 @@ impl core::hash::Hash for MemberId {
 impl PartialEq for MemberOwner {
     #[implements("FR-389-AC-5", "FR-418-AC-2", "FR-418-AC-9")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.same_funded(other, funding))
+        match (self, other) {
+            (Self::Node(left), Self::Node(right)) => left == right,
+            (Self::Effective(left), Self::Effective(right)) => left == right,
+            _ => false,
+        }
     }
 }
 impl PartialEq for MemberId {
     #[implements("FR-389-AC-5", "FR-418-AC-2", "FR-418-AC-9")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.same_funded(other, funding))
+        self.owner == other.owner && self.member == other.member
     }
 }
 impl MemberOwner {
@@ -678,8 +995,8 @@ impl MemberOwner {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+    ) -> Result<bool, crate::OperationError<E>> {
+        funding.poll()?;
         match (self, other) {
             (Self::Node(left), Self::Node(right)) => left
                 .compare_funded(right, funding)
@@ -697,7 +1014,7 @@ impl MemberId {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         if !self.owner.same_funded(&other.owner, funding)? {
             return Ok(false);
         }
@@ -708,48 +1025,81 @@ impl MemberId {
 }
 
 impl Clone for MemberOwner {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6")]
     fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        match self {
+            Self::Node(node) => Self::Node(node.clone()),
+            Self::Effective(identity) => Self::Effective(identity.clone()),
+        }
     }
 }
 impl MemberOwner {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6")]
     fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+    ) -> Result<Self, crate::OperationError<E>> {
+        funding.poll()?;
         Ok(match self {
             Self::Node(node) => Self::Node(node.clone()),
-            Self::Effective(identity) => Self::Effective(identity.copy_controlled(funding)?),
+            Self::Effective(identity) => Self::Effective(identity.clone()),
         })
     }
 }
 impl Clone for MemberId {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6")]
     fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        Self {
+            owner: self.owner.clone(),
+            member: self.member.clone(),
+        }
     }
 }
 impl MemberId {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         let owner = self.owner.copy_funded(funding)?;
-        let member = copy_text_controlled(&self.member, funding, crate::ValueRetention::Kept)?;
+        let member = self.member.clone();
         Ok(Self { owner, member })
     }
 
     /// Carry an admitted owner and nonempty declared field identifier.
-    pub fn new(owner: MemberOwner, member: impl Into<String>) -> Result<Self, EmptyMemberName> {
+    pub(crate) fn new(
+        owner: MemberOwner,
+        member: impl Into<String>,
+    ) -> Result<Self, EmptyMemberName> {
         let member = member.into();
         if member.is_empty() {
             return Err(EmptyMemberName);
         }
-        Ok(Self { owner, member })
+        Ok(Self {
+            owner,
+            member: crate::StorageBox::new(member),
+        })
+    }
+
+    /// Carry a nonempty field identity with its text storage owner.
+    pub fn construct(
+        owner: MemberOwner,
+        member: String,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        bounds.poll()?;
+        if member.is_empty() {
+            return Err(crate::Stop::Semantic(crate::SemanticStop::EmptyMemberName));
+        }
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                Ok(Self {
+                    owner,
+                    member: retain_identity_text(member, bounds, context)?,
+                })
+            })())
+        })
     }
 
     /// The owning declaration identity.
@@ -778,8 +1128,18 @@ pub struct PopulationId(NodeKey);
 
 impl PopulationId {
     /// Carry the admitted population declaration node.
-    pub fn new(node: NodeKey) -> Self {
+    pub(crate) fn new(node: NodeKey) -> Self {
         Self(node)
+    }
+
+    /// Carry an already admitted population declaration node.
+    pub fn construct(
+        node: NodeKey,
+        bounds: &crate::Bounds,
+        _storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        bounds.poll()?;
+        Ok(Self(node))
     }
 
     /// The population declaration node.
@@ -807,15 +1167,16 @@ pub struct EmptyObjectIdentity;
 /// The authored object half of a `Reference` payload's
 /// `(UniverseId, ObjectId)` pair, carried as exact UTF-8 bytes.
 #[derive(Debug, Eq)]
-pub struct ObjectId(String);
+pub struct ObjectId(crate::StorageBox<String>);
 
 impl ObjectId {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
-        copy_text_controlled(self.as_str(), funding, crate::ValueRetention::Kept).map(Self)
+    ) -> Result<Self, crate::OperationError<E>> {
+        funding.poll()?;
+        Ok(Self(self.0.clone()))
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
@@ -823,7 +1184,7 @@ impl ObjectId {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         funding.bytes(self.0.as_bytes(), other.0.as_bytes())
     }
 }
@@ -834,12 +1195,29 @@ impl ObjectId {
     /// QSpec-FR-035); this crate performs no other validation of the authored
     /// identity.
     #[implements("FR-418-AC-6")]
-    pub fn new(identity: impl Into<String>) -> Result<Self, EmptyObjectIdentity> {
+    pub(crate) fn new(identity: impl Into<String>) -> Result<Self, EmptyObjectIdentity> {
         let identity = identity.into();
         if identity.is_empty() {
             return Err(EmptyObjectIdentity);
         }
-        Ok(Self(identity.into_boxed_str().into_string()))
+        Ok(Self(crate::StorageBox::new(identity)))
+    }
+
+    /// Carry nonempty authored UTF-8 bytes with their live storage owner.
+    pub fn construct(
+        identity: String,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        bounds.poll()?;
+        if identity.is_empty() {
+            return Err(crate::Stop::Semantic(
+                crate::SemanticStop::EmptyObjectIdentity,
+            ));
+        }
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split(retain_identity_text(identity, bounds, context).map(Self))
+        })
     }
 
     /// The identity's own exact UTF-8 bytes.
@@ -849,7 +1227,9 @@ impl ObjectId {
 
     #[implements("FR-379-AC-8")]
     pub(crate) fn retained_bytes(&self) -> usize {
-        self.0.len()
+        self.0
+            .capacity()
+            .saturating_add(crate::StorageBox::<String>::allocation_bytes().unwrap_or(usize::MAX))
     }
 }
 
@@ -862,7 +1242,9 @@ impl fmt::Display for ObjectId {
 impl Ord for OriginalDeclarationKey {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+        self.package()
+            .cmp(other.package())
+            .then_with(|| self.node().cmp(other.node()))
     }
 }
 impl PartialOrd for OriginalDeclarationKey {
@@ -881,7 +1263,10 @@ impl PartialEq for OriginalDeclarationKey {
 impl Ord for EffectiveId {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+        self.chain
+            .len()
+            .cmp(&other.chain.len())
+            .then_with(|| self.chain.as_slice().cmp(other.chain.as_slice()))
     }
 }
 impl PartialOrd for EffectiveId {
@@ -900,7 +1285,7 @@ impl PartialEq for EffectiveId {
 impl Ord for UniverseId {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+        self.root_type().cmp(other.root_type())
     }
 }
 impl PartialOrd for UniverseId {
@@ -919,7 +1304,12 @@ impl PartialEq for UniverseId {
 impl Ord for UnitId {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+        match (self, other) {
+            (Self::Declared(left), Self::Declared(right)) => left.cmp(right),
+            (Self::Declared(_), Self::Compound(_)) => core::cmp::Ordering::Less,
+            (Self::Compound(_), Self::Declared(_)) => core::cmp::Ordering::Greater,
+            (Self::Compound(left), Self::Compound(right)) => left.as_slice().cmp(right.as_slice()),
+        }
     }
 }
 impl PartialOrd for UnitId {
@@ -938,7 +1328,9 @@ impl PartialEq for UnitId {
 impl Ord for VariantId {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+        self.owner
+            .cmp(&other.owner)
+            .then_with(|| self.case.as_str().cmp(other.case.as_str()))
     }
 }
 impl PartialOrd for VariantId {
@@ -957,7 +1349,7 @@ impl PartialEq for VariantId {
 impl Ord for ObjectId {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+        self.as_str().cmp(other.as_str())
     }
 }
 impl PartialOrd for ObjectId {
@@ -1022,28 +1414,34 @@ impl core::hash::Hash for UnitId {
 impl Clone for EffectiveId {
     #[implements("FR-418-AC-6")]
     fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_controlled(funding))
+        Self {
+            chain: self.chain.clone(),
+            retained_bytes: self.retained_bytes,
+        }
     }
 }
 
 impl Clone for UniverseId {
     #[implements("FR-418-AC-6")]
     fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        Self(self.0.clone())
     }
 }
 
 impl Clone for ObjectId {
     #[implements("FR-418-AC-6")]
     fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        Self(self.0.clone())
     }
 }
 
 impl Clone for UnitId {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6")]
     fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| funding.copy_unit(self))
+        match self {
+            Self::Declared(node) => Self::Declared(node.clone()),
+            Self::Compound(terms) => Self::Compound(terms.clone()),
+        }
     }
 }
 
@@ -1055,6 +1453,34 @@ mod tests {
     use ix_trace_rs::trace;
     use std::collections::{hash_map::DefaultHasher, HashSet};
     use std::hash::{Hash, Hasher};
+
+    #[test]
+    fn checked_effective_copy_preserves_text_limit_stop() {
+        let id = EffectiveId::new(None, OriginalDeclarationKey::new("package", "node"));
+        let bounds = crate::Bounds::new(
+            crate::ValueLimits {
+                integer_bits: 64,
+                decimal_digits: 64,
+                scale_expansion: 64,
+                text_input_bytes: 3,
+                text_scalars: 64,
+                normalized_scalars: 64,
+                unit_edges: 64,
+                value_occurrences: 64,
+            },
+            crate::Cancel::new(),
+        );
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 4096);
+
+        assert_eq!(
+            id.checked_copy(&bounds, &storage),
+            Err(crate::Stop::ValueLimit {
+                limit: crate::LimitKind::TextInputBytes,
+                bound: 3,
+                needed: crate::Needed::Exact(7),
+            })
+        );
+    }
 
     /// Trace: FR-391-AC-1, TC-940.
     #[trace("FR-391-AC-1", "TC-940")]

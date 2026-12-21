@@ -4,7 +4,7 @@
 //! (it admits exactly the canonical pairs), and compares the shipped
 //! operation with the independent expected side of `reference.rs`: `i128`
 //! `checked_*` arithmetic, Euclid's algorithm unrolled, and the literal
-//! charge sequence. Meter limits are concrete per harness except where a
+//! charge sequence. Bounds limits are concrete per harness except where a
 //! limit is derived from the drawn parts: a symbolic limit left the outcome
 //! variant undecided and CBMC unwound drop glue without end. Each outcome is
 //! held in `ManuallyDrop` and matched by reference, as in the enum
@@ -21,18 +21,13 @@ use super::{
     native_rational_add, native_rational_equal, native_rational_multiply, native_rational_order,
     native_rational_subtract, NativeRational, NativeRationalRefusal as Refusal,
 };
-use crate::accounting::{ChargePoint, LimitKind, Meter, ScalarLimits};
+use crate::bounds::{Bounds, ValueLimits};
 use crate::numeric::OrderingOperator;
 use crate::outcome::Outcome;
 use core::mem::ManuallyDrop;
 
-fn limits(
-    integer_bits: u64,
-    value_occurrences: u64,
-    work_units: u64,
-    result_units: u64,
-) -> ScalarLimits {
-    ScalarLimits {
+fn limits(integer_bits: u64, value_occurrences: u64) -> ValueLimits {
+    ValueLimits {
         integer_bits,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
@@ -41,14 +36,11 @@ fn limits(
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences,
-        work_units,
-        result_units,
-        projection_bytes: u64::MAX,
     }
 }
 
-fn sufficient() -> Meter {
-    Meter::new(limits(u64::MAX, u64::MAX, u64::MAX, u64::MAX))
+fn sufficient() -> Bounds {
+    Bounds::new(limits(u64::MAX, u64::MAX), crate::Cancel::new())
 }
 
 /// A canonical carrier with numerator in `[-9, 9]` and denominator in `[1, 9]`.
@@ -104,7 +96,7 @@ fn operate(
     op: Op,
     left: &NativeRational,
     right: &NativeRational,
-    meter: &mut Meter,
+    meter: &mut Bounds,
 ) -> ManuallyDrop<Result<Outcome<NativeRational>, Refusal>> {
     ManuallyDrop::new(match op {
         Op::Add => native_rational_add(left, right, meter),
@@ -122,7 +114,6 @@ fn arithmetic_completes(op: Op, left: NativeRational, right: NativeRational, wid
         Err(_) => panic!("no capacity refusal inside signed 64 bits"),
     };
     let expected = reference::reduce(unreduced.0, unreduced.1, wide);
-    let sizes = reference::arithmetic_sizes(op, parts, unreduced);
     let mut meter = sufficient();
     let outcome = operate(op, &left, &right, &mut meter);
     match &*outcome {
@@ -134,14 +125,6 @@ fn arithmetic_completes(op: Op, left: NativeRational, right: NativeRational, wid
         }
         _ => panic!("a sufficient meter completes"),
     }
-    assert_eq!(
-        meter.consumed(LimitKind::IntegerBits),
-        sizes.operands.max(sizes.arithmetic).max(sizes.normalize)
-    );
-    assert_eq!(meter.consumed(LimitKind::ValueOccurrences), 2);
-    assert_eq!(meter.consumed(LimitKind::WorkUnits), 4);
-    assert_eq!(meter.consumed(LimitKind::ResultUnits), 1);
-    assert_eq!(meter.admission_count(), 4);
 }
 
 #[kani::proof]
@@ -217,7 +200,6 @@ fn expected_order(operator: OrderingOperator, first: i128, second: i128) -> bool
 fn ordering_completes(left: NativeRational, right: NativeRational) {
     let operator = symbolic_ordering();
     let (a, p, c, q) = operands(&left, &right);
-    let sizes = reference::ordering_sizes((a, p, c, q));
     let mut meter = sufficient();
     let outcome = ManuallyDrop::new(native_rational_order(operator, &left, &right, &mut meter));
     match &*outcome {
@@ -228,11 +210,6 @@ fn ordering_completes(left: NativeRational, right: NativeRational) {
         }
         _ => panic!("a sufficient meter completes"),
     }
-    assert_eq!(meter.consumed(LimitKind::IntegerBits), sizes.0.max(sizes.1));
-    assert_eq!(meter.consumed(LimitKind::ValueOccurrences), 2);
-    assert_eq!(meter.consumed(LimitKind::WorkUnits), 3);
-    assert_eq!(meter.consumed(LimitKind::ResultUnits), 1);
-    assert_eq!(meter.admission_count(), 3);
 }
 
 #[kani::proof]
@@ -259,10 +236,6 @@ fn equality_matches(left: NativeRational, right: NativeRational) {
         }
         _ => panic!("a sufficient meter completes"),
     }
-    assert_eq!(meter.admission_count(), 4);
-    assert_eq!(meter.consumed(LimitKind::ValueOccurrences), 1);
-    assert_eq!(meter.consumed(LimitKind::WorkUnits), 5);
-    assert_eq!(meter.consumed(LimitKind::ResultUnits), 1);
 }
 
 #[kani::proof]
@@ -300,80 +273,6 @@ fn native_rational_equal_all_parts_is_structural() {
         }
         _ => panic!("a sufficient meter completes"),
     }
-    assert_eq!(meter.admission_count(), 4);
-    assert_eq!(meter.consumed(LimitKind::ValueOccurrences), 1);
-    assert_eq!(meter.consumed(LimitKind::WorkUnits), 5);
-    assert_eq!(meter.consumed(LimitKind::ResultUnits), 1);
-}
-
-/// One denied charge of an addition over the CG domain: the record names the
-/// charge point and counter, and the meter holds the admitted prefix.
-fn denied_add(limits: ScalarLimits, point: ChargePoint, kind: LimitKind, prefix: u64) {
-    let (left, right) = (cg_carrier(), cg_carrier());
-    let mut meter = Meter::new(limits);
-    let outcome = ManuallyDrop::new(native_rational_add(&left, &right, &mut meter));
-    match &*outcome {
-        Ok(Outcome::Incomplete(record)) => {
-            kani::cover!(true, "denied path");
-            assert_eq!(record.charge_point, point);
-            assert_eq!(record.limit_kind, kind);
-        }
-        _ => panic!("the limit denies the charge"),
-    }
-    assert_eq!(meter.admission_count(), prefix);
-    assert_eq!(meter.consumed(LimitKind::ResultUnits), 0);
-}
-
-#[kani::proof]
-fn native_rational_add_denies_the_operands_occurrences() {
-    denied_add(
-        limits(u64::MAX, 1, u64::MAX, u64::MAX),
-        ChargePoint::RationalArithmeticOperands,
-        LimitKind::ValueOccurrences,
-        0,
-    );
-}
-
-#[kani::proof]
-fn native_rational_add_denies_the_arithmetic_bits_one_short() {
-    let (left, right) = (cg_carrier(), cg_carrier());
-    let (a, p, c, q) = operands(&left, &right);
-    let sizes = reference::arithmetic_sizes(Op::Add, (a, p, c, q), (a * q + c * p, p * q));
-    let mut meter = Meter::new(limits(sizes.arithmetic - 1, u64::MAX, u64::MAX, u64::MAX));
-    let outcome = ManuallyDrop::new(native_rational_add(&left, &right, &mut meter));
-    match &*outcome {
-        Ok(Outcome::Incomplete(record)) => {
-            kani::cover!(true, "denied path");
-            assert_eq!(
-                record.charge_point,
-                ChargePoint::RationalArithmeticArithmetic
-            );
-            assert_eq!(record.limit_kind, LimitKind::IntegerBits);
-            assert_eq!(record.consumed, sizes.operands);
-        }
-        _ => panic!("one bit short denies the arithmetic charge"),
-    }
-    assert_eq!(meter.admission_count(), 1);
-}
-
-#[kani::proof]
-fn native_rational_add_denies_the_fourth_work_unit() {
-    denied_add(
-        limits(u64::MAX, u64::MAX, 3, u64::MAX),
-        ChargePoint::RationalArithmeticResultRetain,
-        LimitKind::WorkUnits,
-        3,
-    );
-}
-
-#[kani::proof]
-fn native_rational_add_denies_the_result_unit() {
-    denied_add(
-        limits(u64::MAX, u64::MAX, u64::MAX, 0),
-        ChargePoint::RationalArithmeticResultRetain,
-        LimitKind::ResultUnits,
-        3,
-    );
 }
 
 /// The composed predicate `add(a, b) == add(b, a)`.
@@ -400,150 +299,6 @@ fn commutative(left: NativeRational, right: NativeRational) {
 #[kani::proof]
 fn native_rational_add_is_commutative_over_cg_domain() {
     commutative(cg_reference_carrier(), cg_reference_carrier());
-}
-
-/// One denied charge of `op` over the CG domain, with carriers built by field.
-fn denied_arithmetic(
-    op: Op,
-    limits: ScalarLimits,
-    point: ChargePoint,
-    kind: LimitKind,
-    prefix: u64,
-) {
-    let (left, right) = (cg_reference_carrier(), cg_reference_carrier());
-    let mut meter = Meter::new(limits);
-    let outcome = operate(op, &left, &right, &mut meter);
-    match &*outcome {
-        Ok(Outcome::Incomplete(record)) => {
-            kani::cover!(true, "denied path");
-            assert_eq!(record.charge_point, point);
-            assert_eq!(record.limit_kind, kind);
-        }
-        _ => panic!("the limit denies the charge"),
-    }
-    assert_eq!(meter.admission_count(), prefix);
-    assert_eq!(meter.consumed(LimitKind::ResultUnits), 0);
-}
-
-#[kani::proof]
-fn native_rational_subtract_denies_the_operands_occurrences() {
-    denied_arithmetic(
-        Op::Subtract,
-        limits(u64::MAX, 1, u64::MAX, u64::MAX),
-        ChargePoint::RationalArithmeticOperands,
-        LimitKind::ValueOccurrences,
-        0,
-    );
-}
-
-#[kani::proof]
-fn native_rational_subtract_denies_the_result_unit() {
-    denied_arithmetic(
-        Op::Subtract,
-        limits(u64::MAX, u64::MAX, u64::MAX, 0),
-        ChargePoint::RationalArithmeticResultRetain,
-        LimitKind::ResultUnits,
-        3,
-    );
-}
-
-#[kani::proof]
-fn native_rational_multiply_denies_the_operands_occurrences() {
-    denied_arithmetic(
-        Op::Multiply,
-        limits(u64::MAX, 1, u64::MAX, u64::MAX),
-        ChargePoint::RationalArithmeticOperands,
-        LimitKind::ValueOccurrences,
-        0,
-    );
-}
-
-#[kani::proof]
-fn native_rational_multiply_denies_the_result_unit() {
-    denied_arithmetic(
-        Op::Multiply,
-        limits(u64::MAX, u64::MAX, u64::MAX, 0),
-        ChargePoint::RationalArithmeticResultRetain,
-        LimitKind::ResultUnits,
-        3,
-    );
-}
-
-fn denied_order(limits: ScalarLimits, point: ChargePoint, kind: LimitKind, prefix: u64) {
-    let (left, right) = (cg_reference_carrier(), cg_reference_carrier());
-    let mut meter = Meter::new(limits);
-    let outcome = ManuallyDrop::new(native_rational_order(
-        symbolic_ordering(),
-        &left,
-        &right,
-        &mut meter,
-    ));
-    match &*outcome {
-        Ok(Outcome::Incomplete(record)) => {
-            kani::cover!(true, "denied path");
-            assert_eq!(record.charge_point, point);
-            assert_eq!(record.limit_kind, kind);
-        }
-        _ => panic!("the limit denies the charge"),
-    }
-    assert_eq!(meter.admission_count(), prefix);
-    assert_eq!(meter.consumed(LimitKind::ResultUnits), 0);
-}
-
-#[kani::proof]
-fn native_rational_order_denies_the_operands_occurrences() {
-    denied_order(
-        limits(u64::MAX, 1, u64::MAX, u64::MAX),
-        ChargePoint::OrderingOperands,
-        LimitKind::ValueOccurrences,
-        0,
-    );
-}
-
-#[kani::proof]
-fn native_rational_order_denies_the_result_unit() {
-    denied_order(
-        limits(u64::MAX, u64::MAX, u64::MAX, 0),
-        ChargePoint::OrderingResultRetain,
-        LimitKind::ResultUnits,
-        2,
-    );
-}
-
-fn denied_equal(limits: ScalarLimits, point: ChargePoint, kind: LimitKind, prefix: u64) {
-    let (left, right) = (cg_reference_carrier(), cg_reference_carrier());
-    let mut meter = Meter::new(limits);
-    let outcome = ManuallyDrop::new(native_rational_equal(&left, &right, &mut meter));
-    match &*outcome {
-        Outcome::Incomplete(record) => {
-            kani::cover!(true, "denied path");
-            assert_eq!(record.charge_point, point);
-            assert_eq!(record.limit_kind, kind);
-        }
-        _ => panic!("the limit denies the charge"),
-    }
-    assert_eq!(meter.admission_count(), prefix);
-    assert_eq!(meter.consumed(LimitKind::ResultUnits), 0);
-}
-
-#[kani::proof]
-fn native_rational_equal_denies_the_plan_form_occurrence() {
-    denied_equal(
-        limits(u64::MAX, 0, u64::MAX, u64::MAX),
-        ChargePoint::EqualityPlanForm,
-        LimitKind::ValueOccurrences,
-        0,
-    );
-}
-
-#[kani::proof]
-fn native_rational_equal_denies_the_plan_result_unit() {
-    denied_equal(
-        limits(u64::MAX, u64::MAX, u64::MAX, 0),
-        ChargePoint::EqualityPlan,
-        LimitKind::ResultUnits,
-        1,
-    );
 }
 
 #[kani::proof]

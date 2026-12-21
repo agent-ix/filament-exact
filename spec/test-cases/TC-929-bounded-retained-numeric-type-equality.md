@@ -23,15 +23,15 @@ operations. Construct valid retained domains before observing the helper.
    arithmetic. Check that neither borrowed domain changes.
 2. For B >= 1, set B to the largest endpoint magnitude length. For each of
    the four Integer and eight Rational positions, exercise exact B and then a
-   valid domain whose selected endpoint is B+1 bits. Assert the typed
-   expected/actual side, endpoint, measured bits and B before comparison.
-   Make expected and actual positions oversized together to verify
+   valid domain whose selected endpoint is B+1 bits. Assert direct `Stop::ValueLimit` with `IntegerBits`, bound B and exact needed
+   bits before comparison. Make expected and actual positions oversized with
+   distinct bit lengths to verify
    expected-first refusal; within each side verify lower before upper and,
    for Rational, numerator interval before denominator interval. Include a
    small expected domain with an oversized actual endpoint. With B = 0, use
    valid all-zero Integer intervals and a Rational domain with zero numerator
    interval and positive denominator interval. Assert zero's one-bit magnitude
-   yields unsupported size at the first expected lower endpoint before
+   yields `ValueLimit` with exact needed one at the first expected lower endpoint before
    comparison in each family.
 3. Observe production limb-pair steps for longest equal and late-unequal
    comparisons at inline/Large and 32-bit boundaries. Assert `2L`/`4L` bounds,

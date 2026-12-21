@@ -21,7 +21,7 @@ use ix_trace_rs::implements;
 use triomphe::Arc;
 
 use crate::identity_copy::{array_bytes, copy_text, retype, IdentityCopyError};
-use crate::identity_render::{render_funded, Plain, Render, RenderSink};
+use crate::identity_render::{Plain, Render, RenderSink};
 use crate::node_rank::{RankedNode, RankedSegment};
 
 #[cfg(test)]
@@ -84,7 +84,7 @@ pub const MAX_NODE_ORDINAL: u64 = 9_007_199_254_740_991;
 /// Whether `text` is `^[A-Za-z_][A-Za-z0-9_]*$`: the one definition of this
 /// character class, which every identifier-shaped field and [`Identifier`]
 /// validate against.
-pub fn is_identifier(text: &str) -> bool {
+pub(crate) fn is_identifier_fixture(text: &str) -> bool {
     let mut bytes = text.bytes();
     bytes
         .next()
@@ -92,11 +92,38 @@ pub fn is_identifier(text: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
+/// Test the exact lexical identifier class under the caller's bounds and cancellation.
+pub fn is_identifier(
+    text: &str,
+    bounds: &crate::Bounds,
+    _storage: &crate::StorageBudget,
+) -> Result<bool, crate::Stop> {
+    bounds.poll()?;
+    bounds.check(
+        crate::LimitKind::TextInputBytes,
+        crate::length_amount(text.len()),
+    )?;
+    let mut bytes = text.bytes();
+    if !bytes
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
+    {
+        return Ok(false);
+    }
+    for byte in bytes {
+        bounds.poll()?;
+        if !byte.is_ascii_alphanumeric() && byte != b'_' {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// An identifier-shaped name segment (`^[A-Za-z_][A-Za-z0-9_]*$`). An
 /// invalid identifier is refused at construction rather than reaching a
 /// schema-invalid wire shape.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct Identifier(String);
+pub struct Identifier(crate::StorageBox<String>);
 
 /// A string that is not `^[A-Za-z_][A-Za-z0-9_]*$`.
 #[derive(Clone, Debug, Eq, Hash, PartialEq, thiserror::Error)]
@@ -106,13 +133,31 @@ pub struct InvalidIdentifier;
 impl Identifier {
     /// `value` as an identifier, or [`InvalidIdentifier`] if it is not
     /// `^[A-Za-z_][A-Za-z0-9_]*$`.
-    pub fn new(value: impl Into<String>) -> Result<Self, InvalidIdentifier> {
+    pub(crate) fn new(value: impl Into<String>) -> Result<Self, InvalidIdentifier> {
         let value = value.into();
-        if is_identifier(&value) {
-            Ok(Self(value))
+        if is_identifier_fixture(&value) {
+            Ok(Self(crate::StorageBox::new(value)))
         } else {
             Err(InvalidIdentifier)
         }
+    }
+
+    /// Admit a lexical identifier under the caller's text and storage limits.
+    pub fn construct(
+        value: String,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        if !is_identifier(&value, bounds, storage)? {
+            return Err(crate::Stop::Semantic(
+                crate::SemanticStop::InvalidIdentifier,
+            ));
+        }
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split(
+                crate::identity::retain_identity_text(value, bounds, context).map(Self),
+            )
+        })
     }
 
     /// The identifier's own text.
@@ -122,7 +167,8 @@ impl Identifier {
 }
 
 /// One segment of a structural node path. Text sorts before a nested node id.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum PathSegment {
     /// An exact UTF-8 segment, including the empty string where admitted.
     Text(String),
@@ -132,7 +178,7 @@ pub enum PathSegment {
 
 impl PathSegment {
     /// Copy this segment, refusing if any storage reservation fails.
-    pub fn try_clone(&self) -> Result<Self, InvalidNodeKey> {
+    pub(crate) fn try_clone(&self) -> Result<Self, InvalidNodeKey> {
         self.try_clone_legacy_with(&mut |_| Ok(()))
     }
 
@@ -185,7 +231,7 @@ pub enum InvalidNodeKey {
 
 /// A policy-aware node-key construction failed at the caller policy or in the kernel.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum NodeKeyConstructionError<PolicyRefusal> {
+pub(crate) enum NodeKeyConstructionError<PolicyRefusal> {
     /// The caller's original refusal, before the corresponding reservation.
     Policy(PolicyRefusal),
     /// A malformed shape, unrepresentable byte request or native allocation failure.
@@ -265,6 +311,7 @@ struct NodeData {
     ordinal: u64,
     structural_hash: u64,
     token_count: usize,
+    retained_bytes: usize,
     chain_order: Option<ChainOrder>,
     drop_frame: Option<Box<DropFrame>>,
 }
@@ -453,8 +500,8 @@ impl<'a> CompareCursor<'a> {
     fn next_part<E>(
         &mut self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Option<(ComparePart<'a>, Option<&'a NodeKey>)>, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+    ) -> Result<Option<(ComparePart<'a>, Option<&'a NodeKey>)>, crate::OperationError<E>> {
+        funding.poll()?;
         if let Some(child) = self.pending_child.take() {
             if self.frames.is_full() {
                 return Ok(None);
@@ -467,7 +514,7 @@ impl<'a> CompareCursor<'a> {
         }
 
         loop {
-            funding.work(1)?;
+            funding.poll()?;
             let Some(frame) = self.frames.last_mut() else {
                 return Ok(Some((ComparePart::Done, None)));
             };
@@ -517,7 +564,7 @@ fn compare_streaming_funded<E>(
     left: &NodeKey,
     right: &NodeKey,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Option<Ordering>, crate::ValueFundingError<E>> {
+) -> Result<Option<Ordering>, crate::OperationError<E>> {
     let mut a = CompareCursor::new(left);
     let mut b = CompareCursor::new(right);
     loop {
@@ -545,16 +592,16 @@ fn compare_part_at<'a, E>(
     mut node: &'a NodeKey,
     mut index: usize,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<ComparePart<'a>, crate::ValueFundingError<E>> {
+) -> Result<ComparePart<'a>, crate::OperationError<E>> {
     loop {
-        funding.work(1)?;
+        funding.poll()?;
         if index == 0 {
             return Ok(ComparePart::Package(&node.inner.package));
         }
         index -= 1;
         let mut descended = false;
         for segment in &node.inner.path {
-            funding.work(1)?;
+            funding.poll()?;
             match segment {
                 FlatSegment::Text(text) => {
                     if index == 0 {
@@ -599,14 +646,14 @@ fn largest_matching_child_funded<'a, E>(
     left: &'a NodeKey,
     right: &'a NodeKey,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Option<(usize, &'a NodeKey, &'a NodeKey)>, crate::ValueFundingError<E>> {
+) -> Result<Option<(usize, &'a NodeKey, &'a NodeKey)>, crate::OperationError<E>> {
     #[cfg(test)]
     construction_probe::compare_visit();
     let mut largest = None;
     for (index, (left_segment, right_segment)) in
         left.inner.path.iter().zip(&right.inner.path).enumerate()
     {
-        funding.work(1)?;
+        funding.poll()?;
         if let (FlatSegment::Node(left_child), FlatSegment::Node(right_child)) =
             (left_segment, right_segment)
         {
@@ -627,8 +674,8 @@ fn compare_indexed_funded<E>(
     left: &NodeKey,
     right: &NodeKey,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Ordering, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+) -> Result<Ordering, crate::OperationError<E>> {
+    funding.poll()?;
     if Arc::ptr_eq(&left.inner, &right.inner) {
         return Ok(Ordering::Equal);
     }
@@ -652,8 +699,8 @@ fn compare_parts<E>(
     a: &ComparePart<'_>,
     b: &ComparePart<'_>,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Ordering, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+) -> Result<Ordering, crate::OperationError<E>> {
+    funding.poll()?;
     match (a, b) {
         (ComparePart::Package(a), ComparePart::Package(b))
         | (ComparePart::Text(a), ComparePart::Text(b)) => funding.bytes(a.as_bytes(), b.as_bytes()),
@@ -664,21 +711,13 @@ fn compare_parts<E>(
 impl NodeKey {
     /// Compare the original borrowed identity through the caller's work and
     /// native-storage policy, preserving the native order and typed refusal.
-    #[implements("FR-418-AC-2", "FR-418-AC-6")]
-    pub fn compare_with_funding<E>(
-        &self,
-        other: &Self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
-        self.compare_funded(other, &mut crate::value_funding::Funding::new(before))
-    }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5", "FR-418-AC-6")]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Ordering, crate::ValueFundingError<E>> {
+    ) -> Result<Ordering, crate::OperationError<E>> {
         compare_structural_descent_funded(self, other, true, funding)
     }
 }
@@ -688,10 +727,10 @@ fn path_segments_order<E>(
     left: &[FlatSegment],
     right: &[FlatSegment],
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Ordering, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+) -> Result<Ordering, crate::OperationError<E>> {
+    funding.poll()?;
     for (left_segment, right_segment) in left.iter().zip(right) {
-        funding.work(1)?;
+        funding.poll()?;
         let order = match (left_segment, right_segment) {
             (FlatSegment::Text(a), FlatSegment::Text(b)) => {
                 funding.bytes(a.as_bytes(), b.as_bytes())?
@@ -845,8 +884,8 @@ fn compare_structural_descent_funded<E>(
     other: &NodeKey,
     use_equal_cache: bool,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Ordering, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+) -> Result<Ordering, crate::OperationError<E>> {
+    funding.poll()?;
     if Arc::ptr_eq(&self_key.inner, &other.inner) {
         return Ok(Ordering::Equal);
     }
@@ -857,7 +896,7 @@ fn compare_structural_descent_funded<E>(
     let mut right = other;
     let mut deferred_order = Ordering::Equal;
     loop {
-        funding.work(1)?;
+        funding.poll()?;
         if use_equal_cache && left.inner.is_cached_equal(&right.inner) {
             return Ok(deferred_order);
         }
@@ -991,10 +1030,208 @@ fn structural_hash(package: &str, path: &[FlatSegment], ordinal: u64) -> u64 {
     hasher.finish()
 }
 
+/// Every live child has already computed its retained size. Count shared
+/// occurrences conservatively, without a later graph walk or scratch allocation.
+fn retained_node_bytes(
+    package: &String,
+    path: &Vec<FlatSegment>,
+    chain: Option<&ChainOrder>,
+) -> usize {
+    let mut bytes = node_arc_bytes()
+        .unwrap_or(usize::MAX)
+        .saturating_add(package.capacity())
+        .saturating_add(
+            path.capacity()
+                .saturating_mul(core::mem::size_of::<FlatSegment>()),
+        )
+        .saturating_add(core::mem::size_of::<DropFrame>());
+    for segment in path {
+        bytes = bytes.saturating_add(match segment {
+            FlatSegment::Text(text) => text.capacity(),
+            FlatSegment::Node(child) => child.retained_bytes(),
+        });
+    }
+    if let Some(first) = chain.and_then(|order| order.first_wrapper.as_ref()) {
+        bytes = bytes.saturating_add(first.retained_bytes);
+    }
+    bytes
+}
+
 impl PartialOrd for NodeKey {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
+}
+
+enum ConstructionAction {
+    Poll,
+    Reserve(usize),
+}
+
+fn controlled_text_order<E>(
+    left: &str,
+    right: &str,
+    action: &mut impl FnMut(ConstructionAction) -> Result<(), E>,
+) -> Result<Ordering, E> {
+    for (a, b) in left.bytes().zip(right.bytes()) {
+        action(ConstructionAction::Poll)?;
+        let order = a.cmp(&b);
+        if order.is_ne() {
+            return Ok(order);
+        }
+    }
+    Ok(left.len().cmp(&right.len()))
+}
+
+fn controlled_chain_order<E>(
+    package: &str,
+    path: &[FlatSegment],
+    action: &mut impl FnMut(ConstructionAction) -> Result<(), E>,
+) -> Result<Option<ChainOrder>, E> {
+    let mut nested = None;
+    for (index, segment) in path.iter().enumerate() {
+        action(ConstructionAction::Poll)?;
+        if let FlatSegment::Node(child) = segment {
+            nested = Some((index, child));
+            break;
+        }
+    }
+    let Some((nested_at, child)) = nested else {
+        return Ok(None);
+    };
+    if let Some(chain) = &child.inner.chain_order {
+        let first = chain.first_wrapper.as_deref().unwrap_or(&child.inner);
+        if controlled_text_order(&child.inner.package, package, action)?.is_eq() {
+            let mut matching = true;
+            for index in 0..=nested_at {
+                action(ConstructionAction::Poll)?;
+                match (path.get(index), first.path.get(index)) {
+                    (Some(FlatSegment::Text(a)), Some(FlatSegment::Text(b)))
+                        if index < nested_at =>
+                    {
+                        if controlled_text_order(a, b, action)?.is_ne() {
+                            matching = false;
+                            break;
+                        }
+                    }
+                    (Some(FlatSegment::Node(_)), Some(FlatSegment::Node(_)))
+                        if index == nested_at => {}
+                    _ => {
+                        matching = false;
+                        break;
+                    }
+                }
+            }
+            if matching {
+                return Ok(chain.depth.checked_add(1).map(|depth| ChainOrder {
+                    depth,
+                    first_wrapper: Some(
+                        chain
+                            .first_wrapper
+                            .as_ref()
+                            .cloned()
+                            .unwrap_or_else(|| child.inner.clone()),
+                    ),
+                    terminal_order: chain.terminal_order,
+                }));
+            }
+        }
+    }
+    let order = controlled_text_order(&child.inner.package, package, action)?;
+    if order.is_ne() {
+        return Ok(Some(ChainOrder {
+            depth: 1,
+            first_wrapper: None,
+            terminal_order: order,
+        }));
+    }
+    for (index, wrapper) in path.iter().enumerate().take(nested_at + 1) {
+        action(ConstructionAction::Poll)?;
+        let order = match (child.inner.path.get(index), wrapper) {
+            (None, _) => Ordering::Less,
+            (Some(FlatSegment::Text(a)), FlatSegment::Text(b)) => {
+                controlled_text_order(a, b, action)?
+            }
+            (Some(FlatSegment::Node(_)), FlatSegment::Text(_)) => Ordering::Greater,
+            (Some(FlatSegment::Text(_)), FlatSegment::Node(_)) => Ordering::Less,
+            (Some(FlatSegment::Node(_)), FlatSegment::Node(_)) => return Ok(None),
+        };
+        if order.is_ne() {
+            return Ok(Some(ChainOrder {
+                depth: 1,
+                first_wrapper: None,
+                terminal_order: order,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+struct ControlledHasher<'a, C, E> {
+    inner: StructuralHasher,
+    action: &'a mut C,
+    error: Option<E>,
+}
+
+impl<C, E> Hasher for ControlledHasher<'_, C, E>
+where
+    C: FnMut(ConstructionAction) -> Result<(), E>,
+{
+    fn finish(&self) -> u64 {
+        self.inner.finish()
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        if self.error.is_some() {
+            return;
+        }
+        for byte in bytes {
+            if let Err(error) = (self.action)(ConstructionAction::Poll) {
+                self.error = Some(error);
+                return;
+            }
+            self.inner.write(core::slice::from_ref(byte));
+        }
+    }
+}
+
+fn controlled_structural_hash<C, E>(
+    package: &str,
+    path: &[FlatSegment],
+    ordinal: u64,
+    action: &mut C,
+) -> Result<u64, E>
+where
+    C: FnMut(ConstructionAction) -> Result<(), E>,
+{
+    let mut hasher = ControlledHasher {
+        inner: StructuralHasher(0xcbf2_9ce4_8422_2325),
+        action,
+        error: None,
+    };
+    0_u8.hash(&mut hasher);
+    package.hash(&mut hasher);
+    for segment in path {
+        if let Some(error) = hasher.error.take() {
+            return Err(error);
+        }
+        match segment {
+            FlatSegment::Text(text) => {
+                2_u8.hash(&mut hasher);
+                text.hash(&mut hasher);
+            }
+            FlatSegment::Node(node) => {
+                3_u8.hash(&mut hasher);
+                node.inner.structural_hash.hash(&mut hasher);
+            }
+        }
+    }
+    1_u8.hash(&mut hasher);
+    4_u8.hash(&mut hasher);
+    ordinal.hash(&mut hasher);
+    if let Some(error) = hasher.error.take() {
+        return Err(error);
+    }
+    Ok(hasher.finish())
 }
 
 impl NodeKey {
@@ -1003,55 +1240,12 @@ impl NodeKey {
     /// bound when chains share storage.
     #[implements("FR-379-AC-8")]
     pub(crate) fn retained_bytes(&self) -> usize {
-        let mut pending = alloc::vec![self.inner.as_ref()];
-        let mut bytes = 0_usize;
-        while let Some(node) = pending.pop() {
-            bytes = bytes.saturating_add(node_arc_bytes().unwrap_or(usize::MAX));
-            bytes = bytes
-                .saturating_add(node.package.capacity())
-                .saturating_add(
-                    node.path
-                        .capacity()
-                        .saturating_mul(core::mem::size_of::<FlatSegment>()),
-                );
-            if let Some(frame) = &node.drop_frame {
-                bytes = bytes
-                    .saturating_add(core::mem::size_of::<DropFrame>())
-                    .saturating_add(
-                        frame
-                            .pending
-                            .capacity()
-                            .saturating_mul(core::mem::size_of::<FlatSegment>()),
-                    );
-                for segment in &frame.pending {
-                    match segment {
-                        FlatSegment::Text(text) => {
-                            bytes = bytes.saturating_add(text.capacity());
-                        }
-                        FlatSegment::Node(child) => pending.push(child.inner.as_ref()),
-                    }
-                }
-            }
-            if let Some(order) = &node.chain_order {
-                if let Some(first) = &order.first_wrapper {
-                    pending.push(first.as_ref());
-                }
-            }
-            for segment in &node.path {
-                match segment {
-                    FlatSegment::Text(text) => {
-                        bytes = bytes.saturating_add(text.capacity());
-                    }
-                    FlatSegment::Node(child) => pending.push(child.inner.as_ref()),
-                }
-            }
-        }
-        bytes
+        self.inner.retained_bytes
     }
 
     /// Carry a node identity already admitted by the caller. This checks its
     /// closed shape, but does not resolve the node against a package.
-    pub fn new(
+    pub(crate) fn new(
         package: impl Into<String>,
         path: Vec<PathSegment>,
         ordinal: u64,
@@ -1062,7 +1256,7 @@ impl NodeKey {
     /// Carry an already owned structural node identity, refusing failed storage
     /// reservations separately from invalid shape. The caller owns any fallible
     /// copy needed to obtain the package string and path before this call.
-    pub fn try_new(
+    pub(crate) fn try_new(
         package: String,
         path: Vec<PathSegment>,
         ordinal: u64,
@@ -1081,12 +1275,128 @@ impl NodeKey {
     /// A caller refusal remains distinct from invalid shape and native allocation
     /// failure; package and path input allocations belong to the caller.
     #[implements("FR-418-AC-4", "FR-418-AC-5", "FR-389-AC-1", "FR-389-AC-7")]
-    pub fn try_new_with<PolicyRefusal>(
+    pub(crate) fn try_new_with<PolicyRefusal>(
         package: String,
         path: Vec<PathSegment>,
         ordinal: u64,
         before_reserve: &mut impl FnMut(usize) -> Result<(), PolicyRefusal>,
     ) -> Result<Self, NodeKeyConstructionError<PolicyRefusal>> {
+        Self::construct_controlled(package, path, ordinal, &mut |action| match action {
+            ConstructionAction::Poll => Ok(()),
+            ConstructionAction::Reserve(bytes) => before_reserve(bytes),
+        })
+    }
+
+    /// Carry the structural identity with byte-owner admission and shared cancellation.
+    pub fn construct(
+        package: String,
+        path: Vec<PathSegment>,
+        ordinal: u64,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        bounds.poll()?;
+        if package.is_empty() {
+            return Err(crate::Stop::Semantic(crate::SemanticStop::NodeKey(
+                InvalidNodeKey::EmptyPackage,
+            )));
+        }
+        if path.is_empty() {
+            return Err(crate::Stop::Semantic(crate::SemanticStop::NodeKey(
+                InvalidNodeKey::EmptyPath,
+            )));
+        }
+        if ordinal > MAX_NODE_ORDINAL {
+            return Err(crate::Stop::Semantic(crate::SemanticStop::NodeKey(
+                InvalidNodeKey::OrdinalOutOfRange,
+            )));
+        }
+        bounds.check(
+            crate::LimitKind::TextInputBytes,
+            crate::length_amount(package.len()),
+        )?;
+        let source = storage.reserve(
+            crate::length_amount(path.capacity())
+                .checked_mul(core::mem::size_of::<PathSegment>() as u64)
+                .ok_or(crate::Stop::Physical(crate::PhysicalStop::Capacity {
+                    requested: crate::Needed::Unrepresentable,
+                }))?,
+        )?;
+        let mut lease = storage.reserve(crate::length_amount(package.capacity()))?;
+        for segment in &path {
+            bounds.poll()?;
+            if let PathSegment::Text(text) = segment {
+                bounds.check(
+                    crate::LimitKind::TextInputBytes,
+                    crate::length_amount(text.len()),
+                )?;
+                let next = storage.reserve(crate::length_amount(text.capacity()))?;
+                lease.merge(next).expect("same node storage owner");
+            }
+        }
+        Self::construct_admitted_storage(
+            package,
+            path,
+            ordinal,
+            bounds,
+            storage,
+            Some(source),
+            Some(lease),
+        )
+    }
+
+    pub(crate) fn construct_admitted_storage(
+        package: String,
+        path: Vec<PathSegment>,
+        ordinal: u64,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+        _source: Option<crate::StorageLease>,
+        text_storage: Option<crate::StorageLease>,
+    ) -> Result<Self, crate::Stop> {
+        let mut lease = match text_storage {
+            Some(lease) => lease,
+            None => storage.reserve(0)?,
+        };
+        let mut key = Self::construct_controlled(package, path, ordinal, &mut |action| -> Result<
+            (),
+            crate::Stop,
+        > {
+            bounds.poll()?;
+            if let ConstructionAction::Reserve(bytes) = action {
+                let next = storage.reserve(crate::length_amount(bytes))?;
+                lease.merge(next).expect("same node storage owner");
+            }
+            Ok(())
+        })
+        .map_err(|error| match error {
+            NodeKeyConstructionError::Policy(stop) => stop,
+            NodeKeyConstructionError::Construction(InvalidNodeKey::Allocation {
+                requested: usize::MAX,
+            }) => crate::Stop::Physical(crate::PhysicalStop::Capacity {
+                requested: crate::Needed::Unrepresentable,
+            }),
+            NodeKeyConstructionError::Construction(InvalidNodeKey::Allocation { requested }) => {
+                crate::Stop::Physical(crate::PhysicalStop::Allocation {
+                    requested_bytes: requested,
+                })
+            }
+            NodeKeyConstructionError::Construction(invalid) => {
+                crate::Stop::Semantic(crate::SemanticStop::NodeKey(invalid))
+            }
+        })?;
+        let inner = Arc::get_mut(&mut key.inner).expect("new node has one owner");
+        inner.drop_frame.as_mut().expect("node frame").storage = Some(lease);
+        Ok(key)
+    }
+
+    fn construct_controlled<PolicyRefusal>(
+        package: String,
+        path: Vec<PathSegment>,
+        ordinal: u64,
+        action: &mut impl FnMut(ConstructionAction) -> Result<(), PolicyRefusal>,
+    ) -> Result<Self, NodeKeyConstructionError<PolicyRefusal>> {
+        action(ConstructionAction::Poll).map_err(NodeKeyConstructionError::Policy)?;
         if package.is_empty() {
             return Err(NodeKeyConstructionError::Construction(
                 InvalidNodeKey::EmptyPackage,
@@ -1104,6 +1414,7 @@ impl NodeKey {
         }
         let mut token_count = 3_usize;
         for segment in &path {
+            action(ConstructionAction::Poll).map_err(NodeKeyConstructionError::Policy)?;
             #[cfg(test)]
             construction_probe::direct_visit();
             let additional = match segment {
@@ -1119,12 +1430,13 @@ impl NodeKey {
         }
         let requested =
             flat_reservation_bytes(path.len()).map_err(NodeKeyConstructionError::Construction)?;
-        before_reserve(requested).map_err(NodeKeyConstructionError::Policy)?;
+        action(ConstructionAction::Reserve(requested)).map_err(NodeKeyConstructionError::Policy)?;
         let mut direct = Vec::new();
         direct.try_reserve_exact(path.len()).map_err(|_| {
             NodeKeyConstructionError::Construction(InvalidNodeKey::Allocation { requested })
         })?;
         for segment in path {
+            action(ConstructionAction::Poll).map_err(NodeKeyConstructionError::Policy)?;
             #[cfg(test)]
             construction_probe::direct_move();
             direct.push(match segment {
@@ -1133,10 +1445,12 @@ impl NodeKey {
             });
         }
         let frame_request = core::mem::size_of::<DropFrame>();
-        before_reserve(frame_request).map_err(NodeKeyConstructionError::Policy)?;
+        action(ConstructionAction::Reserve(frame_request))
+            .map_err(NodeKeyConstructionError::Policy)?;
         let frame = trybox::or_drop(DropFrame {
             pending: Vec::new(),
             next: None,
+            storage: None,
         })
         .map_err(|_| {
             NodeKeyConstructionError::Construction(InvalidNodeKey::Allocation {
@@ -1148,9 +1462,33 @@ impl NodeKey {
                 requested: usize::MAX,
             })
         })?;
-        before_reserve(arc_request).map_err(NodeKeyConstructionError::Policy)?;
-        let structural_hash = structural_hash(&package, &direct, ordinal);
-        let chain_order = chain_order(&package, &direct);
+        action(ConstructionAction::Reserve(arc_request))
+            .map_err(NodeKeyConstructionError::Policy)?;
+        let structural_hash = controlled_structural_hash(&package, &direct, ordinal, action)
+            .map_err(NodeKeyConstructionError::Policy)?;
+        let chain_order = controlled_chain_order(&package, &direct, action)
+            .map_err(NodeKeyConstructionError::Policy)?;
+        let mut retained_bytes = arc_request
+            .saturating_add(package.capacity())
+            .saturating_add(
+                direct
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<FlatSegment>()),
+            )
+            .saturating_add(frame_request);
+        for segment in &direct {
+            action(ConstructionAction::Poll).map_err(NodeKeyConstructionError::Policy)?;
+            retained_bytes = retained_bytes.saturating_add(match segment {
+                FlatSegment::Text(text) => text.capacity(),
+                FlatSegment::Node(child) => child.retained_bytes(),
+            });
+        }
+        if let Some(first) = chain_order
+            .as_ref()
+            .and_then(|order| order.first_wrapper.as_ref())
+        {
+            retained_bytes = retained_bytes.saturating_add(first.retained_bytes);
+        }
         let inner = Arc::try_new(NodeData {
             identity_id: allocate_node_id(),
             equal_peer_id: AtomicUsize::new(0),
@@ -1159,6 +1497,7 @@ impl NodeKey {
             ordinal,
             structural_hash,
             token_count,
+            retained_bytes,
             chain_order,
             drop_frame: Some(frame),
         })
@@ -1176,7 +1515,7 @@ impl NodeKey {
     }
 
     /// The path segments in component order. Nested identities share storage.
-    pub fn path(&self) -> Vec<PathSegment> {
+    pub(crate) fn path(&self) -> Vec<PathSegment> {
         #[cfg(test)]
         construction_probe::descendant_visit();
         self.inner
@@ -1201,7 +1540,7 @@ impl NodeKey {
 
     /// Copy this identity with a fallible reservation for every owned string
     /// and flat path token; nested identity depth does not grow the call stack.
-    pub fn try_clone(&self) -> Result<Self, InvalidNodeKey> {
+    pub(crate) fn try_clone(&self) -> Result<Self, InvalidNodeKey> {
         self.try_clone_legacy_with(&mut |_| Ok(()))
     }
 
@@ -1209,7 +1548,7 @@ impl NodeKey {
     /// request to `before_reserve` before attempting its native reservation.
     /// The caller's refusal is returned unchanged inside [`IdentityCopyError::Policy`].
     /// Count and layout incapacity remain distinct from allocator denial.
-    pub fn try_clone_with<E>(
+    pub(crate) fn try_clone_with<E>(
         &self,
         before_reserve: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Self, IdentityCopyError<E>> {
@@ -1293,6 +1632,7 @@ impl NodeKey {
             let drop_frame = trybox::or_drop(DropFrame {
                 pending: Vec::new(),
                 next: None,
+                storage: None,
             })
             .map_err(|_| IdentityCopyError::Allocation {
                 requested: frame_request,
@@ -1307,6 +1647,8 @@ impl NodeKey {
                 });
             }
             let chain_order = chain_order(&frame.package, &frame.path);
+            let retained_bytes =
+                retained_node_bytes(&frame.package, &frame.path, chain_order.as_ref());
             let inner = Arc::try_new(NodeData {
                 identity_id: allocate_node_id(),
                 equal_peer_id: AtomicUsize::new(0),
@@ -1315,6 +1657,7 @@ impl NodeKey {
                 ordinal: frame.source.inner.ordinal,
                 structural_hash: frame.source.inner.structural_hash,
                 token_count: frame.source.inner.token_count,
+                retained_bytes,
                 chain_order,
                 drop_frame: Some(drop_frame),
             })
@@ -1337,6 +1680,12 @@ impl NodeKey {
         self.try_clone_with_native_hook(before_reserve, &mut |_| true)
             .map_err(|error| match error {
                 IdentityCopyError::Policy(error) => error,
+                IdentityCopyError::Cancelled(_) => {
+                    unreachable!("node reconstruction has no cancellation handle")
+                }
+                IdentityCopyError::Storage(_) => {
+                    unreachable!("node reconstruction has no storage owner")
+                }
                 IdentityCopyError::Allocation { requested } => {
                     InvalidNodeKey::Allocation { requested }
                 }
@@ -1410,6 +1759,22 @@ enum RenderPart<'a> {
 }
 
 impl NodeKey {
+    /// Render the canonical structural spelling with a bounded output owner.
+    pub fn to_identity_text(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<crate::IdentityText, crate::Stop> {
+        crate::identity_render::render_bounded(&DisplayKey(self), bounds, storage)
+    }
+    /// Render the canonical debugging spelling with a bounded output owner.
+    pub fn to_debug_text(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<crate::IdentityText, crate::Stop> {
+        crate::identity_render::render_bounded(&DebugKey(self), bounds, storage)
+    }
     // The one original Display core. Ordinary rendering runs it over the
     // formatter; the funded route runs it over a sink that admits each step.
     fn render_display<S: RenderSink>(&self, sink: &mut S) -> fmt::Result {
@@ -1426,7 +1791,10 @@ impl NodeKey {
                         sink.push(&mut pending, RenderPart::Segment(segment))?;
                     }
                 }
-                RenderPart::Segment(FlatSegment::Text(text)) => write!(sink, "{text:?},")?,
+                RenderPart::Segment(FlatSegment::Text(text)) => {
+                    sink.debug_text(text)?;
+                    sink.write_str(",")?;
+                }
                 RenderPart::Segment(FlatSegment::Node(node)) => {
                     sink.write_str("node(")?;
                     sink.push(&mut pending, RenderPart::CloseSegment)?;
@@ -1443,39 +1811,6 @@ impl NodeKey {
         sink.write_str("NodeKey(")?;
         self.render_display(sink)?;
         sink.write_str(")")
-    }
-
-    /// Render the original `Display` form under the caller's funding.
-    ///
-    /// The bytes equal `to_string()`. Each worklist pop requests `Work`. Each
-    /// worklist push requests `Work`, the initialized length, then any block
-    /// growth. Each output write requests the initialized length, then any
-    /// block growth, then the copy's `Work` after the allocation and before
-    /// the write. The caller's first refusal returns as `Policy` and no later
-    /// request follows.
-    #[implements("FR-420-AC-1", "FR-420-AC-2", "FR-420-AC-3", "FR-420-AC-4")]
-    pub fn display_with_funding<E>(
-        &self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<String, crate::ValueFundingError<E>> {
-        render_funded(
-            &mut crate::value_funding::Funding::new(before),
-            &DisplayKey(self),
-        )
-    }
-
-    /// Render the original `Debug` form under the caller's funding; the bytes
-    /// equal `format!("{:?}")` and the requests follow
-    /// [`display_with_funding`](Self::display_with_funding).
-    #[implements("FR-420-AC-1", "FR-420-AC-2", "FR-420-AC-3", "FR-420-AC-4")]
-    pub fn debug_with_funding<E>(
-        &self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<String, crate::ValueFundingError<E>> {
-        render_funded(
-            &mut crate::value_funding::Funding::new(before),
-            &DebugKey(self),
-        )
     }
 }
 
@@ -1494,6 +1829,7 @@ impl Render for DebugKey<'_> {
     }
 }
 
+#[cfg(any(test, kani))]
 impl fmt::Display for NodeKey {
     #[implements("FR-420-AC-5")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1504,7 +1840,17 @@ impl fmt::Display for NodeKey {
 impl fmt::Debug for NodeKey {
     #[implements("FR-420-AC-5")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.render_debug(&mut Plain(f))
+        #[cfg(any(test, kani))]
+        {
+            return self.render_debug(&mut Plain(f));
+        }
+        #[cfg(not(any(test, kani)))]
+        {
+            f.debug_struct("NodeKey")
+                .field("ordinal", &self.ordinal())
+                .field("direct_segments", &self.inner.path.len())
+                .finish()
+        }
     }
 }
 

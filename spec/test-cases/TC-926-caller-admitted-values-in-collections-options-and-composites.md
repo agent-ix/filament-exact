@@ -11,24 +11,22 @@ relationships:
 
 ## Description
 
-Verify [FR-378](../functional/FR-378-caller-admitted-values-in-collections-options-and-composites.md) through `form`, `form_grouped`, `OptionValue::from_admitted`, `from_admitted_slots` and `retain_composite`, and through the exact paths that stay exact. Reuse the fixtures of [TC-924](./TC-924-composite-equality-across-declarations.md) (`p100`, `c100`, `P = [1; 32]`, `C = [2; 32]`). The collection types have element type `Composite(P)` and no cardinality bound. The meter is a test meter with a recorded charge log. A record declaration `R = [5; 32]` has one field of declared type `Composite(P)`.
+Verify the surviving criteria of [FR-378](../functional/FR-378-caller-admitted-values-in-collections-options-and-composites.md) under the bounded-execution contract.
 
 ## Test Procedure
 
-1. For each kind `Sequence`, `Set`, `Bag`, `OrderedSet`, call `form` and then `form_grouped` over `[p100, c100]`. Record the outcome, the declaration key and slots of each member, and the length.
-2. On a fresh meter call `form` for a `Set` over `[c100, p100]` and record the charge log.
-3. Call `OptionValue::from_admitted(Composite(P), Some(c100))` and read `payload_type()` and `payload()`.
-4. Call `from_admitted_slots(R, [Present(c100)])` and then `retain_composite` on a fresh meter. Record the slot, the charge log, and `planned_equality` against `from_admitted_slots(R, [Present(p100)])`.
-5. With `c100` at element type `Composite(P)`, call `construct_collection` with a deferred element, `form_collection`, `ValueType::Composite(P).admits(c100)`, `OptionValue::present(Composite(P), c100)` and `evaluate_record` for `R` with that field. Repeat each with `p100`.
-6. Call `ValueType::admits` of a `Collection` type of element `Composite(C)` on a built `Set` of element `Composite(P)`, and the reverse. Clone the `Set` of step 1, run `planned_equality` against an identical build and against one built from `[p100, g100]`, and drop it.
-7. Call `UnionValue::from_admitted` of a member of `U` with `c100` at a position typed `Composite(P)`; then call `union` and `evaluate_union` with that shape for `c100` and, as a control, `p100`.
+- FR-378-AC-1. `form` and `form_grouped` over an element type `Composite(P)` and one `P` member and one `C` member complete for `Sequence`, `Set`, `Bag` and `OrderedSet`, keep both members unchanged (declaration key and slots), and for `Set` and `OrderedSet` hold two members even with equal shared slots. No collection call tests an occurrence against the element type.
+- FR-378-AC-2. Forming a Set of the two caller-admitted descendant composite members preserves both distinct values in canonical key order and counts distinct retained members.
+- FR-378-AC-3. `from_admitted(Composite(P), Some(c))` returns an `Option` whose `payload_type()` is `Composite(P)` and whose payload has declaration `C` and its slots unchanged.
+- FR-378-AC-4. from_admitted_slots of a declaration whose field is Composite(P) and whose slot holds a C composite keeps the slot unchanged; retained composite equality differs from one with a P composite in that slot.
+- FR-378-AC-5. For the same `C` composite at element type `Composite(P)`: `construct_collection` refuses `CollectionElementNotAdmitted`; `form_collection` refuses `Element(index)` `TypeMismatch`; `ValueType::admits` is `false`; `OptionValue::present` refuses `Payload` `TypeMismatch`; `evaluate_record` with that field refuses `DeferredResultNotAdmitted`. A `P` composite is accepted by each.
+- FR-378-AC-6. A collection of element type `Composite(C)` is not admitted by `ValueType::admits` at the collection type of element type `Composite(P)`, nor the reverse. A stored collection clones, compares equal to an identical build (`true`), compares unequal to one that differs in a member's declaration (`false`), and drops on the iterative paths of any `Value`.
+- FR-378-AC-8. `UnionValue::from_admitted` of a position typed `Composite(P)` and a `C` composite keeps the payload unchanged (declaration `C`, slots unchanged). For that `C` composite `union` refuses `Position(0)` `TypeMismatch` and `evaluate_union` refuses `DeferredResultNotAdmitted`; a `P` composite is accepted by each.
 
 ## Expected Results
 
-1. All calls complete. Each member keeps its declaration and slots (`p100` declaration `P`, `c100` declaration `C`). `Sequence` and `OrderedSet` keep supply order and hold two members; `Set` holds two members ordered `p100`, `c100`; `Bag` holds two members. No call tests an occurrence against the element type.
-2. The log is `collection.member-walk`, `collection.member-test` (one pair), `collection.bound`, `collection.result-retain`, with no `collection.element` and no other charge.
-3. The `Option` has `payload_type() == Composite(P)` and a payload of declaration `C` with its slots unchanged.
-4. The slot holds `c100` unchanged; the log holds one `composite.result-retain`; `planned_equality` gives `false`.
-5. With `c100`: `CheckedInvariant { cause: CollectionElementNotAdmitted }`, `ConstructionRefusal { component: Element(0), cause: TypeMismatch }`, `false`, `ConstructionRefusal { component: Payload, cause: TypeMismatch }`, `CheckedInvariant { cause: DeferredResultNotAdmitted }`. With `p100` each accepts.
-6. Neither collection type admits the other's value. The clone equals the original (`true`), the build from `[p100, g100]` gives `false`, and the drop completes.
-7. The union keeps the `C` payload and its slots unchanged. `union` refuses `Position(0)` `TypeMismatch` and `evaluate_union` refuses `DeferredResultNotAdmitted` for `c100`; both accept `p100`.
+The independent semantic controls in the procedure return the specified exact decisions, values or refusals. Where a case exercises size or storage admission, an admitted exact fit completes and the corresponding denied case returns its applicable typed stop, with no partial completed value and temporary reservations released.
+
+## Status
+
+Current evidence is identified by the executable trace bindings for the criteria above. The former cumulative accounting and notification assertions are retired.

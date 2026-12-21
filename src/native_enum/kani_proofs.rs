@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The Kani harnesses of FR-407 Behavior 9: `compare_native_enum` over
 //! symbolic ranks, counts, ordered flag, declaration tags and operator, against
-//! an expected side written separately from the comparison body. Meter limits
+//! an expected side written separately from the comparison body. Bounds limits
 //! are concrete per harness (sufficient, one-less occurrence, one-less result):
 //! a symbolic limit left the outcome variant undecided and CBMC unwound the
 //! drop glue of the refusal and incomplete variants without end. Each outcome
 //! is held in `ManuallyDrop` and matched by reference: the owner's `Refusal`
 //! and `Undefined` variants reach `NodeKey` drop glue, which the proof never
 //! needs. No verdict is recorded here (FR-407-AC-9 is planned).
-use crate::accounting::{ChargePoint, LimitKind, Meter, ScalarLimits};
+use crate::bounds::{Bounds, ValueLimits};
 use crate::comparison::{ComparisonOperator, IllTypedCause};
 use crate::native_enum::{compare_native_enum, NativeEnum};
 use crate::outcome::Outcome;
 use core::mem::ManuallyDrop;
 
-fn limits(value_occurrences: u64, result_units: u64) -> ScalarLimits {
-    ScalarLimits {
+fn limits(value_occurrences: u64) -> ValueLimits {
+    ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
@@ -24,9 +24,6 @@ fn limits(value_occurrences: u64, result_units: u64) -> ScalarLimits {
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences,
-        work_units: u64::MAX,
-        result_units,
-        projection_bytes: u64::MAX,
     }
 }
 
@@ -84,7 +81,7 @@ fn comparable_pair() -> (ComparisonOperator, NativeEnum, NativeEnum) {
 #[kani::proof]
 fn native_enum_compare_completes() {
     let (operator, left, right) = comparable_pair();
-    let mut meter = Meter::new(limits(2, 1));
+    let mut meter = Bounds::new(limits(1), crate::Cancel::new());
     let outcome = ManuallyDrop::new(compare_native_enum(operator, &left, &right, &mut meter));
     match &*outcome {
         Ok(Outcome::Completed(value)) => {
@@ -95,43 +92,22 @@ fn native_enum_compare_completes() {
         }
         _ => panic!("a sufficient meter completes"),
     }
-    assert_eq!(meter.admission_count(), 3);
-    assert_eq!(meter.consumed(LimitKind::ValueOccurrences), 2);
-    assert_eq!(meter.consumed(LimitKind::ResultUnits), 1);
 }
 
-/// One less occurrence: the second identity read is denied after one admission.
+/// One below the single scalar operand occurrence is refused.
 #[kani::proof]
-fn native_enum_compare_denies_second_read() {
+fn native_enum_compare_denies_operand_occurrence() {
     let (operator, left, right) = comparable_pair();
-    let mut meter = Meter::new(limits(1, 1));
-    let outcome = ManuallyDrop::new(compare_native_enum(operator, &left, &right, &mut meter));
-    match &*outcome {
-        Ok(Outcome::Incomplete(record)) => {
-            kani::cover!(true, "incomplete path");
-            assert_eq!(record.charge_point, ChargePoint::EnumIdentityRead);
-            assert_eq!(record.limit_kind, LimitKind::ValueOccurrences);
-        }
-        _ => panic!("one less occurrence is incomplete"),
-    }
-    assert_eq!(meter.admission_count(), 1);
-}
-
-/// One less result: the retain is denied after both reads.
-#[kani::proof]
-fn native_enum_compare_denies_retain() {
-    let (operator, left, right) = comparable_pair();
-    let mut meter = Meter::new(limits(2, 0));
-    let outcome = ManuallyDrop::new(compare_native_enum(operator, &left, &right, &mut meter));
-    match &*outcome {
-        Ok(Outcome::Incomplete(record)) => {
-            kani::cover!(true, "incomplete path");
-            assert_eq!(record.charge_point, ChargePoint::EnumResultRetain);
-            assert_eq!(record.limit_kind, LimitKind::ResultUnits);
-        }
-        _ => panic!("one less result is incomplete"),
-    }
-    assert_eq!(meter.admission_count(), 2);
+    let bounds = Bounds::new(limits(0), crate::Cancel::new());
+    let outcome = ManuallyDrop::new(compare_native_enum(operator, &left, &right, &bounds));
+    assert!(matches!(
+        &*outcome,
+        Ok(Outcome::Stopped(crate::Stop::ValueLimit {
+            limit: crate::LimitKind::ValueOccurrences,
+            bound: 0,
+            needed: crate::Needed::Exact(1)
+        }))
+    ));
 }
 
 /// Distinct declarations (any of tag, count or ordered flag differs) are
@@ -150,7 +126,7 @@ fn native_enum_refuses_distinct_declarations() {
     );
     let left = symbolic_carrier(left_tag, left_ordered, left_count);
     let right = symbolic_carrier(right_tag, right_ordered, right_count);
-    let mut meter = Meter::new(limits(2, 1));
+    let mut meter = Bounds::new(limits(1), crate::Cancel::new());
     let outcome = ManuallyDrop::new(compare_native_enum(
         symbolic_operator(),
         &left,
@@ -164,7 +140,6 @@ fn native_enum_refuses_distinct_declarations() {
         }
         Ok(_) => panic!("distinct declarations are refused"),
     }
-    assert_eq!(meter.admission_count(), 0);
 }
 
 /// An ordering over one unordered declaration is refused and consumes nothing.
@@ -177,7 +152,7 @@ fn native_enum_refuses_unordered_ordering() {
     kani::assume(operator.is_ordering());
     let left = symbolic_carrier(tag, false, count);
     let right = symbolic_carrier(tag, false, count);
-    let mut meter = Meter::new(limits(2, 1));
+    let mut meter = Bounds::new(limits(1), crate::Cancel::new());
     let outcome = ManuallyDrop::new(compare_native_enum(operator, &left, &right, &mut meter));
     match &*outcome {
         Err(error) => {
@@ -186,5 +161,4 @@ fn native_enum_refuses_unordered_ordering() {
         }
         Ok(_) => panic!("an unordered ordering is refused"),
     }
-    assert_eq!(meter.admission_count(), 0);
 }

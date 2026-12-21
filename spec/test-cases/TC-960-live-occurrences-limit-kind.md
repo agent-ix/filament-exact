@@ -11,18 +11,16 @@ relationships:
 
 ## Description
 
-Verify FR-412-AC-1 through FR-412-AC-4: the name, order and cumulativity of `LimitKind::LiveOccurrences`, its absence from `LimitKind::ALL` and from the `from_code` reader, that no charge vector or meter carries it, and that a caller builds the session's `Incomplete` record with it.
+Verify the surviving criteria of [FR-412](../functional/FR-412-live-occurrences-limit-kind.md) under the bounded-execution contract.
 
 ## Test Procedure
 
-1. Read `LimitKind::LiveOccurrences.as_str()`, compare it with `ValueOccurrences`, order it against `ResultUnits`, and read `is_cumulative()`.
-2. Read `LimitKind::ALL` and `from_code` for `live_occurrences` and for each `ALL` member's spelling.
-3. Build a `ChargeVector` with `size(LiveOccurrences, 5)` and with `exact_size(LiveOccurrences, 5)` beside one without, read `amount(LiveOccurrences)`, charge it on a `Meter` and read `consumed(LiveOccurrences)`.
-4. From an integration test, construct `Incomplete { limit_kind: LiveOccurrences, limit: 1_048_576, consumed: 1_048_576, next_charge: 2, charge_point: FunctionCall }`, wrap it in `Outcome::Incomplete` and read each field.
+- FR-412-AC-1. The session limit kind is distinct, carries the documented spelling, and is excluded from the eight value-limit kinds and their reader.
 
 ## Expected Results
 
-1. `live_occurrences`; unequal to `ValueOccurrences`; ordered after `ResultUnits`; not cumulative.
-2. `ALL` is the eleven `ScalarLimitsV1` counters in field order without `LiveOccurrences`; `from_code("live_occurrences")` is `None` and every `ALL` spelling reads back to its kind.
-3. Both vectors equal the vector built without the entry, `amount` is 0, the charge is granted and `consumed` is 0.
-4. The record is constructed, carried, and reads back `LiveOccurrences`, 1,048,576, 1,048,576, 2 and `FunctionCall`.
+The independent semantic controls in the procedure return the specified exact decisions, values or refusals. Where a case exercises size or storage admission, an admitted exact fit completes and the corresponding denied case returns its applicable typed stop, with no partial completed value and temporary reservations released.
+
+## Status
+
+Current evidence is identified by the executable trace bindings for the criteria above. The former cumulative accounting and notification assertions are retired.

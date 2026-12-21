@@ -11,7 +11,7 @@
 //!   `ValueType::admits` needs no declaration lookup at all -- membership and
 //!   rank agreement are checked against the shape the type itself carries.
 //!   `Value::Enum(EnumMember)` carries one variant's identity plus its
-//!   zero-based canonical rank, so ordering (`crate::key::compare_keys`) needs no
+//!   zero-based canonical rank, so ordering (`crate::key::compare_keys_fixture`) needs no
 //!   declaration lookup either.
 //! - `ValueType::Reference(EffectiveId)`; the value payload
 //!   `Value::Reference(ObjectReference)` carries the triple (`EffectiveId`,
@@ -29,7 +29,7 @@
 //!   population pair outright (FR-089-AC-6): every
 //!   `(ValueType::Population(_), Value::Population(_))` pair falls through to
 //!   `admits`'s catch-all and returns `false`.
-//! - `record`/`tuple`/`evaluate_record`/`evaluate_tuple` are free functions taking
+//! - `record`/`tuple`/`evaluate_record_fixture`/`evaluate_tuple_fixture` are free functions taking
 //!   the declared shape directly (`&[FieldDeclaration]` or `&[ValueType]`)
 //!   rather than looking it up in a registry. The kernel trusts the shape its
 //!   caller hands it.
@@ -38,21 +38,20 @@
 //!   value shares that binding with its positional payload; `Composite`
 //!   remains the type shape, and SV owns the member list. Case-name UTF-8
 //!   bytes supply its FR-144 canonical key.
-//! - [`from_admitted_slots`] is a trusted, unchecked composite constructor, `pub`
+//! - [`from_admitted_slots_fixture`] is a trusted, unchecked composite constructor, `pub`
 //!   for a caller that has independently checked a value against its own
 //!   registry, mirroring [`OptionValue::from_admitted`]'s identical role.
 
 use crate::clock_reference::ClockPlaceReference;
 use crate::JsonObject;
 use crate::ValueArc;
-use alloc::sync::Arc;
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::alloc::Layout;
 use core::fmt;
 use core::sync::atomic::AtomicUsize;
 use ix_trace_rs::implements;
 
-use crate::accounting::{Charge, ChargePoint, LimitKind, Meter};
+use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::collection::{CollectionType, CollectionValue, MapType, MapValue};
 use crate::decimal::{Decimal, DecimalType};
 use crate::identity::{EffectiveId, EmptyVariantName, MemberId, PopulationId, UnitId, VariantId};
@@ -60,7 +59,7 @@ use crate::ieee::{FloatType, IeeeValue};
 use crate::integer::{Integer, IntegerInterval};
 use crate::node::NodeKey;
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop};
-use crate::quantity::{BoundedQuantityType, CarriedQuantityType, Quantity, QuantityCarrier};
+use crate::quantity::{BoundedQuantityType, CarriedQuantityType, Quantity};
 use crate::rational::{Rational, RationalDomain};
 use crate::reference::ObjectReference;
 use crate::text::{Text, TextType};
@@ -70,16 +69,15 @@ fn retained_capacity_bytes<T>(capacity: usize) -> usize {
 }
 
 fn retained_arc_bytes<T>() -> usize {
-    Layout::new::<[AtomicUsize; 2]>()
-        .extend(Layout::new::<T>())
-        .map(|(layout, _)| layout.pad_to_align().size())
-        .unwrap_or(usize::MAX)
+    crate::StorageBox::<T>::allocation_bytes().unwrap_or(usize::MAX)
 }
 
 mod fold;
+mod measure;
 mod native;
 mod value_type;
-pub use native::{Timestamp, Uuid};
+pub(crate) use measure::Measure;
+pub use native::{NativeBytes, NativeString, Timestamp, Uuid};
 
 /// The admitted identity of one union member, retaining its case name
 /// alongside the FR-441 structural pair. This is a
@@ -88,26 +86,17 @@ pub use native::{Timestamp, Uuid};
 pub struct UnionMember {
     declaration: NodeKey,
     variant: VariantId,
-    identifier: String,
 }
 
 impl UnionMember {
     /// Compare this borrowed binding through the caller's original policy.
-    #[implements("FR-418-AC-2", "FR-418-AC-6")]
-    pub fn same_with_funding<E>(
-        &self,
-        other: &Self,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
-        self.same_funded(other, &mut crate::value_funding::Funding::new(before))
-    }
 
     #[implements("FR-418-AC-2", "FR-418-AC-6")]
     fn same_funded<E>(
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         if self
             .declaration
             .compare_funded(&other.declaration, funding)?
@@ -118,23 +107,34 @@ impl UnionMember {
         if !self.variant.equal_funded(&other.variant, funding)? {
             return Ok(false);
         }
-        funding
-            .bytes(self.identifier.as_bytes(), other.identifier.as_bytes())
-            .map(core::cmp::Ordering::is_eq)
+        Ok(true)
     }
 
     /// Retain an admitted union declaration and exact member name.
     /// The caller checks that this member belongs to the declaration.
-    pub fn from_admitted(
+    pub(crate) fn from_admitted(
         declaration: NodeKey,
         identifier: impl Into<String>,
     ) -> Result<Self, EmptyVariantName> {
         let identifier = identifier.into();
-        let variant = VariantId::new(declaration.clone(), identifier.clone())?;
+        let variant = VariantId::new(declaration.clone(), identifier)?;
         Ok(Self {
             declaration,
             variant,
-            identifier,
+        })
+    }
+
+    /// Retain a checked member identity without a second copy of its name.
+    pub fn construct(
+        declaration: NodeKey,
+        identifier: String,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        let variant = VariantId::construct(declaration.clone(), identifier, bounds, storage)?;
+        Ok(Self {
+            declaration,
+            variant,
         })
     }
 
@@ -150,71 +150,85 @@ impl UnionMember {
 
     /// The admitted case name, whose UTF-8 bytes define key order.
     pub fn identifier(&self) -> &str {
-        &self.identifier
+        self.variant.case()
     }
 }
 
 impl PartialEq for UnionMember {
     #[implements("FR-418-AC-6")]
     fn eq(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.same_funded(other, funding))
+        self.variant == other.variant
     }
 }
 
 /// One completed union member with positional payload values. Cloning shares
 /// immutable children, just as [`CompositeValue`] does; dropping uses the
 /// same iterative worklist. Member lists and position types stay in SV.
-#[derive(Clone)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+
 pub struct UnionValue {
     member: UnionMember,
     payload: Vec<Value>,
     occ: Integer,
+    measure: Measure,
     drop_frame: Option<Box<crate::drop_queue::DropFrame<ValueChildren>>>,
 }
 
 impl UnionValue {
+    /// Retain positions admitted by the caller's declaration and conformance
+    /// environment, without replacing descendant declarations.
+    pub fn construct_admitted(
+        member: UnionMember,
+        payload: Vec<Value>,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Outcome<Value> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::finish((|| {
+                bounds.poll()?;
+                bounds.check(LimitKind::ValueOccurrences, 1)?;
+                let lease = context.workspace(payload.capacity(), core::mem::size_of::<Value>())?;
+                let mut occurrences = 1;
+                for value in &payload {
+                    preflight_component(value, bounds, context, &mut occurrences)?;
+                }
+                let result = Self::from_admitted_funded(member, payload, context)?;
+                Ok(attach_composite_storage(result, lease))
+            })())
+        })
+    }
+
     /// Materialize payload values already admitted against this member's
     /// declared positions by the caller's type environment. This is the path
     /// for a caller-admitted payload, including a conforming descendant: it
     /// checks nothing. The caller owns membership, arity, reference
-    /// validation and any construction charge (FR-378).
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn from_admitted(member: UnionMember, payload: Vec<Value>) -> Value {
+    /// validation and any construction admission (FR-378).
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn from_admitted(member: UnionMember, payload: Vec<Value>) -> Value {
         crate::value_funding::permitting(|funding| {
             Self::from_admitted_funded(member, payload, funding)
         })
     }
 
-    /// Move admitted union inputs through the original caller capability.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn from_admitted_with_funding<E>(
-        member: UnionMember,
-        payload: Vec<Value>,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Value, crate::ValueFundingError<E>> {
-        Self::from_admitted_funded(
-            member,
-            payload,
-            &mut crate::value_funding::Funding::new(before),
-        )
-    }
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn from_admitted_funded<E>(
         member: UnionMember,
         payload: Vec<Value>,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Value, crate::ValueFundingError<E>> {
+    ) -> Result<Value, crate::OperationError<E>> {
         let mut occ = funding.integer_units(1)?;
         for value in &payload {
-            funding.work(1)?;
+            funding.poll()?;
             let child = value.occ_funded(funding)?;
             occ = funding.add(&occ, &child)?;
         }
+        let measure = Self::measure_of(&member, &payload, payload.capacity(), &occ, funding)?;
         value_arc_funded(
             Self {
                 member,
                 payload,
                 occ,
+                measure,
                 drop_frame: None,
             },
             funding,
@@ -254,16 +268,26 @@ impl Drop for UnionValue {
     fn drop(&mut self) {
         enqueue_children(
             &mut self.drop_frame,
-            ValueChildren::Values(core::mem::take(&mut self.payload)),
+            ValueChildren::Values(core::mem::take(&mut self.payload), None),
         );
     }
 }
 
 impl fmt::Debug for UnionValue {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        DebugWriter::new(formatter)
-            .write(Step::Union(self))
-            .map(|_peak| ())
+        #[cfg(any(test, kani))]
+        {
+            return DebugWriter::new(formatter)
+                .write(Step::Union(self))
+                .map(|_peak| ());
+        }
+        #[cfg(not(any(test, kani)))]
+        {
+            formatter
+                .debug_struct("UnionValue")
+                .field("payload_count", &self.payload.len())
+                .finish()
+        }
     }
 }
 
@@ -273,8 +297,8 @@ impl fmt::Debug for UnionValue {
 /// payload is refused. It does not check registry membership or reference
 /// conformance. A caller-admitted payload goes through
 /// [`UnionValue::from_admitted`] (FR-378).
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn union(
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub(crate) fn union(
     shape: &[ValueType],
     member: UnionMember,
     payload: Vec<Value>,
@@ -282,34 +306,19 @@ pub fn union(
     crate::value_funding::permitting(|funding| union_funded(shape, member, payload, funding))
 }
 
-/// Construct the original union payload under native caller admission.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn union_with_funding<E>(
-    shape: &[ValueType],
-    member: UnionMember,
-    payload: Vec<Value>,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Result<Value, ConstructionRefusal>, crate::ValueFundingError<E>> {
-    union_funded(
-        shape,
-        member,
-        payload,
-        &mut crate::value_funding::Funding::new(before),
-    )
-}
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn union_funded<E>(
     shape: &[ValueType],
     member: UnionMember,
     payload: Vec<Value>,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Result<Value, ConstructionRefusal>, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+) -> Result<Result<Value, ConstructionRefusal>, crate::OperationError<E>> {
+    funding.poll()?;
     if let Err(error) = check_union_arity(shape, payload.len()) {
         return Ok(Err(error));
     }
     for (position, (value_type, value)) in shape.iter().zip(&payload).enumerate() {
-        funding.work(1)?;
+        funding.poll()?;
         if !value_type.admits_funded(value, funding)? {
             return Ok(refuse(
                 Component::Position(position),
@@ -320,27 +329,25 @@ fn union_funded<E>(
     UnionValue::from_admitted_funded(member, payload, funding).map(Ok)
 }
 
-/// Evaluate a checked union member in position order, stopping at the first
-/// unavailable argument, then charge `composite.result-retain`. Arity is
-/// checked before evaluating any argument. The member and shape must have
-/// been resolved together by the caller's type environment.
-pub fn evaluate_union(
+/// Crate-private semantic fixture for union evaluation order.
+#[cfg(test)]
+pub(crate) fn evaluate_union_fixture(
     shape: &[ValueType],
     member: UnionMember,
     payload: Vec<Deferred<'_>>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<Value>, ConstructionRefusal> {
     check_union_arity(shape, payload.len())?;
     let mut values = Vec::with_capacity(shape.len());
     for (value_type, expression) in shape.iter().zip(payload) {
-        match admitted(value_type, expression(meter)) {
+        match admitted(value_type, expression(bounds)) {
             Ok(value) => values.push(value),
             Err(stop) => return Ok(Outcome::from_stop(Err(stop))),
         }
     }
-    Ok(retain_composite(
+    Ok(retain_composite_fixture(
         UnionValue::from_admitted(member, values),
-        meter,
+        bounds,
     ))
 }
 
@@ -373,32 +380,27 @@ fn check_union_arity(shape: &[ValueType], supplied: usize) -> Result<(), Constru
 #[derive(Debug, Eq)]
 pub struct EnumShape {
     ordered: bool,
-    variants: Vec<VariantId>,
+    variants: crate::StorageBox<Vec<VariantId>>,
 }
 
 impl Clone for EnumShape {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        Self {
+            ordered: self.ordered,
+            variants: self.variants.clone(),
+        }
     }
 }
 
 impl EnumShape {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-13")]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
-        let mut variants = funding.vector(crate::ValueRetention::Kept, self.variants.len())?;
-        for variant in &self.variants {
-            funding.work(1)?;
-            variants.push(variant.copy_funded(funding)?);
-        }
-        Ok(Self {
-            ordered: self.ordered,
-            variants,
-        })
+    ) -> Result<Self, crate::OperationError<E>> {
+        funding.poll()?;
+        Ok(self.clone())
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
@@ -406,14 +408,14 @@ impl EnumShape {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<core::cmp::Ordering, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+    ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
+        funding.poll()?;
         let order = self.ordered.cmp(&other.ordered);
         if order.is_ne() {
             return Ok(order);
         }
         for (left, right) in self.variants.iter().zip(&other.variants) {
-            funding.work(1)?;
+            funding.poll()?;
             let order = left.compare_funded(right, funding)?;
             if order.is_ne() {
                 return Ok(order);
@@ -426,7 +428,7 @@ impl EnumShape {
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         self.compare_funded(other, funding)
             .map(core::cmp::Ordering::is_eq)
     }
@@ -436,11 +438,62 @@ impl EnumShape {
     /// The enum shape admitting exactly `variants`, supplied already in QSpec-FR-141
     /// canonical order (declaration order when `ordered`, case-identifier byte
     /// order otherwise): the caller's responsibility at admission.
-    pub fn new(ordered: bool, variants: impl IntoIterator<Item = VariantId>) -> Self {
+    pub(crate) fn new(ordered: bool, variants: impl IntoIterator<Item = VariantId>) -> Self {
         Self {
             ordered,
-            variants: variants.into_iter().collect(),
+            variants: crate::StorageBox::new(variants.into_iter().collect()),
         }
+    }
+
+    /// Build the canonical variant list from caller-admitted member identities.
+    pub fn construct(
+        ordered: bool,
+        variants: Vec<VariantId>,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                let lease =
+                    context.workspace(variants.capacity(), core::mem::size_of::<VariantId>())?;
+                if variants.len() > u32::MAX as usize {
+                    return Err(Stop::Physical(crate::PhysicalStop::Capacity {
+                        requested: crate::Needed::from_size(variants.len() as u128),
+                    })
+                    .into());
+                }
+                Ok(Self {
+                    ordered,
+                    variants: context.boxed_with_storage(variants, lease)?,
+                })
+            })())
+        })
+    }
+
+    /// Query the retained canonical member rank under shared cancellation.
+    pub fn checked_rank(
+        &self,
+        variant: &VariantId,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Option<u32>, Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                for (index, candidate) in self.variants.iter().enumerate() {
+                    bounds.poll()?;
+                    if candidate.equal_funded(variant, context)? {
+                        return Ok(Some(u32::try_from(index).map_err(|_| {
+                            Stop::Physical(crate::PhysicalStop::Capacity {
+                                requested: crate::Needed::Unrepresentable,
+                            })
+                        })?));
+                    }
+                }
+                Ok(None)
+            })())
+        })
     }
 
     /// Whether the declaration this shape describes selects `ordered enum`
@@ -451,13 +504,13 @@ impl EnumShape {
     }
 
     /// Whether `variant` is one of this shape's admitted variants.
-    pub fn contains(&self, variant: &VariantId) -> bool {
+    pub(crate) fn contains(&self, variant: &VariantId) -> bool {
         self.rank(variant).is_some()
     }
 
     /// `variant`'s zero-based index in this shape's canonical member list, or
     /// `None` when `variant` is not one of this shape's admitted variants.
-    pub fn rank(&self, variant: &VariantId) -> Option<u32> {
+    pub(crate) fn rank(&self, variant: &VariantId) -> Option<u32> {
         self.variants
             .iter()
             .position(|candidate| candidate == variant)
@@ -468,6 +521,10 @@ impl EnumShape {
     }
 
     /// The admitted variants, in canonical (rank) order.
+    pub(crate) fn member_count(&self) -> usize {
+        self.variants.len()
+    }
+
     pub fn variants(&self) -> impl Iterator<Item = &VariantId> + '_ {
         self.variants.iter()
     }
@@ -479,7 +536,7 @@ impl EnumShape {
 /// member list). Identity and equality use `variant` alone
 /// (the kernel equality leaf match, "Identity and equality use the
 /// `VariantId` only"); `rank` exists purely so the kernel's own canonical key
-/// (`compare_keys`, QSpec-FR-144) can order same-enum values
+/// (`compare_keys_fixture`, QSpec-FR-144) can order same-enum values
 /// without any declaration lookup. [`ValueType::admits`] refuses a value
 /// whose claimed rank disagrees with the shape's own ranked list, so a
 /// well-formed `EnumMember` always has `shape.rank(member.variant()) ==
@@ -491,17 +548,20 @@ pub struct EnumMember {
 }
 
 impl Clone for EnumMember {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        Self {
+            variant: self.variant.clone(),
+            rank: self.rank,
+        }
     }
 }
 impl EnumMember {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
+    ) -> Result<Self, crate::OperationError<E>> {
         Ok(Self {
             variant: self.variant.copy_funded(funding)?,
             rank: self.rank,
@@ -511,11 +571,22 @@ impl EnumMember {
     /// Pair a variant identity with its claimed canonical rank. This
     /// constructor performs no validation of its own -- [`ValueType::admits`]
     /// is where a mismatched pair is caught.
-    pub fn new(variant: VariantId, rank: u32) -> Self {
+    pub(crate) fn new(variant: VariantId, rank: u32) -> Self {
         Self { variant, rank }
     }
 
     /// The variant identity: the only component identity and equality use.
+    /// Carry an already-admitted variant and rank under the caller's cancellation handle.
+    pub fn construct(
+        variant: VariantId,
+        rank: u32,
+        bounds: &Bounds,
+        _storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        bounds.poll()?;
+        Ok(Self { variant, rank })
+    }
+
     pub fn variant(&self) -> &VariantId {
         &self.variant
     }
@@ -563,7 +634,7 @@ pub enum ValueType {
     /// A `Quantity<unit, carrier>` whose carrier identity is retained inline.
     /// Conversion and carrier membership are performed by the caller's unit
     /// evaluation layer.
-    CarriedQuantity(Arc<CarriedQuantityType>),
+    CarriedQuantity(crate::StorageBox<CarriedQuantityType>),
     /// A `Text[min, max; profile]`.
     Text(TextType),
     /// An unbounded native Unicode scalar sequence, compared without text normalization.
@@ -581,15 +652,15 @@ pub enum ValueType {
     /// An `Enum` type admitting exactly this inline variant set.
     Enum(EnumShape),
     /// `Option<T>`: `none` or a present `T`.
-    Option(Arc<ValueType>),
+    Option(crate::StorageBox<OptionType>),
     /// The record, tuple or union declaration with this node key.
     Composite(NodeKey),
     /// A collection type `K<T>[min, max]`, or the unbounded `K<T>`.
-    Collection(Arc<CollectionType>),
+    Collection(crate::StorageBox<CollectionType>),
     /// A map type `Map<K, V>[min, max]`, or the unbounded `Map<K, V>`.
-    Map(Arc<MapType>),
+    Map(crate::StorageBox<MapType>),
     /// A bounded quantity type `Quantity<U>[min, max]`.
-    BoundedQuantity(Arc<BoundedQuantityType>),
+    BoundedQuantity(crate::StorageBox<BoundedQuantityType>),
     /// `Reference<T>` to an object of the object type with this effective
     /// identity.
     Reference(EffectiveId),
@@ -599,30 +670,201 @@ pub enum ValueType {
     Population(Option<u64>),
 }
 
+/// The payload descriptor an option type's shared link holds. It reads as
+/// that payload type.
+pub struct OptionType {
+    payload: ValueType,
+    /// The measure of `payload`, recorded when a `ValueType` constructor
+    /// forms the shared link; a hand-built link leaves it unset and is
+    /// measured by walking the descriptor.
+    measure: Option<Measure>,
+}
+
+impl OptionType {
+    /// An option payload descriptor with no recorded measure.
+    pub fn new(payload: ValueType) -> Self {
+        Self {
+            payload,
+            measure: None,
+        }
+    }
+
+    /// The payload type.
+    pub fn payload(&self) -> &ValueType {
+        &self.payload
+    }
+
+    /// The payload type, for `ValueType`'s iterative walks to take in place.
+    pub(crate) fn payload_mut(&mut self) -> &mut ValueType {
+        &mut self.payload
+    }
+
+    pub(crate) fn recorded_measure(&self) -> Option<&Measure> {
+        self.measure.as_ref()
+    }
+}
+
+impl PartialEq for OptionType {
+    fn eq(&self, other: &Self) -> bool {
+        self.payload == other.payload
+    }
+}
+
+impl Eq for OptionType {}
+
+impl core::hash::Hash for OptionType {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.payload.hash(state);
+    }
+}
+
+impl fmt::Debug for OptionType {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.payload, formatter)
+    }
+}
+
+impl core::ops::Deref for OptionType {
+    type Target = ValueType;
+
+    fn deref(&self) -> &ValueType {
+        &self.payload
+    }
+}
+
+#[cfg(any(test, kani))]
+impl Clone for OptionType {
+    fn clone(&self) -> Self {
+        Self {
+            payload: self.payload.clone(),
+            measure: self.measure,
+        }
+    }
+}
+
 impl ValueType {
-    /// `K<element>[bound]`.
-    pub fn collection(collection_type: CollectionType) -> Self {
-        Self::Collection(Arc::new(collection_type))
+    /// Construct a collection type with its shared descriptor storage.
+    pub fn collection(
+        collection_type: CollectionType,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                let measure = collection_type.element().graph_measure(context)?;
+                Ok(context
+                    .boxed(collection_type.with_measure(measure))
+                    .map(Self::Collection)?)
+            })())
+        })
     }
 
-    /// `Quantity<U>[min, max]`.
-    pub fn bounded_quantity(bounded: BoundedQuantityType) -> Self {
-        Self::BoundedQuantity(Arc::new(bounded))
+    /// Construct a bounded quantity descriptor with its shared storage.
+    pub fn bounded_quantity(
+        bounded: BoundedQuantityType,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split(
+                context
+                    .boxed(bounded)
+                    .map(Self::BoundedQuantity)
+                    .map_err(Into::into),
+            )
+        })
     }
 
-    /// `Quantity<unit, carrier>` with structural carrier identity.
-    pub fn carried_quantity(carried: CarriedQuantityType) -> Self {
-        Self::CarriedQuantity(Arc::new(carried))
+    /// Construct a carried quantity descriptor with its shared storage.
+    pub fn carried_quantity(
+        carried: CarriedQuantityType,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split(
+                context
+                    .boxed(carried)
+                    .map(Self::CarriedQuantity)
+                    .map_err(Into::into),
+            )
+        })
     }
 
-    /// `Map<key, values>[bound]`.
-    pub fn map(map_type: MapType) -> Self {
-        Self::Map(Arc::new(map_type))
+    /// Construct a map descriptor with its shared storage.
+    pub fn map(
+        map_type: MapType,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                let measure = map_type.link_measure(context)?;
+                Ok(context
+                    .boxed(map_type.with_measure(measure))
+                    .map(Self::Map)?)
+            })())
+        })
     }
 
-    /// `Option<payload>`.
-    pub fn option(payload: Self) -> Self {
-        Self::Option(Arc::new(payload))
+    /// Construct an option descriptor with its shared storage.
+    pub fn option(
+        payload: Self,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                let measure = payload.graph_measure(context)?;
+                let link = OptionType {
+                    payload,
+                    measure: Some(measure),
+                };
+                Ok(context.boxed(link).map(Self::Option)?)
+            })())
+        })
+    }
+
+    pub(crate) fn collection_fixture(collection_type: CollectionType) -> Self {
+        let measure = crate::value_funding::permitting(|funding| {
+            collection_type.element().graph_measure(funding)
+        });
+        Self::Collection(crate::StorageBox::new(
+            collection_type.with_measure(measure),
+        ))
+    }
+    pub(crate) fn bounded_quantity_fixture(bounded: BoundedQuantityType) -> Self {
+        Self::BoundedQuantity(crate::StorageBox::new(bounded))
+    }
+    pub(crate) fn carried_quantity_fixture(carried: CarriedQuantityType) -> Self {
+        Self::CarriedQuantity(crate::StorageBox::new(carried))
+    }
+    pub(crate) fn map_fixture(map_type: MapType) -> Self {
+        let measure = crate::value_funding::permitting(|funding| map_type.link_measure(funding));
+        Self::Map(crate::StorageBox::new(map_type.with_measure(measure)))
+    }
+    pub(crate) fn option_fixture(payload: Self) -> Self {
+        let measure = crate::value_funding::permitting(|funding| payload.graph_measure(funding));
+        Self::Option(crate::StorageBox::new(OptionType {
+            payload,
+            measure: Some(measure),
+        }))
+    }
+
+    /// Evaluate exact type membership with operand and traversal admission.
+    pub fn admits(
+        &self,
+        value: &Value,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<bool, Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                let mut occurrences = 0;
+                preflight_component(value, bounds, context, &mut occurrences)?;
+                Ok(self.admits_funded(value, context)?)
+            })())
+        })
     }
 
     /// Whether `value` is a member of this declared type. This is the exact
@@ -631,7 +873,7 @@ impl ValueType {
     /// is this type. It is not the conformance check for a slot that can hold
     /// a descendant declaration; a caller that admits such a value by its own
     /// conformance rule stores it through the caller-admitted paths
-    /// ([`OptionValue::from_admitted`], [`from_admitted_slots`],
+    /// ([`OptionValue::from_admitted`], [`from_admitted_slots_fixture`],
     /// `form` and `form_grouped`). Composite, option, collection and map
     /// values carry their declared type, which must be this
     /// type; their contents were admitted at construction. An `Enum` shape
@@ -641,27 +883,8 @@ impl ValueType {
     /// value is admitted by its exact declared `MapType`. A collection admits
     /// an unavailable occurrence marker only when its kind is `Sequence`.
     #[implements("FSpec-FR-144-AC-29", "FR-410-AC-4", "FR-418-AC-1")]
-    pub fn admits(&self, value: &Value) -> bool {
+    pub(crate) fn admits_fixture(&self, value: &Value) -> bool {
         crate::value_funding::permitting(|funding| self.admits_funded(value, funding))
-    }
-
-    /// Exact membership, admitting each traversal, retained-type comparison,
-    /// numeric step and actual temporary block through the supplied callback.
-    /// The callback uses its original consumed scope and cancellation handle;
-    /// a refusal is returned unchanged, with no later request or denied action.
-    #[implements(
-        "FR-418-AC-1",
-        "FR-418-AC-2",
-        "FR-418-AC-3",
-        "FR-418-AC-4",
-        "FR-418-AC-5"
-    )]
-    pub fn admits_with_funding<E>(
-        &self,
-        value: &Value,
-        funding: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
-        self.admits_funded(value, &mut crate::value_funding::Funding::new(funding))
     }
 
     #[implements("FR-410-AC-4", "FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
@@ -669,15 +892,15 @@ impl ValueType {
         &'a self,
         value: &'a Value,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
+    ) -> Result<bool, crate::OperationError<E>> {
         enum Task<'a> {
             Value(&'a ValueType, &'a Value),
             Entries(&'a MapType, &'a [(Value, Value)], usize, bool),
         }
-        let mut tasks = Vec::new();
-        funding.push(&mut tasks, Task::Value(self, value))?;
+        let mut tasks = crate::value_funding::Worklist::new();
+        funding.push_pending(&mut tasks, Task::Value(self, value))?;
         while !tasks.is_empty() {
-            funding.work(1)?;
+            funding.poll()?;
             match tasks.pop() {
                 Some(Task::Value(declared, value)) => {
                     if let (Self::Map(declared), Value::Map(map)) = (declared, value) {
@@ -692,15 +915,17 @@ impl ValueType {
                         {
                             return Ok(false);
                         }
-                        funding
-                            .push(&mut tasks, Task::Entries(declared, map.entries(), 0, false))?;
+                        funding.push_pending(
+                            &mut tasks,
+                            Task::Entries(declared, map.entries(), 0, false),
+                        )?;
                     } else if !declared.admits_leaf_funded(value, funding)? {
                         return Ok(false);
                     }
                 }
                 Some(Task::Entries(declared, entries, at, mapped)) => {
                     if let Some((key, value)) = entries.get(at) {
-                        funding.push(
+                        funding.push_pending(
                             &mut tasks,
                             Task::Entries(
                                 declared,
@@ -709,7 +934,7 @@ impl ValueType {
                                 !mapped,
                             ),
                         )?;
-                        funding.push(
+                        funding.push_pending(
                             &mut tasks,
                             Task::Value(
                                 if mapped {
@@ -733,8 +958,8 @@ impl ValueType {
         &self,
         value: &Value,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+    ) -> Result<bool, crate::OperationError<E>> {
+        funding.poll()?;
         Ok(match (self, value) {
             (Self::Boolean, Value::Boolean(_)) | (Self::Integer, Value::Integer(_)) => true,
             (Self::Int(interval), Value::Integer(integer)) => {
@@ -761,7 +986,7 @@ impl ValueType {
             (Self::Enum(shape), Value::Enum(member)) => {
                 let mut rank = None;
                 for (at, variant) in shape.variants().enumerate() {
-                    funding.work(1)?;
+                    funding.poll()?;
                     if variant.equal_funded(member.variant(), funding)? {
                         rank = Some(
                             u32::try_from(at)
@@ -794,7 +1019,7 @@ impl ValueType {
                 } else {
                     let mut valid = true;
                     for element in collection.elements() {
-                        funding.work(1)?;
+                        funding.poll()?;
                         if matches!(element, Value::UnavailableSequenceOccurrence) {
                             valid = false;
                             break;
@@ -878,7 +1103,7 @@ impl ValueType {
 ///   `Drop`, so a caller can still move a payload out of it by pattern.
 /// - `Clone` is shallow: a nested value is one `Arc`.
 /// - Equality and the canonical key ([`crate::plan_equality`],
-///   [`crate::compare_keys`]) are worklist walks.
+///   [`crate::compare_keys_fixture`]) are worklist walks.
 /// - [`ValueType::admits`] follows map entries with an explicit worklist;
 ///   other nested values carry types checked when they were built.
 ///
@@ -905,9 +1130,9 @@ pub enum Value {
     /// A text value of its declared type.
     Text(Text),
     /// An unbounded native Unicode scalar sequence.
-    String(String),
+    String(NativeString),
     /// A native byte sequence.
-    Bytes(Vec<u8>),
+    Bytes(NativeBytes),
     /// The canonical RFC 8785 (JCS) serialization of a JSON value.
     JsonObject(JsonObject),
     /// A clock-place reference value, compared and keyed by its place identity.
@@ -935,20 +1160,89 @@ pub enum Value {
     Reference(ObjectReference),
 }
 
-impl Clone for Value {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    fn clone(&self) -> Self {
+impl Value {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn clone(&self) -> Self {
         crate::value_funding::permitting(|funding| self.copy_funded(funding))
     }
 }
 
+#[cfg(any(test, kani))]
+impl Clone for Value {
+    fn clone(&self) -> Self {
+        Value::clone(self)
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static BYTES_COPY_CHUNKS: core::cell::Cell<usize> = const {core::cell::Cell::new(0)};
+}
+
 impl Value {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
+    /// Construct a native String, retaining its original, non-normalized UTF-8 bytes.
+    #[implements("FR-418-AC-2", "FR-418-AC-15", "FR-418-AC-23")]
+    pub fn string(
+        text: &str,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        NativeString::admit(text, bounds)?;
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split(
+                NativeString::copy_funded(text, funding)
+                    .map(Self::String)
+                    .map_err(Into::into),
+            )
+        })
+    }
+
+    /// Construct a native Bytes value from arbitrary octets under the raw byte limit.
+    #[implements("FR-418-AC-2", "FR-418-AC-15", "FR-418-AC-23")]
+    pub fn bytes(
+        bytes: &[u8],
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        NativeBytes::admit(bytes, bounds)?;
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split(
+                NativeBytes::copy_funded(bytes, funding)
+                    .map(Self::Bytes)
+                    .map_err(Into::into),
+            )
+        })
+    }
+
+    /// Copy the value under the caller's bounds, returning an owned value
+    /// that carries its retained allocation leases into subsequent constructors.
+    /// Existing shared nodes retain their original storage owners.
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-15", "FR-418-AC-23")]
+    pub fn checked_copy(
+        &self,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                let count = self.occ_funded(funding)?.to_u64().ok_or(Stop::ValueLimit {
+                    limit: LimitKind::ValueOccurrences,
+                    bound: bounds.limits().value_occurrences,
+                    needed: crate::Needed::Unrepresentable,
+                })?;
+                bounds.check(LimitKind::ValueOccurrences, count)?;
+                let (_, _payload) = self.retained_bytes_funded(Some(bounds), funding)?;
+                Ok(self.copy_funded(funding)?)
+            })())
+        })
+    }
+
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+    ) -> Result<Self, crate::OperationError<E>> {
+        funding.poll()?;
         Ok(match self {
             Self::UnavailableSequenceOccurrence => Self::UnavailableSequenceOccurrence,
             Self::Boolean(value) => Self::Boolean(*value),
@@ -958,17 +1252,8 @@ impl Value {
             Self::Float(value) => Self::Float(*value),
             Self::Quantity(value) => Self::Quantity(funding.copy_quantity(value)?),
             Self::Text(value) => Self::Text(value.copy_funded(funding)?),
-            Self::String(value) => Self::String(crate::identity_copy::copy_text_controlled(
-                value,
-                funding,
-                crate::ValueRetention::Kept,
-            )?),
-            Self::Bytes(value) => {
-                let mut copied = funding.vector(crate::ValueRetention::Kept, value.len())?;
-                funding.work(crate::length_amount(value.len()))?;
-                copied.extend_from_slice(value);
-                Self::Bytes(copied)
-            }
+            Self::String(value) => Self::String(NativeString::copy_funded(value, funding)?),
+            Self::Bytes(value) => Self::Bytes(NativeBytes::copy_funded(value, funding)?),
             Self::JsonObject(value) => Self::JsonObject(value.copy_funded(funding)?),
             Self::ClockReference(value) => Self::ClockReference(value.copy_funded(funding)?),
             Self::Uuid(value) => Self::Uuid(*value),
@@ -998,245 +1283,88 @@ impl Value {
     /// increase the estimate. The walk is iterative for arbitrarily deep
     /// values and saturates on arithmetic overflow.
     #[implements("FR-379-AC-8")]
-    pub fn retained_bytes(&self) -> usize {
-        enum Task<'a> {
-            Value(&'a Value),
-            Type(&'a ValueType),
-        }
-
-        fn interval_bytes(interval: &IntegerInterval) -> usize {
-            interval
-                .lower()
-                .retained_bytes()
-                .saturating_add(interval.upper().retained_bytes())
-        }
-
-        fn rational_domain_bytes(domain: &RationalDomain) -> usize {
-            interval_bytes(domain.numerator()).saturating_add(interval_bytes(domain.denominator()))
-        }
-
-        fn decimal_type_bytes(decimal: &DecimalType) -> usize {
-            decimal
-                .lower()
-                .retained_bytes()
-                .saturating_add(decimal.upper().retained_bytes())
-        }
-
-        fn quantity_type_bytes(quantity: &BoundedQuantityType) -> usize {
-            let mut bytes = quantity.unit().retained_bytes();
-            for bound in [quantity.min(), quantity.max()].into_iter().flatten() {
-                bytes = bytes.saturating_add(bound.retained_bytes());
-            }
-            bytes
-        }
-
-        fn carried_quantity_bytes(quantity: &CarriedQuantityType) -> usize {
-            let mut bytes = quantity.unit().retained_bytes();
-            match quantity.carrier() {
-                QuantityCarrier::Decimal(decimal) => {
-                    bytes = bytes.saturating_add(decimal_type_bytes(decimal));
-                }
-                QuantityCarrier::Integer { domain, .. } => {
-                    bytes = bytes.saturating_add(interval_bytes(domain));
-                }
-                QuantityCarrier::Rational(domain) => {
-                    bytes = bytes.saturating_add(rational_domain_bytes(domain));
+    pub(crate) fn retained_bytes(&self) -> usize {
+        crate::value_funding::permitting(|funding| {
+            match self.retained_bytes_funded(None, funding) {
+                Ok((bytes, _)) => Ok(bytes),
+                Err(crate::scalar_funding::Failure::Funding(error)) => Err(error),
+                Err(crate::scalar_funding::Failure::Semantic(_)) => {
+                    unreachable!("no bounds supplied")
                 }
             }
-            bytes
-        }
-
-        let mut bytes = core::mem::size_of::<Value>();
-        let mut pending = alloc::vec![Task::Value(self)];
-        while let Some(task) = pending.pop() {
-            match task {
-                Task::Value(value) => match value {
-                    Self::Integer(integer) => {
-                        bytes = bytes.saturating_add(integer.retained_bytes());
-                    }
-                    Self::Rational(rational) => {
-                        bytes = bytes.saturating_add(rational.retained_bytes());
-                    }
-                    Self::Decimal(decimal) => {
-                        bytes = bytes.saturating_add(decimal.retained_bytes());
-                    }
-                    Self::Quantity(quantity) => {
-                        bytes = bytes.saturating_add(quantity.retained_bytes());
-                    }
-                    Self::Text(text) => {
-                        bytes = bytes.saturating_add(text.retained_bytes());
-                    }
-                    Self::String(text) => {
-                        bytes = bytes.saturating_add(text.capacity());
-                    }
-                    Self::Bytes(value) => {
-                        bytes = bytes.saturating_add(value.capacity());
-                    }
-                    Self::JsonObject(value) => {
-                        bytes = bytes.saturating_add(value.retained_bytes());
-                    }
-                    Self::ClockReference(value) => {
-                        bytes = bytes.saturating_add(value.retained_bytes());
-                    }
-                    Self::Enum(member) => {
-                        bytes = bytes.saturating_add(member.variant().retained_bytes());
-                    }
-                    Self::Population(population) => {
-                        bytes = bytes.saturating_add(population.retained_bytes());
-                    }
-                    Self::Reference(reference) => {
-                        bytes = bytes.saturating_add(reference.retained_bytes());
-                    }
-                    Self::Option(option) => {
-                        bytes = bytes.saturating_add(retained_value_arc_bytes::<OptionValue>());
-                        bytes = bytes.saturating_add(option.occ.retained_bytes());
-                        pending.push(Task::Type(option.payload_type()));
-                        if let Some(payload) = option.payload() {
-                            pending.push(Task::Value(payload));
-                        }
-                    }
-                    Self::Composite(composite) => {
-                        bytes = bytes
-                            .saturating_add(retained_value_arc_bytes::<CompositeValue>())
-                            .saturating_add(retained_capacity_bytes::<FieldValue>(
-                                composite.slots.capacity(),
-                            ))
-                            .saturating_add(composite.declaration().retained_bytes())
-                            .saturating_add(composite.occ.retained_bytes());
-                        for slot in composite.slots() {
-                            if let FieldValue::Present(value) = slot {
-                                pending.push(Task::Value(value));
-                            }
-                        }
-                    }
-                    Self::Union(union) => {
-                        bytes = bytes
-                            .saturating_add(retained_value_arc_bytes::<UnionValue>())
-                            .saturating_add(retained_capacity_bytes::<Value>(
-                                union.payload.capacity(),
-                            ))
-                            .saturating_add(union.member().declaration().retained_bytes())
-                            .saturating_add(union.member().variant().retained_bytes())
-                            .saturating_add(union.member().identifier.capacity())
-                            .saturating_add(union.occ.retained_bytes());
-                        for value in union.payload() {
-                            pending.push(Task::Value(value));
-                        }
-                    }
-                    Self::Collection(collection) => {
-                        bytes = bytes
-                            .saturating_add(retained_value_arc_bytes::<CollectionValue>())
-                            .saturating_add(retained_capacity_bytes::<Value>(
-                                collection.elements_capacity(),
-                            ));
-                        pending.push(Task::Type(collection.collection_type().element()));
-                        for value in collection.elements() {
-                            pending.push(Task::Value(value));
-                        }
-                        bytes = bytes.saturating_add(collection.occ().retained_bytes());
-                    }
-                    Self::Map(map) => {
-                        bytes = bytes
-                            .saturating_add(retained_value_arc_bytes::<MapValue>())
-                            .saturating_add(retained_capacity_bytes::<(Value, Value)>(
-                                map.entries_capacity(),
-                            ));
-                        pending.push(Task::Type(map.map_type().key()));
-                        pending.push(Task::Type(map.map_type().values()));
-                        for (key, value) in map.entries() {
-                            pending.push(Task::Value(key));
-                            pending.push(Task::Value(value));
-                        }
-                        bytes = bytes.saturating_add(map.occ().retained_bytes());
-                    }
-                    Self::Boolean(_)
-                    | Self::Float(_)
-                    | Self::Uuid(_)
-                    | Self::Timestamp(_)
-                    | Self::UnavailableSequenceOccurrence => {}
-                },
-                Task::Type(value_type) => match value_type {
-                    ValueType::Int(interval) => {
-                        bytes = bytes.saturating_add(interval_bytes(interval));
-                    }
-                    ValueType::Rational(domain) => {
-                        bytes = bytes.saturating_add(rational_domain_bytes(domain));
-                    }
-                    ValueType::Decimal(decimal) => {
-                        bytes = bytes.saturating_add(decimal_type_bytes(decimal));
-                    }
-                    ValueType::Quantity(unit) => {
-                        bytes = bytes.saturating_add(unit.retained_bytes());
-                    }
-                    ValueType::CarriedQuantity(quantity) => {
-                        bytes = bytes
-                            .saturating_add(retained_arc_bytes::<CarriedQuantityType>())
-                            .saturating_add(carried_quantity_bytes(quantity));
-                    }
-                    ValueType::Enum(shape) => {
-                        bytes = bytes.saturating_add(retained_capacity_bytes::<VariantId>(
-                            shape.variants.capacity(),
-                        ));
-                        for variant in shape.variants() {
-                            bytes = bytes.saturating_add(variant.retained_bytes());
-                        }
-                    }
-                    ValueType::Option(payload) => {
-                        bytes = bytes.saturating_add(retained_arc_bytes::<ValueType>());
-                        pending.push(Task::Type(payload));
-                    }
-                    ValueType::Composite(node) => {
-                        bytes = bytes.saturating_add(node.retained_bytes());
-                    }
-                    ValueType::Collection(collection) => {
-                        bytes = bytes.saturating_add(retained_arc_bytes::<CollectionType>());
-                        pending.push(Task::Type(collection.element()));
-                    }
-                    ValueType::Map(map) => {
-                        bytes = bytes.saturating_add(retained_arc_bytes::<MapType>());
-                        pending.push(Task::Type(map.key()));
-                        pending.push(Task::Type(map.values()));
-                    }
-                    ValueType::BoundedQuantity(quantity) => {
-                        bytes = bytes
-                            .saturating_add(retained_arc_bytes::<BoundedQuantityType>())
-                            .saturating_add(quantity_type_bytes(quantity));
-                    }
-                    ValueType::Reference(reference) => {
-                        bytes = bytes.saturating_add(reference.retained_bytes());
-                    }
-                    ValueType::Boolean
-                    | ValueType::Integer
-                    | ValueType::Float(_)
-                    | ValueType::Text(_)
-                    | ValueType::String
-                    | ValueType::Bytes
-                    | ValueType::JsonObject
-                    | ValueType::ClockReference
-                    | ValueType::Uuid
-                    | ValueType::Timestamp
-                    | ValueType::Population(_) => {}
-                },
-            }
-        }
-        bytes
+        })
     }
 
-    /// `occ(v)` of `filament.value.accounting/v1`: one for the value itself plus
+    /// Estimate retained graph bytes with bounded traversal and operand admission.
+    pub fn checked_retained_bytes(
+        &self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<usize, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                let count = self.occ_funded(funding)?;
+                bounds.check_needed(
+                    LimitKind::ValueOccurrences,
+                    count
+                        .to_u64()
+                        .map_or(crate::Needed::Unrepresentable, crate::Needed::Exact),
+                )?;
+                Ok(self.retained_bytes_funded(Some(bounds), funding)?.0)
+            })())
+        })
+    }
+
+    /// Admit this value against `bounds` and reserve the bytes it retains.
+    ///
+    /// An aggregate carries its measure from when it was formed, so admitting
+    /// it costs one comparison however deep it nests.
+    #[implements("FR-379-AC-8", "FR-418-AC-23", "FR-418-AC-24")]
+    pub(crate) fn retained_bytes_funded<E>(
+        &self,
+        bounds: Option<&crate::Bounds>,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<(usize, Option<crate::StorageLease>), crate::scalar_funding::Failure<E>> {
+        let measure = self.measure_funded(funding)?;
+        if let Some(bounds) = bounds {
+            measure.check(bounds)?;
+        }
+        let bytes = core::mem::size_of::<Value>().saturating_add(measure.bytes());
+        let payload = funding.workspace(bytes, 1)?;
+        Ok((bytes, payload))
+    }
+
+    /// `occ(v)` of `bounded execution`: one for the value itself plus
     /// every nested occurrence, with `absent` and `null` slots counting zero
     /// and a bag occurrence counted once per multiplicity. The unavailable
     /// sequence marker contributes zero because it carries no value.
     #[implements("FSpec-FR-144-AC-29")]
-    pub fn occ(&self) -> Integer {
+    pub(crate) fn occ_fixture(&self) -> Integer {
         crate::value_funding::permitting(|funding| self.occ_funded(funding))
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    /// Return the occurrence count under the caller's occurrence and storage limits.
+    pub fn occ(&self, bounds: &Bounds, storage: &crate::StorageBudget) -> Result<Integer, Stop> {
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split((|| {
+                bounds.poll()?;
+                let count = self.occ_funded(funding)?;
+                let needed = count
+                    .to_u64()
+                    .map_or(crate::Needed::Unrepresentable, crate::Needed::Exact);
+                bounds.check_needed(LimitKind::ValueOccurrences, needed)?;
+                Ok(count)
+            })())
+        })
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn occ_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Integer, crate::ValueFundingError<E>> {
-        funding.work(1)?;
+    ) -> Result<Integer, crate::OperationError<E>> {
+        funding.poll()?;
         Ok(match self {
             Self::Option(option) => funding.copy_integer(&option.occ)?,
             Self::Composite(composite) => funding.copy_integer(&composite.occ)?,
@@ -1271,9 +1399,13 @@ pub(crate) enum ValueChildren {
     #[default]
     Empty,
     Single(Option<Value>),
-    Values(Vec<Value>),
+    Values(Vec<Value>, Option<crate::StorageLease>),
     Slots(Vec<FieldValue>),
-    Entries(Vec<(Value, Value)>, Option<Value>),
+    Entries(
+        Vec<(Value, Value)>,
+        Option<Value>,
+        Option<crate::StorageLease>,
+    ),
 }
 
 impl crate::drop_queue::PendingDrop for ValueChildren {
@@ -1283,14 +1415,14 @@ impl crate::drop_queue::PendingDrop for ValueChildren {
         match self {
             Self::Empty => None,
             Self::Single(value) => value.take(),
-            Self::Values(values) => values.pop(),
+            Self::Values(values, _) => values.pop(),
             Self::Slots(slots) => loop {
                 match slots.pop()? {
                     FieldValue::Present(value) => break Some(value),
                     FieldValue::Absent | FieldValue::Null => {}
                 }
             },
-            Self::Entries(entries, pending) => {
+            Self::Entries(entries, pending, _) => {
                 if let Some(value) = pending.take() {
                     return Some(value);
                 }
@@ -1338,27 +1470,45 @@ fn retained_value_arc_bytes<T>() -> usize {
         >())
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn value_arc_funded<T: FramedValue, E>(
     mut value: T,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<ValueArc<T>, crate::ValueFundingError<E>> {
+) -> Result<ValueArc<T>, crate::OperationError<E>> {
     let layout = value_arc_layout::<T>().map_err(|_| crate::IdentityCopyError::Capacity {
         requested: usize::MAX,
     })?;
-    funding.work(1)?;
+    funding.poll()?;
     // This newly created metadata frame owns no input payload. Moving the node
     // and its existing fields into the shared block does not initialize them again.
     funding.initialize_payload(
         crate::ValueRetention::Kept,
         core::mem::size_of::<crate::drop_queue::DropFrame<ValueChildren>>(),
     )?;
-    let frame = funding.boxed(crate::drop_queue::DropFrame {
+    let frame_lease = funding.workspace(
+        1,
+        core::mem::size_of::<crate::drop_queue::DropFrame<ValueChildren>>(),
+    )?;
+    let frame_bytes = core::mem::size_of::<crate::drop_queue::DropFrame<ValueChildren>>();
+    funding.block(frame_bytes)?;
+    let frame = trybox::or_drop(crate::drop_queue::DropFrame {
         pending: ValueChildren::Empty,
         next: None,
+        storage: frame_lease,
+    })
+    .map_err(|_| crate::IdentityCopyError::Allocation {
+        requested: frame_bytes,
     })?;
     *value.frame() = Some(frame);
-    funding.work(1)?;
+    funding.poll()?;
+    let arc_lease = funding.workspace(1, layout.size())?;
+    if let Some(arc_lease) = arc_lease {
+        let frame_storage = &mut value.frame().as_mut().expect("frame allocated").storage;
+        match frame_storage {
+            Some(lease) => lease.merge(arc_lease).expect("same storage owner"),
+            None => *frame_storage = Some(arc_lease),
+        }
+    }
     funding.block(layout.size())?;
     ValueArc::try_new(value).map_err(|_| crate::IdentityCopyError::Allocation {
         requested: layout.size(),
@@ -1366,15 +1516,42 @@ pub(crate) fn value_arc_funded<T: FramedValue, E>(
 }
 
 impl fmt::Debug for Value {
-    /// Prints what `#[derive(Debug)]` printed, in compact and alternate
-    /// mode, from a worklist instead of recursion. Leaves (scalars, types,
-    /// counts) print through their own `Debug`. In alternate mode a leaf
-    /// gets plain `{:#?}`, so the width, fill, precision and hex flags of
-    /// the caller's format spec reach compact-mode leaves only.
+    /// Format a compact diagnostic without traversing the retained value graph.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        DebugWriter::new(formatter)
-            .write(Step::Value(self))
-            .map(|_peak| ())
+        #[cfg(any(test, kani))]
+        {
+            return DebugWriter::new(formatter)
+                .write(Step::Value(self))
+                .map(|_peak| ());
+        }
+        #[cfg(not(any(test, kani)))]
+        {
+            let kind = match self {
+                Self::UnavailableSequenceOccurrence => "UnavailableSequenceOccurrence",
+                Self::Boolean(_) => "Boolean",
+                Self::Integer(_) => "Integer",
+                Self::Rational(_) => "Rational",
+                Self::Decimal(_) => "Decimal",
+                Self::Float(_) => "Float",
+                Self::Quantity(_) => "Quantity",
+                Self::Text(_) => "Text",
+                Self::String(_) => "String",
+                Self::Bytes(_) => "Bytes",
+                Self::JsonObject(_) => "JsonObject",
+                Self::ClockReference(_) => "ClockReference",
+                Self::Uuid(_) => "Uuid",
+                Self::Timestamp(_) => "Timestamp",
+                Self::Enum(_) => "Enum",
+                Self::Population(_) => "Population",
+                Self::Option(_) => "Option",
+                Self::Composite(_) => "Composite",
+                Self::Union(_) => "Union",
+                Self::Collection(_) => "Collection",
+                Self::Map(_) => "Map",
+                Self::Reference(_) => "Reference",
+            };
+            formatter.debug_tuple("Value").field(&kind).finish()
+        }
     }
 }
 
@@ -1624,6 +1801,7 @@ fn schedule_value<'a>(stack: &mut Vec<Step<'a>>, value: &'a Value) {
                 payload_type,
                 payload,
                 occ,
+                measure: _,
                 drop_frame: _,
             } = &**option;
             return schedule_node(
@@ -1639,6 +1817,7 @@ fn schedule_value<'a>(stack: &mut Vec<Step<'a>>, value: &'a Value) {
                 declaration,
                 slots,
                 occ,
+                measure: _,
                 drop_frame: _,
             } = &**composite;
             return schedule_node(
@@ -1687,6 +1866,7 @@ fn schedule_union<'a>(stack: &mut Vec<Step<'a>>, union: &'a UnionValue) {
         member,
         payload,
         occ,
+        measure: _,
         drop_frame: _,
     } = union;
     schedule(
@@ -1776,64 +1956,103 @@ impl fmt::Write for Indented<'_> {
 }
 
 /// `none` or a present value of one declared payload type.
-#[derive(Clone)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+
 pub struct OptionValue {
     payload_type: ValueType,
     payload: Option<Value>,
     occ: Integer,
+    measure: Measure,
     drop_frame: Option<Box<crate::drop_queue::DropFrame<ValueChildren>>>,
 }
 
 impl OptionValue {
+    /// Construct a typed option, checking a present payload and admitting the
+    /// result's occurrences and storage before publishing its shared owner.
+    #[implements("FR-418-AC-2", "FR-418-AC-15", "FR-359-AC-2")]
+    pub fn construct(
+        payload_type: ValueType,
+        payload: Option<Value>,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Outcome<Value> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::finish((|| {
+                bounds.poll()?;
+                bounds.check(LimitKind::ValueOccurrences, 1)?;
+                if let Some(value) = &payload {
+                    let count = value.occ_funded(context)?;
+                    let count = count.to_u64().ok_or(Stop::ValueLimit {
+                        limit: LimitKind::ValueOccurrences,
+                        bound: bounds.limits().value_occurrences,
+                        needed: crate::Needed::Unrepresentable,
+                    })?;
+                    bounds.check_needed(
+                        LimitKind::ValueOccurrences,
+                        crate::Needed::from_size(u128::from(count) + 1),
+                    )?;
+                    let (_, _payload_lease) = value.retained_bytes_funded(Some(bounds), context)?;
+                    if !payload_type.admits_funded(value, context)? {
+                        return Err(Stop::Semantic(crate::SemanticStop::Construction(
+                            ConstructionRefusal {
+                                component: Component::Payload,
+                                cause: ConstructionCause::TypeMismatch,
+                            },
+                        ))
+                        .into());
+                    }
+                }
+                Ok(Self::from_admitted_funded(payload_type, payload, context)?)
+            })())
+        })
+    }
+
+    /// Retain caller-admitted conformance, including a more specific
+    /// declaration than the option's declared payload type.
+    pub fn construct_admitted(
+        payload_type: ValueType,
+        payload: Option<Value>,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Outcome<Value> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::finish((|| {
+                bounds.poll()?;
+                bounds.check(LimitKind::ValueOccurrences, 1)?;
+                let mut occurrences = 1;
+                if let Some(value) = &payload {
+                    preflight_component(value, bounds, context, &mut occurrences)?;
+                }
+                Ok(Self::from_admitted_funded(payload_type, payload, context)?)
+            })())
+        })
+    }
+
     /// `none` of `Option<payload_type>`.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn none(payload_type: ValueType) -> Value {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn none(payload_type: ValueType) -> Value {
         crate::value_funding::permitting(|funding| {
             Self::from_admitted_funded(payload_type, None, funding)
         })
     }
 
-    /// Create an empty option through the original caller capability.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn none_with_funding<E>(
-        payload_type: ValueType,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Value, crate::ValueFundingError<E>> {
-        Self::from_admitted_funded(
-            payload_type,
-            None,
-            &mut crate::value_funding::Funding::new(before),
-        )
-    }
-
     /// A present payload, preserving the existing strict admission rule.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn present(payload_type: ValueType, payload: Value) -> Result<Value, ConstructionRefusal> {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn present(
+        payload_type: ValueType,
+        payload: Value,
+    ) -> Result<Value, ConstructionRefusal> {
         crate::value_funding::permitting(|funding| {
             Self::present_funded(payload_type, payload, funding)
         })
     }
 
-    /// Check and create a present option, separating the original construction
-    /// refusal from callback/capacity/native allocation failure.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn present_with_funding<E>(
-        payload_type: ValueType,
-        payload: Value,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Result<Value, ConstructionRefusal>, crate::ValueFundingError<E>> {
-        Self::present_funded(
-            payload_type,
-            payload,
-            &mut crate::value_funding::Funding::new(before),
-        )
-    }
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn present_funded<E>(
         payload_type: ValueType,
         payload: Value,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Result<Value, ConstructionRefusal>, crate::ValueFundingError<E>> {
+    ) -> Result<Result<Value, ConstructionRefusal>, crate::OperationError<E>> {
         if !payload_type.admits_funded(&payload, funding)? {
             return Ok(Err(ConstructionRefusal {
                 component: Component::Payload,
@@ -1844,42 +2063,31 @@ impl OptionValue {
     }
 
     /// Move already-admitted option inputs without another admission check.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn from_admitted(payload_type: ValueType, payload: Option<Value>) -> Value {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn from_admitted(payload_type: ValueType, payload: Option<Value>) -> Value {
         crate::value_funding::permitting(|funding| {
             Self::from_admitted_funded(payload_type, payload, funding)
         })
     }
 
-    /// Move already-admitted option inputs using the original capability.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-    pub fn from_admitted_with_funding<E>(
-        payload_type: ValueType,
-        payload: Option<Value>,
-        before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-    ) -> Result<Value, crate::ValueFundingError<E>> {
-        Self::from_admitted_funded(
-            payload_type,
-            payload,
-            &mut crate::value_funding::Funding::new(before),
-        )
-    }
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn from_admitted_funded<E>(
         payload_type: ValueType,
         payload: Option<Value>,
         funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Value, crate::ValueFundingError<E>> {
+    ) -> Result<Value, crate::OperationError<E>> {
         let mut occ = funding.integer_units(1)?;
         if let Some(value) = &payload {
             let child = value.occ_funded(funding)?;
             occ = funding.add(&occ, &child)?;
         }
+        let measure = Self::measure_of(&payload_type, payload.as_ref(), &occ, funding)?;
         value_arc_funded(
             Self {
                 payload_type,
                 payload,
                 occ,
+                measure,
                 drop_frame: None,
             },
             funding,
@@ -1925,7 +2133,8 @@ pub enum Presence {
 }
 
 /// The state of one field slot.
-#[derive(Clone, Debug)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug)]
 pub enum FieldValue {
     /// A present value.
     Present(Value),
@@ -1940,10 +2149,11 @@ pub enum FieldValue {
 /// human-readable label for `Debug`/diagnostics, and no public semantic
 /// dispatch here keys on it -- every
 /// lookup, refusal component and slot match below keys on `member`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+#[derive(Debug, Eq, PartialEq)]
 pub struct FieldDeclaration {
     member: MemberId,
-    name: String,
+    name: crate::StorageBox<String>,
     value_type: ValueType,
     presence: Presence,
 }
@@ -1951,7 +2161,7 @@ pub struct FieldDeclaration {
 impl FieldDeclaration {
     /// The field `member` (`name: value_type` or `name: value_type?`, where
     /// `name` is a display label only -- see the struct doc comment).
-    pub fn new(
+    pub(crate) fn new(
         member: MemberId,
         name: impl Into<String>,
         value_type: ValueType,
@@ -1959,10 +2169,31 @@ impl FieldDeclaration {
     ) -> Self {
         Self {
             member,
-            name: name.into(),
+            name: crate::StorageBox::new(name.into()),
             value_type,
             presence,
         }
+    }
+
+    /// Construct an admitted field declaration and retain its display label.
+    pub fn construct(
+        member: MemberId,
+        name: String,
+        value_type: ValueType,
+        presence: Presence,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                Ok(Self {
+                    member,
+                    name: crate::identity::retain_identity_text(name, bounds, context)?,
+                    value_type,
+                    presence,
+                })
+            })())
+        })
     }
 
     /// The structural member identity dispatch keys on.
@@ -1989,8 +2220,8 @@ impl FieldDeclaration {
 /// Construct a record from its declared `shape` (looked up by the caller's
 /// own declaration registry -- not the kernel).
 /// An omitted `?` field is `absent`.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn record(
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub(crate) fn record(
     shape: &[FieldDeclaration],
     declaration: NodeKey,
     fields: Vec<(MemberId, FieldValue)>,
@@ -1998,28 +2229,13 @@ pub fn record(
     crate::value_funding::permitting(|funding| record_funded(shape, declaration, fields, funding))
 }
 
-/// Construct declaration-ordered record slots with native caller admission.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn record_with_funding<E>(
-    shape: &[FieldDeclaration],
-    declaration: NodeKey,
-    fields: Vec<(MemberId, FieldValue)>,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Result<Value, ConstructionRefusal>, crate::ValueFundingError<E>> {
-    record_funded(
-        shape,
-        declaration,
-        fields,
-        &mut crate::value_funding::Funding::new(before),
-    )
-}
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn record_funded<E>(
     shape: &[FieldDeclaration],
     declaration: NodeKey,
     fields: Vec<(MemberId, FieldValue)>,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Result<Value, ConstructionRefusal>, crate::ValueFundingError<E>> {
+) -> Result<Result<Value, ConstructionRefusal>, crate::OperationError<E>> {
     match fill_slots_funded(shape, fields, funding)? {
         Ok(slots) => composite_funded(declaration, slots, funding).map(Ok),
         Err(error) => Ok(Err(error)),
@@ -2027,8 +2243,8 @@ fn record_funded<E>(
 }
 
 /// Construct a tuple of exactly the declared arity.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn tuple(
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub(crate) fn tuple(
     shape: &[ValueType],
     declaration: NodeKey,
     positions: Vec<Value>,
@@ -2036,29 +2252,14 @@ pub fn tuple(
     crate::value_funding::permitting(|funding| tuple_funded(shape, declaration, positions, funding))
 }
 
-/// Construct a tuple through native admission, retaining arity/type refusal.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn tuple_with_funding<E>(
-    shape: &[ValueType],
-    declaration: NodeKey,
-    positions: Vec<Value>,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Result<Value, ConstructionRefusal>, crate::ValueFundingError<E>> {
-    tuple_funded(
-        shape,
-        declaration,
-        positions,
-        &mut crate::value_funding::Funding::new(before),
-    )
-}
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-13")]
 fn tuple_funded<E>(
     shape: &[ValueType],
     declaration: NodeKey,
     positions: Vec<Value>,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Result<Value, ConstructionRefusal>, crate::ValueFundingError<E>> {
-    funding.work(1)?;
+) -> Result<Result<Value, ConstructionRefusal>, crate::OperationError<E>> {
+    funding.poll()?;
     if shape.len() != positions.len() {
         return Ok(refuse(
             Component::Value,
@@ -2069,7 +2270,7 @@ fn tuple_funded<E>(
         ));
     }
     for (position, (value_type, value)) in shape.iter().zip(&positions).enumerate() {
-        funding.work(1)?;
+        funding.poll()?;
         if !value_type.admits_funded(value, funding)? {
             return Ok(refuse(
                 Component::Position(position),
@@ -2079,23 +2280,20 @@ fn tuple_funded<E>(
     }
     let mut slots = funding.vector::<FieldValue>(crate::ValueRetention::Kept, positions.len())?;
     for value in positions {
-        funding.work(1)?;
+        funding.poll()?;
         slots.push(FieldValue::Present(value));
     }
     composite_funded(declaration, slots, funding).map(Ok)
 }
 
-/// Evaluate a record value expression against its declared `shape`. Every
-/// construction refusal is decided before any field expression runs. Field
-/// expressions then run in declaration order, whatever the source order; the
-/// first one that does not complete becomes the outcome and no later one
-/// runs. A completed record charges `composite.result-retain`.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn evaluate_record(
+/// Crate-private semantic fixture for record evaluation order.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[cfg(test)]
+pub(crate) fn evaluate_record_fixture(
     shape: &[FieldDeclaration],
     declaration: NodeKey,
     fields: Vec<(MemberId, FieldExpression<'_>)>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<Value>, ConstructionRefusal> {
     let mut supplied = match_members(shape, fields)?;
     let mut plan = Vec::with_capacity(shape.len());
@@ -2119,7 +2317,7 @@ pub fn evaluate_record(
             None => FieldValue::Absent,
             Some(FieldExpression::Null) => FieldValue::Null,
             Some(FieldExpression::Evaluate(expression)) => {
-                match admitted(&field.value_type, expression(meter)) {
+                match admitted(&field.value_type, expression(bounds)) {
                     Ok(value) => FieldValue::Present(value),
                     Err(stop) => return Ok(Outcome::from_stop(Err(stop))),
                 }
@@ -2127,21 +2325,19 @@ pub fn evaluate_record(
         };
         slots.push(slot);
     }
-    Ok(retain_composite(
+    Ok(retain_composite_fixture(
         composite(declaration, slots.into_boxed_slice()),
-        meter,
+        bounds,
     ))
 }
 
-/// Evaluate a tuple call `T(e, ...)` against its declared `shape`: the arity
-/// is checked first, then the arguments run in position order under the
-/// first-stopped rule, then a completed tuple charges
-/// `composite.result-retain`.
-pub fn evaluate_tuple(
+/// Crate-private semantic fixture for tuple evaluation order.
+#[cfg(test)]
+pub(crate) fn evaluate_tuple_fixture(
     shape: &[ValueType],
     declaration: NodeKey,
     positions: Vec<Deferred<'_>>,
-    meter: &mut Meter,
+    bounds: &Bounds,
 ) -> Result<Outcome<Value>, ConstructionRefusal> {
     if shape.len() != positions.len() {
         return refuse(
@@ -2154,19 +2350,216 @@ pub fn evaluate_tuple(
     }
     let mut slots = Vec::with_capacity(shape.len());
     for (value_type, expression) in shape.iter().zip(positions) {
-        match admitted(value_type, expression(meter)) {
+        match admitted(value_type, expression(bounds)) {
             Ok(value) => slots.push(FieldValue::Present(value)),
             Err(stop) => return Ok(Outcome::from_stop(Err(stop))),
         }
     }
-    Ok(retain_composite(
+    Ok(retain_composite_fixture(
         composite(declaration, slots.into_boxed_slice()),
-        meter,
+        bounds,
     ))
 }
 
+/// Evaluate a union payload under one operand/result and live-storage contract.
+pub fn evaluate_union(
+    shape: &[ValueType],
+    member: UnionMember,
+    payload: Vec<Deferred<'_>>,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+) -> Outcome<Value> {
+    crate::value_funding::bounded(bounds, storage, |context| {
+        crate::scalar_funding::finish((|| {
+            bounds.poll()?;
+            check_union_arity(shape, payload.len())
+                .map_err(|error| Stop::Semantic(crate::SemanticStop::Construction(error)))?;
+            let _source =
+                context.workspace(payload.capacity(), core::mem::size_of::<Deferred<'_>>())?;
+            let lease = context.workspace(shape.len(), core::mem::size_of::<Value>())?;
+            let mut values = context.vector(crate::ValueRetention::Kept, shape.len())?;
+            let mut occurrences = 1_u128;
+            bounds.check(LimitKind::ValueOccurrences, 1)?;
+            for (value_type, expression) in shape.iter().zip(payload) {
+                let value =
+                    evaluate_component(value_type, expression, bounds, context, &mut occurrences)?;
+                values.push(value);
+            }
+            let result = UnionValue::from_admitted_funded(member, values, context)?;
+            Ok(attach_composite_storage(result, lease))
+        })())
+    })
+}
+
+/// Evaluate record fields in declaration order after structural admission.
+pub fn evaluate_record(
+    shape: &[FieldDeclaration],
+    declaration: NodeKey,
+    fields: Vec<(MemberId, FieldExpression<'_>)>,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+) -> Outcome<Value> {
+    crate::value_funding::bounded(bounds, storage, |context| {
+        crate::scalar_funding::finish((|| {
+            bounds.poll()?;
+            bounds.check(LimitKind::ValueOccurrences, 1)?;
+            let _source = context.workspace(
+                fields.capacity(),
+                core::mem::size_of::<(MemberId, FieldExpression<'_>)>(),
+            )?;
+            let _index = context.workspace(
+                shape.len(),
+                core::mem::size_of::<Option<FieldExpression<'_>>>(),
+            )?;
+            let mut supplied = match_members_funded(shape, fields, context)?
+                .map_err(|error| Stop::Semantic(crate::SemanticStop::Construction(error)))?;
+            for (field, expression) in shape.iter().zip(&supplied) {
+                context.poll()?;
+                let cause = match (expression, field.presence) {
+                    (None, Presence::Required) => Some(ConstructionCause::MissingField),
+                    (Some(FieldExpression::Null), Presence::Required) => {
+                        Some(ConstructionCause::NullForRequiredField)
+                    }
+                    _ => None,
+                };
+                if let Some(cause) = cause {
+                    return Err(Stop::Semantic(crate::SemanticStop::Construction(
+                        ConstructionRefusal {
+                            component: Component::Field(field.member.copy_funded(context)?),
+                            cause,
+                        },
+                    ))
+                    .into());
+                }
+            }
+            let lease = context.workspace(shape.len(), core::mem::size_of::<FieldValue>())?;
+            let mut slots = context.vector(crate::ValueRetention::Kept, shape.len())?;
+            let mut occurrences = 1_u128;
+            for (index, field) in shape.iter().enumerate() {
+                context.poll()?;
+                let slot = match supplied[index].take() {
+                    None => FieldValue::Absent,
+                    Some(FieldExpression::Null) => FieldValue::Null,
+                    Some(FieldExpression::Evaluate(expression)) => {
+                        FieldValue::Present(evaluate_component(
+                            &field.value_type,
+                            expression,
+                            bounds,
+                            context,
+                            &mut occurrences,
+                        )?)
+                    }
+                };
+                slots.push(slot);
+            }
+            let result = composite_funded(declaration, slots, context)?;
+            Ok(attach_composite_storage(result, lease))
+        })())
+    })
+}
+
+/// Evaluate tuple positions with admitted source, pending and retained storage.
+pub fn evaluate_tuple(
+    shape: &[ValueType],
+    declaration: NodeKey,
+    positions: Vec<Deferred<'_>>,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+) -> Outcome<Value> {
+    crate::value_funding::bounded(bounds, storage, |context| {
+        crate::scalar_funding::finish((|| {
+            bounds.poll()?;
+            bounds.check(LimitKind::ValueOccurrences, 1)?;
+            if shape.len() != positions.len() {
+                return Err(Stop::Semantic(crate::SemanticStop::Construction(
+                    ConstructionRefusal {
+                        component: Component::Value,
+                        cause: ConstructionCause::WrongArity {
+                            declared: shape.len(),
+                            supplied: positions.len(),
+                        },
+                    },
+                ))
+                .into());
+            }
+            let _source =
+                context.workspace(positions.capacity(), core::mem::size_of::<Deferred<'_>>())?;
+            let lease = context.workspace(shape.len(), core::mem::size_of::<FieldValue>())?;
+            let mut slots = context.vector(crate::ValueRetention::Kept, shape.len())?;
+            let mut occurrences = 1_u128;
+            for (value_type, expression) in shape.iter().zip(positions) {
+                let value =
+                    evaluate_component(value_type, expression, bounds, context, &mut occurrences)?;
+                slots.push(FieldValue::Present(value));
+            }
+            let result = composite_funded(declaration, slots, context)?;
+            Ok(attach_composite_storage(result, lease))
+        })())
+    })
+}
+
+fn evaluate_component<E>(
+    value_type: &ValueType,
+    expression: Deferred<'_>,
+    bounds: &Bounds,
+    context: &mut crate::value_funding::Funding<'_, E>,
+    occurrences: &mut u128,
+) -> Result<Value, crate::scalar_funding::Failure<E>> {
+    bounds.poll()?;
+    let value = expression(bounds).into_stop()?;
+    bounds.poll()?;
+    preflight_component(&value, bounds, context, occurrences)?;
+    if !value_type.admits_funded(&value, context)? {
+        return Err(
+            Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
+                cause: CheckedInvariantCause::DeferredResultNotAdmitted,
+            }))
+            .into(),
+        );
+    }
+    Ok(value)
+}
+
+pub(crate) fn preflight_component<E>(
+    value: &Value,
+    bounds: &Bounds,
+    context: &mut crate::value_funding::Funding<'_, E>,
+    occurrences: &mut u128,
+) -> Result<(), crate::scalar_funding::Failure<E>> {
+    bounds.poll()?;
+    let count = value.occ_funded(context)?;
+    let count = count.to_u64().ok_or_else(|| Stop::ValueLimit {
+        limit: LimitKind::ValueOccurrences,
+        bound: bounds.limits().value_occurrences,
+        needed: crate::Needed::Unrepresentable,
+    })?;
+    *occurrences += u128::from(count);
+    bounds.check_needed(
+        LimitKind::ValueOccurrences,
+        crate::Needed::from_size(*occurrences),
+    )?;
+    let (_, _payload) = value.retained_bytes_funded(Some(bounds), context)?;
+    Ok(())
+}
+
+fn attach_composite_storage(mut value: Value, lease: Option<crate::StorageLease>) -> Value {
+    if let Some(lease) = lease {
+        let frame = match &mut value {
+            Value::Composite(arc) => ValueArc::get_mut(arc).expect("new composite").frame(),
+            Value::Union(arc) => ValueArc::get_mut(arc).expect("new union").frame(),
+            _ => unreachable!("composite result"),
+        };
+        let storage = &mut frame.as_mut().expect("new result frame").storage;
+        match storage {
+            Some(previous) => previous.merge(lease).expect("same storage owner"),
+            None => *storage = Some(lease),
+        }
+    }
+    value
+}
+
 /// A deferred expression: it runs only when construction reaches it.
-pub type Deferred<'a> = Box<dyn FnOnce(&mut Meter) -> Outcome<Value> + 'a>;
+pub type Deferred<'a> = Box<dyn FnOnce(&Bounds) -> Outcome<Value> + 'a>;
 
 /// A record field in a record value expression. Omitting a `?` field
 /// constructs `absent`.
@@ -2190,56 +2583,41 @@ impl core::fmt::Debug for FieldExpression<'_> {
 /// guarantees is a member of `value_type`.
 fn admitted(value_type: &ValueType, outcome: Outcome<Value>) -> Result<Value, Stop> {
     let value = outcome.into_stop()?;
-    if value_type.admits(&value) {
+    if value_type.admits_fixture(&value) {
         Ok(value)
     } else {
-        Err(Stop::Refused(Refusal::CheckedInvariant {
-            cause: CheckedInvariantCause::DeferredResultNotAdmitted,
-        }))
+        Err(Stop::Semantic(crate::SemanticStop::Refused(
+            Refusal::CheckedInvariant {
+                cause: CheckedInvariantCause::DeferredResultNotAdmitted,
+            },
+        )))
     }
 }
 
-/// Charge `composite.result-retain` with `occ(result)`, then expose it.
-/// `pub`, not `pub(crate)`: a caller's name-keyed record/tuple evaluation
-/// and expression evaluator build composites outside this crate and charge the same point
-/// through this one function.
-pub fn retain_composite(value: Value, meter: &mut Meter) -> Outcome<Value> {
-    Outcome::from_stop(retain_composite_stop(value, meter))
+/// Crate-private fixture result finishing after the occurrence check.
+#[cfg(test)]
+pub(crate) fn retain_composite_fixture(value: Value, bounds: &Bounds) -> Outcome<Value> {
+    Outcome::from_stop(retain_composite_stop(value, bounds))
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-fn retain_composite_stop(value: Value, meter: &mut Meter) -> Result<Value, Stop> {
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+fn retain_composite_stop(value: Value, bounds: &Bounds) -> Result<Value, Stop> {
     crate::value_funding::permitting(|funding| {
-        crate::scalar_funding::split(retain_composite_funded(value, meter, funding))
+        crate::scalar_funding::split(retain_composite_funded(value, bounds, funding))
     })
 }
 
-/// Retain an existing composite under the original semantic meter and funding.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn retain_composite_with_funding<E>(
-    value: Value,
-    meter: &mut Meter,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Outcome<Value>, crate::ValueFundingError<E>> {
-    crate::scalar_funding::finish(retain_composite_funded(
-        value,
-        meter,
-        &mut crate::value_funding::Funding::new(before),
-    ))
-}
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn retain_composite_funded<E>(
     value: Value,
-    meter: &mut Meter,
+    bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Value, crate::scalar_funding::Failure<E>> {
     let occ = value.occ_funded(funding)?;
     let size = funding.copy_integer(&occ)?;
-    Meter::charge_funded(
-        meter,
-        Charge::new(ChargePoint::CompositeResultRetain)
-            .exact_size_funded(LimitKind::ValueOccurrences, size, funding)?
-            .exact_results(occ),
+    Bounds::admit_funded(
+        bounds,
+        SizeChecks::new().exact_size(LimitKind::ValueOccurrences, size),
         funding,
     )?;
     Ok(value)
@@ -2313,7 +2691,7 @@ fn refuse<T>(component: Component, cause: ConstructionCause) -> Result<T, Constr
 
 /// Index supplied entries by declared member, refusing an undeclared or
 /// repeated member.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn match_members<T>(
     declared: &[FieldDeclaration],
     supplied: Vec<(MemberId, T)>,
@@ -2321,23 +2699,23 @@ fn match_members<T>(
     crate::value_funding::permitting(|funding| match_members_funded(declared, supplied, funding))
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-13")]
 fn match_members_funded<T, E>(
     declared: &[FieldDeclaration],
     supplied: Vec<(MemberId, T)>,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Result<Vec<Option<T>>, ConstructionRefusal>, crate::ValueFundingError<E>> {
+) -> Result<Result<Vec<Option<T>>, ConstructionRefusal>, crate::OperationError<E>> {
     let mut by_member =
         funding.vector::<Option<T>>(crate::ValueRetention::Temporary, declared.len())?;
     for _ in declared {
-        funding.work(1)?;
+        funding.poll()?;
         by_member.push(None);
     }
     for (member, entry) in supplied {
-        funding.work(1)?;
+        funding.poll()?;
         let mut position = None;
         for (index, field) in declared.iter().enumerate() {
-            funding.work(1)?;
+            funding.poll()?;
             if field.member.same_funded(&member, funding)? {
                 position = Some(index);
                 break;
@@ -2349,7 +2727,7 @@ fn match_members_funded<T, E>(
                 ConstructionCause::UndeclaredField,
             ));
         };
-        funding.work(1)?;
+        funding.poll()?;
         if by_member[index].is_some() {
             return Ok(refuse(
                 Component::Field(member),
@@ -2362,27 +2740,27 @@ fn match_members_funded<T, E>(
 }
 
 /// Declaration-ordered slots of a record from supplied fields.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn fill_slots(
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+pub(crate) fn fill_slots(
     declared: &[FieldDeclaration],
     supplied: Vec<(MemberId, FieldValue)>,
 ) -> Result<Box<[FieldValue]>, ConstructionRefusal> {
     crate::value_funding::permitting(|funding| fill_slots_funded(declared, supplied, funding))
         .map(Vec::into_boxed_slice)
 }
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11", "FR-418-AC-13")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-13")]
 fn fill_slots_funded<E>(
     declared: &[FieldDeclaration],
     supplied: Vec<(MemberId, FieldValue)>,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Result<Vec<FieldValue>, ConstructionRefusal>, crate::ValueFundingError<E>> {
+) -> Result<Result<Vec<FieldValue>, ConstructionRefusal>, crate::OperationError<E>> {
     let mut by_member = match match_members_funded(declared, supplied, funding)? {
         Ok(entries) => entries,
         Err(error) => return Ok(Err(error)),
     };
     let mut slots = funding.vector::<FieldValue>(crate::ValueRetention::Kept, declared.len())?;
     for (index, field) in declared.iter().enumerate() {
-        funding.work(1)?;
+        funding.poll()?;
         let slot = by_member
             .get_mut(index)
             .and_then(Option::take)
@@ -2411,14 +2789,14 @@ fn fill_slots_funded<E>(
 }
 
 /// Count every present slot through the native numeric owner.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn slots_occ_funded<E>(
     slots: &[FieldValue],
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Integer, crate::ValueFundingError<E>> {
+) -> Result<Integer, crate::OperationError<E>> {
     let mut occ = funding.integer_units(1)?;
     for slot in slots {
-        funding.work(1)?;
+        funding.poll()?;
         if let FieldValue::Present(value) = slot {
             let child = value.occ_funded(funding)?;
             occ = funding.add(&occ, &child)?;
@@ -2427,25 +2805,28 @@ fn slots_occ_funded<E>(
     Ok(occ)
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn composite(declaration: NodeKey, slots: Box<[FieldValue]>) -> Value {
     crate::value_funding::permitting(|funding| {
         composite_funded(declaration, slots.into_vec(), funding)
     })
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn composite_funded<E>(
     declaration: NodeKey,
     slots: Vec<FieldValue>,
     funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Value, crate::ValueFundingError<E>> {
+) -> Result<Value, crate::OperationError<E>> {
     let occ = slots_occ_funded(&slots, funding)?;
+    let measure =
+        CompositeValue::measure_of(&declaration, &slots, slots.capacity(), &occ, funding)?;
     value_arc_funded(
         CompositeValue {
             declaration,
             slots,
             occ,
+            measure,
             drop_frame: None,
         },
         funding,
@@ -2455,36 +2836,59 @@ pub(crate) fn composite_funded<E>(
 
 /// Move already-admitted boxed slots, preserving the original public shape.
 #[implements("FR-418-AC-9")]
-pub fn from_admitted_slots(declaration: NodeKey, slots: Box<[FieldValue]>) -> Value {
+pub(crate) fn from_admitted_slots_fixture(declaration: NodeKey, slots: Box<[FieldValue]>) -> Value {
     composite(declaration, slots)
 }
 
-/// Move the original boxed slots without a shrink/copy allocation, admitting
-/// count work, drop metadata and the native shared-node block before action.
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-11")]
-pub fn from_admitted_slots_with_funding<E>(
+/// Retain already conforming slots in declaration order with bounded admission.
+pub fn from_admitted_slots(
     declaration: NodeKey,
     slots: Box<[FieldValue]>,
-    before: &mut impl FnMut(crate::ValueFundingRequest) -> Result<(), E>,
-) -> Result<Value, crate::ValueFundingError<E>> {
-    composite_funded(
-        declaration,
-        slots.into_vec(),
-        &mut crate::value_funding::Funding::new(before),
-    )
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+) -> Outcome<Value> {
+    CompositeValue::construct_admitted(declaration, slots.into_vec(), bounds, storage)
 }
 
 /// A record or tuple value.
-#[derive(Clone)]
+#[cfg_attr(any(test, kani), derive(Clone))]
+
 pub struct CompositeValue {
     declaration: NodeKey,
     slots: Vec<FieldValue>,
     occ: Integer,
+    measure: Measure,
     drop_frame: Option<Box<crate::drop_queue::DropFrame<ValueChildren>>>,
 }
 
 impl CompositeValue {
     /// The declaration node key.
+    /// Retain already-conforming slots supplied in declared order.
+    pub(crate) fn construct_admitted(
+        declaration: NodeKey,
+        slots: Vec<FieldValue>,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Outcome<Value> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::finish((|| {
+                bounds.poll()?;
+                bounds.check(LimitKind::ValueOccurrences, 1)?;
+                let lease =
+                    context.workspace(slots.capacity(), core::mem::size_of::<FieldValue>())?;
+                let mut occurrences = 1;
+                for slot in &slots {
+                    bounds.poll()?;
+                    if let FieldValue::Present(value) = slot {
+                        preflight_component(value, bounds, context, &mut occurrences)?;
+                    }
+                }
+                let result = composite_funded(declaration, slots, context)?;
+                Ok(attach_composite_storage(result, lease))
+            })())
+        })
+    }
+
     pub fn declaration(&self) -> &NodeKey {
         &self.declaration
     }
@@ -2514,7 +2918,9 @@ impl Drop for CompositeValue {
 impl Ord for EnumShape {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+        self.ordered
+            .cmp(&other.ordered)
+            .then_with(|| self.variants.as_slice().cmp(other.variants.as_slice()))
     }
 }
 impl PartialOrd for EnumShape {
@@ -2540,24 +2946,44 @@ impl core::hash::Hash for EnumShape {
 impl fmt::Debug for OptionValue {
     #[implements("FR-262-AC-2")]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("OptionValue")
-            .field("payload_type", &self.payload_type)
-            .field("payload", &self.payload)
-            .field("occ", &self.occ)
-            .finish()
+        #[cfg(any(test, kani))]
+        {
+            return formatter
+                .debug_struct("OptionValue")
+                .field("payload_type", &self.payload_type)
+                .field("payload", &self.payload)
+                .field("occ", &self.occ)
+                .finish();
+        }
+        #[cfg(not(any(test, kani)))]
+        {
+            formatter
+                .debug_struct("OptionValue")
+                .field("present", &self.payload.is_some())
+                .finish()
+        }
     }
 }
 
 impl fmt::Debug for CompositeValue {
     #[implements("FR-262-AC-2")]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("CompositeValue")
-            .field("declaration", &self.declaration)
-            .field("slots", &self.slots)
-            .field("occ", &self.occ)
-            .finish()
+        #[cfg(any(test, kani))]
+        {
+            return formatter
+                .debug_struct("CompositeValue")
+                .field("declaration", &self.declaration)
+                .field("slots", &self.slots)
+                .field("occ", &self.occ)
+                .finish();
+        }
+        #[cfg(not(any(test, kani)))]
+        {
+            formatter
+                .debug_struct("CompositeValue")
+                .field("slot_count", &self.slots.len())
+                .finish()
+        }
     }
 }
 
@@ -2568,14 +2994,14 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
-    use crate::accounting::ScalarLimits;
+    use crate::ValueLimits;
 
     fn uuid(text: &str) -> Value {
         Value::Uuid(Uuid::from_canonical_text(text).expect("canonical UUID"))
     }
 
     fn timestamp(text: &str) -> Value {
-        Value::Timestamp(Timestamp::from_canonical_text(text).expect("canonical Timestamp"))
+        Value::Timestamp(Timestamp::from_canonical_text_fixture(text).expect("canonical Timestamp"))
     }
 
     #[trace("TC-927", "FR-379-AC-8")]
@@ -2585,7 +3011,7 @@ mod tests {
         string.push_str("leaf");
         let string_capacity = string.capacity();
         assert_eq!(
-            Value::String(string).retained_bytes(),
+            Value::String(string.into()).retained_bytes(),
             core::mem::size_of::<Value>().saturating_add(string_capacity)
         );
 
@@ -2593,7 +3019,7 @@ mod tests {
         bytes.extend_from_slice(b"payload");
         let byte_capacity = bytes.capacity();
         assert_eq!(
-            Value::Bytes(bytes).retained_bytes(),
+            Value::Bytes(bytes.into()).retained_bytes(),
             core::mem::size_of::<Value>().saturating_add(byte_capacity)
         );
 
@@ -2606,9 +3032,14 @@ mod tests {
         let payload = crate::text::TextPayload::from_source_literal("payload", "source spelling");
         let text_type = TextType::new(0, 100, crate::text::TextProfile::UnicodeScalars)
             .expect("nonempty bounds");
-        let text = crate::text::admit_text(&payload, &text_type, &mut generous_meter())
-            .completed()
-            .expect("source payload is admitted");
+        let text = crate::text::admit_text(
+            &payload,
+            &text_type,
+            &mut generous_meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .completed()
+        .expect("source payload is admitted");
         let text_bytes = Value::Text(text).retained_bytes();
         assert!(text_bytes >= core::mem::size_of::<Value>() + 7 + 15 + 7);
 
@@ -2620,7 +3051,7 @@ mod tests {
         );
         let strings = crate::collection::from_admitted(
             inner_type,
-            vec![Value::String(String::from("shared"))],
+            vec![Value::String(String::from("shared").into())],
         );
         let member =
             UnionMember::from_admitted(declaration.clone(), "Case").expect("nonempty union member");
@@ -2633,7 +3064,7 @@ mod tests {
             ),
             vec![union],
         );
-        let shared = from_admitted_slots(
+        let shared = from_admitted_slots_fixture(
             declaration.clone(),
             vec![FieldValue::Present(composites)].into_boxed_slice(),
         );
@@ -2652,7 +3083,7 @@ mod tests {
             "a shared Arc child is conservatively counted at each occurrence"
         );
 
-        let mut shallow = Value::String(String::from("leaf"));
+        let mut shallow = Value::String(String::from("leaf").into());
         for _ in 0..5_000 {
             shallow = OptionValue::from_admitted(ValueType::String, Some(shallow));
         }
@@ -2671,88 +3102,42 @@ mod tests {
         assert_eq!(retained_capacity_bytes::<Value>(usize::MAX), usize::MAX);
     }
 
-    #[trace("FR-418-AC-13")]
-    #[test]
-    fn copied_byte_value_keeps_its_initialization_and_stops_before_physical_reserve() {
-        let source = Value::Bytes(vec![1, 2, 3]);
-        let kept = crate::ValueFundingRequest::InitializePayload {
-            retention: crate::ValueRetention::Kept,
-            initialized_bytes: 3,
-        };
-        let mut requests = Vec::new();
-        let copied = source
-            .copy_funded(&mut crate::value_funding::Funding::new(&mut |request| {
-                requests.push(request);
-                Ok::<_, &'static str>(())
-            }))
-            .unwrap();
-        assert!(matches!(copied, Value::Bytes(ref bytes) if bytes == &[1, 2, 3]));
-        let init = requests
-            .iter()
-            .position(|request| *request == kept)
-            .expect("returned byte buffer is kept");
-        assert_eq!(
-            requests[init + 1..]
-                .iter()
-                .find_map(|request| match request {
-                    crate::ValueFundingRequest::Reserve { bytes } => Some(*bytes),
-                    _ => None,
-                }),
-            Some(3),
-            "physical capacity permission remains its own request"
-        );
-
-        let mut denied_prefix = Vec::new();
-        let denied = source.copy_funded(&mut crate::value_funding::Funding::new(&mut |request| {
-            denied_prefix.push(request);
-            if request == kept {
-                Err("kept-byte denial")
-            } else {
-                Ok(())
-            }
-        }));
-        assert!(matches!(
-            denied,
-            Err(crate::ValueFundingError::Policy("kept-byte denial"))
-        ));
-        assert_eq!(denied_prefix, requests[..=init]);
-    }
-
     /// Native types admit their own payload and reject existing and crossed kinds.
     #[trace("TC-918", "FR-370-AC-1", "FR-370-AC-5")]
     #[test]
     fn native_type_admission_has_no_alias() {
         let uuid = uuid("00112233-4455-6677-8899-aabbccddeeff");
         let timestamp = timestamp("1");
-        assert!(ValueType::Uuid.admits(&uuid));
-        assert!(ValueType::Timestamp.admits(&timestamp));
-        assert!(!ValueType::Uuid.admits(&timestamp));
-        assert!(!ValueType::Timestamp.admits(&uuid));
-        assert!(!ValueType::Integer.admits(&timestamp));
-        assert!(!ValueType::Uuid.admits(&Value::Integer(Integer::one())));
-        assert!(!ValueType::Timestamp.admits(&Value::Integer(Integer::one())));
+        assert!(ValueType::Uuid.admits_fixture(&uuid));
+        assert!(ValueType::Timestamp.admits_fixture(&timestamp));
+        assert!(!ValueType::Uuid.admits_fixture(&timestamp));
+        assert!(!ValueType::Timestamp.admits_fixture(&uuid));
+        assert!(!ValueType::Integer.admits_fixture(&timestamp));
+        assert!(!ValueType::Uuid.admits_fixture(&Value::Integer(Integer::one())));
+        assert!(!ValueType::Timestamp.admits_fixture(&Value::Integer(Integer::one())));
         let text_type =
             TextType::new(0, 10, crate::text::TextProfile::UnicodeScalars).expect("bounds");
         let text = crate::text::admit_text(
             &crate::text::TextPayload::from_utf8(b"hi").expect("UTF-8"),
             &text_type,
             &mut generous_meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .completed()
         .expect("admitted text");
         let text = Value::Text(text);
-        assert!(!ValueType::Uuid.admits(&text));
-        assert!(!ValueType::Timestamp.admits(&text));
-        assert!(ValueType::Text(text_type).admits(&text));
+        assert!(!ValueType::Uuid.admits_fixture(&text));
+        assert!(!ValueType::Timestamp.admits_fixture(&text));
+        assert!(ValueType::Text(text_type).admits_fixture(&text));
         let object_type = EffectiveId::fixture(6);
         let reference = Value::Reference(ObjectReference::new(
             crate::identity::UniverseId::fixture(5),
             object_type.clone(),
             crate::identity::ObjectId::new("o-1").expect("non-empty"),
         ));
-        assert!(!ValueType::Uuid.admits(&reference));
-        assert!(!ValueType::Timestamp.admits(&reference));
-        assert!(ValueType::Reference(object_type).admits(&reference));
+        assert!(!ValueType::Uuid.admits_fixture(&reference));
+        assert!(!ValueType::Timestamp.admits_fixture(&reference));
+        assert!(ValueType::Reference(object_type).admits_fixture(&reference));
     }
 
     /// FR-149-AC-23/24: Bytes and JsonObject are distinct admitted scalar kinds.
@@ -2760,20 +3145,38 @@ mod tests {
     #[test]
     #[cfg(feature = "json-object")]
     fn bytes_and_json_object_admission_is_kind_specific() {
-        let bytes = Value::Bytes(vec![0x00, 0xff]);
-        let json_object =
-            Value::JsonObject(JsonObject::from_json_text("{\"a\":1}").expect("valid JSON value"));
+        let bytes = Value::Bytes(vec![0x00, 0xff].into());
+        let json_object = Value::JsonObject(
+            JsonObject::from_json_text(
+                "{\"a\":1}",
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: 8192,
+                        decimal_digits: 4096,
+                        scale_expansion: 4096,
+                        text_input_bytes: 16384,
+                        text_scalars: 8192,
+                        normalized_scalars: 8192,
+                        unit_edges: 1024,
+                        value_occurrences: 8192,
+                    },
+                    crate::Cancel::new(),
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24),
+            )
+            .expect("valid JSON value"),
+        );
 
-        assert!(ValueType::Bytes.admits(&bytes));
-        assert!(ValueType::JsonObject.admits(&json_object));
-        assert!(!ValueType::Bytes.admits(&json_object));
-        assert!(!ValueType::JsonObject.admits(&bytes));
-        assert!(!ValueType::String.admits(&bytes));
-        assert!(!ValueType::Bytes.admits(&Value::String("00ff".to_owned())));
+        assert!(ValueType::Bytes.admits_fixture(&bytes));
+        assert!(ValueType::JsonObject.admits_fixture(&json_object));
+        assert!(!ValueType::Bytes.admits_fixture(&json_object));
+        assert!(!ValueType::JsonObject.admits_fixture(&bytes));
+        assert!(!ValueType::String.admits_fixture(&bytes));
+        assert!(!ValueType::Bytes.admits_fixture(&Value::String("00ff".to_owned().into())));
         assert_eq!(ValueType::Bytes, ValueType::Bytes.clone());
         assert_ne!(ValueType::Bytes, ValueType::JsonObject);
-        assert_eq!(bytes.occ(), Integer::one());
-        assert_eq!(json_object.occ(), Integer::one());
+        assert_eq!(bytes.occ_fixture(), Integer::one());
+        assert_eq!(json_object.occ_fixture(), Integer::one());
     }
 
     /// TC-992: String is an unbounded scalar-sequence leaf distinct from
@@ -2781,20 +3184,21 @@ mod tests {
     #[trace("TC-992", "FR-056-AC-23")]
     #[test]
     fn native_string_admission_and_display_are_distinct_from_text() {
-        let value = Value::String("e\u{301}".to_owned());
+        let value = Value::String("e\u{301}".to_owned().into());
         let text_type =
             TextType::new(0, 8, crate::text::TextProfile::Nfc).expect("valid text bounds");
         let text = crate::text::admit_text(
             &crate::text::TextPayload::from_utf8("e\u{301}".as_bytes()).expect("UTF-8"),
             &text_type,
             &mut generous_meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .completed()
         .expect("NFC text admission normalizes its payload");
 
-        assert!(ValueType::String.admits(&value));
-        assert!(!ValueType::String.admits(&Value::Text(text.clone())));
-        assert!(!ValueType::Text(text_type).admits(&value));
+        assert!(ValueType::String.admits_fixture(&value));
+        assert!(!ValueType::String.admits_fixture(&Value::Text(text.clone())));
+        assert!(!ValueType::Text(text_type).admits_fixture(&value));
         assert_eq!(format!("{:?}", ValueType::String), "String");
         assert_eq!(format!("{:?}", value), format!("String({:?})", "e\u{301}"),);
         assert_eq!(text.retained(), "é");
@@ -2804,9 +3208,12 @@ mod tests {
     #[trace("TC-992", "FR-056-AC-23")]
     #[test]
     fn nested_native_string_debug_matches_the_derived_format() {
-        let value = from_admitted_slots(
+        let value = from_admitted_slots_fixture(
             NodeKey::fixture(9),
-            vec![FieldValue::Present(Value::String("e\u{301}".to_owned()))].into_boxed_slice(),
+            vec![FieldValue::Present(Value::String(
+                "e\u{301}".to_owned().into(),
+            ))]
+            .into_boxed_slice(),
         );
 
         let compact = format!("{value:?}");
@@ -2835,6 +3242,7 @@ mod tests {
             &crate::text::TextPayload::from_utf8(b"hi").expect("UTF-8"),
             &text_type,
             &mut generous_meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .completed()
         .expect("admitted text");
@@ -2848,8 +3256,8 @@ mod tests {
             Value::Text(text),
             Value::Enum(EnumMember::new(VariantId::fixture(3), 0)),
             Value::Population(PopulationId::fixture(4)),
-            OptionValue::none(ValueType::option(ValueType::Boolean)),
-            from_admitted_slots(key, vec![FieldValue::Absent].into_boxed_slice()),
+            OptionValue::none(ValueType::option_fixture(ValueType::Boolean)),
+            from_admitted_slots_fixture(key, vec![FieldValue::Absent].into_boxed_slice()),
             crate::collection::from_admitted(
                 CollectionType::new(
                     crate::collection::CollectionKind::Set,
@@ -2872,12 +3280,31 @@ mod tests {
                 }
                 for (first, second) in [(left, right), (right, left)] {
                     assert_eq!(
-                        crate::equality::plan_equality(first, second),
-                        Err(Refusal::CheckedInvariant {
-                            cause: CheckedInvariantCause::ValueKindMismatch,
-                        })
+                        crate::equality::plan_equality(
+                            first,
+                            second,
+                            &crate::Bounds::new(
+                                crate::ValueLimits {
+                                    integer_bits: u64::MAX,
+                                    decimal_digits: u64::MAX,
+                                    scale_expansion: u64::MAX,
+                                    text_input_bytes: u64::MAX,
+                                    text_scalars: u64::MAX,
+                                    normalized_scalars: u64::MAX,
+                                    unit_edges: u64::MAX,
+                                    value_occurrences: u64::MAX
+                                },
+                                crate::Cancel::new()
+                            ),
+                            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                        ),
+                        Err(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                            Refusal::CheckedInvariant {
+                                cause: CheckedInvariantCause::ValueKindMismatch,
+                            }
+                        )))
                     );
-                    assert_eq!(crate::key::compare_keys(first, second), None);
+                    assert_eq!(crate::key::compare_keys_fixture(first, second), None);
                 }
             }
         }
@@ -2895,43 +3322,76 @@ mod tests {
             ),
             (timestamp("-1"), timestamp("1")),
         ];
-        let mut baseline = None;
         for (left, right) in pairs {
-            let plan = crate::equality::plan_equality(&left, &right).expect("same kind");
-            assert_eq!(plan.pair_events(), &Integer::one());
+            let plan = crate::equality::plan_equality(
+                &left,
+                &right,
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX,
+                    },
+                    crate::Cancel::new(),
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
+            .expect("same kind");
+            assert!(!plan);
             let mut meter = generous_meter();
-            assert!(
-                !crate::equality::planned_equality(&left, &right, &mut meter)
-                    .completed()
-                    .expect("charged comparison")
-            );
-            let charges = equality_counters(&meter);
-            if let Some(expected) = baseline {
-                assert_eq!(charges, expected);
-            } else {
-                baseline = Some(charges);
-            }
+            assert!(!crate::equality::planned_equality(
+                &left,
+                &right,
+                &mut meter,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+            )
+            .completed()
+            .expect("charged comparison"));
         }
         let mut boolean_meter = generous_meter();
         assert!(crate::equality::planned_equality(
             &Value::Boolean(true),
             &Value::Boolean(true),
             &mut boolean_meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
         )
         .completed()
         .expect("charged Boolean control"));
-        let equal_boolean_charges = equality_counters(&boolean_meter);
-        assert_eq!(equal_boolean_charges, (4, 1, 5, 1));
         for value in [uuid("00000000-0000-0000-0000-000000000000"), timestamp("0")] {
-            let plan = crate::equality::plan_equality(&value, &value).expect("same kind");
-            assert_eq!(plan.pair_events(), &Integer::one());
+            let plan = crate::equality::plan_equality(
+                &value,
+                &value,
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX,
+                    },
+                    crate::Cancel::new(),
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            )
+            .expect("same kind");
+            assert!(plan);
             let mut meter = generous_meter();
-            assert!(
-                crate::equality::planned_equality(&value, &value, &mut meter)
-                    .completed()
-                    .expect("charged comparison")
-            );
-            assert_eq!(equality_counters(&meter), equal_boolean_charges);
+            assert!(crate::equality::planned_equality(
+                &value,
+                &value,
+                &mut meter,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+            )
+            .completed()
+            .expect("charged comparison"));
         }
     }
 
@@ -2950,15 +3410,15 @@ mod tests {
         ];
         for (left, right) in pairs {
             assert_eq!(
-                crate::key::compare_keys(&left, &right),
+                crate::key::compare_keys_fixture(&left, &right),
                 Some(Ordering::Less)
             );
             assert_eq!(
-                crate::key::compare_keys(&right, &left),
+                crate::key::compare_keys_fixture(&right, &left),
                 Some(Ordering::Greater)
             );
             assert_eq!(
-                crate::key::compare_keys(&left, &left),
+                crate::key::compare_keys_fixture(&left, &left),
                 Some(Ordering::Equal)
             );
         }
@@ -2971,6 +3431,7 @@ mod tests {
             &set_type,
             vec![timestamp("2"), timestamp("10")],
             &mut generous_meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .completed()
         .expect("formed set");
@@ -2978,11 +3439,12 @@ mod tests {
             &set_type,
             vec![timestamp("10"), timestamp("2")],
             &mut generous_meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .completed()
         .expect("formed set");
         assert_eq!(
-            crate::key::compare_keys(&first, &reversed),
+            crate::key::compare_keys_fixture(&first, &reversed),
             Some(Ordering::Equal)
         );
         let Value::Collection(set) = first else {
@@ -3009,6 +3471,7 @@ mod tests {
             &crate::text::TextPayload::from_utf8(b"hi").expect("UTF-8"),
             &text_type,
             &mut generous_meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .completed()
         .expect("admitted text");
@@ -3018,7 +3481,7 @@ mod tests {
             object_type.clone(),
             crate::identity::ObjectId::new("o-1").expect("non-empty"),
         );
-        let option_type = ValueType::option(ValueType::Boolean);
+        let option_type = ValueType::option_fixture(ValueType::Boolean);
         let set_type = CollectionType::new(
             crate::collection::CollectionKind::Set,
             ValueType::Boolean,
@@ -3056,54 +3519,48 @@ mod tests {
                 (4, 1, 5, 1),
             ),
             (
-                ValueType::collection(set_type.clone()),
+                ValueType::collection_fixture(set_type.clone()),
                 crate::collection::from_admitted(set_type, vec![Value::Boolean(true)]),
                 Integer::from(2_i64),
                 (5, 2, 8, 1),
             ),
         ];
-        for (value_type, value, expected_occ, expected_charges) in controls {
-            assert!(value_type.admits(&value));
-            assert_eq!(value.occ(), expected_occ);
+        for (value_type, value, expected_occ, _expected_charges) in controls {
+            assert!(value_type.admits_fixture(&value));
+            assert_eq!(value.occ_fixture(), expected_occ);
             assert_eq!(
-                crate::key::compare_keys(&value, &value),
+                crate::key::compare_keys_fixture(&value, &value),
                 Some(core::cmp::Ordering::Equal)
             );
             let mut meter = generous_meter();
-            assert!(
-                crate::equality::planned_equality(&value, &value, &mut meter)
-                    .completed()
-                    .expect("charged comparison")
-            );
-            assert_eq!(equality_counters(&meter), expected_charges);
+            assert!(crate::equality::planned_equality(
+                &value,
+                &value,
+                &mut meter,
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+            )
+            .completed()
+            .expect("charged comparison"));
         }
     }
 
-    fn generous_meter() -> Meter {
-        Meter::new(ScalarLimits {
-            integer_bits: u64::MAX,
-            decimal_digits: u64::MAX,
-            scale_expansion: u64::MAX,
-            text_input_bytes: u64::MAX,
-            text_scalars: u64::MAX,
-            normalized_scalars: u64::MAX,
-            unit_edges: u64::MAX,
-            value_occurrences: u64::MAX,
-            work_units: u64::MAX,
-            result_units: u64::MAX,
-            projection_bytes: u64::MAX,
-        })
+    fn generous_meter() -> Bounds {
+        Bounds::new(
+            ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            crate::Cancel::new(),
+        )
     }
 
     /// Admission count, maximum value occurrence size, work, and retained result units.
-    fn equality_counters(meter: &Meter) -> (u64, u64, u64, u64) {
-        (
-            meter.admission_count(),
-            meter.consumed(LimitKind::ValueOccurrences),
-            meter.consumed(LimitKind::WorkUnits),
-            meter.consumed(LimitKind::ResultUnits),
-        )
-    }
 
     /// Trace: FR-369-AC-2
     #[test]
@@ -3119,13 +3576,16 @@ mod tests {
             member.clone(),
             FieldExpression::Evaluate(Box::new(|_| Outcome::Completed(Value::Boolean(true)))),
         )];
-        let outcome = evaluate_record(&shape, NodeKey::fixture(2), fields, &mut generous_meter())
-            .expect("field shape is valid before deferred evaluation");
+        let outcome =
+            evaluate_record_fixture(&shape, NodeKey::fixture(2), fields, &mut generous_meter())
+                .expect("field shape is valid before deferred evaluation");
         assert!(matches!(
             outcome,
-            Outcome::Refused(Refusal::CheckedInvariant {
-                cause: CheckedInvariantCause::DeferredResultNotAdmitted,
-            })
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::CheckedInvariant {
+                    cause: CheckedInvariantCause::DeferredResultNotAdmitted,
+                }
+            )))
         ));
     }
 
@@ -3134,7 +3594,7 @@ mod tests {
     fn deferred_tuple_position_outside_its_type_reports_exact_cause() {
         let positions: Vec<Deferred<'_>> =
             vec![Box::new(|_| Outcome::Completed(Value::Boolean(true)))];
-        let outcome = evaluate_tuple(
+        let outcome = evaluate_tuple_fixture(
             &[ValueType::Integer],
             NodeKey::fixture(2),
             positions,
@@ -3143,9 +3603,11 @@ mod tests {
         .expect("arity is valid before deferred evaluation");
         assert!(matches!(
             outcome,
-            Outcome::Refused(Refusal::CheckedInvariant {
-                cause: CheckedInvariantCause::DeferredResultNotAdmitted,
-            })
+            Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::CheckedInvariant {
+                    cause: CheckedInvariantCause::DeferredResultNotAdmitted,
+                }
+            )))
         ));
     }
 
@@ -3153,8 +3615,8 @@ mod tests {
     /// a value of another kind.
     #[test]
     fn admits_checks_the_matching_variant_only() {
-        assert!(ValueType::Boolean.admits(&Value::Boolean(true)));
-        assert!(!ValueType::Boolean.admits(&Value::Integer(Integer::one())));
+        assert!(ValueType::Boolean.admits_fixture(&Value::Boolean(true)));
+        assert!(!ValueType::Boolean.admits_fixture(&Value::Integer(Integer::one())));
     }
 
     /// TC-297 (FR-089-AC-6): kernel `admits` refuses every population pair;
@@ -3162,9 +3624,8 @@ mod tests {
     #[trace("TC-297", "FR-089-AC-6")]
     #[test]
     fn admits_refuses_a_population_pair() {
-        assert!(
-            !ValueType::Population(Some(5)).admits(&Value::Population(PopulationId::fixture(1)))
-        );
+        assert!(!ValueType::Population(Some(5))
+            .admits_fixture(&Value::Population(PopulationId::fixture(1))));
     }
 
     /// an `Enum` shape admits a `Value::Enum` of a variant it
@@ -3179,9 +3640,9 @@ mod tests {
         let in_shape = VariantId::new(NodeKey::fixture(1), "Case").unwrap();
         let out_of_shape = VariantId::new(NodeKey::fixture(2), "Case").unwrap();
         let shape = ValueType::Enum(EnumShape::new(false, [in_shape.clone()]));
-        assert!(shape.admits(&Value::Enum(EnumMember::new(in_shape.clone(), 0))));
-        assert!(!shape.admits(&Value::Enum(EnumMember::new(out_of_shape, 0))));
-        assert!(!ValueType::Boolean.admits(&Value::Enum(EnumMember::new(in_shape, 0))));
+        assert!(shape.admits_fixture(&Value::Enum(EnumMember::new(in_shape.clone(), 0))));
+        assert!(!shape.admits_fixture(&Value::Enum(EnumMember::new(out_of_shape, 0))));
+        assert!(!ValueType::Boolean.admits_fixture(&Value::Enum(EnumMember::new(in_shape, 0))));
     }
 
     /// A well-formed variant paired with the *wrong*
@@ -3197,10 +3658,10 @@ mod tests {
         let first = VariantId::fixture(1);
         let second = VariantId::fixture(2);
         let shape = ValueType::Enum(EnumShape::new(true, [first.clone(), second.clone()]));
-        assert!(shape.admits(&Value::Enum(EnumMember::new(first.clone(), 0))));
-        assert!(shape.admits(&Value::Enum(EnumMember::new(second.clone(), 1))));
-        assert!(!shape.admits(&Value::Enum(EnumMember::new(first, 1))));
-        assert!(!shape.admits(&Value::Enum(EnumMember::new(second, 0))));
+        assert!(shape.admits_fixture(&Value::Enum(EnumMember::new(first.clone(), 0))));
+        assert!(shape.admits_fixture(&Value::Enum(EnumMember::new(second.clone(), 1))));
+        assert!(!shape.admits_fixture(&Value::Enum(EnumMember::new(first, 1))));
+        assert!(!shape.admits_fixture(&Value::Enum(EnumMember::new(second, 0))));
     }
 
     /// The shape's own rank lookup is exactly the variant's index in
@@ -3226,22 +3687,22 @@ mod tests {
     /// Form the kernel set of `members` over `shape` and return the visited
     /// variants' ranks, in visiting order.
     fn set_visiting_ranks(shape: &EnumShape, members: &[VariantId]) -> Vec<u32> {
-        use crate::accounting::ScalarLimits;
         use crate::collection::{form_collection, CollectionKind, CollectionType};
+        use crate::ValueLimits;
 
-        let mut meter = Meter::new(ScalarLimits {
-            integer_bits: u64::MAX,
-            decimal_digits: u64::MAX,
-            scale_expansion: u64::MAX,
-            text_input_bytes: u64::MAX,
-            text_scalars: u64::MAX,
-            normalized_scalars: u64::MAX,
-            unit_edges: u64::MAX,
-            value_occurrences: u64::MAX,
-            work_units: u64::MAX,
-            result_units: u64::MAX,
-            projection_bytes: u64::MAX,
-        });
+        let mut meter = Bounds::new(
+            ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            crate::Cancel::new(),
+        );
         let collection_type =
             CollectionType::new(CollectionKind::Set, ValueType::Enum(shape.clone()), None);
         let occurrences = members
@@ -3251,10 +3712,14 @@ mod tests {
                 Value::Enum(EnumMember::new(variant.clone(), rank))
             })
             .collect();
-        let value = form_collection(&collection_type, occurrences, &mut meter)
-            .expect("every member is admitted")
-            .completed()
-            .expect("the set forms");
+        let value = form_collection(
+            &collection_type,
+            occurrences,
+            &mut meter,
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        )
+        .completed()
+        .expect("the set forms");
         let Value::Collection(set) = value else {
             panic!("a collection value");
         };
@@ -3356,7 +3821,7 @@ mod tests {
             vec![Value::Integer(Integer::one())],
         )
         .unwrap();
-        assert_eq!(value.occ(), Integer::one().add(&Integer::one()));
+        assert_eq!(value.occ_fixture(), Integer::one().add(&Integer::one()));
     }
 
     /// a tuple call with the wrong argument count is refused with
@@ -3414,8 +3879,8 @@ mod tests {
         assert!(matches!(slots[1], FieldValue::Absent));
     }
 
-    /// `evaluate_record` runs a deferred field expression
-    /// and completes with `composite.result-retain` charged (`evaluate_record`
+    /// `evaluate_record_fixture` runs a deferred field expression
+    /// and completes with `composite.result-retain` charged (`evaluate_record_fixture`
     /// had no test before this; `record`/`tuple`'s tests exercise only the
     /// non-deferred constructors).
     #[test]
@@ -3434,14 +3899,14 @@ mod tests {
                 Outcome::Completed(Value::Integer(Integer::one()))
             })),
         )];
-        let outcome = evaluate_record(&shape, NodeKey::fixture(2), fields, &mut meter)
+        let outcome = evaluate_record_fixture(&shape, NodeKey::fixture(2), fields, &mut meter)
             .expect("declared fields match");
         let value = outcome.completed().expect("charges available");
-        assert_eq!(value.occ(), Integer::one().add(&Integer::one()));
+        assert_eq!(value.occ_fixture(), Integer::one().add(&Integer::one()));
     }
 
-    /// `evaluate_tuple` runs deferred positional
-    /// expressions in position order and completes (`evaluate_tuple` had no
+    /// `evaluate_tuple_fixture` runs deferred positional
+    /// expressions in position order and completes (`evaluate_tuple_fixture` had no
     /// test before this).
     #[test]
     fn evaluate_tuple_completes_from_deferred_positions() {
@@ -3450,10 +3915,10 @@ mod tests {
         let positions: Vec<Deferred<'_>> = vec![Box::new(|_meter| {
             Outcome::Completed(Value::Integer(Integer::one()))
         })];
-        let outcome = evaluate_tuple(&shape, NodeKey::fixture(1), positions, &mut meter)
+        let outcome = evaluate_tuple_fixture(&shape, NodeKey::fixture(1), positions, &mut meter)
             .expect("declared arity matches");
         let value = outcome.completed().expect("charges available");
-        assert_eq!(value.occ(), Integer::one().add(&Integer::one()));
+        assert_eq!(value.occ_fixture(), Integer::one().add(&Integer::one()));
     }
 
     /// The `Debug` parity fixtures. The first is a composite root holding
@@ -3474,7 +3939,7 @@ mod tests {
         let empty = crate::collection::from_admitted(boolean_sequence, vec![]);
         let present =
             OptionValue::from_admitted(ValueType::Integer, Some(Value::Integer(Integer::one())));
-        let none = OptionValue::none(ValueType::option(ValueType::Boolean));
+        let none = OptionValue::none(ValueType::option_fixture(ValueType::Boolean));
         let half = Rational::new(Integer::one(), Integer::from(2_i64)).expect("non-zero");
         let text_type =
             TextType::new(0, 10, crate::text::TextProfile::UnicodeScalars).expect("bounds");
@@ -3482,6 +3947,7 @@ mod tests {
             &crate::text::TextPayload::from_utf8(b"hi").expect("utf-8"),
             &text_type,
             &mut generous_meter(),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .completed()
         .expect("admitted");
@@ -3505,12 +3971,13 @@ mod tests {
             ValueType::Composite(key.clone()),
             None,
         );
-        let leaf_node = from_admitted_slots(
+        let leaf_node = from_admitted_slots_fixture(
             key.clone(),
             vec![FieldValue::Present(Value::Boolean(true))].into_boxed_slice(),
         );
         let nodes = crate::collection::from_admitted(node_sequence.clone(), vec![leaf_node]);
-        let nested = OptionValue::from_admitted(ValueType::collection(node_sequence), Some(nodes));
+        let nested =
+            OptionValue::from_admitted(ValueType::collection_fixture(node_sequence), Some(nodes));
         let mut slots = vec![
             FieldValue::Present(present),
             FieldValue::Absent,
@@ -3521,7 +3988,10 @@ mod tests {
             FieldValue::Present(nested.clone()),
         ];
         slots.extend(scalars.into_iter().map(FieldValue::Present));
-        [from_admitted_slots(key, slots.into_boxed_slice()), nested]
+        [
+            from_admitted_slots_fixture(key, slots.into_boxed_slice()),
+            nested,
+        ]
     }
 
     /// `Debug` retains nesting, slot order and value-bearing fields without
@@ -3583,15 +4053,15 @@ mod tests {
             None,
         );
         let mut value =
-            from_admitted_slots(node.clone(), vec![FieldValue::Absent].into_boxed_slice());
+            from_admitted_slots_fixture(node.clone(), vec![FieldValue::Absent].into_boxed_slice());
         let mut level = 1;
         while level < DEEP {
             let sequence = crate::collection::from_admitted(sequence_type.clone(), vec![value]);
             let next = OptionValue::from_admitted(
-                ValueType::collection(sequence_type.clone()),
+                ValueType::collection_fixture(sequence_type.clone()),
                 Some(sequence),
             );
-            value = from_admitted_slots(
+            value = from_admitted_slots_fixture(
                 node.clone(),
                 vec![FieldValue::Present(next)].into_boxed_slice(),
             );
@@ -3641,7 +4111,7 @@ mod tests {
             let (_, value) = deep_value();
             let clone = value.clone();
             assert_eq!(
-                crate::key::compare_keys(&value, &clone),
+                crate::key::compare_keys_fixture(&value, &clone),
                 Some(core::cmp::Ordering::Equal)
             );
             drop(value);
@@ -3666,13 +4136,13 @@ mod tests {
     fn dropping_one_handle_leaves_a_shared_deep_value_whole() {
         on_small_stack(|| {
             let (_, value) = deep_value();
-            let parent = from_admitted_slots(
+            let parent = from_admitted_slots_fixture(
                 NodeKey::fixture(8),
                 vec![FieldValue::Present(value.clone())].into_boxed_slice(),
             );
-            let occ = value.occ();
+            let occ = value.occ_fixture();
             drop(parent);
-            assert_eq!(value.occ(), occ);
+            assert_eq!(value.occ_fixture(), occ);
             let Value::Composite(root) = &value else {
                 panic!("the deep value is a composite");
             };
@@ -3696,14 +4166,286 @@ mod tests {
         });
     }
 
+    fn deep_limits() -> ValueLimits {
+        ValueLimits {
+            value_occurrences: 2 * DEEP as u64,
+            ..*generous_meter().limits()
+        }
+    }
+
+    /// One record `Node { next: Node }` level over `child` through the bounded
+    /// constructor, with every poll made under `bounds` counted.
+    fn record_over(child: Value, bounds: &Bounds, storage: &crate::StorageBudget) -> Value {
+        from_admitted_slots(
+            NodeKey::fixture(7),
+            vec![FieldValue::Present(child)].into_boxed_slice(),
+            bounds,
+            storage,
+        )
+        .completed()
+        .expect("the record is admitted")
+    }
+
+    /// Admitting a record nested `DEEP` levels deep through the bounded
+    /// constructors completes on a 512 KiB stack: each level costs one
+    /// comparison, not a walk of everything below it.
+    #[trace("TC-909", "FR-418-AC-24")]
+    #[test]
+    fn a_deep_record_is_admitted_level_by_level_on_a_small_stack() {
+        on_small_stack(|| {
+            let bounds = Bounds::new(deep_limits(), crate::Cancel::new());
+            let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 40);
+            let mut value = from_admitted_slots_fixture(
+                NodeKey::fixture(7),
+                vec![FieldValue::Absent].into_boxed_slice(),
+            );
+            for _ in 1..DEEP {
+                value = record_over(value, &bounds, &storage);
+            }
+            let count = value.occ(&bounds, &storage).unwrap();
+            assert_eq!(count, Integer::from(DEEP as u64));
+            let bytes = value.checked_retained_bytes(&bounds, &storage).unwrap();
+            assert!(bytes > DEEP);
+        });
+    }
+
+    /// One more level over a deep child polls exactly as often as over a
+    /// shallow one: the child is not walked again.
+    #[trace("TC-909", "FR-418-AC-24")]
+    #[test]
+    fn admitting_a_level_does_not_walk_the_child_again() {
+        let polls = std::sync::Arc::new(AtomicUsize::new(0));
+        let observed = polls.clone();
+        let bounds = Bounds::new(
+            deep_limits(),
+            crate::Cancel::observing(move || {
+                observed.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            }),
+        );
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30);
+        let leaf = || {
+            from_admitted_slots_fixture(
+                NodeKey::fixture(7),
+                vec![FieldValue::Absent].into_boxed_slice(),
+            )
+        };
+        let mut shallow = leaf();
+        for _ in 0..4 {
+            shallow = record_over(shallow, &bounds, &storage);
+        }
+        let mut deep = leaf();
+        for _ in 0..2_000 {
+            deep = record_over(deep, &bounds, &storage);
+        }
+        let cost = |child: Value| {
+            let before = polls.load(core::sync::atomic::Ordering::Relaxed);
+            let _ = record_over(child, &bounds, &storage);
+            polls.load(core::sync::atomic::Ordering::Relaxed) - before
+        };
+        assert_eq!(cost(shallow), cost(deep));
+    }
+
+    /// Polls made under `polls` while `step` runs.
+    fn polled(polls: &std::sync::Arc<AtomicUsize>, step: impl FnOnce()) -> usize {
+        let before = polls.load(core::sync::atomic::Ordering::Relaxed);
+        step();
+        polls.load(core::sync::atomic::Ordering::Relaxed) - before
+    }
+
+    fn counting_bounds() -> (std::sync::Arc<AtomicUsize>, Bounds) {
+        let polls = std::sync::Arc::new(AtomicUsize::new(0));
+        let observed = polls.clone();
+        let bounds = Bounds::new(
+            deep_limits(),
+            crate::Cancel::observing(move || {
+                observed.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            }),
+        );
+        (polls, bounds)
+    }
+
+    /// One more option level over a deep nested option costs the polls it
+    /// costs over a shallow one: the payload descriptor is not walked again.
+    #[trace("TC-909", "FR-418-AC-24")]
+    #[test]
+    fn admitting_an_option_level_does_not_walk_the_payload_type_again() {
+        let (polls, bounds) = counting_bounds();
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30);
+        let nest = |levels: usize| {
+            let mut payload_type = ValueType::Boolean;
+            let mut value = Value::Boolean(true);
+            for _ in 0..levels {
+                value = OptionValue::construct_admitted(
+                    payload_type.clone(),
+                    Some(value),
+                    &bounds,
+                    &storage,
+                )
+                .completed()
+                .expect("the option is admitted");
+                payload_type = ValueType::option_fixture(payload_type);
+            }
+            (payload_type, value)
+        };
+        let cost = |(payload_type, value): (ValueType, Value)| {
+            polled(&polls, || {
+                let _ =
+                    OptionValue::construct_admitted(payload_type, Some(value), &bounds, &storage)
+                        .completed()
+                        .expect("the option is admitted");
+            })
+        };
+        assert_eq!(cost(nest(4)), cost(nest(1_000)));
+    }
+
+    /// One more list level over a deep list of lists costs the polls it costs
+    /// over a shallow one.
+    #[trace("TC-909", "FR-418-AC-24")]
+    #[test]
+    fn admitting_a_list_level_does_not_walk_the_element_type_again() {
+        let (polls, bounds) = counting_bounds();
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30);
+        let sequence = |element: ValueType| {
+            CollectionType::new(crate::collection::CollectionKind::Sequence, element, None)
+        };
+        let nest = |levels: usize| {
+            let mut element_type = ValueType::Boolean;
+            let mut value = Value::Boolean(true);
+            for _ in 0..levels {
+                value = crate::collection::form(
+                    &sequence(element_type.clone()),
+                    vec![value],
+                    &bounds,
+                    &storage,
+                )
+                .completed()
+                .expect("the list is admitted");
+                element_type = ValueType::collection_fixture(sequence(element_type));
+            }
+            (element_type, value)
+        };
+        let cost = |(element_type, value): (ValueType, Value)| {
+            polled(&polls, || {
+                let _ = crate::collection::form(
+                    &sequence(element_type),
+                    vec![value],
+                    &bounds,
+                    &storage,
+                )
+                .completed()
+                .expect("the list is admitted");
+            })
+        };
+        assert_eq!(cost(nest(4)), cost(nest(1_000)));
+    }
+
+    /// A descriptor link built from public parts records no measure, so its
+    /// nested descriptor is walked: a wide decimal type inside it still
+    /// refuses under a narrower integer-bits bound and is charged storage.
+    #[trace("TC-909", "FR-418-AC-23", "FR-418-AC-24")]
+    #[test]
+    fn a_hand_built_link_is_measured_by_walking_its_descriptor() {
+        let loose = Bounds::new(deep_limits(), crate::Cancel::new());
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30);
+        let wide = DecimalType::new(
+            Integer::zero(),
+            Integer::from_big(num_bigint::BigInt::from(1_u8) << 200_u32),
+            0,
+            2,
+            crate::decimal::RoundingMode::Exact,
+        )
+        .unwrap();
+        let link = crate::StorageBox::admitted(
+            OptionType::new(ValueType::Decimal(wide)),
+            &loose,
+            &storage,
+        )
+        .expect("the link is admitted");
+        let hand_built = ValueType::Option(link);
+        let narrow = Bounds::new(
+            ValueLimits {
+                integer_bits: 100,
+                ..deep_limits()
+            },
+            crate::Cancel::new(),
+        );
+        let none = OptionValue::construct_admitted(hand_built.clone(), None, &loose, &storage)
+            .completed()
+            .expect("a none option is admitted");
+        let refused = from_admitted_slots(
+            NodeKey::fixture(7),
+            vec![FieldValue::Present(none)].into_boxed_slice(),
+            &narrow,
+            &storage,
+        );
+        assert!(matches!(
+            refused,
+            Outcome::Stopped(Stop::ValueLimit {
+                limit: LimitKind::IntegerBits,
+                ..
+            })
+        ));
+        let (_, bytes) = crate::value_funding::bounded(&loose, &storage, |funding| {
+            crate::scalar_funding::split(
+                hand_built
+                    .graph_measure(funding)
+                    .map(|measure| (0, measure.bytes()))
+                    .map_err(Into::into),
+            )
+        })
+        .unwrap();
+        assert!(bytes > core::mem::size_of::<ValueType>());
+    }
+
+    /// A bound a leaf deep in the record exceeds refuses the parent, however
+    /// deep the leaf sits.
+    #[trace("TC-909", "FR-418-AC-24")]
+    #[test]
+    fn a_deep_leaf_over_the_bound_refuses_the_parent() {
+        let wide = Value::Integer(Integer::from_big(num_bigint::BigInt::from(1_u8) << 200_u32));
+        let loose = Bounds::new(deep_limits(), crate::Cancel::new());
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30);
+        let mut value = from_admitted_slots(
+            NodeKey::fixture(7),
+            vec![FieldValue::Present(wide)].into_boxed_slice(),
+            &loose,
+            &storage,
+        )
+        .completed()
+        .unwrap();
+        for _ in 0..50 {
+            value = record_over(value, &loose, &storage);
+        }
+        let narrow = Bounds::new(
+            ValueLimits {
+                integer_bits: 100,
+                ..deep_limits()
+            },
+            crate::Cancel::new(),
+        );
+        let refused = from_admitted_slots(
+            NodeKey::fixture(7),
+            vec![FieldValue::Present(value)].into_boxed_slice(),
+            &narrow,
+            &storage,
+        );
+        assert!(matches!(
+            refused,
+            Outcome::Stopped(Stop::ValueLimit {
+                limit: LimitKind::IntegerBits,
+                ..
+            })
+        ));
+    }
+
     /// `admits` decides a value nested `DEEP` levels deep on a 512 KiB stack:
     /// it reads the type the composite carries and never descends into it.
     #[test]
     fn a_deep_value_is_admitted_on_a_small_stack() {
         on_small_stack(|| {
             let (node_type, value) = deep_value();
-            assert!(node_type.admits(&value));
-            assert!(!ValueType::Boolean.admits(&value));
+            assert!(node_type.admits_fixture(&value));
+            assert!(!ValueType::Boolean.admits_fixture(&value));
         });
     }
 
@@ -3714,8 +4456,31 @@ mod tests {
         on_small_stack(|| {
             let (_, left) = deep_value();
             let (_, right) = deep_value();
-            assert!(crate::equality::plan_equality(&left, &right).is_ok());
-            let outcome = crate::equality::planned_equality(&left, &right, &mut generous_meter());
+            assert!(crate::equality::plan_equality(
+                &left,
+                &right,
+                &crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX
+                    },
+                    crate::Cancel::new()
+                ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+            )
+            .is_ok());
+            let outcome = crate::equality::planned_equality(
+                &left,
+                &right,
+                &mut generous_meter(),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            );
             assert_eq!(outcome.completed(), Some(true));
         });
     }
@@ -3728,7 +4493,7 @@ mod tests {
             let (_, left) = deep_value();
             let (_, right) = deep_value();
             assert_eq!(
-                crate::key::compare_keys(&left, &right),
+                crate::key::compare_keys_fixture(&left, &right),
                 Some(core::cmp::Ordering::Equal)
             );
         });
@@ -3744,7 +4509,7 @@ mod tests {
         for level in 0..levels {
             if level % 2 == 0 {
                 value = OptionValue::from_admitted(value_type.clone(), Some(value));
-                value_type = ValueType::option(value_type);
+                value_type = ValueType::option_fixture(value_type);
             } else {
                 let sequence_type = CollectionType::new(
                     crate::collection::CollectionKind::Sequence,
@@ -3752,7 +4517,7 @@ mod tests {
                     None,
                 );
                 value = crate::collection::from_admitted(sequence_type.clone(), vec![value]);
-                value_type = ValueType::collection(sequence_type);
+                value_type = ValueType::collection_fixture(sequence_type);
             }
         }
         (value_type, value)
@@ -3769,10 +4534,10 @@ mod tests {
             while let Some(current) = link {
                 link = match current {
                     ValueType::Option(payload) => seen
-                        .insert(Arc::as_ptr(payload) as usize)
+                        .insert(crate::StorageBox::as_ptr(payload) as usize)
                         .then_some(&**payload),
                     ValueType::Collection(collection) => seen
-                        .insert(Arc::as_ptr(collection) as usize)
+                        .insert(crate::StorageBox::as_ptr(collection) as usize)
                         .then(|| collection.element()),
                     _ => None,
                 };
@@ -3816,7 +4581,7 @@ mod tests {
         on_small_stack(|| {
             use core::hash::{Hash, Hasher};
             let (value_type, value) = deep_typed_value(DEEP);
-            assert!(value_type.admits(&value));
+            assert!(value_type.admits_fixture(&value));
             assert!(type_nodes(&value) <= 2 * DEEP);
 
             let clone = value_type.clone();
