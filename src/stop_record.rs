@@ -481,7 +481,7 @@ pub struct NotAStop(pub Stop);
 impl StopRecord {
     /// A stop with no location, stack, position or steps yet; the execution
     /// context fills those.
-    pub(crate) fn bare(cause: StopCause) -> Self {
+    pub fn bare(cause: StopCause) -> Self {
         Self {
             cause,
             setting: None,
@@ -496,7 +496,7 @@ impl StopRecord {
 
     /// A bound stop: its cause, the setting that raises it, the bound and the
     /// size or count that did not fit.
-    pub(crate) fn limit(
+    pub fn limit(
         cause: StopCause,
         setting: &'static str,
         bound: u64,
@@ -511,7 +511,7 @@ impl StopRecord {
     }
 
     /// A cancel or deadline stop: its own cause, no bound and never a verdict.
-    pub(crate) fn interruption(cause: CancelCause) -> Self {
+    pub fn interruption(cause: CancelCause) -> Self {
         let cause = StopCause::from(cause);
         Self {
             setting: (cause == StopCause::Deadline).then_some(DEADLINE_SETTING),
