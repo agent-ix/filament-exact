@@ -16,6 +16,7 @@ use crate::outcome::{Outcome, Stop};
 use crate::text::{TextNotAdmittedCause, TextProfile, TextType};
 use core::cmp::Ordering;
 
+mod construct;
 mod normal_form;
 // The module's loops and comparisons are written in the form the FR-401-AC-4
 // scan admits (indexed loops over a constant bound, no iterator, range or
@@ -59,86 +60,6 @@ pub struct NativeText {
 }
 
 impl NativeText {
-    /// Construct a fixed-capacity text through the same semantic admission as
-    /// the general carrier, then copy its admitted bytes under the shared cancel.
-    pub fn construct(
-        text_type: TextType,
-        payload: &[u8],
-        retained: &[u8],
-        bounds: &Bounds,
-        storage: &crate::StorageBudget,
-    ) -> Result<Self, Stop> {
-        bounds.poll()?;
-        bounds.check(LimitKind::TextInputBytes, length_amount(payload.len()))?;
-        bounds.check(LimitKind::ValueOccurrences, 1)?;
-        if payload.len() > NATIVE_TEXT_CAPACITY || retained.len() > NATIVE_TEXT_CAPACITY {
-            return Err(Stop::Physical(crate::PhysicalStop::Capacity {
-                requested: crate::Needed::Exact(length_amount(payload.len().max(retained.len()))),
-            }));
-        }
-        let invalid = || {
-            Stop::Semantic(crate::SemanticStop::NativeText(
-                NativeTextRefusal::NotAdmitted(TextNotAdmittedCause::RetainedNotNormalForm),
-            ))
-        };
-        let payload_text = core::str::from_utf8(payload).map_err(|_| invalid())?;
-        let retained_text = core::str::from_utf8(retained).map_err(|_| invalid())?;
-        for (index, _) in payload_text.chars().enumerate() {
-            bounds.poll()?;
-            bounds.check(LimitKind::TextScalars, length_amount(index + 1))?;
-        }
-        for (index, _) in retained_text.chars().enumerate() {
-            bounds.poll()?;
-            if text_type.profile().normalization().is_some() {
-                bounds.check(LimitKind::NormalizedScalars, length_amount(index + 1))?;
-            }
-        }
-        if text_type.profile().normalization().is_some() {
-            let general =
-                crate::text_from_str(payload_text, &text_type, bounds, storage).into_stop()?;
-            if general.retained() != retained_text {
-                return Err(invalid());
-            }
-        } else {
-            for (left, right) in payload.iter().zip(retained) {
-                bounds.poll()?;
-                if left != right {
-                    return Err(invalid());
-                }
-            }
-            if payload.len() != retained.len() {
-                return Err(invalid());
-            }
-        }
-        let length = if text_type.profile() == TextProfile::BinaryUtf8 {
-            retained.len()
-        } else {
-            retained_text.chars().count()
-        };
-        let length = length_amount(length);
-        if length < text_type.min() || length > text_type.max() {
-            return Err(Stop::Semantic(crate::SemanticStop::Refused(
-                crate::Refusal::TextLengthOutOfDomain { target: text_type },
-            )));
-        }
-        let mut result = NativeText {
-            profile: text_type.profile(),
-            payload: [0; NATIVE_TEXT_CAPACITY],
-            payload_len: payload.len(),
-            retained: [0; NATIVE_TEXT_CAPACITY],
-            retained_len: retained.len(),
-        };
-        for (index, byte) in payload.iter().copied().enumerate() {
-            bounds.poll()?;
-            result.payload[index] = byte;
-        }
-        for (index, byte) in retained.iter().copied().enumerate() {
-            bounds.poll()?;
-            result.retained[index] = byte;
-        }
-        Ok(result)
-    }
-
     /// Build a carrier from parts that were already admitted.
     ///
     /// Precondition: the parts were already admitted by the owner's
@@ -314,38 +235,42 @@ fn compare(
     bounds: &Bounds,
 ) -> Result<bool, Stop> {
     bounds.poll()?;
-    for operand in [left, right] {
-        bounds.check(
-            LimitKind::TextInputBytes,
-            length_amount(operand.payload_len),
-        )?;
-        bounds.check(LimitKind::ValueOccurrences, 1)?;
-    }
-    for operand in [left, right] {
-        let mut count = 0;
-        for &byte in operand.payload() {
-            bounds.poll()?;
-            if byte & 0xc0 != 0x80 {
-                count += 1;
-                bounds.check(LimitKind::TextScalars, count)?;
-            }
-        }
-    }
+    admit_operand(left, bounds)?;
+    admit_operand(right, bounds)?;
+    admit_scalars(left.payload(), LimitKind::TextScalars, bounds)?;
+    admit_scalars(right.payload(), LimitKind::TextScalars, bounds)?;
     if left.profile.normalization().is_some() {
-        for operand in [left, right] {
-            let mut count = 0;
-            for &byte in operand.retained() {
-                bounds.poll()?;
-                if byte & 0xc0 != 0x80 {
-                    count += 1;
-                    bounds.check(LimitKind::NormalizedScalars, count)?;
-                }
-            }
-        }
+        admit_scalars(left.retained(), LimitKind::NormalizedScalars, bounds)?;
+        admit_scalars(right.retained(), LimitKind::NormalizedScalars, bounds)?;
     }
     let ordering = order_bytes(left.retained(), right.retained());
     bounds.admit(SizeChecks::new())?;
     // `holds` maps an ordering that `order_bytes` already decided to the
     // operator's truth value; it decides neither equality nor order.
     Ok(operator.holds(ordering))
+}
+
+/// The input-byte and occurrence bounds of one operand.
+fn admit_operand(operand: &NativeText, bounds: &Bounds) -> Result<(), Stop> {
+    bounds.check(
+        LimitKind::TextInputBytes,
+        length_amount(operand.payload_len),
+    )?;
+    bounds.check(LimitKind::ValueOccurrences, 1)
+}
+
+/// Check `kind` against the running scalar count of `bytes`, polling at every
+/// byte.
+fn admit_scalars(bytes: &[u8], kind: LimitKind, bounds: &Bounds) -> Result<(), Stop> {
+    let mut count = 0;
+    for index in 0..NATIVE_TEXT_CAPACITY {
+        if index < bytes.len() {
+            bounds.poll()?;
+            if bytes[index] & 0xc0 != 0x80 {
+                count += 1;
+                bounds.check(kind, count)?;
+            }
+        }
+    }
+    Ok(())
 }

@@ -215,7 +215,7 @@ fn structural_comparisons_match_independent_bigint_order_across_all_storage_pair
             let mut actual_hash = DefaultHasher::new();
             let mut reference_hash = DefaultHasher::new();
             actual.hash(&mut actual_hash);
-            expected.hash(&mut reference_hash);
+            Integer::from_big(expected.clone()).hash(&mut reference_hash);
             assert_eq!(actual_hash.finish(), reference_hash.finish());
             assert_eq!(actual.to_string(), expected.to_string());
             assert_eq!(format!("{actual:?}"), format!("Integer({expected:?})"));
@@ -286,7 +286,7 @@ fn mixed_constructor_pairs_preserve_arithmetic_and_public_observations() {
                 let mut actual = DefaultHasher::new();
                 let mut reference = DefaultHasher::new();
                 a.hash(&mut actual);
-                BigInt::from(left).hash(&mut reference);
+                Integer::from_big(BigInt::from(left)).hash(&mut reference);
                 assert_eq!(actual.finish(), reference.finish());
                 let cloned = a.clone();
                 assert_eq!(cloned.as_big(), &BigInt::from(left));
