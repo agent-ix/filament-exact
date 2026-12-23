@@ -601,9 +601,10 @@ const SEEDS: &[(&str, &str)] = &[
 /// Each seed is scanned on its own, so a finding can only come from the seed
 /// and not from the module (whose own scan is `the_module_passes_the_scan`).
 pub fn each_seed_is_rejected() {
-    assert_eq!(scan(""), Vec::<String>::new(), "an empty module is clean");
+    let base = "const CANON_STEPS: usize = 1;";
+    assert_eq!(scan(base), Vec::<String>::new(), "the base is clean");
     for (seed, expected) in SEEDS.iter().copied() {
-        let found = scan(&format!("{seed}\n"));
+        let found = scan(&format!("{base}\n{seed}\n"));
         assert!(
             found.iter().any(|finding| finding.contains(expected)),
             "seed {seed:?} not rejected as {expected:?}: {found:?}"
