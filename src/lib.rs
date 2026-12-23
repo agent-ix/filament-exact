@@ -156,6 +156,7 @@ mod rational;
 mod reference;
 mod reservation;
 mod scalar_funding;
+mod stop_record;
 mod storage;
 mod text;
 mod value;
@@ -272,6 +273,12 @@ pub use rational::{
 };
 pub use reference::ObjectReference;
 pub(crate) use reservation::{Reservation, ReservationDenied};
+#[cfg(feature = "json-object")]
+pub use stop_record::StopRecordWire;
+pub use stop_record::{
+    limit_setting, CallFrame, InvalidLimit, NotAStop, RoutePosition, StopCause, StopClass,
+    StopNeeded, StopRecord, StopUnit, DEADLINE_SETTING, LIVE_FRAMES_SETTING,
+};
 pub use storage::{StorageBox, StorageBudget, StorageLease};
 pub use text::{
     admit_text, compare_bytes, compare_text, text_from_str, EmptyTextBounds, InvalidUtf8,
