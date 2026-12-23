@@ -190,7 +190,7 @@ pub struct ValueLimits {
 }
 
 /// A size needed for a limit, in the unit of its associated limit kind.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Needed {
     /// The exact size.
     Exact(u64),

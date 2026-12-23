@@ -160,7 +160,7 @@ impl StopUnit {
 
 /// How much was needed: exact, a lower bound, or beyond any representable
 /// size, with its unit.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct StopNeeded {
     /// The exact, at-least or unrepresentable amount.
     pub amount: Needed,
@@ -168,15 +168,16 @@ pub struct StopNeeded {
     pub unit: StopUnit,
 }
 
-impl Hash for StopNeeded {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        match self.amount {
-            Needed::Exact(amount) => (0_u8, amount).hash(state),
-            Needed::AtLeast(amount) => (1_u8, amount).hash(state),
-            Needed::Unrepresentable => 2_u8.hash(state),
-        }
-        self.unit.hash(state);
-    }
+/// A bound stop was requested with a cause or setting the common record
+/// cannot carry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum InvalidLimit {
+    /// A deadline or cancel stop has no bound; use [`StopRecord::interruption`].
+    #[error("{0:?} is an interruption, not a bound stop")]
+    Interruption(StopCause),
+    /// A bound stop names the setting that raises it.
+    #[error("a bound stop needs a non-empty setting")]
+    EmptySetting,
 }
 
 /// A named call frame of the evaluator at the moment of a stop.
@@ -251,6 +252,11 @@ impl Hash for StopRecord {
     }
 }
 
+/// A count above the `u64` wire range is a lower bound of `u64::MAX`.
+fn needed_amount(needed: u128) -> Needed {
+    u64::try_from(needed).map_or(Needed::AtLeast(u64::MAX), Needed::Exact)
+}
+
 /// A borrowed FR-286 wire view of a [`StopRecord`].
 ///
 /// `filament-exact::Location` has no generic Serde form. Supply the caller's
@@ -269,32 +275,35 @@ impl StopRecord {
     /// `needed` is the count that the refused visit would have reached. A
     /// count larger than FR-286's `u64` wire range is represented as a lower
     /// bound, since at least `u64::MAX` visits were needed.
-    #[must_use]
+    ///
+    /// `setting` must be the non-empty dotted setting that raises the bound.
     pub fn search_limit(setting: &'static str, bound: u64, needed: u128) -> Self {
-        Self::named_limit(StopCause::SearchLimit, setting, bound, needed, StopUnit::Count)
+        let needed = StopNeeded {
+            amount: needed_amount(needed),
+            unit: StopUnit::Count,
+        };
+        Self::bounded(StopCause::SearchLimit, setting, bound, needed)
     }
 
     /// Construct the common record for a named bound with an explicit cause
     /// and unit. `needed` is the measured size or attempted count at refusal.
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidLimit`] for a deadline or cancel cause or an empty setting.
     pub fn named_limit(
         cause: StopCause,
         setting: &'static str,
         bound: u64,
         needed: u128,
         unit: StopUnit,
-    ) -> Self {
-        let amount = if needed <= u128::from(u64::MAX) {
-            Needed::Exact(needed as u64)
-        } else {
-            Needed::AtLeast(u64::MAX)
-        };
+    ) -> Result<Self, InvalidLimit> {
         Self::limit(
             cause,
             setting,
             bound,
             StopNeeded {
-                amount,
+                amount: needed_amount(needed),
                 unit,
             },
         )
@@ -306,7 +315,7 @@ impl StopRecord {
     /// location. `Where` must implement [`Serialize`].
     #[must_use]
     #[cfg(feature = "json-object")]
-    #[implements("FR-286-AC-5")]
+    #[implements("FSL-FR-286-AC-5")]
     pub fn wire<Where, Project>(&self, project: Project) -> StopRecordWire<'_, Where, Project>
     where
         Project: Fn(&Location) -> Where,
@@ -325,7 +334,7 @@ where
     Where: Serialize,
     Project: Fn(&Location) -> Where,
 {
-    #[implements("FR-286-AC-5")]
+    #[implements("FSL-FR-286-AC-5")]
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
         struct NeededWire {
@@ -374,7 +383,8 @@ where
             kind: position.kind,
             index: U64String(position.index),
         });
-        let mut output = serializer.serialize_struct("StopRecord", 8)?;
+        let mut output =
+            serializer.serialize_struct("StopRecord", 7 + usize::from(record.steps.is_some()))?;
         output.serialize_field("cause", record.cause.as_str())?;
         output.serialize_field("setting", &record.setting)?;
         output.serialize_field("bound", &record.bound.map(U64String))?;
@@ -382,7 +392,9 @@ where
         output.serialize_field("location", &location)?;
         output.serialize_field("call_stack", &call_stack)?;
         output.serialize_field("position", &position)?;
-        output.serialize_field("steps", &record.steps.map(U64String))?;
+        if let Some(steps) = record.steps {
+            output.serialize_field("steps", &U64String(steps))?;
+        }
         output.end()
     }
 }
@@ -401,11 +413,11 @@ fn serialize_u64_string<S: Serializer>(value: &u64, serializer: S) -> Result<S::
 #[cfg(feature = "json-object")]
 mod wire_tests {
     use super::{StopCause, StopNeeded, StopRecord, StopUnit};
-    use alloc::vec::Vec;
     use crate::Needed;
+    use alloc::{string::String, vec::Vec};
     use ix_trace_rs::trace;
 
-    #[trace("FR-286-AC-5")]
+    #[trace("FSL-FR-286-AC-5")]
     #[test]
     fn wire_preserves_step_diagnostics_and_portable_fields() {
         let record = StopRecord {
@@ -424,7 +436,7 @@ mod wire_tests {
             }),
             steps: Some(19),
         };
-        let wire = serde_json::to_value(record.wire(|_| "location".to_owned()))
+        let wire = serde_json::to_value(record.wire(|_| String::from("location")))
             .expect("stop record wire serializes");
         assert_eq!(wire["cause"], "search-limit");
         assert_eq!(wire["bound"], "7");
@@ -434,19 +446,17 @@ mod wire_tests {
         assert_eq!(wire["steps"], "19");
     }
 
+    #[trace("FSL-FR-286-AC-5")]
     #[test]
-    fn named_search_limit_has_the_common_stop_shape() {
-        let record = StopRecord::search_limit("model.declaration_records", 1010, 1011);
-        assert_eq!(record.cause, StopCause::SearchLimit);
-        assert_eq!(record.setting, Some("model.declaration_records"));
-        assert_eq!(record.bound, Some(1010));
-        assert_eq!(
-            record.needed,
-            Some(StopNeeded {
-                amount: Needed::Exact(1011),
-                unit: StopUnit::Count,
-            })
-        );
+    fn wire_omits_steps_when_absent_and_never_writes_null() {
+        let record = StopRecord::interruption(crate::CancelCause::Requested);
+        let wire = serde_json::to_value(record.wire(|_| String::from("location")))
+            .expect("stop record wire serializes");
+        let object = wire.as_object().expect("a stop record is an object");
+        assert!(!object.contains_key("steps"));
+        assert_eq!(wire["cause"], "cancelled");
+        assert!(wire["bound"].is_null());
+        assert!(wire["needed"].is_null());
     }
 }
 
@@ -479,9 +489,9 @@ pub const fn limit_setting(kind: LimitKind) -> &'static str {
 pub struct NotAStop(pub Stop);
 
 impl StopRecord {
-    /// A stop with no location, stack, position or steps yet; the execution
-    /// context fills those.
-    pub fn bare(cause: StopCause) -> Self {
+    /// A record with no setting, bound or amount: valid only for the
+    /// interruption causes, so it stays private.
+    fn bare(cause: StopCause) -> Self {
         Self {
             cause,
             setting: None,
@@ -496,12 +506,27 @@ impl StopRecord {
 
     /// A bound stop: its cause, the setting that raises it, the bound and the
     /// size or count that did not fit.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidLimit`] for a deadline or cancel cause (use
+    /// [`Self::interruption`]) or an empty setting.
     pub fn limit(
         cause: StopCause,
         setting: &'static str,
         bound: u64,
         needed: StopNeeded,
-    ) -> Self {
+    ) -> Result<Self, InvalidLimit> {
+        if cause.class() == StopClass::Interrupted {
+            return Err(InvalidLimit::Interruption(cause));
+        }
+        if setting.is_empty() {
+            return Err(InvalidLimit::EmptySetting);
+        }
+        Ok(Self::bounded(cause, setting, bound, needed))
+    }
+
+    fn bounded(cause: StopCause, setting: &'static str, bound: u64, needed: StopNeeded) -> Self {
         Self {
             setting: Some(setting),
             bound: Some(bound),
@@ -530,7 +555,7 @@ impl StopRecord {
     ///
     /// Returns [`NotAStop`] for `Semantic`, `Physical::Allocation` and
     /// `Physical::Capacity`.
-    #[implements("FR-255-AC-1", "FR-286-AC-5")]
+    #[implements("FSL-FR-255-AC-1", "FSL-FR-286-AC-5")]
     pub fn from_kernel(stop: Stop, storage_setting: &'static str) -> Result<Self, NotAStop> {
         match stop {
             Stop::ValueLimit {
@@ -553,7 +578,7 @@ impl StopRecord {
                     amount: needed,
                     unit: StopUnit::of_limit(limit),
                 };
-                Ok(Self::limit(cause, limit_setting(limit), bound, needed))
+                Ok(Self::bounded(cause, limit_setting(limit), bound, needed))
             }
             Stop::Cancelled { cause } => Ok(Self::interruption(cause)),
             Stop::Physical(PhysicalStop::WorkspaceLimit {
@@ -565,7 +590,7 @@ impl StopRecord {
                     amount: requested,
                     unit: StopUnit::Bytes,
                 };
-                Ok(Self::limit(
+                Ok(Self::bounded(
                     StopCause::StorageLimit,
                     storage_setting,
                     bound,
@@ -576,6 +601,206 @@ impl StopRecord {
             | Stop::Physical(
                 PhysicalStop::Allocation { .. } | PhysicalStop::Capacity { .. },
             )) => Err(NotAStop(stop)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    use super::{
+        InvalidLimit, NotAStop, StopCause, StopNeeded, StopRecord, StopUnit, DEADLINE_SETTING,
+        LIVE_FRAMES_SETTING,
+    };
+    use crate::{CancelCause, LimitKind, Needed, PhysicalStop, SemanticStop, Stop, StorageClass};
+    use ix_trace_rs::trace;
+
+    fn hash_of(record: &StopRecord) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        record.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn count(amount: Needed) -> StopNeeded {
+        StopNeeded {
+            amount,
+            unit: StopUnit::Count,
+        }
+    }
+
+    #[trace("FSL-FR-286-AC-5")]
+    #[test]
+    fn named_search_limit_has_the_common_stop_shape() {
+        let record = StopRecord::search_limit("model.declaration_records", 1010, 1011);
+        assert_eq!(record.cause, StopCause::SearchLimit);
+        assert_eq!(record.setting, Some("model.declaration_records"));
+        assert_eq!(record.bound, Some(1010));
+        assert_eq!(record.needed, Some(count(Needed::Exact(1011))));
+    }
+
+    #[trace("FSL-FR-286-AC-5")]
+    #[test]
+    fn hash_and_equality_ignore_the_build_specific_steps() {
+        let mut with_steps = StopRecord::search_limit("search.max_states", 7, 8);
+        let without_steps = with_steps.clone();
+        with_steps.steps = Some(41);
+        assert_eq!(with_steps, without_steps);
+        assert_eq!(hash_of(&with_steps), hash_of(&without_steps));
+        let other_bound = StopRecord::search_limit("search.max_states", 9, 8);
+        assert_ne!(hash_of(&other_bound), hash_of(&without_steps));
+    }
+
+    #[trace("FSL-FR-286-AC-5")]
+    #[test]
+    fn named_limit_clamps_a_count_above_u64_to_a_lower_bound() {
+        let above = u128::from(u64::MAX) + 1;
+        let record = StopRecord::search_limit("search.max_states", 1, above);
+        assert_eq!(record.needed, Some(count(Needed::AtLeast(u64::MAX))));
+        let at_max = StopRecord::named_limit(
+            StopCause::StorageLimit,
+            "storage.retained_bytes",
+            1,
+            u128::from(u64::MAX),
+            StopUnit::Bytes,
+        )
+        .expect("a storage bound is a valid limit");
+        assert_eq!(
+            at_max.needed,
+            Some(StopNeeded {
+                amount: Needed::Exact(u64::MAX),
+                unit: StopUnit::Bytes,
+            })
+        );
+    }
+
+    #[trace("FSL-FR-286-AC-5")]
+    #[test]
+    fn bound_constructors_refuse_what_the_schema_refuses() {
+        for cause in [StopCause::Deadline, StopCause::Cancelled] {
+            assert_eq!(
+                StopRecord::named_limit(cause, "evaluation.deadline_ms", 1, 2, StopUnit::Count),
+                Err(InvalidLimit::Interruption(cause))
+            );
+            assert_eq!(
+                StopRecord::limit(cause, "x.y", 1, count(Needed::Exact(2))),
+                Err(InvalidLimit::Interruption(cause))
+            );
+        }
+        assert_eq!(
+            StopRecord::limit(StopCause::ValueLimit, "", 1, count(Needed::Exact(2))),
+            Err(InvalidLimit::EmptySetting)
+        );
+        for cause in StopCause::ALL {
+            let built = StopRecord::limit(cause, "x.y", 1, count(Needed::Exact(2)));
+            assert_eq!(
+                built.is_ok(),
+                cause.class() == super::StopClass::Deterministic
+            );
+        }
+    }
+
+    #[trace("FSL-FR-286-AC-5")]
+    #[test]
+    fn cancel_and_deadline_stops_carry_no_bound() {
+        let cancelled = StopRecord::interruption(CancelCause::Requested);
+        assert_eq!(cancelled.cause, StopCause::Cancelled);
+        let deadline = StopRecord::interruption(CancelCause::Deadline);
+        assert_eq!(deadline.cause, StopCause::Deadline);
+        assert_eq!(deadline.setting, Some(DEADLINE_SETTING));
+        assert_eq!(cancelled.setting, None);
+        for record in [&cancelled, &deadline] {
+            assert_eq!(record.bound, None);
+            assert_eq!(record.needed, None);
+        }
+        let kernel = StopRecord::from_kernel(
+            Stop::Cancelled {
+                cause: CancelCause::Deadline,
+            },
+            "storage.retained_bytes",
+        )
+        .expect("a kernel cancel is a stop");
+        assert_eq!(kernel, deadline);
+    }
+
+    #[trace("FSL-FR-255-AC-1", "FSL-FR-286-AC-5")]
+    #[test]
+    fn from_kernel_maps_causes_settings_and_units() {
+        let live = StopRecord::from_kernel(
+            Stop::ValueLimit {
+                limit: LimitKind::LiveOccurrences,
+                bound: 3,
+                needed: Needed::Exact(4),
+            },
+            "storage.retained_bytes",
+        )
+        .expect("a live-frame limit is a stop");
+        assert_eq!(live.cause, StopCause::LiveFrames);
+        assert_eq!(live.setting, Some(LIVE_FRAMES_SETTING));
+        assert_eq!(live.bound, Some(3));
+        assert_eq!(
+            live.needed,
+            Some(StopNeeded {
+                amount: Needed::Exact(4),
+                unit: StopUnit::Frames,
+            })
+        );
+
+        let value = StopRecord::from_kernel(
+            Stop::ValueLimit {
+                limit: LimitKind::IntegerBits,
+                bound: 64,
+                needed: Needed::AtLeast(65),
+            },
+            "storage.retained_bytes",
+        )
+        .expect("a value limit is a stop");
+        assert_eq!(value.cause, StopCause::ValueLimit);
+        assert_eq!(value.setting, Some("value.integer_bits"));
+        assert_eq!(
+            value.needed,
+            Some(StopNeeded {
+                amount: Needed::AtLeast(65),
+                unit: StopUnit::Bits,
+            })
+        );
+
+        let storage = StopRecord::from_kernel(
+            Stop::Physical(PhysicalStop::WorkspaceLimit {
+                class: StorageClass::Retained,
+                bound: 4096,
+                requested: Needed::Unrepresentable,
+            }),
+            "storage.retained_bytes",
+        )
+        .expect("a workspace limit is a stop");
+        assert_eq!(storage.cause, StopCause::StorageLimit);
+        assert_eq!(storage.setting, Some("storage.retained_bytes"));
+        assert_eq!(storage.bound, Some(4096));
+        assert_eq!(
+            storage.needed,
+            Some(StopNeeded {
+                amount: Needed::Unrepresentable,
+                unit: StopUnit::Bytes,
+            })
+        );
+    }
+
+    #[trace("FSL-FR-255-AC-1")]
+    #[test]
+    fn from_kernel_returns_non_bound_stops_unchanged() {
+        for stop in [
+            Stop::Semantic(SemanticStop::IntegerSpelling),
+            Stop::Physical(PhysicalStop::Allocation { requested_bytes: 8 }),
+            Stop::Physical(PhysicalStop::Capacity {
+                requested: Needed::Unrepresentable,
+            }),
+        ] {
+            assert_eq!(
+                StopRecord::from_kernel(stop.clone(), "storage.retained_bytes"),
+                Err(NotAStop(stop))
+            );
         }
     }
 }
