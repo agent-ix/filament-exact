@@ -220,7 +220,7 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
     #[implements("FR-389-AC-16")]
     pub fn rank_index(&self, node: &N) -> Option<usize> {
         let entry = find_address(&self.addresses, self.address_root, address(node))?;
-        Some(self.rank_of(entry))
+        self.rank_of(entry)
     }
 
     /// The rank index of the table identity equal to `probe`, or `None` when
@@ -370,7 +370,7 @@ fn release_kind(kind: RankReservation) -> RankReservation {
         RankReservation::Entries => RankReservation::ReleaseEntries,
         RankReservation::Addresses => RankReservation::ReleaseAddresses,
         RankReservation::Worklist => RankReservation::ReleaseWorklist,
-        _ => unreachable!("allocation kind"),
+        other => other,
     }
 }
 
@@ -472,85 +472,93 @@ trait Linked {
 }
 
 fn height<T: Linked>(nodes: &[T], index: Index) -> u8 {
-    if index == NONE {
-        0
-    } else {
-        nodes[at(index)].links().height
-    }
+    // `NONE` is past the end of any record list.
+    nodes.get(at(index)).map_or(0, |node| node.links().height)
 }
 
-fn update_height<T: Linked>(nodes: &mut [T], index: Index) {
-    let links = *nodes[at(index)].links();
-    nodes[at(index)].links_mut().height =
-        height(nodes, links.left).max(height(nodes, links.right)) + 1;
+fn links_of<T: Linked>(nodes: &[T], index: Index) -> Option<Links> {
+    nodes.get(at(index)).map(|node| *node.links())
+}
+
+fn links_of_mut<T: Linked>(nodes: &mut [T], index: Index) -> Option<&mut Links> {
+    nodes.get_mut(at(index)).map(Linked::links_mut)
+}
+
+fn update_height<T: Linked>(nodes: &mut [T], index: Index) -> Option<()> {
+    let links = links_of(nodes, index)?;
+    let taller = height(nodes, links.left).max(height(nodes, links.right));
+    links_of_mut(nodes, index)?.height = taller.saturating_add(1);
+    Some(())
 }
 
 /// Rotate the subtree at `top` toward `left` and return its new top.
-fn rotate<T: Linked>(nodes: &mut [T], top: Index, left: bool) -> Index {
-    let links = *nodes[at(top)].links();
+fn rotate<T: Linked>(nodes: &mut [T], top: Index, left: bool) -> Option<Index> {
+    let links = links_of(nodes, top)?;
     let lifted = if left { links.right } else { links.left };
+    let below = links_of(nodes, lifted)?;
     if left {
-        nodes[at(top)].links_mut().right = nodes[at(lifted)].links().left;
-        nodes[at(lifted)].links_mut().left = top;
+        links_of_mut(nodes, top)?.right = below.left;
+        links_of_mut(nodes, lifted)?.left = top;
     } else {
-        nodes[at(top)].links_mut().left = nodes[at(lifted)].links().right;
-        nodes[at(lifted)].links_mut().right = top;
+        links_of_mut(nodes, top)?.left = below.right;
+        links_of_mut(nodes, lifted)?.right = top;
     }
-    update_height(nodes, top);
-    update_height(nodes, lifted);
-    lifted
+    update_height(nodes, top)?;
+    update_height(nodes, lifted)?;
+    Some(lifted)
 }
 
 /// Restore the height balance of the subtree at `index` and return its top.
-fn balance<T: Linked>(nodes: &mut [T], index: Index) -> Index {
-    update_height(nodes, index);
-    let links = *nodes[at(index)].links();
+fn balance<T: Linked>(nodes: &mut [T], index: Index) -> Option<Index> {
+    update_height(nodes, index)?;
+    let links = links_of(nodes, index)?;
     let (low, high) = (height(nodes, links.left), height(nodes, links.right));
-    if low > high + 1 {
-        let inner = *nodes[at(links.left)].links();
+    if low > high.saturating_add(1) {
+        let inner = links_of(nodes, links.left)?;
         if height(nodes, inner.left) < height(nodes, inner.right) {
-            let child = rotate(nodes, links.left, true);
-            nodes[at(index)].links_mut().left = child;
+            let child = rotate(nodes, links.left, true)?;
+            links_of_mut(nodes, index)?.left = child;
         }
         rotate(nodes, index, false)
-    } else if high > low + 1 {
-        let inner = *nodes[at(links.right)].links();
+    } else if high > low.saturating_add(1) {
+        let inner = links_of(nodes, links.right)?;
         if height(nodes, inner.right) < height(nodes, inner.left) {
-            let child = rotate(nodes, links.right, false);
-            nodes[at(index)].links_mut().right = child;
+            let child = rotate(nodes, links.right, false)?;
+            links_of_mut(nodes, index)?.right = child;
         }
         rotate(nodes, index, true)
     } else {
-        index
+        Some(index)
     }
 }
 
 /// Attach the leaf `new` below the last record of `path` and restore balance
 /// up to the root. The tree's height stays within 1.45 log₂ of its size.
+/// `None` when a link names no record.
 #[implements("FR-389-AC-16")]
-fn attach<T: Linked>(nodes: &mut [T], root: &mut Index, path: &Path, new: Index) {
-    *nodes[at(new)].links_mut() = LEAF;
+fn attach<T: Linked>(nodes: &mut [T], root: &mut Index, path: &Path, new: Index) -> Option<()> {
+    *links_of_mut(nodes, new)? = LEAF;
     let Some(&(parent, left)) = path.last() else {
         *root = new;
-        return;
+        return Some(());
     };
     if left {
-        nodes[at(parent)].links_mut().left = new;
+        links_of_mut(nodes, parent)?.left = new;
     } else {
-        nodes[at(parent)].links_mut().right = new;
+        links_of_mut(nodes, parent)?.right = new;
     }
-    for depth in (0..path.len()).rev() {
+    for (depth, &(index, _)) in path.iter().enumerate().rev() {
         work(1);
-        let (index, _) = path[depth];
-        let top = balance(nodes, index);
+        let top = balance(nodes, index)?;
         if top != index {
-            match depth.checked_sub(1).map(|above| path[above]) {
+            match depth.checked_sub(1).and_then(|above| path.get(above)) {
                 None => *root = top,
-                Some((above, true)) => nodes[at(above)].links_mut().left = top,
-                Some((above, false)) => nodes[at(above)].links_mut().right = top,
+                Some(&(above, true)) => links_of_mut(nodes, above)?.left = top,
+                Some(&(above, false)) => links_of_mut(nodes, above)?.right = top,
             }
         }
     }
+    Some(())
 }
 
 /// One sharing address and the entry (or probe result) it maps to.
@@ -573,7 +581,7 @@ fn find_address(records: &[AddressRecord], root: Index, address: usize) -> Optio
     let mut index = root;
     while index != NONE {
         work(1);
-        let record = &records[at(index)];
+        let record = records.get(at(index))?;
         index = match address.cmp(&record.address) {
             Ordering::Equal => return Some(record.value),
             Ordering::Less => record.links.left,
@@ -596,12 +604,13 @@ fn insert_address<E>(
     let mut index = *root;
     while index != NONE {
         work(1);
-        let left = address < records[at(index)].address;
+        let record = records.get(at(index)).ok_or_else(too_many)?;
+        let left = address < record.address;
         path.try_push((index, left)).map_err(|_| too_many())?;
         index = if left {
-            records[at(index)].links.left
+            record.links.left
         } else {
-            records[at(index)].links.right
+            record.links.right
         };
     }
     let new = next_index(records.len()).ok_or_else(too_many)?;
@@ -616,8 +625,7 @@ fn insert_address<E>(
         policy,
         native,
     )?;
-    attach(records, root, &path, new);
-    Ok(())
+    attach(records, root, &path, new).ok_or_else(too_many)
 }
 
 struct Entry<'k, N: ?Sized> {
@@ -761,7 +769,7 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
         while index != NONE {
             checkpoint(policy)?;
             work(1);
-            let entry = &mut table.entries[at(index)];
+            let entry = table.entries.get_mut(at(index)).ok_or_else(too_many)?;
             entry.label = rank;
             rank += 1;
             index = entry.next;
@@ -774,8 +782,16 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
         find_address(&self.addresses, self.address_root, address(node))
     }
 
+    fn entry(&self, index: Index) -> Option<&Entry<'k, N>> {
+        self.entries.get(at(index))
+    }
+
+    fn entry_mut(&mut self, index: Index) -> Option<&mut Entry<'k, N>> {
+        self.entries.get_mut(at(index))
+    }
+
     fn label_of(&self, node: &N) -> Option<u64> {
-        Some(self.entries[at(self.find(node)?)].label)
+        self.entry(self.find(node)?).map(|entry| entry.label)
     }
 
     /// The order of `node` against entry `index`. A nested node of `node` is
@@ -793,7 +809,7 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
             return None;
         }
         work(1);
-        let other = self.entries[at(index)].node;
+        let other = self.entry(index)?.node;
         let package = compare_text(node.package(), other.package(), poll)?;
         if package.is_ne() {
             return Some(package);
@@ -846,8 +862,8 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
     }
 
     /// The entry equal to `node`, or the place it belongs in the order tree.
-    /// `None` when a nested node has no identity in the table, or the path
-    /// outgrows [`MAX_PATH`], which a balanced tree never does.
+    /// `None` when a nested node has no identity in the table, a link names no
+    /// entry, or the path outgrows [`MAX_PATH`], which a balanced tree never does.
     fn search(
         &self,
         node: &N,
@@ -873,7 +889,7 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
                 }
             };
             slot.path.try_push((index, left)).ok()?;
-            let links = self.entries[at(index)].links;
+            let links = self.entry(index)?.links;
             index = if left { links.left } else { links.right };
         }
         Some(Err(slot))
@@ -902,7 +918,9 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
         if let Some(error) = failure {
             return Err(error);
         }
-        let found = found.expect("a node enters the table after its nested nodes");
+        // A node enters the table after its nested nodes, so a search that
+        // cannot finish has outgrown the table's records.
+        let found = found.ok_or_else(too_many)?;
         let slot = match found {
             Ok(entry) => return Ok(entry),
             Err(slot) => slot,
@@ -924,10 +942,10 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
         if slot.previous == NONE {
             self.head = entry;
         } else {
-            self.entries[at(slot.previous)].next = entry;
+            self.entry_mut(slot.previous).ok_or_else(too_many)?.next = entry;
         }
         if slot.next != NONE {
-            self.entries[at(slot.next)].previous = entry;
+            self.entry_mut(slot.next).ok_or_else(too_many)?.previous = entry;
         }
         let mut failure = None;
         let labelled = self.label(entry, &mut || match checkpoint(policy) {
@@ -943,29 +961,29 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
         if labelled.is_none() {
             return Err(too_many());
         }
-        attach(&mut self.entries, &mut self.root, &slot.path, entry);
+        attach(&mut self.entries, &mut self.root, &slot.path, entry).ok_or_else(too_many)?;
         Ok(entry)
     }
 
     /// Give a newly linked entry a label between its neighbours, spreading
     /// the labels of the smallest sparse enclosing range when they touch.
-    /// `None` when the label space is exhausted.
+    /// `None` when the label space is exhausted or a link names no entry.
     #[implements("FR-389-AC-16")]
     fn label(&mut self, entry: Index, poll: &mut impl FnMut() -> bool) -> Option<()> {
-        let previous = self.entries[at(entry)].previous;
-        let next = self.entries[at(entry)].next;
+        let previous = self.entry(entry)?.previous;
+        let next = self.entry(entry)?.next;
         let low = if previous == NONE {
             0
         } else {
-            self.entries[at(previous)].label
+            self.entry(previous)?.label
         };
         let high = if next == NONE {
             LABEL_END
         } else {
-            self.entries[at(next)].label
+            self.entry(next)?.label
         };
         if high - low >= 2 {
-            self.entries[at(entry)].label = low + (high - low) / 2;
+            self.entry_mut(entry)?.label = low + (high - low) / 2;
             return Some(());
         }
         let (mut first, mut last, mut count) = (entry, entry, 1_u64);
@@ -984,8 +1002,8 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
                 if !poll() {
                     return None;
                 }
-                let before = self.entries[at(first)].previous;
-                if before == NONE || self.entries[at(before)].label < start {
+                let before = self.entry(first)?.previous;
+                if before == NONE || self.entry(before)?.label < start {
                     break;
                 }
                 work(1);
@@ -996,8 +1014,8 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
                 if !poll() {
                     return None;
                 }
-                let after = self.entries[at(last)].next;
-                if after == NONE || self.entries[at(after)].label >= end {
+                let after = self.entry(last)?.next;
+                if after == NONE || self.entry(after)?.label >= end {
                     break;
                 }
                 work(1);
@@ -1006,19 +1024,19 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
             }
             let span = end - start;
             if u128::from(count) <= density >> 32 && count <= span {
-                let spacing = span / count;
+                let spacing = span.checked_div(count)?;
                 let (mut index, mut label) = (first, start);
                 loop {
                     if !poll() {
                         return None;
                     }
                     work(1);
-                    self.entries[at(index)].label = label;
+                    self.entry_mut(index)?.label = label;
                     if index == last {
                         return Some(());
                     }
                     label += spacing;
-                    index = self.entries[at(index)].next;
+                    index = self.entry(index)?.next;
                 }
             }
         }
@@ -1060,7 +1078,7 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
                         None => find_address(&local, local_root, address(child))
                             .filter(|entry| *entry != NONE)?,
                     };
-                    Some(self.entries[at(entry)].label)
+                    self.entry(entry).map(|entry| entry.label)
                 };
                 let mut failure = None;
                 let found = self.search(node, &resolve, &mut || match checkpoint(policy) {
@@ -1114,24 +1132,24 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
         policy: &mut impl FnMut(RankRequest) -> Result<(), E>,
         native: &mut impl FnMut(usize) -> bool,
     ) -> Result<Option<usize>, RankError<E>> {
-        Ok(self
-            .probe(
-                probe,
-                &mut |request| match request.kind {
-                    RankReservation::Poll
-                    | RankReservation::ReleaseEntries
-                    | RankReservation::ReleaseAddresses
-                    | RankReservation::ReleaseWorklist => Ok(()),
-                    _ => policy(request),
-                },
-                native,
-            )?
-            .map(|entry| self.rank_of(entry)))
+        self.probe(
+            probe,
+            &mut |request| match request.kind {
+                RankReservation::Poll
+                | RankReservation::ReleaseEntries
+                | RankReservation::ReleaseAddresses
+                | RankReservation::ReleaseWorklist => Ok(()),
+                _ => policy(request),
+            },
+            native,
+        )?
+        .map(|entry| self.rank_of(entry).ok_or_else(too_many))
+        .transpose()
     }
 
-    fn rank_of(&self, entry: Index) -> usize {
+    fn rank_of(&self, entry: Index) -> Option<usize> {
         // Ranks are below `MAX_NODES`, so they fit `usize` on every target.
-        self.entries[at(entry)].label as usize
+        self.entry(entry).map(|entry| entry.label as usize)
     }
 }
 
@@ -1150,39 +1168,52 @@ impl<'a> RankStorage<'a> {
     }
     fn apply(&mut self, request: RankRequest) -> Result<(), crate::Stop> {
         self.bounds.poll()?;
-        let (index, release) = match request.kind {
-            RankReservation::Entries => (0, false),
-            RankReservation::Addresses => (1, false),
-            RankReservation::Worklist => (2, false),
-            RankReservation::ReleaseEntries => (0, true),
-            RankReservation::ReleaseAddresses => (1, true),
-            RankReservation::ReleaseWorklist => (2, true),
+        let [entries, addresses, worklist] = &mut self.leases;
+        let (held, release) = match request.kind {
+            RankReservation::Entries => (entries, false),
+            RankReservation::Addresses => (addresses, false),
+            RankReservation::Worklist => (worklist, false),
+            RankReservation::ReleaseEntries => (entries, true),
+            RankReservation::ReleaseAddresses => (addresses, true),
+            RankReservation::ReleaseWorklist => (worklist, true),
             RankReservation::Poll => return Ok(()),
         };
         let bytes = crate::length_amount(request.bytes);
         if release {
-            let lease = self.leases[index]
-                .as_mut()
-                .expect("released rank block was admitted");
-            return lease.resize(lease.bytes() - bytes);
+            // A block is released only after it was admitted.
+            let Some(lease) = held.as_mut() else {
+                return Ok(());
+            };
+            return lease.resize(lease.bytes().saturating_sub(bytes));
         }
         let next = self.storage.reserve(bytes)?;
-        match self.leases[index].as_mut() {
-            Some(existing) => existing.merge(next).expect("same rank owner"),
-            None => self.leases[index] = Some(next),
+        match held.as_mut() {
+            Some(existing) => join(existing, next)?,
+            None => *held = Some(next),
         }
         Ok(())
     }
-    fn retained(&mut self) -> Option<crate::StorageLease> {
-        let mut entries = self.leases[0].take();
-        if let Some(addresses) = self.leases[1].take() {
-            match entries.as_mut() {
-                Some(existing) => existing.merge(addresses).expect("same rank owner"),
-                None => entries = Some(addresses),
+    fn retained(&mut self) -> Result<Option<crate::StorageLease>, crate::Stop> {
+        let [entries, addresses, _] = &mut self.leases;
+        let mut retained = entries.take();
+        if let Some(addresses) = addresses.take() {
+            match retained.as_mut() {
+                Some(existing) => join(existing, addresses)?,
+                None => retained = Some(addresses),
             }
         }
-        entries
+        Ok(retained)
     }
+}
+
+/// Merge two leases of one owner. `merge` refuses only another owner or a
+/// byte total past `u64`, neither of which one rank table's leases reach.
+fn join(held: &mut crate::StorageLease, next: crate::StorageLease) -> Result<(), crate::Stop> {
+    held.merge(next).map_err(|_| {
+        crate::Stop::Physical(crate::PhysicalStop::Capacity {
+            requested: crate::Needed::Unrepresentable,
+        })
+    })
 }
 
 fn rank_stop(error: RankError<crate::Stop>) -> crate::Stop {
@@ -1227,7 +1258,7 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
         )
         .map_err(rank_stop)?;
         bounds.poll()?;
-        result._storage = owner.retained();
+        result._storage = owner.retained()?;
         Ok(result)
     }
     /// Find the dense rank of an independently built probe, with temporary traversal storage.
@@ -1244,7 +1275,10 @@ impl<'k, N: RankedNode + ?Sized> NodeRankTable<'k, N> {
             .probe(probe, &mut |request| owner.apply(request), &mut |_| true)
             .map_err(rank_stop)?;
         bounds.poll()?;
-        Ok(index.map(|entry| self.rank_of(entry)))
+        index
+            .map(|entry| self.rank_of(entry).ok_or_else(too_many))
+            .transpose()
+            .map_err(rank_stop)
     }
 }
 
