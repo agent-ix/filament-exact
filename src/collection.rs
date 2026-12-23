@@ -1227,20 +1227,13 @@ fn coalesce_funded<E>(
     // stable, so the first source occurrence owns each group's retained value.
     let order =
         funding.sorted_indices::<Failure<E>>(occurrences.len(), |left, right, funding| {
-            if let Some(order) =
-                compare_membership_keys_funded(&occurrences[left], &occurrences[right], funding)?
-            {
-                return Ok(order);
-            }
-            // A pair the membership relation itself faults on reports that
-            // fault; only a pair it accepts is left without a key.
-            member_equal_funded(&occurrences[right], &occurrences[left], bounds, funding)?;
-            Err(
-                Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
-                    cause: CheckedInvariantCause::CanonicalKeyUnavailable,
-                }))
-                .into(),
-            )
+            compare_membership_keys_funded(&occurrences[left], &occurrences[right], funding)?
+                .ok_or_else(|| {
+                    Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
+                        cause: CheckedInvariantCause::CanonicalKeyUnavailable,
+                    }))
+                    .into()
+                })
         })?;
     let _groups_lease = funding.workspace(occurrences.len(), core::mem::size_of::<usize>())?;
     let mut counts = funding.vector(crate::ValueRetention::Temporary, occurrences.len())?;

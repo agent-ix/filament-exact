@@ -86,9 +86,7 @@ fn bounded() -> ValueLimits {
     ValueLimits {
         integer_bits: 100_000,
         decimal_digits: 100_000,
-        // Admits every scale distance two `u32` scales can produce, so the
-        // owner is compared on arithmetic and not on this bound.
-        scale_expansion: 2 * u64::from(u32::MAX),
+        scale_expansion: 4096,
         text_input_bytes: u64::MAX,
         text_scalars: u64::MAX,
         normalized_scalars: u64::MAX,
@@ -227,38 +225,6 @@ fn operations(a: (i128, u32), b: (i128, u32)) -> [NativeDecimalOperation; 6] {
         NativeDecimalOperation::Negate(x),
         NativeDecimalOperation::Round(x),
     ]
-}
-
-#[test]
-#[trace("FR-359-AC-1")]
-fn the_owner_refuses_a_scale_distance_above_the_limit() {
-    let zero = owner_decimal((0, 0));
-    let tiny = owner_decimal((1, u32::MAX));
-    let ty = NativeDecimalType {
-        lower: 0,
-        upper: 100,
-        min_scale: 0,
-        max_scale: 0,
-        rounding: RoundingMode::Exact,
-    };
-    let limits = ValueLimits {
-        scale_expansion: 4096,
-        ..bounded()
-    };
-    let outcome = evaluate_decimal(
-        DecimalOperation::Multiply(&zero, &tiny),
-        &ty.to_decimal_type_fixture(),
-        &Bounds::new(limits, crate::Cancel::new()),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-    );
-    assert_eq!(
-        outcome,
-        Outcome::Stopped(crate::Stop::ValueLimit {
-            limit: crate::bounds::LimitKind::ScaleExpansion,
-            bound: 4096,
-            needed: crate::Needed::Exact(u64::from(u32::MAX)),
-        })
-    );
 }
 
 #[test]

@@ -134,8 +134,6 @@ What the Verus proof decides for each timeout row (for IR-1562). "Numeric path" 
 
 The common set is what every one of these harnesses checks and no Verus theorem states: the NaN result (its sign, quietness and payload) and the `invalid` flag; the result and flags for the operands outside the row's numeric path (an infinite operand; a zero operand of Divide, SquareRoot or Multiply, with `divide_by_zero` for a zero divisor; a negative operand of SquareRoot); that no spelling other than `Exact` refuses; the provenance; the result-unit charge and the order of charges; and the composition inside `arithmetic`, that is, that the bits and flags `round` returns for the planner's intermediate are the ones the operation returns. The strict refusal is that `Exact` refuses exactly when the result is inexact and returns the refusal the owner returns. For the four `Exact` rows that refusal is the property the harness tests: the proof decides only when `round` raises `inexact` for the intermediate, not that `arithmetic` refuses on it.
 
-Bounded execution (QSL-4936 R9): the TC-953 evidence record was retired with the accounting contract, so no verdict or table row above is current. AC-11, AC-12, AC-13, AC-15 and AC-16 are open proof obligations and their record checks are ignored.
-
 ## Dependencies
 
 - `src/ieee.rs` (`evaluate_ieee`, `compare_ieee`) owns IEEE arithmetic, flags and charges and is the oracle of the host differential. FR-394 owns bitwise negation. FR-384 is the native-width and host-availability precedent; FR-402 and FR-403 are the sibling Decimal carrier and operations and the precedent for the evidence structure.

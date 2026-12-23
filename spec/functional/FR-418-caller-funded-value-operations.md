@@ -78,7 +78,7 @@ Entry cancellation is polled before bounded computation. Independently establish
 | Rational arithmetic | Operand parts and occurrences, zero divisor, raw arithmetic and normalization workspace, reduced result parts, declared target, publication. |
 | Division and modulus | Operand bits and occurrences, zero divisor, quotient/remainder workspace, exposed member and declared target, result size and publication. |
 | Power | Operand bits, trivial base or zero exponent, decisive bit bracket, bounded direct power workspace when the bracket straddles the limit, actual result. |
-| Decimal arithmetic | Operand coefficient bits/digits, zero divisor, alignment and scale expansion, the distance between the result scale and the target scale of a sum, difference, product, negation or conversion (bounded by scale expansion, also for a zero coefficient), raw workspace, placement and declared domain, retained-lift lower bounds and actual result dimensions. |
+| Decimal arithmetic | Operand coefficient bits/digits, zero divisor, alignment and scale expansion, raw workspace, placement and declared domain, retained-lift lower bounds and actual result dimensions. |
 | Decimal placement | Value parts and occurrences, maximum-scale expansion, placement and rounding, declared domain, retained-lift lower bounds and actual result dimensions. |
 | Byte comparison | Each operand's length in order, then each compared byte and the final length comparison. |
 | Text | Input bytes and occurrences on each operand, decoded scalars, declared length when known, normalization workspace and each normalized scalar, retention. |

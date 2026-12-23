@@ -775,9 +775,9 @@ const ALLOWED_CALLEES: [&str; 19] = [
     "Some",
     "len",
     "new",
-    "poll",
-    "check",
-    "admit",
+    "size",
+    "results",
+    "charge",
     "length_amount",
     "from_stop",
     "holds",
@@ -1350,20 +1350,6 @@ fn scanner_rejects_each_seeded_violation() {
 
 // ---- AC-6 .. AC-9: the evidence record ----
 
-/// FR-404-AC-7: with no verified record of the normalization, no normalizing
-/// profile is reported supported on the proof path.
-#[test]
-#[trace("TC-952", "FR-404-AC-7")]
-fn normalizing_profiles_are_unsupported_without_a_verified_record() {
-    for profile in TextProfile::ALL {
-        assert_eq!(
-            NativeText::proof_path_supports(profile),
-            profile.normalization().is_none(),
-            "{profile:?}"
-        );
-    }
-}
-
 struct Row {
     operation: String,
     cells: Vec<String>,
@@ -1405,7 +1391,6 @@ fn probe(rows: &[Row], capacity: usize) -> &Row {
 
 #[test]
 #[trace("TC-952", "FR-404-AC-6", "FR-404-AC-8")]
-#[ignore = "QSL-4936 R9: native text proof records were retired with the accounting contract; proofs not rerun"]
 fn probe_records_are_executed_and_choose_the_capacity() {
     let rows = evidence_rows();
     assert!(rows
@@ -1456,7 +1441,6 @@ fn probe_records_are_executed_and_choose_the_capacity() {
 /// VERIFIED within 16 GiB.
 #[test]
 #[trace("TC-952", "FR-404-AC-7", "FR-404-AC-9")]
-#[ignore = "QSL-4936 R9: native text proof records were retired with the accounting contract; proofs not rerun"]
 fn normalizing_profiles_are_supported_only_on_a_verified_record() {
     const PREFIX: &str = "FR-401 normalization at the chosen C (";
     let harnesses = std::fs::read_to_string(concat!(

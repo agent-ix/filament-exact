@@ -40,9 +40,9 @@ The kernel SHALL preserve exact values supplied by `from_big`, primitive constru
 
 The kernel SHALL preserve zero, sign, magnitude bits, conversions, every existing public integer operation, numeric equality and order, canonical Display and the existing mathematical Debug value independently of storage and materialization state.
 
-When two Integers have the same mathematical value, the kernel SHALL feed the same hash input to a given hasher whatever representation holds them. Hashing SHALL read the sign and magnitude limbs in place, without allocating and without materializing a BigInt.
+When two Integers have the same mathematical value, the kernel SHALL produce the same hash input behavior as their existing BigInt representation.
 
-Hash values are not a cross-version or cross-target persistence format. The requirement above introduces no serialized hash identity, and the hash input need not equal that of a BigInt of the same value.
+Hash values are not a cross-version or cross-target persistence format. The requirement above preserves the current BigInt hashing behavior for the same hasher and target; it does not introduce a new serialized hash identity.
 
 Public bounded Add/Subtract/Multiply/Negate preserve mathematical values and domain refusal, checking actual semantic operands and results and admitting workspace under FR-362 and FR-359.
 
@@ -60,7 +60,7 @@ The kernel SHALL preserve `Integer`'s existing Send/Sync, clone, default, drop a
 
 For each of `Small64` and `Small128`, `as_big` SHALL lazily initialize and return a borrow of a retained immutable BigInt image; for `Large`, it SHALL borrow the stored BigInt. Each inline borrow SHALL remain valid for the borrow lifetime tied to `&self`. The cache SHALL use a safe no_std-compatible race-initialization mechanism with alloc support and no local unsafe code. Its initializer SHALL construct a candidate only from that variant’s immutable numeric payload. Concurrent initializers MAY construct multiple candidates; exactly one SHALL be retained, every losing candidate SHALL be dropped, and every successful caller SHALL observe the retained winner. Initialization SHALL not re-enter cache-dependent Integer methods.
 
-For the bounded Decimal membership operation in [FR-372](./FR-372-fallible-bounded-decimal-membership.md), the kernel SHALL traverse an inline value's fixed-width unsigned-magnitude limbs without initializing or changing its private BigInt cache, including when that cache is empty. The Large representation borrows its retained magnitude limbs through the maintained dependency iterator. This stream policy does not change the public `as_big` or Debug materialization behavior above; the helper retains FR-372's one fallible scratch request.
+For the bounded Decimal membership operation in [FR-372](./FR-372-fallible-bounded-decimal-membership.md), the kernel SHALL traverse an inline value's fixed-width unsigned-magnitude limbs without initializing or changing its private BigInt cache, including when that cache is empty. The Large representation borrows its retained magnitude limbs through the maintained dependency iterator. This stream policy does not change the public `as_big`, Hash or Debug materialization behavior above; the helper retains FR-372's one fallible scratch request.
 
 If concurrent callers construct materialization candidates, then the kernel SHALL retain exactly one immutable winner and release every losing candidate.
 
