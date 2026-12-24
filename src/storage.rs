@@ -151,6 +151,9 @@ impl<T> StorageBox<T> {
         }))
     }
 
+    pub(crate) fn ptr_eq(a: &Self, b: &Self) -> bool {
+        triomphe::Arc::ptr_eq(&a.0, &b.0)
+    }
     pub(crate) fn get_mut(value: &mut Self) -> Option<&mut T> {
         triomphe::Arc::get_mut(&mut value.0).map(|inner| &mut inner.value)
     }

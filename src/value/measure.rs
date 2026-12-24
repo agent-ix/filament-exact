@@ -293,6 +293,80 @@ impl ValueType {
     }
 }
 
+/// Which inner descriptors of `declared` the child value `child` holds in the
+/// same shared allocation: the payload of an option, the element of a
+/// collection, or the key and the values of a map. An equal descriptor built
+/// separately, or a more specific one, is a different allocation.
+#[implements("FR-418-AC-32")]
+fn carried_by(declared: &ValueType, child: &Value) -> [bool; 2] {
+    match (declared, child) {
+        (ValueType::Option(link), Value::Option(child)) => {
+            [link.payload().shares_link(&child.payload_type), false]
+        }
+        (ValueType::Collection(link), Value::Collection(child)) => [
+            link.element()
+                .shares_link(child.collection_type().element()),
+            false,
+        ],
+        (ValueType::Map(link), Value::Map(child)) => [
+            link.key().shares_link(child.map_type().key()),
+            link.values().shares_link(child.map_type().values()),
+        ],
+        _ => [false, false],
+    }
+}
+
+/// The inner descriptors carried by at least one of two children.
+fn either([a, b]: [bool; 2], [c, d]: [bool; 2]) -> [bool; 2] {
+    [a || c, b || d]
+}
+
+impl ValueType {
+    /// Whether two descriptors are handles to one shared link allocation. A
+    /// descriptor with no shared link is never the same allocation as another.
+    #[implements("FR-418-AC-32")]
+    fn shares_link(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Option(a), Self::Option(b)) => crate::StorageBox::ptr_eq(a, b),
+            (Self::Collection(a), Self::Collection(b)) => crate::StorageBox::ptr_eq(a, b),
+            (Self::Map(a), Self::Map(b)) => crate::StorageBox::ptr_eq(a, b),
+            (Self::CarriedQuantity(a), Self::CarriedQuantity(b)) => {
+                crate::StorageBox::ptr_eq(a, b)
+            }
+            (Self::BoundedQuantity(a), Self::BoundedQuantity(b)) => {
+                crate::StorageBox::ptr_eq(a, b)
+            }
+            _ => false,
+        }
+    }
+
+    /// The measure an aggregate adds for a declared descriptor it holds. The
+    /// bytes below an inner descriptor that a child value holds in the same
+    /// allocation are already in that child's measure and are left out; every
+    /// limited quantity of the whole descriptor is kept.
+    #[implements("FR-418-AC-32")]
+    fn held_measure<E>(
+        &self,
+        carried: [bool; 2],
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Measure, OperationError<E>> {
+        let mut measure = self.graph_measure(funding)?;
+        let inner = match self {
+            Self::Option(link) => [Some(link.payload()), None],
+            Self::Collection(link) => [Some(link.element()), None],
+            Self::Map(link) => [Some(link.key()), Some(link.values())],
+            _ => [None, None],
+        };
+        for (inner, carried) in inner.into_iter().zip(carried) {
+            if let (Some(inner), true) = (inner, carried) {
+                let bytes = inner.graph_measure(funding)?.bytes;
+                measure.bytes = measure.bytes.saturating_sub(bytes);
+            }
+        }
+        Ok(measure)
+    }
+}
+
 impl MapType {
     /// The measure of the key and value descriptors a map link holds.
     #[implements("FR-418-AC-24")]
@@ -407,7 +481,8 @@ impl OptionValue {
         let mut measure = Measure::default();
         measure.add_bytes(retained_value_arc_bytes::<OptionValue>());
         measure.add_bytes(occ.retained_bytes());
-        measure.absorb(&payload_type.graph_measure(funding)?);
+        let carried = payload.map_or([false, false], |payload| carried_by(payload_type, payload));
+        measure.absorb(&payload_type.held_measure(carried, funding)?);
         if let Some(payload) = payload {
             measure.absorb(&payload.measure_funded(funding)?);
         }
@@ -473,10 +548,14 @@ impl CollectionValue {
         measure.add_bytes(retained_value_arc_bytes::<CollectionValue>());
         measure.add_bytes(retained_capacity_bytes::<Value>(capacity));
         measure.add_bytes(occ.retained_bytes());
-        measure.absorb(&collection_type.element().graph_measure(funding)?);
+        let element = collection_type.element();
+        let mut carried = [false, false];
         for value in elements {
+            funding.poll()?;
+            carried = either(carried, carried_by(element, value));
             measure.absorb(&value.measure_funded(funding)?);
         }
+        measure.absorb(&element.held_measure(carried, funding)?);
         Ok(measure)
     }
 }
@@ -494,12 +573,17 @@ impl MapValue {
         measure.add_bytes(retained_value_arc_bytes::<MapValue>());
         measure.add_bytes(retained_capacity_bytes::<(Value, Value)>(capacity));
         measure.add_bytes(occ.retained_bytes());
-        measure.absorb(&map_type.key().graph_measure(funding)?);
-        measure.absorb(&map_type.values().graph_measure(funding)?);
+        let mut keys = [false, false];
+        let mut values = [false, false];
         for (key, value) in entries {
+            funding.poll()?;
+            keys = either(keys, carried_by(map_type.key(), key));
+            values = either(values, carried_by(map_type.values(), value));
             measure.absorb(&key.measure_funded(funding)?);
             measure.absorb(&value.measure_funded(funding)?);
         }
+        measure.absorb(&map_type.key().held_measure(keys, funding)?);
+        measure.absorb(&map_type.values().held_measure(values, funding)?);
         Ok(measure)
     }
 }

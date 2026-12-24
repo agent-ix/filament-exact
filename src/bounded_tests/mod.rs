@@ -2,6 +2,7 @@
 mod cancellation;
 mod edges;
 mod kernel;
+mod retention;
 
 use crate::{StorageBudget, StorageClass, ValueLimits};
 
