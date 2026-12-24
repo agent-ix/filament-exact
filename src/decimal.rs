@@ -1027,11 +1027,12 @@ impl Plan<'_> {
                 denominator: (divisor, down),
                 scale,
             } => {
-                // A divisor of magnitude one leaves the quotient `±c × 10^up`,
-                // which stays factored as `±c` at scale `T - up` so that
-                // retention sizes it before `10^up` exists.
+                // A divisor of magnitude one leaves the quotient `±c × 10^up`.
+                // Past the native carriers' 38 places it stays factored as `±c`
+                // at scale `T - up`, so retention sizes it before `10^up` exists.
                 let factored = u32::try_from(up)
                     .ok()
+                    .filter(|up| *up > 38)
                     .and_then(|up| scale.checked_sub(up))
                     .filter(|_| down == 0 && divisor.magnitude_bits() == 1 && !divisor.is_zero());
                 if let Some(scale) = factored {
@@ -1181,13 +1182,21 @@ fn admit_retention<E>(
         bounds.check(LimitKind::DecimalDigits, 1)?;
     } else {
         let bits = placed.coefficient.magnitude_bits();
+        let bound = u128::from(bounds.limits().integer_bits);
+        let lower = u128::from(bits) + 3 * u128::from(lift);
         if lift == 0 {
             bounds.check(LimitKind::IntegerBits, bits)?;
-        } else if u128::from(bits) + 4 * u128::from(lift)
-            > u128::from(bounds.limits().integer_bits)
-        {
-            // `10 < 2^4`, so below that ceiling the value always fits. Above
-            // it, size `c × 10^k` exactly without forming the power.
+        } else if lower > bound {
+            bounds.check_needed(
+                LimitKind::IntegerBits,
+                match u64::try_from(lower) {
+                    Ok(bits) => crate::Needed::AtLeast(bits),
+                    Err(_) => crate::Needed::Unrepresentable,
+                },
+            )?;
+        } else if u128::from(bits) + 4 * u128::from(lift) > bound {
+            // `2^3 < 10 < 2^4`: between these two the size is not yet known.
+            // Size `c × 10^k` exactly without forming the power.
             let shift = funding.integer_units(lift)?;
             let exact = Integer::power_product_bits_funded(
                 &placed.coefficient,

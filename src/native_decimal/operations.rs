@@ -990,7 +990,8 @@ pub(super) fn evaluate(
         Settled::OutOfDomain { .. } => Err(NativeStop::OutOfDomain),
         Settled::Completed(result, retain) => {
             bounds.check(LimitKind::ScaleExpansion, u64::from(retain.lift))?;
-            if retain.coefficient != 0 {
+            // With no lift the size is exact, and the admission below checks it.
+            if retain.coefficient != 0 && retain.lift != 0 {
                 let lower = bits_of(retain.coefficient.unsigned_abs()) + 3 * u64::from(retain.lift);
                 bounds.check_needed(LimitKind::IntegerBits, crate::Needed::AtLeast(lower))?;
             }
