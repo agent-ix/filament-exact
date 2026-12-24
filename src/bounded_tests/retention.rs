@@ -3,7 +3,7 @@
 //! retention expands before it refuses.
 
 use crate as filament_exact;
-use alloc::{vec, vec::Vec};
+use alloc::vec;
 use filament_exact::{
     evaluate_decimal, form_collection, from_admitted_map, Bounds, Cancel, CollectionKind,
     CollectionType, Decimal, DecimalOperation, DecimalType, Integer, LimitKind, MapType, Needed,
