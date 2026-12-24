@@ -330,12 +330,8 @@ impl ValueType {
             (Self::Option(a), Self::Option(b)) => crate::StorageBox::ptr_eq(a, b),
             (Self::Collection(a), Self::Collection(b)) => crate::StorageBox::ptr_eq(a, b),
             (Self::Map(a), Self::Map(b)) => crate::StorageBox::ptr_eq(a, b),
-            (Self::CarriedQuantity(a), Self::CarriedQuantity(b)) => {
-                crate::StorageBox::ptr_eq(a, b)
-            }
-            (Self::BoundedQuantity(a), Self::BoundedQuantity(b)) => {
-                crate::StorageBox::ptr_eq(a, b)
-            }
+            (Self::CarriedQuantity(a), Self::CarriedQuantity(b)) => crate::StorageBox::ptr_eq(a, b),
+            (Self::BoundedQuantity(a), Self::BoundedQuantity(b)) => crate::StorageBox::ptr_eq(a, b),
             _ => false,
         }
     }
