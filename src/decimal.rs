@@ -944,10 +944,11 @@ enum Plan<'a> {
         right: Shifted<'a>,
         scale: u64,
     },
-    /// `N/D` already in units of `10^-T`.
+    /// `N/D` already in units of `10^-T`, where `scale` is `T`.
     Divide {
         numerator: Shifted<'a>,
         denominator: Shifted<'a>,
+        scale: u32,
     },
     /// Negation or conversion of one coefficient at `scale`.
     Unary {
@@ -991,6 +992,7 @@ impl<'a> Plan<'a> {
             Self::Divide {
                 numerator,
                 denominator,
+                ..
             } => expanded([*numerator, *denominator]),
         }
     }
@@ -1021,14 +1023,39 @@ impl Plan<'_> {
                 Intermediate::Scaled { value, scale }
             }
             Self::Divide {
-                numerator,
-                denominator,
+                numerator: (dividend, up),
+                denominator: (divisor, down),
+                scale,
             } => {
-                let n = expand_one_funded(numerator, funding)?;
-                let d = expand_one_funded(denominator, funding)?;
-                Intermediate::Quotient(Rational::normalize_funded(&n, &d, funding)?.map_err(
-                    |_| Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)),
-                )?)
+                // A divisor of magnitude one leaves the quotient `±c × 10^up`.
+                // Past the native carriers' 38 places it stays factored as `±c`
+                // at scale `T - up`, so retention sizes it before `10^up` exists.
+                let factored = u32::try_from(up)
+                    .ok()
+                    .filter(|up| *up > 38)
+                    .and_then(|up| scale.checked_sub(up))
+                    .filter(|_| down == 0 && divisor.magnitude_bits() == 1 && !divisor.is_zero());
+                if let Some(scale) = factored {
+                    let value = if divisor.is_negative() {
+                        negate_coefficient(dividend, funding)?
+                    } else {
+                        funding.copy_integer(dividend)?
+                    };
+                    Intermediate::Scaled {
+                        value,
+                        scale: u64::from(scale),
+                    }
+                } else {
+                    let n = expand_one_funded((dividend, up), funding)?;
+                    let d = expand_one_funded((divisor, down), funding)?;
+                    Intermediate::Quotient(Rational::normalize_funded(&n, &d, funding)?.map_err(
+                        |_| {
+                            Stop::Semantic(crate::SemanticStop::Undefined(
+                                Undefined::DivisionByZero,
+                            ))
+                        },
+                    )?)
+                }
             }
             Self::Unary {
                 negate,
@@ -1046,7 +1073,7 @@ impl Plan<'_> {
     }
 }
 
-fn plan(operation: DecimalOperation<'_>, target_scale: u64) -> Plan<'_> {
+fn plan(operation: DecimalOperation<'_>, target_scale: u32) -> Plan<'_> {
     let parts = retained_parts;
     match operation {
         DecimalOperation::Add(a, b) | DecimalOperation::Subtract(a, b) => {
@@ -1076,10 +1103,11 @@ fn plan(operation: DecimalOperation<'_>, target_scale: u64) -> Plan<'_> {
         DecimalOperation::Divide(a, b) => {
             // N = ca × 10^max(0, T + sb - sa), D = cb × 10^max(0, sa - sb - T).
             let ((ca, sa), (cb, sb)) = (parts(a), parts(b));
-            let up = target_scale + sb;
+            let up = u64::from(target_scale) + sb;
             Plan::Divide {
                 numerator: (ca, up.saturating_sub(sa)),
                 denominator: (cb, sa.saturating_sub(up)),
+                scale: target_scale,
             }
         }
         DecimalOperation::Negate(a) | DecimalOperation::Round(a) => {
@@ -1140,7 +1168,7 @@ fn admit_plan(plan: &Plan<'_>, target: &DecimalType, bounds: &Bounds) -> Result<
     Ok(())
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-19")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-19", "FR-418-AC-33")]
 fn admit_retention<E>(
     placed: &Coefficient,
     target: &DecimalType,
@@ -1153,14 +1181,34 @@ fn admit_retention<E>(
         bounds.check(LimitKind::IntegerBits, 1)?;
         bounds.check(LimitKind::DecimalDigits, 1)?;
     } else {
-        let lower = u128::from(placed.coefficient.magnitude_bits()) + 3 * u128::from(lift);
-        if lower > u128::from(bounds.limits().integer_bits) {
+        let bits = placed.coefficient.magnitude_bits();
+        let bound = u128::from(bounds.limits().integer_bits);
+        let lower = u128::from(bits) + 3 * u128::from(lift);
+        if lift == 0 {
+            bounds.check(LimitKind::IntegerBits, bits)?;
+        } else if lower > bound {
             bounds.check_needed(
                 LimitKind::IntegerBits,
                 match u64::try_from(lower) {
                     Ok(bits) => crate::Needed::AtLeast(bits),
                     Err(_) => crate::Needed::Unrepresentable,
                 },
+            )?;
+        } else if u128::from(bits) + 4 * u128::from(lift) > bound {
+            // `2^3 < 10 < 2^4`: between these two the size is not yet known.
+            // Size `c × 10^k` exactly without forming the power.
+            let shift = funding.integer_units(lift)?;
+            let exact = Integer::power_product_bits_funded(
+                &placed.coefficient,
+                &Integer::from(10_i64),
+                &shift,
+                funding,
+            )?;
+            bounds.check_needed(
+                LimitKind::IntegerBits,
+                exact
+                    .to_u64()
+                    .map_or(crate::Needed::Unrepresentable, crate::Needed::Exact),
             )?;
         }
         let digits =
@@ -1179,7 +1227,7 @@ fn evaluate<E>(
 ) -> Result<DecimalResult, crate::scalar_funding::Failure<E>> {
     admit_operands(operation, bounds, funding)?;
     reject_zero_divisor(operation)?;
-    let plan = plan(operation, u64::from(target.max_scale()));
+    let plan = plan(operation, target.max_scale());
     admit_plan(&plan, target, bounds)?;
     let intermediate = plan.intermediate_funded(funding)?;
     let placed = match in_target_units_funded(&intermediate, target.max_scale(), funding)? {
@@ -1741,13 +1789,13 @@ fn reduce_scale_funded<E>(
     }
 }
 
-#[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-33")]
 fn expand_one_funded<E>(
     (coefficient, shift): Shifted<'_>,
     funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Integer, crate::OperationError<E>> {
     funding.poll()?;
-    if shift == 0 {
+    if shift == 0 || coefficient.is_zero() {
         funding.copy_integer(coefficient)
     } else {
         let power = funding.power(&Integer::from(10_i64), shift)?;
