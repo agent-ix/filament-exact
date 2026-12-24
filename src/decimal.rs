@@ -519,7 +519,9 @@ impl DecimalLoss {
     /// Copy the loss record under the caller's bounds and live storage.
     ///
     /// Every integer is admitted against the integer-bits bound before it is
-    /// copied, and the copy retains its own storage lease.
+    /// copied, and the copy retains its own storage lease. A copy builds no
+    /// power of ten, so the denominator's scale exponents meet the
+    /// scale-expansion bound only where the denominator is read.
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-25")]
     pub fn checked_copy(
         &self,
@@ -536,10 +538,6 @@ impl DecimalLoss {
                 ] {
                     bounds.check(LimitKind::IntegerBits, integer.magnitude_bits())?;
                 }
-                bounds.check(
-                    LimitKind::ScaleExpansion,
-                    self.exact.twos.max(self.exact.fives),
-                )?;
                 let numerator = funding.copy_integer(&self.exact.numerator)?;
                 let cofactor = funding.copy_integer(&self.exact.cofactor)?;
                 let coefficient = funding.copy_integer(self.rounded.coefficient())?;
@@ -2286,6 +2284,29 @@ mod tests {
             loss.checked_copy(&bounds_with(widest - 1, u64::MAX), &storage(1 << 20)),
             Err(crate::Stop::ValueLimit {
                 limit: LimitKind::IntegerBits,
+                ..
+            })
+        ));
+    }
+
+    /// Copying a loss whose denominator needs more scale places than the
+    /// bound succeeds: the copy expands nothing. Reading that denominator
+    /// from the copy still stops on the scale bound.
+    #[test]
+    #[trace("TC-909", "FR-418-AC-25")]
+    fn loss_copy_expands_no_scale() {
+        let loss = DecimalLoss::from_factored(
+            (Integer::one(), Integer::one()),
+            (3, 4),
+            DecimalRepresentation::new(Integer::one(), 0),
+            RoundingMode::TowardZero,
+        );
+        let bounds = bounds_with(u64::MAX, 2);
+        let copy = loss.checked_copy(&bounds, &storage(1 << 20)).unwrap();
+        assert!(matches!(
+            copy.exact_denominator(&bounds, &storage(1 << 20)),
+            Err(crate::Stop::ValueLimit {
+                limit: LimitKind::ScaleExpansion,
                 ..
             })
         ));
