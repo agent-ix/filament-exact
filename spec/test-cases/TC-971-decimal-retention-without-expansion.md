@@ -8,6 +8,11 @@ relationships:
 ---
 # TC-971: Decimal retention stops are sized exactly without materializing the coefficient
 
+## Description
+
+Verify that decimal retention never expands a zero coefficient and raises its
+size stops without materializing a lifted coefficient.
+
 ## Test Procedure
 
 1. Place a zero coefficient into a type at scale 4294967295 by evaluation and by
