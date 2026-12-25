@@ -429,9 +429,10 @@ impl EffectiveId {
     {
         let originals = originals.into_iter();
         let total = originals.len();
-        let mut chain = Vec::new();
-        // Covers the capacity of `chain` and its shared owner.
+        // Covers the capacity of `chain` and its shared owner. Declared first so
+        // that an early return frees the buffer before releasing it.
         let mut held = None;
+        let mut chain = Vec::new();
         for original in originals {
             let original = original?;
             admit_chain_level(&mut chain, &mut held, total, bounds, storage)?;
