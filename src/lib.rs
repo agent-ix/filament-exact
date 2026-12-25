@@ -98,7 +98,7 @@ use vstd::prelude::*;
 /// change inside its grid; it does not catch a change outside the grid,
 /// a change to verification cost, or re-recorded expectations without a bump,
 /// which review has to catch.
-pub const KERNEL_VERSION: u32 = 6;
+pub const KERNEL_VERSION: u32 = 7;
 
 mod bounds;
 mod cancel;
