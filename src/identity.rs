@@ -118,6 +118,63 @@ fn effective_chain_bytes(chain: &Vec<OriginalDeclarationKey>) -> usize {
         )
 }
 
+/// Admit one more level of a chain under construction: the reservations and
+/// refusals of [`EffectiveId::construct`] at that depth, with the buffer grown
+/// by doubling up to `total` and no entry copied per level.
+fn admit_chain_level(
+    chain: &mut Vec<OriginalDeclarationKey>,
+    total: usize,
+    bounds: &crate::Bounds,
+    storage: &crate::StorageBudget,
+) -> Result<Option<crate::StorageLease>, crate::Stop> {
+    crate::value_funding::bounded(bounds, storage, |context| {
+        let length = chain
+            .len()
+            .checked_add(1)
+            .ok_or(crate::OperationError::Capacity {
+                requested: usize::MAX,
+            })?;
+        let mut lease =
+            context.workspace(length, core::mem::size_of::<OriginalDeclarationKey>())?;
+        context.poll()?;
+        if length > chain.capacity() {
+            let capacity = chain.capacity().saturating_mul(2).min(total).max(length);
+            let requested = array_bytes::<OriginalDeclarationKey>(capacity).map_err(retype)?;
+            context.block(requested)?;
+            #[cfg(test)]
+            chain_probe::copied(chain.len());
+            chain
+                .try_reserve_exact(capacity - chain.len())
+                .map_err(|_| crate::OperationError::Allocation { requested })?;
+        }
+        let owner =
+            crate::StorageBox::<Vec<OriginalDeclarationKey>>::allocation_bytes().map_err(|_| {
+                crate::OperationError::Capacity {
+                    requested: usize::MAX,
+                }
+            })?;
+        context.grow_workspace(&mut lease, owner)?;
+        context.poll()?;
+        Ok(Ok(lease))
+    })
+}
+
+/// Counts the chain entries written or moved by identity construction.
+#[cfg(test)]
+mod chain_probe {
+    std::thread_local! {
+        static COPIES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    pub(super) fn copied(entries: usize) {
+        COPIES.with(|copies| copies.set(copies.get() + entries));
+    }
+
+    pub(super) fn take() -> usize {
+        COPIES.with(|copies| copies.replace(0))
+    }
+}
+
 /// A structural effective declaration identity from QSpec FR-150.
 #[derive(Eq)]
 pub struct EffectiveId {
@@ -313,8 +370,12 @@ impl EffectiveId {
                 for part in prefix {
                     bounds.poll()?;
                     bytes = bytes.saturating_add(part.retained_bytes());
+                    #[cfg(test)]
+                    chain_probe::copied(1);
                     chain.push(part.clone());
                 }
+                #[cfg(test)]
+                chain_probe::copied(1);
                 bytes = bytes.saturating_add(original.retained_bytes());
                 chain.push(original);
                 Ok(Self {
@@ -323,6 +384,58 @@ impl EffectiveId {
                 })
             })())
         })
+    }
+
+    /// Construct the identity whose owner chain is `originals`, root effective
+    /// type first, in work linear in the chain length. `None` for no keys.
+    ///
+    /// The result, its retained bytes, its live storage and the storage refusals
+    /// are those of calling [`Self::construct`] once per key. Each key is taken
+    /// only after the previous level was admitted, so `originals` may construct
+    /// keys under the same owner.
+    ///
+    /// # Errors
+    /// The first error `originals` yields, unchanged, or the kernel stop from
+    /// admitting a level.
+    #[implements("FR-389-AC-19")]
+    pub fn from_chain<I, E>(
+        originals: I,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Option<Self>, E>
+    where
+        I: IntoIterator<Item = Result<OriginalDeclarationKey, E>>,
+        I::IntoIter: ExactSizeIterator,
+        E: From<crate::Stop>,
+    {
+        let originals = originals.into_iter();
+        let total = originals.len();
+        let mut chain = Vec::new();
+        // The reservation repeated construction would hold for the last level.
+        // Replacing it releases the previous level only after the next is admitted.
+        let mut held = None;
+        for original in originals {
+            let original = original?;
+            held = admit_chain_level(&mut chain, total, bounds, storage)?;
+            #[cfg(test)]
+            chain_probe::copied(1);
+            chain.push(original);
+        }
+        if chain.is_empty() {
+            return Ok(None);
+        }
+        let retained_bytes = effective_chain_bytes(&chain);
+        let chain = crate::StorageBox::try_new(chain, held).map_err(|()| {
+            crate::Stop::Physical(crate::PhysicalStop::Allocation {
+                requested_bytes:
+                    crate::StorageBox::<Vec<OriginalDeclarationKey>>::allocation_bytes()
+                        .unwrap_or(usize::MAX),
+            })
+        })?;
+        Ok(Some(Self {
+            chain,
+            retained_bytes,
+        }))
     }
 
     /// Return an admitted owner prefix, where present.
@@ -1796,5 +1909,233 @@ mod tests {
         assert_eq!(a.to_string(), "o-1");
         assert_eq!(a, ObjectId::new("o-1").unwrap());
         assert_ne!(a, ObjectId::new("o-2").unwrap());
+    }
+
+    fn roomy(cancel: crate::Cancel) -> crate::Bounds {
+        crate::Bounds::new(
+            crate::ValueLimits {
+                integer_bits: 64,
+                decimal_digits: 64,
+                scale_expansion: 64,
+                text_input_bytes: 64,
+                text_scalars: 64,
+                normalized_scalars: 64,
+                unit_edges: 64,
+                value_occurrences: 64,
+            },
+            cancel,
+        )
+    }
+
+    fn workspace(bound: u64) -> crate::StorageBudget {
+        crate::StorageBudget::new(crate::StorageClass::Workspace, bound)
+    }
+
+    fn admitted_key(
+        level: usize,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<OriginalDeclarationKey, crate::Stop> {
+        OriginalDeclarationKey::construct(
+            "package".to_string(),
+            alloc::format!("node{level}"),
+            bounds,
+            storage,
+        )
+    }
+
+    fn level_by_level(
+        depth: usize,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Option<EffectiveId>, crate::Stop> {
+        let mut id: Option<EffectiveId> = None;
+        for level in 0..depth {
+            let key = admitted_key(level, bounds, storage)?;
+            id = Some(EffectiveId::construct(id.as_ref(), key, bounds, storage)?);
+        }
+        Ok(id)
+    }
+
+    fn whole_chain(
+        depth: usize,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Option<EffectiveId>, crate::Stop> {
+        EffectiveId::from_chain(
+            (0..depth).map(|level| admitted_key(level, bounds, storage)),
+            bounds,
+            storage,
+        )
+    }
+
+    fn hash_of(id: &EffectiveId) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        id.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Trace: FR-389-AC-19, TC-938.
+    #[trace("FR-389-AC-19", "TC-938")]
+    #[test]
+    fn whole_chain_identity_equals_level_by_level_construction() {
+        let bounds = roomy(crate::Cancel::new());
+        for depth in [0, 1, 2, 3, 5, 8, 33] {
+            let (left, right) = (workspace(1 << 20), workspace(1 << 20));
+            let expected = level_by_level(depth, &bounds, &left).unwrap();
+            let actual = whole_chain(depth, &bounds, &right).unwrap();
+            assert_eq!(actual, expected, "depth {depth}");
+            assert_eq!(right.live(), left.live(), "depth {depth}");
+            if let (Some(actual), Some(expected)) = (&actual, &expected) {
+                assert_eq!(actual.owner_chain(), expected.owner_chain());
+                assert_eq!(actual.retained_bytes(), expected.retained_bytes());
+                assert_eq!(hash_of(actual), hash_of(expected));
+                assert_eq!(actual.cmp(expected), Ordering::Equal);
+            }
+            drop(actual);
+            assert_eq!(right.live(), 0, "depth {depth}");
+        }
+    }
+
+    /// Trace: FR-389-AC-19, TC-938.
+    #[trace("FR-389-AC-19", "TC-938")]
+    #[test]
+    fn whole_chain_refuses_under_every_storage_bound_as_level_by_level_does() {
+        let bounds = roomy(crate::Cancel::new());
+        for depth in [1, 2, 3, 5, 8, 33] {
+            let mut bound = 0;
+            loop {
+                let (left, right) = (workspace(bound), workspace(bound));
+                let expected = level_by_level(depth, &bounds, &left);
+                let actual = whole_chain(depth, &bounds, &right);
+                assert_eq!(actual, expected, "depth {depth} bound {bound}");
+                if expected.is_ok() {
+                    break;
+                }
+                assert_eq!(right.live(), 0, "depth {depth} bound {bound}");
+                bound += 1;
+            }
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum ReadError {
+        Stop(crate::Stop),
+        Defect(usize),
+    }
+
+    impl From<crate::Stop> for ReadError {
+        fn from(stop: crate::Stop) -> Self {
+            Self::Stop(stop)
+        }
+    }
+
+    /// A handle that cancels itself at poll `at`, and the number of polls seen.
+    fn cancelling_at(
+        at: usize,
+    ) -> (
+        crate::Cancel,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering as Atomic};
+        let seen = std::sync::Arc::new(AtomicUsize::new(0));
+        let handle = std::sync::Arc::new(std::sync::OnceLock::<crate::Cancel>::new());
+        let (count, this) = (seen.clone(), handle.clone());
+        let cancel = crate::Cancel::observing(move || {
+            if count.fetch_add(1, Atomic::Relaxed) + 1 == at {
+                if let Some(cancel) = this.get() {
+                    cancel.cancel(crate::CancelCause::Requested);
+                }
+            }
+        });
+        handle.set(cancel.clone()).ok();
+        (cancel, seen)
+    }
+
+    /// Trace: FR-389-AC-19, TC-938.
+    #[trace("FR-389-AC-19", "TC-938")]
+    #[test]
+    fn whole_chain_keeps_cancellation_and_source_errors_without_live_storage() {
+        let depth = 5;
+        let (cancel, seen) = cancelling_at(usize::MAX);
+        let storage = workspace(1 << 20);
+        drop(whole_chain(depth, &roomy(cancel), &storage).unwrap());
+        let polls = seen.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(polls > depth);
+        for at in 1..=polls {
+            let (cancel, _) = cancelling_at(at);
+            assert_eq!(
+                whole_chain(depth, &roomy(cancel), &storage),
+                Err(crate::Stop::Cancelled {
+                    cause: crate::CancelCause::Requested
+                }),
+                "poll {at}"
+            );
+            assert_eq!(storage.live(), 0, "poll {at}");
+        }
+
+        let bounds = roomy(crate::Cancel::new());
+        let mut taken = 0;
+        let result = EffectiveId::from_chain(
+            (0..depth).map(|level| {
+                taken += 1;
+                if level == 2 {
+                    return Err(ReadError::Defect(level));
+                }
+                Ok(admitted_key(level, &bounds, &storage)?)
+            }),
+            &bounds,
+            &storage,
+        );
+        assert_eq!(result, Err(ReadError::Defect(2)));
+        assert_eq!(taken, 3);
+        assert_eq!(storage.live(), 0);
+    }
+
+    /// Chain entries written or moved, and cancellation polls, of one
+    /// construction over prebuilt keys.
+    fn construction_cost(depth: usize, whole: bool) -> (usize, usize) {
+        let (cancel, seen) = cancelling_at(usize::MAX);
+        let bounds = roomy(cancel);
+        let storage = workspace(u64::MAX);
+        let key = |level| OriginalDeclarationKey::new("package", alloc::format!("node{level}"));
+        chain_probe::take();
+        let id = if whole {
+            EffectiveId::from_chain(
+                (0..depth).map(|level| Ok::<_, crate::Stop>(key(level))),
+                &bounds,
+                &storage,
+            )
+            .unwrap()
+        } else {
+            let mut id: Option<EffectiveId> = None;
+            for level in 0..depth {
+                id = Some(
+                    EffectiveId::construct(id.as_ref(), key(level), &bounds, &storage).unwrap(),
+                );
+            }
+            id
+        };
+        assert_eq!(id.unwrap().owner_chain().len(), depth);
+        (
+            chain_probe::take(),
+            seen.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    /// Trace: FR-389-AC-19, TC-938.
+    #[trace("FR-389-AC-19", "TC-938")]
+    #[test]
+    fn whole_chain_work_grows_linearly_with_depth() {
+        let (copies, polls) = construction_cost(1024, true);
+        let (twice_copies, twice_polls) = construction_cost(2048, true);
+        assert!(copies >= 1024 && polls >= 1024);
+        assert!(twice_copies <= 2 * copies + 2, "{copies} {twice_copies}");
+        assert!(twice_polls <= 2 * polls + 2, "{polls} {twice_polls}");
+
+        // The counters see the per-level prefix copy that the chain route avoids.
+        let (copies, _) = construction_cost(1024, false);
+        let (twice_copies, _) = construction_cost(2048, false);
+        assert!(twice_copies > 3 * copies, "{copies} {twice_copies}");
     }
 }
