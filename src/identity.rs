@@ -118,35 +118,31 @@ fn effective_chain_bytes(chain: &Vec<OriginalDeclarationKey>) -> usize {
         )
 }
 
-/// Admit one more level of a chain under construction: the reservations and
-/// refusals of [`EffectiveId::construct`] at that depth, with the buffer grown
-/// by doubling up to `total` and no entry copied per level.
+/// Make room for one more entry of a chain under construction. `held` covers the
+/// buffer's whole capacity and the shared owner. A full buffer doubles, up to
+/// `total`: the new capacity is admitted while the old reservation is held,
+/// then entries move one per poll.
 fn admit_chain_level(
     chain: &mut Vec<OriginalDeclarationKey>,
+    held: &mut Option<crate::StorageLease>,
     total: usize,
     bounds: &crate::Bounds,
     storage: &crate::StorageBudget,
-) -> Result<Option<crate::StorageLease>, crate::Stop> {
+) -> Result<(), crate::Stop> {
     crate::value_funding::bounded(bounds, storage, |context| {
+        context.poll()?;
+        if chain.len() < chain.capacity() {
+            return Ok(Ok(()));
+        }
         let length = chain
             .len()
             .checked_add(1)
             .ok_or(crate::OperationError::Capacity {
                 requested: usize::MAX,
             })?;
+        let capacity = chain.capacity().saturating_mul(2).min(total).max(length);
         let mut lease =
-            context.workspace(length, core::mem::size_of::<OriginalDeclarationKey>())?;
-        context.poll()?;
-        if length > chain.capacity() {
-            let capacity = chain.capacity().saturating_mul(2).min(total).max(length);
-            let requested = array_bytes::<OriginalDeclarationKey>(capacity).map_err(retype)?;
-            context.block(requested)?;
-            #[cfg(test)]
-            chain_probe::copied(chain.len());
-            chain
-                .try_reserve_exact(capacity - chain.len())
-                .map_err(|_| crate::OperationError::Allocation { requested })?;
-        }
+            context.workspace(capacity, core::mem::size_of::<OriginalDeclarationKey>())?;
         let owner =
             crate::StorageBox::<Vec<OriginalDeclarationKey>>::allocation_bytes().map_err(|_| {
                 crate::OperationError::Capacity {
@@ -154,16 +150,26 @@ fn admit_chain_level(
                 }
             })?;
         context.grow_workspace(&mut lease, owner)?;
-        context.poll()?;
-        Ok(Ok(lease))
+        #[cfg(test)]
+        {
+            chain_probe::copied(chain.len());
+            chain_probe::allocated(chain.capacity() + capacity);
+        }
+        context.reserve(chain, capacity)?;
+        #[cfg(test)]
+        chain_probe::allocated(chain.capacity());
+        *held = lease;
+        Ok(Ok(()))
     })
 }
 
-/// Counts the chain entries written or moved by identity construction.
+/// Counts the chain entries written or moved by identity construction, and
+/// tracks the entries the whole-chain buffers currently hold.
 #[cfg(test)]
 mod chain_probe {
     std::thread_local! {
         static COPIES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+        static ALLOCATED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     }
 
     pub(super) fn copied(entries: usize) {
@@ -172,6 +178,14 @@ mod chain_probe {
 
     pub(super) fn take() -> usize {
         COPIES.with(|copies| copies.replace(0))
+    }
+
+    pub(super) fn allocated(entries: usize) {
+        ALLOCATED.with(|allocated| allocated.set(entries));
+    }
+
+    pub(super) fn allocation() -> usize {
+        ALLOCATED.with(core::cell::Cell::get)
     }
 }
 
@@ -389,10 +403,15 @@ impl EffectiveId {
     /// Construct the identity whose owner chain is `originals`, root effective
     /// type first, in work linear in the chain length. `None` for no keys.
     ///
-    /// The result, its retained bytes, its live storage and the storage refusals
-    /// are those of calling [`Self::construct`] once per key. Each key is taken
-    /// only after the previous level was admitted, so `originals` may construct
-    /// keys under the same owner.
+    /// The result, its retained bytes and its live storage are those of calling
+    /// [`Self::construct`] once per key. Every storage bound that route admits
+    /// is admitted here, and somewhat smaller ones may be, provided `originals`
+    /// reserves only what its keys keep. Storage covers the buffer's capacity
+    /// before it is allocated. Each key is taken only after the previous one
+    /// was placed, so `originals` may construct keys under the same owner.
+    /// Intermediate reservations differ from that route's, so when a source
+    /// error and a storage shortfall both apply, the two can report different
+    /// ones.
     ///
     /// # Errors
     /// The first error `originals` yields, unchanged, or the kernel stop from
@@ -411,12 +430,11 @@ impl EffectiveId {
         let originals = originals.into_iter();
         let total = originals.len();
         let mut chain = Vec::new();
-        // The reservation repeated construction would hold for the last level.
-        // Replacing it releases the previous level only after the next is admitted.
+        // Covers the capacity of `chain` and its shared owner.
         let mut held = None;
         for original in originals {
             let original = original?;
-            held = admit_chain_level(&mut chain, total, bounds, storage)?;
+            admit_chain_level(&mut chain, &mut held, total, bounds, storage)?;
             #[cfg(test)]
             chain_probe::copied(1);
             chain.push(original);
@@ -2000,21 +2018,81 @@ mod tests {
     /// Trace: FR-389-AC-19, TC-938.
     #[trace("FR-389-AC-19", "TC-938")]
     #[test]
-    fn whole_chain_refuses_under_every_storage_bound_as_level_by_level_does() {
+    fn whole_chain_admits_every_storage_bound_that_level_by_level_admits() {
         let bounds = roomy(crate::Cancel::new());
-        for depth in [1, 2, 3, 5, 8, 33] {
+        for depth in [1, 2, 3, 4, 5, 6, 8, 33] {
             let mut bound = 0;
             loop {
                 let (left, right) = (workspace(bound), workspace(bound));
                 let expected = level_by_level(depth, &bounds, &left);
                 let actual = whole_chain(depth, &bounds, &right);
-                assert_eq!(actual, expected, "depth {depth} bound {bound}");
                 if expected.is_ok() {
+                    assert_eq!(actual, expected, "depth {depth} bound {bound}");
+                    assert_eq!(right.live(), left.live(), "depth {depth} bound {bound}");
                     break;
                 }
-                assert_eq!(right.live(), 0, "depth {depth} bound {bound}");
+                match actual {
+                    Ok(actual) => {
+                        let ample = workspace(1 << 20);
+                        assert_eq!(Ok(actual), level_by_level(depth, &bounds, &ample));
+                    }
+                    Err(stop) => {
+                        assert!(
+                            matches!(
+                                stop,
+                                crate::Stop::Physical(crate::PhysicalStop::WorkspaceLimit { .. })
+                            ),
+                            "depth {depth} bound {bound}: {stop:?}"
+                        );
+                        assert_eq!(right.live(), 0, "depth {depth} bound {bound}");
+                    }
+                }
                 bound += 1;
             }
+        }
+    }
+
+    /// Trace: FR-389-AC-19, TC-938.
+    #[trace("FR-389-AC-19", "TC-938")]
+    #[test]
+    fn whole_chain_live_storage_covers_the_allocated_capacity_at_every_poll() {
+        use std::sync::atomic::{AtomicUsize, Ordering as Atomic};
+        let entry = core::mem::size_of::<OriginalDeclarationKey>();
+        for depth in [1, 2, 3, 6, 33, 100] {
+            let storage = workspace(1 << 20);
+            let short = std::sync::Arc::new(AtomicUsize::new(0));
+            let largest = std::sync::Arc::new(AtomicUsize::new(0));
+            let (live, below, most) = (storage.clone(), short.clone(), largest.clone());
+            let cancel = crate::Cancel::observing(move || {
+                let allocated = chain_probe::allocation();
+                most.fetch_max(allocated, Atomic::Relaxed);
+                if live.live() < (allocated * entry) as u64 {
+                    below.fetch_add(1, Atomic::Relaxed);
+                }
+            });
+            chain_probe::allocated(0);
+            // Prebuilt keys hold no reservation, so only the chain's is live.
+            let id = EffectiveId::from_chain(
+                (0..depth).map(|level| {
+                    Ok::<_, crate::Stop>(OriginalDeclarationKey::new(
+                        "package",
+                        alloc::format!("node{level}"),
+                    ))
+                }),
+                &roomy(cancel),
+                &storage,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(short.load(Atomic::Relaxed), 0, "depth {depth}");
+            assert!(storage.live() >= (depth * entry) as u64);
+            assert_eq!(chain_probe::allocation(), depth);
+            // Old and new buffers were seen together while entries moved.
+            if depth > 2 {
+                assert!(largest.load(Atomic::Relaxed) > depth, "depth {depth}");
+            }
+            drop(id);
+            assert_eq!(storage.live(), 0, "depth {depth}");
         }
     }
 
