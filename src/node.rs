@@ -313,6 +313,7 @@ struct NodeData {
     token_count: usize,
     retained_bytes: usize,
     chain_order: Option<ChainOrder>,
+    later_chain: Option<LaterChain>,
     drop_frame: Option<Box<DropFrame>>,
 }
 
@@ -354,6 +355,15 @@ struct CopyFrame<'a> {
 struct ChainOrder {
     depth: usize,
     first_wrapper: Option<Arc<NodeData>>,
+    terminal_order: Ordering,
+}
+
+/// One repeated prefix followed by a nested node that is not the wrapper's
+/// first, as the last branch of a nested conditional is. The prefix may hold
+/// nested nodes, which are the same or equal at every level.
+struct LaterChain {
+    pivot: usize,
+    depth: usize,
     terminal_order: Ordering,
 }
 
@@ -822,6 +832,158 @@ fn chain_order(package: &str, path: &[FlatSegment]) -> Option<ChainOrder> {
     })
 }
 
+/// The retained size up to which two nested nodes in a chain's prefix are
+/// compared. Larger ones match only when shared or already known equal, so
+/// building a chain costs the same whatever its operands hold.
+const PREFIX_NODE_BYTES: usize = 4096;
+
+/// How many levels below a new wrapper are read for the end of its chain.
+const CHAIN_LOOKAHEAD: usize = 8;
+
+/// The order of two nodes in a prefix, when it is decided within a fixed
+/// amount of work.
+#[implements("FR-389-AC-13", "FR-389-AC-14")]
+fn prefix_node_order(left: &NodeKey, right: &NodeKey) -> Option<Ordering> {
+    if Arc::ptr_eq(&left.inner, &right.inner) || left.inner.is_cached_equal(&right.inner) {
+        return Some(Ordering::Equal);
+    }
+    (left.retained_bytes() <= PREFIX_NODE_BYTES && right.retained_bytes() <= PREFIX_NODE_BYTES)
+        .then(|| compare_structural_descent(left, right, true))
+}
+
+/// What a node is to a wrapper that holds its chain at `pivot`.
+enum ChainLevel {
+    /// A wrapper with the same package and the same segments before `pivot`.
+    Wrapper,
+    /// The end of the chain, ordered before `pivot` is read.
+    Terminal(Ordering),
+    /// A nested node before `pivot` is too large to compare here.
+    Undecided,
+}
+
+#[implements("FR-389-AC-13", "FR-389-AC-14")]
+fn chain_level<E>(
+    node: &NodeData,
+    package: &str,
+    path: &[FlatSegment],
+    pivot: usize,
+    action: &mut impl FnMut(ConstructionAction) -> Result<(), E>,
+) -> Result<ChainLevel, E> {
+    let order = controlled_text_order(&node.package, package, action)?;
+    if order.is_ne() {
+        return Ok(ChainLevel::Terminal(order));
+    }
+    for (index, wrapper) in path.iter().enumerate().take(pivot + 1) {
+        action(ConstructionAction::Poll)?;
+        let order = match (node.path.get(index), wrapper) {
+            (None, _) => Ordering::Less,
+            (Some(FlatSegment::Text(a)), FlatSegment::Text(b)) => {
+                controlled_text_order(a, b, action)?
+            }
+            (Some(FlatSegment::Node(_)), FlatSegment::Text(_)) => Ordering::Greater,
+            (Some(FlatSegment::Text(_)), FlatSegment::Node(_)) => Ordering::Less,
+            (Some(FlatSegment::Node(_)), FlatSegment::Node(_)) if index == pivot => {
+                return Ok(ChainLevel::Wrapper)
+            }
+            (Some(FlatSegment::Node(a)), FlatSegment::Node(b)) => match prefix_node_order(a, b) {
+                Some(order) => order,
+                None => return Ok(ChainLevel::Undecided),
+            },
+        };
+        if order.is_ne() {
+            return Ok(ChainLevel::Terminal(order));
+        }
+    }
+    Ok(ChainLevel::Undecided)
+}
+
+/// The nested operand a later chain follows: the largest after the first. A
+/// chain's own operand holds every shared operand beside it, so it is the
+/// largest from the second level on.
+#[implements("FR-389-AC-14")]
+fn later_pivot<'a, E>(
+    path: &'a [FlatSegment],
+    action: &mut impl FnMut(ConstructionAction) -> Result<(), E>,
+) -> Result<Option<(usize, &'a NodeKey)>, E> {
+    let mut first = true;
+    let mut largest: Option<(usize, &NodeKey)> = None;
+    for (index, segment) in path.iter().enumerate() {
+        action(ConstructionAction::Poll)?;
+        let FlatSegment::Node(child) = segment else {
+            continue;
+        };
+        if core::mem::take(&mut first) {
+            continue;
+        }
+        if largest.is_none_or(|(_, held)| child.inner.token_count > held.inner.token_count) {
+            largest = Some((index, child));
+        }
+    }
+    Ok(largest)
+}
+
+/// The chain a node of `package` and `path` heads at a nested operand after
+/// its first one, or `None` when its end is not found within fixed work.
+#[implements("FR-389-AC-13", "FR-389-AC-14")]
+fn later_chain<E>(
+    package: &str,
+    path: &[FlatSegment],
+    action: &mut impl FnMut(ConstructionAction) -> Result<(), E>,
+) -> Result<Option<LaterChain>, E> {
+    let Some((pivot, mut child)) = later_pivot(path, action)? else {
+        return Ok(None);
+    };
+    for depth in 1..=CHAIN_LOOKAHEAD {
+        match chain_level(&child.inner, package, path, pivot, action)? {
+            ChainLevel::Undecided => return Ok(None),
+            ChainLevel::Terminal(terminal_order) => {
+                return Ok(Some(LaterChain {
+                    pivot,
+                    depth,
+                    terminal_order,
+                }))
+            }
+            ChainLevel::Wrapper => {}
+        }
+        if let Some(chain) = &child.inner.later_chain {
+            if chain.pivot == pivot {
+                return Ok(depth.checked_add(chain.depth).map(|depth| LaterChain {
+                    pivot,
+                    depth,
+                    terminal_order: chain.terminal_order,
+                }));
+            }
+        }
+        let Some(FlatSegment::Node(next)) = child.inner.path.get(pivot) else {
+            return Ok(None);
+        };
+        child = next;
+    }
+    Ok(None)
+}
+
+/// The order of two heads of one chain shape at different depths: the shallower
+/// chain's end meets a wrapper of the deeper one.
+#[implements("FR-389-AC-13", "FR-389-AC-14")]
+fn later_chain_order(left: &NodeData, right: &NodeData) -> Option<Ordering> {
+    let (Some(a), Some(b)) = (&left.later_chain, &right.later_chain) else {
+        return None;
+    };
+    if a.pivot != b.pivot || a.depth == b.depth {
+        return None;
+    }
+    let Ok(level) = chain_level(left, &right.package, &right.path, a.pivot, &mut |_| {
+        Ok::<_, core::convert::Infallible>(())
+    });
+    matches!(level, ChainLevel::Wrapper).then(|| {
+        if a.depth < b.depth {
+            a.terminal_order
+        } else {
+            b.terminal_order.reverse()
+        }
+    })
+}
+
 #[cfg(test)]
 fn compare_structural(self_key: &NodeKey, other: &NodeKey) -> Ordering {
     compare_structural_with_cache(self_key, other, false)
@@ -969,6 +1131,9 @@ impl Ord for NodeKey {
                     };
                 }
             }
+        }
+        if let Some(order) = later_chain_order(&self.inner, &other.inner) {
+            return order;
         }
         let order = compare_structural_cached(self, other);
         if order.is_eq() {
@@ -1468,6 +1633,8 @@ impl NodeKey {
             .map_err(NodeKeyConstructionError::Policy)?;
         let chain_order = controlled_chain_order(&package, &direct, action)
             .map_err(NodeKeyConstructionError::Policy)?;
+        let later_chain =
+            later_chain(&package, &direct, action).map_err(NodeKeyConstructionError::Policy)?;
         let mut retained_bytes = arc_request
             .saturating_add(package.capacity())
             .saturating_add(
@@ -1499,6 +1666,7 @@ impl NodeKey {
             token_count,
             retained_bytes,
             chain_order,
+            later_chain,
             drop_frame: Some(frame),
         })
         .map_err(|_| {
@@ -1647,6 +1815,9 @@ impl NodeKey {
                 });
             }
             let chain_order = chain_order(&frame.package, &frame.path);
+            let Ok(later_chain) = later_chain(&frame.package, &frame.path, &mut |_| {
+                Ok::<_, core::convert::Infallible>(())
+            });
             let retained_bytes =
                 retained_node_bytes(&frame.package, &frame.path, chain_order.as_ref());
             let inner = Arc::try_new(NodeData {
@@ -1659,6 +1830,7 @@ impl NodeKey {
                 token_count: frame.source.inner.token_count,
                 retained_bytes,
                 chain_order,
+                later_chain,
                 drop_frame: Some(drop_frame),
             })
             .map_err(|_| IdentityCopyError::Allocation {
@@ -2202,6 +2374,161 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `if condition then branch else chain`, the chain last.
+    fn conditional(condition: &NodeKey, branch: &NodeKey, chain: NodeKey) -> NodeKey {
+        key(
+            "p",
+            vec![
+                PathSegment::Text("expression".into()),
+                PathSegment::Text("if".into()),
+                PathSegment::Node(condition.clone()),
+                PathSegment::Node(branch.clone()),
+                PathSegment::Node(chain),
+            ],
+            0,
+        )
+    }
+
+    fn leaf(text: &str) -> NodeKey {
+        key(
+            "p",
+            vec![
+                PathSegment::Text("expression".into()),
+                PathSegment::Text(text.into()),
+            ],
+            0,
+        )
+    }
+
+    /// Trace: FR-389-AC-13, TC-938.
+    #[trace("FR-389-AC-13", "TC-938")]
+    #[test]
+    fn ordered_deep_else_chain_insertion_has_bounded_comparison_work() {
+        use std::collections::BTreeSet;
+
+        let large = (0..32).fold(leaf("seed"), |held, _| {
+            conditional(&leaf("c"), &leaf("d"), held)
+        });
+        for (shape, branch, shared) in [
+            ("shared condition", leaf("one"), true),
+            ("condition built per level", leaf("one"), false),
+            ("large then branch", large, true),
+        ] {
+            for count in [1_000, 2_000, 4_000] {
+                let condition = leaf("a");
+                let mut chain = leaf("zero");
+                let mut keys = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let own = leaf("a");
+                    chain = conditional(if shared { &condition } else { &own }, &branch, chain);
+                    keys.push(chain.clone());
+                }
+                construction_probe::reset();
+                let ordered: BTreeSet<_> = keys.into_iter().collect();
+                let visits = construction_probe::snapshot().compare_visits;
+                assert_eq!(ordered.len(), count);
+                assert!(
+                    visits <= count * 32,
+                    "{shape}: {count} keys needed {visits} deep comparison visits"
+                );
+            }
+        }
+    }
+
+    /// Trace: FR-389-AC-13, TC-938.
+    #[trace("FR-389-AC-13", "TC-938")]
+    #[test]
+    fn later_chain_order_matches_structural_comparator() {
+        let large = |text: &str| {
+            (0..64).fold(leaf(text), |held, _| {
+                key("p", vec![PathSegment::Node(held)], 0)
+            })
+        };
+        assert!(large("a").retained_bytes() > PREFIX_NODE_BYTES);
+        let shared_large = large("a");
+        let mut samples = vec![leaf("a"), leaf("b"), leaf("if"), leaf("z")];
+        // Ends that differ before the chain, at it, and by a missing segment.
+        let ends = [
+            leaf("alpha"),
+            leaf("if"),
+            key("a", vec![PathSegment::Text("expression".into())], 0),
+            key("z", vec![PathSegment::Text("expression".into())], 0),
+            key(
+                "p",
+                vec![
+                    PathSegment::Text("expression".into()),
+                    PathSegment::Text("if".into()),
+                    PathSegment::Node(leaf("a")),
+                    PathSegment::Node(leaf("one")),
+                    PathSegment::Text("else".into()),
+                ],
+                0,
+            ),
+        ];
+        // Every level alike, the condition or branch changing on the way, and
+        // operands too large to compare, both shared and built apart.
+        type Level = (NodeKey, NodeKey);
+        let levels: [&dyn Fn(usize) -> Level; 6] = [
+            &|_| (leaf("a"), leaf("one")),
+            &|_| (leaf("b"), leaf("one")),
+            &|level| (leaf(if level < 7 { "b" } else { "a" }), leaf("one")),
+            &|level| (leaf("a"), leaf(if level % 5 == 4 { "two" } else { "one" })),
+            &|_| (shared_large.clone(), leaf("one")),
+            &|_| (leaf("a"), large("b")),
+        ];
+        for end in &ends {
+            for level in levels {
+                let mut chain = end.clone();
+                for depth in 1_usize..=20 {
+                    let (condition, branch) = level(depth);
+                    chain = conditional(&condition, &branch, chain);
+                    if depth <= 3 || depth % 6 == 0 {
+                        samples.push(chain.clone());
+                    }
+                }
+            }
+        }
+        // A chain on the right of a sum, whose first operand also nests, and
+        // text and ordinals after the chain.
+        for (left, ordinal) in [(leaf("x"), 0), (samples[8].clone(), 3)] {
+            let mut chain = leaf("y");
+            for depth in 1_usize..=20 {
+                chain = key(
+                    "p",
+                    vec![
+                        PathSegment::Text("expression".into()),
+                        PathSegment::Text("add".into()),
+                        PathSegment::Node(left.clone()),
+                        PathSegment::Node(chain),
+                        PathSegment::Text((depth % 2).to_string()),
+                    ],
+                    (depth % 3) as u64 * ordinal,
+                );
+                if depth <= 3 || depth % 6 == 0 {
+                    samples.push(chain.clone());
+                }
+            }
+        }
+        let shortcuts = samples
+            .iter()
+            .flat_map(|left| samples.iter().map(move |right| (left, right)))
+            .filter(|(left, right)| {
+                let expected = compare_structural(left, right);
+                assert_eq!(left.cmp(right), expected);
+                match later_chain_order(&left.inner, &right.inner) {
+                    Some(order) => {
+                        assert_eq!(order, expected);
+                        true
+                    }
+                    None => false,
+                }
+            })
+            .count();
+        assert!(shortcuts > 100, "{shortcuts} pairs used the chain order");
+        let (shallow, deep) = (&samples[4], &samples[8]);
+        assert_unallocated_order(shallow, deep, compare_structural(shallow, deep));
     }
 
     /// Trace: FR-389-AC-13, TC-938.
