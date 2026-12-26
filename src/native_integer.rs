@@ -4,7 +4,7 @@
 
 use alloc::boxed::Box;
 #[cfg(verus_keep_ghost)]
-use vstd::prelude::{int, SpecNeg};
+use vstd::prelude::{int, SpecMul, SpecNeg, SpecOrd};
 
 use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::division::{self, DivisionMember, DivisionProfile};
