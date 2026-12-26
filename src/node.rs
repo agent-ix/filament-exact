@@ -1115,7 +1115,7 @@ fn compare_structural_descent_funded<E>(
 }
 
 impl Ord for NodeKey {
-    #[implements("FR-389-AC-13", "FR-389-AC-14")]
+    #[implements("FR-389-AC-13", "FR-389-AC-14", "FR-389-AC-20")]
     fn cmp(&self, other: &Self) -> Ordering {
         if Arc::ptr_eq(&self.inner, &other.inner) {
             return Ordering::Equal;
@@ -1150,9 +1150,11 @@ impl Ord for NodeKey {
 }
 
 impl PartialEq for NodeKey {
-    #[implements("FR-389-AC-13", "FR-389-AC-14")]
+    #[implements("FR-389-AC-13", "FR-389-AC-14", "FR-389-AC-20")]
     fn eq(&self, other: &Self) -> bool {
-        self.inner.structural_hash == other.inner.structural_hash && self.cmp(other).is_eq()
+        Arc::ptr_eq(&self.inner, &other.inner)
+            || (self.inner.structural_hash == other.inner.structural_hash
+                && self.cmp(other).is_eq())
     }
 }
 

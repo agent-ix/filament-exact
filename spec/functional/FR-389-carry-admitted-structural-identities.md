@@ -83,7 +83,7 @@ When the caller supplies an admitted semantic identity, the `filament-exact` ker
 
 ## Status
 
-The structural identity behavior through AC-12, AC-13 and AC-14 is implemented. AC-15 is implemented by the bounded constructor. AC-16 and AC-17 are implemented by the shared rank table. AC-19 is implemented by the whole-chain constructor. This status does not waive any acceptance criterion.
+The structural identity behavior through AC-12, AC-13 and AC-14 is implemented. AC-15 is implemented by the bounded constructor. AC-16 and AC-17 are implemented by the shared rank table. AC-19 is implemented by the whole-chain constructor. AC-20 is implemented by the borrowed-view owner and shared-identity fast path. This status does not waive any acceptance criterion.
 
 ## Dependencies
 
