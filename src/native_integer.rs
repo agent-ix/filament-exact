@@ -641,6 +641,7 @@ pub fn evaluate_native_integer_multiply_i64(
     ))
 }
 
+#[implements("FR-397-AC-8")]
 fn wide_product(left: NativeInteger, right: NativeInteger) -> Option<NativeInteger> {
     let left = i64::try_from(left.0).ok()?;
     let right = i64::try_from(right.0).ok()?;
@@ -650,6 +651,7 @@ fn wide_product(left: NativeInteger, right: NativeInteger) -> Option<NativeInteg
 
 // Every signed i64 product fits in i128, including MIN squared. Only
 // the native entry requires the product itself to fit in signed i64.
+#[implements("FR-397-AC-8")]
 pub(crate) fn widened_i64_product(left: i64, right: i64) -> i128 {
     i128::from(left) * i128::from(right)
 }
@@ -871,10 +873,13 @@ pub fn evaluate_native_integer_ordering(
 mod division_proofs;
 #[cfg(kani)]
 mod kani_proofs;
+
 #[cfg(any(test, kani))]
 mod reference;
 #[cfg(verus_keep_ghost)]
 pub(crate) mod verus_proofs;
+#[cfg(test)]
+mod wide_multiply_tests;
 
 fn bounded_product(left: i128, right: i128) -> Option<i128> {
     let left = i32::try_from(left).ok()?;

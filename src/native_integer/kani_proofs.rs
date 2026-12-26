@@ -51,6 +51,47 @@ fn unsigned_widening_fails_signed_product_assertion() {
     assert_wide_i64_product(left, right, actual);
 }
 
+#[kani::proof]
+#[trace("FR-397-AC-9")]
+fn general_signed_i64_multiply_preserves_the_exact_result_interval() {
+    let left: i64 = kani::any();
+    let right: i64 = kani::any();
+    let product = (left as i128) * (right as i128);
+    kani::assume(i64::try_from(product).is_ok());
+    let lower: i128 = kani::any();
+    let upper: i128 = kani::any();
+    kani::assume(lower <= upper);
+    let interval = NativeIntegerInterval::new(lower, upper).unwrap();
+
+    let left = core::mem::ManuallyDrop::new(Integer::from(left));
+    let right = core::mem::ManuallyDrop::new(Integer::from(right));
+    let domain = core::mem::ManuallyDrop::new(interval.to_integer_interval());
+    let bounds = crate::kani_integer_bridge::meter();
+    let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
+    let exact = core::mem::ManuallyDrop::new(crate::evaluate_integer_arithmetic(
+        crate::IntegerArithmetic::Multiply(&left, &right),
+        Some(&domain),
+        &bounds,
+        &storage,
+    ));
+
+    let inside = lower <= product && product <= upper;
+    let agrees = match &*exact {
+        Outcome::Completed(value) => inside && value.native() == Some(product),
+        Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(
+            Refusal::IntegerOutOfDomain { target },
+        ))) => !inside && NativeIntegerInterval::try_from(target.as_ref()) == Ok(interval),
+        _ => false,
+    };
+    assert!(
+        agrees,
+        "general Exact product preserves value and result interval"
+    );
+    kani::cover!(inside, "general product inside result interval");
+    kani::cover!(product < lower, "general product below result interval");
+    kani::cover!(product > upper, "general product above result interval");
+}
+
 fn refinement(kind: NativeIntegerOperationKind) {
     let a: i128 = kani::any();
     let b: i128 = kani::any();
