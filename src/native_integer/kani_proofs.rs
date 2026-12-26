@@ -7,7 +7,8 @@ use super::*;
 use ix_trace_rs::trace;
 
 fn assert_wide_i64_product(left: i64, right: i64, actual: i128) -> i128 {
-    let expected = i128::from(left).checked_mul(i128::from(right)).unwrap();
+    // The i64 operand range bounds the magnitude of the i128 product by 2^126.
+    let expected = (left as i128) * (right as i128);
     assert_eq!(actual, expected, "exact signed i64 product widened to i128");
     expected
 }
