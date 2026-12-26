@@ -19,6 +19,8 @@ Verify the surviving criteria of [FR-397](../functional/FR-397-native-integer-di
 - FR-397-AC-2. Wide native i64 multiply agrees with general exact integer multiplication at (3037000499,3037000499), (-3037000499,3037000499), (i64::MIN,1), (i64::MIN,-1), (3037000500,3037000500), zero and one, subject to its declared carrier admission.
 - FR-397-AC-3. Native integer equality agrees with planned equality for equal, unequal, signed and mixed-width operands. Boolean evaluation agrees with complete And, Or, Implies and Not truth tables.
 - FR-397-AC-5. Native Boolean equality over all four pairs agrees with planned equality under fitting scalar occurrences and refuses zero occurrences.
+- FR-397-AC-8. Exercise the actual widening and narrowing functions over arbitrary signed i64 pairs. Require reachable signed extremes and both narrowing decisions. The unsigned-widening control must fail at the product assertion.
+- FR-397-AC-9. Draw independent result endpoints and check each actual evaluator against the mathematical product and the original endpoints on both rejection sides. Exercise exact endpoint acceptance, i64 capacity rejection before caller admission, magnitude limit, denied refusal storage and cancellation with the production owners.
 
 ## Expected Results
 

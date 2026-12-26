@@ -52,6 +52,8 @@ When a generated-code consumer evaluates an operation on native operands (FR-384
 | FR-397-AC-5 | Native Boolean equality over all four pairs agrees with planned equality under fitting scalar occurrences and refuses zero occurrences. | Test (TC-944) |
 | FR-397-AC-6 | ⛔ RETIRED (QSL-4936) — former numbered accounting points, charge-only interface or cumulative counters. | Withdrawn |
 | FR-397-AC-7 | ⛔ RETIRED (QSL-4936) — former numbered accounting points, charge-only interface or cumulative counters. | Withdrawn |
+| FR-397-AC-8 | The production wide multiplication primitive returns the mathematical product embedded in i128 for every pair of signed i64 inputs. The native calculation admits exactly the products in the inclusive i64 range and retains their exact values. The installed arithmetic check covers both capacity decisions and the signed extrema. An unsigned-widening mutant fails the product assertion. | Test (TC-944) |
+| FR-397-AC-9 | For every pair of signed i64 inputs whose mathematical product fits i64, with independently chosen ordered i128 result endpoints, both production evaluators return that product when the caller's limits and storage admit evaluation and the interval includes it. On either side of the interval they return the original two endpoints in `IntegerOutOfDomain` when materialization is admitted. Tests distinguish typed capacity errors, result size stops, denied refusal storage and cancellation. | Test (TC-944) |
 
 ## Notes
 
