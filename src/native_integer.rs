@@ -614,6 +614,24 @@ pub fn evaluate_native_integer_multiply_i64(
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Result<Outcome<NativeInteger>, NativeIntegerAdmissionError> {
+    evaluate_native_integer_multiply_i64_with(
+        left,
+        right,
+        result_domain,
+        bounds,
+        storage,
+        widened_i64_product,
+    )
+}
+
+fn evaluate_native_integer_multiply_i64_with(
+    left: NativeInteger,
+    right: NativeInteger,
+    result_domain: Option<NativeIntegerInterval>,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+    multiply: impl FnOnce(i64, i64) -> i128,
+) -> Result<Outcome<NativeInteger>, NativeIntegerAdmissionError> {
     let check = |value: NativeInteger, operand| {
         if I64_RANGE.contains(value) {
             Ok(())
@@ -627,10 +645,11 @@ pub fn evaluate_native_integer_multiply_i64(
     };
     check(left, NativeIntegerOperandPosition::Left)?;
     check(right, NativeIntegerOperandPosition::Right)?;
-    let product =
-        wide_product(left, right).ok_or(NativeIntegerAdmissionError::CapacityExceeded {
+    let product = wide_product(left, right, multiply).ok_or(
+        NativeIntegerAdmissionError::CapacityExceeded {
             operation: NativeIntegerOperationKind::Multiply,
-        })?;
+        },
+    )?;
     Ok(Outcome::from_stop(
         admit_arithmetic_prefix(
             NativeIntegerOperationKind::Multiply,
@@ -642,10 +661,14 @@ pub fn evaluate_native_integer_multiply_i64(
 }
 
 #[implements("FR-397-AC-8")]
-fn wide_product(left: NativeInteger, right: NativeInteger) -> Option<NativeInteger> {
+fn wide_product(
+    left: NativeInteger,
+    right: NativeInteger,
+    multiply: impl FnOnce(i64, i64) -> i128,
+) -> Option<NativeInteger> {
     let left = i64::try_from(left.0).ok()?;
     let right = i64::try_from(right.0).ok()?;
-    let product = widened_i64_product(left, right);
+    let product = multiply(left, right);
     retain_i64_product(product).map(NativeInteger)
 }
 
@@ -670,8 +693,8 @@ macro_rules! shared_wide_product {
     (fn $name:ident($left:ident, $right:ident) $body:block) => {
         #[implements("FR-397-AC-8")]
         #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_spec(product =>
-                    ensures product as int == ($left as int) * ($right as int)
-                ))]
+                            ensures product as int == ($left as int) * ($right as int)
+                        ))]
         pub(crate) fn $name($left: i64, $right: i64) -> i128 {
             #[cfg(verus_keep_ghost)]
             vstd::prelude::proof! {

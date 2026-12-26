@@ -1284,10 +1284,23 @@ impl Integer {
         other: &Self,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
+        self.mul_reserved_with(
+            other,
+            reservation,
+            crate::native_integer::widened_i64_product,
+        )
+    }
+
+    pub(crate) fn mul_reserved_with(
+        &self,
+        other: &Self,
+        reservation: &mut (impl Reservation + ?Sized),
+        multiply: impl FnOnce(i64, i64) -> i128,
+    ) -> Result<Self, IntegerReserveError> {
         reservation.poll()?;
         if let (Some(left), Some(right)) = (self.native(), other.native()) {
             let product = match (i64::try_from(left), i64::try_from(right)) {
-                (Ok(a), Ok(b)) => Some(crate::native_integer::widened_i64_product(a, b)),
+                (Ok(a), Ok(b)) => Some(multiply(a, b)),
                 _ => left.checked_mul(right),
             };
             if let Some(product) = product {

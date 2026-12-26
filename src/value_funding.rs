@@ -406,11 +406,20 @@ impl<'a, E> Funding<'a, E> {
         left: &crate::Integer,
         right: &crate::Integer,
     ) -> Result<crate::Integer, OperationError<E>> {
+        self.multiply_with(left, right, crate::native_integer::widened_i64_product)
+    }
+
+    pub(crate) fn multiply_with(
+        &mut self,
+        left: &crate::Integer,
+        right: &crate::Integer,
+        multiply: impl FnOnce(i64, i64) -> i128,
+    ) -> Result<crate::Integer, OperationError<E>> {
         let mut adapter = NumericReservation {
             funding: self,
             failure: None,
         };
-        let result = left.mul_reserved(right, &mut adapter);
+        let result = left.mul_reserved_with(right, &mut adapter, multiply);
         adapter.finish(result)
     }
 

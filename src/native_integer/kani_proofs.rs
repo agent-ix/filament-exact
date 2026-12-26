@@ -11,24 +11,34 @@ use ix_trace_rs::trace;
 fn general_signed_i64_multiply_preserves_the_exact_result_interval() {
     let left: i64 = kani::any();
     let right: i64 = kani::any();
-    let product = (left as i128) * (right as i128);
-    kani::assume(i64::try_from(product).is_ok());
+    let product = i128::from(kani::any::<i64>());
     let lower: i128 = kani::any();
     let upper: i128 = kani::any();
     kani::assume(lower <= upper);
     let interval = NativeIntegerInterval::new(lower, upper).unwrap();
 
-    let left = core::mem::ManuallyDrop::new(Integer::from(left));
-    let right = core::mem::ManuallyDrop::new(Integer::from(right));
+    let exact_left = core::mem::ManuallyDrop::new(Integer::from(left));
+    let exact_right = core::mem::ManuallyDrop::new(Integer::from(right));
     let domain = core::mem::ManuallyDrop::new(interval.to_integer_interval());
     let bounds = crate::kani_integer_bridge::meter();
     let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
-    let exact = core::mem::ManuallyDrop::new(crate::evaluate_integer_arithmetic(
-        crate::IntegerArithmetic::Multiply(&left, &right),
+    let mut called = false;
+    let exact = crate::numeric::evaluate_integer_arithmetic_with(
+        crate::IntegerArithmetic::Multiply(&exact_left, &exact_right),
         Some(&domain),
         &bounds,
         &storage,
-    ));
+        |actual_left, actual_right| {
+            assert!(
+                actual_left == left && actual_right == right,
+                "general Exact passes the original ordered operands"
+            );
+            called = true;
+            product
+        },
+    );
+    assert!(called, "the general adapter computes the admitted product");
+    let exact = core::mem::ManuallyDrop::new(exact);
 
     let inside = lower <= product && product <= upper;
     let agrees = match &*exact {
@@ -45,6 +55,65 @@ fn general_signed_i64_multiply_preserves_the_exact_result_interval() {
     kani::cover!(inside, "general product inside result interval");
     kani::cover!(product < lower, "general product below result interval");
     kani::cover!(product > upper, "general product above result interval");
+}
+
+#[kani::proof]
+#[trace("FR-397-AC-9")]
+fn native_signed_i64_multiply_preserves_product_and_result_interval() {
+    let left: i64 = kani::any();
+    let right: i64 = kani::any();
+    let product: i128 = kani::any();
+    let lower: i128 = kani::any();
+    let upper: i128 = kani::any();
+    kani::assume(lower <= upper);
+    let interval = NativeIntegerInterval::new(lower, upper).unwrap();
+    let bounds = crate::kani_integer_bridge::meter();
+    let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
+    let mut called = false;
+    let exact = evaluate_native_integer_multiply_i64_with(
+        NativeInteger::new(i128::from(left)),
+        NativeInteger::new(i128::from(right)),
+        Some(interval),
+        &bounds,
+        &storage,
+        |actual_left, actual_right| {
+            assert!(
+                actual_left == left && actual_right == right,
+                "native Exact passes the original ordered operands"
+            );
+            called = true;
+            product
+        },
+    );
+    assert!(called, "the native adapter computes the admitted product");
+    let exact = core::mem::ManuallyDrop::new(exact);
+
+    let fits = i128::from(i64::MIN) <= product && product <= i128::from(i64::MAX);
+    let inside = lower <= product && product <= upper;
+    let agrees = match &*exact {
+        Ok(Outcome::Completed(value)) => fits && inside && value.value() == product,
+        Ok(Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(
+            Refusal::IntegerOutOfDomain { target },
+        )))) => fits && !inside && NativeIntegerInterval::try_from(target.as_ref()) == Ok(interval),
+        Err(NativeIntegerAdmissionError::CapacityExceeded {
+            operation: NativeIntegerOperationKind::Multiply,
+        }) => !fits,
+        _ => false,
+    };
+    assert!(
+        agrees,
+        "native Exact product preserves value and result interval"
+    );
+    kani::cover!(!fits, "native product outside carrier");
+    kani::cover!(fits && inside, "native product inside result interval");
+    kani::cover!(
+        fits && product < lower,
+        "native product below result interval"
+    );
+    kani::cover!(
+        fits && product > upper,
+        "native product above result interval"
+    );
 }
 
 fn refinement(kind: NativeIntegerOperationKind) {

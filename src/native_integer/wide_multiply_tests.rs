@@ -23,20 +23,22 @@ fn bounds(integer_bits: u64) -> Bounds {
 }
 
 fn multiply(
+    left: i64,
+    right: i64,
     interval: NativeIntegerInterval,
     bounds: &Bounds,
     storage: &StorageBudget,
 ) -> [Outcome<NativeInteger>; 2] {
     let native = evaluate_native_integer_multiply_i64(
-        NativeInteger::new(3),
-        NativeInteger::new(3),
+        NativeInteger::new(i128::from(left)),
+        NativeInteger::new(i128::from(right)),
         Some(interval),
         bounds,
         storage,
     )
     .unwrap();
     let general = evaluate_integer_arithmetic(
-        IntegerArithmetic::Multiply(&Integer::from(3_i64), &Integer::from(3_i64)),
+        IntegerArithmetic::Multiply(&Integer::from(left), &Integer::from(right)),
         Some(&interval.to_integer_interval()),
         bounds,
         storage,
@@ -60,7 +62,7 @@ fn signed_i64_product_checks_both_exact_endpoints_and_refusal_storage() {
         NativeIntegerInterval::new(9, i128::MAX).unwrap(),
     ] {
         assert_eq!(
-            multiply(interval, &bounds, &storage()),
+            multiply(3, 3, interval, &bounds, &storage()),
             [
                 Outcome::Completed(NativeInteger::new(9)),
                 Outcome::Completed(NativeInteger::new(9))
@@ -73,7 +75,7 @@ fn signed_i64_product_checks_both_exact_endpoints_and_refusal_storage() {
         NativeIntegerInterval::new(10, i128::MAX).unwrap(),
     ] {
         let storage = storage();
-        for outcome in multiply(interval, &bounds, &storage) {
+        for outcome in multiply(3, 3, interval, &bounds, &storage) {
             let Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(
                 Refusal::IntegerOutOfDomain { target },
             ))) = outcome
@@ -90,7 +92,7 @@ fn signed_i64_product_checks_both_exact_endpoints_and_refusal_storage() {
 
     let storage = StorageBudget::new(StorageClass::Workspace, 0);
     let interval = NativeIntegerInterval::new(i128::MIN, 8).unwrap();
-    for outcome in multiply(interval, &bounds, &storage) {
+    for outcome in multiply(3, 3, interval, &bounds, &storage) {
         assert!(matches!(
             outcome,
             Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {
@@ -108,7 +110,7 @@ fn signed_i64_product_checks_both_exact_endpoints_and_refusal_storage() {
 fn signed_i64_product_keeps_capacity_size_and_cancellation_precedence() {
     let interval = NativeIntegerInterval::new(10, i128::MAX).unwrap();
     let storage = StorageBudget::new(StorageClass::Workspace, 0);
-    for outcome in multiply(interval, &bounds(3), &storage) {
+    for outcome in multiply(3, 3, interval, &bounds(3), &storage) {
         assert!(matches!(
             outcome,
             Outcome::Stopped(Stop::ValueLimit {
@@ -121,7 +123,7 @@ fn signed_i64_product_keeps_capacity_size_and_cancellation_precedence() {
 
     let cancelled = bounds(128);
     cancelled.cancel().cancel(CancelCause::Requested);
-    for outcome in multiply(interval, &cancelled, &storage) {
+    for outcome in multiply(3, 3, interval, &cancelled, &storage) {
         assert_eq!(
             outcome,
             Outcome::Stopped(Stop::Cancelled {
@@ -142,4 +144,15 @@ fn signed_i64_product_keeps_capacity_size_and_cancellation_precedence() {
         })
     ));
     assert_eq!(storage.live(), 0);
+}
+
+#[test]
+#[trace("FR-397-AC-9")]
+fn signed_i64_production_entries_pass_the_original_operands_and_retain_the_product() {
+    let bounds = bounds(128);
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
+    let interval = NativeIntegerInterval::new(-35, -35).unwrap();
+    for outcome in multiply(-7, 5, interval, &bounds, &storage) {
+        assert_eq!(outcome, Outcome::Completed(NativeInteger::new(-35)));
+    }
 }
