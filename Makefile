@@ -17,6 +17,7 @@ help:
 	@echo "  make lint             - Clippy with -D warnings"
 	@echo "  make test             - cargo test"
 	@echo "  make test-exhaustive  - Exhaustive FR-401 composition pair sweep (release, ignored tests)"
+	@echo "  make kani-check       - Type-check the Kani harness library without verification"
 	@echo "  make verus            - Run the Verus proofs (not part of make ci; needs VERUS=<binary>)"
 	@echo "  make verus-mutants    - Check that each recorded mutant fails the Verus proofs"
 	@echo "  make build-no-std     - Build for $(NO_STD_TARGET)"
@@ -53,6 +54,10 @@ test:
 .PHONY: test-exhaustive
 test-exhaustive:
 	$(CARGO) test --release --lib semantic_tests::ir1501_normalize -- --ignored
+
+.PHONY: kani-check
+kani-check:
+	$(CARGO) kani -Z unstable-options -Z stubbing --no-codegen --lib
 
 # `filament-exact` is `#![no_std]` + `alloc`, with every dependency's default
 # features off, so it builds for a bare-metal target.
