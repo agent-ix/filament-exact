@@ -693,7 +693,11 @@ macro_rules! shared_wide_product {
     (fn $name:ident($left:ident, $right:ident) $body:block) => {
         #[implements("FR-397-AC-8")]
         #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_spec(product =>
-                                    ensures product as int == ($left as int) * ($right as int)
+                    ensures
+                        product as int == ($left as int) * ($right as int),
+                        -85070591730234615865843651857942052864int
+                            <= product as int
+                            <= 85070591730234615865843651857942052864int,
                                 ))]
         pub(crate) fn $name($left: i64, $right: i64) -> i128 {
             #[cfg(verus_keep_ghost)]
