@@ -76,17 +76,13 @@ fn prefix<const N: usize>(raw: &[i64; N], len: usize) {
         ValueType::Integer,
         Some(CardinalityBound::new(0, length_amount(N)).unwrap()),
     );
-    let mut funding = meter();
+    let bounds = meter();
+    let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
     // Retain both owners through the assertions. Recursive cleanup is outside
     // the constructor agreement claim.
-    let public = ManuallyDrop::new(from_admitted_small_ints(
-        ty,
-        &raw[..len],
-        &mut funding,
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
-    ));
+    let public = ManuallyDrop::new(from_admitted_small_ints(ty, &raw[..len], &bounds, &storage));
     let input = ManuallyDrop::new(CollectionValue::kani_integer_sequence(raw, len));
-    let Ok(Outcome::Completed(Value::Collection(actual))) = &*public else {
+    let Outcome::Completed(Value::Collection(actual)) = &*public else {
         panic!("the public constructor must complete")
     };
     // Compare both to the input position by position. This preserves order

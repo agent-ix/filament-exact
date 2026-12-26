@@ -208,11 +208,13 @@ fn finish() {
         .unwrap(),
     );
     let bounded: bool = kani::any();
+    let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
     let result = ManuallyDrop::new(crate::finish_rational_arithmetic(
         raw.0,
         raw.1,
         bounded.then_some(&target),
-        &mut meter(),
+        &meter(),
+        &storage,
     ));
     assert!(REDUCE.get().is_none());
     let inside = a <= n && n <= b && c <= d && d <= e;
@@ -259,18 +261,18 @@ fn observe_finish<E>(
     n: &Integer,
     d: &Integer,
     domain: Option<&RationalDomain>,
-    meter: &mut crate::Bounds,
-    _: &mut crate::value_funding::Funding<'_, E>,
+    meter: &crate::Bounds,
+    funding: &mut crate::value_funding::Funding<'_, E>,
 ) -> Result<Rational, crate::scalar_funding::Failure<E>> {
     let call = FINISH.take().unwrap();
     assert!(n.native() == Some(call.raw.0) && d.native() == Some(call.raw.1));
     assert!(core::ptr::eq(meter, call.meter));
     assert!(domain.map(core::ptr::from_ref) == call.target);
     if call.refuse {
+        let target = domain.unwrap().copy_funded(funding)?;
+        let target = funding.boxed(target)?;
         return Err(crate::Stop::Semantic(crate::SemanticStop::Refused(
-            Refusal::RationalOutOfDomain {
-                target: alloc::boxed::Box::new(domain.unwrap().clone()),
-            },
+            Refusal::RationalOutOfDomain { target },
         ))
         .into());
     }
@@ -302,7 +304,7 @@ fn arithmetic(op: RationalArithmetic<'_>, raw: (i128, i128)) {
     let refuse = bounded & kani::any::<bool>();
     let answer: (i128, i128) = kani::any();
     kani::assume(answer.1 > 0);
-    let mut charges = ManuallyDrop::new(meter());
+    let charges = ManuallyDrop::new(meter());
     FINISH.set(Some(ExpectedFinish {
         raw,
         target: domain.map(core::ptr::from_ref),
@@ -313,7 +315,7 @@ fn arithmetic(op: RationalArithmetic<'_>, raw: (i128, i128)) {
     let actual = ManuallyDrop::new(evaluate_rational_arithmetic(
         op,
         domain,
-        &mut charges,
+        &charges,
         &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
     ));
     assert!(FINISH.get().is_none());

@@ -44,6 +44,7 @@ fn unordered(raw: &[i64; 2], len: usize, kind: CollectionKind) -> CollectionValu
         elements,
         occ: Integer::from(used + 1),
         measure: crate::value::Measure::default(),
+        _storage: None,
         drop_frame: Some(Box::new(crate::drop_queue::DropFrame {
             pending: ValueChildren::Empty,
             next: None,
@@ -58,14 +59,15 @@ fn prefix(raw: &[i64; 2], len: usize, kind: CollectionKind) {
         ValueType::Integer,
         Some(CardinalityBound::new(0, length_amount(2)).unwrap()),
     );
-    let mut meter = sequence_proofs::meter();
-    let public = ManuallyDrop::new(from_admitted_small_ints(ty, &raw[..len], &mut meter));
+    let bounds = sequence_proofs::meter();
+    let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
+    let public = ManuallyDrop::new(from_admitted_small_ints(ty, &raw[..len], &bounds, &storage));
     let input = ManuallyDrop::new(match kind {
         CollectionKind::Set => CollectionValue::kani_integer_set(raw, len),
         CollectionKind::Bag => CollectionValue::kani_integer_bag(raw, len),
         _ => unreachable!(),
     });
-    let Ok(Outcome::Completed(Value::Collection(actual))) = &*public else {
+    let Outcome::Completed(Value::Collection(actual)) = &*public else {
         panic!("the public constructor must complete")
     };
     assert!(actual.collection_type().kind() == kind);

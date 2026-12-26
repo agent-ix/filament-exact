@@ -427,7 +427,8 @@ fn scalar_equality(left: Value, right: Value, native: Outcome<bool>) -> bool {
     let left = ManuallyDrop::new(left);
     let right = ManuallyDrop::new(right);
     let native = ManuallyDrop::new(native);
-    let planned = ManuallyDrop::new(planned_equality(&left, &right, &mut meter()));
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
+    let planned = ManuallyDrop::new(planned_equality(&left, &right, &meter(), &storage));
     let (Outcome::Completed(result), Outcome::Completed(equal)) = (&*planned, &*native) else {
         panic!("admitted scalar equality must complete")
     };
