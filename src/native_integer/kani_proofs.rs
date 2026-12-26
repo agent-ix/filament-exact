@@ -6,51 +6,6 @@ use super::reference::MathematicalInteger as Math;
 use super::*;
 use ix_trace_rs::trace;
 
-fn assert_wide_i64_product(left: i64, right: i64, actual: i128) -> i128 {
-    // The i64 operand range bounds the magnitude of the i128 product by 2^126.
-    let expected = (left as i128) * (right as i128);
-    assert_eq!(actual, expected, "exact signed i64 product widened to i128");
-    expected
-}
-
-#[kani::proof]
-#[trace("FR-397-AC-8")]
-fn wide_i64_product_and_narrowing_agree_with_signed_arithmetic() {
-    let left: i64 = kani::any();
-    let right: i64 = kani::any();
-    let actual = widened_i64_product(left, right);
-    let expected = assert_wide_i64_product(left, right, actual);
-    let fits = (i128::from(i64::MIN)..=i128::from(i64::MAX)).contains(&expected);
-    let narrowed = wide_product(
-        NativeInteger::new(i128::from(left)),
-        NativeInteger::new(i128::from(right)),
-    );
-
-    assert_eq!(narrowed.map(NativeInteger::value), fits.then_some(expected));
-    kani::cover!(fits && narrowed.is_some(), "product retained in signed i64");
-    kani::cover!(
-        !fits && narrowed.is_none(),
-        "product rejected outside signed i64"
-    );
-    kani::cover!(
-        left == i64::MIN && right == i64::MIN,
-        "maximum wide product"
-    );
-    kani::cover!(
-        left == i64::MIN && right == i64::MAX,
-        "minimum wide product"
-    );
-}
-
-#[kani::proof]
-#[trace("FR-397-AC-8")]
-fn unsigned_widening_fails_signed_product_assertion() {
-    let left: i64 = kani::any();
-    let right: i64 = kani::any();
-    let actual = i128::from(left as u64) * i128::from(right);
-    assert_wide_i64_product(left, right, actual);
-}
-
 #[kani::proof]
 #[trace("FR-397-AC-9")]
 fn general_signed_i64_multiply_preserves_the_exact_result_interval() {

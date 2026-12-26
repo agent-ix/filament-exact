@@ -229,7 +229,9 @@ pub use native_float::{
     NativeFloatRefusal, NativeFloatResult,
 };
 #[doc(hidden)]
-pub use native_integer::{__fsl_truncating_pair, TRUNCATING_PAIR_SOURCE};
+pub use native_integer::{
+    __fsl_truncating_pair, TRUNCATING_PAIR_SOURCE, WIDENED_I64_PRODUCT_SOURCE,
+};
 pub use native_integer::{
     evaluate_native_boolean_equality, evaluate_native_integer_arithmetic,
     evaluate_native_integer_division, evaluate_native_integer_equality,

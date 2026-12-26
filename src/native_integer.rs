@@ -646,14 +646,50 @@ fn wide_product(left: NativeInteger, right: NativeInteger) -> Option<NativeInteg
     let left = i64::try_from(left.0).ok()?;
     let right = i64::try_from(right.0).ok()?;
     let product = widened_i64_product(left, right);
-    i64::try_from(product).ok().map(|_| NativeInteger(product))
+    retain_i64_product(product).map(NativeInteger)
 }
 
-// Every signed i64 product fits in i128, including MIN squared. Only
-// the native entry requires the product itself to fit in signed i64.
 #[implements("FR-397-AC-8")]
-pub(crate) fn widened_i64_product(left: i64, right: i64) -> i128 {
-    i128::from(left) * i128::from(right)
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_spec(retained =>
+    ensures retained == if i64::MIN as i128 <= product && product <= i64::MAX as i128 {
+        Some(product)
+    } else {
+        None
+    }
+))]
+fn retain_i64_product(product: i128) -> Option<i128> {
+    if (i64::MIN as i128 <= product) && (product <= i64::MAX as i128) {
+        Some(product)
+    } else {
+        None
+    }
+}
+
+// The emitted and executed functions share the same Rust body.
+macro_rules! shared_wide_product {
+    (fn $name:ident($left:ident, $right:ident) $body:block) => {
+        #[implements("FR-397-AC-8")]
+        #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_spec(product =>
+                    ensures product as int == ($left as int) * ($right as int)
+                ))]
+        pub(crate) fn $name($left: i64, $right: i64) -> i128 {
+            #[cfg(verus_keep_ghost)]
+            vstd::prelude::proof! {
+                verus_proofs::lemma_wide_i64_product($left, $right);
+            }
+            $body
+        }
+
+        /// The Rust definition of the same signed product for a standalone generated crate.
+        pub const WIDENED_I64_PRODUCT_SOURCE: &str =
+    stringify!(fn $name($left: i64, $right: i64) -> i128 $body);
+    };
+}
+
+shared_wide_product! {
+    fn widened_i64_product(left, right) {
+        (left as i128) * (right as i128)
+    }
 }
 
 // Emit precisely the same Rust item in a standalone clause and in Exact.
