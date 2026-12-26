@@ -402,18 +402,24 @@ impl Drop for NodeData {
 /// A borrowed structural node identity. Creating or traversing a view does not allocate.
 #[derive(Clone, Copy)]
 pub struct NodeKeyView<'a> {
-    data: &'a NodeData,
+    key: &'a NodeKey,
 }
 
 impl<'a> NodeKeyView<'a> {
     /// The exact owning package name.
     pub fn package(self) -> &'a str {
-        &self.data.package
+        &self.key.inner.package
     }
 
     /// The ordinal within the owning package and path.
     pub fn ordinal(self) -> u64 {
-        self.data.ordinal
+        self.key.inner.ordinal
+    }
+
+    /// Retain this identity as a shallow, shared `NodeKey` clone.
+    #[implements("FR-389-AC-20")]
+    pub fn to_owned(self) -> NodeKey {
+        self.key.clone()
     }
 
     /// Iterate over direct path segments without copying nested identities.
@@ -421,7 +427,7 @@ impl<'a> NodeKeyView<'a> {
         #[cfg(test)]
         construction_probe::descendant_visit();
         NodePathIter {
-            path: self.data.path.iter(),
+            path: self.key.inner.path.iter(),
         }
     }
 }
@@ -1109,7 +1115,7 @@ fn compare_structural_descent_funded<E>(
 }
 
 impl Ord for NodeKey {
-    #[implements("FR-389-AC-13", "FR-389-AC-14")]
+    #[implements("FR-389-AC-13", "FR-389-AC-14", "FR-389-AC-20")]
     fn cmp(&self, other: &Self) -> Ordering {
         if Arc::ptr_eq(&self.inner, &other.inner) {
             return Ordering::Equal;
@@ -1144,9 +1150,11 @@ impl Ord for NodeKey {
 }
 
 impl PartialEq for NodeKey {
-    #[implements("FR-389-AC-13", "FR-389-AC-14")]
+    #[implements("FR-389-AC-13", "FR-389-AC-14", "FR-389-AC-20")]
     fn eq(&self, other: &Self) -> bool {
-        self.inner.structural_hash == other.inner.structural_hash && self.cmp(other).is_eq()
+        Arc::ptr_eq(&self.inner, &other.inner)
+            || (self.inner.structural_hash == other.inner.structural_hash
+                && self.cmp(other).is_eq())
     }
 }
 
@@ -1703,7 +1711,7 @@ impl NodeKey {
 
     /// Borrow the package, ordinal and direct path without constructing an owned path.
     pub fn view(&self) -> NodeKeyView<'_> {
-        NodeKeyView { data: &self.inner }
+        NodeKeyView { key: self }
     }
 
     /// Copy this identity with a fallible reservation for every owned string
@@ -3819,6 +3827,86 @@ mod tests {
             .expect("spawn small stack")
             .join()
             .expect("deep hash operations complete");
+    }
+
+    /// Trace: FR-389-AC-20, TC-938.
+    #[trace("FR-389-AC-20", "TC-938")]
+    #[test]
+    fn retaining_a_view_is_shallow_and_shared_equality_is_constant_work() {
+        fn chain(depth: usize) -> NodeKey {
+            let mut node = key("leaf", vec![PathSegment::Text("x".into())], 0);
+            for _ in 0..depth {
+                node = key("owner", vec![PathSegment::Node(node)], 0);
+            }
+            node
+        }
+
+        std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                let deep = chain(10_000);
+
+                construction_probe::reset();
+                let retained = deep.view().to_owned();
+                let counts = construction_probe::snapshot();
+                assert_eq!(counts.shallow_clones, 1, "retaining a view clones one Arc");
+                assert_eq!(
+                    counts.descendant_visits, 0,
+                    "retention does not walk children"
+                );
+                assert_eq!(
+                    counts.descendant_copies, 0,
+                    "retention does not copy children"
+                );
+
+                construction_probe::reset();
+                assert_eq!(retained.cmp(&deep), Ordering::Equal);
+                assert_eq!(retained, deep);
+                assert_eq!(
+                    construction_probe::snapshot().compare_visits,
+                    0,
+                    "a retained identity compares without structural descent"
+                );
+
+                let left = key(
+                    "owner",
+                    vec![PathSegment::Node(key(
+                        "leaf",
+                        vec![PathSegment::Text("x".into())],
+                        0,
+                    ))],
+                    0,
+                );
+                let equal = key(
+                    "owner",
+                    vec![PathSegment::Node(key(
+                        "leaf",
+                        vec![PathSegment::Text("x".into())],
+                        0,
+                    ))],
+                    0,
+                );
+                let greater = key(
+                    "owner",
+                    vec![PathSegment::Node(key(
+                        "leaf",
+                        vec![PathSegment::Text("x".into())],
+                        1,
+                    ))],
+                    0,
+                );
+                assert_eq!(left, equal);
+                assert_eq!(left.cmp(&equal), Ordering::Equal);
+                assert!(left < greater);
+                let mut left_hash = DefaultHasher::new();
+                let mut equal_hash = DefaultHasher::new();
+                left.hash(&mut left_hash);
+                equal.hash(&mut equal_hash);
+                assert_eq!(left_hash.finish(), equal_hash.finish());
+            })
+            .expect("spawn small stack")
+            .join()
+            .expect("view retention and comparison complete");
     }
 
     /// Trace: FR-389-AC-14, TC-938.
