@@ -79,6 +79,7 @@ struct ScopedDeadline {
 #[cfg(not(kani))]
 impl ScopedDeadline {
     fn expiry(&self) -> u8 {
+        let local = (self.expired)();
         let mut scope = self.enclosing.as_deref();
         while let Some(current) = scope {
             if (current.expired)() {
@@ -86,7 +87,7 @@ impl ScopedDeadline {
             }
             scope = current.enclosing.as_deref();
         }
-        if (self.expired)() {
+        if local {
             LOCAL_DEADLINE
         } else {
             LIVE
@@ -414,6 +415,25 @@ mod tests {
             assert!(inner.local_deadline_tripped());
             assert!(!outer.poll());
             assert!(!caller.poll());
+        }
+
+        #[trace("FR-383-AC-3")]
+        #[test]
+        fn enclosing_expiry_during_the_local_sample_keeps_enclosing_origin() {
+            let caller = Cancel::new();
+            let elapsed = Arc::new(AtomicBool::new(false));
+            let outer = caller.with_deadline({
+                let elapsed = elapsed.clone();
+                move || elapsed.load(Ordering::Acquire)
+            });
+            let inner = outer.with_deadline(move || {
+                elapsed.store(true, Ordering::Release);
+                true
+            });
+            assert!(inner.poll());
+            assert_eq!(inner.tripped(), Some(CancelCause::Deadline));
+            assert!(!inner.local_deadline_tripped());
+            assert_eq!(outer.tripped(), None);
         }
 
         #[trace("FR-383-AC-3")]
