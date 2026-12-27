@@ -23,6 +23,8 @@ use crate::{json_object::funded, value_funding::Funding};
 mod codec;
 mod stop;
 
+pub use stop::{decode_checked_invariant_cause, encode_checked_invariant_cause};
+
 use codec::{expect, Fault, Input, List, Output, Text, Wire};
 
 const VERSION: &str = "filament.native-result-leaf/v1";

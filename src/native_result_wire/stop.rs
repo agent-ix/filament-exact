@@ -34,6 +34,7 @@ macro_rules! unit_wire {
 
 mod refusal;
 use refusal::RefusalWire;
+pub use refusal::{decode_checked_invariant_cause, encode_checked_invariant_cause};
 
 unit_wire!(CancelWire, CancelCause; Requested, Deadline);
 unit_wire!(StorageClassWire, StorageClass; Workspace, Builder, Pending, Retained, Cache);

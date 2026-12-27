@@ -98,6 +98,71 @@ fn native_stop_retains_details_absent_from_the_portable_record() {
 }
 
 #[test]
+#[trace("FSL-FR-1059-AC-3", "FSL-FR-1059-AC-4")]
+fn checked_invariant_cause_leaf_preserves_closed_detail_and_releases_staging() {
+    use crate::{CheckedInvariantCause, IllTypedCause};
+
+    let (bounds, storage) = resources();
+    let _held = storage.reserve(37).unwrap();
+    let nested = CheckedInvariantCause::ScheduledComparisonRefused {
+        cause: IllTypedCause::DistinctTextProfiles,
+    };
+    let nested_text = r#"["filament.native-result-leaf/v1","checked-invariant-cause",["ScheduledComparisonRefused",["DistinctTextProfiles"]]]"#;
+    for (cause, text) in [
+        (
+            CheckedInvariantCause::PackageReentry,
+            r#"["filament.native-result-leaf/v1","checked-invariant-cause",["PackageReentry"]]"#,
+        ),
+        (nested, nested_text),
+    ] {
+        let document = encode_checked_invariant_cause(cause, &bounds, &storage).unwrap();
+        assert_eq!(document.canonical_text(), text);
+        assert_eq!(
+            decode_checked_invariant_cause(text, &bounds, &storage).unwrap(),
+            cause
+        );
+    }
+
+    for malformed in [
+        nested_text.replace("\"DistinctTextProfiles\"", "\"DistinctTextProfiles\",false"),
+        nested_text.replace("DistinctTextProfiles", "UnknownCause"),
+        nested_text.replace("checked-invariant-cause", "construction-cause"),
+    ] {
+        assert!(matches!(
+            decode_checked_invariant_cause(&malformed, &bounds, &storage),
+            Err(NativeResultWireError::Invalid)
+        ));
+        assert_eq!(storage.live(), 37);
+    }
+
+    let limited = Bounds::new(
+        ValueLimits {
+            text_input_bytes: crate::length_amount(VERSION.len()) + 3,
+            ..LIMITS
+        },
+        Cancel::new(),
+    );
+    assert!(matches!(
+        encode_checked_invariant_cause(nested, &limited, &storage),
+        Err(NativeResultWireError::Stopped(Stop::ValueLimit {
+            limit: LimitKind::TextInputBytes,
+            ..
+        }))
+    ));
+    assert_eq!(storage.live(), 37);
+
+    let tight = StorageBudget::new(StorageClass::Workspace, 38);
+    let _held = tight.reserve(37).unwrap();
+    assert!(matches!(
+        decode_checked_invariant_cause(nested_text, &bounds, &tight),
+        Err(NativeResultWireError::Stopped(Stop::Physical(
+            PhysicalStop::WorkspaceLimit { .. }
+        )))
+    ));
+    assert_eq!(tight.live(), 37);
+}
+
+#[test]
 #[trace("FSL-FR-1059-AC-4")]
 fn native_stop_refuses_unknown_versions_fields_and_wrong_numeric_types() {
     let (bounds, storage) = resources();
