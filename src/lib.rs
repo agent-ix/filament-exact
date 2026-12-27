@@ -274,7 +274,7 @@ pub use rational::{
 pub use reference::ObjectReference;
 pub(crate) use reservation::{Reservation, ReservationDenied};
 #[cfg(feature = "json-object")]
-pub use stop_record::StopRecordWire;
+pub use stop_record::{DecodedCallFrame, DecodedStopRecord, StopRecordWire};
 pub use stop_record::{
     limit_setting, CallFrame, InvalidLimit, NotAStop, RoutePosition, StopCause, StopClass,
     StopNeeded, StopRecord, StopUnit, DEADLINE_SETTING, LIVE_FRAMES_SETTING,
