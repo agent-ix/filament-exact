@@ -560,6 +560,57 @@ impl DecimalLoss {
         &self.exact.numerator
     }
 
+    /// The positive reduced denominator as a cofactor times `2^twos × 5^fives`.
+    /// Reading the factors does not expand them.
+    #[cfg(feature = "json-object")]
+    pub(crate) fn exact_denominator_factors(&self) -> (&Integer, u64, u64) {
+        (&self.exact.cofactor, self.exact.twos, self.exact.fives)
+    }
+
+    /// Validate original loss parts without running rounding or expanding a power.
+    #[cfg(feature = "json-object")]
+    pub(crate) fn from_canonical_factored(
+        (numerator, cofactor): (Integer, Integer),
+        (twos, fives): (u64, u64),
+        rounded: DecimalRepresentation,
+        mode: RoundingMode,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Option<Self>, crate::Stop> {
+        bounds.poll()?;
+        if mode == RoundingMode::Exact
+            || cofactor.is_zero()
+            || cofactor.is_negative()
+            || cofactor.is_even()
+            || (twos != 0 && numerator.is_even())
+        {
+            return Ok(None);
+        }
+        let divisible_by_five = |integer: &Integer| {
+            crate::value_funding::bounded(bounds, storage, |funding| {
+                crate::scalar_funding::split((|| {
+                    let (_, count) = integer.split_factor_prime_funded(5, 1, funding)?;
+                    Ok(count != 0)
+                })())
+            })
+        };
+        if divisible_by_five(&cofactor)? || (fives != 0 && divisible_by_five(&numerator)?) {
+            return Ok(None);
+        }
+        let mut reservation = crate::reservation::BoundedReservation::new(bounds, storage);
+        let reduced = Rational::new_reserved(&numerator, &cofactor, &mut reservation);
+        let reduced = reservation.finish_rational(reduced)?;
+        if reduced.denominator() != &cofactor || reduced.numerator() != &numerator {
+            return Ok(None);
+        }
+        Ok(Some(Self::from_factored(
+            (numerator, cofactor),
+            (twos, fives),
+            rounded,
+            mode,
+        )))
+    }
+
     /// Materialize the positive reduced denominator after admitting both
     /// scale exponents and a decisive lower bound on its bit length.
     #[implements("FR-418-AC-5")]

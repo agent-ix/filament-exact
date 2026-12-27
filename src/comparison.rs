@@ -81,6 +81,8 @@ impl IllTyped {
 
 /// The typed reason for an [`IllTyped`] refusal.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[cfg_attr(feature = "json-object", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "json-object", serde(rename_all = "kebab-case"))]
 pub enum IllTypedCause {
     /// The operands use different text profiles and no explicit common-profile
     /// conversion was applied.
