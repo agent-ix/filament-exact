@@ -6,7 +6,10 @@ use ix_trace_rs::trace;
 use serde_json::{json, Value};
 
 use super::*;
-use crate::{CancelCause, NodeKey, Origin, Role, DEADLINE_SETTING};
+use crate::{
+    Bounds, Cancel, CancelCause, LimitKind, NodeKey, Origin, Role, Stop, StorageBudget,
+    StorageClass, ValueLimits, DEADLINE_SETTING,
+};
 
 const CANDIDATES: &str = "expansion.max_candidates";
 
@@ -92,11 +95,19 @@ fn native_and_projected_views_share_the_closed_wire() {
     let original = serde_json::to_value(native.wire(project)).unwrap();
     assert_eq!(original, wire());
     let decoded = decode(&original).unwrap();
-    assert_eq!(decoded.location, Some(Point { column: 2 }));
+    assert_eq!(decoded.cause(), StopCause::SearchLimit);
+    assert_eq!(decoded.setting(), Some(CANDIDATES));
+    assert_eq!(decoded.bound(), Some(1));
+    assert_eq!(decoded.position(), native.position);
+    assert_eq!(decoded.steps(), Some(0));
+    assert_eq!(decoded.location(), Some(&Point { column: 2 }));
     assert_eq!(
-        decoded.call_stack.as_ref().unwrap()[0].location,
+        decoded.call_stack().unwrap()[0].location,
         Some(Point { column: 1 })
     );
+    let (location, stack) = decoded.clone().into_locations();
+    assert_eq!(location.as_ref(), decoded.location());
+    assert_eq!(stack.as_deref(), decoded.call_stack());
     assert_eq!(serde_json::to_value(&decoded).unwrap(), original);
 
     let mut different_steps = original.clone();
@@ -111,6 +122,71 @@ fn native_and_projected_views_share_the_closed_wire() {
         serde_json::to_value(restored.wire(project)).unwrap(),
         original
     );
+}
+
+#[test]
+#[trace("FSL-FR-286-AC-5", "FSL-FR-267-AC-43")]
+fn fallible_writer_preserves_the_location_renderer_stop() {
+    let native = StopRecord {
+        location: Some(location(2)),
+        call_stack: vec![CallFrame {
+            callee: String::from("outer"),
+            location: Some(location(1)),
+        }],
+        ..StopRecord::search_limit(CANDIDATES, 1, 2)
+    };
+    let projection = |source: &Location| Point {
+        column: source.occurrence().ordinal(),
+    };
+    let wire = native
+        .try_wire(|location| Ok::<_, Stop>(projection(location)))
+        .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&wire).unwrap(),
+        serde_json::to_vec(&native.wire(projection)).unwrap(),
+    );
+
+    let limits = ValueLimits {
+        integer_bits: 512,
+        decimal_digits: 512,
+        scale_expansion: 512,
+        text_input_bytes: 512,
+        text_scalars: 512,
+        normalized_scalars: 512,
+        unit_edges: 512,
+        value_occurrences: 512,
+    };
+    let admitted = Bounds::new(limits, Cancel::new());
+    let denied = Bounds::new(
+        ValueLimits {
+            text_input_bytes: 0,
+            ..limits
+        },
+        Cancel::new(),
+    );
+    let storage = StorageBudget::new(StorageClass::Builder, 1 << 20);
+    for bad_column in [2, 1] {
+        let rendered = native.try_wire(|source| {
+            let bounds = if source.occurrence().ordinal() == bad_column {
+                &denied
+            } else {
+                &admitted
+            };
+            crate::node_wire::node_key_to_text(source.node(), bounds, &storage)
+                .map(|text| text.as_str().to_string())
+        });
+        assert!(
+            matches!(
+                rendered,
+                Err(Stop::ValueLimit {
+                    limit: LimitKind::TextInputBytes,
+                    bound: 0,
+                    ..
+                })
+            ),
+            "location column {bad_column}"
+        );
+    }
 }
 
 #[test]
@@ -191,7 +267,7 @@ fn caller_policy_and_nullable_stop_variants_round_trip() {
     edited["cause"] = json!("search-limit");
     edited["needed"] = json!({"kind": "at-least", "amount": "2", "unit": "count"});
     assert_eq!(
-        decode(&edited).unwrap().needed.unwrap().amount,
+        decode(&edited).unwrap().needed().unwrap().amount,
         Needed::AtLeast(2)
     );
     edited["needed"] = json!({"kind": "unrepresentable", "amount": null, "unit": "count"});
@@ -212,7 +288,7 @@ fn caller_policy_and_nullable_stop_variants_round_trip() {
         )
     };
     let unmeasured = decode_unmeasured(&edited).unwrap();
-    assert_eq!(unmeasured.needed, None);
+    assert_eq!(unmeasured.needed(), None);
     assert_eq!(serde_json::to_value(&unmeasured).unwrap(), edited);
     assert!(
         decode(&edited).is_err(),
@@ -228,7 +304,7 @@ fn caller_policy_and_nullable_stop_variants_round_trip() {
         let native = StopRecord::interruption(cause);
         let original = serde_json::to_value(native.wire(|_| None::<Point>)).unwrap();
         let decoded = decode(&original).unwrap();
-        assert_eq!(decoded.cause, native.cause);
+        assert_eq!(decoded.cause(), native.cause);
         assert_eq!(serde_json::to_value(&decoded).unwrap(), original);
         edited = original;
         edited["bound"] = json!("0");

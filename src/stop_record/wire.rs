@@ -5,7 +5,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use core::{fmt, marker::PhantomData};
+use core::{convert::Infallible, fmt, marker::PhantomData};
 
 use ix_trace_rs::implements;
 use serde::{de, ser::SerializeStruct, Deserialize, Deserializer, Serialize, Serializer};
@@ -34,22 +34,14 @@ pub struct DecodedCallFrame<Where> {
 /// Equality compares the portable fields and excludes diagnostic `steps`.
 #[derive(Clone, Debug)]
 pub struct DecodedStopRecord<Where> {
-    /// The stop's portable cause.
-    pub cause: StopCause,
-    /// The registered setting, when applicable.
-    pub setting: Option<&'static str>,
-    /// The configured bound, when applicable.
-    pub bound: Option<u64>,
-    /// The amount the operation needed, when applicable.
-    pub needed: Option<StopNeeded>,
-    /// The caller's typed source location, when available.
-    pub location: Option<Where>,
-    /// The call stack in outermost-first order, when available.
-    pub call_stack: Option<Vec<DecodedCallFrame<Where>>>,
-    /// The caller-resolved search position, when available.
-    pub position: Option<RoutePosition>,
-    /// The optional build-specific diagnostic step count.
-    pub steps: Option<u64>,
+    cause: StopCause,
+    setting: Option<&'static str>,
+    bound: Option<u64>,
+    needed: Option<StopNeeded>,
+    location: Option<Where>,
+    call_stack: Option<Vec<DecodedCallFrame<Where>>>,
+    position: Option<RoutePosition>,
+    steps: Option<u64>,
 }
 
 impl<Where: PartialEq> PartialEq for DecodedStopRecord<Where> {
@@ -67,6 +59,51 @@ impl<Where: PartialEq> PartialEq for DecodedStopRecord<Where> {
 impl<Where: Eq> Eq for DecodedStopRecord<Where> {}
 
 impl<Where> DecodedStopRecord<Where> {
+    /// The stop's portable cause.
+    pub const fn cause(&self) -> StopCause {
+        self.cause
+    }
+
+    /// The registered setting, when applicable.
+    pub const fn setting(&self) -> Option<&'static str> {
+        self.setting
+    }
+
+    /// The configured bound, when applicable.
+    pub const fn bound(&self) -> Option<u64> {
+        self.bound
+    }
+
+    /// The amount the operation needed, when available.
+    pub const fn needed(&self) -> Option<StopNeeded> {
+        self.needed
+    }
+
+    /// The caller's typed source location, when available.
+    pub const fn location(&self) -> Option<&Where> {
+        self.location.as_ref()
+    }
+
+    /// The call stack in outermost-first order, when available.
+    pub fn call_stack(&self) -> Option<&[DecodedCallFrame<Where>]> {
+        self.call_stack.as_deref()
+    }
+
+    /// The caller-resolved search position, when available.
+    pub const fn position(&self) -> Option<RoutePosition> {
+        self.position
+    }
+
+    /// The optional build-specific diagnostic step count.
+    pub const fn steps(&self) -> Option<u64> {
+        self.steps
+    }
+
+    /// Consume the stop and return its owned location and projected call stack.
+    pub fn into_locations(self) -> (Option<Where>, Option<Vec<DecodedCallFrame<Where>>>) {
+        (self.location, self.call_stack)
+    }
+
     /// Read the common stop object. `Where` decodes the route's location
     /// vocabulary. The setting policy checks the cause, setting, bound and
     /// needed amount together. The position policy resolves the name of the
@@ -300,6 +337,55 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(decoder).map(Some)
 }
 
+impl StopRecord {
+    /// Project the locations of this FR-286 record before serializing it.
+    /// The returned wire view owns the projections, in primary-then-frame
+    /// order, and serializes the same shape as [`Self::wire`].
+    ///
+    /// # Errors
+    /// The first location projection error, returned before any serialization.
+    #[implements("FSL-FR-286-AC-5")]
+    pub fn try_wire<Where: Serialize, E>(
+        &self,
+        project: impl FnMut(&Location) -> Result<Where, E>,
+    ) -> Result<impl Serialize, E> {
+        project_record(self, project)
+    }
+}
+
+fn project_record<Where, E>(
+    record: &StopRecord,
+    mut project: impl FnMut(&Location) -> Result<Where, E>,
+) -> Result<DecodedStopRecord<Where>, E> {
+    let location = record.location.as_ref().map(&mut project).transpose()?;
+    let call_stack = if record.call_stack.is_empty() {
+        None
+    } else {
+        Some(
+            record
+                .call_stack
+                .iter()
+                .map(|frame| {
+                    Ok(DecodedCallFrame {
+                        callee: frame.callee.clone(),
+                        location: frame.location.as_ref().map(&mut project).transpose()?,
+                    })
+                })
+                .collect::<Result<Vec<_>, E>>()?,
+        )
+    };
+    Ok(DecodedStopRecord {
+        cause: record.cause,
+        setting: record.setting,
+        bound: record.bound,
+        needed: record.needed,
+        location,
+        call_stack,
+        position: record.position,
+        steps: record.steps,
+    })
+}
+
 impl<Where, Project> Serialize for StopRecordWire<'_, Where, Project>
 where
     Where: Serialize,
@@ -307,28 +393,12 @@ where
 {
     #[implements("FSL-FR-286-AC-5")]
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let record = self.record;
-        let call_stack = (!record.call_stack.is_empty()).then(|| {
-            record
-                .call_stack
-                .iter()
-                .map(|frame| DecodedCallFrame {
-                    callee: frame.callee.clone(),
-                    location: frame.location.as_ref().map(&self.project),
-                })
-                .collect()
-        });
-        DecodedStopRecord {
-            cause: record.cause,
-            setting: record.setting,
-            bound: record.bound,
-            needed: record.needed,
-            location: record.location.as_ref().map(&self.project),
-            call_stack,
-            position: record.position,
-            steps: record.steps,
+        match project_record(self.record, |location| {
+            Ok::<_, Infallible>((self.project)(location))
+        }) {
+            Ok(record) => record.serialize(serializer),
+            Err(never) => match never {},
         }
-        .serialize(serializer)
     }
 }
 
