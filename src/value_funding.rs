@@ -55,6 +55,11 @@ impl<T> Worklist<T> {
     pub(crate) fn pop(&mut self) -> Option<T> {
         self.entries.pop()
     }
+
+    #[cfg(feature = "json-object")]
+    pub(crate) fn into_parts(self) -> (Vec<T>, Option<crate::StorageLease>) {
+        (self.entries, self.lease)
+    }
 }
 
 impl<T> core::ops::Deref for Worklist<T> {

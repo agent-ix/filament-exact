@@ -147,6 +147,8 @@ mod node;
 mod node_rank;
 #[cfg(feature = "json")]
 pub mod node_wire;
+#[cfg(feature = "json-object")]
+pub mod native_result_wire;
 mod numeric;
 mod numeric_membership;
 mod numeric_type_equality;

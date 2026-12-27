@@ -38,6 +38,12 @@ impl fmt::Debug for JsonObject {
 }
 
 impl JsonObject {
+    /// Retain text written by the internal canonical JSON encoder.
+    #[cfg(feature = "json-object")]
+    pub(crate) fn from_canonical_output(output: funded::LeasedString) -> Self {
+        Self(output.text, output.lease)
+    }
+
     /// Copy the admitted payload under the caller's live owner and cancellation.
     pub fn checked_copy(
         &self,
@@ -127,7 +133,7 @@ impl JsonObject {
 }
 
 #[cfg(feature = "json-object")]
-mod funded;
+pub(crate) mod funded;
 #[cfg(all(test, feature = "json-object"))]
 mod legacy_oracle;
 
