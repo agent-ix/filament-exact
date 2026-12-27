@@ -2,10 +2,10 @@
 //! The checked declarations retained by a native semantic refusal.
 
 use crate::{
-    BoundViolation, CardinalityBound, CheckedInvariantCause, CollectionKind, DecimalType,
+    BoundViolation, Bounds, CardinalityBound, CheckedInvariantCause, CollectionKind, DecimalType,
     DivisionMember, IeeeFlag, IeeeFlags, IeeeWidth, IllTypedCause, InexactTarget, IntegerInterval,
-    QuantityResultInterval, Rational, RationalDomain, Refusal, RoundingMode, StorageBox,
-    TextProfile, TextType, UnitId, UniverseId,
+    JsonObject, QuantityResultInterval, Rational, RationalDomain, Refusal, RoundingMode,
+    StorageBox, StorageBudget, TextProfile, TextType, UnitId, UniverseId,
 };
 
 use super::{codec, Count, Input, Invalid, List, Output, Resources, Result, Text, Wire};
@@ -63,6 +63,27 @@ checked_invariant!(
     ScheduledComparisonRefused, EqualityQuantityConversionRejected,
     GeneratedTypeCheckRejected, GeneratedEqualityCheckRejected,
 );
+
+/// Serialize a checked invariant cause with its original nested typed detail.
+pub fn encode_checked_invariant_cause(
+    cause: CheckedInvariantCause,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<JsonObject> {
+    Resources { bounds, storage }
+        .encode("checked-invariant-cause", || Ok(InvariantWire::from(cause)))
+}
+
+/// Reconstruct a checked invariant cause from its canonical native result leaf.
+pub fn decode_checked_invariant_cause(
+    text: &str,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<CheckedInvariantCause> {
+    Resources { bounds, storage }
+        .decode::<InvariantWire>("checked-invariant-cause", text)
+        .map(Into::into)
+}
 
 pub(super) struct RefusalWire(Detail);
 
