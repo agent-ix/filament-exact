@@ -100,10 +100,10 @@ wire_enum! {
             profile: Text,
         },
         IntegerOutOfDomain {
-            domain: IntervalWire,
+            target: IntervalWire,
         },
         RationalOutOfDomain {
-            domain: RationalDomainWire,
+            target: RationalDomainWire,
         },
         BoundedQuantityOutOfDomain {
             target: QuantityWire,
@@ -160,11 +160,11 @@ impl RefusalWire {
                 maximum: Count(target.max()),
                 profile: wire.text(target.profile().as_str())?,
             },
-            Refusal::IntegerOutOfDomain { domain } => Detail::IntegerOutOfDomain {
-                domain: IntervalWire::of(domain, wire)?,
+            Refusal::IntegerOutOfDomain { target } => Detail::IntegerOutOfDomain {
+                target: IntervalWire::of(target, wire)?,
             },
-            Refusal::RationalOutOfDomain { domain } => Detail::RationalOutOfDomain {
-                domain: RationalDomainWire::of(domain, wire)?,
+            Refusal::RationalOutOfDomain { target } => Detail::RationalOutOfDomain {
+                target: RationalDomainWire::of(target, wire)?,
             },
             Refusal::BoundedQuantityOutOfDomain { target } => Detail::BoundedQuantityOutOfDomain {
                 target: QuantityWire::of(target, wire)?,
@@ -234,11 +234,11 @@ impl RefusalWire {
                 )
                 .map_err(|_| Invalid)?,
             },
-            Detail::IntegerOutOfDomain { domain } => Refusal::IntegerOutOfDomain {
-                domain: retain(domain.read(wire)?, wire)?,
+            Detail::IntegerOutOfDomain { target } => Refusal::IntegerOutOfDomain {
+                target: retain(target.read(wire)?, wire)?,
             },
-            Detail::RationalOutOfDomain { domain } => Refusal::RationalOutOfDomain {
-                domain: retain(domain.read(wire)?, wire)?,
+            Detail::RationalOutOfDomain { target } => Refusal::RationalOutOfDomain {
+                target: retain(target.read(wire)?, wire)?,
             },
             Detail::BoundedQuantityOutOfDomain { target } => Refusal::BoundedQuantityOutOfDomain {
                 target: retain(target.read(wire)?, wire)?,

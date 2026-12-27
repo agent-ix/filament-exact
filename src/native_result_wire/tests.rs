@@ -35,6 +35,10 @@ fn native_stop_retains_details_absent_from_the_portable_record() {
     let interval =
         IntegerInterval::construct((-17_i64).into(), 21_i64.into(), &bounds, &storage).unwrap();
     let target = InexactTarget::integer(&interval, &bounds, &storage).unwrap();
+    let denominator =
+        IntegerInterval::construct(2_i64.into(), 9_i64.into(), &bounds, &storage).unwrap();
+    let rational_target =
+        crate::RationalDomain::construct(interval.clone(), denominator, &bounds, &storage).unwrap();
     let field = MemberId::construct(
         MemberOwner::Node(NodeKey::fixture(1)),
         "amount".into(),
@@ -64,6 +68,12 @@ fn native_stop_retains_details_absent_from_the_portable_record() {
         }),
         Stop::Semantic(SemanticStop::Undefined(Undefined::DivisionByZero)),
         Stop::Semantic(SemanticStop::Refused(Refusal::InexactDecimal { target })),
+        Stop::Semantic(SemanticStop::Refused(Refusal::IntegerOutOfDomain {
+            target: crate::StorageBox::admitted(interval, &bounds, &storage).unwrap(),
+        })),
+        Stop::Semantic(SemanticStop::Refused(Refusal::RationalOutOfDomain {
+            target: crate::StorageBox::admitted(rational_target, &bounds, &storage).unwrap(),
+        })),
         Stop::Semantic(SemanticStop::Construction(ConstructionRefusal {
             component: Component::Field(field),
             cause: ConstructionCause::NullForRequiredField,
