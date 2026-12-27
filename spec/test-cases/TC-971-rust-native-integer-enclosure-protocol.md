@@ -30,7 +30,7 @@ test.
 | --- | --- | --- |
 | RP-01 | Run the two healthy theorem files and all controls from a fresh output directory | The healthy enclosure and Int-to-Real embedding are `unsat`; nonvacuity, nine sign cases, three extremes and three mutants are `sat`; contradictory membership and sign are `unsat`; each SAT model passes its exact case validator (FR-422-AC-2, FR-422-AC-3) |
 | RP-02 | Supply a nonfresh output directory, timeout 0 or greater than 600, malformed healthy theorem, or solver command without the expected `-in` argument | The runner refuses or fails before reporting protocol success and records the input or theorem failure (FR-422-AC-1, FR-422-AC-2) |
-| RP-03 | Make the solver return unknown, a wrong verdict, malformed model, nonzero exit, stderr, or timeout in one selected case | The case receipt and process status report failure/inconclusive; `report.json` cannot claim mathematical protocol success (FR-422-AC-4) |
+| RP-03 | Make the solver return unknown, a wrong verdict, malformed model, nonzero exit, stderr, or timeout in one selected case | The process exits nonzero and preserves the existing query/argv/stdout/stderr evidence. A timeout writes the existing TIMEOUT `result.json` shape; other failures invent no result/report schema; no failure produces a successful `report.json` (FR-422-AC-4) |
 | RP-04 | Complete a valid full protocol | Every case directory has `query.smt2`, `argv.json`, `stdout.txt`, `stderr.txt` and `result.json`; `report.json` retains the existing schema and leaves native qualification and Kani C2 verification false (FR-422-AC-4, FR-422-AC-5) |
 
 ## Expected Results

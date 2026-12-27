@@ -37,9 +37,9 @@ FR-384's Kani obligation.
 - A `report.json` that reports whether the mathematical protocol passed,
   keeps native enclosure qualification false, and keeps Kani C2 verification
   false.
-- A nonzero process exit and an inconclusive or failed case receipt when the
-  solver times out, errors, returns malformed output, violates an expected
-  result, or fails a control.
+- A nonzero process exit when the solver times out, errors, returns malformed
+  output, violates an expected result, or fails a control, using only the
+  failure evidence records the existing runner already writes.
 
 ## Behavior
 
@@ -69,15 +69,21 @@ required, and pass the independent exact arithmetic check for its case.
 Timeout, unknown, malformed output or model, missing case, tool error or a
 control with the wrong result SHALL never count as protocol success.
 
-For each case, the runner SHALL write `query.smt2`, `argv.json`,
-`stdout.txt`, `stderr.txt` and `result.json` under the same case directory and
-with the same field names and meanings as the current runner. A successful
-protocol SHALL write `report.json` with the existing top-level fields,
+For each case in a successful protocol, the runner SHALL write `query.smt2`,
+`argv.json`, `stdout.txt`, `stderr.txt` and `result.json` under the same case
+directory and with the same field names and meanings as the current runner.
+When the solver times out, the runner SHALL write the existing timeout
+`result.json` shape (`name`, `status: "TIMEOUT"`, `acceptance: false`) and
+retain captured output. For other failures, the runner SHALL preserve the
+existing query, argv, stdout and stderr files and nonzero exit behavior without
+inventing a new `result.json` or failure-report schema. When the protocol
+completes successfully, the runner SHALL write `report.json` with the existing top-level fields,
 including `method`, `mathematical_protocol_passed`, `native_enclosure_qualified`,
 `native_qualification_requires`, `kani_C2_verified`, `elapsed_seconds` and
-`results`. The last two qualification flags SHALL remain false until their
-separate source-bound Rust bridge receipts and reviewed composition exist.
-An SMT receipt SHALL not be presented as a Kani PASS.
+`results`. The runner SHALL always set `native_enclosure_qualified` and
+`kani_C2_verified` to false; it SHALL never update those flags from solver
+results, bridge receipts or composition. An SMT receipt SHALL not be presented
+as a Kani PASS.
 
 The Rust implementation replaces the Python runner as the maintained entry
 point. It SHALL not invoke Python, shell out to a wrapper script, or change the
@@ -91,7 +97,7 @@ contract or qualification boundary.
 | FR-422-AC-1 | The Rust executable accepts the existing solver/output/timeout arguments, rejects an existing output directory and a timeout outside `(0, 600]`, invokes the selected solver with `-in`, and does not invoke Python or a shell wrapper. | Test (TC-971) |
 | FR-422-AC-2 | The runner checks the exact unbounded `QF_NRA` theorem schema and runs the unbounded Int-to-Real embedding without signed32 assumptions; only SAT controls constrain values to signed32. | Test (TC-971) |
 | FR-422-AC-3 | The two healthy theorems return `unsat`; nonvacuity, nine sign cases, three extreme cases and three mutants return `sat`; the two contradiction controls return `unsat`; every SAT model passes the case-specific exact arithmetic validation. | Test (TC-971) |
-| FR-422-AC-4 | Every case writes the same five evidence files and preserves the current case result fields; a successful run writes the same `report.json` schema and qualification flags as the existing runner. Timeout, unknown, tool failure, malformed output/model, missing case, or a control mismatch cannot report protocol success. | Test (TC-971) |
+| FR-422-AC-4 | In a successful run, every case writes the same five evidence files and preserves the current case result fields; the successful run writes the same `report.json` schema. A timeout writes the existing TIMEOUT `result.json` shape. Other solver, malformed output/model, missing case, or control failures preserve captured per-case query/argv/stdout/stderr evidence and the nonzero exit behavior without a new receipt schema or successful `report.json`. | Test (TC-971) |
 | FR-422-AC-5 | `report.json` keeps `native_enclosure_qualified` and `kani_C2_verified` false and states that Rust bridge receipts plus reviewed composition are separately required; an SMT-only success is never described as native or Kani verification. | Test (TC-971) |
 
 ## Dependencies
