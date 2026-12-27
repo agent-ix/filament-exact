@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Executable binding for the Verus proofs of this crate (docs/verus-proofs.md).
 //!
-//! The tests run real Verus through `scripts/verus.sh`; they are ignored by
-//! default and need `VERUS` to name a Verus binary. `make verus` and
-//! `make verus-mutants` run the same scripts.
+//! These tests are ignored by default and need `VERUS` to name a Verus binary.
+//! The whole-crate tests use the scripts run by `make verus` and
+//! `make verus-mutants`. The signed product tests verify the production module.
 
 use ix_trace_rs::trace;
 use std::path::{Path, PathBuf};
@@ -98,12 +98,7 @@ fn verus_rejects_wrong_signed_product_bodies() {
             .join(format!("wide-product-{name}-{}.rs", std::process::id()));
         std::fs::write(&path, original.replacen(BODY, replacement, 1)).unwrap();
         let output = product_verifier(&path)
-            .args([
-                "--crate-name",
-                "wide_product",
-                "--verify-function",
-                "widened_i64_product",
-            ])
+            .args(["--crate-name", "wide_product"])
             .output()
             .expect("start Verus for the altered production body");
         let diagnostic = String::from_utf8_lossy(&output.stderr);
@@ -111,7 +106,8 @@ fn verus_rejects_wrong_signed_product_bodies() {
         assert!(
             output.status.code() == Some(1)
                 && diagnostic.contains("postcondition not satisfied")
-                && summary.contains("0 verified, 1 errors"),
+                && diagnostic.contains("product as int ==")
+                && summary.contains("2 verified, 1 errors"),
             "{name} did not fail its product postcondition:\n{diagnostic}\n{summary}"
         );
     }

@@ -15,6 +15,8 @@ VERUS=/path/to/verus-x86-linux/verus make verus-mutants
 
 The mutant scripts (`scripts/ir1544_verus_mutants.py`, `ir1556`, `ir1551`, `ir1554`, `ir1555`) apply each recorded mutant to a scratch copy of `src/` and require a proof to fail on it. Only a failed proof obligation counts (a postcondition, precondition or assertion that does not hold, or a possible overflow). A run that only exhausts the solver's resource limit gave no verdict; the script reports it as UNRELIABLE and fails.
 
+The signed product gate for FR-397 uses `verus_proves_the_production_signed_product` and `verus_rejects_wrong_signed_product_bodies` from `tests/verus_gate.rs`. Select each test separately with `--exact --ignored`. The tests compare the input file with the source embedded in the linked Exact library and verify the dependency-free production module with `--no-cheating`. Native and General evaluation call the primitive from that module. The module also emits the same Rust body for Codegen. Kani separately checks operand forwarding and result handling through the production adapters. Those checks cover the i64 carrier decision and the original ordered i128 result endpoints.
+
 ## How a proof attaches to the code
 
 The proofs are about the production functions, not about a copy of them. Nothing they add is compiled by any other build: every item is under `cfg(verus_keep_ghost)`, which only a Verus run sets.
