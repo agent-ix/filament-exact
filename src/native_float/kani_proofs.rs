@@ -855,6 +855,22 @@ macro_rules! negate_harness {
 negate_harness!(float32_negate, w32, u32, binary32);
 negate_harness!(float64_negate, w64, u64, binary64);
 
+/// Quarantines the Kani/CBMC binary32 division model at a known wrong quotient.
+/// The analogous host instruction and the independent Exact evaluator give
+/// `0x1BA00000` for this pair. Keep the operands symbolic so the solver
+/// evaluates the instruction even though the selected domain is one pair.
+#[kani::proof]
+fn tool_fault_division_model_subnormal_f32() {
+    let (numerator, denominator): (u32, u32) = (kani::any(), kani::any());
+    kani::assume(numerator == 0x8000_00A9 && denominator == 0x9C87_3333);
+    let quotient = f32::from_bits(numerator) / f32::from_bits(denominator);
+    kani::cover!(quotient.to_bits() != 0x1BA0_0000);
+    kani::assert(
+        quotient.to_bits() == 0x1BA0_0000,
+        "binary32 subnormal numerator has the nearest-even quotient",
+    );
+}
+
 /// Tool-fault reproductions (expected FAILED). These two harnesses run CBMC's
 /// `fma` model alone, with no native body, and show that it is the model and
 /// not the kernel that fails the fused multiply-add rows unless the two
