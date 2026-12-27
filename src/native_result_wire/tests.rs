@@ -244,3 +244,124 @@ fn native_wire_funds_each_retained_and_temporary_allocation() {
         ));
     }
 }
+
+#[test]
+#[trace("FR-418-AC-15")]
+fn native_metadata_moves_its_allocations_between_staging_and_owner() {
+    use crate::{OriginalDeclarationKey, StorageBox, UnitId};
+    use alloc::{string::String, vec::Vec};
+
+    let (bounds, _) = resources();
+    let reserved = 37;
+    let first = "checked-package";
+    let second = "checked-declaration";
+    let text_box = crate::length_amount(StorageBox::<String>::allocation_bytes().unwrap());
+    let member_cost = crate::length_amount(first.len()) + text_box;
+    let declaration_cost = crate::length_amount(first.len() + second.len()) + 2 * text_box;
+    let unit_box =
+        crate::length_amount(StorageBox::<Vec<(NodeKey, Integer)>>::allocation_bytes().unwrap());
+    let unit_cost = crate::length_amount(4 * core::mem::size_of::<(NodeKey, Integer)>()) + unit_box;
+
+    let member = |wire: Resources<'_>| {
+        let text = wire.text(first)?;
+        Ok(MemberId::from_wire_parts(
+            MemberOwner::Node(NodeKey::fixture(1)),
+            text,
+            wire.bounds,
+            wire.storage,
+        )?)
+    };
+    let declaration = |wire: Resources<'_>| {
+        let package = wire.text(first)?;
+        let node = wire.text(second)?;
+        Ok(OriginalDeclarationKey::from_wire_parts(
+            package,
+            node,
+            wire.bounds,
+            wire.storage,
+        )?)
+    };
+    let unit = |wire: Resources<'_>| {
+        let terms = wire.list([Ok((NodeKey::fixture(1), Integer::one()))])?;
+        Ok(UnitId::from_wire_terms(terms, wire.bounds, wire.storage)?)
+    };
+    assert_allocation_transfer(&bounds, reserved, member_cost, member);
+    assert_allocation_transfer(&bounds, reserved, declaration_cost, declaration);
+    assert_allocation_transfer(&bounds, reserved, unit_cost, unit);
+}
+
+fn assert_allocation_transfer<T>(
+    bounds: &Bounds,
+    preexisting: u64,
+    retained: u64,
+    restore: impl Fn(Resources<'_>) -> Result<T>,
+) {
+    for allowance in [retained, retained - 1] {
+        let cap = preexisting + allowance;
+        let storage = StorageBudget::new(StorageClass::Workspace, cap);
+        let _held = storage.reserve(preexisting).unwrap();
+        let result = restore(Resources {
+            bounds,
+            storage: &storage,
+        });
+        if allowance == retained {
+            let result = result.expect("staging capacity transfers to the owner");
+            assert_eq!(storage.live(), cap);
+            drop(result);
+        } else {
+            assert!(
+                matches!(result, Err(NativeResultWireError::Stopped(Stop::Physical(
+                PhysicalStop::WorkspaceLimit { bound, requested: Needed::Exact(needed), .. }
+            ))) if bound == cap && needed == cap + 1)
+            );
+        }
+        assert_eq!(storage.live(), preexisting);
+    }
+}
+
+#[test]
+#[trace("FR-418-AC-15", "FSL-FR-1059-AC-4")]
+fn native_leaf_checks_occurrences_and_aggregate_wire_bytes_before_output_growth() {
+    let (bounds, ample) = resources();
+    let source = Stop::Cancelled {
+        cause: CancelCause::Requested,
+    };
+    let document = encode_stop(&source, &bounds, &ample).unwrap();
+    let no_occurrences = Bounds::new(
+        ValueLimits {
+            value_occurrences: 0,
+            ..LIMITS
+        },
+        Cancel::new(),
+    );
+    for result in [
+        encode_stop(&source, &no_occurrences, &ample).map(drop),
+        decode_stop(document.canonical_text(), &no_occurrences, &ample).map(drop),
+    ] {
+        assert!(matches!(
+            result,
+            Err(NativeResultWireError::Stopped(Stop::ValueLimit {
+                limit: LimitKind::ValueOccurrences,
+                bound: 0,
+                needed: Needed::Exact(1),
+            }))
+        ));
+    }
+
+    let tiny_text = Bounds::new(
+        ValueLimits {
+            text_input_bytes: 12,
+            ..LIMITS
+        },
+        Cancel::new(),
+    );
+    let storage = StorageBudget::new(StorageClass::Workspace, 45);
+    let _held = storage.reserve(37).unwrap();
+    assert!(matches!(
+        encode_stop(&source, &tiny_text, &storage),
+        Err(NativeResultWireError::Stopped(Stop::ValueLimit {
+            limit: LimitKind::TextInputBytes, bound: 12, needed: Needed::Exact(needed),
+        })) if needed == crate::length_amount(VERSION.len()) + 3
+    ));
+    assert_eq!(storage.live(), 37);
+}

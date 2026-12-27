@@ -443,14 +443,11 @@ pub(crate) fn quote<E>(
     loop {
         funding.poll()?;
         let Some(scalar) = chars.next() else { break };
+        if let Some(escape) = fixed_escape(scalar) {
+            append(output, escape, funding)?;
+            continue;
+        }
         match scalar {
-            '"' => append(output, "\\\"", funding)?,
-            '\\' => append(output, "\\\\", funding)?,
-            '\u{8}' => append(output, "\\b", funding)?,
-            '\u{c}' => append(output, "\\f", funding)?,
-            '\n' => append(output, "\\n", funding)?,
-            '\r' => append(output, "\\r", funding)?,
-            '\t' => append(output, "\\t", funding)?,
             scalar if scalar < '\u{20}' => {
                 let digits = b"0123456789abcdef";
                 let value = scalar as u32;
@@ -472,6 +469,33 @@ pub(crate) fn quote<E>(
         }
     }
     append(output, "\"", funding)
+}
+
+fn fixed_escape(scalar: char) -> Option<&'static str> {
+    match scalar {
+        '"' => Some("\\\""),
+        '\\' => Some("\\\\"),
+        '\u{8}' => Some("\\b"),
+        '\u{c}' => Some("\\f"),
+        '\n' => Some("\\n"),
+        '\r' => Some("\\r"),
+        '\t' => Some("\\t"),
+        _ => None,
+    }
+}
+
+pub(crate) fn quoted_bytes<E>(text: &str, funding: &mut Funding<'_, E>) -> Result<u128, E> {
+    let mut bytes = 2_u128;
+    for scalar in text.chars() {
+        funding.poll()?;
+        let width = match fixed_escape(scalar) {
+            Some(escape) => escape.len(),
+            None if scalar < '\u{20}' => 6,
+            None => scalar.len_utf8(),
+        };
+        bytes += u128::from(crate::length_amount(width));
+    }
+    Ok(bytes)
 }
 
 #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10", "FR-418-AC-13")]

@@ -463,18 +463,9 @@ impl ComponentWire {
                         let keys = chain
                             .into_iter()
                             .map(|key| -> Result<OriginalDeclarationKey> {
-                                let OriginalKeyWire { package, node } = key;
-                                let Text {
-                                    text: package,
-                                    lease: _package_lease,
-                                } = package;
-                                let Text {
-                                    text: node,
-                                    lease: _node_lease,
-                                } = node;
-                                Ok(OriginalDeclarationKey::construct(
-                                    package,
-                                    node,
+                                Ok(OriginalDeclarationKey::from_wire_parts(
+                                    key.package,
+                                    key.node,
                                     wire.bounds,
                                     wire.storage,
                                 )?)
@@ -488,11 +479,7 @@ impl ComponentWire {
                 if member.is_empty() {
                     return Err(Invalid);
                 }
-                let Text {
-                    text: member,
-                    lease: _member_lease,
-                } = member;
-                Component::Field(MemberId::construct(
+                Component::Field(MemberId::from_wire_parts(
                     owner,
                     member,
                     wire.bounds,

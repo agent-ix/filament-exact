@@ -8,22 +8,55 @@ use crate::value_funding::{Funding, Worklist};
 
 pub(super) use funded::LeasedString as Text;
 pub(super) type Input<'a, 'f, 'p> = Parser<'a, 'f, 'p, Infallible>;
-pub(super) type Fault = Failure<Infallible>;
+pub(super) enum Fault {
+    Invalid,
+    Funding(crate::OperationError<Infallible>),
+    Stopped(crate::Stop),
+}
+
+impl From<Failure<Infallible>> for Fault {
+    fn from(failure: Failure<Infallible>) -> Self {
+        match failure {
+            Failure::Invalid => Self::Invalid,
+            Failure::Funding(error) => Self::Funding(error),
+        }
+    }
+}
+
+impl From<crate::OperationError<Infallible>> for Fault {
+    fn from(error: crate::OperationError<Infallible>) -> Self {
+        Self::Funding(error)
+    }
+}
 pub(super) type Result<T> = core::result::Result<T, Fault>;
 pub(super) type List<T> = Worklist<T>;
 
 pub(super) struct Output<'f, 'p> {
     pub(super) text: Text,
     pub(super) funding: &'f mut Funding<'p, Infallible>,
+    pub(super) bounds: &'f crate::Bounds,
 }
 
 impl Output<'_, '_> {
     pub(super) fn raw(&mut self, text: &str) -> Result<()> {
-        funded::append(&mut self.text, text, self.funding)
+        self.admit_append(u128::from(crate::length_amount(text.len())))?;
+        Ok(funded::append(&mut self.text, text, self.funding)?)
     }
 
     pub(super) fn string(&mut self, text: &str) -> Result<()> {
-        funded::quote(&mut self.text, text, self.funding)
+        let bytes = funded::quoted_bytes(text, self.funding)?;
+        self.admit_append(bytes)?;
+        Ok(funded::quote(&mut self.text, text, self.funding)?)
+    }
+
+    fn admit_append(&self, bytes: u128) -> Result<()> {
+        let total = u128::from(crate::length_amount(self.text.len())) + bytes;
+        self.bounds
+            .check_needed(
+                crate::LimitKind::TextInputBytes,
+                crate::Needed::from_size(total),
+            )
+            .map_err(Fault::Stopped)
     }
 }
 
@@ -46,7 +79,7 @@ impl Wire for Text {
     }
 
     fn read(input: &mut Input<'_, '_, '_>) -> Result<Self> {
-        input.string()
+        Ok(input.string()?)
     }
 }
 

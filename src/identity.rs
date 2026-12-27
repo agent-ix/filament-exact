@@ -65,6 +65,23 @@ impl OriginalDeclarationKey {
         })
     }
 
+    #[cfg(feature = "json-object")]
+    pub(crate) fn from_wire_parts(
+        package: crate::json_object::funded::LeasedString,
+        node: crate::json_object::funded::LeasedString,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                Ok(Self {
+                    package: retain_wire_text(package, bounds, context)?,
+                    node: retain_wire_text(node, bounds, context)?,
+                })
+            })())
+        })
+    }
+
     /// The owning domain package identity.
     pub fn package(&self) -> &str {
         &self.package
@@ -100,6 +117,20 @@ pub(crate) fn retain_identity_text<E>(
     )?;
     let lease = context.workspace(text.capacity(), 1)?;
     Ok(context.boxed_with_storage(text, lease)?)
+}
+
+#[cfg(feature = "json-object")]
+fn retain_wire_text<E>(
+    text: crate::json_object::funded::LeasedString,
+    bounds: &crate::Bounds,
+    context: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<crate::StorageBox<String>, crate::scalar_funding::Failure<E>> {
+    bounds.poll()?;
+    bounds.check(
+        crate::LimitKind::TextInputBytes,
+        crate::length_amount(text.len()),
+    )?;
+    Ok(context.boxed_with_storage(text.text, text.lease)?)
 }
 
 fn effective_chain_bytes(chain: &Vec<OriginalDeclarationKey>) -> usize {
@@ -791,6 +822,25 @@ impl UnitId {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
+        Self::retain_compound_terms(terms, None, bounds, storage)
+    }
+
+    #[cfg(feature = "json-object")]
+    pub(crate) fn from_wire_terms(
+        terms: crate::value_funding::Worklist<(NodeKey, Integer)>,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        let (terms, lease) = terms.into_parts();
+        Self::retain_compound_terms(terms, lease, bounds, storage)
+    }
+
+    fn retain_compound_terms(
+        terms: Vec<(NodeKey, Integer)>,
+        lease: Option<crate::StorageLease>,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
         crate::value_funding::bounded(bounds, storage, |context| {
             crate::scalar_funding::split((|| {
                 bounds.poll()?;
@@ -798,21 +848,16 @@ impl UnitId {
                     crate::LimitKind::UnitEdges,
                     crate::length_amount(terms.len()),
                 )?;
-                let mut lease = context
-                    .workspace(terms.capacity(), core::mem::size_of::<(NodeKey, Integer)>())?;
+                let lease = match lease {
+                    Some(lease) => Some(lease),
+                    None => context
+                        .workspace(terms.capacity(), core::mem::size_of::<(NodeKey, Integer)>())?,
+                };
                 for (_, exponent) in &terms {
                     bounds.poll()?;
                     bounds.check(crate::LimitKind::IntegerBits, exponent.magnitude_bits())?;
                 }
-                let bytes = crate::StorageBox::<Vec<(NodeKey, Integer)>>::allocation_bytes()
-                    .map_err(|_| crate::OperationError::Capacity {
-                        requested: usize::MAX,
-                    })?;
-                context.grow_workspace(&mut lease, bytes)?;
-                context.block(bytes)?;
-                let terms = crate::StorageBox::try_new(terms, lease)
-                    .map_err(|_| crate::OperationError::Allocation { requested: bytes })?;
-                Ok(Self::Compound(terms))
+                Ok(Self::Compound(context.boxed_with_storage(terms, lease)?))
             })())
         })
     }
@@ -1229,6 +1274,27 @@ impl MemberId {
                 Ok(Self {
                     owner,
                     member: retain_identity_text(member, bounds, context)?,
+                })
+            })())
+        })
+    }
+
+    #[cfg(feature = "json-object")]
+    pub(crate) fn from_wire_parts(
+        owner: MemberOwner,
+        member: crate::json_object::funded::LeasedString,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        bounds.poll()?;
+        if member.is_empty() {
+            return Err(crate::Stop::Semantic(crate::SemanticStop::EmptyMemberName));
+        }
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                Ok(Self {
+                    owner,
+                    member: retain_wire_text(member, bounds, context)?,
                 })
             })())
         })

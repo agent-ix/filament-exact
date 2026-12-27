@@ -519,12 +519,7 @@ impl UnitWire {
                     }
                     wire.fund(|funding| Ok(funding.push_pending(&mut decoded, (node, exponent))?))?;
                 }
-                let (decoded, _decoded_lease) = decoded.into_parts();
-                Ok(UnitId::from_compound_terms(
-                    decoded,
-                    wire.bounds,
-                    wire.storage,
-                )?)
+                Ok(UnitId::from_wire_terms(decoded, wire.bounds, wire.storage)?)
             }
         }
     }

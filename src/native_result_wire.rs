@@ -115,14 +115,23 @@ impl Resources<'_> {
             Ok(value) => Ok(Ok(Ok(value))),
             Err(Fault::Invalid) => Ok(Ok(Err(NativeResultWireError::Invalid))),
             Err(Fault::Funding(stop)) => Err(stop),
+            Err(Fault::Stopped(stop)) => Ok(Err(stop)),
         })?
     }
 
-    fn encode(self, kind: &str, detail: impl Wire) -> Result<JsonObject> {
+    fn encode<T: Wire>(
+        self,
+        kind: &str,
+        make_detail: impl FnOnce() -> Result<T>,
+    ) -> Result<JsonObject> {
+        self.bounds.poll()?;
+        self.bounds.check(LimitKind::ValueOccurrences, 1)?;
+        let detail = make_detail()?;
         let text = self.fund(|funding| {
             let mut output = Output {
                 text: Text::new(),
                 funding,
+                bounds: self.bounds,
             };
             output.raw("[")?;
             output.string(VERSION)?;
@@ -133,8 +142,6 @@ impl Resources<'_> {
             output.raw("]")?;
             Ok(output.text)
         })?;
-        self.bounds
-            .check(LimitKind::TextInputBytes, crate::length_amount(text.len()))?;
         Ok(JsonObject::from_canonical_output(text))
     }
 
@@ -233,7 +240,7 @@ impl Resources<'_> {
 #[implements("FSL-FR-1059-AC-3")]
 pub fn encode_stop(stop: &Stop, bounds: &Bounds, storage: &StorageBudget) -> Result<JsonObject> {
     let wire = Resources { bounds, storage };
-    wire.encode("stop", stop::StopWire::of(stop, wire)?)
+    wire.encode("stop", || stop::StopWire::of(stop, wire))
 }
 
 /// Reconstruct the original kernel stop and its native payload.
@@ -250,10 +257,9 @@ pub fn encode_construction_cause(
     storage: &StorageBudget,
 ) -> Result<JsonObject> {
     let wire = Resources { bounds, storage };
-    wire.encode(
-        "construction-cause",
-        stop::ConstructionCauseWire::from(cause),
-    )
+    wire.encode("construction-cause", || {
+        Ok(stop::ConstructionCauseWire::from(cause))
+    })
 }
 
 /// Reconstruct one checked construction cause, checking native coordinate bounds.
@@ -288,9 +294,8 @@ pub fn encode_decimal_loss(
 ) -> Result<JsonObject> {
     let wire = Resources { bounds, storage };
     let (cofactor, twos, fives) = loss.exact_denominator_factors();
-    wire.encode(
-        "decimal-loss",
-        DecimalLossWire {
+    wire.encode("decimal-loss", || {
+        Ok(DecimalLossWire {
             numerator: wire.integer(loss.exact_numerator())?,
             cofactor: wire.integer(cofactor)?,
             twos: Count(twos),
@@ -298,8 +303,8 @@ pub fn encode_decimal_loss(
             coefficient: wire.integer(loss.rounded_coefficient())?,
             scale: loss.rounded_scale(),
             mode: wire.text(loss.mode().as_str())?,
-        },
-    )
+        })
+    })
 }
 
 /// Reconstruct a decimal loss with its original factors and rounded representation.
