@@ -7,7 +7,7 @@
 
 use ix_trace_rs::trace;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 const PRODUCT_SOURCE: &str = "src/native_integer/wide_product.rs";
 
@@ -60,9 +60,20 @@ fn product_verifier(source: &Path) -> Command {
             "--no-cheating",
             "--num-threads",
             "4",
+            "--output-json",
         ])
         .arg(source);
     command
+}
+
+fn product_verification_report(output: &Output) -> serde_json::Value {
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "the product verifier must return its JSON report: {error}\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
 }
 
 #[trace("TC-944", "FR-397-AC-8")]
@@ -72,13 +83,21 @@ fn verus_proves_the_production_signed_product() {
     let output = product_verifier(&product_source())
         .output()
         .expect("start Verus");
-    let log = String::from_utf8_lossy(&output.stdout);
+    let report = product_verification_report(&output);
+    let verification = &report["verification-results"];
     assert!(
         output.status.success()
-            && log
-                .lines()
-                .any(|line| { line.trim() == "verification results:: 3 verified, 0 errors" }),
-        "signed product, range lemma and narrowing did not all verify:\n{log}\n{}",
+            && verification["success"] == true
+            && verification["is-verifying-entire-crate"] == true
+            && verification["errors"] == 0
+            && [
+                "wide_product::widened_i64_product",
+                "wide_product::retain_i64_product",
+                "wide_product::lemma_wide_i64_product",
+            ]
+            .iter()
+            .all(|name| report["func-details"][name]["failed_proof_notes"] == serde_json::json!([])),
+        "signed product, range lemma and narrowing did not all verify:\n{report}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
 }
@@ -102,13 +121,16 @@ fn verus_rejects_wrong_signed_product_bodies() {
             .output()
             .expect("start Verus for the altered production body");
         let diagnostic = String::from_utf8_lossy(&output.stderr);
-        let summary = String::from_utf8_lossy(&output.stdout);
+        let report = product_verification_report(&output);
+        let verification = &report["verification-results"];
         assert!(
             output.status.code() == Some(1)
+                && verification["is-verifying-entire-crate"] == true
+                && verification["encountered-vir-error"] == false
+                && verification["errors"] == 1
                 && diagnostic.contains("postcondition not satisfied")
-                && diagnostic.contains("product as int ==")
-                && summary.contains("2 verified, 1 errors"),
-            "{name} did not fail its product postcondition:\n{diagnostic}\n{summary}"
+                && diagnostic.contains("product as int =="),
+            "{name} did not fail its product postcondition:\n{diagnostic}\n{report}"
         );
     }
 }
