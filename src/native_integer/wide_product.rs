@@ -42,12 +42,12 @@ pub(crate) fn retain_i64_product(product: i128) -> Option<i128> {
 macro_rules! shared_wide_product {
     (fn $name:ident($left:ident, $right:ident) $body:block) => {
         #[cfg_attr(verus_keep_ghost, verus_spec(product =>
-            ensures
-                product as int == ($left as int) * ($right as int),
-                -85070591730234615865843651857942052864int
-                    <= product as int
-                    <= 85070591730234615865843651857942052864int,
-        ))]
+                    ensures
+                        product as int == ($left as int) * ($right as int),
+                        -85070591730234615865843651857942052864int
+                            <= product as int
+                            <= 85070591730234615865843651857942052864int,
+                ))]
         pub(crate) fn $name($left: i64, $right: i64) -> i128 {
             #[cfg(verus_keep_ghost)]
             proof! { lemma_wide_i64_product($left, $right); }
@@ -56,7 +56,7 @@ macro_rules! shared_wide_product {
 
         /// The same signed product as a Rust fragment for standalone generation.
         pub const WIDENED_I64_PRODUCT_SOURCE: &str =
-            stringify!(fn $name($left: i64, $right: i64) -> i128 $body);
+    stringify!(fn $name($left: i64, $right: i64) -> i128 $body);
     };
 }
 
