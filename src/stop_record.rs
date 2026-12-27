@@ -14,9 +14,11 @@ use core::hash::{Hash, Hasher};
 use crate::{CancelCause, LimitKind, Location, Needed, PhysicalStop, Stop};
 use ix_trace_rs::implements;
 #[cfg(feature = "json-object")]
-use serde::ser::SerializeStruct;
+use serde::Serialize;
 #[cfg(feature = "json-object")]
-use serde::{Serialize, Serializer};
+mod wire;
+#[cfg(feature = "json-object")]
+pub use wire::{DecodedCallFrame, DecodedStopRecord};
 
 /// The closed vocabulary of `StopRecord.cause` (FR-286).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -326,87 +328,6 @@ impl StopRecord {
             where_type: core::marker::PhantomData,
         }
     }
-}
-
-#[cfg(feature = "json-object")]
-impl<Where, Project> Serialize for StopRecordWire<'_, Where, Project>
-where
-    Where: Serialize,
-    Project: Fn(&Location) -> Where,
-{
-    #[implements("FSL-FR-286-AC-5")]
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct NeededWire {
-            kind: &'static str,
-            amount: Option<U64String>,
-            unit: &'static str,
-        }
-
-        #[derive(Serialize)]
-        struct FrameWire<Where> {
-            callee: String,
-            location: Option<Where>,
-        }
-
-        #[derive(Serialize)]
-        struct PositionWire {
-            kind: &'static str,
-            index: U64String,
-        }
-
-        let record = self.record;
-        let needed = record.needed.map(|needed| {
-            let (kind, amount) = match needed.amount {
-                Needed::Exact(amount) => ("exact", Some(amount)),
-                Needed::AtLeast(amount) => ("at-least", Some(amount)),
-                Needed::Unrepresentable => ("unrepresentable", None),
-            };
-            NeededWire {
-                kind,
-                amount: amount.map(U64String),
-                unit: needed.unit.as_str(),
-            }
-        });
-        let location = record.location.as_ref().map(&self.project);
-        let call_stack = (!record.call_stack.is_empty()).then(|| {
-            record
-                .call_stack
-                .iter()
-                .map(|frame| FrameWire {
-                    callee: frame.callee.clone(),
-                    location: frame.location.as_ref().map(&self.project),
-                })
-                .collect::<Vec<_>>()
-        });
-        let position = record.position.map(|position| PositionWire {
-            kind: position.kind,
-            index: U64String(position.index),
-        });
-        let mut output =
-            serializer.serialize_struct("StopRecord", 7 + usize::from(record.steps.is_some()))?;
-        output.serialize_field("cause", record.cause.as_str())?;
-        output.serialize_field("setting", &record.setting)?;
-        output.serialize_field("bound", &record.bound.map(U64String))?;
-        output.serialize_field("needed", &needed)?;
-        output.serialize_field("location", &location)?;
-        output.serialize_field("call_stack", &call_stack)?;
-        output.serialize_field("position", &position)?;
-        if let Some(steps) = record.steps {
-            output.serialize_field("steps", &U64String(steps))?;
-        }
-        output.end()
-    }
-}
-
-#[cfg(feature = "json-object")]
-#[derive(Serialize)]
-#[serde(transparent)]
-struct U64String(#[serde(serialize_with = "serialize_u64_string")] u64);
-
-#[cfg(feature = "json-object")]
-fn serialize_u64_string<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.collect_str(value)
 }
 
 #[cfg(test)]
