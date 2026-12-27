@@ -2,13 +2,13 @@
 //! The native float carrier against the shipped `evaluate_ieee` and
 //! `compare_ieee` and independent literals (FR-405, TC-953).
 use filament_exact::{
-    compare_ieee, compare_native_float, evaluate_ieee, evaluate_native_float, Bounds,
-    IeeeComparison, IeeeFlag, IeeeFlags, IeeeOperation, IeeeValue, IeeeWidth, IllTyped,
-    IllTypedCause, LimitKind, NativeFloat, NativeFloatOperation, NativeFloatRefusal,
-    NativeFloatResult, Outcome, Refusal, RoundingMode, ValueLimits,
+    compare_ieee, compare_native_float, evaluate_ieee, evaluate_native_float, Bounds, Cancel,
+    CancelCause, IeeeComparison, IeeeFlag, IeeeFlags, IeeeOperation, IeeeValue, IeeeWidth,
+    IllTyped, IllTypedCause, LimitKind, NativeFloat, NativeFloatOperation, NativeFloatRefusal,
+    NativeFloatResult, Needed, Outcome, Refusal, RoundingMode, Stop, ValueLimits,
 };
 use ix_trace_rs::trace;
-use std::prelude::v1::*;
+use std::{fmt::Debug, hint::black_box, prelude::v1::*};
 
 // ---- helpers -------------------------------------------------------------------
 
@@ -25,23 +25,8 @@ fn limits(value: u64) -> ValueLimits {
     }
 }
 
-fn set(mut base: ValueLimits, kind: LimitKind, value: u64) -> ValueLimits {
-    match kind {
-        LimitKind::IntegerBits => base.integer_bits = value,
-        LimitKind::DecimalDigits => base.decimal_digits = value,
-        LimitKind::ScaleExpansion => base.scale_expansion = value,
-        LimitKind::TextInputBytes => base.text_input_bytes = value,
-        LimitKind::TextScalars => base.text_scalars = value,
-        LimitKind::NormalizedScalars => base.normalized_scalars = value,
-        LimitKind::UnitEdges => base.unit_edges = value,
-        LimitKind::ValueOccurrences => base.value_occurrences = value,
-        LimitKind::LiveOccurrences => unreachable!("session limits are not scalar limits"),
-    }
-    base
-}
-
 fn generous() -> Bounds {
-    Bounds::new(limits(u64::MAX), filament_exact::Cancel::new())
+    Bounds::new(limits(u64::MAX), Cancel::new())
 }
 
 const WIDTHS: [IeeeWidth; 2] = [IeeeWidth::Binary32, IeeeWidth::Binary64];
@@ -193,12 +178,12 @@ type NativeOutcome = Result<Outcome<NativeFloatResult>, IllTyped>;
 fn owner_outcome(
     operation: NativeFloatOperation,
     rounding: RoundingMode,
-    meter: &mut Bounds,
+    bounds: &Bounds,
 ) -> NativeOutcome {
     evaluate_ieee(
         owner_operation(operation),
         rounding,
-        meter,
+        bounds,
         &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
     )
     .map(|outcome| match outcome {
@@ -211,47 +196,70 @@ fn owner_outcome(
                 rounding: result.provenance().rounding(),
             })
         }
-        Outcome::Stopped(filament_exact::Stop::Semantic(
-            filament_exact::SemanticStop::Undefined(reason),
-        )) => Outcome::Stopped(filament_exact::Stop::Semantic(
-            filament_exact::SemanticStop::Undefined(reason),
-        )),
-        Outcome::Stopped(filament_exact::Stop::Semantic(
-            filament_exact::SemanticStop::Refused(reason),
-        )) => Outcome::Stopped(filament_exact::Stop::Semantic(
-            filament_exact::SemanticStop::Refused(reason),
-        )),
         Outcome::Stopped(record) => Outcome::Stopped(record),
     })
 }
 
-/// Run both on fresh meters of `limits` and require identical outcomes and
-/// identical meters (every consumed counter and, under `test-support`, the
-/// ordered charge log).
-fn agree(operation: NativeFloatOperation, rounding: RoundingMode, limits: ValueLimits) {
-    let (mut native_meter, mut owner_meter) = (
-        Bounds::new(limits, filament_exact::Cancel::new()),
-        Bounds::new(limits, filament_exact::Cancel::new()),
-    );
-    let native = evaluate_native_float(operation, rounding, &mut native_meter);
-    let owner = owner_outcome(operation, rounding, &mut owner_meter);
+fn agree(
+    operation: NativeFloatOperation,
+    rounding: RoundingMode,
+    limits: ValueLimits,
+) -> NativeOutcome {
+    let native = evaluate_native_float(operation, rounding, &Bounds::new(limits, Cancel::new()));
+    let owner = owner_outcome(operation, rounding, &Bounds::new(limits, Cancel::new()));
     assert_eq!(native, owner, "{operation:?} {rounding:?}");
-    assert_eq!(native_meter, owner_meter, "{operation:?} {rounding:?}");
+    native
 }
 
-const KINDS: [LimitKind; 2] = [LimitKind::IntegerBits, LimitKind::ValueOccurrences];
-
-/// A sufficient, an exact and a one-less limit for every kind the owner
-/// consumes on this case.
-fn agree_at_limits(operation: NativeFloatOperation, rounding: RoundingMode) {
-    agree(operation, rounding, limits(u64::MAX));
-    for (kind, candidates) in [
-        (LimitKind::IntegerBits, [0, 1, 31, 32, 63, 64]),
-        (LimitKind::ValueOccurrences, [0, 1, 2, 3, 4, 5]),
+/// Bound each admitted scalar by its width and one value occurrence.
+fn check_ieee_value_limits<T: Debug + Eq>(
+    width: IeeeWidth,
+    context: impl Debug,
+    evaluate: impl Fn(ValueLimits) -> Result<Outcome<T>, IllTyped>,
+) {
+    let ample = limits(u64::MAX);
+    let width_bits = u64::from(width.bits());
+    let exact = ValueLimits {
+        integer_bits: width_bits,
+        value_occurrences: 1,
+        ..ample
+    };
+    let expected = evaluate(ample);
+    assert!(
+        matches!(
+            &expected,
+            Ok(Outcome::Completed(_) | Outcome::Stopped(Stop::Semantic(_)))
+        ),
+        "{context:?}: ample limits should admit evaluation, got {expected:?}",
+    );
+    assert_eq!(evaluate(exact), expected, "{context:?}: exact fit");
+    for (limit, size, limited) in [
+        (
+            LimitKind::IntegerBits,
+            width_bits,
+            ValueLimits {
+                integer_bits: width_bits - 1,
+                ..exact
+            },
+        ),
+        (
+            LimitKind::ValueOccurrences,
+            1,
+            ValueLimits {
+                value_occurrences: 0,
+                ..exact
+            },
+        ),
     ] {
-        for value in candidates {
-            agree(operation, rounding, set(limits(u64::MAX), kind, value));
-        }
+        assert_eq!(
+            evaluate(limited),
+            Ok(Outcome::Stopped(Stop::ValueLimit {
+                limit,
+                bound: size - 1,
+                needed: Needed::Exact(size)
+            })),
+            "{context:?}: one below the exact {limit:?} bound",
+        );
     }
 }
 
@@ -329,11 +337,14 @@ fn constructor_refuses_out_of_width_and_equality_is_structural() {
 
 #[test]
 #[trace("TC-953", "FR-405-AC-3")]
-fn every_operation_and_comparison_runs_and_cross_width_is_ill_typed_without_a_charge() {
+fn every_operation_and_comparison_runs_and_cross_width_is_ill_typed_before_observing_bounds() {
     let (a, b) = (
         nf(IeeeWidth::Binary32, 0x3F80_0000),
         nf(IeeeWidth::Binary64, 0),
     );
+    let cancel = Cancel::new();
+    cancel.cancel(CancelCause::Requested);
+    let bounds = Bounds::new(limits(0), cancel);
     for operation in [
         NativeFloatOperation::Add(a, b),
         NativeFloatOperation::Subtract(a, b),
@@ -342,22 +353,22 @@ fn every_operation_and_comparison_runs_and_cross_width_is_ill_typed_without_a_ch
         NativeFloatOperation::FusedMultiplyAdd(a, a, b),
         NativeFloatOperation::FusedMultiplyAdd(b, a, a),
     ] {
-        let mut meter = generous();
-        let before = meter.clone();
         assert_eq!(
-            evaluate_native_float(operation, RoundingMode::NearestEven, &mut meter),
+            evaluate_native_float(operation, RoundingMode::NearestEven, &bounds),
             Err(IllTyped {
                 cause: IllTypedCause::DistinctIeeeWidths
             })
         );
-        assert_eq!(meter, before);
     }
     for comparison in IeeeComparison::ALL {
-        let mut meter = generous();
-        let before = meter.clone();
-        assert!(compare_native_float(comparison, a, b, &mut meter).is_err());
-        assert_eq!(meter, before);
+        assert_eq!(
+            compare_native_float(comparison, a, b, &bounds),
+            Err(IllTyped {
+                cause: IllTypedCause::DistinctIeeeWidths
+            }),
+        );
     }
+    assert_eq!(bounds.cancel().tripped(), None);
     for width in WIDTHS {
         for operation in operations(width, [0x3F80_0000, 0x4000_0000, 0x4040_0000]) {
             let mut meter = generous();
@@ -574,7 +585,7 @@ fn differential_on_the_boundary_grid_in_every_rounding_spelling() {
     for width in WIDTHS {
         for operation in grid_operations(width) {
             for rounding in RoundingMode::ALL {
-                agree(operation, rounding, limits(u64::MAX));
+                let _ = agree(operation, rounding, limits(u64::MAX));
             }
         }
     }
@@ -591,7 +602,7 @@ fn differential_on_biased_random_patterns() {
             let operands = [rng.pattern(width), rng.pattern(width), rng.pattern(width)];
             for operation in operations(width, operands) {
                 let rounding = RoundingMode::ALL[(rng.next() % 6) as usize];
-                agree(operation, rounding, limits(u64::MAX));
+                let _ = agree(operation, rounding, limits(u64::MAX));
             }
         }
     }
@@ -639,7 +650,7 @@ fn differential_on_cancellation_and_ties_near_every_exponent() {
                         nf(width, b ^ sign_bit(width)),
                     ),
                 ] {
-                    agree(
+                    let _ = agree(
                         operation,
                         RoundingMode::ALL[(rng.next() % 6) as usize],
                         limits(u64::MAX),
@@ -662,7 +673,9 @@ fn charges_denials_and_incomplete_records_equal_the_owner_at_every_limit() {
                 let c = grid[(i + 2 * j + 1) % grid.len()];
                 for operation in operations(width, [a, b, c]) {
                     for rounding in RoundingMode::ALL {
-                        agree_at_limits(operation, rounding);
+                        check_ieee_value_limits(width, (operation, rounding), |limits| {
+                            agree(operation, rounding, limits)
+                        });
                     }
                 }
             }
@@ -673,39 +686,30 @@ fn charges_denials_and_incomplete_records_equal_the_owner_at_every_limit() {
 #[test]
 #[trace("TC-953", "FR-405-AC-6")]
 fn comparisons_equal_the_owner_with_charges_on_the_grid_and_at_limits() {
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30);
     for width in WIDTHS {
         let grid = boundary(width);
         for &a in &grid {
             for &b in &grid {
                 for comparison in IeeeComparison::ALL {
-                    for (kind, value) in [
-                        (LimitKind::IntegerBits, u64::from(width.bits()) - 1),
-                        (LimitKind::ValueOccurrences, 1),
-                    ] {
-                        let l = set(limits(u64::MAX), kind, value);
-                        let (mut native, mut owner) = (
-                            Bounds::new(l, filament_exact::Cancel::new()),
-                            Bounds::new(l, filament_exact::Cancel::new()),
-                        );
-                        let n = compare_native_float(
+                    check_ieee_value_limits(width, (comparison, a, b), |limits| {
+                        let native = compare_native_float(
                             comparison,
                             nf(width, a),
                             nf(width, b),
-                            &mut native,
+                            &Bounds::new(limits, Cancel::new()),
                         );
-                        let o = compare_ieee(
+                        let owner = compare_ieee(
                             comparison,
                             nf(width, a).to_ieee_value(),
                             nf(width, b).to_ieee_value(),
-                            &mut owner,
-                            &filament_exact::StorageBudget::new(
-                                filament_exact::StorageClass::Workspace,
-                                1 << 30,
-                            ),
+                            &Bounds::new(limits, Cancel::new()),
+                            &storage,
                         );
-                        assert_eq!(n, o, "{comparison:?} {a:#x} {b:#x} {kind:?}");
-                        assert_eq!(native, owner);
-                    }
+                        assert_eq!(native, owner, "{comparison:?} {a:#x} {b:#x} {limits:?}");
+                        native
+                    });
                 }
             }
         }
@@ -741,6 +745,250 @@ fn comparisons_equal_independent_literals() {
     assert!(value(TotalOrder, 0x7F80_0000, 0x7F80_0001));
 }
 
+fn rust_f32(value: NativeFloat) -> f32 {
+    f32::from_bits(black_box(
+        u32::try_from(value.bits()).expect("binary32 bits"),
+    ))
+}
+
+fn rust_f64(value: NativeFloat) -> f64 {
+    f64::from_bits(black_box(value.bits()))
+}
+
+fn check_rust_nearest_even(width: IeeeWidth, operation: NativeFloatOperation) -> NativeFloatResult {
+    use NativeFloatOperation::{Add, Divide, FusedMultiplyAdd, Multiply, SquareRoot, Subtract};
+
+    let bits = match width {
+        IeeeWidth::Binary32 => {
+            let value = match operation {
+                Divide(a, b) => rust_f32(a) / rust_f32(b),
+                SquareRoot(a) => rust_f32(a).sqrt(),
+                FusedMultiplyAdd(a, b, c) => rust_f32(a).mul_add(rust_f32(b), rust_f32(c)),
+                _ => unreachable!("operation outside the binary32 controls"),
+            };
+            (!value.is_nan()).then_some(u64::from(value.to_bits()))
+        }
+        IeeeWidth::Binary64 => {
+            let value = match operation {
+                Add(a, b) => rust_f64(a) + rust_f64(b),
+                Subtract(a, b) => rust_f64(a) - rust_f64(b),
+                Multiply(a, b) => rust_f64(a) * rust_f64(b),
+                Divide(a, b) => rust_f64(a) / rust_f64(b),
+                SquareRoot(a) => rust_f64(a).sqrt(),
+                FusedMultiplyAdd(a, b, c) => rust_f64(a).mul_add(rust_f64(b), rust_f64(c)),
+                NativeFloatOperation::Negate(_) => {
+                    unreachable!("negation is outside these controls")
+                }
+            };
+            (!value.is_nan()).then_some(value.to_bits())
+        }
+    };
+    let outcome = owner_outcome(operation, NearestEven, &generous());
+    let Ok(Outcome::Completed(owner)) = outcome else {
+        panic!("{width:?} {operation:?}: {outcome:?}");
+    };
+    // Rust arithmetic exposes NaN classification. Exact owns result payloads and flags.
+    let expected = (!owner.value.to_ieee_value().is_nan()).then_some(owner.value.bits());
+    assert_eq!(bits, expected, "{width:?} {operation:?}");
+    owner
+}
+
+#[test]
+#[trace("TC-953", "FR-405-AC-4", "FR-405-AC-5")]
+fn rust_nearest_even_arithmetic_matches_exact_on_selected_boundaries() {
+    use IeeeFlag::{DivideByZero, Inexact, Invalid, Overflow, Underflow};
+    use NativeFloatOperation::{Add, Divide, FusedMultiplyAdd, Multiply, SquareRoot, Subtract};
+
+    for (width, patterns) in [
+        (
+            IeeeWidth::Binary32,
+            [
+                0x3F00_0000,
+                0x3F80_0000,
+                0x4000_0000,
+                0x7F80_0000,
+                0x7FC0_0000,
+                0x7F7F_FFFF,
+            ],
+        ),
+        (
+            IeeeWidth::Binary64,
+            [
+                0x3FE0_0000_0000_0000,
+                0x3FF0_0000_0000_0000,
+                0x4000_0000_0000_0000,
+                0x7FF0_0000_0000_0000,
+                0x7FF8_0000_0000_0000,
+                0x7FEF_FFFF_FFFF_FFFF,
+            ],
+        ),
+    ] {
+        let [half, one, two, infinity, canonical_nan, max] = patterns.map(|bits| nf(width, bits));
+        let zero = nf(width, 0);
+        let negative_zero = nf(width, sign_bit(width));
+        let negated = |value: NativeFloat| nf(width, value.bits() ^ sign_bit(width));
+        let check = |operation| check_rust_nearest_even(width, operation);
+        let distinguish = |correct, wrong| {
+            assert_ne!(
+                check(correct).value,
+                check(wrong).value,
+                "{width:?}: {correct:?} versus {wrong:?}",
+            );
+        };
+        distinguish(Divide(two, one), Divide(two, two));
+        distinguish(SquareRoot(one), SquareRoot(two));
+        if width == IeeeWidth::Binary64 {
+            distinguish(Add(one, two), Add(two, two));
+            distinguish(Add(one, two), Add(two, half));
+            distinguish(Subtract(two, one), Subtract(half, one));
+            distinguish(Multiply(one, two), Multiply(two, two));
+            distinguish(Multiply(one, two), Multiply(two, half));
+        }
+        for bits in boundary(width) {
+            let x = nf(width, bits);
+            for operation in [
+                Divide(x, two),
+                Divide(one, x),
+                Divide(x, x),
+                SquareRoot(x),
+                FusedMultiplyAdd(x, half, x),
+                FusedMultiplyAdd(one, x, negated(one)),
+                FusedMultiplyAdd(one, half, x),
+            ] {
+                check(operation);
+            }
+            if width == IeeeWidth::Binary64 {
+                for operation in [
+                    Add(one, x),
+                    Add(x, x),
+                    Add(x, negated(x)),
+                    Subtract(one, x),
+                    Subtract(x, x),
+                    Multiply(x, half),
+                    Multiply(x, two),
+                    Multiply(x, zero),
+                ] {
+                    check(operation);
+                }
+            }
+        }
+
+        let signaling = nf(width, infinity.bits() | 1);
+        let payload = nf(width, canonical_nan.bits() | sign_bit(width) | 5);
+        let cases: &[(NativeFloatOperation, NativeFloat, &[IeeeFlag])] = &[
+            (Divide(one, zero), infinity, &[DivideByZero]),
+            (Divide(nf(width, 1), two), zero, &[Underflow, Inexact]),
+            (Divide(max, half), infinity, &[Overflow, Inexact]),
+            (SquareRoot(negative_zero), negative_zero, &[]),
+            (SquareRoot(negated(one)), canonical_nan, &[Invalid]),
+            (
+                SquareRoot(signaling),
+                nf(width, canonical_nan.bits() | 1),
+                &[Invalid],
+            ),
+            (
+                FusedMultiplyAdd(zero, infinity, one),
+                canonical_nan,
+                &[Invalid],
+            ),
+            (FusedMultiplyAdd(one, two, payload), payload, &[]),
+            (
+                FusedMultiplyAdd(payload, signaling, one),
+                payload,
+                &[Invalid],
+            ),
+        ];
+        for &(operation, value, flags) in cases {
+            let owner = check(operation);
+            assert_eq!(
+                (owner.value, owner.flags),
+                (value, flags.iter().copied().collect()),
+                "{operation:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[trace("TC-953", "FR-405-AC-4")]
+fn rust_nearest_even_checks_the_division_counterexample_and_fma_rounding() {
+    use IeeeWidth::{Binary32, Binary64};
+    use NativeFloatOperation::{Divide, FusedMultiplyAdd};
+
+    // The known symbolic-division counterexample in CBMC has a different host quotient.
+    let quotient = check_rust_nearest_even(Binary32, Divide(b32(0x8000_00A9), b32(0x9C87_3333)));
+    assert_eq!(quotient.value.bits(), 0x1BA0_0000);
+    assert_eq!(quotient.flags, [IeeeFlag::Inexact].into_iter().collect());
+
+    // (1 + ulp)^2 - (1 + 2*ulp) leaves ulp^2 with a fused operation.
+    // Materialize the separately rounded product before addition.
+    let (a, c) = (b32(0x3F80_0001), b32(0xBF80_0002));
+    let fused = check_rust_nearest_even(Binary32, FusedMultiplyAdd(a, a, c));
+    assert_eq!(
+        (fused.value.bits(), fused.flags),
+        (0x2880_0000, IeeeFlags::EMPTY)
+    );
+    assert_eq!(
+        (black_box(rust_f32(a) * rust_f32(a)) + rust_f32(c)).to_bits(),
+        0
+    );
+
+    let (a, c) = (b64(0x3FF0_0000_0000_0001), b64(0xBFF0_0000_0000_0002));
+    let fused = check_rust_nearest_even(Binary64, FusedMultiplyAdd(a, a, c));
+    assert_eq!(
+        (fused.value.bits(), fused.flags),
+        (0x3970_0000_0000_0000, IeeeFlags::EMPTY)
+    );
+    assert_eq!(
+        (black_box(rust_f64(a) * rust_f64(a)) + rust_f64(c)).to_bits(),
+        0
+    );
+}
+
+#[test]
+#[trace("TC-953", "FR-405-AC-3", "FR-405-AC-4")]
+fn rust_float_comparisons_match_exact_on_boundary_pairs() {
+    use IeeeComparison::{BitIdentical, NumericEqual, TotalOrder};
+
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30);
+    for width in WIDTHS {
+        for bits in boundary(width) {
+            for other in [bits, bits ^ sign_bit(width), bits ^ 1] {
+                let (a, b) = (nf(width, bits), nf(width, other));
+                let (equal, ordered, identical) = match width {
+                    IeeeWidth::Binary32 => {
+                        let (a, b) = (rust_f32(a), rust_f32(b));
+                        (a == b, !a.total_cmp(&b).is_gt(), a.to_bits() == b.to_bits())
+                    }
+                    IeeeWidth::Binary64 => {
+                        let (a, b) = (rust_f64(a), rust_f64(b));
+                        (a == b, !a.total_cmp(&b).is_gt(), a.to_bits() == b.to_bits())
+                    }
+                };
+                for (comparison, actual) in [
+                    (NumericEqual, equal),
+                    (TotalOrder, ordered),
+                    (BitIdentical, identical),
+                ] {
+                    let owner = compare_ieee(
+                        comparison,
+                        a.to_ieee_value(),
+                        b.to_ieee_value(),
+                        &generous(),
+                        &storage,
+                    );
+                    assert_eq!(
+                        owner,
+                        Ok(Outcome::Completed(actual)),
+                        "{comparison:?} {a:?} {b:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 // ---- AC-8 ----------------------------------------------------------------------------------
 
 // The `test-support` charge log allocates by design, so the window is measured
@@ -771,7 +1019,7 @@ fn the_native_operations_allocate_nothing_over_the_boundary_grid() {
     assert_eq!(info.count_total, 0);
 }
 
-// ---- AC-10 (mutants), AC-11, AC-12, AC-13, AC-15: the evidence record ----------------------------
+// ---- Current test procedure and historical evidence -------------------------------------------
 
 fn read_spec(path: &str) -> String {
     std::fs::read_to_string(format!("{}/{path}", env!("CARGO_MANIFEST_DIR")))
@@ -779,7 +1027,29 @@ fn read_spec(path: &str) -> String {
 }
 
 const TC: &str = "spec/test-cases/TC-953-native-float-carrier-matches-owner-and-verifies.md";
+const HISTORICAL_TC: &str = "docs/qualification/tc-953-historical-evidence.md";
 const GIB: u64 = 1 << 30;
+
+#[test]
+#[trace("TC-953")]
+fn current_tc953_names_the_tested_criteria() {
+    let tc = read_spec(TC);
+    let (_, tail) = tc
+        .split_once("## Test Procedure\n")
+        .expect("test procedure");
+    let (procedure, _) = tail
+        .split_once("## Expected Results\n")
+        .expect("expected results");
+    for criterion in [
+        "AC-3", "AC-4", "AC-5", "AC-6", "AC-11", "AC-12", "AC-13", "AC-16",
+    ] {
+        let prefix = format!("- FR-405-{criterion}.");
+        assert!(
+            procedure.lines().any(|line| line.starts_with(&prefix)),
+            "{prefix}"
+        );
+    }
+}
 
 /// (name in the spec, snake case in the harness id, rounds)
 const OPERATIONS: [(&str, &str, bool); 10] = [
@@ -828,7 +1098,7 @@ fn table_rows(text: &str, heading: &str) -> Vec<Vec<String>> {
 /// One row per executed harness: operation, width, spelling, outcome, time,
 /// peak, harness id.
 fn evidence_rows() -> Vec<Row> {
-    table_rows(&read_spec(TC), "## Evidence record")
+    table_rows(&read_spec(HISTORICAL_TC), "## Evidence record")
         .into_iter()
         .map(|cells| {
             assert_eq!(cells.len(), 7, "{cells:?}");
@@ -988,7 +1258,7 @@ fn cover_count(id: &str) -> usize {
 #[test]
 #[trace("TC-953", "FR-405-AC-12")]
 fn every_verified_harness_has_reached_covers_and_a_failing_harness_mutant() {
-    let tc = read_spec(TC);
+    let tc = read_spec(HISTORICAL_TC);
     let table = table_rows(&tc, "### Vacuity and harness mutants");
     let script = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1104,7 +1374,7 @@ fn every_harness_holds_its_outcome_in_manually_drop_and_reads_it_by_reference() 
 #[test]
 #[trace("TC-953", "FR-405-AC-16")]
 fn the_tool_fault_rows_name_harnesses_that_exist_and_are_not_kernel_failures() {
-    let tc = read_spec(TC);
+    let tc = read_spec(HISTORICAL_TC);
     let rows = table_rows(&tc, "### Tool faults");
     assert_eq!(rows.len(), 2);
     let source = read_spec("src/native_float/kani_proofs.rs");
