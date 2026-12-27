@@ -783,14 +783,14 @@ fn check_rust_nearest_even(width: IeeeWidth, operation: NativeFloatOperation) ->
             (!value.is_nan()).then_some(value.to_bits())
         }
     };
-    let outcome = owner_outcome(operation, NearestEven, &generous());
-    let Ok(Outcome::Completed(owner)) = outcome else {
+    let outcome = agree(operation, NearestEven, limits(u64::MAX));
+    let Ok(Outcome::Completed(native)) = outcome else {
         panic!("{width:?} {operation:?}: {outcome:?}");
     };
     // Rust arithmetic exposes NaN classification. Exact owns result payloads and flags.
-    let expected = (!owner.value.to_ieee_value().is_nan()).then_some(owner.value.bits());
+    let expected = (!native.value.to_ieee_value().is_nan()).then_some(native.value.bits());
     assert_eq!(bits, expected, "{width:?} {operation:?}");
-    owner
+    native
 }
 
 #[test]
@@ -946,7 +946,7 @@ fn rust_nearest_even_checks_the_division_counterexample_and_fma_rounding() {
 }
 
 #[test]
-#[trace("TC-953", "FR-405-AC-3", "FR-405-AC-4")]
+#[trace("TC-953", "FR-405-AC-3")]
 fn rust_float_comparisons_match_exact_on_boundary_pairs() {
     use IeeeComparison::{BitIdentical, NumericEqual, TotalOrder};
 
@@ -971,12 +971,18 @@ fn rust_float_comparisons_match_exact_on_boundary_pairs() {
                     (TotalOrder, ordered),
                     (BitIdentical, identical),
                 ] {
+                    let bounds = generous();
                     let owner = compare_ieee(
                         comparison,
                         a.to_ieee_value(),
                         b.to_ieee_value(),
-                        &generous(),
+                        &bounds,
                         &storage,
+                    );
+                    assert_eq!(
+                        compare_native_float(comparison, a, b, &bounds),
+                        owner,
+                        "{comparison:?} {a:?} {b:?}"
                     );
                     assert_eq!(
                         owner,
