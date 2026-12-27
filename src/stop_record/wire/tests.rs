@@ -105,8 +105,8 @@ fn native_and_projected_views_share_the_closed_wire() {
         decoded.call_stack().unwrap()[0].location,
         Some(Point { column: 1 })
     );
-    let (location, stack) = decoded.clone().into_locations();
-    assert_eq!(location.as_ref(), decoded.location());
+    let (projected_location, stack) = decoded.clone().into_locations();
+    assert_eq!(projected_location.as_ref(), decoded.location());
     assert_eq!(stack.as_deref(), decoded.call_stack());
     assert_eq!(serde_json::to_value(&decoded).unwrap(), original);
 
