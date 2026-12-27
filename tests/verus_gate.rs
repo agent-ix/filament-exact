@@ -57,7 +57,6 @@ fn product_verifier(source: &Path) -> Command {
         .args([
             "--crate-type=lib",
             "--edition=2021",
-            "--verify-root",
             "--no-cheating",
             "--num-threads",
             "4",
