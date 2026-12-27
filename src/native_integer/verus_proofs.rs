@@ -9,21 +9,6 @@ use crate::division::DivisionProfile;
 
 verus! {
 
-/// Every signed i64 pair has an exact product in i128.
-pub proof fn lemma_wide_i64_product(left: i64, right: i64)
-    ensures
-        -85070591730234615865843651857942052864int
-            <= (left as int) * (right as int)
-            <= 85070591730234615865843651857942052864int,
-{
-    let x = left as int;
-    let y = right as int;
-    let bound = 9223372036854775808int;
-    assert(-bound <= x <= bound && -bound <= y <= bound);
-    assert(-bound * bound <= x * y <= bound * bound) by (nonlinear_arith)
-        requires -bound <= x <= bound, -bound <= y <= bound;
-}
-
 /// The remainder window of a law for dividend `a` and divisor `b != 0`:
 /// exactly `|b|` consecutive integers.
 pub open spec fn in_window(profile: DivisionProfile, a: int, b: int, r: int) -> bool {

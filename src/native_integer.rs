@@ -4,7 +4,7 @@
 
 use alloc::boxed::Box;
 #[cfg(verus_keep_ghost)]
-use vstd::prelude::{int, SpecMul, SpecNeg, SpecOrd};
+use vstd::prelude::{int, SpecNeg};
 
 use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::division::{self, DivisionMember, DivisionProfile};
@@ -12,6 +12,14 @@ use crate::integer::{Integer, IntegerInterval};
 use crate::numeric::OrderingOperator;
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop, Undefined};
 use ix_trace_rs::implements;
+
+mod wide_product;
+pub(crate) use wide_product::widened_i64_product;
+pub use wide_product::WIDENED_I64_PRODUCT_SOURCE;
+use wide_product::retain_i64_product;
+
+/// The actual production module used to qualify the signed product.
+pub const WIDENED_I64_PRODUCT_PROOF_SOURCE: &str = include_str!("native_integer/wide_product.rs");
 
 /// A cache-free native integer. A value alone grants no arithmetic capability.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -645,7 +653,7 @@ pub(crate) fn evaluate_native_integer_multiply_i64_with(
     };
     check(left, NativeIntegerOperandPosition::Left)?;
     check(right, NativeIntegerOperandPosition::Right)?;
-    let product = wide_product(left, right, multiply).ok_or(
+    let product = checked_wide_product(left, right, multiply).ok_or(
         NativeIntegerAdmissionError::CapacityExceeded {
             operation: NativeIntegerOperationKind::Multiply,
         },
@@ -661,7 +669,7 @@ pub(crate) fn evaluate_native_integer_multiply_i64_with(
 }
 
 #[implements("FR-397-AC-8")]
-fn wide_product(
+fn checked_wide_product(
     left: NativeInteger,
     right: NativeInteger,
     multiply: impl FnOnce(i64, i64) -> i128,
@@ -670,53 +678,6 @@ fn wide_product(
     let right = i64::try_from(right.0).ok()?;
     let product = multiply(left, right);
     retain_i64_product(product).map(NativeInteger)
-}
-
-#[implements("FR-397-AC-8")]
-#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_spec(retained =>
-    ensures retained == if i64::MIN as i128 <= product && product <= i64::MAX as i128 {
-        Some(product)
-    } else {
-        None
-    }
-))]
-fn retain_i64_product(product: i128) -> Option<i128> {
-    if (i64::MIN as i128 <= product) && (product <= i64::MAX as i128) {
-        Some(product)
-    } else {
-        None
-    }
-}
-
-// The emitted and executed functions share the same Rust body.
-macro_rules! shared_wide_product {
-    (fn $name:ident($left:ident, $right:ident) $body:block) => {
-        #[implements("FR-397-AC-8")]
-        #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_spec(product =>
-                    ensures
-                        product as int == ($left as int) * ($right as int),
-                        -85070591730234615865843651857942052864int
-                            <= product as int
-                            <= 85070591730234615865843651857942052864int,
-                                ))]
-        pub(crate) fn $name($left: i64, $right: i64) -> i128 {
-            #[cfg(verus_keep_ghost)]
-            vstd::prelude::proof! {
-                verus_proofs::lemma_wide_i64_product($left, $right);
-            }
-            $body
-        }
-
-        /// The Rust definition of the same signed product for a standalone generated crate.
-        pub const WIDENED_I64_PRODUCT_SOURCE: &str =
-    stringify!(fn $name($left: i64, $right: i64) -> i128 $body);
-    };
-}
-
-shared_wide_product! {
-    fn widened_i64_product(left, right) {
-        (left as i128) * (right as i128)
-    }
 }
 
 // Emit precisely the same Rust item in a standalone clause and in Exact.
