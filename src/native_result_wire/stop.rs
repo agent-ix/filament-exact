@@ -6,11 +6,10 @@ use alloc::{string::String, string::ToString, vec::Vec};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    node_wire::{self, NodeWireError},
-    CancelCause, Component, ConstructionCause, ConstructionRefusal, EffectiveId, InvalidNodeKey,
-    JsonObjectError, LimitKind, MemberId, MemberOwner, NativeEnumRefusal, NativeTextRefusal,
-    Needed, OriginalDeclarationKey, PhysicalStop, SemanticStop, Stop, StorageClass,
-    TextNotAdmittedCause, Undefined,
+    node_wire::NodeWireError, CancelCause, Component, ConstructionCause, ConstructionRefusal,
+    EffectiveId, InvalidNodeKey, JsonObjectError, LimitKind, MemberId, MemberOwner,
+    NativeEnumRefusal, NativeTextRefusal, Needed, OriginalDeclarationKey, PhysicalStop,
+    SemanticStop, Stop, StorageClass, TextNotAdmittedCause, Undefined,
 };
 
 use super::{Count, NativeResultWireError::Invalid, Resources, Result};
@@ -422,9 +421,7 @@ impl ComponentWire {
             Component::Field(field) => {
                 let owner = match field.owner() {
                     MemberOwner::Node(node) => MemberOwnerWire::Node {
-                        node: node_wire::node_key_to_text(node, wire.bounds, wire.storage)?
-                            .as_str()
-                            .to_string(),
+                        node: wire.node(node)?,
                     },
                     MemberOwner::Effective(effective) => MemberOwnerWire::Effective {
                         chain: effective
@@ -457,9 +454,7 @@ impl ComponentWire {
             Self::Value => Component::Value,
             Self::Field { owner, member } => {
                 let owner = match owner {
-                    MemberOwnerWire::Node { node } => MemberOwner::Node(
-                        node_wire::node_key_from_text(&node, wire.bounds, wire.storage)?,
-                    ),
+                    MemberOwnerWire::Node { node } => MemberOwner::Node(wire.read_node(&node)?),
                     MemberOwnerWire::Effective { chain } => {
                         let keys = chain
                             .into_iter()

@@ -135,6 +135,23 @@ fn native_stop_refuses_unknown_versions_fields_and_wrong_numeric_types() {
 }
 
 #[test]
+#[trace("FSL-FR-1059-AC-4")]
+fn construction_field_refuses_alias_node_key_inside_canonical_leaf() {
+    let (bounds, storage) = resources();
+    let outer = r#"{"detail":{"cause":{"cause":{"kind":"missing-field"},"component":{"kind":"field","member":"amount","owner":{"kind":"node","node":"{\"package\":\"order\",\"ordinal\":1,\"path\":[\"row\"]}"}},"kind":"construction"},"kind":"semantic"},"version":"filament.native-result-leaf/v1"}"#;
+    assert_eq!(
+        JsonObject::from_json_text(outer, &bounds, &storage)
+            .unwrap()
+            .canonical_text(),
+        outer
+    );
+    assert!(matches!(
+        decode_stop(outer, &bounds, &storage),
+        Err(NativeResultWireError::Invalid)
+    ));
+}
+
+#[test]
 #[trace("FR-418-AC-25", "FSL-FR-1059-AC-3")]
 fn decimal_loss_wire_round_trips_unexpanded_factors_and_refuses_noncanonical_parts() {
     let (bounds, storage) = resources();

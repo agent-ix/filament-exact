@@ -11,8 +11,8 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
-    Bounds, ConstructionCause, DecimalLoss, DecimalRepresentation, Integer, JsonObject, LimitKind,
-    RoundingMode, Stop, StorageBudget,
+    node_wire, Bounds, ConstructionCause, DecimalLoss, DecimalRepresentation, Integer, JsonObject,
+    LimitKind, NodeKey, RoundingMode, Stop, StorageBudget,
 };
 
 mod stop;
@@ -132,6 +132,25 @@ impl Resources<'_> {
             Stop::Semantic(crate::SemanticStop::IntegerSpelling) => NativeResultWireError::Invalid,
             stop => NativeResultWireError::Stopped(stop),
         })
+    }
+
+    fn node(self, node: &NodeKey) -> Result<String> {
+        let text = node_wire::node_key_to_text(node, self.bounds, self.storage)?;
+        Ok(text.as_str().to_string())
+    }
+
+    fn read_node(self, text: &str) -> Result<NodeKey> {
+        let node =
+            node_wire::node_key_from_text(text, self.bounds, self.storage).map_err(|stop| {
+                match stop {
+                    Stop::Semantic(_) => NativeResultWireError::Invalid,
+                    stop => NativeResultWireError::Stopped(stop),
+                }
+            })?;
+        if node_wire::node_key_to_text(&node, self.bounds, self.storage)?.as_str() != text {
+            return Err(NativeResultWireError::Invalid);
+        }
+        Ok(node)
     }
 }
 

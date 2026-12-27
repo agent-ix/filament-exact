@@ -6,10 +6,10 @@ use alloc::{string::String, string::ToString, vec::Vec};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    node_wire, BoundViolation, CardinalityBound, CheckedInvariantCause, CollectionKind,
-    DecimalType, DivisionMember, IeeeFlag, IeeeWidth, InexactTarget, IntegerInterval, NodeKey,
-    QuantityResultInterval, Rational, RationalDomain, Refusal, RoundingMode, StorageBox,
-    TextProfile, TextType, UnitId, UniverseId,
+    BoundViolation, CardinalityBound, CheckedInvariantCause, CollectionKind, DecimalType,
+    DivisionMember, IeeeFlag, IeeeWidth, InexactTarget, IntegerInterval, QuantityResultInterval,
+    Rational, RationalDomain, Refusal, RoundingMode, StorageBox, TextProfile, TextType, UnitId,
+    UniverseId,
 };
 
 use super::{Count, Invalid, Resources, Result};
@@ -132,8 +132,8 @@ impl RefusalWire {
                 target: RationalDomainWire::of(target, wire)?,
             },
             Refusal::ForeignReference { required, supplied } => Detail::ForeignReference {
-                required: write_node(required.root_type(), wire)?,
-                supplied: write_node(supplied.root_type(), wire)?,
+                required: wire.node(required.root_type())?,
+                supplied: wire.node(supplied.root_type())?,
             },
             Refusal::CardinalityOutOfBound {
                 violation,
@@ -426,7 +426,7 @@ impl UnitWire {
     fn of(unit: &UnitId, wire: Resources<'_>) -> Result<Self> {
         match unit {
             UnitId::Declared(node) => Ok(Self::Declared {
-                node: write_node(node, wire)?,
+                node: wire.node(node)?,
             }),
             UnitId::Compound(terms) => {
                 wire.bounds.check(
@@ -437,7 +437,7 @@ impl UnitWire {
                     .iter()
                     .map(|(node, exponent)| {
                         Ok(UnitTermWire {
-                            node: write_node(node, wire)?,
+                            node: wire.node(node)?,
                             exponent: wire.integer(exponent)?,
                         })
                     })
@@ -449,7 +449,7 @@ impl UnitWire {
 
     fn read(self, wire: Resources<'_>) -> Result<UnitId> {
         match self {
-            Self::Declared { node } => Ok(UnitId::Declared(read_node(&node, wire)?)),
+            Self::Declared { node } => Ok(UnitId::Declared(wire.read_node(&node)?)),
             Self::Compound { terms } => {
                 wire.bounds.check(
                     crate::LimitKind::UnitEdges,
@@ -457,7 +457,7 @@ impl UnitWire {
                 )?;
                 let mut decoded = Vec::new();
                 for term in terms {
-                    let node = read_node(&term.node, wire)?;
+                    let node = wire.read_node(&term.node)?;
                     let exponent = wire.read_integer(&term.exponent)?;
                     if exponent.is_zero() || decoded.last().is_some_and(|(last, _)| last >= &node) {
                         return Err(Invalid);
@@ -485,23 +485,7 @@ fn retain<T>(payload: T, wire: Resources<'_>) -> Result<StorageBox<T>> {
     Ok(StorageBox::admitted(payload, wire.bounds, wire.storage)?)
 }
 
-fn write_node(node: &NodeKey, wire: Resources<'_>) -> Result<String> {
-    Ok(
-        node_wire::node_key_to_text(node, wire.bounds, wire.storage)?
-            .as_str()
-            .to_string(),
-    )
-}
-
-fn read_node(text: &str, wire: Resources<'_>) -> Result<NodeKey> {
-    let node = node_wire::node_key_from_text(text, wire.bounds, wire.storage)?;
-    if node_wire::node_key_to_text(&node, wire.bounds, wire.storage)?.as_str() != text {
-        return Err(Invalid);
-    }
-    Ok(node)
-}
-
 fn read_universe(text: &str, wire: Resources<'_>) -> Result<UniverseId> {
-    let node = read_node(text, wire)?;
+    let node = wire.read_node(text)?;
     Ok(UniverseId::construct(node, wire.bounds, wire.storage)?)
 }
