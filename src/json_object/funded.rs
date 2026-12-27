@@ -11,7 +11,7 @@ use crate::OperationError;
 
 mod number;
 
-pub(super) enum Failure<E> {
+pub(crate) enum Failure<E> {
     Invalid,
     Funding(OperationError<E>),
 }
@@ -23,13 +23,13 @@ impl<E> From<OperationError<E>> for Failure<E> {
 }
 type Result<T, E> = core::result::Result<T, Failure<E>>;
 
-pub(super) struct LeasedString {
-    pub(super) text: String,
-    pub(super) lease: Option<crate::StorageLease>,
+pub(crate) struct LeasedString {
+    pub(crate) text: String,
+    pub(crate) lease: Option<crate::StorageLease>,
 }
 
 impl LeasedString {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             text: String::new(),
             lease: None,
@@ -46,7 +46,7 @@ impl core::ops::Deref for LeasedString {
 }
 
 #[implements("FR-385-AC-9", "FR-418-AC-13")]
-pub(super) fn append<E>(
+pub(crate) fn append<E>(
     out: &mut LeasedString,
     value: &str,
     funding: &mut Funding<'_, E>,
@@ -105,10 +105,10 @@ pub(super) fn append_length<E>(
     Ok(required)
 }
 
-pub(super) struct Parser<'a, 'f, 'p, E> {
+pub(crate) struct Parser<'a, 'f, 'p, E> {
     text: &'a str,
     at: usize,
-    pub(super) funding: &'f mut Funding<'p, E>,
+    pub(crate) funding: &'f mut Funding<'p, E>,
 }
 
 #[derive(Clone, Copy)]
@@ -133,13 +133,21 @@ struct Frame {
 }
 
 impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
+    pub(crate) fn new(text: &'a str, funding: &'f mut Funding<'p, E>) -> Self {
+        Self {
+            text,
+            at: 0,
+            funding,
+        }
+    }
+
     #[implements("FR-385-AC-9", "FR-418-AC-13")]
-    pub(super) fn peek(&mut self) -> Result<Option<u8>, E> {
+    pub(crate) fn peek(&mut self) -> Result<Option<u8>, E> {
         self.funding.poll()?;
         Ok(self.text.as_bytes().get(self.at).copied())
     }
     #[implements("FR-385-AC-9", "FR-418-AC-13")]
-    pub(super) fn take(&mut self) -> Result<u8, E> {
+    pub(crate) fn take(&mut self) -> Result<u8, E> {
         let value = self.peek()?.ok_or(Failure::Invalid)?;
         self.at += 1;
         Ok(value)
@@ -167,7 +175,7 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
         Ok(value)
     }
     #[implements("FR-385-AC-8", "FR-385-AC-9")]
-    fn string(&mut self) -> Result<LeasedString, E> {
+    pub(crate) fn string(&mut self) -> Result<LeasedString, E> {
         if self.take()? != b'"' {
             return Err(Failure::Invalid);
         }
@@ -425,7 +433,11 @@ fn utf16_compare<E>(left: &str, right: &str, funding: &mut Funding<'_, E>) -> Re
 }
 
 #[implements("FR-385-AC-8", "FR-385-AC-9")]
-fn quote<E>(output: &mut LeasedString, value: &str, funding: &mut Funding<'_, E>) -> Result<(), E> {
+pub(crate) fn quote<E>(
+    output: &mut LeasedString,
+    value: &str,
+    funding: &mut Funding<'_, E>,
+) -> Result<(), E> {
     append(output, "\"", funding)?;
     let mut chars = value.chars();
     loop {

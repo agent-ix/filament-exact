@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Native kernel stop detail omitted from the portable FR-286 record.
 
-use alloc::{string::String, string::ToString, vec::Vec};
-
-use serde::{Deserialize, Serialize};
-
 use crate::{
     node_wire::NodeWireError, CancelCause, Component, ConstructionCause, ConstructionRefusal,
     EffectiveId, InvalidNodeKey, JsonObjectError, LimitKind, MemberId, MemberOwner,
@@ -12,14 +8,15 @@ use crate::{
     SemanticStop, Stop, StorageClass, TextNotAdmittedCause, Undefined,
 };
 
-use super::{Count, NativeResultWireError::Invalid, Resources, Result};
+use super::{
+    codec, Count, Input, List, NativeResultWireError::Invalid, Output, Resources, Result, Text,
+    Wire,
+};
 
 // Closed native unit vocabularies with one exhaustive mapping in both directions.
 macro_rules! unit_wire {
     ($wire:ident, $native:ident; $($variant:ident),+ $(,)?) => {
-        #[derive(Serialize, Deserialize)]
-        #[serde(rename_all = "kebab-case")]
-        enum $wire { $($variant),+ }
+        wire_enum! { enum $wire { $($variant),+ } }
 
         impl From<$native> for $wire {
             fn from(value: $native) -> Self {
@@ -46,12 +43,12 @@ unit_wire!(EnumWire, NativeEnumRefusal; IndexOutOfRange, MemberNotInShape);
 unit_wire!(TextCauseWire, TextNotAdmittedCause; RetainedNotNormalForm, LengthOutOfDomain);
 unit_wire!(JsonErrorWire, JsonObjectError; InvalidJson, Allocation);
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-enum NeededWire {
-    Exact { amount: Count },
-    AtLeast { amount: Count },
-    Unrepresentable,
+wire_enum! {
+    enum NeededWire {
+        Exact { amount: Count },
+        AtLeast { amount: Count },
+        Unrepresentable,
+    }
 }
 
 impl From<Needed> for NeededWire {
@@ -78,35 +75,43 @@ impl From<NeededWire> for Needed {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(transparent)]
 pub(super) struct StopWire(StopDetail);
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-enum StopDetail {
-    ValueLimit {
-        limit: String,
-        bound: Count,
-        needed: NeededWire,
-    },
-    Cancelled {
-        cause: CancelWire,
-    },
-    Semantic {
-        cause: SemanticWire,
-    },
-    WorkspaceLimit {
-        class: StorageClassWire,
-        bound: Count,
-        requested: NeededWire,
-    },
-    Allocation {
-        requested_bytes: Count,
-    },
-    Capacity {
-        requested: NeededWire,
-    },
+impl Wire for StopWire {
+    fn write(&self, output: &mut Output<'_, '_>) -> codec::Result<()> {
+        self.0.write(output)
+    }
+
+    fn read(input: &mut Input<'_, '_, '_>) -> codec::Result<Self> {
+        StopDetail::read(input).map(Self)
+    }
+}
+
+wire_enum! {
+    enum StopDetail {
+        ValueLimit {
+            limit: Text,
+            bound: Count,
+            needed: NeededWire,
+        },
+        Cancelled {
+            cause: CancelWire,
+        },
+        Semantic {
+            cause: SemanticWire,
+        },
+        WorkspaceLimit {
+            class: StorageClassWire,
+            bound: Count,
+            requested: NeededWire,
+        },
+        Allocation {
+            requested_bytes: Count,
+        },
+        Capacity {
+            requested: NeededWire,
+        },
+    }
 }
 
 impl StopWire {
@@ -117,7 +122,7 @@ impl StopWire {
                 bound,
                 needed,
             } => StopDetail::ValueLimit {
-                limit: limit.as_str().to_string(),
+                limit: wire.text(limit.as_str())?,
                 bound: Count(*bound),
                 needed: (*needed).into(),
             },
@@ -147,14 +152,14 @@ impl StopWire {
         }))
     }
 
-    pub(super) fn read(self, wire: Resources<'_>) -> Result<Stop> {
+    pub(super) fn restore(self, wire: Resources<'_>) -> Result<Stop> {
         Ok(match self.0 {
             StopDetail::ValueLimit {
                 limit,
                 bound,
                 needed,
             } => Stop::ValueLimit {
-                limit: if limit == LimitKind::LiveOccurrences.as_str() {
+                limit: if &*limit == LimitKind::LiveOccurrences.as_str() {
                     LimitKind::LiveOccurrences
                 } else {
                     LimitKind::from_code(&limit).ok_or(Invalid)?
@@ -187,43 +192,43 @@ impl StopWire {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-enum SemanticWire {
-    Undefined {
-        cause: UndefinedWire,
-    },
-    Refused {
-        cause: RefusalWire,
-    },
-    Construction {
-        component: ComponentWire,
-        cause: ConstructionCauseWire,
-    },
-    IntegerSpelling,
-    EmptyVariantName,
-    EmptyMemberName,
-    EmptyObjectIdentity,
-    InvalidIdentifier,
-    NativeEnum {
-        cause: EnumWire,
-    },
-    EmptyIntegerInterval,
-    NonPositiveDenominatorBound,
-    MalformedBoundedQuantityType,
-    NativeTextCapacity,
-    NativeTextNotAdmitted {
-        cause: TextCauseWire,
-    },
-    NodeKey {
-        cause: KeyErrorWire,
-    },
-    NodeWire {
-        cause: NodeErrorWire,
-    },
-    JsonObject {
-        cause: JsonErrorWire,
-    },
+wire_enum! {
+    enum SemanticWire {
+        Undefined {
+            cause: UndefinedWire,
+        },
+        Refused {
+            cause: RefusalWire,
+        },
+        Construction {
+            component: ComponentWire,
+            cause: ConstructionCauseWire,
+        },
+        IntegerSpelling,
+        EmptyVariantName,
+        EmptyMemberName,
+        EmptyObjectIdentity,
+        InvalidIdentifier,
+        NativeEnum {
+            cause: EnumWire,
+        },
+        EmptyIntegerInterval,
+        NonPositiveDenominatorBound,
+        MalformedBoundedQuantityType,
+        NativeTextCapacity,
+        NativeTextNotAdmitted {
+            cause: TextCauseWire,
+        },
+        NodeKey {
+            cause: KeyErrorWire,
+        },
+        NodeWire {
+            cause: NodeErrorWire,
+        },
+        JsonObject {
+            cause: JsonErrorWire,
+        },
+    }
 }
 
 impl SemanticWire {
@@ -302,13 +307,13 @@ impl SemanticWire {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-enum KeyErrorWire {
-    EmptyPackage,
-    EmptyPath,
-    OrdinalOutOfRange,
-    Allocation { requested: Count },
+wire_enum! {
+    enum KeyErrorWire {
+        EmptyPackage,
+        EmptyPath,
+        OrdinalOutOfRange,
+        Allocation { requested: Count },
+    }
 }
 
 impl From<InvalidNodeKey> for KeyErrorWire {
@@ -339,16 +344,16 @@ impl TryFrom<KeyErrorWire> for InvalidNodeKey {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-enum NodeErrorWire {
-    Shape,
-    Package,
-    Path,
-    Ordinal,
-    Allocation,
-    Denied,
-    Key { cause: KeyErrorWire },
+wire_enum! {
+    enum NodeErrorWire {
+        Shape,
+        Package,
+        Path,
+        Ordinal,
+        Allocation,
+        Denied,
+        Key { cause: KeyErrorWire },
+    }
 }
 
 impl From<NodeWireError> for NodeErrorWire {
@@ -383,35 +388,35 @@ impl TryFrom<NodeErrorWire> for NodeWireError {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-enum ComponentWire {
-    Value,
-    Field {
-        owner: MemberOwnerWire,
-        member: String,
-    },
-    Position {
-        index: Count,
-    },
-    Element {
-        index: Count,
-    },
-    Payload,
+wire_enum! {
+    enum ComponentWire {
+        Value,
+        Field {
+            owner: MemberOwnerWire,
+            member: Text,
+        },
+        Position {
+            index: Count,
+        },
+        Element {
+            index: Count,
+        },
+        Payload,
+    }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-enum MemberOwnerWire {
-    Node { node: String },
-    Effective { chain: Vec<OriginalKeyWire> },
+wire_enum! {
+    enum MemberOwnerWire {
+        Node { node: Text },
+        Effective { chain: List<OriginalKeyWire> },
+    }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OriginalKeyWire {
-    package: String,
-    node: String,
+wire_record! {
+    struct OriginalKeyWire {
+        package: Text,
+        node: Text,
+    }
 }
 
 impl ComponentWire {
@@ -424,19 +429,17 @@ impl ComponentWire {
                         node: wire.node(node)?,
                     },
                     MemberOwner::Effective(effective) => MemberOwnerWire::Effective {
-                        chain: effective
-                            .owner_chain()
-                            .iter()
-                            .map(|key| OriginalKeyWire {
-                                package: key.package().to_string(),
-                                node: key.node().to_string(),
+                        chain: wire.list(effective.owner_chain().iter().map(|key| {
+                            Ok(OriginalKeyWire {
+                                package: wire.text(key.package())?,
+                                node: wire.text(key.node())?,
                             })
-                            .collect(),
+                        }))?,
                     },
                 };
                 Self::Field {
                     owner,
-                    member: field.member().to_string(),
+                    member: wire.text(field.member())?,
                 }
             }
             Component::Position(index) => Self::Position {
@@ -456,12 +459,22 @@ impl ComponentWire {
                 let owner = match owner {
                     MemberOwnerWire::Node { node } => MemberOwner::Node(wire.read_node(&node)?),
                     MemberOwnerWire::Effective { chain } => {
+                        let (chain, _chain_lease) = chain.into_parts();
                         let keys = chain
                             .into_iter()
                             .map(|key| -> Result<OriginalDeclarationKey> {
+                                let OriginalKeyWire { package, node } = key;
+                                let Text {
+                                    text: package,
+                                    lease: _package_lease,
+                                } = package;
+                                let Text {
+                                    text: node,
+                                    lease: _node_lease,
+                                } = node;
                                 Ok(OriginalDeclarationKey::construct(
-                                    key.package,
-                                    key.node,
+                                    package,
+                                    node,
                                     wire.bounds,
                                     wire.storage,
                                 )?)
@@ -475,6 +488,10 @@ impl ComponentWire {
                 if member.is_empty() {
                     return Err(Invalid);
                 }
+                let Text {
+                    text: member,
+                    lease: _member_lease,
+                } = member;
                 Component::Field(MemberId::construct(
                     owner,
                     member,
@@ -491,11 +508,11 @@ impl ComponentWire {
 
 macro_rules! construction_cause {
     ($($variant:ident),+ $(,)?) => {
-        #[derive(Serialize, Deserialize)]
-        #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-        pub(super) enum ConstructionCauseWire {
-            $($variant,)+
-            WrongArity { declared: Count, supplied: Count },
+        wire_enum! {
+            pub(super) enum ConstructionCauseWire {
+                $($variant,)+
+                WrongArity { declared: Count, supplied: Count },
+            }
         }
 
         impl From<ConstructionCause> for ConstructionCauseWire {

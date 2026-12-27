@@ -100,15 +100,15 @@ fn native_stop_refuses_unknown_versions_fields_and_wrong_numeric_types() {
     let text = valid.canonical_text();
     assert_eq!(
         text,
-        r#"{"detail":{"bound":"12","class":"pending","kind":"workspace-limit","requested":{"amount":"42","kind":"exact"}},"version":"filament.native-result-leaf/v1"}"#
+        r#"["filament.native-result-leaf/v1","stop",["WorkspaceLimit",["Pending"],"12",["Exact","42"]]]"#
     );
     for defect in [
         text.replace("/v1", "/v2"),
-        text.replace("\"pending\"", "\"unknown\""),
+        text.replace("\"Pending\"", "\"Unknown\""),
         text.replace("\"42\"", "42"),
         text.replace("\"42\"", "\"042\""),
-        text.replace("\"kind\":\"exact\"", "\"extra\":false,\"kind\":\"exact\""),
-        text.replace("\"class\":\"pending\",", ""),
+        text.replace("\"Exact\",\"42\"", "\"Exact\",\"42\",false"),
+        text.replace("[\"Pending\"],", ""),
     ] {
         assert!(
             matches!(
@@ -138,7 +138,7 @@ fn native_stop_refuses_unknown_versions_fields_and_wrong_numeric_types() {
 #[trace("FSL-FR-1059-AC-4")]
 fn construction_field_refuses_alias_node_key_inside_canonical_leaf() {
     let (bounds, storage) = resources();
-    let outer = r#"{"detail":{"cause":{"cause":{"kind":"missing-field"},"component":{"kind":"field","member":"amount","owner":{"kind":"node","node":"{\"package\":\"order\",\"ordinal\":1,\"path\":[\"row\"]}"}},"kind":"construction"},"kind":"semantic"},"version":"filament.native-result-leaf/v1"}"#;
+    let outer = r#"["filament.native-result-leaf/v1","stop",["Semantic",["Construction",["Field",["Node","{\"package\":\"order\",\"ordinal\":1,\"path\":[\"row\"]}"],"amount"],["MissingField"]]]]"#;
     assert_eq!(
         JsonObject::from_json_text(outer, &bounds, &storage)
             .unwrap()
@@ -174,10 +174,10 @@ fn decimal_loss_wire_round_trips_unexpanded_factors_and_refuses_noncanonical_par
     for text in [
         written
             .canonical_text()
-            .replace("\"cofactor\":\"3\"", "\"cofactor\":\"15\""),
+            .replace("\"1\",\"3\"", "\"1\",\"15\""),
         written
             .canonical_text()
-            .replace("\"numerator\":\"1\"", "\"numerator\":\"3\""),
+            .replace("\"1\",\"3\"", "\"3\",\"3\""),
         written
             .canonical_text()
             .replace("\"toward-zero\"", "\"exact\""),
@@ -189,5 +189,58 @@ fn decimal_loss_wire_round_trips_unexpanded_factors_and_refuses_noncanonical_par
             ),
             "{text}"
         );
+    }
+}
+
+#[test]
+#[trace("FR-418-AC-15")]
+fn native_wire_funds_each_retained_and_temporary_allocation() {
+    let (bounds, ample) = resources();
+    let field = MemberId::construct(
+        MemberOwner::Node(NodeKey::fixture(1)),
+        "amount-😀".into(),
+        &bounds,
+        &ample,
+    )
+    .unwrap();
+    let source = Stop::Semantic(SemanticStop::Construction(ConstructionRefusal {
+        component: Component::Field(field),
+        cause: ConstructionCause::MissingField,
+    }));
+    let document = encode_stop(&source, &bounds, &ample).unwrap();
+
+    let encode = |owner: &StorageBudget| encode_stop(&source, &bounds, owner).map(drop);
+    let decode =
+        |owner: &StorageBudget| decode_stop(document.canonical_text(), &bounds, owner).map(drop);
+    for operation in [&encode as &dyn Fn(&StorageBudget) -> Result<()>, &decode] {
+        let preexisting = 37;
+        let run = |cap| {
+            let owner = StorageBudget::new(StorageClass::Workspace, cap);
+            let _held = owner.reserve(preexisting).unwrap();
+            let result = operation(&owner);
+            assert_eq!(
+                owner.live(),
+                preexisting,
+                "temporary owner must always be released"
+            );
+            result
+        };
+        let (mut low, mut high) = (preexisting, ample.bound());
+        assert!(run(high).is_ok());
+        while low < high {
+            let candidate = low + (high - low) / 2;
+            if run(candidate).is_ok() {
+                high = candidate;
+            } else {
+                low = candidate + 1;
+            }
+        }
+        assert!(run(low).is_ok());
+        assert!(matches!(
+            run(low - 1),
+            Err(NativeResultWireError::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                class: StorageClass::Workspace, bound, requested: Needed::Exact(needed),
+            }))) if bound == low - 1 && needed == low
+        ));
     }
 }

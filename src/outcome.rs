@@ -118,11 +118,6 @@ pub enum Undefined {
 /// oracles (FR-369).
 /// These are never catalog refusal codes or caller-supplied messages.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-#[cfg_attr(feature = "json-object", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(
-    feature = "json-object",
-    serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)
-)]
 pub enum CheckedInvariantCause {
     /// An opaque admitted native operation breached its certified capacity.
     NativeIntegerCapacityBreach,

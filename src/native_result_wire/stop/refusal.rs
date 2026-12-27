@@ -1,85 +1,139 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The checked declarations retained by a native semantic refusal.
 
-use alloc::{string::String, string::ToString, vec::Vec};
-
-use serde::{Deserialize, Serialize};
-
 use crate::{
     BoundViolation, CardinalityBound, CheckedInvariantCause, CollectionKind, DecimalType,
-    DivisionMember, IeeeFlag, IeeeWidth, InexactTarget, IntegerInterval, QuantityResultInterval,
-    Rational, RationalDomain, Refusal, RoundingMode, StorageBox, TextProfile, TextType, UnitId,
-    UniverseId,
+    DivisionMember, IeeeFlag, IeeeFlags, IeeeWidth, IllTypedCause, InexactTarget, IntegerInterval,
+    QuantityResultInterval, Rational, RationalDomain, Refusal, RoundingMode, StorageBox,
+    TextProfile, TextType, UnitId, UniverseId,
 };
 
-use super::{Count, Invalid, Resources, Result};
+use super::{codec, Count, Input, Invalid, List, Output, Resources, Result, Text, Wire};
 
 unit_wire!(DivisionWire, DivisionMember; Quotient, Remainder);
 unit_wire!(ViolationWire, BoundViolation; BelowMinimum, AboveMaximum);
 unit_wire!(CollectionWire, CollectionKind; Sequence, Set, Bag, OrderedSet);
 
-#[derive(Serialize, Deserialize)]
-#[serde(transparent)]
+unit_wire!(IllTypedWire, IllTypedCause;
+    DistinctTextProfiles, DistinctEnumDeclarations, UnorderedEnumOrdering,
+    IncompatibleDimensions, AffineUnitArithmetic, DistinctUnits, MalformedDecimalType,
+    MalformedBoundedQuantityType, DistinctIeeeWidths, IeeeWithExactOperand,
+    IeeeToNonRationalExact, TypeMismatch, OperatorIneligible, AmbiguousLiteral,
+);
+
+macro_rules! checked_invariant {
+    ($($unit:ident),+; $($typed:ident),+ $(,)?) => {
+        wire_enum! {
+            enum InvariantWire {
+                $($unit,)+
+                $($typed { cause: IllTypedWire },)+
+            }
+        }
+
+        impl From<CheckedInvariantCause> for InvariantWire {
+            fn from(value: CheckedInvariantCause) -> Self {
+                match value {
+                    $(CheckedInvariantCause::$unit => Self::$unit,)+
+                    $(CheckedInvariantCause::$typed { cause } => Self::$typed { cause: cause.into() },)+
+                }
+            }
+        }
+
+        impl From<InvariantWire> for CheckedInvariantCause {
+            fn from(value: InvariantWire) -> Self {
+                match value {
+                    $(InvariantWire::$unit => Self::$unit,)+
+                    $(InvariantWire::$typed { cause } => Self::$typed { cause: cause.into() },)+
+                }
+            }
+        }
+    };
+}
+
+checked_invariant!(
+    NativeIntegerCapacityBreach, CollectionElementNotAdmitted, DeferredResultNotAdmitted,
+    CanonicalKeyUnavailable, BoundedDivisionExpected, CollectionKindMismatch, PopulationPair,
+    ValueKindMismatch, UnknownCheckedFunction, ForeignCheckedExpression, PackageReentry,
+    EqualityScheduleMismatch, EqualityOperandSourceNotAdmitted,
+    EqualityOperandNonIntegralDecimal, EqualityQuantityNonExactPlacement,
+    EqualityConversionShapeMismatch, EqualityOperandTargetNotAdmitted, EqualityUnitUnresolved,
+    EqualityEnumVariantUnresolved, ExpectedIntegerPlacement, GeneratedArgumentShapeMismatch,
+    GeneratedOperandKindUnsupported, GeneratedUnexpectedOutcome, GeneratedIntervalInvalid,
+    GeneratedEnvironmentRejected, GeneratedDescriptorReconstructionFailed;
+    ScheduledComparisonRefused, EqualityQuantityConversionRejected,
+    GeneratedTypeCheckRejected, GeneratedEqualityCheckRejected,
+);
+
 pub(super) struct RefusalWire(Detail);
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-enum Detail {
-    InexactDecimal {
-        target: TargetWire,
-    },
-    InexactConversion {
-        target: TargetWire,
-    },
-    DecimalOutOfDomain {
-        target: DecimalWire,
-    },
-    DivisionOutOfDomain {
-        domain: IntervalWire,
-        member: DivisionWire,
-    },
-    ModuloOutOfDomain {
-        domain: IntervalWire,
-    },
-    TextLengthOutOfDomain {
-        minimum: Count,
-        maximum: Count,
-        profile: String,
-    },
-    IntegerOutOfDomain {
-        domain: IntervalWire,
-    },
-    RationalOutOfDomain {
-        domain: RationalDomainWire,
-    },
-    BoundedQuantityOutOfDomain {
-        target: QuantityWire,
-    },
-    IeeeNotExact {
-        target: String,
-        would_be: Vec<String>,
-    },
-    IeeeNanPayloadNotRepresentable {
-        target: String,
-        source: String,
-    },
-    IeeeRationalOutOfDomain {
-        target: RationalDomainWire,
-    },
-    ForeignReference {
-        required: String,
-        supplied: String,
-    },
-    CardinalityOutOfBound {
-        violation: ViolationWire,
-        collection: CollectionWire,
-        minimum: Count,
-        maximum: Count,
-        count: Count,
-    },
-    CheckedInvariant {
-        cause: CheckedInvariantCause,
-    },
+impl Wire for RefusalWire {
+    fn write(&self, output: &mut Output<'_, '_>) -> codec::Result<()> {
+        self.0.write(output)
+    }
+
+    fn read(input: &mut Input<'_, '_, '_>) -> codec::Result<Self> {
+        Detail::read(input).map(Self)
+    }
+}
+
+wire_enum! {
+    enum Detail {
+        InexactDecimal {
+            target: TargetWire,
+        },
+        InexactConversion {
+            target: TargetWire,
+        },
+        DecimalOutOfDomain {
+            target: DecimalWire,
+        },
+        DivisionOutOfDomain {
+            domain: IntervalWire,
+            member: DivisionWire,
+        },
+        ModuloOutOfDomain {
+            domain: IntervalWire,
+        },
+        TextLengthOutOfDomain {
+            minimum: Count,
+            maximum: Count,
+            profile: Text,
+        },
+        IntegerOutOfDomain {
+            domain: IntervalWire,
+        },
+        RationalOutOfDomain {
+            domain: RationalDomainWire,
+        },
+        BoundedQuantityOutOfDomain {
+            target: QuantityWire,
+        },
+        IeeeNotExact {
+            target: Text,
+            would_be: List<Text>,
+        },
+        IeeeNanPayloadNotRepresentable {
+            target: Text,
+            source: Text,
+        },
+        IeeeRationalOutOfDomain {
+            target: RationalDomainWire,
+        },
+        ForeignReference {
+            required: Text,
+            supplied: Text,
+        },
+        CardinalityOutOfBound {
+            violation: ViolationWire,
+            collection: CollectionWire,
+            minimum: Count,
+            maximum: Count,
+            count: Count,
+        },
+        CheckedInvariant {
+            cause: InvariantWire,
+        },
+    }
 }
 
 impl RefusalWire {
@@ -104,7 +158,7 @@ impl RefusalWire {
             Refusal::TextLengthOutOfDomain { target } => Detail::TextLengthOutOfDomain {
                 minimum: Count(target.min()),
                 maximum: Count(target.max()),
-                profile: target.profile().as_str().to_string(),
+                profile: wire.text(target.profile().as_str())?,
             },
             Refusal::IntegerOutOfDomain { domain } => Detail::IntegerOutOfDomain {
                 domain: IntervalWire::of(domain, wire)?,
@@ -116,16 +170,13 @@ impl RefusalWire {
                 target: QuantityWire::of(target, wire)?,
             },
             Refusal::IeeeNotExact { target, would_be } => Detail::IeeeNotExact {
-                target: target.as_str().to_string(),
-                would_be: would_be
-                    .iter()
-                    .map(|flag| flag.as_str().to_string())
-                    .collect(),
+                target: wire.text(target.as_str())?,
+                would_be: wire.list(would_be.iter().map(|flag| wire.text(flag.as_str())))?,
             },
             Refusal::IeeeNanPayloadNotRepresentable { target, source } => {
                 Detail::IeeeNanPayloadNotRepresentable {
-                    target: target.as_str().to_string(),
-                    source: source.as_str().to_string(),
+                    target: wire.text(target.as_str())?,
+                    source: wire.text(source.as_str())?,
                 }
             }
             Refusal::IeeeRationalOutOfDomain { target } => Detail::IeeeRationalOutOfDomain {
@@ -147,7 +198,9 @@ impl RefusalWire {
                 maximum: Count(bound.maximum()),
                 count: Count(*count),
             },
-            Refusal::CheckedInvariant { cause } => Detail::CheckedInvariant { cause: *cause },
+            Refusal::CheckedInvariant { cause } => Detail::CheckedInvariant {
+                cause: (*cause).into(),
+            },
         }))
     }
 
@@ -192,13 +245,16 @@ impl RefusalWire {
             },
             Detail::IeeeNotExact { target, would_be } => {
                 let mut expected = IeeeFlag::ALL.into_iter();
-                let would_be = would_be
-                    .iter()
-                    .map(|code| expected.find(|flag| flag.as_str() == code).ok_or(Invalid))
-                    .collect::<Result<_>>()?;
+                let mut flags = IeeeFlags::EMPTY;
+                for code in would_be.iter() {
+                    let flag = expected
+                        .find(|flag| flag.as_str() == &**code)
+                        .ok_or(Invalid)?;
+                    flags = flags.with(flag);
+                }
                 Refusal::IeeeNotExact {
                     target: read_width(&target)?,
-                    would_be,
+                    would_be: flags,
                 }
             }
             Detail::IeeeNanPayloadNotRepresentable { target, source } => {
@@ -233,16 +289,18 @@ impl RefusalWire {
                     count: count.0,
                 }
             }
-            Detail::CheckedInvariant { cause } => Refusal::CheckedInvariant { cause },
+            Detail::CheckedInvariant { cause } => Refusal::CheckedInvariant {
+                cause: cause.into(),
+            },
         })
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-enum TargetWire {
-    Decimal { target: DecimalWire },
-    Integer { target: IntervalWire },
+wire_enum! {
+    enum TargetWire {
+        Decimal { target: DecimalWire },
+        Integer { target: IntervalWire },
+    }
 }
 
 impl TargetWire {
@@ -265,11 +323,11 @@ impl TargetWire {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct IntervalWire {
-    lower: String,
-    upper: String,
+wire_record! {
+    struct IntervalWire {
+        lower: Text,
+        upper: Text,
+    }
 }
 
 impl IntervalWire {
@@ -292,14 +350,14 @@ impl IntervalWire {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DecimalWire {
-    lower: String,
-    upper: String,
-    min_scale: u32,
-    max_scale: u32,
-    mode: String,
+wire_record! {
+    struct DecimalWire {
+        lower: Text,
+        upper: Text,
+        min_scale: u32,
+        max_scale: u32,
+        mode: Text,
+    }
 }
 
 impl DecimalWire {
@@ -309,7 +367,7 @@ impl DecimalWire {
             upper: wire.integer(target.upper())?,
             min_scale: target.min_scale(),
             max_scale: target.max_scale(),
-            mode: target.rounding().as_str().to_string(),
+            mode: wire.text(target.rounding().as_str())?,
         })
     }
 
@@ -328,11 +386,11 @@ impl DecimalWire {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RationalDomainWire {
-    numerator: IntervalWire,
-    denominator: IntervalWire,
+wire_record! {
+    struct RationalDomainWire {
+        numerator: IntervalWire,
+        denominator: IntervalWire,
+    }
 }
 
 impl RationalDomainWire {
@@ -353,11 +411,11 @@ impl RationalDomainWire {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RationalWire {
-    numerator: String,
-    denominator: String,
+wire_record! {
+    struct RationalWire {
+        numerator: Text,
+        denominator: Text,
+    }
 }
 
 impl RationalWire {
@@ -382,12 +440,12 @@ impl RationalWire {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct QuantityWire {
-    unit: UnitWire,
-    minimum: RationalWire,
-    maximum: RationalWire,
+wire_record! {
+    struct QuantityWire {
+        unit: UnitWire,
+        minimum: RationalWire,
+        maximum: RationalWire,
+    }
 }
 
 impl QuantityWire {
@@ -408,18 +466,18 @@ impl QuantityWire {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-enum UnitWire {
-    Declared { node: String },
-    Compound { terms: Vec<UnitTermWire> },
+wire_enum! {
+    enum UnitWire {
+        Declared { node: Text },
+        Compound { terms: List<UnitTermWire> },
+    }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct UnitTermWire {
-    node: String,
-    exponent: String,
+wire_record! {
+    struct UnitTermWire {
+        node: Text,
+        exponent: Text,
+    }
 }
 
 impl UnitWire {
@@ -433,15 +491,12 @@ impl UnitWire {
                     crate::LimitKind::UnitEdges,
                     crate::length_amount(terms.len()),
                 )?;
-                let terms = terms
-                    .iter()
-                    .map(|(node, exponent)| {
-                        Ok(UnitTermWire {
-                            node: wire.node(node)?,
-                            exponent: wire.integer(exponent)?,
-                        })
+                let terms = wire.list(terms.iter().map(|(node, exponent)| {
+                    Ok(UnitTermWire {
+                        node: wire.node(node)?,
+                        exponent: wire.integer(exponent)?,
                     })
-                    .collect::<Result<_>>()?;
+                }))?;
                 Ok(Self::Compound { terms })
             }
         }
@@ -455,15 +510,16 @@ impl UnitWire {
                     crate::LimitKind::UnitEdges,
                     crate::length_amount(terms.len()),
                 )?;
-                let mut decoded = Vec::new();
-                for term in terms {
+                let mut decoded: List<(crate::NodeKey, crate::Integer)> = List::new();
+                for term in terms.iter() {
                     let node = wire.read_node(&term.node)?;
                     let exponent = wire.read_integer(&term.exponent)?;
                     if exponent.is_zero() || decoded.last().is_some_and(|(last, _)| last >= &node) {
                         return Err(Invalid);
                     }
-                    decoded.push((node, exponent));
+                    wire.fund(|funding| Ok(funding.push_pending(&mut decoded, (node, exponent))?))?;
                 }
+                let (decoded, _decoded_lease) = decoded.into_parts();
                 Ok(UnitId::from_compound_terms(
                     decoded,
                     wire.bounds,
