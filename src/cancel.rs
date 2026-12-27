@@ -11,6 +11,8 @@
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::fmt;
+#[cfg(not(kani))]
+use core::panic::RefUnwindSafe;
 use core::sync::atomic::{AtomicU8, Ordering};
 
 #[cfg(not(kani))]
@@ -68,7 +70,7 @@ struct Shared {
 
 #[cfg(not(kani))]
 struct ScopedDeadline {
-    expired: Box<dyn Fn() -> bool + Send + Sync>,
+    expired: Box<dyn Fn() -> bool + Send + Sync + RefUnwindSafe>,
     enclosing: Option<Arc<Self>>,
     tripped: AtomicU8,
 }
@@ -116,10 +118,14 @@ impl Cancel {
     /// `expired` belongs to the caller's clock and must stay true once its deadline passes.
     /// Polling the derived view records its own first denial. A scoped expiry leaves this
     /// handle and other views unchanged. Explicit cancellation still belongs to the same caller.
+    /// The expiry test can run during polling and when reading the cause directly.
     #[cfg(not(kani))]
     #[must_use]
     #[implements("FR-383-AC-2", "FR-383-AC-3")]
-    pub fn with_deadline(&self, expired: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+    pub fn with_deadline(
+        &self,
+        expired: impl Fn() -> bool + Send + Sync + RefUnwindSafe + 'static,
+    ) -> Self {
         Self {
             shared: Arc::clone(&self.shared),
             deadline: Some(Arc::new(ScopedDeadline {
@@ -166,14 +172,16 @@ impl Cancel {
 
     /// The observed cause, caller cancellation or expired scoped deadline, if any.
     pub fn cause(&self) -> Option<CancelCause> {
-        let caller = CancelCause::from_code(self.shared.state.load(Ordering::Acquire));
+        let observed = self.observed_cause();
         #[cfg(not(kani))]
         if let Some(scope) = &self.deadline {
-            return CancelCause::from_code(scope.tripped.load(Ordering::Acquire))
-                .or(caller)
-                .or_else(|| scope.expired().then_some(CancelCause::Deadline));
+            return observed.or_else(|| {
+                let expired = scope.expired();
+                self.observed_cause()
+                    .or(expired.then_some(CancelCause::Deadline))
+            });
         }
-        caller
+        observed
     }
 
     /// One poll: `true` when the poll must be denied because this
@@ -212,6 +220,15 @@ impl Cancel {
         }
         &self.shared.tripped
     }
+
+    fn observed_cause(&self) -> Option<CancelCause> {
+        let caller = CancelCause::from_code(self.shared.state.load(Ordering::Acquire));
+        #[cfg(not(kani))]
+        if let Some(scope) = &self.deadline {
+            return CancelCause::from_code(scope.tripped.load(Ordering::Acquire)).or(caller);
+        }
+        caller
+    }
 }
 
 impl Default for Cancel {
@@ -231,7 +248,7 @@ impl Eq for Cancel {}
 impl fmt::Debug for Cancel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Cancel")
-            .field("cause", &self.cause())
+            .field("cause", &self.observed_cause())
             .field("tripped", &self.tripped())
             .finish_non_exhaustive()
     }
@@ -311,6 +328,7 @@ mod tests {
     #[cfg(not(kani))]
     mod deadline {
         use alloc::sync::Arc;
+        use core::panic::AssertUnwindSafe;
         use core::sync::atomic::{AtomicBool, Ordering};
 
         use ix_trace_rs::trace;
@@ -388,6 +406,41 @@ mod tests {
             assert_eq!(second.cause(), Some(CancelCause::Requested));
             assert_eq!(second.tripped(), Some(CancelCause::Requested));
             assert_eq!(caller.tripped(), None);
+        }
+
+        #[trace("FR-383-AC-3")]
+        #[test]
+        fn caller_cancellation_during_the_expiry_check_wins() {
+            let caller = Cancel::new();
+            let requested = AssertUnwindSafe(caller.clone());
+            let scoped = caller.with_deadline(move || {
+                requested.cancel(CancelCause::Requested);
+                true
+            });
+            assert!(scoped.poll());
+            assert_eq!(scoped.cause(), Some(CancelCause::Requested));
+            assert_eq!(scoped.tripped(), Some(CancelCause::Requested));
+        }
+
+        #[trace("FR-383-AC-2")]
+        #[test]
+        fn debug_formatting_only_reads_observed_state() {
+            let caller = Cancel::new();
+            let called = Arc::new(AtomicBool::new(false));
+            let scoped = caller.with_deadline({
+                let called = called.clone();
+                move || {
+                    called.store(true, Ordering::Release);
+                    true
+                }
+            });
+            let before = format!("{scoped:?}");
+            assert!(before.contains("cause: None"));
+            assert!(!called.load(Ordering::Acquire));
+            assert!(scoped.poll());
+            assert!(called.load(Ordering::Acquire));
+            let after = format!("{scoped:?}");
+            assert!(after.contains("cause: Some(Deadline)"));
         }
     }
 }
