@@ -30,6 +30,7 @@ pub enum CancelCause {
 const LIVE: u8 = 0;
 const REQUESTED: u8 = 1;
 const DEADLINE: u8 = 2;
+const LOCAL_DEADLINE: u8 = 3;
 
 impl CancelCause {
     const fn code(self) -> u8 {
@@ -42,7 +43,7 @@ impl CancelCause {
     const fn from_code(code: u8) -> Option<Self> {
         match code {
             REQUESTED => Some(Self::Requested),
-            DEADLINE => Some(Self::Deadline),
+            DEADLINE | LOCAL_DEADLINE => Some(Self::Deadline),
             _ => None,
         }
     }
@@ -77,15 +78,19 @@ struct ScopedDeadline {
 
 #[cfg(not(kani))]
 impl ScopedDeadline {
-    fn expired(&self) -> bool {
-        let mut scope = Some(self);
+    fn expiry(&self) -> u8 {
+        let mut scope = self.enclosing.as_deref();
         while let Some(current) = scope {
             if (current.expired)() {
-                return true;
+                return DEADLINE;
             }
             scope = current.enclosing.as_deref();
         }
-        false
+        if (self.expired)() {
+            LOCAL_DEADLINE
+        } else {
+            LIVE
+        }
     }
 }
 
@@ -172,16 +177,7 @@ impl Cancel {
 
     /// The observed cause, caller cancellation or expired scoped deadline, if any.
     pub fn cause(&self) -> Option<CancelCause> {
-        let observed = self.observed_cause();
-        #[cfg(not(kani))]
-        if let Some(scope) = &self.deadline {
-            return observed.or_else(|| {
-                let expired = scope.expired();
-                self.observed_cause()
-                    .or(expired.then_some(CancelCause::Deadline))
-            });
-        }
-        observed
+        CancelCause::from_code(self.current_cause())
     }
 
     /// One poll: `true` when the poll must be denied because this
@@ -191,19 +187,15 @@ impl Cancel {
         if let Some(observer) = &self.shared.observer {
             observer();
         }
-        match self.cause() {
-            Some(cause) => {
-                // The first denial's cause is kept, as the handle's is.
-                let _ = self.denial().compare_exchange(
-                    LIVE,
-                    cause.code(),
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                );
-                true
-            }
-            None => false,
+        let cause = self.current_cause();
+        if cause == LIVE {
+            return false;
         }
+        // The first denial retains both its cause and its deadline origin.
+        let _ = self
+            .denial()
+            .compare_exchange(LIVE, cause, Ordering::AcqRel, Ordering::Acquire);
+        true
     }
 
     /// The cause of the cancellation a poll saw, if any poll did. A
@@ -211,6 +203,15 @@ impl Cancel {
     /// tripped, and that operation's result stands.
     pub fn tripped(&self) -> Option<CancelCause> {
         CancelCause::from_code(self.denial().load(Ordering::Acquire))
+    }
+
+    /// Whether this view first denied a poll on its own expiry test.
+    /// This reads the existing observation without polling the caller or the clock.
+    #[cfg(not(kani))]
+    #[must_use]
+    #[implements("FR-383-AC-3")]
+    pub fn local_deadline_tripped(&self) -> bool {
+        self.denial().load(Ordering::Acquire) == LOCAL_DEADLINE
     }
 
     fn denial(&self) -> &AtomicU8 {
@@ -221,13 +222,29 @@ impl Cancel {
         &self.shared.tripped
     }
 
-    fn observed_cause(&self) -> Option<CancelCause> {
-        let caller = CancelCause::from_code(self.shared.state.load(Ordering::Acquire));
+    fn observed_cause(&self) -> u8 {
         #[cfg(not(kani))]
         if let Some(scope) = &self.deadline {
-            return CancelCause::from_code(scope.tripped.load(Ordering::Acquire)).or(caller);
+            let retained = scope.tripped.load(Ordering::Acquire);
+            if retained != LIVE {
+                return retained;
+            }
         }
-        caller
+        self.shared.state.load(Ordering::Acquire)
+    }
+
+    fn current_cause(&self) -> u8 {
+        let observed = self.observed_cause();
+        #[cfg(not(kani))]
+        if observed == LIVE {
+            if let Some(scope) = &self.deadline {
+                let expiry = scope.expiry();
+                // A callback may run concurrently with a caller cancellation or another poll.
+                let recorded = self.observed_cause();
+                return if recorded == LIVE { expiry } else { recorded };
+            }
+        }
+        observed
     }
 }
 
@@ -248,7 +265,7 @@ impl Eq for Cancel {}
 impl fmt::Debug for Cancel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Cancel")
-            .field("cause", &self.observed_cause())
+            .field("cause", &CancelCause::from_code(self.observed_cause()))
             .field("tripped", &self.tripped())
             .finish_non_exhaustive()
     }
@@ -374,7 +391,7 @@ mod tests {
             assert!(!sibling.poll());
         }
 
-        #[trace("FR-383-AC-2")]
+        #[trace("FR-383-AC-2", "FR-383-AC-3")]
         #[test]
         fn nested_scopes_stop_on_either_deadline() {
             let caller = Cancel::new();
@@ -382,12 +399,19 @@ mod tests {
             let inner = outer.with_deadline(|| false);
             assert!(inner.poll());
             assert_eq!(inner.tripped(), Some(CancelCause::Deadline));
+            assert!(!inner.local_deadline_tripped());
             assert_eq!(outer.tripped(), None);
+            let both_expired = outer.with_deadline(|| true);
+            assert!(both_expired.poll());
+            assert!(!both_expired.local_deadline_tripped());
+            assert!(outer.poll());
+            assert!(outer.local_deadline_tripped());
 
             let outer = caller.with_deadline(|| false);
             let inner = outer.with_deadline(|| true);
             assert!(inner.poll());
             assert_eq!(inner.tripped(), Some(CancelCause::Deadline));
+            assert!(inner.local_deadline_tripped());
             assert!(!outer.poll());
             assert!(!caller.poll());
         }
@@ -420,6 +444,23 @@ mod tests {
             assert!(scoped.poll());
             assert_eq!(scoped.cause(), Some(CancelCause::Requested));
             assert_eq!(scoped.tripped(), Some(CancelCause::Requested));
+            assert!(!scoped.local_deadline_tripped());
+        }
+
+        #[trace("FR-383-AC-3")]
+        #[test]
+        fn scoped_and_caller_deadlines_keep_their_first_observed_origin() {
+            let caller = Cancel::new();
+            let first = caller.with_deadline(|| true);
+            let second = caller.with_deadline(|| true);
+            assert!(!first.local_deadline_tripped());
+            assert!(first.poll());
+            caller.cancel(CancelCause::Deadline);
+            assert_eq!(first.tripped(), Some(CancelCause::Deadline));
+            assert!(first.local_deadline_tripped());
+            assert!(second.poll());
+            assert_eq!(second.tripped(), Some(CancelCause::Deadline));
+            assert!(!second.local_deadline_tripped());
         }
 
         #[trace("FR-383-AC-2")]
