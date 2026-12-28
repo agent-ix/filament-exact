@@ -258,11 +258,14 @@ fn limb_block(
     if reservation.initialize_integer(0, len).is_err() {
         return Err(IntegerReserveError::Denied);
     }
+    // On a denied initialization poll, release the lease before dropping
+    // the buffer. Its allocation still happens after the reservation.
+    let mut block: Vec<u32>;
     let lease = match reservation.reserve_block(bytes) {
         Ok(lease) => lease,
         Err(_) => return Err(IntegerReserveError::Denied),
     };
-    let mut block = match allocate_empty_limb_buffer(len, bytes) {
+    block = match allocate_empty_limb_buffer(len, bytes) {
         Ok(block) => block,
         Err(error) => return Err(error),
     };
