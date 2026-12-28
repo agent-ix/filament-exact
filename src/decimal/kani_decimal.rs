@@ -115,33 +115,8 @@ fn planned_decimal_equality_literal_normalization() {
     kani::cover!(!one);
 }
 
-// Exercise the same public route as the interpreter and the Program. The
-// separate constructor harness checks the two literal pairs used here.
-#[kani::proof]
-#[kani::unwind(6)]
-fn planned_decimal_equality_dispatch() {
-    let input: i128 = kani::any();
-    let right_at_scale_zero: i128 = kani::any();
-    let authored: bool = kani::any();
-    let one: bool = kani::any();
-    // An admitted scale-zero pair is already normalized for every signed coefficient.
-    let whole = |coefficient: i128| Decimal {
-        representation: DecimalRepresentation::new(coefficient.into(), 0),
-        normalized: DecimalRepresentation::new(coefficient.into(), 0),
-    };
-    let left = ManuallyDrop::new(crate::Value::Decimal(whole(input)));
-    let (right, expected) = if authored {
-        let coefficient = i128::from(one);
-        (
-            Decimal {
-                representation: DecimalRepresentation::new((coefficient * 10).into(), 1),
-                normalized: DecimalRepresentation::new(coefficient.into(), 0),
-            },
-            coefficient,
-        )
-    } else {
-        (whole(right_at_scale_zero), right_at_scale_zero)
-    };
+fn planned_decimal_equal(left: Decimal, right: Decimal) -> bool {
+    let left = ManuallyDrop::new(crate::Value::Decimal(left));
     let right = ManuallyDrop::new(crate::Value::Decimal(right));
     let result = ManuallyDrop::new(crate::planned_equality(
         &left,
@@ -149,12 +124,65 @@ fn planned_decimal_equality_dispatch() {
         &meter(),
         &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
     ));
-    assert!(matches!(&*result, Outcome::Completed(equal) if *equal == (input == expected)));
-    kani::cover!(authored && !one && input == 0);
-    kani::cover!(authored && one && input == 1);
-    kani::cover!(authored && one && input == 0);
-    kani::cover!(!authored && input == i128::MIN && expected == i128::MIN);
-    kani::cover!(!authored && input == i128::MAX && expected == i128::MIN);
+    match &*result {
+        Outcome::Completed(equal) => *equal,
+        Outcome::Stopped(_) => panic!("the bounded Decimal comparison must complete"),
+    }
+}
+
+// Exercise the same public route as the interpreter and the Program. An
+// admitted scale-zero pair is already normalized for every signed coefficient.
+#[kani::proof]
+#[kani::unwind(6)]
+fn planned_decimal_equality_dispatch() {
+    let left: i128 = kani::any();
+    let right: i128 = kani::any();
+    let scale: u32 = kani::any();
+    // The same-scale decision must only use the retained coefficients. Let
+    // the inline normalized fields vary to check that independently of how
+    // an admitted Decimal's canonical pair was produced.
+    let retained = |coefficient: i128, normalized: i128, normalized_scale: u32| Decimal {
+        representation: DecimalRepresentation::new(coefficient.into(), scale),
+        normalized: DecimalRepresentation::new(normalized.into(), normalized_scale),
+    };
+    let left_value = retained(left, kani::any(), kani::any());
+    let right_value = retained(right, kani::any(), kani::any());
+    assert!(planned_decimal_equal(left_value, right_value) == (left == right));
+    kani::cover!(left == i128::MIN && right == i128::MIN);
+    kani::cover!(left == i128::MAX && right == i128::MIN);
+    kani::cover!(left == -120 && right == -120 && scale == u32::MAX);
+    kani::cover!(left == 0 && right == 0 && scale == 0);
+}
+
+// The checked Program emits the actual normalized coefficient borrowed from
+// an admitted literal when it compares that literal with a scale-zero draw.
+// Prove agreement for that field without rebuilding the literal at proof time.
+#[kani::proof]
+#[kani::unwind(6)]
+fn planned_decimal_equality_normalized_literal_dispatch() {
+    let input: i128 = kani::any();
+    let retained_coefficient: i128 = kani::any();
+    let retained_scale: u32 = kani::any();
+    kani::assume(retained_scale != 0);
+    let coefficient: i128 = kani::any();
+    let whole = |coefficient: i128| Decimal {
+        representation: DecimalRepresentation::new(coefficient.into(), 0),
+        normalized: DecimalRepresentation::new(coefficient.into(), 0),
+    };
+    let literal = Decimal {
+        representation: DecimalRepresentation::new(retained_coefficient.into(), retained_scale),
+        normalized: DecimalRepresentation::new(coefficient.into(), 0),
+    };
+    let reverse: bool = kani::any();
+    let (left, right) = if reverse {
+        (literal, whole(input))
+    } else {
+        (whole(input), literal)
+    };
+    assert!(planned_decimal_equal(left, right) == (input == coefficient));
+    kani::cover!(input == 0 && coefficient == 0 && retained_coefficient == 0);
+    kani::cover!(input == 1 && coefficient == 1 && retained_coefficient == 10);
+    kani::cover!(reverse && input == 0 && coefficient == 1 && retained_coefficient == 10);
 }
 
 #[kani::proof]

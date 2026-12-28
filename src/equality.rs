@@ -185,6 +185,14 @@ pub(crate) fn plan_pairs_funded<E>(
     let mut equal = true;
     let mut pending = crate::value_funding::Worklist::new();
     funding.push_pending(&mut pending, Pair::Values(left, right, relation))?;
+    // A Decimal root cannot enqueue descendants. Keep the same payload
+    // and worklist leases, and the traversal polls on both sides of the pop.
+    if let (Value::Decimal(left), Value::Decimal(right)) = (left, right) {
+        funding.poll()?;
+        let _ = pending.pop();
+        funding.poll()?;
+        return Ok(left.numerically_equal_funded(right, funding)?);
+    }
     // Keep the root references available directly for the first dispatch.
     // Its funded worklist entry still accounts for exactly the same storage
     // and work as a descendant.
@@ -1269,6 +1277,50 @@ mod tests {
         )
         .unwrap();
         assert!(plan);
+    }
+
+    #[trace("FR-418-AC-2", "FR-418-AC-15", "FR-418-AC-22")]
+    #[test]
+    fn decimal_root_equality_keeps_payload_and_pair_leases_through_the_leaf() {
+        use crate::{Cancel, Decimal, Needed, PhysicalStop, StorageBudget, StorageClass};
+        use std::sync::{Arc, Mutex};
+
+        let left = Value::Decimal(Decimal::new(Integer::one(), 0));
+        let right = Value::Decimal(Decimal::new(Integer::from(10_i64), 1));
+        // Inline operands retain no heap payload beyond the Value itself.
+        // A first push requests the current worklist minimum of four pairs.
+        let payload = 2 * core::mem::size_of::<Value>() as u64;
+        let total = payload + 4 * core::mem::size_of::<Pair<'_>>() as u64;
+        let owner = StorageBudget::new(StorageClass::Workspace, total);
+        let live_at_poll = Arc::new(Mutex::new(Vec::new()));
+        let cancel = Cancel::observing({
+            let owner = owner.clone();
+            let live_at_poll = Arc::clone(&live_at_poll);
+            move || live_at_poll.lock().unwrap().push(owner.live())
+        });
+        let bounds = Bounds::new(generous_limits(), cancel);
+        assert_eq!(
+            planned_equality(&left, &right, &bounds, &owner),
+            Outcome::Completed(true)
+        );
+        assert_eq!(owner.live(), 0);
+        let trace = live_at_poll.lock().unwrap();
+        assert!(trace.contains(&(payload / 2)));
+        // Four polls in the charged push, two around the pop, and one in
+        // Decimal equality all retain both payloads and the root worklist.
+        let charged = trace.iter().position(|&live| live == total).unwrap();
+        assert_eq!(&trace[charged..], &[total; 7]);
+
+        let tight = StorageBudget::new(StorageClass::Workspace, total - 1);
+        assert_eq!(
+            planned_equality(&left, &right, &generous_meter(), &tight),
+            Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                class: StorageClass::Workspace,
+                bound: total - 1,
+                requested: Needed::Exact(total),
+            }))
+        );
+        assert_eq!(tight.live(), 0);
     }
 
     /// Structural equality uses IEEE numeric equality at float leaves: NaN is

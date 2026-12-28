@@ -36,19 +36,33 @@ zero, and equal negative coefficients with trailing zeros at the largest
 scale. The Kani-only `same_scale_equality` adapter calls this same decision
 for downstream emission proofs.
 
-`planned_decimal_equality_literal_normalization` checks the retained and
-normalized pairs returned by the bounded owner constructor for `0.0` and
-`1.0`. `planned_decimal_equality_dispatch` compares every scale-zero i128
-coefficient with those admitted literal pairs through public
-`planned_equality`. It also calls the same route with every pair of
-scale-zero i128 coefficients. An admitted scale-zero operand has the same
-retained and normalized coefficient. Both harnesses use sufficient caller
-limits and workspace, with the real bounds, allocation and stops present.
-Host controls exercise occurrence refusal, workspace refusal, cancellation
-and equality on wider or unequal-scale values.
+`planned_decimal_equality_dispatch` checks public `planned_equality` on
+every pair of signed i128 retained coefficients with a shared u32 scale.
+Allowing the inline normalized pairs to vary independently checks that the
+retained-pair route is independent of those fields.
+
+`planned_decimal_equality_normalized_literal_dispatch` checks public
+`planned_equality` for a scale-zero draw and an admitted Decimal literal
+whose retained coefficient is inline at a positive scale and whose
+normalized coefficient is inline at scale zero. A scale-zero draw has the
+same retained and normalized pair. The checked Program renderer borrows
+the literal from the original Program and reads the owner's normalized
+pair. The comparison proof uses that retained owner state, independently
+of the constructor's arithmetic. Callers that reconstruct literals from
+raw retained pairs must separately establish that their normalized fields
+agree with the evaluator. `planned_decimal_equality_literal_normalization`
+checks that construction step for the specific literals `0.0` and `1.0`.
+
+The public proof harnesses supply sufficient caller limits and workspace
+and execute the actual admission path. The Decimal root charges both
+operand payloads, pushes the usual worklist entry, polls, pops, polls and
+then uses the same funded leaf as nested Decimal pairs. All three leases
+remain live during the leaf check. Production controls cover the exact-fit
+and one-byte-short worklist reservations, poll lifetime, occurrence
+refusal, cancellation and wider or unequal-scale values.
 
 Run each selector separately with unwinding assertions and `--solver cadical`.
-Use unwind 6 for the constructor and public dispatch selectors.
+Use unwind 6 for the constructor and the two public dispatch selectors.
 
 ## Scale-zero public dispatch
 
