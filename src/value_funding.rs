@@ -708,6 +708,7 @@ pub(crate) fn bounded<T: BoundedOutput>(
 /// Adapter only for the existing storage-only numeric interface. It retains
 /// the first typed refusal; it owns neither counters nor an entitlement.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(E))]
 pub(crate) struct NumericReservation<'a, 'p, E> {
     pub(crate) funding: &'a mut Funding<'p, E>,
     pub(crate) failure: Option<OperationError<E>>,
