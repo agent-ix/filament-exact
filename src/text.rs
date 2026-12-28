@@ -394,7 +394,7 @@ pub enum TextInputError {
     InvalidUtf8(#[from] InvalidUtf8),
     /// Cancellation, a value limit, or storage stopped construction.
     #[error("text construction stopped: {0:?}")]
-    Stopped(#[from] Stop),
+    Stopped(Stop),
 }
 
 /// Where a payload came from. Provenance never participates in text value
@@ -423,10 +423,12 @@ impl TextPayload {
         bounds: &Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<crate::StorageBox<Self>, TextInputError> {
-        bounds.poll()?;
-        bounds.check(LimitKind::TextInputBytes, length_amount(bytes.len()))?;
+        bounds.poll().map_err(TextInputError::Stopped)?;
+        bounds
+            .check(LimitKind::TextInputBytes, length_amount(bytes.len()))
+            .map_err(TextInputError::Stopped)?;
         let text = parse_utf8(bytes)?;
-        Ok(Self::construct(text, None, bounds, storage)?)
+        Self::construct(text, None, bounds, storage).map_err(TextInputError::Stopped)
     }
 
     /// Copy already-decoded UTF-8 with its optional source spelling under live admission.
