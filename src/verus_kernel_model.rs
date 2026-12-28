@@ -13,7 +13,7 @@ use crate::ieee::{IeeeFlag, IeeeWidth};
 use crate::integer::IntegerReserveError;
 use crate::numeric::OrderingOperator;
 use crate::outcome::{Outcome, Refusal, Undefined};
-use crate::storage::{StorageBudget, StorageLease};
+use crate::storage::StorageBudget;
 
 verus! {
 
@@ -67,9 +67,7 @@ pub assume_specification[ Cancel::cause ](cancel: &Cancel) -> Option<CancelCause
 #[verifier::external_body]
 pub struct ExStorageBudget(StorageBudget);
 
-#[verifier::external_type_specification]
-#[verifier::external_body]
-pub struct ExStorageLease(StorageLease);
+pub assume_specification[ <StorageBudget as Clone>::clone ](budget: &StorageBudget) -> StorageBudget;
 
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(E)]
@@ -100,9 +98,21 @@ pub assume_specification<T>[ once_cell::race::OnceBox::<T>::get ](
 
 pub assume_specification[ num_bigint::BigInt::bits ](value: &num_bigint::BigInt) -> u64;
 
+/// Stable element size for the exact Rust type on this target.
+pub closed spec fn element_bytes<T>() -> usize;
+
+pub assume_specification<T>[ core::mem::size_of::<T> ]() -> (bytes: usize)
+    ensures bytes == element_bytes::<T>(),
+;
+
+/// `Vec::capacity` observes the allocation, which is outside the element view.
+pub closed spec fn vec_capacity<T, A: core::alloc::Allocator>(value: &alloc::vec::Vec<T, A>) -> usize;
+
 pub assume_specification<T, A: core::alloc::Allocator>[ alloc::vec::Vec::<T, A>::capacity ](
     value: &alloc::vec::Vec<T, A>,
-) -> usize;
+) -> (capacity: usize)
+    ensures capacity == vec_capacity(value), value@.len() <= capacity,
+;
 
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(T)]

@@ -5,6 +5,8 @@ use alloc::sync::Arc;
 use spin::Mutex;
 
 use ix_trace_rs::implements;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 use crate::{Needed, PhysicalStop, Stop, StorageClass};
 
@@ -22,6 +24,7 @@ struct Shared {
 }
 
 /// A reservation of live storage bytes. Moving it transfers ownership.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Debug)]
 #[must_use]
 pub struct StorageLease {
@@ -50,18 +53,32 @@ impl StorageBudget {
     pub fn live(&self) -> u64 {
         *self.shared.live.lock()
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl StorageBudget {
     /// Acquire bytes before an allocation or growth. Drop reclaims them.
     #[implements("FR-418-AC-15", "FR-418-AC-16")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        match result {
+            Ok(lease) => lease.reserved_bytes() == bytes,
+            Err(stop) => stop is Physical,
+        }
+    ))]
     pub fn reserve(&self, bytes: u64) -> Result<StorageLease, Stop> {
-        self.grow(bytes)?;
+        if let Err(stop) = self.grow(bytes) {
+            return Err(Stop::Physical(stop));
+        }
         Ok(StorageLease {
             budget: self.clone(),
             bytes,
         })
     }
 
-    fn grow(&self, bytes: u64) -> Result<(), Stop> {
+    // The mutex owner decides admission at the time of this call. The
+    // verifier makes no assumption about which requests it will admit.
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn grow(&self, bytes: u64) -> Result<(), PhysicalStop> {
         let mut live = self.shared.live.lock();
         let needed = Needed::from_size(u128::from(*live) + u128::from(bytes));
         let next = live.checked_add(bytes).filter(|next| *next <= self.bound());
@@ -70,32 +87,52 @@ impl StorageBudget {
                 *live = next;
                 Ok(())
             }
-            None => Err(Stop::Physical(PhysicalStop::WorkspaceLimit {
+            None => Err(PhysicalStop::WorkspaceLimit {
                 class: self.shared.class,
                 bound: self.bound(),
                 requested: needed,
-            })),
+            }),
         }
     }
+}
 
+impl StorageBudget {
     fn release(&self, bytes: u64) {
         let mut live = self.shared.live.lock();
         *live -= bytes;
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl StorageLease {
+    /// Bytes recorded in the reservation returned by the actual owner.
+    pub closed spec fn reserved_bytes(&self) -> u64 {
+        self.bytes
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl StorageLease {
     /// Bytes covered by this lease.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures result == self.reserved_bytes()))]
     pub fn bytes(&self) -> u64 {
         self.bytes
     }
+}
 
+impl StorageLease {
     /// Reserve additional bytes before growth, or release bytes after shrink.
     /// A denied growth leaves the lease and its owner unchanged.
     #[implements("FR-418-AC-15")]
     pub fn resize(&mut self, bytes: u64) -> Result<(), Stop> {
         if bytes > self.bytes {
-            self.budget.grow(bytes - self.bytes)?;
+            self.budget
+                .grow(bytes - self.bytes)
+                .map_err(Stop::Physical)?;
         } else {
             self.budget.release(self.bytes - bytes);
         }
