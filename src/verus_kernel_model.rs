@@ -93,6 +93,10 @@ pub assume_specification<T>[ once_cell::race::OnceBox::<T>::get ](
 
 pub assume_specification[ num_bigint::BigInt::bits ](value: &num_bigint::BigInt) -> u64;
 
+pub assume_specification<T>[ alloc::vec::Vec::<T>::capacity ](
+    value: &alloc::vec::Vec<T>,
+) -> usize;
+
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(T)]
 pub struct ExOutcome<T>(Outcome<T>);
