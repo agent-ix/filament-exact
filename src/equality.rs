@@ -38,6 +38,9 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 use ix_trace_rs::implements;
 
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
 #[cfg(kani)]
 #[doc(hidden)]
 pub mod kani_equality;
@@ -63,6 +66,30 @@ fn uuid_equal(left: &crate::Uuid, right: &crate::Uuid) -> bool {
     left == right
 }
 
+#[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-9")]
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    match (left.decimal_view(), right.decimal_view(), result) {
+        (Some(left), Some(right), Ok(Some(equal))) => left.coefficient_equality_agrees(&right, equal),
+        (Some(_), Some(_), Ok(None)) => false,
+        (Some(_), Some(_), Err(_)) => true,
+        (_, _, result) => result == Ok(None),
+    }
+))]
+fn decimal_pair_equality<E>(
+    left: &Value,
+    right: &Value,
+    funding: &mut Funding<'_, E>,
+) -> Result<Option<bool>, Failure<E>> {
+    let (Some(left), Some(right)) = (left.as_decimal(), right.as_decimal()) else {
+        return Ok(None);
+    };
+    match left.numerically_equal_funded(right, funding) {
+        Ok(equal) => Ok(Some(equal)),
+        Err(error) => Err(Failure::Funding(error)),
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures result == (prefix && leaf)))]
 fn fold_equal(prefix: bool, leaf: bool) -> bool {
     prefix && leaf
 }
@@ -219,6 +246,10 @@ pub(crate) fn plan_pairs_funded<E>(
             }
         };
         funding.poll()?;
+        if let Some(leaf) = decimal_pair_equality(left, right, funding)? {
+            equal = fold_equal(equal, leaf);
+            continue;
+        }
         let leaf = match (left, right) {
             (Value::Float(l), Value::Float(r)) if l.width() == r.width() => match relation {
                 LeafRelation::Ordinary => l.numeric_equal(*r),
@@ -227,7 +258,6 @@ pub(crate) fn plan_pairs_funded<E>(
             (Value::Boolean(l), Value::Boolean(r)) => l == r,
             (Value::Integer(l), Value::Integer(r)) => integer_equal(l, r, funding)?,
             (Value::Rational(l), Value::Rational(r)) => l.equal_funded(r, funding)?,
-            (Value::Decimal(l), Value::Decimal(r)) => l.numerically_equal_funded(r, funding)?,
             (Value::Quantity(l), Value::Quantity(r))
                 if l.unit().equal_funded(r.unit(), funding)? =>
             {
