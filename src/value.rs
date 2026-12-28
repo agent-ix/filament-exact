@@ -2847,7 +2847,17 @@ pub fn from_admitted_slots(
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Outcome<Value> {
-    CompositeValue::construct_admitted(declaration, slots.into_vec(), bounds, storage)
+    from_admitted_slots_vec(declaration, slots.into_vec(), bounds, storage)
+}
+
+/// Retain already conforming slots supplied as a vector in declaration order.
+pub fn from_admitted_slots_vec(
+    declaration: NodeKey,
+    slots: Vec<FieldValue>,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+) -> Outcome<Value> {
+    CompositeValue::construct_admitted(declaration, slots, bounds, storage)
 }
 
 /// A record or tuple value.
@@ -4176,9 +4186,9 @@ mod tests {
     /// One record `Node { next: Node }` level over `child` through the bounded
     /// constructor, with every poll made under `bounds` counted.
     fn record_over(child: Value, bounds: &Bounds, storage: &crate::StorageBudget) -> Value {
-        from_admitted_slots(
+        from_admitted_slots_vec(
             NodeKey::fixture(7),
-            vec![FieldValue::Present(child)].into_boxed_slice(),
+            vec![FieldValue::Present(child)],
             bounds,
             storage,
         )
