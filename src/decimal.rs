@@ -32,6 +32,12 @@ use crate::outcome::{InexactTarget, Outcome, Refusal, Stop, Undefined};
 use crate::rational::Rational;
 use crate::value_funding::Funding;
 
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+mod verus_equality;
+
 #[cfg(kani)]
 #[doc(hidden)]
 pub mod kani_decimal;
@@ -80,6 +86,7 @@ fn fixed_range<E>(
 
 /// An authored or computed `(coefficient, scale)` pair denoting
 /// `coefficient × 10^-scale`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(any(test, kani), derive(Clone))]
 #[derive(Debug, Eq, Hash, PartialEq)]
 pub struct DecimalRepresentation {
@@ -89,6 +96,9 @@ pub struct DecimalRepresentation {
 
 impl DecimalRepresentation {
     /// The exact pair.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result.inline_pair() == Self::pair_of(coefficient.inline_view(), scale)
+    ))]
     pub fn new(coefficient: Integer, scale: u32) -> Self {
         Self { coefficient, scale }
     }
@@ -183,11 +193,96 @@ impl DecimalRepresentation {
 ///
 /// Equality uses [`Decimal::normalized`]. Ordering can compare the retained
 /// coefficients directly when the scales agree. There is no structural `PartialEq`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Debug)]
 pub struct Decimal {
     representation: DecimalRepresentation,
     normalized: DecimalRepresentation,
 }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl DecimalRepresentation {
+    closed spec fn pair_of(coefficient: Option<i128>, scale: u32) -> Option<(i128, u32)> {
+        match coefficient {
+            Some(coefficient) => Some((coefficient, scale)),
+            None => None,
+        }
+    }
+
+    closed spec fn inline_pair(&self) -> Option<(i128, u32)> {
+        Self::pair_of(self.coefficient.inline_view(), self.scale)
+    }
+}
+
+impl Decimal {
+    pub(crate) closed spec fn retained_inline(&self) -> Option<(i128, u32)> {
+        self.representation.inline_pair()
+    }
+
+    pub(crate) closed spec fn normalized_inline(&self) -> Option<(i128, u32)> {
+        self.normalized.inline_pair()
+    }
+
+    pub(crate) closed spec fn normalized_correctly(&self) -> bool {
+        match self.retained_inline() {
+            Some(retained) => match self.normalized_inline() {
+                Some(normalized) => verus_equality::canonical(retained, normalized),
+                None => false,
+            },
+            None => true,
+        }
+    }
+
+    /// Agreement for the retained common scale or a scale-zero draw and
+    /// an authenticated canonical literal. Other pairs use the full relation.
+    pub(crate) closed spec fn coefficient_equality_agrees(&self, other: &Self, equal: bool) -> bool {
+        match (self.retained_inline(), other.retained_inline(), self.normalized_inline(), other.normalized_inline()) {
+            (Some(left), Some(right), Some(lhs), Some(rhs)) => {
+                if self.normalized_correctly() && other.normalized_correctly() {
+                    if left.1 == right.1 {
+                        equal == (left.0 == right.0)
+                    } else if left.1 == 0 && rhs.1 == 0 {
+                        equal == (left.0 == rhs.0)
+                    } else if right.1 == 0 && lhs.1 == 0 {
+                        equal == (lhs.0 == right.0)
+                    } else {
+                        true
+                    }
+                } else {
+                    true
+                }
+            }
+            _ => true,
+        }
+    }
+
+    proof fn equality_coefficient_agreement(&self, other: &Self, equal: bool)
+        requires
+            match (self.normalized_inline(), other.normalized_inline()) {
+                (Some(lhs), Some(rhs)) => equal == (lhs == rhs),
+                _ => true,
+            },
+        ensures self.coefficient_equality_agrees(other, equal),
+    {
+        if let (Some(left), Some(right), Some(lhs), Some(rhs)) =
+            (self.retained_inline(), other.retained_inline(), self.normalized_inline(), other.normalized_inline())
+        {
+            if self.normalized_correctly() && other.normalized_correctly() {
+                if left.1 == right.1 {
+                    verus_equality::shared_scale_equality(left, right, lhs, rhs);
+                } else if left.1 == 0 && rhs.1 == 0 {
+                    verus_equality::scale_zero_literal_equality(left, lhs, rhs);
+                } else if right.1 == 0 && lhs.1 == 0 {
+                    verus_equality::scale_zero_literal_equality(right, rhs, lhs);
+                }
+            }
+        }
+    }
+}
+
+} // verus!
 
 impl Decimal {
     /// Copy the admitted payload under the caller's live owner and cancellation.
@@ -359,20 +454,31 @@ impl Decimal {
         crate::value_funding::permitting(|funding| self.numerically_equal_funded(other, funding))
     }
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        match (self.normalized_inline(), other.normalized_inline(), result) {
+            (Some(left), Some(right), Ok(equal)) => equal == (left == right),
+            _ => true,
+        },
+        result is Ok ==> self.coefficient_equality_agrees(other, result->Ok_0),
+    ))]
     pub(crate) fn numerically_equal_funded<E>(
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
         funding.poll()?;
-        if self.normalized.scale != other.normalized.scale {
-            return Ok(false);
-        }
-        Ok(self
-            .normalized
-            .coefficient
-            .compare_funded(&other.normalized.coefficient, funding)?
-            .is_eq())
+        let equal = if self.normalized.scale != other.normalized.scale {
+            false
+        } else {
+            let order = self
+                .normalized
+                .coefficient
+                .compare_funded(&other.normalized.coefficient, funding)?;
+            matches!(order, Ordering::Equal)
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! { self.equality_coefficient_agreement(other, equal); }
+        Ok(equal)
     }
 }
 

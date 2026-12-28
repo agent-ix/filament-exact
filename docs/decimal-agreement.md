@@ -26,6 +26,25 @@ representation can fit when the retained coefficient exceeds a bound.
 Equal retained scales likewise give both ordering operands the same positive
 denominator. Other scales still use the aligned comparison.
 
+## Fixed-scale equality proof boundary
+
+Exact's public equality still charges the original occurrence preparation,
+payloads and pending worklist. The Decimal leaf polls first, then returns
+unequal for different normalized scales or calls the funded Integer
+comparison for matching scales. Signed order and the first distinct limb
+determine how many comparisons and cancellation observations it reaches.
+The host controls exercise cancellation at the Integer comparison entry
+and its first limb with both payloads and the worklist kept live.
+
+The Decimal Verus layer establishes the coefficient theorem from canonical
+normalization and the completed funded leaf result. A shared retained
+scale yields equality of retained coefficients. A scale-zero draw can also
+compare against an owner-borrowed canonical literal at scale zero. General
+Decimal construction must establish the canonical pair from the original
+coefficient and scale, using the authenticated inline copies and division
+results produced by the funded Integer owner. The public dispatcher and
+completion under sufficient resources remain separate proof obligations.
+
 ## Scale-zero public dispatch
 
 Run the dispatch selectors with `-Z stubbing` and unwind 2, for example

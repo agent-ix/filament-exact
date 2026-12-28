@@ -365,7 +365,7 @@ const POWERS_OF_TEN: [i128; 39] = {
 mod operations;
 mod readout;
 #[cfg(verus_keep_ghost)]
-mod verus_proofs;
+pub(crate) mod verus_proofs;
 
 pub use operations::{
     AdmittedNativeDecimalOperation, NativeDecimalCapacityQuantity, NativeDecimalCapacityRefusal,
