@@ -123,6 +123,10 @@ pub assume_specification<T, A: core::alloc::Allocator>[ alloc::vec::Vec::<T, A>:
 pub struct ExOutcome<T>(Outcome<T>);
 
 #[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExFieldValue(crate::value::FieldValue);
+
+#[verifier::external_type_specification]
 pub struct ExOrderingOperator(OrderingOperator);
 
 /// Specification of `OrderingOperator::holds`.
