@@ -400,6 +400,13 @@ impl Bounds {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bounds {
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures
+        final(funding).cancel_scope() == Some(self.cancel_scope_identity()),
+    ))]
+    pub(crate) fn observe_cancel<E>(&self, funding: &mut crate::value_funding::Funding<'_, E>) {
+        funding.observe(self.cancel.clone());
+    }
+
     /// Apply the value dimensions that are simultaneously known at a boundary.
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures requests.admission_result(self, result)))]
     pub(crate) fn admit(&self, requests: SizeChecks) -> Result<(), Stop> {
@@ -444,7 +451,7 @@ impl Bounds {
         requests: SizeChecks,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<(), crate::scalar_funding::Failure<E>> {
-        funding.observe(self.cancel.clone());
+        self.observe_cancel(funding);
         match self.admit(requests) {
             Ok(()) => Ok(()),
             Err(stop) => Err(crate::scalar_funding::Failure::Semantic(stop)),

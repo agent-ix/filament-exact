@@ -123,18 +123,42 @@ fn planned_equality_funded<E>(
     bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<bool, Failure<E>> {
-    funding.observe(bounds.cancel().clone());
-    bounds.poll()?;
-    let left_occ = left.occ_funded(funding)?;
-    let right_occ = right.occ_funded(funding)?;
-    admit_plan_form_funded(&left_occ, &right_occ, bounds, funding)?;
+    admit_operands_funded(left, right, bounds, funding)?;
     plan_pairs_funded(left, right, LeafRelation::Ordinary, Some(bounds), funding)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    requires left.decimal_view().is_some(), right.decimal_view().is_some(),
+    ensures result is Ok ==> (
+        bounds.check_projection(LimitKind::ValueOccurrences, crate::Needed::Exact(1)) == Ok(())
+        && final(funding).cancel_scope() == Some(bounds.cancel_scope_identity())
+    ),
+))]
+fn admit_operands_funded<E>(
+    left: &Value,
+    right: &Value,
+    bounds: &Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<(), Failure<E>> {
+    use crate::scalar_funding::preserve_funding;
+
+    bounds.observe_cancel(funding);
+    if let Err(stop) = bounds.poll() {
+        return Err(Failure::Semantic(stop));
+    }
+    let left_occ = preserve_funding(left.occ_funded(funding))?;
+    let right_occ = preserve_funding(right.occ_funded(funding))?;
+    admit_plan_form_funded(&left_occ, &right_occ, bounds, funding)
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
     requires left_occ.inline_view() == Some(1i128), right_occ.inline_view() == Some(1i128),
-    ensures result is Ok ==> bounds.check_projection(LimitKind::ValueOccurrences, crate::Needed::Exact(1)) == Ok(()),
+    ensures result is Ok ==> (
+        bounds.check_projection(LimitKind::ValueOccurrences, crate::Needed::Exact(1)) == Ok(())
+        && final(funding).cancel_scope() == Some(bounds.cancel_scope_identity())
+    ),
 ))]
 fn admit_plan_form_funded<E>(
     left_occ: &Integer,
