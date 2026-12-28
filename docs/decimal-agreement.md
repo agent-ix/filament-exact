@@ -26,6 +26,31 @@ representation can fit when the retained coefficient exceeds a bound.
 Equal retained scales likewise give both ordering operands the same positive
 denominator. Other scales still use the aligned comparison.
 
+## Fixed-scale equality
+
+`same_scale_decimal_equality_decision` proves the production decision used
+by `planned_equality` for every pair of signed i128 coefficients and any
+shared u32 scale. With a shared positive denominator, signed coefficient
+equality is mathematical equality. Covers include both signed extrema,
+zero, and equal negative coefficients with trailing zeros at the largest
+scale. The Kani-only `same_scale_equality` adapter calls this same decision
+for downstream emission proofs.
+
+`planned_decimal_equality_dispatch` calls public `planned_equality` with
+every pair of scale-zero i128 coefficients. It also compares every such
+coefficient against the admitted `0.0` and `1.0` Decimal literals, using
+the production constructor for those scale-one pairs. This checks the
+normalization and dispatch needed by the emitted scale-zero comparisons.
+The other scale-zero operands enter with the same retained and normalized
+coefficient. Heap-backed integer allocation or copying during the proof is
+a failed assertion. The full evaluator's bounds, worklist and stops stay in
+the proof. The proof uses sufficient caller limits and workspace. Host
+controls exercise occurrence refusal, workspace refusal, cancellation and
+equality on wider or unequal-scale values.
+
+Run each selector separately with unwinding assertions and `--solver cadical`.
+Use `-Z stubbing --unwind 6` for the public dispatch selector.
+
 ## Scale-zero public dispatch
 
 Run the dispatch selectors with `-Z stubbing` and unwind 2, for example

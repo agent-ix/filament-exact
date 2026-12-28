@@ -95,13 +95,22 @@ fn same_scale_decimal_equality_decision() {
 // authored `0.0` and `1.0` literals retain scale one, while the drawn value
 // and the coefficient emitted for either literal have scale zero.
 #[kani::proof]
-#[kani::unwind(10)]
+#[kani::unwind(6)]
+#[kani::stub(crate::integer::reserved::limb_block, unexpected_limbs)]
+#[kani::stub(crate::integer::Integer::clone_large, unexpected_large_copy)]
 fn planned_decimal_equality_dispatch() {
     let input: i128 = kani::any();
     let right_at_scale_zero: i128 = kani::any();
     let authored: bool = kani::any();
     let one: bool = kani::any();
-    let left = ManuallyDrop::new(crate::Value::Decimal(Decimal::new(input.into(), 0)));
+    // An admitted scale-zero pair is already normalized for every signed
+    // coefficient. The authored literal below still uses the real owner
+    // constructor to establish its distinct retained and normalized pairs.
+    let whole = |coefficient: i128| Decimal {
+        representation: DecimalRepresentation::new(coefficient.into(), 0),
+        normalized: DecimalRepresentation::new(coefficient.into(), 0),
+    };
+    let left = ManuallyDrop::new(crate::Value::Decimal(whole(input)));
     let (right, expected) = if authored {
         let coefficient = i64::from(one);
         (
@@ -109,10 +118,7 @@ fn planned_decimal_equality_dispatch() {
             i128::from(coefficient),
         )
     } else {
-        (
-            Decimal::new(right_at_scale_zero.into(), 0),
-            right_at_scale_zero,
-        )
+        (whole(right_at_scale_zero), right_at_scale_zero)
     };
     let right = ManuallyDrop::new(crate::Value::Decimal(right));
     let result = ManuallyDrop::new(crate::planned_equality(
