@@ -424,6 +424,7 @@ pub(crate) mod reserved;
 
 pub use reserved::{IntegerParseError, IntegerReserveError};
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Integer {
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         result.inline_view() == Some(value as i128)
@@ -444,7 +445,9 @@ impl Integer {
             cache: once_cell::race::OnceBox::new(),
         })
     }
+}
 
+impl Integer {
     fn from_big_normalized(value: BigInt) -> Self {
         match i128::try_from(&value) {
             Ok(value) => Self::small128(value),
@@ -785,7 +788,10 @@ impl Integer {
             .map_err(|error| DecimalFundingFailure::<E>::from(error).0)?;
         u64::try_from(len).map_err(|_| crate::IdentityCopyError::Capacity { requested: len })
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Integer {
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         result == self.inline_view()
     ))]
@@ -864,6 +870,7 @@ impl Ord for Integer {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Integer {
     /// Borrowed native integer order through the caller's original mechanical
     /// capability, without a semantic size admission or a synthetic Value.
@@ -973,6 +980,7 @@ pub(crate) enum Magnitude<'a> {
     Slice(&'a [u32]),
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Magnitude<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         result@ == self.limb_view()
@@ -1118,6 +1126,7 @@ impl<'a> TryFrom<&'a Integer> for NonZeroInteger<'a> {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<'a> NonZeroInteger<'a> {
     /// Borrow the original admitted integer without granting mutation.
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
@@ -1140,16 +1149,12 @@ impl<'a> NonZeroInteger<'a> {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Integer {
     /// The integer zero.
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures result.inline_view() == Some(0)))]
     pub fn zero() -> Self {
         Self::small64(0)
-    }
-
-    /// The integer one.
-    pub fn one() -> Self {
-        Self::small64(1)
     }
 
     /// Whether this integer is zero.
@@ -1174,6 +1179,13 @@ impl Integer {
             IntegerRepr::Small128 { value, .. } => *value < 0,
             IntegerRepr::LargeDigits { sign, .. } => matches!(sign, Sign::Minus),
         }
+    }
+}
+
+impl Integer {
+    /// The integer one.
+    pub fn one() -> Self {
+        Self::small64(1)
     }
 
     /// `bits(x)` from `bounded execution`: the magnitude bit length,
@@ -1207,7 +1219,10 @@ impl Integer {
         // merely to reject that bounded conversion.
         self.native().and_then(|value| u64::try_from(value).ok())
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Integer {
     /// The magnitude as a limb slice, least significant first, without high zero
     /// limbs and without allocating.
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
@@ -1275,7 +1290,9 @@ impl Integer {
         }
         Magnitude::Inline { limbs, len }
     }
+}
 
+impl Integer {
     pub(crate) fn magnitude_limbs(&self) -> MagnitudeLimbs<'_> {
         let magnitude = match &self.0 {
             IntegerRepr::Small64 { value, .. } => i128::from(*value).unsigned_abs(),
