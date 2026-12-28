@@ -77,12 +77,20 @@ pub(crate) fn retype<E>(
     error: IdentityCopyError<core::convert::Infallible>,
 ) -> IdentityCopyError<E> {
     match error {
-        IdentityCopyError::Policy(never) => match never {},
+        IdentityCopyError::Policy(never) => eliminate_infallible(never),
         IdentityCopyError::Cancelled(cause) => IdentityCopyError::Cancelled(cause),
         IdentityCopyError::Storage(cause) => IdentityCopyError::Storage(cause),
         IdentityCopyError::Allocation { requested } => IdentityCopyError::Allocation { requested },
         IdentityCopyError::Capacity { requested } => IdentityCopyError::Capacity { requested },
     }
+}
+
+// Rust's empty match is exhaustive for Infallible. The verifier does not
+// translate a match with no arms.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures false))]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+pub(crate) fn eliminate_infallible<T>(never: core::convert::Infallible) -> T {
+    match never {}
 }
 
 pub(crate) trait CopyControl<E> {
