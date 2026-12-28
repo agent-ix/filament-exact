@@ -4,11 +4,15 @@
 
 use vstd::prelude::*;
 
+use crate::bounds::{PhysicalStop, Stop};
+use crate::cancel::{Cancel, CancelCause};
 use crate::decimal::RoundingMode;
 use crate::division::DivisionProfile;
+use crate::identity_copy::IdentityCopyError;
 use crate::ieee::{IeeeFlag, IeeeWidth};
 use crate::numeric::OrderingOperator;
 use crate::outcome::{Outcome, Refusal, Undefined};
+use crate::storage::{StorageBudget, StorageLease};
 
 verus! {
 
@@ -19,6 +23,50 @@ pub struct ExUndefined(Undefined);
 #[verifier::external_type_specification]
 #[verifier::external_body]
 pub struct ExRefusal(Refusal);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExStop(Stop);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExPhysicalStop(PhysicalStop);
+
+#[verifier::external_type_specification]
+pub struct ExCancelCause(CancelCause);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExCancel(Cancel);
+
+// A concurrent cancellation observation has no fixed result. The value
+// operation itself selects and propagates the observed cause.
+pub assume_specification[ Cancel::poll ](cancel: &Cancel) -> bool;
+pub assume_specification[ Cancel::cause ](cancel: &Cancel) -> Option<CancelCause>;
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExStorageBudget(StorageBudget);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExStorageLease(StorageLease);
+
+#[verifier::external_type_specification]
+#[verifier::reject_recursive_types(E)]
+pub struct ExIdentityCopyError<E>(IdentityCopyError<E>);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExBigInt(num_bigint::BigInt);
+
+#[verifier::external_type_specification]
+pub struct ExBigIntSign(num_bigint::Sign);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+#[verifier::reject_recursive_types(T)]
+pub struct ExIntegerImage<T>(once_cell::race::OnceBox<T>);
 
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(T)]

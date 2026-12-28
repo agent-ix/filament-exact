@@ -27,6 +27,11 @@ use core::str::FromStr;
 use ix_trace_rs::implements;
 use num_bigint::{BigInt, Sign};
 use num_traits::One;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+pub(crate) mod verus_comparison;
 
 /// An exact, arbitrary-precision mathematical integer.
 ///
@@ -773,9 +778,12 @@ impl Integer {
         u64::try_from(len).map_err(|_| crate::IdentityCopyError::Capacity { requested: len })
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result == self.inline_view()
+    ))]
     pub(crate) fn native(&self) -> Option<i128> {
         match &self.0 {
-            IntegerRepr::Small64 { value, .. } => Some(i128::from(*value)),
+            IntegerRepr::Small64 { value, .. } => Some(*value as i128),
             IntegerRepr::Small128 { value, .. } => Some(*value),
             IntegerRepr::LargeDigits { .. } => None,
         }
@@ -853,6 +861,14 @@ impl Integer {
     /// capability, without a semantic size admission or a synthetic Value.
 
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        match (self.inline_view(), other.inline_view(), result) {
+            (Some(left), Some(right), Ok(order)) =>
+                order == verus_comparison::signed_order(left as int, right as int),
+            (_, _, Err(crate::identity_copy::IdentityCopyError::Cancelled(_))) | (_, _, Ok(_)) => true,
+            _ => false,
+        }
+    ))]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
@@ -869,14 +885,66 @@ impl Integer {
         }
         let (a, b) = (self.magnitude(), other.magnitude());
         let (a, b) = (a.as_slice(), b.as_slice());
-        let mut order = a.len().cmp(&b.len());
-        if order.is_eq() {
-            for (a, b) in a.iter().rev().zip(b.iter().rev()) {
+        let mut order = if a.len() < b.len() {
+            core::cmp::Ordering::Less
+        } else if a.len() > b.len() {
+            core::cmp::Ordering::Greater
+        } else {
+            core::cmp::Ordering::Equal
+        };
+        if matches!(order, core::cmp::Ordering::Equal) {
+            let mut remaining = a.len();
+            #[cfg_attr(verus_keep_ghost, verus_spec(
+                invariant
+                    remaining <= a@.len(),
+                    a@.len() == b@.len(),
+                    match order {
+                        core::cmp::Ordering::Equal => forall|i: int|
+                            remaining <= i < a@.len() ==> #[trigger] a@[i] == b@[i],
+                        _ => a@.len() <= 4 ==> order == verus_comparison::signed_order(
+                            verus_comparison::limb_sum(a@), verus_comparison::limb_sum(b@)),
+                    },
+                decreases remaining,
+            ))]
+            while remaining != 0 {
+                remaining -= 1;
                 funding.poll()?;
-                order = a.cmp(b);
-                if order.is_ne() {
+                let left = a[remaining];
+                let right = b[remaining];
+                order = if left < right {
+                    core::cmp::Ordering::Less
+                } else if left > right {
+                    core::cmp::Ordering::Greater
+                } else {
+                    core::cmp::Ordering::Equal
+                };
+                if !matches!(order, core::cmp::Ordering::Equal) {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        if a@.len() <= 4 {
+                            verus_comparison::differing_high_limb(a@, b@, remaining as int);
+                        }
+                    }
                     break;
                 }
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if matches!(order, core::cmp::Ordering::Equal) {
+                    assert(remaining == 0);
+                    assert(a@ =~= b@);
+                }
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if let (Some(left), Some(right)) = (self.inline_view(), other.inline_view()) {
+                verus_comparison::canonical_magnitude_range(a@);
+                verus_comparison::canonical_magnitude_range(b@);
+                assert(order == verus_comparison::signed_order(
+                    verus_comparison::unsigned_value(left as int),
+                    verus_comparison::unsigned_value(right as int),
+                ));
             }
         }
         Ok(if negative { order.reverse() } else { order })
@@ -897,6 +965,9 @@ pub(crate) enum Magnitude<'a> {
 }
 
 impl Magnitude<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result@ == self.limb_view()
+    ))]
     pub(crate) fn as_slice(&self) -> &[u32] {
         match self {
             Self::Inline { limbs, len } => &limbs[..*len],
@@ -1073,11 +1144,14 @@ impl Integer {
     }
 
     /// Whether this integer is strictly negative.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        self.inline_view().is_some() ==> result == (self.inline_view().unwrap() < 0)
+    ))]
     pub fn is_negative(&self) -> bool {
         match &self.0 {
             IntegerRepr::Small64 { value, .. } => *value < 0,
             IntegerRepr::Small128 { value, .. } => *value < 0,
-            IntegerRepr::LargeDigits { sign, .. } => *sign == Sign::Minus,
+            IntegerRepr::LargeDigits { sign, .. } => matches!(sign, Sign::Minus),
         }
     }
 
@@ -1115,18 +1189,67 @@ impl Integer {
 
     /// The magnitude as a limb slice, least significant first, without high zero
     /// limbs and without allocating.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        self.inline_view().is_some() ==> (
+            verus_comparison::canonical(result.limb_view())
+            && verus_comparison::limb_sum(result.limb_view())
+                == verus_comparison::unsigned_value(self.inline_view().unwrap() as int)
+        )
+    ))]
     pub(crate) fn magnitude(&self) -> Magnitude<'_> {
         let magnitude = match &self.0 {
-            IntegerRepr::Small64 { value, .. } => i128::from(*value).unsigned_abs(),
+            IntegerRepr::Small64 { value, .. } => (*value as i128).unsigned_abs(),
             IntegerRepr::Small128 { value, .. } => value.unsigned_abs(),
             IntegerRepr::LargeDigits { limbs, .. } => return Magnitude::Slice(limbs),
         };
         let mut limbs = [0_u32; 4];
         let mut len = 0;
         let mut rest = magnitude;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                len <= 4,
+                magnitude as int == verus_comparison::limb_sum(limbs@.take(len as int))
+                    + rest as int * verus_comparison::radix_power(len as int),
+                rest == 0 ==> verus_comparison::canonical(limbs@.take(len as int)),
+            decreases 4 - len,
+        ))]
         while rest != 0 {
+            #[cfg(verus_keep_ghost)]
+            let before = limbs;
+            #[cfg(verus_keep_ghost)]
+            let previous_rest = rest;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                verus_comparison::magnitude_range(limbs@.take(len as int));
+                assert(len < 4);
+                verus_comparison::split_low_limb(rest);
+            }
             limbs[len] = rest as u32;
             rest >>= 32;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                verus_comparison::extend_limb_sum(before@, limbs@, len as int);
+                verus_comparison::radix_step(len as int);
+                if rest == 0 {
+                    assert(limbs@[len as int] != 0);
+                    assert(limbs@.take(len as int + 1).last() == limbs@[len as int]);
+                }
+                assert(previous_rest as int == rest as int * verus_comparison::radix_power(1)
+                    + limbs@[len as int] as int);
+                assert(magnitude as int == verus_comparison::limb_sum(limbs@.take(len as int + 1))
+                    + rest as int * verus_comparison::radix_power(len as int + 1)) by (nonlinear_arith)
+                    requires
+                        previous_rest as int == rest as int * verus_comparison::radix_power(1)
+                            + limbs@[len as int] as int,
+                        magnitude as int == verus_comparison::limb_sum(before@.take(len as int))
+                            + previous_rest as int * verus_comparison::radix_power(len as int),
+                        verus_comparison::limb_sum(limbs@.take(len as int + 1))
+                            == verus_comparison::limb_sum(before@.take(len as int))
+                                + limbs@[len as int] as int * verus_comparison::radix_power(len as int),
+                        verus_comparison::radix_power(len as int + 1)
+                            == verus_comparison::radix_power(len as int) * verus_comparison::radix_power(1),
+                    ;
+            }
             len += 1;
         }
         Magnitude::Inline { limbs, len }
@@ -1840,6 +1963,54 @@ mod tests {
     use core::str::FromStr;
 
     use ix_trace_rs::trace;
+
+    #[cfg(not(kani))]
+    #[test]
+    #[trace("FR-418-AC-1", "FR-418-AC-2")]
+    fn funded_inline_order_keeps_the_entry_and_compared_limb_polls() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let high = 1i128 << 96;
+        let cases = [
+            (-1, 1, 1),
+            (1, 1i128 << 32, 1),
+            (high, high * 2, 2),
+            (high + 1, high + 2, 5),
+            (i128::MIN, i128::MIN, 5),
+            (0, 0, 1),
+        ];
+        for (left, right, polls) in cases {
+            for deadline_at in 1..=polls + 1 {
+                let observed = Arc::new(AtomicUsize::new(0));
+                let cancel = crate::Cancel::observing({
+                    let observed = Arc::clone(&observed);
+                    move || {
+                        observed.fetch_add(1, Ordering::Relaxed);
+                    }
+                })
+                .with_deadline({
+                    let observed = Arc::clone(&observed);
+                    move || observed.load(Ordering::Relaxed) >= deadline_at
+                });
+                let mut funding = crate::value_funding::Funding::<core::convert::Infallible>::new();
+                funding.observe(cancel);
+                let result =
+                    Integer::from(left).compare_funded(&Integer::from(right), &mut funding);
+                if deadline_at <= polls {
+                    assert!(matches!(
+                        result,
+                        Err(crate::identity_copy::IdentityCopyError::Cancelled(
+                            crate::CancelCause::Deadline,
+                        )),
+                    ));
+                } else {
+                    assert_eq!(result, Ok(left.cmp(&right)));
+                }
+                assert_eq!(observed.load(Ordering::Relaxed), polls.min(deadline_at));
+            }
+        }
+    }
 
     use super::*;
 

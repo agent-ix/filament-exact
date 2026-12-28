@@ -8,6 +8,8 @@ use core::convert::Infallible;
 use ix_trace_rs::implements;
 
 use crate::identity_copy::{array_bytes, retype, IdentityCopyError};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 /// Lifetime role of a newly initialized nonnumeric buffer.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -424,6 +426,12 @@ impl<'a, E> Funding<'a, E> {
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        match result {
+            Ok(()) | Err(IdentityCopyError::Cancelled(_)) => true,
+            _ => false,
+        }
+    ))]
     pub(crate) fn poll(&mut self) -> Result<(), OperationError<E>> {
         if let Some(cancel) = &self.cancel {
             if cancel.poll() {
