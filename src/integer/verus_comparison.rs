@@ -33,6 +33,16 @@ impl Integer {
             None => None,
         }
     }
+
+    /// Relate the sealed magnitude views to one known inline coefficient.
+    pub(crate) proof fn inline_metadata(&self, coefficient: i128)
+        requires self.inline_view() == Some(coefficient),
+        ensures
+            self.inline_bits() == Some(crate::native_decimal::verus_proofs::bits_of(coefficient.unsigned_abs())),
+            self.inline_decimal_digits()
+                == Some(crate::native_decimal::verus_proofs::digits_of(coefficient.unsigned_abs())),
+    {
+    }
 }
 
 impl NonZeroInteger<'_> {

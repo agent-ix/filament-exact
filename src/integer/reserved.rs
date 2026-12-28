@@ -28,6 +28,7 @@ use crate::reservation::{Reservation, ReservationDenied, Unlimited};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg_attr(verus_keep_ghost, verus_spec)]
 const LIMB_BYTES: usize = core::mem::size_of::<u32>();
 /// Decimal digits folded into one 64-bit multiply-add when parsing (10^19 < 2^64).
 const DIGIT_CHUNK: usize = 19;
@@ -63,7 +64,7 @@ pub(crate) mod phase_probe {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     requires old(target)@.len() == source@.len() <= 4,
-    ensures result.is_ok() ==> target@ == source@
+    ensures result.is_ok() ==> final(target)@ == source@
 ))]
 fn copy_limbs(
     target: &mut [u32],
@@ -89,7 +90,7 @@ fn copy_limbs(
 // The standard slice primitive copies an already admitted, equal-sized block.
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires old(target)@.len() == source@.len(),
-    ensures target@ == source@
+    ensures final(target)@ == source@
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::external_body)]
 fn copy_admitted_slice(target: &mut [u32], source: &[u32]) {
@@ -343,7 +344,7 @@ fn compare_magnitudes_reserved(
 #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-8", "FR-418-AC-9")]
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     requires super::verus_comparison::canonical(old(limbs)@),
-    ensures limbs@ == old(limbs)@
+    ensures final(limbs)@ == old(limbs)@
 ))]
 fn trim_reserved(
     limbs: &mut Vec<u32>,
