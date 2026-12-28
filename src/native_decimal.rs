@@ -317,6 +317,7 @@ impl NativeDecimal {
     }
 
     /// Retain the native pair as a Decimal with bounded storage and cancellation.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external))]
     pub fn to_decimal(
         &self,
         bounds: &crate::Bounds,

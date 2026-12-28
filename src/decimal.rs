@@ -98,7 +98,7 @@ pub struct DecimalRepresentation {
 impl DecimalRepresentation {
     /// The exact pair.
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-        result.inline_pair() == Self::pair_of(coefficient.inline_view(), scale)
+        result.inline_pair_matches(&coefficient, scale)
     ))]
     pub fn new(coefficient: Integer, scale: u32) -> Self {
         Self { coefficient, scale }
@@ -216,6 +216,11 @@ impl DecimalRepresentation {
 
     closed spec fn inline_pair(&self) -> Option<(i128, u32)> {
         Self::pair_of(self.coefficient.inline_view(), self.scale)
+    }
+
+    /// The inline projection of the supplied coefficient and scale.
+    pub closed spec fn inline_pair_matches(&self, coefficient: &Integer, scale: u32) -> bool {
+        self.inline_pair() == Self::pair_of(coefficient.inline_view(), scale)
     }
 }
 
