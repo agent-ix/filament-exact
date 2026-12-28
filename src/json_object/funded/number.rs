@@ -15,7 +15,7 @@ struct Decimal {
     exponent: i128,
 }
 
-impl<E> Parser<'_, '_, '_, E> {
+impl<'a, E> Parser<'a, '_, '_, E> {
     #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10")]
     pub(super) fn number(&mut self) -> Result<LeasedString, E> {
         let decimal = self.decimal()?;
@@ -69,6 +69,13 @@ impl<E> Parser<'_, '_, '_, E> {
             return Err(Failure::Invalid);
         }
         self.render(value)
+    }
+
+    #[implements("FR-385-AC-11")]
+    pub(super) fn canonical_number(&mut self) -> Result<&'a str, E> {
+        let at = self.at;
+        self.decimal()?;
+        Ok(&self.text[at..self.at])
     }
 
     #[implements("FR-385-AC-8", "FR-385-AC-9")]

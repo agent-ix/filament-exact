@@ -25,6 +25,7 @@ The kernel carries Bytes and canonical JsonObject as distinct native value kinds
 3. A JSON object canonicalizes members by UTF-16 lexical order, refuses duplicate member names, preserves array order and canonicalizes valid string and binary64 number spelling. Reject malformed input and nonfinite number representations.
 4. Invalid input, workspace refusal, allocator failure and capacity failure have distinct typed outcomes. Release temporary storage on failure and transfer the canonical output lease to the returned JsonObject.
 5. The public operation takes Bounds and a storage owner; the former parallel callback route and initialized-length event schedule are retired.
+6. An admitted JsonObject exposes an ordered structural walk of its retained spelling. It reports array and object boundaries and counts, property names in canonical UTF-16 order, decoded string scalars, and borrowed canonical number tokens. Construction and the walk share the lexical rules. The walk admits its frames and active occurrences under its original bounds and storage owner and returns the first execution or recipient stop.
 
 ## Acceptance Criteria
 
@@ -40,6 +41,7 @@ The kernel carries Bytes and canonical JsonObject as distinct native value kinds
 | FR-385-AC-8 | Bounded JSON construction preserves canonical output and invalid-input decisions for all JSON kinds, whitespace, reordered members, escaped and literal Unicode, supplementary pairs, lone surrogates, duplicate names at nested depths, UTF-16 ordering, finite binary64 rounding and malformed input. | Test |
 | FR-385-AC-9 | JSON construction bounds parser and output workspace, observes cancellation during scanning, escape decoding, sorting and serialization, and distinguishes invalid input, capacity, storage and allocator failures. | Test |
 | FR-385-AC-10 | With serde_json arbitrary_precision both enabled and disabled, one Exact numeric owner produces the same helper bytes and strict canonical-caller outcomes: fraction `1.5` and exponent `1e+30` remain numbers and admit; out-of-range `1e999` refuses; non-shortest `1.0` canonicalizes to `1` in the helper and strictly refuses; authored object `{"$serde_json::private::Number":"1.5"}` remains that object and admits. Differential controls record pre-change helper bytes and strict outcomes in both configurations, including the corrected private-map helper output and strict rejection of valid numbers in the old arbitrary-precision build. The existing 128-container limit remains unchanged. | Test |
+| FR-385-AC-11 | An admitted nested object and array produce paired boundaries with exact child counts, property names in UTF-16 order, decoded escaped and literal scalars, and unmodified canonical number tokens. Top-level primitives are visited directly. Cancellation, the first excessive active occurrence, insufficient frame workspace, and a recipient stop halt the walk without publishing an owned result or retaining temporary storage. | Test |
 
 ## Dependencies
 

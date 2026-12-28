@@ -139,6 +139,8 @@ mod native_fraction;
 mod native_integer;
 mod native_quantity;
 mod native_rational;
+#[cfg(feature = "json-object")]
+pub mod native_result_wire;
 mod native_text;
 #[cfg(kani)]
 #[path = "native_text/kani_proofs.rs"]
@@ -147,8 +149,6 @@ mod node;
 mod node_rank;
 #[cfg(feature = "json")]
 pub mod node_wire;
-#[cfg(feature = "json-object")]
-pub mod native_result_wire;
 mod numeric;
 mod numeric_membership;
 mod numeric_type_equality;
@@ -214,6 +214,8 @@ pub use integer::{
     IntegerParseError, IntegerReserveError, NonCanonicalInteger, NonZeroInteger, OutOfDomain,
     ZeroDivisor,
 };
+#[cfg(feature = "json-object")]
+pub use json_object::JsonEvent;
 pub use json_object::{JsonObject, JsonObjectError};
 pub use key::compare_keys;
 pub(crate) use key::compare_keys_fixture;
@@ -275,12 +277,12 @@ pub use rational::{
 };
 pub use reference::ObjectReference;
 pub(crate) use reservation::{Reservation, ReservationDenied};
-#[cfg(feature = "json-object")]
-pub use stop_record::{DecodedCallFrame, DecodedStopRecord, StopRecordWire};
 pub use stop_record::{
     limit_setting, CallFrame, InvalidLimit, NotAStop, RoutePosition, StopCause, StopClass,
     StopNeeded, StopRecord, StopUnit, DEADLINE_SETTING, LIVE_FRAMES_SETTING,
 };
+#[cfg(feature = "json-object")]
+pub use stop_record::{DecodedCallFrame, DecodedStopRecord, StopRecordWire};
 pub use storage::{StorageBox, StorageBudget, StorageLease};
 pub use text::{
     admit_text, compare_bytes, compare_text, text_from_str, EmptyTextBounds, InvalidUtf8,

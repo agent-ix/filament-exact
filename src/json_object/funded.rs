@@ -9,7 +9,9 @@ use super::JsonObjectError;
 use crate::value_funding::{Funding, Worklist};
 use crate::OperationError;
 
+mod cursor;
 mod number;
+pub(super) use cursor::walk;
 
 pub(crate) enum Failure<E> {
     Invalid,
@@ -180,72 +182,82 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
             return Err(Failure::Invalid);
         }
         let mut output = LeasedString::new();
-        loop {
-            let byte = self.peek()?.ok_or(Failure::Invalid)?;
-            if byte == b'"' {
-                self.at += 1;
-                return Ok(output);
-            }
-            let scalar = if byte == b'\\' {
-                self.at += 1;
-                match self.take()? {
-                    b'"' => '"',
-                    b'\\' => '\\',
-                    b'/' => '/',
-                    b'b' => '\u{8}',
-                    b'f' => '\u{c}',
-                    b'n' => '\n',
-                    b'r' => '\r',
-                    b't' => '\t',
-                    b'u' => {
-                        let first = self.hex()?;
-                        let scalar = if (0xd800..=0xdbff).contains(&first) {
-                            if self.take()? != b'\\' || self.take()? != b'u' {
-                                return Err(Failure::Invalid);
-                            }
-                            let second = self.hex()?;
-                            if !(0xdc00..=0xdfff).contains(&second) {
-                                return Err(Failure::Invalid);
-                            }
-                            self.funding.poll()?;
-                            0x10000 + (u32::from(first) - 0xd800) * 1024 + u32::from(second)
-                                - 0xdc00
-                        } else {
-                            u32::from(first)
-                        };
-                        self.funding.poll()?;
-                        char::from_u32(scalar).ok_or(Failure::Invalid)?
-                    }
-                    _ => return Err(Failure::Invalid),
-                }
-            } else {
-                if byte < 0x20 {
-                    return Err(Failure::Invalid);
-                }
-                // One UTF-8 decode consumes at most four typed-str bytes.
-                self.funding.poll()?;
-                let scalar = self.text[self.at..]
-                    .chars()
-                    .next()
-                    .ok_or(Failure::Invalid)?;
-                self.at += scalar.len_utf8();
-                scalar
-            };
+        while let Some(scalar) = self.string_scalar()? {
             self.funding.poll()?;
             let mut bytes = [0_u8; 4];
             append(&mut output, scalar.encode_utf8(&mut bytes), self.funding)?;
         }
+        Ok(output)
+    }
+
+    #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-11")]
+    fn string_scalar(&mut self) -> Result<Option<char>, E> {
+        let byte = self.peek()?.ok_or(Failure::Invalid)?;
+        if byte == b'"' {
+            self.at += 1;
+            return Ok(None);
+        }
+        let scalar = if byte == b'\\' {
+            self.at += 1;
+            match self.take()? {
+                b'"' => '"',
+                b'\\' => '\\',
+                b'/' => '/',
+                b'b' => '\u{8}',
+                b'f' => '\u{c}',
+                b'n' => '\n',
+                b'r' => '\r',
+                b't' => '\t',
+                b'u' => {
+                    let first = self.hex()?;
+                    let scalar = if (0xd800..=0xdbff).contains(&first) {
+                        if self.take()? != b'\\' || self.take()? != b'u' {
+                            return Err(Failure::Invalid);
+                        }
+                        let second = self.hex()?;
+                        if !(0xdc00..=0xdfff).contains(&second) {
+                            return Err(Failure::Invalid);
+                        }
+                        self.funding.poll()?;
+                        0x10000 + (u32::from(first) - 0xd800) * 1024 + u32::from(second) - 0xdc00
+                    } else {
+                        u32::from(first)
+                    };
+                    self.funding.poll()?;
+                    char::from_u32(scalar).ok_or(Failure::Invalid)?
+                }
+                _ => return Err(Failure::Invalid),
+            }
+        } else {
+            if byte < 0x20 {
+                return Err(Failure::Invalid);
+            }
+            // One UTF-8 decode consumes at most four typed-str bytes.
+            self.funding.poll()?;
+            let scalar = self.text[self.at..]
+                .chars()
+                .next()
+                .ok_or(Failure::Invalid)?;
+            self.at += scalar.len_utf8();
+            scalar
+        };
+        Ok(Some(scalar))
     }
     #[implements("FR-385-AC-8", "FR-385-AC-9")]
     fn keyword(&mut self, expected: &str) -> Result<LeasedString, E> {
+        self.take_keyword(expected)?;
+        let mut output = LeasedString::new();
+        append(&mut output, expected, self.funding)?;
+        Ok(output)
+    }
+
+    fn take_keyword(&mut self, expected: &str) -> Result<(), E> {
         for byte in expected.bytes() {
             if self.take()? != byte {
                 return Err(Failure::Invalid);
             }
         }
-        let mut output = LeasedString::new();
-        append(&mut output, expected, self.funding)?;
-        Ok(output)
+        Ok(())
     }
     #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10")]
     fn value(&mut self, frames: &mut Worklist<Frame>) -> Result<Option<LeasedString>, E> {

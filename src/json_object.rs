@@ -24,6 +24,34 @@ pub enum JsonObjectError {
 /// object-member insertion order.
 pub struct JsonObject(String, Option<crate::StorageLease>);
 
+/// One ordered occurrence within an admitted canonical JSON value.
+#[cfg(feature = "json-object")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum JsonEvent<'a> {
+    /// A null value.
+    Null,
+    /// A Boolean value.
+    Boolean(bool),
+    /// A number in its borrowed canonical RFC 8785 spelling.
+    Number(&'a str),
+    /// Start a string value.
+    StringStart,
+    /// Start a property name.
+    KeyStart,
+    /// One decoded Unicode scalar within the current string or property.
+    Scalar(char),
+    /// Close the current string or property, reporting its scalar count.
+    StringEnd(usize),
+    /// Start an array.
+    ArrayStart,
+    /// Close an array, reporting its element count.
+    ArrayEnd(usize),
+    /// Start an object.
+    ObjectStart,
+    /// Close an object, reporting its property count.
+    ObjectEnd(usize),
+}
+
 impl PartialEq for JsonObject {
     fn eq(&self, other: &Self) -> bool {
         self.0 == other.0
@@ -124,6 +152,31 @@ impl JsonObject {
         &self.0
     }
 
+    /// Walk the admitted canonical spelling in source-independent order.
+    ///
+    /// The walk borrows canonical number tokens and emits decoded string
+    /// scalars without materializing new strings. The active occurrence
+    /// limit counts each value node and each property name once. Counts
+    /// arrive at closing events. A recipient's stop ends the walk at that
+    /// event, and the operation publishes no owned output.
+    #[cfg(feature = "json-object")]
+    #[implements("FR-385-AC-11")]
+    pub fn walk_canonical<'a>(
+        &'a self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+        mut receive: impl FnMut(JsonEvent<'a>) -> Result<(), crate::Stop>,
+    ) -> Result<(), crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split(funded::walk(
+                self.canonical_text(),
+                bounds,
+                funding,
+                &mut receive,
+            ))
+        })
+    }
+
     /// Heap bytes retained by the canonical spelling, including spare
     /// `String` capacity.
     #[implements("FR-379-AC-8")]
@@ -132,6 +185,8 @@ impl JsonObject {
     }
 }
 
+#[cfg(all(test, feature = "json-object"))]
+mod cursor_tests;
 #[cfg(feature = "json-object")]
 pub(crate) mod funded;
 #[cfg(all(test, feature = "json-object"))]
