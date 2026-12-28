@@ -82,13 +82,33 @@ impl ValueType {
     }
 
     /// Check the scalar components of one descriptor; callers walk its child links.
-    #[implements("FR-418-AC-23")]
+    #[implements("FR-418-AC-23", "FR-418-AC-34")]
     pub(super) fn admit_node<E>(
         &self,
         bounds: &crate::Bounds,
         funding: &mut Funding<'_, E>,
     ) -> Result<(), crate::scalar_funding::Failure<E>> {
         bounds.poll()?;
+        // The bit width is known before decimal digit sizing uses scratch.
+        let coefficient_bits = |domain: &crate::DecimalType| {
+            domain
+                .lower()
+                .magnitude_bits()
+                .max(domain.upper().magnitude_bits())
+        };
+        let decimal_bits = match self {
+            Self::Decimal(domain) => Some(coefficient_bits(domain)),
+            Self::CarriedQuantity(quantity) => match quantity.carrier() {
+                crate::QuantityCarrier::Decimal(domain) => {
+                    Some(coefficient_bits(domain).max(quantity.unit().bound_amounts().1))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(bits) = decimal_bits {
+            bounds.check(crate::LimitKind::IntegerBits, bits)?;
+        }
         self.node_measure(funding)?.check(bounds)?;
         Ok(())
     }
@@ -583,7 +603,7 @@ mod tests {
         CarriedQuantityType, DebugWriter, EffectiveId, EnumShape, FloatType, Integer,
         IntegerInterval, NodeKey, RationalDomain, Step, TextType, UnitId, ValueType, VariantId,
     };
-    use crate::collection::{CardinalityBound, CollectionKind, CollectionType};
+    use crate::collection::{CardinalityBound, CollectionKind, CollectionType, MapType};
     use crate::decimal::{DecimalType, RoundingMode};
     use crate::ieee::IeeeWidth;
     use crate::quantity::{BoundedQuantityType, Quantity, QuantityCarrier};
@@ -710,18 +730,45 @@ mod tests {
                 })
             ));
         }
-        let decimal = ValueType::Decimal(
-            DecimalType::new(
-                Integer::zero(),
-                Integer::from(7_i64),
-                0,
-                1,
-                RoundingMode::Exact,
+        let decimal = |upper| {
+            ValueType::Decimal(
+                DecimalType::new(Integer::zero(), upper, 0, 1, RoundingMode::Exact).unwrap(),
             )
-            .unwrap(),
-        );
+        };
+        let inline = decimal(Integer::from(7_i64));
+        assert_eq!(inline.try_eq_bounded(&inline, &bounds, &storage), Ok(true));
+
+        let definition_bounds = descriptor_limits(129);
+        let definition_storage = StorageBudget::new(StorageClass::Workspace, 4096);
+        let coefficient = Integer::parse_canonical(
+            "340282366920938463463374607431768211456",
+            &definition_bounds,
+            &definition_storage,
+        )
+        .unwrap();
+        let wide_coefficient = decimal(coefficient);
+        for (descriptor, bit_ceiling, needed_bits) in [
+            (decimal(Integer::from(8_i64)), 3, 4),
+            (wide_coefficient.clone(), 128, 129),
+        ] {
+            let narrow_bounds = descriptor_limits(bit_ceiling);
+            let expected = Stop::ValueLimit {
+                limit: LimitKind::IntegerBits,
+                bound: bit_ceiling,
+                needed: Needed::Exact(needed_bits),
+            };
+            assert_eq!(
+                descriptor.try_eq_bounded(&descriptor, &narrow_bounds, &storage),
+                Err(expected.clone())
+            );
+            assert_eq!(
+                descriptor.checked_copy(&narrow_bounds, &storage),
+                Err(expected)
+            );
+            assert_eq!(storage.live(), 0);
+        }
         assert_eq!(
-            decimal.try_eq_bounded(&decimal, &bounds, &storage),
+            wide_coefficient.try_eq_bounded(&wide_coefficient, &definition_bounds, &storage),
             Err(Stop::Physical(PhysicalStop::WorkspaceLimit {
                 class: StorageClass::Workspace,
                 bound: 0,
@@ -730,30 +777,21 @@ mod tests {
         );
         assert_eq!(storage.live(), 0);
 
-        let wide_coefficient = ValueType::Decimal(
-            DecimalType::new(
-                Integer::zero(),
-                Integer::from(1_000_000_000_i64),
-                0,
-                1,
-                RoundingMode::Exact,
-            )
-            .unwrap(),
-        );
-        let wide_bounds = descriptor_limits(32);
-        let fit = StorageBudget::new(StorageClass::Workspace, 12);
+        // Five radix chunks hold 2^128. At the last growth the four old
+        // chunks remain live alongside the new five.
+        let fit = StorageBudget::new(StorageClass::Workspace, 36);
         assert_eq!(
-            wide_coefficient.try_eq_bounded(&wide_coefficient, &wide_bounds, &fit),
+            wide_coefficient.try_eq_bounded(&wide_coefficient, &definition_bounds, &fit),
             Ok(true)
         );
         assert_eq!(fit.live(), 0);
-        let short = StorageBudget::new(StorageClass::Workspace, 11);
+        let short = StorageBudget::new(StorageClass::Workspace, 35);
         assert_eq!(
-            wide_coefficient.try_eq_bounded(&wide_coefficient, &wide_bounds, &short),
+            wide_coefficient.try_eq_bounded(&wide_coefficient, &definition_bounds, &short),
             Err(Stop::Physical(PhysicalStop::WorkspaceLimit {
                 class: StorageClass::Workspace,
-                bound: 11,
-                requested: Needed::Exact(12),
+                bound: 35,
+                requested: Needed::Exact(36),
             }))
         );
         assert_eq!(short.live(), 0);
@@ -765,6 +803,36 @@ mod tests {
                 cause: CancelCause::Requested
             })
         );
+    }
+
+    #[test]
+    #[trace("FR-418-AC-34")]
+    fn bounded_descriptor_equality_checks_both_map_keys() {
+        let bounds = descriptor_limits(3);
+        let zero = StorageBudget::new(StorageClass::Workspace, 0);
+        let map = |maximum| {
+            ValueType::map_fixture(
+                MapType::new(
+                    ValueType::Int(interval(0, maximum)),
+                    ValueType::Boolean,
+                    None,
+                )
+                .unwrap(),
+            )
+        };
+        assert_eq!(map(7).try_eq_bounded(&map(7), &bounds, &zero), Ok(true));
+        let expected = Stop::ValueLimit {
+            limit: LimitKind::IntegerBits,
+            bound: 3,
+            needed: Needed::Exact(4),
+        };
+        for (left, right) in [(8, 8), (7, 8), (8, 7)] {
+            assert_eq!(
+                map(left).try_eq_bounded(&map(right), &bounds, &zero),
+                Err(expected.clone())
+            );
+        }
+        assert_eq!(zero.live(), 0);
     }
 
     #[test]

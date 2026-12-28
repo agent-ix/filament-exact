@@ -750,6 +750,11 @@ impl Integer {
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<u64, crate::OperationError<E>> {
+        if let Some(inline) = self.native() {
+            funding.poll()?;
+            let digits = inline.unsigned_abs().checked_ilog10().unwrap_or(0) + 1;
+            return Ok(u64::from(digits));
+        }
         let mut control = FundedDecimal {
             funding,
             live_chunks: None,
