@@ -4,6 +4,7 @@
 //! real-Bounds obligation; this proof does not claim to establish its schedule.
 use super::reference::MathematicalInteger as Math;
 use super::*;
+use ix_trace_rs::trace;
 
 fn refinement(kind: NativeIntegerOperationKind) {
     let a: i128 = kani::any();

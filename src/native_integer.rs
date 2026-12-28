@@ -13,6 +13,18 @@ use crate::numeric::OrderingOperator;
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop, Undefined};
 use ix_trace_rs::implements;
 
+mod wide_product;
+#[cfg(not(verus_keep_ghost))]
+pub(crate) use wide_product::i128_interval_contains;
+#[cfg(verus_keep_ghost)]
+pub(crate) use wide_product::i128_interval_contains_for_verus as i128_interval_contains;
+use wide_product::retain_i64_product;
+pub(crate) use wide_product::widened_i64_product;
+pub use wide_product::WIDENED_I64_PRODUCT_SOURCE;
+
+/// The actual production module used to qualify the signed product.
+pub const WIDENED_I64_PRODUCT_PROOF_SOURCE: &str = include_str!("native_integer/wide_product.rs");
+
 /// A cache-free native integer. A value alone grants no arithmetic capability.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct NativeInteger(i128);
@@ -565,6 +577,7 @@ fn admit_arithmetic_retain(bounds: &Bounds) -> Result<(), Stop> {
 }
 
 /// Check physical capacity, mathematical membership and result magnitude.
+#[implements("FR-397-AC-9")]
 fn finish_arithmetic(
     calculated: Option<NativeInteger>,
     capacity: NativeIntegerInterval,
@@ -580,7 +593,9 @@ fn finish_arithmetic(
             },
         )))?;
     bounds.check(LimitKind::IntegerBits, result.bits())?;
-    if let Some(domain) = result_domain.filter(|domain| !domain.contains(result)) {
+    if let Some(domain) =
+        result_domain.filter(|domain| !i128_interval_contains(result.0, domain.lower, domain.upper))
+    {
         return Err(Stop::Semantic(crate::SemanticStop::Refused(
             Refusal::IntegerOutOfDomain {
                 target: crate::StorageBox::admitted(domain.to_integer_interval(), bounds, storage)?,
@@ -614,6 +629,24 @@ pub fn evaluate_native_integer_multiply_i64(
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Result<Outcome<NativeInteger>, NativeIntegerAdmissionError> {
+    evaluate_native_integer_multiply_i64_with(
+        left,
+        right,
+        result_domain,
+        bounds,
+        storage,
+        widened_i64_product,
+    )
+}
+
+pub(crate) fn evaluate_native_integer_multiply_i64_with(
+    left: NativeInteger,
+    right: NativeInteger,
+    result_domain: Option<NativeIntegerInterval>,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+    multiply: impl FnOnce(i64, i64) -> i128,
+) -> Result<Outcome<NativeInteger>, NativeIntegerAdmissionError> {
     let check = |value: NativeInteger, operand| {
         if I64_RANGE.contains(value) {
             Ok(())
@@ -627,10 +660,11 @@ pub fn evaluate_native_integer_multiply_i64(
     };
     check(left, NativeIntegerOperandPosition::Left)?;
     check(right, NativeIntegerOperandPosition::Right)?;
-    let product =
-        wide_product(left, right).ok_or(NativeIntegerAdmissionError::CapacityExceeded {
+    let product = checked_wide_product(left, right, multiply).ok_or(
+        NativeIntegerAdmissionError::CapacityExceeded {
             operation: NativeIntegerOperationKind::Multiply,
-        })?;
+        },
+    )?;
     Ok(Outcome::from_stop(
         admit_arithmetic_prefix(
             NativeIntegerOperationKind::Multiply,
@@ -641,17 +675,16 @@ pub fn evaluate_native_integer_multiply_i64(
     ))
 }
 
-fn wide_product(left: NativeInteger, right: NativeInteger) -> Option<NativeInteger> {
+#[implements("FR-397-AC-8")]
+fn checked_wide_product(
+    left: NativeInteger,
+    right: NativeInteger,
+    multiply: impl FnOnce(i64, i64) -> i128,
+) -> Option<NativeInteger> {
     let left = i64::try_from(left.0).ok()?;
     let right = i64::try_from(right.0).ok()?;
-    let product = widened_i64_product(left, right);
-    i64::try_from(product).ok().map(|_| NativeInteger(product))
-}
-
-// Every signed i64 product fits in i128, including MIN squared. Only
-// the native entry requires the product itself to fit in signed i64.
-pub(crate) fn widened_i64_product(left: i64, right: i64) -> i128 {
-    i128::from(left) * i128::from(right)
+    let product = multiply(left, right);
+    retain_i64_product(product).map(NativeInteger)
 }
 
 // Emit precisely the same Rust item in a standalone clause and in Exact.
@@ -871,10 +904,13 @@ pub fn evaluate_native_integer_ordering(
 mod division_proofs;
 #[cfg(kani)]
 mod kani_proofs;
+
 #[cfg(any(test, kani))]
 mod reference;
 #[cfg(verus_keep_ghost)]
 pub(crate) mod verus_proofs;
+#[cfg(test)]
+mod wide_multiply_tests;
 
 fn bounded_product(left: i128, right: i128) -> Option<i128> {
     let left = i32::try_from(left).ok()?;

@@ -238,47 +238,44 @@ fn product(a: i64, b: i64) -> i128 {
     shared((i128::from(a), i128::from(b))).0
 }
 
-bridge!(
-    multiply,
-    {
-        let (a, x, _) = operand();
-        let (b, y, _) = operand();
-        let target = bounds();
-        let interval = ManuallyDrop::new(target.map(IntegerInterval::from_native_interval));
-        let public = evaluate_integer_arithmetic(
-            IntegerArithmetic::Multiply(&a, &b),
-            interval.as_ref(),
-            &mut meter(),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
-        );
-        let native = evaluate_native_integer_multiply_i64(
-            x,
-            y,
-            target,
-            &mut meter(),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        );
-        let call = FIRST.get().unwrap();
-        assert!(call.repeated && call.args == (x.value(), y.value()));
-        // Outside the row's image there is no native evaluation. Codegen must
-        // leave the operation on Exact even if the public result fits i128.
-        if i64::try_from(call.result.0).is_ok() {
-            check(public, native.unwrap(), target);
-        } else {
-            let _public = ManuallyDrop::new(public);
-            let native = ManuallyDrop::new(native);
-            assert!(matches!(
-                &*native,
-                Err(NativeIntegerAdmissionError::CapacityExceeded {
-                    operation: NativeIntegerOperationKind::Multiply
-                })
-            ));
-            kani::cover!(true);
-        }
-    },
-    crate::native_integer::widened_i64_product,
-    product
-);
+bridge!(multiply, {
+    let (a, x, _) = operand();
+    let (b, y, _) = operand();
+    let target = bounds();
+    let interval = ManuallyDrop::new(target.map(IntegerInterval::from_native_interval));
+    let public = crate::numeric::evaluate_integer_arithmetic_with(
+        IntegerArithmetic::Multiply(&a, &b),
+        interval.as_ref(),
+        &mut meter(),
+        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
+        product,
+    );
+    let native = crate::native_integer::evaluate_native_integer_multiply_i64_with(
+        x,
+        y,
+        target,
+        &mut meter(),
+        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        product,
+    );
+    let call = FIRST.get().unwrap();
+    assert!(call.repeated && call.args == (x.value(), y.value()));
+    // Outside the row's image there is no native evaluation. Codegen must
+    // leave the operation on Exact even if the public result fits i128.
+    if i64::try_from(call.result.0).is_ok() {
+        check(public, native.unwrap(), target);
+    } else {
+        let _public = ManuallyDrop::new(public);
+        let native = ManuallyDrop::new(native);
+        assert!(matches!(
+            &*native,
+            Err(NativeIntegerAdmissionError::CapacityExceeded {
+                operation: NativeIntegerOperationKind::Multiply
+            })
+        ));
+        kani::cover!(true);
+    }
+});
 
 // The three facts used below are postconditions of lemma_truncating in
 // native_integer/verus_proofs.rs. The shared result is otherwise arbitrary.

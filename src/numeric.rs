@@ -282,8 +282,26 @@ pub fn evaluate_integer_arithmetic(
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Outcome<Integer> {
+    evaluate_integer_arithmetic_with(
+        operation,
+        bound,
+        bounds,
+        storage,
+        crate::native_integer::widened_i64_product,
+    )
+}
+
+pub(crate) fn evaluate_integer_arithmetic_with(
+    operation: IntegerArithmetic<'_>,
+    bound: Option<&IntegerInterval>,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+    multiply: impl FnOnce(i64, i64) -> i128,
+) -> Outcome<Integer> {
     crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::finish(integer_arithmetic(operation, bound, bounds, funding))
+        crate::scalar_funding::finish(integer_arithmetic_with(
+            operation, bound, bounds, funding, multiply,
+        ))
     })
 }
 
@@ -293,6 +311,23 @@ pub(crate) fn integer_arithmetic<E>(
     bound: Option<&IntegerInterval>,
     bounds: &Bounds,
     funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<Integer, crate::scalar_funding::Failure<E>> {
+    integer_arithmetic_with(
+        operation,
+        bound,
+        bounds,
+        funding,
+        crate::native_integer::widened_i64_product,
+    )
+}
+
+#[implements("FR-397-AC-9")]
+pub(crate) fn integer_arithmetic_with<E>(
+    operation: IntegerArithmetic<'_>,
+    bound: Option<&IntegerInterval>,
+    bounds: &Bounds,
+    funding: &mut crate::value_funding::Funding<'_, E>,
+    multiply: impl FnOnce(i64, i64) -> i128,
 ) -> Result<Integer, crate::scalar_funding::Failure<E>> {
     let bits = match operation {
         IntegerArithmetic::Add(left, right)
@@ -322,11 +357,25 @@ pub(crate) fn integer_arithmetic<E>(
         IntegerArithmetic::Add(left, right) => funding.add(left, right)?,
         IntegerArithmetic::Subtract(left, right) => funding.subtract(left, right)?,
         IntegerArithmetic::Negate(operand) => funding.subtract(&Integer::zero(), operand)?,
-        IntegerArithmetic::Multiply(left, right) => funding.multiply(left, right)?,
+        IntegerArithmetic::Multiply(left, right) => funding.multiply_with(left, right, multiply)?,
     };
     bounds.check(LimitKind::IntegerBits, result.magnitude_bits())?;
     if let Some(bound) = bound {
-        if !bound.contains_funded(&result, funding)? {
+        let inside = if matches!(operation, IntegerArithmetic::Multiply(..)) {
+            match (
+                result.native(),
+                bound.lower().native(),
+                bound.upper().native(),
+            ) {
+                (Some(value), Some(lower), Some(upper)) => {
+                    crate::native_integer::i128_interval_contains(value, lower, upper)
+                }
+                _ => bound.contains_funded(&result, funding)?,
+            }
+        } else {
+            bound.contains_funded(&result, funding)?
+        };
+        if !inside {
             let target = bound.copy_funded(funding)?;
             let target = funding.boxed(target)?;
             return Err(Stop::Semantic(crate::SemanticStop::Refused(
