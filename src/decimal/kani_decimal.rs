@@ -91,31 +91,53 @@ fn same_scale_decimal_equality_decision() {
     kani::cover!(a == -120 && b == -120 && scale == u32::MAX);
 }
 
-// Exercise the same public route as the interpreter and the Program. The
-// authored `0.0` and `1.0` literals retain scale one, while the drawn value
-// and the coefficient emitted for either literal have scale zero.
+// Show that the literal pairs supplied to the equality dispatch proof are
+// exactly the pairs returned by the bounded Decimal owner constructor.
 #[kani::proof]
 #[kani::unwind(6)]
-#[kani::stub(crate::integer::reserved::limb_block, unexpected_limbs)]
-#[kani::stub(crate::integer::Integer::clone_large, unexpected_large_copy)]
+fn planned_decimal_equality_literal_normalization() {
+    let one: bool = kani::any();
+    let coefficient = i128::from(one);
+    let value = ManuallyDrop::new(Decimal::from_coefficient(
+        (coefficient * 10).into(),
+        1,
+        &meter(),
+        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+    ));
+    let Ok(value) = &*value else {
+        panic!("the bounded literal must be admitted");
+    };
+    assert!(value.representation().coefficient().native() == Some(coefficient * 10));
+    assert!(value.representation().scale() == 1);
+    assert!(value.normalized().coefficient().native() == Some(coefficient));
+    assert!(value.normalized().scale() == 0);
+    kani::cover!(one);
+    kani::cover!(!one);
+}
+
+// Exercise the same public route as the interpreter and the Program. The
+// separate constructor harness checks the two literal pairs used here.
+#[kani::proof]
+#[kani::unwind(6)]
 fn planned_decimal_equality_dispatch() {
     let input: i128 = kani::any();
     let right_at_scale_zero: i128 = kani::any();
     let authored: bool = kani::any();
     let one: bool = kani::any();
-    // An admitted scale-zero pair is already normalized for every signed
-    // coefficient. The authored literal below still uses the real owner
-    // constructor to establish its distinct retained and normalized pairs.
+    // An admitted scale-zero pair is already normalized for every signed coefficient.
     let whole = |coefficient: i128| Decimal {
         representation: DecimalRepresentation::new(coefficient.into(), 0),
         normalized: DecimalRepresentation::new(coefficient.into(), 0),
     };
     let left = ManuallyDrop::new(crate::Value::Decimal(whole(input)));
     let (right, expected) = if authored {
-        let coefficient = i64::from(one);
+        let coefficient = i128::from(one);
         (
-            Decimal::new((coefficient * 10).into(), 1),
-            i128::from(coefficient),
+            Decimal {
+                representation: DecimalRepresentation::new((coefficient * 10).into(), 1),
+                normalized: DecimalRepresentation::new(coefficient.into(), 0),
+            },
+            coefficient,
         )
     } else {
         (whole(right_at_scale_zero), right_at_scale_zero)

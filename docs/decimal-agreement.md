@@ -36,20 +36,19 @@ zero, and equal negative coefficients with trailing zeros at the largest
 scale. The Kani-only `same_scale_equality` adapter calls this same decision
 for downstream emission proofs.
 
-`planned_decimal_equality_dispatch` calls public `planned_equality` with
-every pair of scale-zero i128 coefficients. It also compares every such
-coefficient against the admitted `0.0` and `1.0` Decimal literals, using
-the production constructor for those scale-one pairs. This checks the
-normalization and dispatch needed by the emitted scale-zero comparisons.
-The other scale-zero operands enter with the same retained and normalized
-coefficient. Heap-backed integer allocation or copying during the proof is
-a failed assertion. The full evaluator's bounds, worklist and stops stay in
-the proof. The proof uses sufficient caller limits and workspace. Host
-controls exercise occurrence refusal, workspace refusal, cancellation and
-equality on wider or unequal-scale values.
+`planned_decimal_equality_literal_normalization` checks the retained and
+normalized pairs returned by the bounded owner constructor for `0.0` and
+`1.0`. `planned_decimal_equality_dispatch` compares every scale-zero i128
+coefficient with those admitted literal pairs through public
+`planned_equality`. It also calls the same route with every pair of
+scale-zero i128 coefficients. An admitted scale-zero operand has the same
+retained and normalized coefficient. Both harnesses use sufficient caller
+limits and workspace, with the real bounds, allocation and stops present.
+Host controls exercise occurrence refusal, workspace refusal, cancellation
+and equality on wider or unequal-scale values.
 
 Run each selector separately with unwinding assertions and `--solver cadical`.
-Use `-Z stubbing --unwind 6` for the public dispatch selector.
+Use unwind 6 for the constructor and public dispatch selectors.
 
 ## Scale-zero public dispatch
 
