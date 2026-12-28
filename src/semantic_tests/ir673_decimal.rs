@@ -5,9 +5,10 @@ use std::cmp::Ordering;
 use std::prelude::v1::*;
 
 use filament_exact::{
-    evaluate_decimal, order_numbers, Bounds, Decimal, DecimalOperation, DecimalType, InexactTarget,
-    Integer, LimitKind, OrderedOperands, OrderingOperator, Outcome, Refusal, RoundingMode,
-    ValueLimits,
+    evaluate_decimal, order_numbers, planned_equality, Bounds, Cancel, CancelCause, Decimal,
+    DecimalOperation, DecimalType, InexactTarget, Integer, LimitKind, Needed, OrderedOperands,
+    OrderingOperator, Outcome, PhysicalStop, Refusal, RoundingMode, Stop, StorageBudget,
+    StorageClass, Value, ValueLimits,
 };
 
 fn limits() -> ValueLimits {
@@ -59,6 +60,83 @@ fn normalized_equal_decimals_keep_distinct_retained_representations() {
         ),
         (&Integer::from(11_i64), 1)
     );
+}
+
+/// Trace: FR-418-AC-1, FR-418-AC-9
+#[test]
+fn planned_decimal_equality_preserves_retained_and_normalized_answers() {
+    let bounds = Bounds::new(limits(), Cancel::new());
+    let workspace = StorageBudget::new(StorageClass::Workspace, 1 << 30);
+    let compare = |(left, ls), (right, rs)| {
+        planned_equality(
+            &Value::Decimal(Decimal::new(left, ls)),
+            &Value::Decimal(Decimal::new(right, rs)),
+            &bounds,
+            &workspace,
+        )
+        .completed()
+    };
+    for (left, right, scale) in [
+        (i128::MIN, i128::MIN, 0),
+        (i128::MAX, i128::MAX, 2),
+        (i128::MIN, i128::MAX, 2),
+        (0, 0, u32::MAX),
+        (-120, -120, 3),
+        (120, -120, 3),
+    ] {
+        assert_eq!(
+            compare((left.into(), scale), (right.into(), scale)),
+            Some(left == right)
+        );
+    }
+    for (left, right, equal) in [(0_i64, 0_i64, true), (1, 10, true), (0, 10, false)] {
+        assert_eq!(compare((left.into(), 0), (right.into(), 1)), Some(equal));
+    }
+    let wide = || "1701411834604692317316873037158841057280".parse().unwrap();
+    let reduced = || "170141183460469231731687303715884105728".parse().unwrap();
+    assert_eq!(compare((wide(), 1), (wide(), 1)), Some(true));
+    assert_eq!(compare((wide(), 1), (reduced(), 0)), Some(true));
+    assert_eq!(compare((wide(), 2), (reduced(), 0)), Some(false));
+    assert_eq!(workspace.live(), 0);
+}
+
+/// Trace: FR-418-AC-2, FR-418-AC-22
+#[test]
+fn planned_decimal_equality_preserves_admission_and_cancellation() {
+    let value = Value::Decimal(decimal(120, 2));
+    let workspace = StorageBudget::new(StorageClass::Workspace, 1 << 30);
+    let short = Bounds::new(
+        ValueLimits {
+            value_occurrences: 0,
+            ..limits()
+        },
+        Cancel::new(),
+    );
+    assert!(matches!(
+        planned_equality(&value, &value, &short, &workspace),
+        Outcome::Stopped(Stop::ValueLimit {
+            limit: LimitKind::ValueOccurrences,
+            bound: 0,
+            needed: Needed::Exact(1),
+        })
+    ));
+    let cancel = Cancel::new();
+    cancel.cancel(CancelCause::Requested);
+    let cancelled = Bounds::new(limits(), cancel);
+    assert_eq!(
+        planned_equality(&value, &value, &cancelled, &workspace).into_stop(),
+        Err(Stop::Cancelled {
+            cause: CancelCause::Requested,
+        })
+    );
+    let bounds = Bounds::new(limits(), Cancel::new());
+    let no_workspace = StorageBudget::new(StorageClass::Workspace, 0);
+    assert!(matches!(
+        planned_equality(&value, &value, &bounds, &no_workspace),
+        Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+    ));
+    assert_eq!(no_workspace.live(), 0);
+    assert_eq!(workspace.live(), 0);
 }
 
 /// Trace: TC-913, FR-365-AC-1

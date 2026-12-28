@@ -30,6 +30,14 @@ pub fn in_range(c: &Integer, lo: &Integer, hi: &Integer) -> bool {
     permitting(|f| fixed_range(c, lo, hi, f))
 }
 
+/// The production equality decision for two admitted inline Decimal coefficients at one scale.
+pub fn same_scale_equality(left: i128, right: i128, scale: u32) -> bool {
+    let left = ManuallyDrop::new(DecimalRepresentation::new(left.into(), scale));
+    let right = ManuallyDrop::new(DecimalRepresentation::new(right.into(), scale));
+    left.same_scale_inline_equality(&right)
+        .expect("both coefficients are inline and have the same scale")
+}
+
 #[kani::proof]
 fn add_decision() {
     let a: i64 = kani::any();
@@ -66,6 +74,59 @@ fn compare_decision() {
     kani::cover!(a < b);
     kani::cover!(a == b);
     kani::cover!(a > b);
+}
+
+// Equal retained scales denote the same denominator, so the reference uses
+// signed coefficient order without generating a power of ten.
+#[kani::proof]
+fn same_scale_decimal_equality_decision() {
+    let a: i128 = kani::any();
+    let b: i128 = kani::any();
+    let scale: u32 = kani::any();
+    assert!(same_scale_equality(a, b, scale) == a.cmp(&b).is_eq());
+    kani::cover!(a == i128::MIN && b == i128::MIN);
+    kani::cover!(a == i128::MAX && b == i128::MAX);
+    kani::cover!(a == i128::MIN && b == i128::MAX);
+    kani::cover!(a == 0 && b == 0);
+    kani::cover!(a == -120 && b == -120 && scale == u32::MAX);
+}
+
+// Exercise the same public route as the interpreter and the Program. The
+// authored `0.0` and `1.0` literals retain scale one, while the drawn value
+// and the coefficient emitted for either literal have scale zero.
+#[kani::proof]
+#[kani::unwind(10)]
+fn planned_decimal_equality_dispatch() {
+    let input: i128 = kani::any();
+    let right_at_scale_zero: i128 = kani::any();
+    let authored: bool = kani::any();
+    let one: bool = kani::any();
+    let left = ManuallyDrop::new(crate::Value::Decimal(Decimal::new(input.into(), 0)));
+    let (right, expected) = if authored {
+        let coefficient = i64::from(one);
+        (
+            Decimal::new((coefficient * 10).into(), 1),
+            i128::from(coefficient),
+        )
+    } else {
+        (
+            Decimal::new(right_at_scale_zero.into(), 0),
+            right_at_scale_zero,
+        )
+    };
+    let right = ManuallyDrop::new(crate::Value::Decimal(right));
+    let result = ManuallyDrop::new(crate::planned_equality(
+        &left,
+        &right,
+        &meter(),
+        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+    ));
+    assert!(matches!(&*result, Outcome::Completed(equal) if *equal == (input == expected)));
+    kani::cover!(authored && !one && input == 0);
+    kani::cover!(authored && one && input == 1);
+    kani::cover!(authored && one && input == 0);
+    kani::cover!(!authored && input == i128::MIN && expected == i128::MIN);
+    kani::cover!(!authored && input == i128::MAX && expected == i128::MIN);
 }
 
 #[kani::proof]
