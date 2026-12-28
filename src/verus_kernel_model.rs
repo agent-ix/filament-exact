@@ -99,14 +99,12 @@ pub assume_specification<T>[ once_cell::race::OnceBox::<T>::get ](
 pub assume_specification[ num_bigint::BigInt::bits ](value: &num_bigint::BigInt) -> u64;
 
 /// Stable element size for the exact Rust type on this target.
-pub closed spec fn element_bytes<T>() -> usize;
-
-pub assume_specification<T>[ core::mem::size_of::<T> ]() -> (bytes: usize)
-    ensures bytes == element_bytes::<T>(),
-;
+pub open spec fn element_bytes<T>() -> usize {
+    vstd::layout::size_of_as_usize::<T>()
+}
 
 /// `Vec::capacity` observes the allocation, which is outside the element view.
-pub closed spec fn vec_capacity<T, A: core::alloc::Allocator>(value: &alloc::vec::Vec<T, A>) -> usize;
+pub uninterp spec fn vec_capacity<T, A: core::alloc::Allocator>(value: &alloc::vec::Vec<T, A>) -> usize;
 
 pub assume_specification<T, A: core::alloc::Allocator>[ alloc::vec::Vec::<T, A>::capacity ](
     value: &alloc::vec::Vec<T, A>,

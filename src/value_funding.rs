@@ -43,6 +43,27 @@ impl<E> Funding<'_, E> {
             None => None,
         }
     }
+
+    pub(crate) closed spec fn has_storage(&self) -> bool {
+        self.storage.is_some()
+    }
+}
+
+impl<T> Worklist<T> {
+    pub(crate) closed spec fn entries_view(&self) -> Seq<T> {
+        self.entries@
+    }
+
+    pub(crate) closed spec fn capacity_view(&self) -> usize {
+        crate::verus_kernel_model::vec_capacity(&self.entries)
+    }
+
+    pub(crate) closed spec fn lease_bytes(&self) -> Option<u64> {
+        match &self.lease {
+            Some(lease) => Some(lease.reserved_bytes()),
+            None => None,
+        }
+    }
 }
 
 }
@@ -53,31 +74,92 @@ pub(crate) struct SortedIndices {
 }
 
 /// Iterative traversal storage with a lease covering the allocated capacity.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Worklist<T> {
     entries: Vec<T>,
     lease: Option<crate::StorageLease>,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<T> Worklist<T> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result.entries_view().len() == 0,
+        result.lease_bytes().is_none(),
+        result.capacity_view() == if crate::verus_kernel_model::element_bytes::<T>() == 0 {
+            usize::MAX
+        } else { 0 },
+    ))]
     pub(crate) fn new() -> Self {
         Self {
-            entries: Vec::new(),
+            entries: empty_worklist_entries(),
             lease: None,
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result == (self.entries_view().len() == 0)
+    ))]
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        final(self).capacity_view() == old(self).capacity_view(),
+        final(self).lease_bytes() == old(self).lease_bytes(),
+        if old(self).entries_view().len() == 0 {
+            result.is_none() && final(self).entries_view() == old(self).entries_view()
+        } else {
+            result == Some(old(self).entries_view().last())
+                && final(self).entries_view() == old(self).entries_view().drop_last()
+        },
+    ))]
     pub(crate) fn pop(&mut self) -> Option<T> {
-        self.entries.pop()
+        pop_worklist_entry(&mut self.entries)
     }
+}
 
+impl<T> Worklist<T> {
     #[cfg(feature = "json-object")]
     pub(crate) fn into_parts(self) -> (Vec<T>, Option<crate::StorageLease>) {
         (self.entries, self.lease)
     }
+}
+
+// The Vec allocation and capacity are owned by the standard library.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result@.len() == 0,
+    crate::verus_kernel_model::vec_capacity(&result)
+        == if crate::verus_kernel_model::element_bytes::<T>() == 0 { usize::MAX } else { 0 },
+))]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+fn empty_worklist_entries<T>() -> Vec<T> {
+    Vec::new()
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    crate::verus_kernel_model::vec_capacity(final(entries))
+        == crate::verus_kernel_model::vec_capacity(old(entries)),
+    if old(entries)@.len() == 0 {
+        result.is_none() && final(entries)@ == old(entries)@
+    } else {
+        result == Some(old(entries)@.last()) && final(entries)@ == old(entries)@.drop_last()
+    },
+))]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+fn pop_worklist_entry<T>(entries: &mut Vec<T>) -> Option<T> {
+    entries.pop()
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires old(entries)@.len() < crate::verus_kernel_model::vec_capacity(old(entries)),
+    ensures
+        final(entries)@ == old(entries)@.push(entry),
+        crate::verus_kernel_model::vec_capacity(final(entries))
+            == crate::verus_kernel_model::vec_capacity(old(entries)),
+))]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+fn append_worklist_entry<T>(entries: &mut Vec<T>, entry: T) {
+    entries.push(entry);
 }
 
 impl<T> core::ops::Deref for Worklist<T> {
@@ -123,32 +205,43 @@ impl<'a, E> Funding<'a, E> {
         })
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        match result {
+            Ok(Some(lease)) => self.has_storage()
+                && lease.reserved_bytes() as int == count as int * bytes_per_item as int,
+            Ok(None) => !self.has_storage(),
+            Err(IdentityCopyError::Storage(_) | IdentityCopyError::Capacity { .. }) => true,
+            Err(_) => false,
+        },
+    ))]
     pub(crate) fn workspace(
         &self,
         count: usize,
         bytes_per_item: usize,
     ) -> Result<Option<crate::StorageLease>, OperationError<E>> {
-        let bytes = count
-            .checked_mul(bytes_per_item)
-            .ok_or(IdentityCopyError::Capacity {
+        let Some(bytes) = count.checked_mul(bytes_per_item) else {
+            return Err(IdentityCopyError::Capacity {
                 requested: usize::MAX,
-            })?;
+            });
+        };
         if bytes > isize::MAX as usize {
             return Err(IdentityCopyError::Capacity { requested: bytes });
         }
         let Some(storage) = &self.storage else {
             return Ok(None);
         };
-        let bytes =
-            u64::try_from(bytes).map_err(|_| IdentityCopyError::Capacity { requested: bytes })?;
-        storage.reserve(bytes).map(Some).map_err(|stop| match stop {
-            crate::Stop::Physical(cause) => IdentityCopyError::Storage(cause),
-            crate::Stop::ValueLimit { .. }
-            | crate::Stop::Cancelled { .. }
-            | crate::Stop::Semantic(_) => {
+        if bytes as u128 > u64::MAX as u128 {
+            return Err(IdentityCopyError::Capacity { requested: bytes });
+        }
+        match storage.reserve(bytes as u64) {
+            Ok(lease) => Ok(Some(lease)),
+            Err(crate::Stop::Physical(cause)) => Err(IdentityCopyError::Storage(cause)),
+            Err(crate::Stop::ValueLimit { .. }
+                | crate::Stop::Cancelled { .. }
+                | crate::Stop::Semantic(_)) => {
                 unreachable!("storage budget returns only a physical stop")
             }
-        })
+        }
     }
 
     pub(crate) fn grow_workspace(
