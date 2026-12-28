@@ -211,11 +211,13 @@ fn copy_source_tree(source: &Path, copy: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The public result and normalized-scale branch both have verifier obligations.
+/// The public settlement and normalized-scale branch have verifier obligations.
 #[trace("FR-418-AC-9")]
 #[test]
 #[ignore = "requires installed Verus in the bounded maintainer job"]
 fn verus_rejects_invalid_public_decimal_equality() {
+    const SETTLEMENT: &str =
+        "crate::scalar_funding::finish_bounded_outcome(crate::scalar_funding::finish(decision))";
     let production = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     for (name, module, function, source_file, original, replacement) in [
         (
@@ -223,10 +225,21 @@ fn verus_rejects_invalid_public_decimal_equality() {
             "equality",
             "planned_equality",
             "equality.rs",
-            "planned_decimal_equality(left, right, left_decimal, right_decimal, bounds, storage)",
-            "match planned_decimal_equality(left, right, left_decimal, right_decimal, bounds, storage) {
+            SETTLEMENT,
+            "match crate::scalar_funding::finish_bounded_outcome(crate::scalar_funding::finish(decision)) {
                 Outcome::Completed(equal) => Outcome::Completed(!equal),
                 Outcome::Stopped(stop) => Outcome::Stopped(stop),
+            }",
+        ),
+        (
+            "always-stopped",
+            "equality",
+            "planned_equality",
+            "equality.rs",
+            SETTLEMENT,
+            "{
+                let _ = decision;
+                Outcome::Stopped(Stop::Cancelled { cause: crate::CancelCause::Requested })
             }",
         ),
         (

@@ -101,7 +101,21 @@ verus! {
 pub closed spec fn planned_equality_agrees(left: &Value, right: &Value, result: Outcome<bool>) -> bool {
     match (left.decimal_view(), right.decimal_view(), result) {
         (Some(left), Some(right), Outcome::Completed(equal)) => left.coefficient_equality_agrees(&right, equal),
+        (Some(_), Some(_), Outcome::Stopped(stop)) => stop is ValueLimit || stop is Cancelled || stop is Physical,
         _ => true,
+    }
+}
+
+/// Settle the actual successful or first failed step, including the Stop data.
+spec fn settles_decimal_decision(
+    decision: Result<bool, Failure<core::convert::Infallible>>,
+    result: Outcome<bool>,
+) -> bool {
+    match decision {
+        Ok(equal) => result == Outcome::Completed(equal),
+        Err(Failure::Semantic(stop)) => result == Outcome::Stopped(stop),
+        Err(Failure::Funding(error)) => result matches Outcome::Stopped(stop)
+            && crate::scalar_funding::funding_stop_projection(error) == Ok(stop),
     }
 }
 
@@ -116,7 +130,22 @@ pub fn planned_equality(
     storage: &crate::StorageBudget,
 ) -> Outcome<bool> {
     if let (Some(left_decimal), Some(right_decimal)) = (left.as_decimal(), right.as_decimal()) {
-        planned_decimal_equality(left, right, left_decimal, right_decimal, bounds, storage)
+        let mut funding = crate::value_funding::bounded_funding(bounds, storage);
+        let decision = planned_decimal_equality_funded(
+            left,
+            right,
+            left_decimal,
+            right_decimal,
+            bounds,
+            &mut funding,
+        );
+        #[cfg(verus_keep_ghost)]
+        proof_decl! { let ghost observed = decision; }
+        let outcome =
+            crate::scalar_funding::finish_bounded_outcome(crate::scalar_funding::finish(decision));
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(settles_decimal_decision(observed, outcome)); }
+        outcome
     } else {
         planned_equality_other(left, right, bounds, storage)
     }
@@ -138,31 +167,8 @@ fn planned_equality_other(
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     requires left.decimal_view() == Some(*left_decimal), right.decimal_view() == Some(*right_decimal),
-    ensures planned_equality_agrees(left, right, result),
-))]
-fn planned_decimal_equality(
-    left: &Value,
-    right: &Value,
-    left_decimal: &crate::Decimal,
-    right_decimal: &crate::Decimal,
-    bounds: &Bounds,
-    storage: &crate::StorageBudget,
-) -> Outcome<bool> {
-    let mut funding = crate::value_funding::bounded_funding(bounds, storage);
-    let decision = planned_decimal_equality_funded(
-        left,
-        right,
-        left_decimal,
-        right_decimal,
-        bounds,
-        &mut funding,
-    );
-    crate::scalar_funding::finish_bounded_outcome(crate::scalar_funding::finish(decision))
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(result =>
-    requires left.decimal_view() == Some(*left_decimal), right.decimal_view() == Some(*right_decimal),
     ensures result matches Ok(equal) ==> left_decimal.coefficient_equality_agrees(right_decimal, equal),
+        result matches Err(Failure::Semantic(stop)) ==> stop is Cancelled || stop is ValueLimit,
 ))]
 fn planned_decimal_equality_funded<E>(
     left: &Value,
@@ -217,6 +223,7 @@ fn planned_equality_funded<E>(
         bounds.check_projection(LimitKind::ValueOccurrences, crate::Needed::Exact(1)) == Ok(())
         && final(funding).cancel_scope() == Some(bounds.cancel_scope_identity())
     ),
+        result matches Err(Failure::Semantic(stop)) ==> stop is Cancelled || stop is ValueLimit,
 ))]
 fn admit_operands_funded<E>(
     left: &Value,
@@ -242,6 +249,7 @@ fn admit_operands_funded<E>(
         bounds.check_projection(LimitKind::ValueOccurrences, crate::Needed::Exact(1)) == Ok(())
         && final(funding).cancel_scope() == Some(bounds.cancel_scope_identity())
     ),
+        result matches Err(Failure::Semantic(stop)) ==> stop is Cancelled || stop is ValueLimit,
 ))]
 fn admit_plan_form_funded<E>(
     left_occ: &Integer,
@@ -294,6 +302,7 @@ struct ChargedPair<'a> {
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-22")]
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result matches Err(Failure::Semantic(stop)) ==> stop is Cancelled || stop is ValueLimit,
     result matches Ok(charged) ==> (
         charged.pending.entries_view() == seq![Pair::Values(left, right, relation)]
         && charged.pending.lease_bytes().is_some() == charged._right_payload.is_some()

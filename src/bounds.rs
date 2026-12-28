@@ -444,7 +444,8 @@ impl Bounds {
         result is Ok ==> requests.check_at(self, 7) == Ok(()),
         match result {
             Ok(()) => requests.admission_result(self, Ok(())),
-            Err(crate::scalar_funding::Failure::Semantic(stop)) => requests.admission_result(self, Err(stop)),
+            Err(crate::scalar_funding::Failure::Semantic(stop)) => requests.admission_result(self, Err(stop))
+                && (stop is Cancelled || stop is ValueLimit),
             Err(crate::scalar_funding::Failure::Funding(_)) => false,
         },
     ))]
@@ -497,11 +498,11 @@ impl SizeChecks {
     pub(crate) closed spec fn admission_result(&self, bounds: &Bounds, result: Result<(), Stop>) -> bool {
         match result {
             Ok(()) => self.passed_prefix(bounds, 8),
-            Err(stop) => stop is Cancelled || exists|index: nat| {
+            Err(stop) => stop is Cancelled || (stop is ValueLimit && exists|index: nat| {
                 &&& index < 8
                 &&& self.passed_prefix(bounds, index)
                 &&& self.check_at(bounds, index) == Err(stop)
-            },
+            }),
         }
     }
 }

@@ -39,19 +39,23 @@ and its first limb with both payloads and the worklist kept live.
 The Decimal Verus layer establishes the coefficient theorem from canonical
 normalization and the completed funded leaf result. A shared retained
 scale yields equality of retained coefficients. A scale-zero draw can also
-compare against an owner-borrowed canonical literal at scale zero. General
-Decimal construction must establish the canonical pair from the original
-coefficient and scale, using the authenticated inline copies and division
-results produced by the funded Integer owner.
+compare against an owner-borrowed canonical literal at scale zero. The public
+`Decimal::from_coefficient` contract establishes the retained and canonical
+pairs on successful construction from an inline coefficient. It uses the
+funded Integer owner's verified inline copies and division results.
 
 The completed-result contract on public `planned_equality` uses the real
 Decimal operands borrowed from the two `Value`s. Its branch calls the same
 bounded Funding initializer, operand admission, measured payload reservations,
 and worklist push used by the general route. It pops the charged root between
 the original traversal polls and invokes the funded Decimal leaf. The real
-scalar outcome projection retains typed failures from those actions. A
-completed result depends on successful real reservations, allocations, and
-cancellation observations throughout the call.
+scalar outcome projection proves that the public result is exactly the
+executed decision, including the first typed failure and its data. The
+verification gate replaces this settlement with a fixed cancellation and
+requires the proof to reject it. A completed result depends on successful
+real reservations, allocations, and cancellation observations throughout the
+call. These effects can fail even when the caller's initial limits allow
+the operands.
 
 ## Scale-zero public dispatch
 
