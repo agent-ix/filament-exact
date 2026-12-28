@@ -202,14 +202,6 @@ impl<'a, E> Funding<'a, E> {
         self.poll()
     }
 
-    pub(crate) fn initialize_integer(
-        &mut self,
-        previous_limbs32: usize,
-        initialized_limbs32: usize,
-    ) -> Result<(), OperationError<E>> {
-        self.poll()
-    }
-
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn absolute(
         &mut self,
@@ -449,6 +441,20 @@ impl<'a, E> Funding<'a, E> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<E> Funding<'_, E> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        match result {
+            Ok(()) | Err(IdentityCopyError::Cancelled(_)) => true,
+            _ => false,
+        }
+    ))]
+    pub(crate) fn initialize_integer(
+        &mut self,
+        previous_limbs32: usize,
+        initialized_limbs32: usize,
+    ) -> Result<(), OperationError<E>> {
+        self.poll()
+    }
+
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         match result {
@@ -613,17 +619,30 @@ impl<'a, E> Funding<'a, E> {
         }
         Ok(())
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<E> Funding<'_, E> {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result matches Ok(integer) ==> integer.inline_view() == Some(value as i128)
+    ))]
     pub(crate) fn integer_units(
         &mut self,
         value: u64,
     ) -> Result<crate::Integer, OperationError<E>> {
-        self.poll()?;
-        self.initialize_integer(0, (64 - value.leading_zeros()).max(1).div_ceil(32) as usize)?;
-        Ok(crate::Integer::from(value))
+        if let Err(error) = self.poll() {
+            return Err(error);
+        }
+        let limbs = if value <= u32::MAX as u64 { 1 } else { 2 };
+        if let Err(error) = self.initialize_integer(0, limbs) {
+            return Err(error);
+        }
+        Ok(crate::Integer::small128(value as i128))
     }
+}
 
+impl<'a, E> Funding<'a, E> {
     #[implements("FR-418-AC-2", "FR-418-AC-6", "FR-418-AC-31")]
     pub(crate) fn bytes(
         &mut self,

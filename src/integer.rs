@@ -439,7 +439,7 @@ impl Integer {
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         result.inline_view() == Some(value)
     ))]
-    fn small128(value: i128) -> Self {
+    pub(crate) fn small128(value: i128) -> Self {
         Self(IntegerRepr::Small128 {
             value,
             cache: once_cell::race::OnceBox::new(),
