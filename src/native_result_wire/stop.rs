@@ -2,15 +2,15 @@
 //! Native kernel stop detail omitted from the portable FR-286 record.
 
 use crate::{
-    node_wire::NodeWireError, CancelCause, Component, ConstructionCause, ConstructionRefusal,
-    EffectiveId, InvalidNodeKey, JsonObjectError, LimitKind, MemberId, MemberOwner,
-    NativeEnumRefusal, NativeTextRefusal, Needed, OriginalDeclarationKey, PhysicalStop,
-    SemanticStop, Stop, StorageClass, TextNotAdmittedCause, Undefined,
+    CancelCause, Component, ConstructionCause, ConstructionRefusal, EffectiveId, InvalidNodeKey,
+    JsonObjectError, LimitKind, MemberId, MemberOwner, NativeEnumRefusal, NativeTextRefusal,
+    Needed, OriginalDeclarationKey, PhysicalStop, SemanticStop, Stop, StorageClass,
+    TextNotAdmittedCause, Undefined, node_wire::NodeWireError,
 };
 
 use super::{
-    codec, Count, Input, List, NativeResultWireError::Invalid, Output, Resources, Result, Text,
-    Wire,
+    Count, Input, List, NativeResultWireError::Invalid, Output, Resources, Result, Text, Wire,
+    codec,
 };
 
 // Closed native unit vocabularies with one exhaustive mapping in both directions.
@@ -38,8 +38,49 @@ pub use refusal::{decode_checked_invariant_cause, encode_checked_invariant_cause
 
 unit_wire!(CancelWire, CancelCause; Requested, Deadline);
 unit_wire!(StorageClassWire, StorageClass; Workspace, Builder, Pending, Retained, Cache);
-unit_wire!(UndefinedWire, Undefined; DivisionByZero, IeeeNotFinite, EmptyReduction, NoneValue,
-    NoElement, SumOutOfDomain, MalformedNumber);
+wire_enum! {
+    enum UndefinedWire {
+        DivisionByZero,
+        IeeeNotFinite,
+        EmptyReduction,
+        NoneValue,
+        NoElement,
+        SumOutOfDomain,
+        MalformedNumber { scalar_index: Count },
+    }
+}
+
+impl From<Undefined> for UndefinedWire {
+    fn from(cause: Undefined) -> Self {
+        match cause {
+            Undefined::DivisionByZero => Self::DivisionByZero,
+            Undefined::IeeeNotFinite => Self::IeeeNotFinite,
+            Undefined::EmptyReduction => Self::EmptyReduction,
+            Undefined::NoneValue => Self::NoneValue,
+            Undefined::NoElement => Self::NoElement,
+            Undefined::SumOutOfDomain => Self::SumOutOfDomain,
+            Undefined::MalformedNumber { scalar_index } => Self::MalformedNumber {
+                scalar_index: Count(scalar_index),
+            },
+        }
+    }
+}
+
+impl From<UndefinedWire> for Undefined {
+    fn from(cause: UndefinedWire) -> Self {
+        match cause {
+            UndefinedWire::DivisionByZero => Self::DivisionByZero,
+            UndefinedWire::IeeeNotFinite => Self::IeeeNotFinite,
+            UndefinedWire::EmptyReduction => Self::EmptyReduction,
+            UndefinedWire::NoneValue => Self::NoneValue,
+            UndefinedWire::NoElement => Self::NoElement,
+            UndefinedWire::SumOutOfDomain => Self::SumOutOfDomain,
+            UndefinedWire::MalformedNumber { scalar_index } => Self::MalformedNumber {
+                scalar_index: scalar_index.0,
+            },
+        }
+    }
+}
 unit_wire!(EnumWire, NativeEnumRefusal; IndexOutOfRange, MemberNotInShape);
 unit_wire!(TextCauseWire, TextNotAdmittedCause; RetainedNotNormalForm, LengthOutOfDomain);
 unit_wire!(JsonErrorWire, JsonObjectError; InvalidJson, Allocation);

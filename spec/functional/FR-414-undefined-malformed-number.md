@@ -13,24 +13,24 @@ relationships:
 
 ## Description
 
-The `filament-exact` kernel SHALL provide `Undefined::MalformedNumber`, the exact carrier of the FSpec undefined reason `malformed-number`: a text-to-number `convert<T>(e)` whose operand is not a number in the production of `T`'s kind, the empty text included (FSpec FR-478 "Number grammar"). It is the value an evaluator returns as `Outcome::Undefined(Undefined::MalformedNumber)` for such a conversion, so the reason has one typed spelling from the evaluator to FSL's outcome writer.
+The `filament-exact` kernel SHALL provide `Undefined::MalformedNumber { scalar_index }`, the exact carrier of the FSpec undefined reason `malformed-number`. It carries the zero-based scalar index in the spelling scanned by a text-to-number conversion whose operand fails the production of its target (FSpec FR-478).
 
 ## Use case
 
-A model holds an amount typed into a form field as text, and a claim converts it with `convert<Int[0, 99]>(t)`. The field holds `abc`. After the operand and normalization charges the evaluator returns `Outcome::Undefined(Undefined::MalformedNumber)` located at the `convert` node, and FSL writes the outcome as `undefined` with reason `malformed-number`.
+A claim converts a text field with `convert<Int[0, 99]>(t)`. The field holds `abc`. The evaluator returns `Undefined::MalformedNumber { scalar_index: 0 }` at the `convert` node.
 
 ## Inputs
 
-- None. `MalformedNumber` is a unit variant.
+- The scanner's reached scalar index as a `u64`.
 
 ## Outputs
 
-- `Undefined::MalformedNumber`, carried by `Outcome::Undefined` and `Stop::Undefined`.
+- `Undefined::MalformedNumber { scalar_index }` carried by the existing semantic stop.
 
 ## Behavior
 
-1. **Spelling.** `MalformedNumber` SHALL be a unit variant of the public `Undefined` enum, beside `DivisionByZero`, `IeeeNotFinite`, `EmptyReduction`, `NoneValue`, `NoElement` and `SumOutOfDomain`, and distinct from each of them under `PartialEq` and `Hash`. Its doc comment names the FSpec reason `malformed-number` and states that it is the outcome of a text-to-number conversion whose text is not a number for its target.
-2. **Mapping.** `MalformedNumber` corresponds one to one to the FSpec native-diagnostics undefined reason `malformed-number`: every outcome carrying `MalformedNumber` is written `malformed-number`, and `malformed-number` is read back as `MalformedNumber` and as no other variant. It is the one variant for every target kind (integer, decimal, rational, IEEE and quantity) and every way a text fails its production, because FSpec gives them one reason; the kernel adds no per-target or per-defect variant and no payload, so the outcome never carries the operand text. The kernel holds no string spelling of any `Undefined` variant; the reason's spelling `malformed-number` is FSpec's, and FSL's outcome writer applies it.
+1. **Spelling.** `MalformedNumber` SHALL be a public `Undefined` variant with one required `u64` field, `scalar_index`. The index participates in equality and hashing.
+2. **Mapping.** The existing native result leaf SHALL carry the scalar index and refuse a malformed-number variant missing it. FSL maps the typed stop to the reason `malformed-number` with index detail under FR-478. The variant is shared across the twelve conversions and carries no operand text.
 3. **Where it is produced.** An evaluator produces it at a `filament.op.text.*` or `filament.op.string.*` conversion node, after the operand charges and any normalization charges and before any target-step charge, with no value (FSpec FR-478 "Accounting"). A text that is a number but lies outside `T` is a refusal, never `MalformedNumber`.
 4. **Kind of outcome.** `MalformedNumber` is an undefined outcome. It is never a refusal, an incomplete record or a `CheckedInvariantCause`, and it carries no caller cause (FR-090).
 
@@ -38,9 +38,9 @@ A model holds an amount typed into a form field as text, and a claim converts it
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-414-AC-1 | Undefined::MalformedNumber is a public unit variant distinct from DivisionByZero, IeeeNotFinite, EmptyReduction, NoneValue, NoElement and SumOutOfDomain. Its clone equals it and the typed undefined stop has no completed value. | Test (TC-962) |
-| FR-414-AC-2 | Inspection of the crate shows that the variant carries no field and that its doc comment names the FSpec reason `malformed-number` and the text-to-number condition. | Inspection (TC-962) |
-| FR-414-AC-3 | Inspection of the crate shows no string spelling of `Undefined::MalformedNumber` and no second `Undefined` variant for a text that is not a number, so every target kind and every grammar defect share the one variant. | Inspection (TC-962) |
+| FR-414-AC-1 | The typed undefined stop carries its scalar index and has no completed value. A clone preserves the index. The existing native result leaf round-trips the stop and refuses a leaf missing the index. | Test (TC-962) |
+| FR-414-AC-2 | The public variant requires a single `u64` scalar index and its doc comment describes the text-to-number condition and scanner coordinate. | Inspection (TC-962) |
+| FR-414-AC-3 | Every malformed text-to-number conversion uses the same `Undefined` variant. | Inspection (TC-962) |
 
 ## Status
 

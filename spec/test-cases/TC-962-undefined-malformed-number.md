@@ -15,7 +15,7 @@ Verify the surviving criteria of [FR-414](../functional/FR-414-undefined-malform
 
 ## Test Procedure
 
-- FR-414-AC-1. Undefined::MalformedNumber is a public unit variant distinct from DivisionByZero, IeeeNotFinite, EmptyReduction, NoneValue, NoElement and SumOutOfDomain. Its clone equals it and the typed undefined stop has no completed value.
+- FR-414-AC-1. Construct `Undefined::MalformedNumber { scalar_index: 2 }`. Its clone preserves the index and the typed stop has no completed value. Round-trip it through the existing native result leaf, then remove the index and require the reader to refuse the leaf.
 
 ## Expected Results
 
