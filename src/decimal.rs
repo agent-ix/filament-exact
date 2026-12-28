@@ -406,6 +406,7 @@ impl Decimal {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Decimal {
     #[implements("FR-379-AC-8")]
     pub(crate) fn retained_bytes(&self) -> usize {
@@ -414,7 +415,9 @@ impl Decimal {
             .retained_bytes()
             .saturating_add(self.normalized.coefficient.retained_bytes())
     }
+}
 
+impl Decimal {
     /// A decimal with this exact representation.
     #[implements("FR-418-AC-8")]
     pub(crate) fn new(coefficient: Integer, scale: u32) -> Self {
