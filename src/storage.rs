@@ -113,7 +113,7 @@ impl StorageLease {
         self.bytes
     }
 
-    pub(crate) closed spec fn owner_scope(&self) -> int {
+    pub closed spec fn owner_scope(&self) -> int {
         crate::verus_kernel_model::storage_identity(&self.budget)
     }
 }
