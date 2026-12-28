@@ -33,7 +33,7 @@ use crate::scalar_funding::Failure;
 use crate::value::{FieldValue, Value};
 #[cfg(any(test, kani))]
 use crate::value_funding::permitting;
-use crate::value_funding::Funding;
+use crate::value_funding::{Funding, Worklist};
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use ix_trace_rs::implements;
@@ -94,8 +94,38 @@ fn fold_equal(prefix: bool, leaf: bool) -> bool {
     prefix && leaf
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// Agreement of completed public equality for the admitted Decimal projection.
+pub closed spec fn planned_equality_agrees(left: &Value, right: &Value, result: Outcome<bool>) -> bool {
+    match (left.decimal_view(), right.decimal_view(), result) {
+        (Some(left), Some(right), Outcome::Completed(equal)) => left.coefficient_equality_agrees(&right, equal),
+        _ => true,
+    }
+}
+
+} // verus!
+
 /// Evaluate the exact equality relation with admitted operand and traversal storage.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures planned_equality_agrees(left, right, result)))]
 pub fn planned_equality(
+    left: &Value,
+    right: &Value,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+) -> Outcome<bool> {
+    if let (Some(left_decimal), Some(right_decimal)) = (left.as_decimal(), right.as_decimal()) {
+        planned_decimal_equality(left, right, left_decimal, right_decimal, bounds, storage)
+    } else {
+        planned_equality_other(left, right, bounds, storage)
+    }
+}
+
+// This branch uses the general tree traversal for the other value families.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+fn planned_equality_other(
     left: &Value,
     right: &Value,
     bounds: &Bounds,
@@ -104,6 +134,59 @@ pub fn planned_equality(
     crate::value_funding::bounded(bounds, storage, |funding| {
         crate::scalar_funding::finish(planned_equality_funded(left, right, bounds, funding))
     })
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    requires left.decimal_view() == Some(*left_decimal), right.decimal_view() == Some(*right_decimal),
+    ensures planned_equality_agrees(left, right, result),
+))]
+fn planned_decimal_equality(
+    left: &Value,
+    right: &Value,
+    left_decimal: &crate::Decimal,
+    right_decimal: &crate::Decimal,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+) -> Outcome<bool> {
+    let mut funding = crate::value_funding::bounded_funding(bounds, storage);
+    let decision = planned_decimal_equality_funded(
+        left,
+        right,
+        left_decimal,
+        right_decimal,
+        bounds,
+        &mut funding,
+    );
+    crate::scalar_funding::finish_bounded_outcome(crate::scalar_funding::finish(decision))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    requires left.decimal_view() == Some(*left_decimal), right.decimal_view() == Some(*right_decimal),
+    ensures result matches Ok(equal) ==> left_decimal.coefficient_equality_agrees(right_decimal, equal),
+))]
+fn planned_decimal_equality_funded<E>(
+    left: &Value,
+    right: &Value,
+    left_decimal: &crate::Decimal,
+    right_decimal: &crate::Decimal,
+    bounds: &Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<bool, Failure<E>> {
+    use crate::scalar_funding::preserve_funding;
+
+    admit_operands_funded(left, right, bounds, funding)?;
+    let mut charged =
+        charge_pair_funded(left, right, LeafRelation::Ordinary, Some(bounds), funding)?;
+    preserve_funding(funding.poll())?;
+    let _root = charged.pending.pop();
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(_root == Some(Pair::Values(left, right, LeafRelation::Ordinary)));
+        assert(charged.pending.entries_view().len() == 0);
+    }
+    preserve_funding(funding.poll())?;
+    let equal = preserve_funding(left_decimal.numerically_equal_funded(right_decimal, funding))?;
+    Ok(fold_equal(true, equal))
 }
 
 #[cfg(test)]
@@ -177,11 +260,69 @@ fn admit_plan_form_funded<E>(
 }
 
 /// One node of the occurrence-pair tree still to be formed.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy)]
 enum Pair<'a> {
     MapKeys(&'a Value, &'a Value, LeafRelation),
     Values(&'a Value, &'a Value, LeafRelation),
     Slots(&'a FieldValue, &'a FieldValue, LeafRelation),
+}
+
+// The empty worklist starts at zero capacity for this non-ZST layout.
+const _: () = assert!(core::mem::size_of::<Pair<'static>>() > 0);
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+// Rust's constant assertion above checks this native layout on the target.
+#[verifier::external_body]
+proof fn nonzero_pair_layout<'a>()
+    ensures crate::verus_kernel_model::element_bytes::<Pair<'a>>() > 0,
+{
+}
+
+} // verus!
+
+/// Retain the pending pair and its payloads through comparison, then release
+/// the worklist, the right payload, and the left payload in that order.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+struct ChargedPair<'a> {
+    pending: Worklist<Pair<'a>>,
+    _right_payload: Option<crate::StorageLease>,
+    _left_payload: Option<crate::StorageLease>,
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-22")]
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result matches Ok(charged) ==> (
+        charged.pending.entries_view() == seq![Pair::Values(left, right, relation)]
+        && charged.pending.lease_bytes().is_some() == charged._right_payload.is_some()
+        && if charged.pending.lease_bytes().is_some() {
+            charged.pending.lease_bytes().unwrap() as int
+                == 4 * crate::verus_kernel_model::element_bytes::<Pair<'a>>() as int
+        } else { true }
+    ),
+))]
+fn charge_pair_funded<'a, E>(
+    left: &'a Value,
+    right: &'a Value,
+    relation: LeafRelation,
+    bounds: Option<&Bounds>,
+    funding: &mut Funding<'_, E>,
+) -> Result<ChargedPair<'a>, Failure<E>> {
+    let (_, left_payload) = left.retained_bytes_funded(bounds, funding)?;
+    let (_, right_payload) = right.retained_bytes_funded(bounds, funding)?;
+    #[cfg(verus_keep_ghost)]
+    proof! { nonzero_pair_layout(); }
+    let mut pending = Worklist::new();
+    crate::scalar_funding::preserve_funding(
+        funding.push_pending(&mut pending, Pair::Values(left, right, relation)),
+    )?;
+    Ok(ChargedPair {
+        pending,
+        _right_payload: right_payload,
+        _left_payload: left_payload,
+    })
 }
 
 type MapEntryMatch<'a> = (&'a Value, &'a Value, &'a Value, &'a Value);
@@ -199,6 +340,7 @@ pub(crate) fn plan_pairs(left: &Value, right: &Value) -> Result<bool, Refusal> {
     plan_pairs_with_relation(left, right, LeafRelation::Ordinary)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy)]
 pub(crate) enum LeafRelation {
     Ordinary,
@@ -230,11 +372,9 @@ pub(crate) fn plan_pairs_funded<E>(
     bounds: Option<&Bounds>,
     funding: &mut Funding<'_, E>,
 ) -> Result<bool, Failure<E>> {
-    let (_, _left_payload) = left.retained_bytes_funded(bounds, funding)?;
-    let (_, _right_payload) = right.retained_bytes_funded(bounds, funding)?;
     let mut equal = true;
-    let mut pending = crate::value_funding::Worklist::new();
-    funding.push_pending(&mut pending, Pair::Values(left, right, relation))?;
+    let mut charged = charge_pair_funded(left, right, relation, bounds, funding)?;
+    let pending = &mut charged.pending;
     // Keep the root references available directly for the first dispatch.
     // Its funded worklist entry still accounts for exactly the same storage
     // and work as a descendant.
@@ -320,7 +460,7 @@ pub(crate) fn plan_pairs_funded<E>(
                 .is_eq(),
             (Value::Option(l), Value::Option(r)) => match (l.payload(), r.payload()) {
                 (Some(l), Some(r)) => {
-                    funding.push_pending(&mut pending, Pair::Values(l, r, relation))?;
+                    funding.push_pending(pending, Pair::Values(l, r, relation))?;
                     continue;
                 }
                 (l, r) => l.is_some() == r.is_some(),
@@ -339,7 +479,7 @@ pub(crate) fn plan_pairs_funded<E>(
             (Value::Composite(l), Value::Composite(r)) if l.slots().len() == r.slots().len() => {
                 let slots = l.slots().iter().zip(r.slots()).rev();
                 for (l, r) in slots {
-                    funding.push_pending(&mut pending, Pair::Slots(l, r, relation))?;
+                    funding.push_pending(pending, Pair::Slots(l, r, relation))?;
                 }
                 continue;
             }
@@ -358,7 +498,7 @@ pub(crate) fn plan_pairs_funded<E>(
                     )));
                 } else {
                     for (l, r) in l.payload().iter().zip(r.payload()).rev() {
-                        funding.push_pending(&mut pending, Pair::Values(l, r, relation))?;
+                        funding.push_pending(pending, Pair::Values(l, r, relation))?;
                     }
                     continue;
                 }
@@ -383,7 +523,7 @@ pub(crate) fn plan_pairs_funded<E>(
                     };
                     let ranks = l.iter().zip(r).rev();
                     for (l, r) in ranks {
-                        funding.push_pending(&mut pending, Pair::Values(l, r, element_relation))?;
+                        funding.push_pending(pending, Pair::Values(l, r, element_relation))?;
                     }
                     continue;
                 }
@@ -401,11 +541,11 @@ pub(crate) fn plan_pairs_funded<E>(
                             matches.iter().copied().rev()
                         {
                             funding.push_pending(
-                                &mut pending,
+                                pending,
                                 Pair::MapKeys(left_key, right_key, relation),
                             )?;
                             funding.push_pending(
-                                &mut pending,
+                                pending,
                                 Pair::Values(left_value, right_value, relation),
                             )?;
                         }

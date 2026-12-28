@@ -42,8 +42,16 @@ scale yields equality of retained coefficients. A scale-zero draw can also
 compare against an owner-borrowed canonical literal at scale zero. General
 Decimal construction must establish the canonical pair from the original
 coefficient and scale, using the authenticated inline copies and division
-results produced by the funded Integer owner. The public dispatcher and
-completion under sufficient resources remain separate proof obligations.
+results produced by the funded Integer owner.
+
+The completed-result contract on public `planned_equality` uses the real
+Decimal operands borrowed from the two `Value`s. Its branch calls the same
+bounded Funding initializer, operand admission, measured payload reservations,
+and worklist push used by the general route. It pops the charged root between
+the original traversal polls and invokes the funded Decimal leaf. The real
+scalar outcome projection retains typed failures from those actions. A
+completed result depends on successful real reservations, allocations, and
+cancellation observations throughout the call.
 
 ## Scale-zero public dispatch
 
