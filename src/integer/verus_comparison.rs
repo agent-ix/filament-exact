@@ -27,7 +27,7 @@ impl Integer {
     }
 
     /// The exact bounded unsigned projection of an original inline value.
-    pub closed spec fn inline_u64(&self) -> Option<u64> {
+    pub open spec fn inline_u64(&self) -> Option<u64> {
         match self.inline_view() {
             Some(value) if 0 <= value <= u64::MAX as i128 => Some(value as u64),
             _ => None,
