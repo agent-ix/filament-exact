@@ -23,7 +23,12 @@ pub(super) open spec fn canonical(original: (i128, u32), value: (i128, u32)) -> 
 pub(super) proof fn start_stripping(value: (i128, u32))
     ensures stripped_from(value, value),
 {
-    assert(pow10(0) == 1);
+    let exponent = (value.1 - value.1) as nat;
+    assert(exponent == 0);
+    assert(pow10(0) == 1) by (compute_only);
+    assert(value.0 as int == (value.0 as int) * (pow10(exponent) as int)) by (nonlinear_arith)
+        requires pow10(exponent) as int == 1,
+    ;
 }
 
 pub(super) proof fn normalize_zero(scale: u32)
@@ -52,7 +57,7 @@ pub(super) proof fn strip_one_zero(original: (i128, u32), value: (i128, u32), qu
 {
     let exponent = (original.1 - value.1) as nat;
     lemma_pow10_adds(1, exponent);
-    assert(pow10(1) == 10);
+    assert(pow10(1) == 10) by (compute_only);
     assert(
         original.0 as int == (quotient as int) * (pow10((original.1 - value.1 + 1) as nat) as int)
     ) by (nonlinear_arith)

@@ -163,13 +163,12 @@ impl DecimalRepresentation {
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
-                match self.inline_pair() {
-                    Some(original) => match coefficient.inline_view() {
-                        Some(inline) => verus_equality::stripped_from(original, (inline, scale)),
-                        None => false,
-                    },
-                    None => true,
-                },
+                self.inline_pair().is_some(),
+                coefficient.inline_view().is_some(),
+                verus_equality::stripped_from(
+                    self.inline_pair().unwrap(),
+                    (coefficient.inline_view().unwrap(), scale),
+                ),
                 divisor.inline_view() == Some(10i128),
             decreases scale,
         ))]
