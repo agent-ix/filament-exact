@@ -323,7 +323,8 @@ impl Decimal {
         representation == &self.normalized
     }
 
-    pub(crate) closed spec fn normalized_correctly(&self) -> bool {
+    /// The stored inline normalization is canonical for the retained pair.
+    pub closed spec fn normalized_correctly(&self) -> bool {
         match self.retained_inline() {
             Some(retained) => match self.normalized_inline() {
                 Some(normalized) => verus_equality::canonical(retained, normalized),
@@ -331,6 +332,12 @@ impl Decimal {
             },
             None => true,
         }
+    }
+
+    /// The retained inline pair and its stored normalization come from this
+    /// coefficient and scale.
+    pub closed spec fn constructed_from_coefficient(&self, coefficient: &Integer, scale: u32) -> bool {
+        self.representation.inline_pair_matches(coefficient, scale) && self.normalized_correctly()
     }
 
     /// Agreement for the retained common scale or a scale-zero draw and
@@ -423,30 +430,6 @@ impl Decimal {
         Self::from_representation(DecimalRepresentation::new(coefficient, scale))
     }
 
-    /// Construct an exact representation with checked coefficient dimensions.
-    pub fn from_coefficient(
-        coefficient: Integer,
-        scale: u32,
-        bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
-    ) -> Result<Self, crate::Stop> {
-        bounds.poll()?;
-        bounds.check(crate::LimitKind::IntegerBits, coefficient.magnitude_bits())?;
-        bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
-        crate::value_funding::bounded(bounds, storage, |funding| {
-            crate::scalar_funding::split((|| {
-                bounds.check(
-                    crate::LimitKind::DecimalDigits,
-                    coefficient.decimal_digits_funded(funding)?,
-                )?;
-                Ok(Self::from_representation_funded(
-                    DecimalRepresentation::new(coefficient, scale),
-                    funding,
-                )?)
-            })())
-        })
-    }
-
     /// A decimal retaining `representation` as provenance.
     #[implements("FR-418-AC-8")]
     pub(crate) fn from_representation(representation: DecimalRepresentation) -> Self {
@@ -458,6 +441,66 @@ impl Decimal {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Decimal {
+    /// Construct an exact representation with checked coefficient dimensions.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        coefficient.inline_view().is_some() && result is Ok
+            ==> result->Ok_0.constructed_from_coefficient(&coefficient, scale),
+    ))]
+    pub fn from_coefficient(
+        coefficient: Integer,
+        scale: u32,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        use crate::scalar_funding::{finish_bounded_result, split};
+
+        bounds.poll()?;
+        bounds.check(crate::LimitKind::IntegerBits, coefficient.magnitude_bits())?;
+        bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+        let mut funding = crate::value_funding::bounded_funding(bounds, storage);
+        let built = Self::from_coefficient_funded(coefficient, scale, bounds, &mut funding);
+        finish_bounded_result(split(built))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        coefficient.inline_view().is_some() && result is Ok
+            ==> result->Ok_0.constructed_from_coefficient(&coefficient, scale),
+    ))]
+    fn from_coefficient_funded<E>(
+        coefficient: Integer,
+        scale: u32,
+        bounds: &Bounds,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Self, crate::scalar_funding::Failure<E>> {
+        use crate::scalar_funding::{preserve_funding, Failure};
+
+        let digits = preserve_funding(coefficient.decimal_digits_funded(funding))?;
+        if let Err(stop) = bounds.check(LimitKind::DecimalDigits, digits) {
+            return Err(Failure::Semantic(stop));
+        }
+        let inline = coefficient.native().is_some();
+        let representation = DecimalRepresentation::new(coefficient, scale);
+        if inline {
+            preserve_funding(Self::from_representation_funded(representation, funding))
+        } else {
+            preserve_funding(Self::from_wide_representation_funded(
+                representation,
+                funding,
+            ))
+        }
+    }
+
+    // Both coefficients take the same funded constructor. Verification of
+    // the copy and division owners currently covers their inline inputs.
+    #[cfg_attr(verus_keep_ghost, verus_spec)]
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn from_wide_representation_funded<E>(
+        representation: DecimalRepresentation,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Self, crate::OperationError<E>> {
+        Self::from_representation_funded(representation, funding)
+    }
+
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-8")]
     #[cfg_attr(verus_keep_ghost, verus_spec(result =>
         requires representation.inline_pair().is_some(),

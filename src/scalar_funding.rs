@@ -110,6 +110,26 @@ pub(crate) fn finish_bounded_outcome<T>(
     }
 }
 
+/// Publish a bounded result, retaining the original stop and its data.
+#[cfg_attr(verus_keep_ghost, verus_spec(output => ensures
+    match result {
+        Ok(outcome) => output == outcome,
+        Err(error) => output matches Err(stop) ==> funding_stop_projection(error) == Ok(stop),
+    },
+    result is Err ==> output is Err,
+))]
+pub(crate) fn finish_bounded_result<T>(
+    result: Result<Result<T, Stop>, OperationError<Infallible>>,
+) -> Result<T, Stop> {
+    match result {
+        Ok(outcome) => outcome,
+        Err(error) => match funding_stop(error) {
+            Ok(stop) => Err(stop),
+            Err(never) => crate::identity_copy::eliminate_infallible(never),
+        },
+    }
+}
+
 /// Keep a mechanical funding failure as such until the scalar outcome boundary.
 #[cfg_attr(verus_keep_ghost, verus_spec(output => ensures
     output == match result {
