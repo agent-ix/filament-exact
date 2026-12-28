@@ -90,6 +90,6 @@ pub struct ExValueObjectReference(ObjectReference);
 #[verifier::external_type_specification]
 #[verifier::external_body]
 #[verifier::reject_recursive_types(T)]
-pub struct ExValueArc<T>(ValueArc<T>);
+pub struct ExValueArc<T: ?Sized>(ValueArc<T>);
 
 } // verus!
