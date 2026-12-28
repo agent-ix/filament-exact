@@ -68,6 +68,8 @@ pub struct ExBigIntSign(num_bigint::Sign);
 #[verifier::reject_recursive_types(T)]
 pub struct ExIntegerImage<T>(once_cell::race::OnceBox<T>);
 
+pub assume_specification<T>[ once_cell::race::OnceBox::<T>::new ]() -> once_cell::race::OnceBox<T>;
+
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(T)]
 pub struct ExOutcome<T>(Outcome<T>);

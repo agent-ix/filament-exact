@@ -25,6 +25,8 @@ use num_bigint::Sign;
 
 use super::{Integer, IntegerRepr, NonCanonicalInteger, NonZeroInteger};
 use crate::reservation::{Reservation, ReservationDenied, Unlimited};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 const LIMB_BYTES: usize = core::mem::size_of::<u32>();
 /// Decimal digits folded into one 64-bit multiply-add when parsing (10^19 < 2^64).
@@ -760,6 +762,26 @@ fn binary_gcd_u128(
     Ok(left << common)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    requires divisor != 0,
+    ensures crate::native_integer::verus_proofs::div_rem_post(
+        crate::DivisionProfile::Floor, dividend, divisor, result,
+    )
+))]
+fn inline_floor_pair(dividend: i128, divisor: i128) -> (Option<i128>, i128) {
+    let (quotient, mut remainder) = crate::native_integer::__fsl_truncating_pair(dividend, divisor);
+    let Some(mut quotient) = quotient else {
+        return (None, remainder);
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! { crate::native_integer::verus_proofs::lemma_truncating(dividend, divisor); }
+    if (dividend < 0) != (divisor < 0) && remainder != 0 {
+        quotient -= 1;
+        remainder += divisor;
+    }
+    (Some(quotient), remainder)
+}
+
 impl Integer {
     pub(crate) fn copy_reserved(
         &self,
@@ -1162,13 +1184,7 @@ impl Integer {
         reservation.poll()?;
         let divisor = divisor.get();
         if let (Some(dividend), Some(by)) = (self.native(), divisor.native()) {
-            if let (Some(mut quotient), mut remainder) =
-                crate::native_integer::__fsl_truncating_pair(dividend, by)
-            {
-                if (dividend < 0) != (by < 0) && remainder != 0 {
-                    quotient -= 1;
-                    remainder += by;
-                }
+            if let (Some(quotient), remainder) = inline_floor_pair(dividend, by) {
                 return Ok((
                     Self::inline_reserved(quotient, reservation)?,
                     Self::inline_reserved(remainder, reservation)?,

@@ -23,6 +23,7 @@ pub(crate) enum ValueRetention {
 /// Original caller refusal, impossible capacity, or admitted allocator failure.
 pub(crate) type OperationError<E> = IdentityCopyError<E>;
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Funding<'a, E> {
     marker: core::marker::PhantomData<&'a E>,
     #[cfg(test)]

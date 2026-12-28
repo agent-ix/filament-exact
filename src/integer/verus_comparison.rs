@@ -4,7 +4,7 @@
 use core::cmp::Ordering;
 use vstd::prelude::*;
 
-use super::{Integer, IntegerRepr, Magnitude};
+use super::{Integer, IntegerRepr, Magnitude, NonZeroInteger};
 
 verus! {
 
@@ -16,6 +16,12 @@ impl Integer {
             IntegerRepr::Small128 { value, .. } => Some(*value),
             IntegerRepr::LargeDigits { .. } => None,
         }
+    }
+}
+
+impl NonZeroInteger<'_> {
+    pub(crate) closed spec fn inline_view(self) -> Option<i128> {
+        self.0.inline_view()
     }
 }
 

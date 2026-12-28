@@ -47,6 +47,7 @@ pub(crate) mod verus_comparison;
 /// concurrently, retains one, and drops every losing candidate.
 ///
 /// filament:canonical
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct Integer(IntegerRepr);
 
 /// Storage for an owned integer copy could not be reserved.
@@ -399,6 +400,7 @@ fn reserve_decimal_output<C: DecimalControl>(
     Ok(())
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 enum IntegerRepr {
     Small64 {
         value: i64,
@@ -423,13 +425,19 @@ pub(crate) mod reserved;
 pub use reserved::{IntegerParseError, IntegerReserveError};
 
 impl Integer {
-    fn small64(value: i64) -> Self {
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result.inline_view() == Some(value as i128)
+    ))]
+    pub(crate) fn small64(value: i64) -> Self {
         Self(IntegerRepr::Small64 {
             value,
             cache: once_cell::race::OnceBox::new(),
         })
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result.inline_view() == Some(value)
+    ))]
     fn small128(value: i128) -> Self {
         Self(IntegerRepr::Small128 {
             value,
@@ -959,6 +967,7 @@ impl Hash for Integer {
 }
 
 /// A borrowed or inline view of an integer's magnitude limbs.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum Magnitude<'a> {
     Inline { limbs: [u32; 4], len: usize },
     Slice(&'a [u32]),
@@ -1089,6 +1098,7 @@ impl fmt::Debug for Integer {
 /// let token = NonZeroInteger::from_proven_nonzero(&zero);
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct NonZeroInteger<'a>(&'a Integer);
 
 /// Admission of a zero integer as a divisor was requested.
@@ -1110,6 +1120,9 @@ impl<'a> TryFrom<&'a Integer> for NonZeroInteger<'a> {
 
 impl<'a> NonZeroInteger<'a> {
     /// Borrow the original admitted integer without granting mutation.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result.inline_view() == self.inline_view()
+    ))]
     pub fn get(self) -> &'a Integer {
         self.0
     }
@@ -1117,6 +1130,10 @@ impl<'a> NonZeroInteger<'a> {
     /// Borrow an integer whose owning canonical path proves it nonzero.
     /// Every caller documents that mathematical premise. A violated premise
     /// is an implementation defect, rather than a substitute arithmetic value.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+        requires value.inline_view().is_some(), value.inline_view().unwrap() != 0,
+        ensures result.inline_view() == value.inline_view()
+    ))]
     pub(crate) fn from_proven_nonzero(value: &'a Integer) -> Self {
         assert!(!value.is_zero(), "canonical divisor must be nonzero");
         Self(value)
@@ -1125,6 +1142,7 @@ impl<'a> NonZeroInteger<'a> {
 
 impl Integer {
     /// The integer zero.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures result.inline_view() == Some(0)))]
     pub fn zero() -> Self {
         Self::small64(0)
     }
@@ -1135,11 +1153,14 @@ impl Integer {
     }
 
     /// Whether this integer is zero.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        self.inline_view().is_some() ==> result == (self.inline_view().unwrap() == 0)
+    ))]
     pub fn is_zero(&self) -> bool {
         match &self.0 {
             IntegerRepr::Small64 { value, .. } => *value == 0,
             IntegerRepr::Small128 { value, .. } => *value == 0,
-            IntegerRepr::LargeDigits { sign, .. } => *sign == Sign::NoSign,
+            IntegerRepr::LargeDigits { sign, .. } => matches!(sign, Sign::NoSign),
         }
     }
 
