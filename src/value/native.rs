@@ -115,9 +115,9 @@ impl NativeBytes {
     }
 
     #[implements("FR-418-AC-23")]
-    pub(super) fn admit(bytes: &[u8], bounds: &Bounds) -> Result<(), Stop> {
+    pub(super) fn admit(length: usize, bounds: &Bounds) -> Result<(), Stop> {
         bounds.poll()?;
-        bounds.check(LimitKind::TextInputBytes, crate::length_amount(bytes.len()))?;
+        bounds.check(LimitKind::TextInputBytes, crate::length_amount(length))?;
         bounds.check(LimitKind::ValueOccurrences, 1)
     }
 
@@ -126,10 +126,18 @@ impl NativeBytes {
         bytes: &[u8],
         funding: &mut Funding<'_, E>,
     ) -> Result<Self, OperationError<E>> {
+        Self::copy_parts_funded(&[bytes], bytes.len(), funding)
+    }
+
+    pub(super) fn copy_parts_funded<E>(
+        parts: &[&[u8]],
+        length: usize,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Self, OperationError<E>> {
         funding.poll()?;
-        let lease = funding.workspace(bytes.len(), 1)?;
-        let mut copied = funding.vector(ValueRetention::Kept, bytes.len())?;
-        for chunk in bytes.chunks(256) {
+        let lease = funding.workspace(length, 1)?;
+        let mut copied = funding.vector(ValueRetention::Kept, length)?;
+        for chunk in parts.iter().flat_map(|part| part.chunks(256)) {
             funding.poll()?;
             copied.extend_from_slice(chunk);
             #[cfg(test)]
