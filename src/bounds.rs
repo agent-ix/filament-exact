@@ -31,8 +31,10 @@ pub enum LimitKind {
     LiveOccurrences,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl LimitKind {
     /// The complete value-limit vocabulary, in bounds field order.
+    #[cfg_attr(verus_keep_ghost, verus_spec)]
     pub const ALL: [Self; 8] = [
         Self::IntegerBits,
         Self::DecimalDigits,
@@ -44,6 +46,27 @@ impl LimitKind {
         Self::ValueOccurrences,
     ];
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(index => ensures
+        self == LimitKind::LiveOccurrences ==> index == 8,
+        self != LimitKind::LiveOccurrences ==> index < 8 && Self::ALL[index as int] == self,
+        self == LimitKind::ValueOccurrences ==> index == 7,
+    ))]
+    fn index(self) -> usize {
+        match self {
+            Self::IntegerBits => 0,
+            Self::DecimalDigits => 1,
+            Self::ScaleExpansion => 2,
+            Self::TextInputBytes => 3,
+            Self::TextScalars => 4,
+            Self::NormalizedScalars => 5,
+            Self::UnitEdges => 6,
+            Self::ValueOccurrences => 7,
+            Self::LiveOccurrences => 8,
+        }
+    }
+}
+
+impl LimitKind {
     /// The normative setting spelling.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -172,6 +195,7 @@ pub enum PhysicalStop {
 }
 
 /// The maxima of a single semantic value or raw expansion dimension.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ValueLimits {
     /// Magnitude bits of an integer or rational part.
@@ -215,6 +239,13 @@ impl Needed {
             Self::Unrepresentable
         }
     }
+
+    closed spec fn exceeds_projection(self, bound: u64) -> bool {
+        match self {
+            Self::Exact(amount) | Self::AtLeast(amount) => amount > bound,
+            Self::Unrepresentable => true,
+        }
+    }
 }
 
 } // verus!
@@ -232,9 +263,7 @@ impl Needed {
             Self::Unrepresentable
         }
     }
-}
-
-impl Needed {
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures result == self.exceeds_projection(bound)))]
     fn exceeds(self, bound: u64) -> bool {
         match self {
             Self::Exact(amount) | Self::AtLeast(amount) => amount > bound,
@@ -244,6 +273,7 @@ impl Needed {
 }
 
 /// Immutable value limits with a shared cancellation handle.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Bounds {
     limits: ValueLimits,
@@ -266,9 +296,46 @@ impl Bounds {
     pub fn cancel(&self) -> &Cancel {
         &self.cancel
     }
+}
 
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl Bounds {
+    closed spec fn value_limit(&self, kind: LimitKind) -> u64 {
+        match kind {
+            LimitKind::IntegerBits => self.limits.integer_bits,
+            LimitKind::DecimalDigits => self.limits.decimal_digits,
+            LimitKind::ScaleExpansion => self.limits.scale_expansion,
+            LimitKind::TextInputBytes => self.limits.text_input_bytes,
+            LimitKind::TextScalars => self.limits.text_scalars,
+            LimitKind::NormalizedScalars => self.limits.normalized_scalars,
+            LimitKind::UnitEdges => self.limits.unit_edges,
+            LimitKind::ValueOccurrences => self.limits.value_occurrences,
+            LimitKind::LiveOccurrences => 0,
+        }
+    }
+
+    /// The result of checking a known size against its caller-owned limit.
+    pub closed spec fn check_projection(&self, kind: LimitKind, needed: Needed) -> Result<(), Stop> {
+        let bound = self.value_limit(kind);
+        if kind == LimitKind::LiveOccurrences || needed.exceeds_projection(bound) {
+            Err(Stop::ValueLimit { limit: kind, bound, needed })
+        } else {
+            Ok(())
+        }
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Bounds {
     /// Poll the cancellation handle and preserve the observed cause.
     #[implements("FR-421-AC-2", "FR-383-AC-1")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result matches Err(stop) ==> stop is Cancelled,
+    ))]
     pub fn poll(&self) -> Result<(), Stop> {
         if self.cancel.poll() {
             if let Some(cause) = self.cancel.cause() {
@@ -285,12 +352,18 @@ impl Bounds {
     /// [`LimitKind::LiveOccurrences`] is a session limit that these bounds do
     /// not hold, so it is always refused with bound `0`.
     #[implements("FR-359-AC-1", "FR-359-AC-2")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result == self.check_projection(kind, Needed::Exact(size)),
+    ))]
     pub fn check(&self, kind: LimitKind, size: u64) -> Result<(), Stop> {
         self.check_needed(kind, Needed::Exact(size))
     }
 
     /// Check a known exact size or decisive lower bound.
     #[implements("FR-359-AC-4", "FR-412-AC-1")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result == self.check_projection(kind, needed),
+    ))]
     pub(crate) fn check_needed(&self, kind: LimitKind, needed: Needed) -> Result<(), Stop> {
         let bound = match kind {
             LimitKind::IntegerBits => self.limits.integer_bits,
@@ -319,41 +392,122 @@ impl Bounds {
         }
         Ok(())
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Bounds {
     /// Apply the value dimensions that are simultaneously known at a boundary.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures requests.admission_result(self, result)))]
     pub(crate) fn admit(&self, requests: SizeChecks) -> Result<(), Stop> {
         self.poll()?;
-        for (kind, needed) in LimitKind::ALL.into_iter().zip(requests.sizes) {
-            if let Some(needed) = needed {
-                self.check_needed(kind, needed)?;
+        let mut index = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant index <= 8, requests.passed_prefix(self, index as nat),
+            decreases 8 - index,
+        ))]
+        while index < LimitKind::ALL.len() {
+            let kind = LimitKind::ALL[index];
+            if let Some(needed) = requests.sizes[index] {
+                if let Err(stop) = self.check_needed(kind, needed) {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(requests.check_at(self, index as nat) == Err(stop));
+                        assert(exists|i: nat| {
+                            &&& i < 8
+                            &&& requests.passed_prefix(self, i)
+                            &&& requests.check_at(self, i) == Err(stop)
+                        }) by { assert((index as nat) < 8); }
+                    }
+                    return Err(stop);
+                }
             }
+            index += 1;
         }
         Ok(())
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        final(funding).cancel_scope() == Some(crate::verus_kernel_model::cancel_identity(&self.cancel)),
+        result is Ok ==> requests.check_at(self, 7) == Ok(()),
+        match result {
+            Ok(()) => requests.admission_result(self, Ok(())),
+            Err(crate::scalar_funding::Failure::Semantic(stop)) => requests.admission_result(self, Err(stop)),
+            Err(crate::scalar_funding::Failure::Funding(_)) => false,
+        },
+    ))]
     pub(crate) fn admit_funded<E>(
         &self,
         requests: SizeChecks,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<(), crate::scalar_funding::Failure<E>> {
         funding.observe(self.cancel.clone());
-        self.admit(requests).map_err(Into::into)
+        match self.admit(requests) {
+            Ok(()) => Ok(()),
+            Err(stop) => Err(crate::scalar_funding::Failure::Semantic(stop)),
+        }
     }
 }
 
 /// A fixed set of simultaneously known semantic dimensions. These values are
 /// checked once and discarded at their operation boundary.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct SizeChecks {
     sizes: [Option<Needed>; LimitKind::ALL.len()],
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+
 impl SizeChecks {
+    pub(crate) closed spec fn entries(&self) -> Seq<Option<Needed>> {
+        self.sizes@
+    }
+
+    pub(crate) open spec fn check_at(&self, bounds: &Bounds, index: nat) -> Result<(), Stop> {
+        match self.entries()[index as int] {
+            Some(needed) => bounds.check_projection(LimitKind::ALL[index as int], needed),
+            None => Ok(()),
+        }
+    }
+
+    closed spec fn passed_prefix(&self, bounds: &Bounds, end: nat) -> bool
+        decreases end,
+    {
+        if end == 0 {
+            true
+        } else {
+            self.passed_prefix(bounds, (end - 1) as nat)
+                && self.check_at(bounds, (end - 1) as nat) == Ok(())
+        }
+    }
+
+    pub(crate) closed spec fn admission_result(&self, bounds: &Bounds, result: Result<(), Stop>) -> bool {
+        match result {
+            Ok(()) => self.passed_prefix(bounds, 8),
+            Err(stop) => stop is Cancelled || exists|index: nat| {
+                &&& index < 8
+                &&& self.passed_prefix(bounds, index)
+                &&& self.check_at(bounds, index) == Err(stop)
+            },
+        }
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl SizeChecks {
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result.entries() == Seq::new(8, |_: int| None),
+    ))]
     pub(crate) fn new() -> Self {
         Self {
             sizes: [None; LimitKind::ALL.len()],
         }
     }
+}
 
+impl SizeChecks {
     pub(crate) fn one(kind: LimitKind, amount: u64) -> Self {
         Self::new().size(kind, amount)
     }
@@ -366,13 +520,32 @@ impl SizeChecks {
         self.sizes[kind as usize] = Some(Needed::Exact(amount));
         self
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl SizeChecks {
+    #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+        requires kind != LimitKind::LiveOccurrences,
+        ensures
+            exists|index: int| {
+                &&& 0 <= index < 8
+                &&& LimitKind::ALL[index] == kind
+                &&& result.entries() == self.entries().update(index, Some(match amount.inline_u64() {
+                    Some(amount) => Needed::Exact(amount),
+                    None => Needed::Unrepresentable,
+                }))
+            },
+            kind == LimitKind::ValueOccurrences ==> result.entries()[7] == Some(match amount.inline_u64() {
+                Some(amount) => Needed::Exact(amount),
+                None => Needed::Unrepresentable,
+            }),
+    ))]
     pub(crate) fn exact_size(mut self, kind: LimitKind, amount: crate::Integer) -> Self {
-        self.sizes[kind as usize] = Some(
-            amount
-                .to_u64()
-                .map_or(Needed::Unrepresentable, Needed::Exact),
-        );
+        let index = kind.index();
+        self.sizes[index] = Some(match amount.to_u64() {
+            Some(amount) => Needed::Exact(amount),
+            None => Needed::Unrepresentable,
+        });
         self
     }
 }
