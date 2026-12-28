@@ -4,8 +4,8 @@
 
 use filament_exact::{
     text_from_str, ArithmeticOperator, Bounds, Cancel, Decimal, Integer, IntegerInterval,
-    LimitKind, Needed, RationalDomain, Stop, StorageBudget, StorageClass, TextProfile, TextType,
-    ValueLimits,
+    InvalidUtf8, LimitKind, Needed, RationalDomain, Stop, StorageBudget, StorageClass,
+    TextInputError, TextPayload, TextProfile, TextProvenance, TextType, ValueLimits,
 };
 use ix_trace_rs::trace;
 
@@ -38,6 +38,49 @@ fn storage(bytes: u64) -> StorageBudget {
 }
 
 const ROOMY: u64 = 1 << 20;
+
+#[test]
+fn public_text_byte_input_validates_before_reserving_storage() {
+    let bounds = bounds(64, 8);
+    let refused = storage(0);
+    assert!(matches!(
+        TextPayload::from_utf8(&[b'e', 0xff], &bounds, &refused),
+        Err(TextInputError::InvalidUtf8(InvalidUtf8 { valid_up_to: 1 }))
+    ));
+    assert_eq!(refused.live(), 0);
+    assert!(matches!(
+        TextPayload::from_utf8(b"e", &bounds, &refused),
+        Err(TextInputError::Stopped(Stop::Physical(_)))
+    ));
+    assert_eq!(refused.live(), 0);
+    let admitted = storage(ROOMY);
+    let payload = TextPayload::from_utf8("e\u{301}".as_bytes(), &bounds, &admitted).unwrap();
+    assert!(matches!(payload.provenance(), TextProvenance::Runtime));
+    assert!(admitted.live() > 0);
+    drop(payload);
+    assert_eq!(admitted.live(), 0);
+}
+
+#[test]
+fn public_text_byte_input_keeps_utf8_scalars_across_poll_boundaries() {
+    let mut limits = *bounds(64, 1024).limits();
+    limits.text_scalars = 512;
+    let bounds = Bounds::new(limits, Cancel::new());
+    let storage = storage(ROOMY);
+    let mut input = "e".repeat(255).into_bytes();
+    input.extend_from_slice("😀é".as_bytes());
+    let payload = TextPayload::from_utf8(&input, &bounds, &storage).unwrap();
+    assert_eq!(payload.as_str().as_bytes(), input);
+    drop(payload);
+    input.push(0xff);
+    assert!(matches!(
+        TextPayload::from_utf8(&input, &bounds, &storage),
+        Err(TextInputError::InvalidUtf8(InvalidUtf8 {
+            valid_up_to: 261
+        }))
+    ));
+    assert_eq!(storage.live(), 0);
+}
 
 fn domain(lower: i64, upper: i64) -> RationalDomain {
     domain_over(lower, upper, 1, 1)

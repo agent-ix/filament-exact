@@ -44,7 +44,7 @@ fn ty(profile: TextProfile) -> TextType {
 }
 
 fn owner_in(text_type: TextType, text: &str) -> Text {
-    let payload = TextPayload::from_utf8(text.as_bytes()).unwrap();
+    let payload = TextPayload::from_utf8_unbounded(text.as_bytes()).unwrap();
     admit_text(
         &payload,
         &text_type,
@@ -205,7 +205,7 @@ fn constructor_decides_like_admission_within_capacity() {
 /// the proof-path constructor is checked against (`Text::from_admitted` does
 /// not exist; `admit_text` is the owner's admission).
 fn owner_admits(text_type: TextType, text: &str) -> Option<Text> {
-    let payload = TextPayload::from_utf8(text.as_bytes()).unwrap();
+    let payload = TextPayload::from_utf8_unbounded(text.as_bytes()).unwrap();
     admit_text(
         &payload,
         &text_type,

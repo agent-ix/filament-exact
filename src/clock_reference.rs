@@ -1094,7 +1094,7 @@ mod tests {
 
     /// A Text value holding `A`.
     fn text_value() -> Value {
-        let payload = crate::TextPayload::from_utf8(A.as_bytes()).expect("UTF-8");
+        let payload = crate::TextPayload::from_utf8_unbounded(A.as_bytes()).expect("UTF-8");
         Value::Text(
             crate::admit_text(
                 &payload,

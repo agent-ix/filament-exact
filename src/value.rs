@@ -3118,7 +3118,7 @@ mod tests {
         let text_type =
             TextType::new(0, 10, crate::text::TextProfile::UnicodeScalars).expect("bounds");
         let text = crate::text::admit_text(
-            &crate::text::TextPayload::from_utf8(b"hi").expect("UTF-8"),
+            &crate::text::TextPayload::from_utf8_unbounded(b"hi").expect("UTF-8"),
             &text_type,
             &mut generous_meter(),
             &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
@@ -3188,7 +3188,7 @@ mod tests {
         let text_type =
             TextType::new(0, 8, crate::text::TextProfile::Nfc).expect("valid text bounds");
         let text = crate::text::admit_text(
-            &crate::text::TextPayload::from_utf8("e\u{301}".as_bytes()).expect("UTF-8"),
+            &crate::text::TextPayload::from_utf8_unbounded("e\u{301}".as_bytes()).expect("UTF-8"),
             &text_type,
             &mut generous_meter(),
             &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
@@ -3239,7 +3239,7 @@ mod tests {
         let text_type =
             TextType::new(0, 10, crate::text::TextProfile::UnicodeScalars).expect("bounds");
         let text = crate::text::admit_text(
-            &crate::text::TextPayload::from_utf8(b"hi").expect("UTF-8"),
+            &crate::text::TextPayload::from_utf8_unbounded(b"hi").expect("UTF-8"),
             &text_type,
             &mut generous_meter(),
             &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
@@ -3468,7 +3468,7 @@ mod tests {
         let text_type =
             TextType::new(0, 10, crate::text::TextProfile::UnicodeScalars).expect("bounds");
         let text = crate::text::admit_text(
-            &crate::text::TextPayload::from_utf8(b"hi").expect("UTF-8"),
+            &crate::text::TextPayload::from_utf8_unbounded(b"hi").expect("UTF-8"),
             &text_type,
             &mut generous_meter(),
             &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
@@ -3944,7 +3944,7 @@ mod tests {
         let text_type =
             TextType::new(0, 10, crate::text::TextProfile::UnicodeScalars).expect("bounds");
         let text = crate::text::admit_text(
-            &crate::text::TextPayload::from_utf8(b"hi").expect("utf-8"),
+            &crate::text::TextPayload::from_utf8_unbounded(b"hi").expect("utf-8"),
             &text_type,
             &mut generous_meter(),
             &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
