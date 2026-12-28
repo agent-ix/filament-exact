@@ -302,6 +302,10 @@ impl Bounds {
 verus! {
 
 impl Bounds {
+    pub(crate) closed spec fn cancel_scope_identity(&self) -> int {
+        crate::verus_kernel_model::cancel_identity(&self.cancel)
+    }
+
     closed spec fn value_limit(&self, kind: LimitKind) -> u64 {
         match kind {
             LimitKind::IntegerBits => self.limits.integer_bits,
@@ -427,7 +431,7 @@ impl Bounds {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-        final(funding).cancel_scope() == Some(crate::verus_kernel_model::cancel_identity(&self.cancel)),
+        final(funding).cancel_scope() == Some(self.cancel_scope_identity()),
         result is Ok ==> requests.check_at(self, 7) == Ok(()),
         match result {
             Ok(()) => requests.admission_result(self, Ok(())),
