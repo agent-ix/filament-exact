@@ -548,33 +548,56 @@ impl Integer {
             bytes: reservation_bytes::<u32>(0, limbs),
         }
     }
+}
 
+// Rust's layouts are measured from the executable types on the current target.
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+fn bigint_layout_bytes() -> usize {
+    core::mem::size_of::<BigInt>()
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+fn bigint_box_layout_bytes() -> usize {
+    core::mem::size_of::<alloc::boxed::Box<BigInt>>()
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+fn cached_bigint_bytes(cache: &once_cell::race::OnceBox<BigInt>) -> usize {
+    let Some(cached) = cache.get() else {
+        return 0;
+    };
+    let limbs = cached.bits().saturating_add(31) / 32;
+    let limbs = if limbs > usize::MAX as u64 {
+        usize::MAX
+    } else {
+        limbs as usize
+    };
+    bigint_box_layout_bytes().saturating_add(
+        bigint_layout_bytes().saturating_add(limbs.saturating_mul(reserved::LIMB_BYTES)),
+    )
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Integer {
     /// Heap bytes retained by this integer, including its magnitude limbs and
     /// a materialized arbitrary-precision image when present.
     #[implements("FR-379-AC-8")]
     pub(crate) fn retained_bytes(&self) -> usize {
-        let bigint_bytes = |value: &BigInt| {
-            let limbs = usize::try_from(value.bits().saturating_add(31) / 32).unwrap_or(usize::MAX);
-            core::mem::size_of::<BigInt>()
-                .saturating_add(limbs.saturating_mul(core::mem::size_of::<u32>()))
-        };
         match &self.0 {
             IntegerRepr::Small64 { cache, .. } | IntegerRepr::Small128 { cache, .. } => {
-                cache.get().map_or(0, |cached| {
-                    core::mem::size_of::<alloc::boxed::Box<BigInt>>()
-                        .saturating_add(bigint_bytes(cached))
-                })
+                cached_bigint_bytes(cache)
             }
             IntegerRepr::LargeDigits { limbs, cache, .. } => limbs
                 .capacity()
-                .saturating_mul(core::mem::size_of::<u32>())
-                .saturating_add(cache.get().map_or(0, |cached| {
-                    core::mem::size_of::<alloc::boxed::Box<BigInt>>()
-                        .saturating_add(bigint_bytes(cached))
-                })),
+                .saturating_mul(reserved::LIMB_BYTES)
+                .saturating_add(cached_bigint_bytes(cache)),
         }
     }
+}
 
+impl Integer {
     fn try_clone_with(
         &self,
         before_reserve: &mut impl FnMut(usize) -> Result<(), IntegerCopyError>,

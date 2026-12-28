@@ -29,7 +29,7 @@ use crate::reservation::{Reservation, ReservationDenied, Unlimited};
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_spec)]
-const LIMB_BYTES: usize = 4;
+pub(super) const LIMB_BYTES: usize = 4;
 #[cfg(not(verus_keep_ghost))]
 const _: () = assert!(LIMB_BYTES == core::mem::size_of::<u32>());
 /// Decimal digits folded into one 64-bit multiply-add when parsing (10^19 < 2^64).

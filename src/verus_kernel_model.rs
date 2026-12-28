@@ -85,6 +85,14 @@ pub struct ExIntegerImage<T>(once_cell::race::OnceBox<T>);
 
 pub assume_specification<T>[ once_cell::race::OnceBox::<T>::new ]() -> once_cell::race::OnceBox<T>;
 
+// A shared cache lookup observes its current state. Proofs may not assume
+// that a representation is uncached or that two observations are equal.
+pub assume_specification<T>[ once_cell::race::OnceBox::<T>::get ](
+    cache: &once_cell::race::OnceBox<T>,
+) -> Option<&T>;
+
+pub assume_specification[ num_bigint::BigInt::bits ](value: &num_bigint::BigInt) -> u64;
+
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(T)]
 pub struct ExOutcome<T>(Outcome<T>);
