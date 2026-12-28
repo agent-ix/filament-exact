@@ -72,16 +72,24 @@ fn canonical_json_cursor_uses_the_retained_property_and_number_order() {
         ]
     );
     assert_eq!(workspace.live(), 0);
-    let primitive = JsonObject::from_json_text("1e+30", &bounds, &owner).unwrap();
-    let mut count = 0;
-    primitive
-        .walk_canonical(&bounds, &workspace, |event| {
-            assert_eq!(event, Number("1e+30"));
-            count += 1;
-            Ok(())
-        })
-        .unwrap();
-    assert_eq!(count, 1);
+    for (source, expected) in [
+        ("null", &[Null][..]),
+        ("true", &[Boolean(true)]),
+        ("false", &[Boolean(false)]),
+        ("1e+30", &[Number("1e+30")]),
+        (r#""\t""#, &[StringStart, Scalar('\t'), StringEnd(1)]),
+    ] {
+        let primitive = JsonObject::from_json_text(source, &bounds, &owner).unwrap();
+        let mut events = alloc::vec::Vec::new();
+        primitive
+            .walk_canonical(&bounds, &workspace, |event| {
+                events.push(event);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(events, expected);
+        assert_eq!(workspace.live(), 0);
+    }
 }
 
 #[test]
@@ -130,12 +138,42 @@ fn canonical_json_cursor_stops_at_the_first_denial_and_releases_frames() {
     assert_eq!(seen, 1);
     assert_eq!(workspace.live(), 0);
 
-    bounds.cancel().cancel(CancelCause::Requested);
-    assert!(matches!(
-        object.walk_canonical(&bounds, &workspace, |_| panic!("cancelled")),
+    for text_input_bytes in [0, bounds.limits().text_input_bytes] {
+        let cancelled = Bounds::new(
+            ValueLimits {
+                text_input_bytes,
+                value_occurrences: 0,
+                ..*bounds.limits()
+            },
+            Cancel::new(),
+        );
+        cancelled.cancel().cancel(CancelCause::Requested);
+        assert_eq!(
+            object.walk_canonical(&cancelled, &workspace, |_| panic!("cancelled on entry")),
+            Err(Stop::Cancelled {
+                cause: CancelCause::Requested
+            })
+        );
+    }
+    let mid_walk = Bounds::new(
+        ValueLimits {
+            value_occurrences: 1,
+            ..*bounds.limits()
+        },
+        Cancel::new(),
+    );
+    let mut seen = 0;
+    assert_eq!(
+        object.walk_canonical(&mid_walk, &workspace, |event| {
+            assert_eq!(event, ArrayStart);
+            seen += 1;
+            mid_walk.cancel().cancel(CancelCause::Requested);
+            Ok(())
+        }),
         Err(Stop::Cancelled {
             cause: CancelCause::Requested
         })
-    ));
+    );
+    assert_eq!(seen, 1);
     assert_eq!(workspace.live(), 0);
 }

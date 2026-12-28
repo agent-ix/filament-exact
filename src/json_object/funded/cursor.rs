@@ -42,6 +42,7 @@ pub(in crate::json_object) fn walk<'a, E>(
     funding: &mut Funding<'_, E>,
     receive: &mut Visit<'_, 'a>,
 ) -> core::result::Result<(), Halt<E>> {
+    bounds.poll()?;
     bounds.check(LimitKind::TextInputBytes, crate::length_amount(text.len()))?;
     let mut cursor = Cursor {
         parser: Parser::new(text, funding),
@@ -85,6 +86,7 @@ pub(in crate::json_object) fn walk<'a, E>(
 
 impl<'a, E> Cursor<'a, '_, '_, E> {
     fn admit_occurrence(&mut self) -> core::result::Result<(), Stop> {
+        self.bounds.poll()?;
         self.occurrences += 1;
         self.bounds.check_needed(
             LimitKind::ValueOccurrences,

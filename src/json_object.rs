@@ -155,10 +155,11 @@ impl JsonObject {
     /// Walk the admitted canonical spelling in source-independent order.
     ///
     /// The walk borrows canonical number tokens and emits decoded string
-    /// scalars without materializing new strings. The active occurrence
-    /// limit counts each value node and each property name once. Counts
-    /// arrive at closing events. A recipient's stop ends the walk at that
-    /// event, and the operation publishes no owned output.
+    /// scalars without materializing new strings. It polls cancellation on
+    /// entry, checks the retained spelling's `text_input_bytes`, then checks
+    /// `value_occurrences` for each value node and property name. A container's
+    /// frame must be admitted before its opening event. Counts arrive at
+    /// closing events. The first recipient or execution stop ends the walk.
     #[cfg(feature = "json-object")]
     #[implements("FR-385-AC-11")]
     pub fn walk_canonical<'a>(
