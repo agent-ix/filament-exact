@@ -184,7 +184,11 @@ impl core::ops::Deref for SortedIndices {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<'a, E> Funding<'a, E> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result.cancel_scope().is_none(), !result.has_storage(),
+    ))]
     pub(crate) fn new() -> Self {
         Self {
             marker: core::marker::PhantomData,
@@ -195,10 +199,15 @@ impl<'a, E> Funding<'a, E> {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures
+        final(self).cancel_scope() == old(self).cancel_scope(), final(self).has_storage(),
+    ))]
     pub(crate) fn storage(&mut self, storage: &crate::StorageBudget) {
         self.storage = Some(storage.clone());
     }
+}
 
+impl<'a, E> Funding<'a, E> {
     pub(crate) fn precision_ceiling(&self, requested: u64) -> u64 {
         self.storage.as_ref().map_or(requested, |storage| {
             requested.min(storage.bound().saturating_mul(8)).max(1)
@@ -278,25 +287,52 @@ impl<'a, E> Funding<'a, E> {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+        requires old(pending).entries_view().len() == 0,
+            old(pending).capacity_view() == 0,
+            old(pending).lease_bytes().is_none(),
+        ensures result matches Ok(()) ==> (
+            final(pending).entries_view() == old(pending).entries_view().push(value)
+            && final(pending).capacity_view() >= 4
+            && final(self).has_storage() == old(self).has_storage()
+            && final(self).cancel_scope() == old(self).cancel_scope()
+            && if old(self).has_storage() {
+                final(pending).lease_bytes().is_some()
+                && final(pending).lease_bytes().unwrap() as int
+                    == 4 * crate::verus_kernel_model::element_bytes::<T>() as int
+            } else { final(pending).lease_bytes().is_none() }
+        ),
+    ))]
     pub(crate) fn push_pending<T>(
         &mut self,
         pending: &mut Worklist<T>,
         value: T,
     ) -> Result<(), OperationError<E>> {
-        let (_, growth) =
-            push_plan::<T>(pending.entries.len(), pending.entries.capacity()).map_err(retype)?;
+        let (_, growth) = match push_plan::<T>(pending.entries.len(), pending.entries.capacity()) {
+            Ok(plan) => plan,
+            Err(error) => return Err(retype(error)),
+        };
         if let Some(capacity) = growth {
             // The old allocation remains live during the pollable move.
-            let lease = self.workspace(capacity, core::mem::size_of::<T>())?;
-            self.prepare_push(&mut pending.entries)?;
+            let lease = match self.workspace(capacity, core::mem::size_of::<T>()) {
+                Ok(lease) => lease,
+                Err(error) => return Err(error),
+            };
+            if let Err(error) = self.prepare_push(&mut pending.entries) {
+                return Err(error);
+            }
             pending.lease = lease;
-            pending.entries.push(value);
+            append_worklist_entry(&mut pending.entries, value);
             return Ok(());
         }
         self.push(&mut pending.entries, value)
     }
 
     #[implements("FR-418-AC-13")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        final(self).has_storage() == old(self).has_storage(),
+        final(self).cancel_scope() == old(self).cancel_scope(),
+    ))]
     pub(crate) fn initialize_payload(
         &mut self,
         retention: ValueRetention,
@@ -567,6 +603,8 @@ impl<E> Funding<'_, E> {
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        final(self).has_storage() == old(self).has_storage(),
+        final(self).cancel_scope() == old(self).cancel_scope(),
         match result {
             Ok(()) | Err(IdentityCopyError::Cancelled(_)) => true,
             _ => false,
@@ -596,6 +634,14 @@ impl<'a, E> Funding<'a, E> {
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        final(self).has_storage() == old(self).has_storage(),
+        final(self).cancel_scope() == old(self).cancel_scope(),
+        old(values)@.len() == 0 && result.is_ok() ==> (
+            final(values)@ == old(values)@
+            && crate::verus_kernel_model::vec_capacity(final(values)) >= capacity
+        ),
+    ))]
     pub(crate) fn reserve<T>(
         &mut self,
         values: &mut Vec<T>,
@@ -604,20 +650,42 @@ impl<'a, E> Funding<'a, E> {
         if capacity <= values.capacity() {
             return Ok(());
         }
-        let bytes = array_bytes::<T>(capacity).map_err(retype)?;
+        let bytes = match array_bytes::<T>(capacity) {
+            Ok(bytes) => bytes,
+            Err(error) => return Err(retype(error)),
+        };
         // A native reallocation may copy every initialized element once.
         // Admit that finite copy bound before asking for the new block.
-        self.poll()?;
-        self.poll()?;
+        if let Err(error) = self.poll() {
+            return Err(error);
+        }
+        if let Err(error) = self.poll() {
+            return Err(error);
+        }
         #[cfg(test)]
         if !(self.native)(bytes) {
             return Err(IdentityCopyError::Allocation { requested: bytes });
         }
         if self.storage.is_none() || values.is_empty() {
-            return values
-                .try_reserve_exact(capacity - values.len())
-                .map_err(|_| IdentityCopyError::Allocation { requested: bytes });
+            let additional = capacity - values.len();
+            return reserve_native(values, additional, bytes);
         }
+        self.move_to_reserved(values, capacity, bytes)
+    }
+
+    // The verified root has no existing entries to move. Descendants use
+    // the ordinary path, with one poll for each moved value.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        final(self).has_storage() == old(self).has_storage(),
+        final(self).cancel_scope() == old(self).cancel_scope(),
+    ))]
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn move_to_reserved<T>(
+        &mut self,
+        values: &mut Vec<T>,
+        capacity: usize,
+        bytes: usize,
+    ) -> Result<(), OperationError<E>> {
         // Allocate before taking the old vector. Moving one element per poll
         // avoids an allocator's opaque bulk reallocation of initialized values.
         let mut replacement = Vec::new();
@@ -708,27 +776,67 @@ impl<'a, E> Funding<'a, E> {
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    #[cfg_attr(verus_keep_ghost, verus_spec)]
     pub(crate) fn push<T>(
         &mut self,
         values: &mut Vec<T>,
         value: T,
     ) -> Result<(), OperationError<E>> {
-        self.prepare_push(values)?;
+        if let Err(error) = self.prepare_push(values) {
+            return Err(error);
+        }
         values.push(value);
         Ok(())
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-419-AC-1")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        final(self).has_storage() == old(self).has_storage(),
+        final(self).cancel_scope() == old(self).cancel_scope(),
+        old(values)@.len() == 0
+            && crate::verus_kernel_model::vec_capacity(old(values)) == 0
+            && result.is_ok() ==> (
+                final(values)@ == old(values)@
+                && crate::verus_kernel_model::vec_capacity(final(values)) >= 4
+            ),
+    ))]
     pub(crate) fn prepare_push<T>(&mut self, values: &mut Vec<T>) -> Result<(), OperationError<E>> {
         // Count and layout come before any event of the step (FR-419-4).
-        let (bytes, grown) = push_plan::<T>(values.len(), values.capacity()).map_err(retype)?;
-        self.poll()?;
-        self.initialize_payload(ValueRetention::Temporary, bytes)?;
+        let (bytes, grown) = match push_plan::<T>(values.len(), values.capacity()) {
+            Ok(plan) => plan,
+            Err(error) => return Err(retype(error)),
+        };
+        if let Err(error) = self.poll() {
+            return Err(error);
+        }
+        if let Err(error) = self.initialize_payload(ValueRetention::Temporary, bytes) {
+            return Err(error);
+        }
         if let Some(capacity) = grown {
-            self.reserve(values, capacity)?;
+            return self.reserve(values, capacity);
         }
         Ok(())
     }
+}
+
+// Actual allocator admission; Rust permits a larger capacity than requested.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result.is_ok() ==> (
+        final(values)@ == old(values)@
+        && crate::verus_kernel_model::vec_capacity(final(values)) as int
+            >= old(values)@.len() + additional as int
+    ),
+    result.is_err() ==> result == Err(IdentityCopyError::Allocation { requested: bytes }),
+))]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+fn reserve_native<T, E>(
+    values: &mut Vec<T>,
+    additional: usize,
+    bytes: usize,
+) -> Result<(), OperationError<E>> {
+    values
+        .try_reserve_exact(additional)
+        .map_err(|_| IdentityCopyError::Allocation { requested: bytes })
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -813,25 +921,27 @@ pub(crate) fn bounded<T: BoundedOutput>(
     storage: &crate::StorageBudget,
     operation: impl FnOnce(&mut Funding<'_, Infallible>) -> Result<T, OperationError<Infallible>>,
 ) -> T {
-    let mut funding = Funding::new();
-    funding.observe(bounds.cancel().clone());
-    funding.storage(storage);
+    let mut funding = bounded_funding(bounds, storage);
     match operation(&mut funding) {
         Ok(result) => result,
-        Err(IdentityCopyError::Policy(never)) => match never {},
-        Err(IdentityCopyError::Cancelled(cause)) => T::stopped(crate::Stop::Cancelled { cause }),
-        Err(IdentityCopyError::Storage(cause)) => T::stopped(crate::Stop::Physical(cause)),
-        Err(IdentityCopyError::Allocation { requested }) => {
-            T::stopped(crate::Stop::Physical(crate::PhysicalStop::Allocation {
-                requested_bytes: requested,
-            }))
-        }
-        Err(IdentityCopyError::Capacity { requested }) => {
-            T::stopped(crate::Stop::Physical(crate::PhysicalStop::Capacity {
-                requested: crate::Needed::from_size(requested as u128),
-            }))
-        }
+        Err(error) => match crate::scalar_funding::funding_stop(error) {
+            Ok(stop) => T::stopped(stop),
+            Err(never) => crate::identity_copy::eliminate_infallible(never),
+        },
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result.cancel_scope() == Some(bounds.cancel_scope_identity()), result.has_storage(),
+))]
+pub(crate) fn bounded_funding(
+    bounds: &crate::Bounds,
+    storage: &crate::StorageBudget,
+) -> Funding<'static, Infallible> {
+    let mut funding = Funding::new();
+    bounds.observe_cancel(&mut funding);
+    funding.storage(storage);
+    funding
 }
 
 /// Adapter only for the existing storage-only numeric interface. It retains
@@ -979,20 +1089,33 @@ impl<E> crate::Reservation for NumericReservation<'_, '_, E> {
 /// The bytes of one new element and the doubled capacity when the vector is
 /// full, with count and layout checked before any funding event.
 #[implements("FR-419-AC-1")]
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result matches Ok((bytes, grown)) ==> (
+        bytes == crate::verus_kernel_model::element_bytes::<T>()
+        && if len != capacity { grown.is_none() } else {
+            grown.is_some() && grown.unwrap() as int == if len < 2 { 4 } else { len as int * 2 }
+        }
+    ),
+))]
 fn push_plan<T>(
     len: usize,
     capacity: usize,
 ) -> Result<(usize, Option<usize>), IdentityCopyError<Infallible>> {
-    let bytes = array_bytes::<T>(1)?;
+    let bytes = match array_bytes::<T>(1) {
+        Ok(bytes) => bytes,
+        Err(error) => return Err(error),
+    };
     if len != capacity {
         return Ok((bytes, None));
     }
-    let grown = len
-        .max(2)
-        .checked_mul(2)
-        .ok_or(IdentityCopyError::Capacity {
+    let minimum = if len < 2 { 2 } else { len };
+    let Some(grown) = minimum.checked_mul(2) else {
+        return Err(IdentityCopyError::Capacity {
             requested: usize::MAX,
-        })?;
-    array_bytes::<T>(grown)?;
-    Ok((bytes, Some(grown)))
+        });
+    };
+    match array_bytes::<T>(grown) {
+        Ok(_) => Ok((bytes, Some(grown))),
+        Err(error) => Err(error),
+    }
 }
