@@ -318,7 +318,7 @@ pub(crate) use decimal::{power_of_ten_bits, sbits, sdigits};
 pub(crate) use equality::plan_equality;
 #[cfg(test)]
 pub(crate) use numeric::rational_arithmetic_bits;
-pub use value::from_admitted_slots;
+pub use value::{from_admitted_slots, from_admitted_slots_vec};
 pub(crate) use value::{fill_slots, from_admitted_slots_fixture, record, tuple, union};
 #[cfg(test)]
 extern crate self as filament_exact;
