@@ -589,8 +589,8 @@ mod tests {
     use crate::quantity::{BoundedQuantityType, Quantity, QuantityCarrier};
     use crate::text::TextProfile;
     use crate::{
-        Bounds, Cancel, CancelCause, LimitKind, PhysicalStop, Rational, Stop, StorageBudget,
-        StorageClass, ValueLimits,
+        Bounds, Cancel, CancelCause, LimitKind, Needed, PhysicalStop, Rational, Stop,
+        StorageBudget, StorageClass, ValueLimits,
     };
     use alloc::vec::Vec;
     use core::cell::Cell;
@@ -720,14 +720,44 @@ mod tests {
             )
             .unwrap(),
         );
-        assert!(matches!(
+        assert_eq!(
             decimal.try_eq_bounded(&decimal, &bounds, &storage),
             Err(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                class: StorageClass::Workspace,
                 bound: 0,
-                ..
+                requested: Needed::Exact(4),
             }))
-        ));
+        );
         assert_eq!(storage.live(), 0);
+
+        let wide_coefficient = ValueType::Decimal(
+            DecimalType::new(
+                Integer::zero(),
+                Integer::from(1_000_000_000_i64),
+                0,
+                1,
+                RoundingMode::Exact,
+            )
+            .unwrap(),
+        );
+        let wide_bounds = descriptor_limits(32);
+        let fit = StorageBudget::new(StorageClass::Workspace, 12);
+        assert_eq!(
+            wide_coefficient.try_eq_bounded(&wide_coefficient, &wide_bounds, &fit),
+            Ok(true)
+        );
+        assert_eq!(fit.live(), 0);
+        let short = StorageBudget::new(StorageClass::Workspace, 11);
+        assert_eq!(
+            wide_coefficient.try_eq_bounded(&wide_coefficient, &wide_bounds, &short),
+            Err(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                class: StorageClass::Workspace,
+                bound: 11,
+                requested: Needed::Exact(12),
+            }))
+        );
+        assert_eq!(short.live(), 0);
+
         bounds.cancel().cancel(CancelCause::Requested);
         assert_eq!(
             narrow.try_eq_bounded(&narrow, &bounds, &storage),

@@ -137,6 +137,8 @@ trait DecimalControl {
     fn poll(&mut self) -> Result<(), Self::Error>;
     fn reserve(&mut self, additional: usize, capacity: usize) -> Result<(), Self::Error>;
 
+    fn chunk_growth_completed(&mut self) {}
+
     fn initialize_integer(&mut self, _previous: usize, _limbs: usize) -> Result<(), Self::Error> {
         Ok(())
     }
@@ -157,7 +159,11 @@ trait DecimalControl {
     }
 }
 
-struct FundedDecimal<'a, 'p, E>(&'a mut crate::value_funding::Funding<'p, E>);
+struct FundedDecimal<'a, 'p, E> {
+    funding: &'a mut crate::value_funding::Funding<'p, E>,
+    live_chunks: Option<crate::StorageLease>,
+    incoming_chunks: Option<crate::StorageLease>,
+}
 struct DecimalFundingFailure<E>(crate::OperationError<E>);
 impl<E> From<IntegerDecimalError> for DecimalFundingFailure<E> {
     #[implements("FR-418-AC-4", "FR-418-AC-9")]
@@ -183,7 +189,7 @@ impl<E> DecimalControl for FundedDecimal<'_, '_, E> {
     type Error = DecimalFundingFailure<E>;
 
     fn initialize_integer(&mut self, previous: usize, limbs: usize) -> Result<(), Self::Error> {
-        self.0
+        self.funding
             .initialize_integer(previous, limbs)
             .map_err(DecimalFundingFailure)
     }
@@ -193,22 +199,32 @@ impl<E> DecimalControl for FundedDecimal<'_, '_, E> {
         retention: crate::ValueRetention,
         bytes: usize,
     ) -> Result<(), Self::Error> {
-        self.0
+        self.funding
             .initialize_payload(retention, bytes)
             .map_err(DecimalFundingFailure)
     }
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn poll(&mut self) -> Result<(), Self::Error> {
-        self.0.poll().map_err(DecimalFundingFailure)
+        self.funding.poll().map_err(DecimalFundingFailure)
     }
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-34")]
     fn reserve(&mut self, _: usize, capacity: usize) -> Result<(), Self::Error> {
         core::alloc::Layout::array::<u8>(capacity).map_err(|_| {
             DecimalFundingFailure(crate::IdentityCopyError::Capacity {
                 requested: capacity,
             })
         })?;
-        self.0.block(capacity).map_err(DecimalFundingFailure)
+        self.funding.poll().map_err(DecimalFundingFailure)?;
+        self.incoming_chunks = self
+            .funding
+            .workspace(capacity, 1)
+            .map_err(DecimalFundingFailure)?;
+        self.funding.block(capacity).map_err(DecimalFundingFailure)
+    }
+
+    fn chunk_growth_completed(&mut self) {
+        // Reallocation can keep the old block alive until the new block is ready.
+        self.live_chunks = self.incoming_chunks.take();
     }
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn allocation_failure(&self, _: usize, capacity: usize) -> Self::Error {
@@ -340,6 +356,7 @@ fn append_binary_limb<C: DecimalControl>(
             chunks
                 .try_reserve_exact(1)
                 .map_err(|_| control.allocation_failure(requested, capacity))?;
+            control.chunk_growth_completed();
         }
         chunks.push((carry % DECIMAL_CHUNK_BASE) as u32);
         carry /= DECIMAL_CHUNK_BASE;
@@ -733,9 +750,13 @@ impl Integer {
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<u64, crate::OperationError<E>> {
-        let mut control = FundedDecimal(funding);
+        let mut control = FundedDecimal {
+            funding,
+            live_chunks: None,
+            incoming_chunks: None,
+        };
         let chunks = self.decimal_chunks(&mut control).map_err(|error| error.0)?;
-        control.0.poll()?;
+        control.funding.poll()?;
         let highest = chunks.last().copied().unwrap_or(0);
         let highest_digits = if highest == 0 {
             1
