@@ -94,6 +94,7 @@ pub struct DecimalRepresentation {
     scale: u32,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl DecimalRepresentation {
     /// The exact pair.
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
@@ -102,7 +103,9 @@ impl DecimalRepresentation {
     pub fn new(coefficient: Integer, scale: u32) -> Self {
         Self { coefficient, scale }
     }
+}
 
+impl DecimalRepresentation {
     /// Signed coefficient.
     pub fn coefficient(&self) -> &Integer {
         &self.coefficient
