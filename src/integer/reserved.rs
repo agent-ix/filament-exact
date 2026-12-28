@@ -92,6 +92,7 @@ fn fill_limbs(
 
 /// A reserved integer operation could not obtain its storage.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub enum IntegerReserveError {
     /// The caller's reservation refused a limb block; nothing was allocated for it.
     #[error("integer limb reservation denied")]
@@ -896,8 +897,14 @@ impl Integer {
         bounds.check(LimitKind::IntegerBits, result.magnitude_bits())?;
         Ok(result)
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Integer {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result matches Ok(retained) ==> retained.inline_view() == Some(value)
+    ))]
     fn inline_reserved(
         value: i128,
         reservation: &mut (impl Reservation + ?Sized),
@@ -905,7 +912,9 @@ impl Integer {
         let limbs = (128 - value.unsigned_abs().leading_zeros())
             .max(1)
             .div_ceil(32) as usize;
-        reservation.initialize_integer(0, limbs)?;
+        if reservation.initialize_integer(0, limbs).is_err() {
+            return Err(IntegerReserveError::Denied);
+        }
         Ok(Self::small128(value))
     }
 }

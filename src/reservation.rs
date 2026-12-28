@@ -2,6 +2,8 @@
 //! A caller's say over the heap an exact-integer operation requests (FR-396).
 
 use ix_trace_rs::implements;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 use crate::StorageLease;
 use crate::ValueRetention;
@@ -17,6 +19,7 @@ use crate::ValueRetention;
 ///
 /// The shape is identical to `quire-canonical`'s `Reservation`, so one caller
 /// meter implements both without this leaf depending on that crate.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) trait Reservation {
     /// Admit or refuse `bytes` of heap.
     ///
@@ -71,6 +74,7 @@ pub(crate) trait Reservation {
 
 /// A [`Reservation`] refused a request.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct ReservationDenied;
 
 impl<R: Reservation + ?Sized> Reservation for &mut R {

@@ -10,7 +10,7 @@ verus! {
 
 impl Integer {
     /// The mathematical coefficient carried by the two inline representations.
-    pub(crate) closed spec fn inline_view(&self) -> Option<i128> {
+    pub closed spec fn inline_view(&self) -> Option<i128> {
         match &self.0 {
             IntegerRepr::Small64 { value, .. } => Some(*value as i128),
             IntegerRepr::Small128 { value, .. } => Some(*value),
@@ -20,7 +20,8 @@ impl Integer {
 }
 
 impl NonZeroInteger<'_> {
-    pub(crate) closed spec fn inline_view(self) -> Option<i128> {
+    /// The numeric view of the original borrowed divisor.
+    pub closed spec fn inline_view(self) -> Option<i128> {
         self.0.inline_view()
     }
 }
@@ -55,7 +56,7 @@ pub(crate) open spec fn radix_power(n: int) -> int {
     else if n == 1 { 0x1_0000_0000 }
     else if n == 2 { 0x1_0000_0000_0000_0000 }
     else if n == 3 { 0x1_0000_0000_0000_0000_0000_0000 }
-    else { 0x1_0000_0000_0000_0000_0000_0000_0000_0000 }
+    else { 0x1_0000_0000_0000_0000int * 0x1_0000_0000_0000_0000int }
 }
 
 pub(crate) open spec fn limb_sum(limbs: Seq<u32>) -> int {

@@ -13,6 +13,7 @@ use vstd::prelude::*;
 
 /// Lifetime role of a newly initialized nonnumeric buffer.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum ValueRetention {
     /// Workspace released before the operation returns.
     Temporary,
@@ -425,7 +426,10 @@ impl<'a, E> Funding<'a, E> {
         let result = left.mul_reserved_with(right, &mut adapter, multiply);
         adapter.finish(result)
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<E> Funding<'_, E> {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         match result {
@@ -443,7 +447,9 @@ impl<'a, E> Funding<'a, E> {
         }
         Ok(())
     }
+}
 
+impl<'a, E> Funding<'a, E> {
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn block(&mut self, bytes: usize) -> Result<(), OperationError<E>> {
         self.poll()?;
