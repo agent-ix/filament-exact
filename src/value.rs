@@ -1204,12 +1204,40 @@ impl Value {
         bounds: &Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, Stop> {
-        NativeBytes::admit(bytes, bounds)?;
+        NativeBytes::admit(bytes.len(), bounds)?;
         crate::value_funding::bounded(bounds, storage, |funding| {
             crate::scalar_funding::split(
                 NativeBytes::copy_funded(bytes, funding)
                     .map(Self::Bytes)
                     .map_err(Into::into),
+            )
+        })
+    }
+
+    /// Concatenate two admitted Bytes payloads in one reserved output allocation.
+    #[implements("FR-418-AC-2", "FR-418-AC-15", "FR-418-AC-23")]
+    pub fn concat_bytes(
+        left: &NativeBytes,
+        right: &NativeBytes,
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, Stop> {
+        bounds.poll()?;
+        let length = left.len().checked_add(right.len()).ok_or(Stop::Physical(
+            crate::PhysicalStop::Capacity {
+                requested: crate::Needed::Unrepresentable,
+            },
+        ))?;
+        NativeBytes::admit(length, bounds)?;
+        crate::value_funding::bounded(bounds, storage, |funding| {
+            crate::scalar_funding::split(
+                NativeBytes::copy_parts_funded(
+                    &[left.as_slice(), right.as_slice()],
+                    length,
+                    funding,
+                )
+                .map(Self::Bytes)
+                .map_err(Into::into),
             )
         })
     }
@@ -3149,6 +3177,47 @@ mod tests {
         assert!(!ValueType::Uuid.admits_fixture(&reference));
         assert!(!ValueType::Timestamp.admits_fixture(&reference));
         assert!(ValueType::Reference(object_type).admits_fixture(&reference));
+    }
+
+    #[trace("FR-418-AC-2", "FR-418-AC-15", "FSpec-FR-322-AC-103")]
+    #[test]
+    fn bytes_concat_admits_one_output_and_preserves_octet_order() {
+        let bounds = generous_meter();
+        let inputs = crate::StorageBudget::new(crate::StorageClass::Workspace, 16);
+        let (Value::Bytes(left), Value::Bytes(right)) = (
+            Value::bytes(&[0x00, 0x80], &bounds, &inputs).unwrap(),
+            Value::bytes(&[0xff], &bounds, &inputs).unwrap(),
+        ) else {
+            panic!("the inputs are admitted Bytes");
+        };
+
+        let output = crate::StorageBudget::new(crate::StorageClass::Workspace, 3);
+        let joined = Value::concat_bytes(&left, &right, &bounds, &output).unwrap();
+        assert!(matches!(&joined, Value::Bytes(bytes) if bytes.as_slice() == [0x00, 0x80, 0xff]));
+        assert_eq!(output.live(), 3);
+        drop(joined);
+        assert_eq!(output.live(), 0);
+
+        let too_short = Bounds::new(
+            ValueLimits {
+                text_input_bytes: 2,
+                ..*bounds.limits()
+            },
+            crate::Cancel::new(),
+        );
+        let no_space = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        assert!(matches!(
+            Value::concat_bytes(&left, &right, &too_short, &no_space),
+            Err(Stop::ValueLimit {
+                limit: LimitKind::TextInputBytes,
+                bound: 2,
+                needed: crate::Needed::Exact(3)
+            })
+        ));
+        assert!(matches!(
+            Value::concat_bytes(&left, &right, &bounds, &no_space),
+            Err(Stop::Physical(crate::PhysicalStop::WorkspaceLimit { .. }))
+        ));
     }
 
     /// FR-149-AC-23/24: Bytes and JsonObject are distinct admitted scalar kinds.
