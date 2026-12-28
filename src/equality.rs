@@ -1400,7 +1400,8 @@ mod tests {
             let mut meter = generous_meter();
             Value::Text(
                 crate::text::admit_text(
-                    &crate::text::TextPayload::from_utf8(source.as_bytes()).expect("UTF-8"),
+                    &crate::text::TextPayload::from_utf8_unbounded(source.as_bytes())
+                        .expect("UTF-8"),
                     &text_type,
                     &mut meter,
                     &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),

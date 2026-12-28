@@ -72,7 +72,7 @@ fn quantity_value(magnitude: i64, of: UnitId) -> Value {
 }
 
 fn text_value() -> Value {
-    let payload = TextPayload::from_utf8(b"a").expect("utf-8");
+    let payload = TextPayload::from_utf8_unbounded(b"a").expect("utf-8");
     let text_type = TextType::new(0, 4, TextProfile::Nfc).expect("ordered");
     let limit = u64::MAX;
     let mut meter = Bounds::new(

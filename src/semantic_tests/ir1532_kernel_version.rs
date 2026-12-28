@@ -416,7 +416,7 @@ mod golden {
         let text_type = TextType::new(0, 8, TextProfile::Nfc).unwrap();
         let admit = |bytes: &[u8]| {
             admit_text(
-                &TextPayload::from_utf8(bytes).unwrap(),
+                &TextPayload::from_utf8_unbounded(bytes).unwrap(),
                 &text_type,
                 &mut meter(),
                 &filament_exact::StorageBudget::new(

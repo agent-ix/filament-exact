@@ -286,7 +286,7 @@ fn text_checks_each_operand_and_normalized_retention() {
         ..limits()
     });
     let ty = TextType::new(0, 100, TextProfile::Nfd).unwrap();
-    let payload = TextPayload::from_utf8("é".as_bytes()).unwrap();
+    let payload = TextPayload::from_utf8_unbounded("é".as_bytes()).unwrap();
     let left = admit_text(&payload, &ty, &configured, &owner)
         .completed()
         .unwrap();
@@ -320,7 +320,7 @@ fn text_checks_each_operand_and_normalized_retention() {
         text_scalars: 1,
         ..limits()
     });
-    let payload = TextPayload::from_utf8(b"ab").unwrap();
+    let payload = TextPayload::from_utf8_unbounded(b"ab").unwrap();
     assert!(matches!(
         admit_text(&payload, &ty, &scalar_limit, &owner),
         Outcome::Stopped(Stop::ValueLimit {
@@ -450,7 +450,7 @@ fn cancellation_mid_operation_releases_live_workspace() {
         );
         assert_eq!(owner.live(), 0);
         let configured = cancel_after(250, cause);
-        let payload = TextPayload::from_utf8("é".repeat(200).as_bytes()).unwrap();
+        let payload = TextPayload::from_utf8_unbounded("é".repeat(200).as_bytes()).unwrap();
         let ty = TextType::new(0, 1000, TextProfile::Nfd).unwrap();
         assert!(
             matches!(admit_text(&payload, &ty, &configured, &owner), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
@@ -594,7 +594,7 @@ fn fixture_poll_gap_measurements() {
                 .is_some()
         );
     });
-    let text = TextPayload::from_utf8(
+    let text = TextPayload::from_utf8_unbounded(
         "é".repeat(super::timing_size(
             (limits.text_input_bytes / 2)
                 .min(limits.text_scalars)

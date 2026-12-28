@@ -386,6 +386,17 @@ pub struct InvalidUtf8 {
     pub valid_up_to: usize,
 }
 
+/// Runtime bytes could not become a bounded text payload.
+#[derive(Debug, thiserror::Error)]
+pub enum TextInputError {
+    /// Input bytes failed UTF-8 validation.
+    #[error(transparent)]
+    InvalidUtf8(#[from] InvalidUtf8),
+    /// Cancellation, a value limit, or storage stopped construction.
+    #[error("text construction stopped: {0:?}")]
+    Stopped(#[from] Stop),
+}
+
 /// Where a payload came from. Provenance never participates in text value
 /// comparison.
 #[derive(Debug, Eq, Hash, PartialEq)]
@@ -405,6 +416,19 @@ pub struct TextPayload {
 }
 
 impl TextPayload {
+    /// Validate runtime UTF-8 bytes and retain the payload under caller-owned bounds and storage.
+    /// Invalid UTF-8 is refused before making a storage reservation.
+    pub fn from_utf8(
+        bytes: &[u8],
+        bounds: &Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<crate::StorageBox<Self>, TextInputError> {
+        bounds.poll()?;
+        bounds.check(LimitKind::TextInputBytes, length_amount(bytes.len()))?;
+        let text = parse_utf8(bytes)?;
+        Ok(Self::construct(text, None, bounds, storage)?)
+    }
+
     /// Copy already-decoded UTF-8 with its optional source spelling under live admission.
     pub fn construct(
         text: &str,
@@ -467,7 +491,7 @@ impl TextPayload {
 
 impl TextPayload {
     /// Read runtime payload bytes; invalid UTF-8 refuses before any profile.
-    pub(crate) fn from_utf8(bytes: &[u8]) -> Result<Self, InvalidUtf8> {
+    pub(crate) fn from_utf8_unbounded(bytes: &[u8]) -> Result<Self, InvalidUtf8> {
         match Self::from_utf8_reserved(bytes, &mut Unlimited) {
             Ok(payload) => Ok(payload),
             Err(TextPayloadError::InvalidUtf8(error)) => Err(error),
@@ -489,11 +513,7 @@ impl TextPayload {
         bytes: &[u8],
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, TextPayloadError> {
-        let text = core::str::from_utf8(bytes).map_err(|error| {
-            TextPayloadError::InvalidUtf8(InvalidUtf8 {
-                valid_up_to: error.valid_up_to(),
-            })
-        })?;
+        let text = parse_utf8(bytes)?;
         Self::from_str_reserved(text, reservation)
     }
 
@@ -554,6 +574,12 @@ impl TextPayload {
             TextProvenance::Runtime => 0,
         })
     }
+}
+
+fn parse_utf8(bytes: &[u8]) -> Result<&str, InvalidUtf8> {
+    core::str::from_utf8(bytes).map_err(|error| InvalidUtf8 {
+        valid_up_to: error.valid_up_to(),
+    })
 }
 
 /// A completed text value of one [`TextType`].
@@ -1276,7 +1302,7 @@ mod tests {
     /// admitted unchanged.
     #[test]
     fn utf8_payload_within_bound_is_admitted() {
-        let payload = TextPayload::from_utf8("café".as_bytes()).unwrap();
+        let payload = TextPayload::from_utf8_unbounded("café".as_bytes()).unwrap();
         assert_eq!(payload.as_str(), "café");
         let text_type = TextType::new(0, 10, TextProfile::UnicodeScalars).unwrap();
         let mut meter = generous_meter();
@@ -1294,7 +1320,7 @@ mod tests {
     /// `TextLengthOutOfDomain`, never silently truncated.
     #[test]
     fn admit_refuses_past_the_declared_maximum() {
-        let payload = TextPayload::from_utf8("hello".as_bytes()).unwrap();
+        let payload = TextPayload::from_utf8_unbounded("hello".as_bytes()).unwrap();
         let text_type = TextType::new(0, 3, TextProfile::UnicodeScalars).unwrap();
         let mut meter = generous_meter();
         let outcome = admit_text(

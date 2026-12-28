@@ -289,8 +289,9 @@ pub use stop_record::{DecodedCallFrame, DecodedStopRecord, StopRecordWire};
 pub use storage::{StorageBox, StorageBudget, StorageLease};
 pub use text::{
     admit_text, compare_bytes, compare_text, text_from_str, EmptyTextBounds, InvalidUtf8,
-    NormalizationForm, Text, TextNotAdmittedCause, TextPayload, TextPayloadError, TextProfile,
-    TextProvenance, TextReservationError, TextType, UNICODE_TEXT_DEFINITION, UNICODE_VERSION,
+    NormalizationForm, Text, TextInputError, TextNotAdmittedCause, TextPayload, TextPayloadError,
+    TextProfile, TextProvenance, TextReservationError, TextType, UNICODE_TEXT_DEFINITION,
+    UNICODE_VERSION,
 };
 /// The native fallible shared owner used by retained Value payload nodes.
 /// Descriptor links carry shared StorageBox owners. This owner offers
