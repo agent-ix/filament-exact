@@ -38,6 +38,13 @@ pub(crate) fn retain_i64_product(product: i128) -> Option<i128> {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(inside =>
+    ensures inside == (lower <= value && value <= upper)
+))]
+pub(crate) fn i128_interval_contains(value: i128, lower: i128, upper: i128) -> bool {
+    lower <= value && value <= upper
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
 
@@ -67,6 +74,32 @@ fn retain_widened_i64_product_for_verus(left: i64, right: i64) -> (retained: Opt
     let product = widened_i64_product(left, right);
     assert(product as int == (left as int) * (right as int));
     retain_i64_product_for_verus(product)
+}
+
+/// Prove the production interval decision for every signed i64 product and
+/// every ordered pair of i128 result endpoints.
+fn widened_i64_product_interval_for_verus(
+    left: i64,
+    right: i64,
+    lower: i128,
+    upper: i128,
+) -> (inside: bool)
+    requires lower <= upper,
+    ensures inside == (
+        i64::MIN as int <= (left as int) * (right as int)
+            && (left as int) * (right as int) <= i64::MAX as int
+            && lower as int <= (left as int) * (right as int)
+            && (left as int) * (right as int) <= upper as int
+    ),
+{
+    let product = widened_i64_product(left, right);
+    assert(product as int == (left as int) * (right as int));
+    if let Some(retained) = retain_i64_product_for_verus(product) {
+        assert(retained == product);
+        i128_interval_contains(retained, lower, upper)
+    } else {
+        false
+    }
 }
 
 }

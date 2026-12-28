@@ -103,6 +103,7 @@ fn assert_weak_signed_product_capacity_contract_is_rejected(original: &str) {
 }
 
 #[trace("TC-944", "FR-397-AC-8")]
+#[trace("TC-944", "FR-397-AC-9")]
 #[test]
 #[ignore = "requires installed Verus in the bounded maintainer job"]
 fn verus_proves_the_production_signed_product() {
@@ -122,6 +123,7 @@ fn verus_proves_the_production_signed_product() {
                 "wide_product::lemma_wide_i64_product",
                 "wide_product::retain_i64_product_for_verus",
                 "wide_product::retain_widened_i64_product_for_verus",
+                "wide_product::widened_i64_product_interval_for_verus",
             ]
             .iter()
             .all(|name| report["func-details"][name]["failed_proof_notes"] == serde_json::json!([])),

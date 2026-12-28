@@ -14,9 +14,9 @@ use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop, Undefined};
 use ix_trace_rs::implements;
 
 mod wide_product;
-pub(crate) use wide_product::widened_i64_product;
-pub use wide_product::WIDENED_I64_PRODUCT_SOURCE;
 use wide_product::retain_i64_product;
+pub use wide_product::WIDENED_I64_PRODUCT_SOURCE;
+pub(crate) use wide_product::{i128_interval_contains, widened_i64_product};
 
 /// The actual production module used to qualify the signed product.
 pub const WIDENED_I64_PRODUCT_PROOF_SOURCE: &str = include_str!("native_integer/wide_product.rs");
@@ -588,7 +588,9 @@ fn finish_arithmetic(
             },
         )))?;
     bounds.check(LimitKind::IntegerBits, result.bits())?;
-    if let Some(domain) = result_domain.filter(|domain| !domain.contains(result)) {
+    if let Some(domain) =
+        result_domain.filter(|domain| !i128_interval_contains(result.0, domain.lower, domain.upper))
+    {
         return Err(Stop::Semantic(crate::SemanticStop::Refused(
             Refusal::IntegerOutOfDomain {
                 target: crate::StorageBox::admitted(domain.to_integer_interval(), bounds, storage)?,

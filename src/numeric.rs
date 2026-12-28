@@ -360,7 +360,21 @@ pub(crate) fn integer_arithmetic_with<E>(
     };
     bounds.check(LimitKind::IntegerBits, result.magnitude_bits())?;
     if let Some(bound) = bound {
-        if !bound.contains_funded(&result, funding)? {
+        let inside = if matches!(operation, IntegerArithmetic::Multiply(..)) {
+            match (
+                result.native(),
+                bound.lower().native(),
+                bound.upper().native(),
+            ) {
+                (Some(value), Some(lower), Some(upper)) => {
+                    crate::native_integer::i128_interval_contains(value, lower, upper)
+                }
+                _ => bound.contains_funded(&result, funding)?,
+            }
+        } else {
+            bound.contains_funded(&result, funding)?
+        };
+        if !inside {
             let target = bound.copy_funded(funding)?;
             let target = funding.boxed(target)?;
             return Err(Stop::Semantic(crate::SemanticStop::Refused(
