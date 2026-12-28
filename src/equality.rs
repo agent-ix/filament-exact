@@ -185,14 +185,6 @@ pub(crate) fn plan_pairs_funded<E>(
     let mut equal = true;
     let mut pending = crate::value_funding::Worklist::new();
     funding.push_pending(&mut pending, Pair::Values(left, right, relation))?;
-    // A Decimal root cannot enqueue descendants. Keep the same payload
-    // and worklist leases, and the traversal polls on both sides of the pop.
-    if let (Value::Decimal(left), Value::Decimal(right)) = (left, right) {
-        funding.poll()?;
-        let _ = pending.pop();
-        funding.poll()?;
-        return Ok(left.numerically_equal_funded(right, funding)?);
-    }
     // Keep the root references available directly for the first dispatch.
     // Its funded worklist entry still accounts for exactly the same storage
     // and work as a descendant.
@@ -1282,8 +1274,11 @@ mod tests {
     #[trace("FR-418-AC-2", "FR-418-AC-15", "FR-418-AC-22")]
     #[test]
     fn decimal_root_equality_keeps_payload_and_pair_leases_through_the_leaf() {
-        use crate::{Cancel, Decimal, Needed, PhysicalStop, StorageBudget, StorageClass};
-        use std::sync::{Arc, Mutex};
+        use crate::{
+            Cancel, CancelCause, Decimal, Needed, PhysicalStop, StorageBudget, StorageClass,
+        };
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex, OnceLock};
 
         let left = Value::Decimal(Decimal::new(Integer::one(), 0));
         let right = Value::Decimal(Decimal::new(Integer::from(10_i64), 1));
@@ -1306,10 +1301,11 @@ mod tests {
         assert_eq!(owner.live(), 0);
         let trace = live_at_poll.lock().unwrap();
         assert!(trace.contains(&(payload / 2)));
-        // Four polls in the charged push, two around the pop, and one in
-        // Decimal equality all retain both payloads and the root worklist.
+        // Four polls in the charged push, two around the pop, one in
+        // Decimal equality, and the entry and one limb of Integer comparison
+        // all retain both payloads and the root worklist.
         let charged = trace.iter().position(|&live| live == total).unwrap();
-        assert_eq!(&trace[charged..], &[total; 7]);
+        assert_eq!(&trace[charged..], &[total; 9]);
 
         let tight = StorageBudget::new(StorageClass::Workspace, total - 1);
         assert_eq!(
@@ -1321,6 +1317,37 @@ mod tests {
             }))
         );
         assert_eq!(tight.live(), 0);
+
+        for cancel_at in [8, 9] {
+            let owner = StorageBudget::new(StorageClass::Workspace, total);
+            let handle = Arc::new(OnceLock::<Cancel>::new());
+            let cancel = Cancel::observing({
+                let owner = owner.clone();
+                let handle = Arc::downgrade(&handle);
+                let polls = AtomicUsize::new(0);
+                move || {
+                    if owner.live() == total
+                        && polls.fetch_add(1, Ordering::Relaxed) + 1 == cancel_at
+                    {
+                        handle
+                            .upgrade()
+                            .unwrap()
+                            .get()
+                            .unwrap()
+                            .cancel(CancelCause::Requested);
+                    }
+                }
+            });
+            assert!(handle.set(cancel.clone()).is_ok());
+            let bounds = Bounds::new(generous_limits(), cancel);
+            assert_eq!(
+                planned_equality(&left, &right, &bounds, &owner),
+                Outcome::Stopped(Stop::Cancelled {
+                    cause: CancelCause::Requested
+                })
+            );
+            assert_eq!(owner.live(), 0);
+        }
     }
 
     /// Structural equality uses IEEE numeric equality at float leaves: NaN is

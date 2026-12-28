@@ -103,16 +103,6 @@ impl DecimalRepresentation {
         self.scale
     }
 
-    /// Equal scales provide the same positive denominator. Compare the
-    /// signed coefficients directly when both are inline.
-    #[implements("FR-418-AC-1", "FR-418-AC-9")]
-    fn same_scale_inline_equality(&self, other: &Self) -> Option<bool> {
-        if self.scale != other.scale {
-            return None;
-        }
-        Some(self.coefficient.native()? == other.coefficient.native()?)
-    }
-
     /// Remove trailing decimal zeros while `scale > 0`; zero becomes `(0, 0)`.
     #[implements("FR-418-AC-8")]
     pub(crate) fn normalized(&self) -> Self {
@@ -191,8 +181,8 @@ impl DecimalRepresentation {
 
 /// A decimal value retaining its pre-normalized representation provenance.
 ///
-/// Equality and ordering use the retained coefficients when their scales
-/// agree and a direct comparison is available. There is no structural `PartialEq`.
+/// Equality uses [`Decimal::normalized`]. Ordering can compare the retained
+/// coefficients directly when the scales agree. There is no structural `PartialEq`.
 #[derive(Debug)]
 pub struct Decimal {
     representation: DecimalRepresentation,
@@ -363,7 +353,7 @@ impl Decimal {
         }
     }
 
-    /// Mathematical equality independent of retained scale.
+    /// Mathematical equality over normalized values.
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn numerically_equal(&self, other: &Self) -> bool {
         crate::value_funding::permitting(|funding| self.numerically_equal_funded(other, funding))
@@ -375,18 +365,6 @@ impl Decimal {
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
         funding.poll()?;
-        if let Some(equal) = self
-            .representation
-            .same_scale_inline_equality(&other.representation)
-        {
-            return Ok(equal);
-        }
-        if let Some(equal) = self
-            .normalized
-            .same_scale_inline_equality(&other.normalized)
-        {
-            return Ok(equal);
-        }
         if self.normalized.scale != other.normalized.scale {
             return Ok(false);
         }
