@@ -358,6 +358,7 @@ impl Bounds {
     #[implements("FR-359-AC-1", "FR-359-AC-2")]
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         result == self.check_projection(kind, Needed::Exact(size)),
+        result matches Err(stop) ==> stop is ValueLimit,
     ))]
     pub fn check(&self, kind: LimitKind, size: u64) -> Result<(), Stop> {
         self.check_needed(kind, Needed::Exact(size))
@@ -367,6 +368,7 @@ impl Bounds {
     #[implements("FR-359-AC-4", "FR-412-AC-1")]
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         result == self.check_projection(kind, needed),
+        result matches Err(stop) ==> stop is ValueLimit,
     ))]
     pub(crate) fn check_needed(&self, kind: LimitKind, needed: Needed) -> Result<(), Stop> {
         let bound = match kind {
