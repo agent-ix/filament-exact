@@ -29,6 +29,28 @@ fn resources() -> (Bounds, StorageBudget) {
 }
 
 #[test]
+#[trace("TC-962", "FR-414-AC-1")]
+fn malformed_number_stop_requires_the_scanner_index() {
+    let (bounds, storage) = resources();
+    let stop = Stop::Semantic(SemanticStop::Undefined(Undefined::MalformedNumber {
+        scalar_index: 2,
+    }));
+    let document = encode_stop(&stop, &bounds, &storage).unwrap();
+    assert_eq!(
+        decode_stop(document.canonical_text(), &bounds, &storage).unwrap(),
+        stop
+    );
+    let without_index = document
+        .canonical_text()
+        .replace("[\"MalformedNumber\",\"2\"]", "[\"MalformedNumber\"]");
+    assert_ne!(without_index, document.canonical_text());
+    assert!(matches!(
+        decode_stop(&without_index, &bounds, &storage),
+        Err(NativeResultWireError::Invalid)
+    ));
+}
+
+#[test]
 #[trace("FSL-FR-1059-AC-3")]
 fn native_stop_retains_details_absent_from_the_portable_record() {
     let (bounds, storage) = resources();

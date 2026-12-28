@@ -110,7 +110,11 @@ pub enum Undefined {
     SumOutOfDomain,
     /// A text-to-number conversion has text that is not a number for its target;
     /// this is the FSpec reason `malformed-number`.
-    MalformedNumber,
+    MalformedNumber {
+        /// Zero-based scalar position in the spelling read by the scanner.
+        /// A failure at end of input uses the spelling's scalar count.
+        scalar_index: u64,
+    },
 }
 
 /// The closed internal-fault causes shared by checked kernel operations,
@@ -446,7 +450,7 @@ mod tests {
     #[trace("TC-962", "FR-414-AC-1")]
     #[test]
     fn tc_962_malformed_number_is_a_distinct_undefined_reason() {
-        let reason = Undefined::MalformedNumber;
+        let reason = Undefined::MalformedNumber { scalar_index: 2 };
         let outcome = Outcome::<i32>::Stopped(crate::Stop::Semantic(
             crate::SemanticStop::Undefined(reason.clone()),
         ));
@@ -458,10 +462,11 @@ mod tests {
         assert_ne!(reason, Undefined::NoneValue);
         assert_ne!(reason, Undefined::NoElement);
         assert_ne!(reason, Undefined::SumOutOfDomain);
+        assert_ne!(reason, Undefined::MalformedNumber { scalar_index: 0 });
         assert!(matches!(
             outcome,
             Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(
-                Undefined::MalformedNumber
+                Undefined::MalformedNumber { scalar_index: 2 }
             )))
         ));
         assert_eq!(outcome.completed(), None);

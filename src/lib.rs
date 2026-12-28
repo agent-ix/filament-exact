@@ -151,6 +151,7 @@ mod node_rank;
 pub mod node_wire;
 mod numeric;
 mod numeric_membership;
+mod numeric_text;
 mod numeric_type_equality;
 mod outcome;
 mod quantity;
@@ -268,6 +269,7 @@ pub use numeric::{
     IntegerArithmetic, OrderedOperands, OrderingOperator, RationalArithmetic,
 };
 pub use numeric_membership::{NumericMembershipFailure, NumericMembershipOperand};
+pub use numeric_text::{convert_numeric_text, NumericTextLoss};
 pub use outcome::{
     BoundViolation, CheckedInvariantCause, InexactTarget, Outcome, Refusal, Undefined,
 };
