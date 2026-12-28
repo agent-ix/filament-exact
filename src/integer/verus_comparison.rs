@@ -17,6 +17,22 @@ impl Integer {
             IntegerRepr::LargeDigits { .. } => None,
         }
     }
+
+    /// Exact size of the inline magnitude, including one bit for zero.
+    pub closed spec fn inline_bits(&self) -> Option<u64> {
+        match self.inline_view() {
+            Some(value) => Some(crate::native_decimal::verus_proofs::bits_of(value.unsigned_abs())),
+            None => None,
+        }
+    }
+
+    /// Decimal digits of the inline magnitude, including one digit for zero.
+    pub(crate) closed spec fn inline_decimal_digits(&self) -> Option<u64> {
+        match self.inline_view() {
+            Some(value) => Some(crate::native_decimal::verus_proofs::digits_of(value.unsigned_abs())),
+            None => None,
+        }
+    }
 }
 
 impl NonZeroInteger<'_> {

@@ -760,17 +760,40 @@ impl Integer {
         }
         Ok(chunks)
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Integer {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        match (self.inline_decimal_digits(), result) {
+            (Some(expected), Ok(actual)) => actual == expected,
+            _ => true,
+        }
+    ))]
     pub(crate) fn decimal_digits_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<u64, crate::OperationError<E>> {
         if let Some(inline) = self.native() {
-            funding.poll()?;
-            let digits = inline.unsigned_abs().checked_ilog10().unwrap_or(0) + 1;
-            return Ok(u64::from(digits));
+            if let Err(error) = funding.poll() {
+                return Err(error);
+            }
+            return Ok(crate::native_decimal::operations::digits_of(
+                inline.unsigned_abs(),
+            ));
         }
+        self.wide_decimal_digits_funded(funding)
+    }
+}
+
+impl Integer {
+    #[cfg_attr(verus_keep_ghost, verus_spec)]
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn wide_decimal_digits_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<u64, crate::OperationError<E>> {
         let mut control = FundedDecimal {
             funding,
             live_chunks: None,
@@ -1197,23 +1220,37 @@ impl Integer {
     pub fn one() -> Self {
         Self::small64(1)
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Integer {
     /// `bits(x)` from `bounded execution`: the magnitude bit length,
     /// where zero has length one.
+    #[cfg_attr(verus_keep_ghost, verus_spec(bits => ensures
+        self.inline_bits().is_some() ==> bits == self.inline_bits().unwrap()
+    ))]
     pub fn magnitude_bits(&self) -> u64 {
         match &self.0 {
             IntegerRepr::Small64 { value, .. } => {
-                u64::from((64 - value.unsigned_abs().leading_zeros()).max(1))
+                crate::native_decimal::operations::bits_of((*value as i128).unsigned_abs())
             }
             IntegerRepr::Small128 { value, .. } => {
-                u64::from((128 - value.unsigned_abs().leading_zeros()).max(1))
+                crate::native_decimal::operations::bits_of(value.unsigned_abs())
             }
-            IntegerRepr::LargeDigits { limbs, .. } => limbs.last().map_or(1, |top| {
-                (limbs.len() as u64 - 1) * 32 + u64::from(32 - top.leading_zeros())
-            }),
+            IntegerRepr::LargeDigits { limbs, .. } => wide_magnitude_bits(limbs),
         }
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+fn wide_magnitude_bits(limbs: &[u32]) -> u64 {
+    limbs.last().map_or(1, |top| {
+        (limbs.len() as u64 - 1) * 32 + u64::from(32 - top.leading_zeros())
+    })
+}
+
+impl Integer {
     /// `digits(x)` from `bounded execution`: the base-ten magnitude
     /// digit count, where zero has one digit.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]

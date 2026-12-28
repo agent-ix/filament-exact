@@ -363,7 +363,7 @@ const POWERS_OF_TEN: [i128; 39] = {
     table
 };
 
-mod operations;
+pub(crate) mod operations;
 mod readout;
 #[cfg(verus_keep_ghost)]
 pub(crate) mod verus_proofs;
