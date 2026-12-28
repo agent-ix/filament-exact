@@ -50,6 +50,8 @@ use core::alloc::Layout;
 use core::fmt;
 use core::sync::atomic::AtomicUsize;
 use ix_trace_rs::implements;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::collection::{CollectionType, CollectionValue, MapType, MapValue};
@@ -76,6 +78,8 @@ mod fold;
 mod measure;
 mod native;
 mod value_type;
+#[cfg(verus_keep_ghost)]
+mod verus_equality;
 pub(crate) use measure::Measure;
 pub use native::{NativeBytes, NativeString, Timestamp, Uuid};
 
@@ -1108,6 +1112,7 @@ impl ValueType {
 ///   other nested values carry types checked when they were built.
 ///
 /// filament:canonical
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub enum Value {
     /// A sequence position whose observed value is unavailable.
     ///
@@ -1158,6 +1163,23 @@ pub enum Value {
     Map(ValueArc<MapValue>),
     /// A terminal object reference.
     Reference(ObjectReference),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Value {
+    /// Borrow the retained decimal when this value carries one.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        self.decimal_view() == match result {
+            Some(decimal) => Some(*decimal),
+            None => None,
+        }
+    ))]
+    pub(crate) fn as_decimal(&self) -> Option<&Decimal> {
+        match self {
+            Self::Decimal(value) => Some(value),
+            _ => None,
+        }
+    }
 }
 
 impl Value {
