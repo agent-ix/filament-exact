@@ -46,6 +46,11 @@ pub(crate) struct Measure {
 verus! {
 
 impl Measure {
+    /// Bytes observed below the root value.
+    pub(crate) closed spec fn payload_bytes(&self) -> usize {
+        self.bytes
+    }
+
     /// Decimal admission quantities measured from the value's retained coefficient.
     pub(crate) closed spec fn has_decimal_quantities(&self, decimal: &Decimal) -> bool {
         &&& self.occurrence == 0
@@ -62,12 +67,44 @@ impl Measure {
             None => true,
         }
     }
+
+    /// The value header plus the bytes observed for the actual payload.
+    pub(super) closed spec fn value_charge(&self) -> usize {
+        let header = crate::verus_kernel_model::element_bytes::<Value>();
+        let total = header as int + self.bytes as int;
+        if total <= usize::MAX as int { total as usize } else { usize::MAX }
+    }
+
+    /// All checked dimensions of the measured payload fit these caller limits.
+    pub(crate) closed spec fn fits(&self, bounds: &Bounds) -> bool {
+        &&& bounds.check_projection(LimitKind::IntegerBits, crate::Needed::Exact(self.integer_bits)).is_ok()
+        &&& bounds.check_projection(LimitKind::DecimalDigits, crate::Needed::Exact(self.decimal_digits)).is_ok()
+        &&& bounds.check_projection(LimitKind::TextInputBytes, crate::Needed::Exact(self.text_input_bytes)).is_ok()
+        &&& bounds.check_projection(LimitKind::TextScalars, crate::Needed::Exact(self.text_scalars)).is_ok()
+        &&& bounds.check_projection(LimitKind::NormalizedScalars, crate::Needed::Exact(self.normalized_scalars)).is_ok()
+        &&& bounds.check_projection(LimitKind::UnitEdges, crate::Needed::Exact(self.unit_edges)).is_ok()
+        &&& (self.occurrence > 0 ==> bounds.check_projection(LimitKind::ValueOccurrences, crate::Needed::Exact(self.occurrence)).is_ok())
+    }
 }
 
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Measure {
+    /// Heap bytes retained below the root's own inline storage.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures result == self.payload_bytes()))]
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result == self.value_charge(),
+        result >= crate::verus_kernel_model::element_bytes::<Value>(),
+    ))]
+    pub(super) fn charged_value_bytes(&self) -> usize {
+        core::mem::size_of::<Value>().saturating_add(self.bytes())
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         result matches Ok(measure) ==> measure.has_decimal_quantities(decimal)
     ))]
@@ -101,11 +138,6 @@ impl Measure {
 }
 
 impl Measure {
-    /// Heap bytes retained below the root's own inline storage.
-    pub(crate) fn bytes(&self) -> usize {
-        self.bytes
-    }
-
     fn add_bytes(&mut self, bytes: usize) {
         self.bytes = self.bytes.saturating_add(bytes);
     }
@@ -131,9 +163,16 @@ impl Measure {
         self.unit_edges = self.unit_edges.max(edges);
         self.integer_bits(bits);
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Measure {
     /// Refuse when any measured quantity exceeds the caller's limit.
     #[implements("FR-418-AC-23", "FR-418-AC-24")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result is Ok ==> self.fits(bounds),
+        result matches Err(stop) ==> (stop is Cancelled || stop is ValueLimit),
+    ))]
     pub(crate) fn check(&self, bounds: &Bounds) -> Result<(), Stop> {
         bounds.poll()?;
         bounds.check(LimitKind::IntegerBits, self.integer_bits)?;

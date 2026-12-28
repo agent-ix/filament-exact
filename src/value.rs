@@ -1365,26 +1365,50 @@ impl Value {
             })())
         })
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Value {
     /// Admit this value against `bounds` and reserve the bytes it retains.
     ///
     /// An aggregate carries its measure from when it was formed, so admitting
     /// it costs one comparison however deep it nests.
     #[implements("FR-379-AC-8", "FR-418-AC-23", "FR-418-AC-24")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        match result {
+            Ok((bytes, Some(lease))) => {
+                final(funding).has_storage()
+                    && bytes >= crate::verus_kernel_model::element_bytes::<Value>()
+                    && lease.reserved_bytes() as int == bytes as int
+            },
+            Ok((bytes, None)) => {
+                !final(funding).has_storage()
+                    && bytes >= crate::verus_kernel_model::element_bytes::<Value>()
+            },
+            Err(crate::scalar_funding::Failure::Semantic(stop)) => stop is Cancelled || stop is ValueLimit,
+            Err(crate::scalar_funding::Failure::Funding(_)) => true,
+        }
+    ))]
     pub(crate) fn retained_bytes_funded<E>(
         &self,
         bounds: Option<&crate::Bounds>,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<(usize, Option<crate::StorageLease>), crate::scalar_funding::Failure<E>> {
-        let measure = self.measure_funded(funding)?;
+        use crate::scalar_funding::{preserve_funding, Failure};
+
+        let measure = preserve_funding(self.measure_funded(funding))?;
         if let Some(bounds) = bounds {
-            measure.check(bounds)?;
+            if let Err(stop) = measure.check(bounds) {
+                return Err(Failure::Semantic(stop));
+            }
         }
-        let bytes = core::mem::size_of::<Value>().saturating_add(measure.bytes());
-        let payload = funding.workspace(bytes, 1)?;
+        let bytes = measure.charged_value_bytes();
+        let payload = preserve_funding(funding.workspace(bytes, 1))?;
         Ok((bytes, payload))
     }
+}
 
+impl Value {
     /// `occ(v)` of `bounded execution`: one for the value itself plus
     /// every nested occurrence, with `absent` and `null` slots counting zero
     /// and a bag occurrence counted once per multiplicity. The unavailable
