@@ -38,7 +38,24 @@ pub(crate) fn retain_i64_product(product: i128) -> Option<i128> {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+
+proof fn lemma_retain_i64_product_exact_capacity(product: i128)
+    ensures
+        retain_i64_product(product)
+            == if i64::MIN as i128 <= product && product <= i64::MAX as i128 {
+                Some(product)
+            } else {
+                None
+            },
+{
+}
+
+}
+
 // The emitted and executed functions share the same Rust body.
+#[rustfmt::skip]
 macro_rules! shared_wide_product {
     (fn $name:ident($left:ident, $right:ident) $body:block) => {
         #[cfg_attr(verus_keep_ghost, verus_spec(product =>

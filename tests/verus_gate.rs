@@ -94,6 +94,7 @@ fn verus_proves_the_production_signed_product() {
                 "wide_product::widened_i64_product",
                 "wide_product::retain_i64_product",
                 "wide_product::lemma_wide_i64_product",
+                "wide_product::lemma_retain_i64_product_exact_capacity",
             ]
             .iter()
             .all(|name| report["func-details"][name]["failed_proof_notes"] == serde_json::json!([])),
@@ -133,6 +134,36 @@ fn verus_rejects_wrong_signed_product_bodies() {
             "{name} did not fail its product postcondition:\n{diagnostic}\n{report}"
         );
     }
+}
+
+#[trace("TC-944", "FR-397-AC-8")]
+#[test]
+#[ignore = "requires installed Verus in the bounded maintainer job"]
+fn verus_rejects_weak_signed_product_capacity_contract() {
+    const EXACT: &str = "ensures retained == if i64::MIN as i128 <= product && product <= i64::MAX as i128 {\n        Some(product)\n    } else {\n        None\n    }";
+    let original = std::fs::read_to_string(product_source()).unwrap();
+    assert_eq!(original.matches(EXACT).count(), 1);
+    let weakened = original.replacen(EXACT, "ensures true", 1);
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "wide-product-weak-capacity-{}.rs",
+        std::process::id()
+    ));
+    std::fs::write(&path, weakened).unwrap();
+    let output = product_verifier(&path)
+        .args(["--crate-name", "wide_product"])
+        .output()
+        .expect("start Verus for the weakened retention contract");
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    let report = product_verification_report(&output);
+    let verification = &report["verification-results"];
+    assert!(
+        output.status.code() == Some(1)
+            && verification["is-verifying-entire-crate"] == true
+            && verification["encountered-vir-error"] == false
+            && verification["errors"] > 0
+            && diagnostic.contains("postcondition not satisfied"),
+        "weakening the capacity contract must break its dependent obligation:\n{diagnostic}\n{report}"
+    );
 }
 
 /// Every recorded mutant fails a proof with a failed proof obligation; a run

@@ -11,7 +11,7 @@ use ix_trace_rs::trace;
 fn general_signed_i64_multiply_preserves_the_exact_result_interval() {
     let left: i64 = kani::any();
     let right: i64 = kani::any();
-    let product = i128::from(kani::any::<i64>());
+    let product = i128::from(left) * i128::from(right);
     let lower: i128 = kani::any();
     let upper: i128 = kani::any();
     kani::assume(lower <= upper);
@@ -22,22 +22,12 @@ fn general_signed_i64_multiply_preserves_the_exact_result_interval() {
     let domain = core::mem::ManuallyDrop::new(interval.to_integer_interval());
     let bounds = crate::kani_integer_bridge::meter();
     let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
-    let mut called = false;
-    let exact = crate::numeric::evaluate_integer_arithmetic_with(
+    let exact = crate::numeric::evaluate_integer_arithmetic(
         crate::IntegerArithmetic::Multiply(&exact_left, &exact_right),
         Some(&domain),
         &bounds,
         &storage,
-        |actual_left, actual_right| {
-            assert!(
-                actual_left == left && actual_right == right,
-                "general Exact passes the original ordered operands"
-            );
-            called = true;
-            product
-        },
     );
-    assert!(called, "the general adapter computes the admitted product");
     let exact = core::mem::ManuallyDrop::new(exact);
 
     let inside = lower <= product && product <= upper;
@@ -62,30 +52,20 @@ fn general_signed_i64_multiply_preserves_the_exact_result_interval() {
 fn native_signed_i64_multiply_preserves_product_and_result_interval() {
     let left: i64 = kani::any();
     let right: i64 = kani::any();
-    let product: i128 = kani::any();
+    let product = i128::from(left) * i128::from(right);
     let lower: i128 = kani::any();
     let upper: i128 = kani::any();
     kani::assume(lower <= upper);
     let interval = NativeIntegerInterval::new(lower, upper).unwrap();
     let bounds = crate::kani_integer_bridge::meter();
     let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
-    let mut called = false;
-    let exact = evaluate_native_integer_multiply_i64_with(
+    let exact = evaluate_native_integer_multiply_i64(
         NativeInteger::new(i128::from(left)),
         NativeInteger::new(i128::from(right)),
         Some(interval),
         &bounds,
         &storage,
-        |actual_left, actual_right| {
-            assert!(
-                actual_left == left && actual_right == right,
-                "native Exact passes the original ordered operands"
-            );
-            called = true;
-            product
-        },
     );
-    assert!(called, "the native adapter computes the admitted product");
     let exact = core::mem::ManuallyDrop::new(exact);
 
     let fits = i128::from(i64::MIN) <= product && product <= i128::from(i64::MAX);
