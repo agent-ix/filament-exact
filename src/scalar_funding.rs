@@ -105,7 +105,7 @@ pub(crate) fn finish_bounded_outcome<T>(
         Ok(outcome) => outcome,
         Err(error) => match funding_stop(error) {
             Ok(stop) => Outcome::Stopped(stop),
-            Err(never) => match never {},
+            Err(never) => crate::identity_copy::eliminate_infallible(never),
         },
     }
 }
