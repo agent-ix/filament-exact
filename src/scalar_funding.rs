@@ -3,6 +3,7 @@
 
 use crate::outcome::Stop;
 use crate::{IdentityCopyError, Needed, OperationError, Outcome, PhysicalStop};
+use core::convert::Infallible;
 use ix_trace_rs::implements;
 
 #[cfg(verus_keep_ghost)]
@@ -31,6 +32,20 @@ impl<E> From<OperationError<E>> for Failure<E> {
 #[cfg(verus_keep_ghost)]
 verus! {
 
+pub(crate) open spec fn funding_stop_projection<E>(error: OperationError<E>) -> Result<Stop, E> {
+    match error {
+        IdentityCopyError::Policy(refusal) => Err(refusal),
+        IdentityCopyError::Cancelled(cause) => Ok(Stop::Cancelled { cause }),
+        IdentityCopyError::Storage(cause) => Ok(Stop::Physical(cause)),
+        IdentityCopyError::Allocation { requested } => Ok(Stop::Physical(PhysicalStop::Allocation {
+            requested_bytes: requested,
+        })),
+        IdentityCopyError::Capacity { requested } => Ok(Stop::Physical(PhysicalStop::Capacity {
+            requested: Needed::from_size_projection(requested as u128),
+        })),
+    }
+}
+
 /// Project a scalar decision while preserving its original failure category and data.
 pub(crate) open spec fn split_projection<T, E>(
     result: Result<T, Failure<E>>,
@@ -38,17 +53,10 @@ pub(crate) open spec fn split_projection<T, E>(
     match result {
         Ok(value) => Ok(Ok(value)),
         Err(Failure::Semantic(stop)) => Ok(Err(stop)),
-        Err(Failure::Funding(IdentityCopyError::Cancelled(cause))) => Ok(Err(Stop::Cancelled { cause })),
-        Err(Failure::Funding(IdentityCopyError::Storage(cause))) => Ok(Err(Stop::Physical(cause))),
-        Err(Failure::Funding(IdentityCopyError::Allocation { requested })) => {
-            Ok(Err(Stop::Physical(PhysicalStop::Allocation { requested_bytes: requested })))
-        }
-        Err(Failure::Funding(IdentityCopyError::Capacity { requested })) => {
-            Ok(Err(Stop::Physical(PhysicalStop::Capacity {
-                requested: Needed::from_size_projection(requested as u128),
-            })))
-        }
-        Err(Failure::Funding(error @ IdentityCopyError::Policy(_))) => Err(error),
+        Err(Failure::Funding(error)) => match funding_stop_projection(error) {
+            Ok(stop) => Ok(Err(stop)),
+            Err(refusal) => Err(IdentityCopyError::Policy(refusal)),
+        },
     }
 }
 
@@ -62,6 +70,45 @@ pub(crate) open spec fn finish_projection<T, E>(
 }
 
 } // verus!
+
+/// Project a mechanical failure while retaining a caller-policy refusal separately.
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures result == funding_stop_projection(error)))]
+pub(crate) fn funding_stop<E>(error: OperationError<E>) -> Result<Stop, E> {
+    match error {
+        IdentityCopyError::Policy(refusal) => Err(refusal),
+        IdentityCopyError::Cancelled(cause) => Ok(Stop::Cancelled { cause }),
+        IdentityCopyError::Storage(cause) => Ok(Stop::Physical(cause)),
+        IdentityCopyError::Allocation { requested } => {
+            Ok(Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: requested,
+            }))
+        }
+        IdentityCopyError::Capacity { requested } => Ok(Stop::Physical(PhysicalStop::Capacity {
+            requested: Needed::from_size(requested as u128),
+        })),
+    }
+}
+
+/// Publish a bounded outcome after running under the caller's funding.
+#[cfg_attr(verus_keep_ghost, verus_spec(output => ensures
+    match result {
+        Ok(outcome) => output == outcome,
+        Err(error) => output matches Outcome::Stopped(stop) ==> funding_stop_projection(error) == Ok(stop),
+    },
+    result is Err ==> output is Stopped,
+))]
+pub(crate) fn finish_bounded_outcome<T>(
+    result: Result<Outcome<T>, OperationError<Infallible>>,
+) -> Outcome<T> {
+    match result {
+        Ok(outcome) => outcome,
+        Err(error) => match funding_stop(error) {
+            Ok(stop) => Outcome::Stopped(stop),
+            Err(never) => match never {},
+        },
+    }
+}
 
 /// Keep a mechanical funding failure as such until the scalar outcome boundary.
 #[cfg_attr(verus_keep_ghost, verus_spec(output => ensures
@@ -87,21 +134,10 @@ pub(crate) fn split<T, E>(
     match result {
         Ok(value) => Ok(Ok(value)),
         Err(Failure::Semantic(stop)) => Ok(Err(stop)),
-        Err(Failure::Funding(IdentityCopyError::Cancelled(cause))) => {
-            Ok(Err(Stop::Cancelled { cause }))
-        }
-        Err(Failure::Funding(IdentityCopyError::Storage(cause))) => Ok(Err(Stop::Physical(cause))),
-        Err(Failure::Funding(IdentityCopyError::Allocation { requested })) => {
-            Ok(Err(Stop::Physical(PhysicalStop::Allocation {
-                requested_bytes: requested,
-            })))
-        }
-        Err(Failure::Funding(IdentityCopyError::Capacity { requested })) => {
-            Ok(Err(Stop::Physical(PhysicalStop::Capacity {
-                requested: Needed::from_size(requested as u128),
-            })))
-        }
-        Err(Failure::Funding(error @ IdentityCopyError::Policy(_))) => Err(error),
+        Err(Failure::Funding(error)) => match funding_stop(error) {
+            Ok(stop) => Ok(Err(stop)),
+            Err(refusal) => Err(IdentityCopyError::Policy(refusal)),
+        },
     }
 }
 
