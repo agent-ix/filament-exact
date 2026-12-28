@@ -4,77 +4,7 @@
 use core::cmp::Ordering;
 use vstd::prelude::*;
 
-use super::{Integer, IntegerRepr, Magnitude, NonZeroInteger};
-
 verus! {
-
-impl Integer {
-    /// The mathematical coefficient carried by the two inline representations.
-    pub closed spec fn inline_view(&self) -> Option<i128> {
-        match &self.0 {
-            IntegerRepr::Small64 { value, .. } => Some(*value as i128),
-            IntegerRepr::Small128 { value, .. } => Some(*value),
-            IntegerRepr::LargeDigits { .. } => None,
-        }
-    }
-
-    /// Exact size of the inline magnitude, including one bit for zero.
-    pub closed spec fn inline_bits(&self) -> Option<u64> {
-        match self.inline_view() {
-            Some(value) => Some(crate::native_decimal::verus_proofs::bits_of(value.unsigned_abs())),
-            None => None,
-        }
-    }
-
-    /// The exact bounded unsigned projection of an original inline value.
-    pub open spec fn inline_u64(&self) -> Option<u64> {
-        match self.inline_view() {
-            Some(value) if 0 <= value <= u64::MAX as i128 => Some(value as u64),
-            _ => None,
-        }
-    }
-
-    /// Decimal digits of the inline magnitude, including one digit for zero.
-    pub(crate) closed spec fn inline_decimal_digits(&self) -> Option<u64> {
-        match self.inline_view() {
-            Some(value) => Some(crate::native_decimal::verus_proofs::digits_of(value.unsigned_abs())),
-            None => None,
-        }
-    }
-
-    /// Relate the sealed magnitude views to one known inline coefficient.
-    pub(crate) proof fn inline_metadata(&self, coefficient: i128)
-        requires self.inline_view() == Some(coefficient),
-        ensures
-            self.inline_bits() == Some(crate::native_decimal::verus_proofs::bits_of(coefficient.unsigned_abs())),
-            self.inline_decimal_digits()
-                == Some(crate::native_decimal::verus_proofs::digits_of(coefficient.unsigned_abs())),
-    {
-    }
-}
-
-impl NonZeroInteger<'_> {
-    /// The numeric view of the original borrowed divisor.
-    pub closed spec fn inline_view(self) -> Option<i128> {
-        self.0.inline_view()
-    }
-}
-
-impl Magnitude<'_> {
-    pub(crate) closed spec fn has_valid_limb_length(&self) -> bool {
-        match self {
-            Magnitude::Inline { len, .. } => *len <= 4,
-            Magnitude::Slice(_) => true,
-        }
-    }
-
-    pub(crate) closed spec fn limb_view(&self) -> Seq<u32> {
-        match self {
-            Magnitude::Inline { limbs, len } => limbs@.take(*len as int),
-            Magnitude::Slice(limbs) => limbs@,
-        }
-    }
-}
 
 /// Signed order of the two coefficients, including i128::MIN.
 pub(crate) open spec fn signed_order(left: int, right: int) -> Ordering {
@@ -133,9 +63,12 @@ pub(crate) proof fn split_low_limb(value: u128)
     ensures value as int == (value >> 32) as int * radix_power(1) + (value as u32) as int,
 {
     let upper = value >> 32u32;
-    assert(upper <= 0xffff_ffff_ffff_ffff_ffff_ffffu128) by (bit_vector);
-    assert((upper << 32u32) == upper * 0x1_0000_0000u128) by (bit_vector);
-    assert(value == (upper << 32u32) + (value as u32) as u128) by (bit_vector);
+    assert((value >> 32u32) <= 0xffff_ffff_ffff_ffff_ffff_ffffu128) by (bit_vector);
+    assert((upper as int) * 0x1_0000_0000int + (value as u32) as int <= u128::MAX);
+    assert((upper << 32u32) == upper * 0x1_0000_0000u128) by (bit_vector)
+        requires upper <= 0xffff_ffff_ffff_ffff_ffff_ffffu128;
+    assert(value == (upper << 32u32) + (value as u32) as u128) by (bit_vector)
+        requires upper == value >> 32u32;
 }
 
 pub(crate) proof fn extend_limb_sum(before: Seq<u32>, after: Seq<u32>, index: int)

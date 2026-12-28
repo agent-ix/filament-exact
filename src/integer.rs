@@ -33,6 +33,79 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 pub(crate) mod verus_comparison;
 
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl Integer {
+    /// The mathematical coefficient carried by the two inline representations.
+    pub closed spec fn inline_view(&self) -> Option<i128> {
+        match &self.0 {
+            IntegerRepr::Small64 { value, .. } => Some(*value as i128),
+            IntegerRepr::Small128 { value, .. } => Some(*value),
+            IntegerRepr::LargeDigits { .. } => None,
+        }
+    }
+
+    /// Exact size of the inline magnitude, including one bit for zero.
+    pub closed spec fn inline_bits(&self) -> Option<u64> {
+        match self.inline_view() {
+            Some(value) => Some(crate::native_decimal::verus_proofs::bits_of(value.unsigned_abs())),
+            None => None,
+        }
+    }
+
+    /// The exact bounded unsigned projection of an original inline value.
+    pub open spec fn inline_u64(&self) -> Option<u64> {
+        match self.inline_view() {
+            Some(value) if 0 <= value <= u64::MAX as i128 => Some(value as u64),
+            _ => None,
+        }
+    }
+
+    /// Decimal digits of the inline magnitude, including one digit for zero.
+    pub(crate) closed spec fn inline_decimal_digits(&self) -> Option<u64> {
+        match self.inline_view() {
+            Some(value) => Some(crate::native_decimal::verus_proofs::digits_of(value.unsigned_abs())),
+            None => None,
+        }
+    }
+
+    /// Relate the sealed magnitude views to one known inline coefficient.
+    pub(crate) proof fn inline_metadata(&self, coefficient: i128)
+        requires self.inline_view() == Some(coefficient),
+        ensures
+            self.inline_bits() == Some(crate::native_decimal::verus_proofs::bits_of(coefficient.unsigned_abs())),
+            self.inline_decimal_digits()
+                == Some(crate::native_decimal::verus_proofs::digits_of(coefficient.unsigned_abs())),
+    {
+    }
+}
+
+impl NonZeroInteger<'_> {
+    /// The numeric view of the original borrowed divisor.
+    pub closed spec fn inline_view(self) -> Option<i128> {
+        self.0.inline_view()
+    }
+}
+
+impl Magnitude<'_> {
+    pub(crate) closed spec fn has_valid_limb_length(&self) -> bool {
+        match self {
+            Magnitude::Inline { len, .. } => *len <= 4,
+            Magnitude::Slice(_) => true,
+        }
+    }
+
+    pub(crate) closed spec fn limb_view(&self) -> Seq<u32> {
+        match self {
+            Magnitude::Inline { limbs, len } => limbs@.take(*len as int),
+            Magnitude::Slice(limbs) => limbs@,
+        }
+    }
+}
+
+}
+
 /// An exact, arbitrary-precision mathematical integer.
 ///
 /// Values that fit `i128` are stored inline, with separate private i64 and
