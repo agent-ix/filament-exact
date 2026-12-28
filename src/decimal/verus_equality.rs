@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Exact Decimal normalization and equality of retained coefficients.
 
-use vstd::arithmetic::div_mod::lemma_mod_multiples_basic;
+use vstd::arithmetic::div_mod::{lemma_fundamental_div_mod_converse, lemma_mod_multiples_basic};
 use vstd::prelude::*;
 
 use crate::native_decimal::verus_proofs::{lemma_pow10_adds, lemma_pow10_pos, pow10};
@@ -29,6 +29,16 @@ pub(super) proof fn start_stripping(value: (i128, u32))
 pub(super) proof fn normalize_zero(scale: u32)
     ensures canonical((0i128, scale), (0i128, 0u32)),
 {
+}
+
+pub(super) proof fn floor_remainder(value: i128, quotient: i128, remainder: i128)
+    requires
+        value as int == 10 * (quotient as int) + remainder as int,
+        0 <= remainder < 10,
+    ensures
+        (value as int) % 10 == remainder as int,
+{
+    lemma_fundamental_div_mod_converse(value as int, 10, quotient as int, remainder as int);
 }
 
 /// One exact division by ten leaves the represented value unchanged.
