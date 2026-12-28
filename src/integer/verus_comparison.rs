@@ -27,6 +27,13 @@ impl NonZeroInteger<'_> {
 }
 
 impl Magnitude<'_> {
+    pub(crate) closed spec fn has_valid_limb_length(&self) -> bool {
+        match self {
+            Magnitude::Inline { len, .. } => *len <= 4,
+            Magnitude::Slice(_) => true,
+        }
+    }
+
     pub(crate) closed spec fn limb_view(&self) -> Seq<u32> {
         match self {
             Magnitude::Inline { limbs, len } => limbs@.take(*len as int),
@@ -80,6 +87,12 @@ pub(crate) proof fn radix_step(index: int)
     ensures radix_power(index + 1) == radix_power(index) * radix_power(1),
 {
     assert(index == 0 || index == 1 || index == 2 || index == 3);
+}
+
+pub(crate) proof fn radix_monotone(left: int, right: int)
+    requires 0 <= left <= right <= 4,
+    ensures radix_power(left) <= radix_power(right),
+{
 }
 
 pub(crate) proof fn split_low_limb(value: u128)

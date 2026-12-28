@@ -929,6 +929,8 @@ fn fold_inline_magnitude(
         }
         magnitude = (magnitude << 32) | lower;
     }
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(limbs@.skip(0) =~= limbs@); }
     Ok(magnitude)
 }
 

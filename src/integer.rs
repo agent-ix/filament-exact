@@ -889,7 +889,9 @@ impl Integer {
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
-        funding.poll()?;
+        if let Err(error) = funding.poll() {
+            return Err(error);
+        }
         let negative = self.is_negative();
         if negative != other.is_negative() {
             return Ok(if negative {
@@ -923,7 +925,9 @@ impl Integer {
             ))]
             while remaining != 0 {
                 remaining -= 1;
-                funding.poll()?;
+                if let Err(error) = funding.poll() {
+                    return Err(error);
+                }
                 let left = a[remaining];
                 let right = b[remaining];
                 order = if left < right {
@@ -956,6 +960,11 @@ impl Integer {
             if let (Some(left), Some(right)) = (self.inline_view(), other.inline_view()) {
                 verus_comparison::canonical_magnitude_range(a@);
                 verus_comparison::canonical_magnitude_range(b@);
+                if a@.len() < b@.len() {
+                    verus_comparison::radix_monotone(a@.len() as int, b@.len() as int - 1);
+                } else if b@.len() < a@.len() {
+                    verus_comparison::radix_monotone(b@.len() as int, a@.len() as int - 1);
+                }
                 assert(order == verus_comparison::signed_order(
                     verus_comparison::unsigned_value(left as int),
                     verus_comparison::unsigned_value(right as int),
@@ -982,8 +991,9 @@ pub(crate) enum Magnitude<'a> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Magnitude<'_> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-        result@ == self.limb_view()
+    #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+        requires self.has_valid_limb_length(),
+        ensures result@ == self.limb_view()
     ))]
     pub(crate) fn as_slice(&self) -> &[u32] {
         match self {
@@ -1226,6 +1236,7 @@ impl Integer {
     /// The magnitude as a limb slice, least significant first, without high zero
     /// limbs and without allocating.
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result.has_valid_limb_length(),
         self.inline_view().is_some() ==> (
             verus_comparison::canonical(result.limb_view())
             && verus_comparison::limb_sum(result.limb_view())
