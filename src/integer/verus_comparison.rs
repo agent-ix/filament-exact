@@ -131,17 +131,24 @@ pub(crate) proof fn differing_high_limb(left: Seq<u32>, right: Seq<u32>, index: 
         signed_order(limb_sum(left), limb_sum(right))
             == signed_order(left[index] as int, right[index] as int),
 {
-    assert(left.take(index).len() == index && right.take(index).len() == index);
-    magnitude_range(left.take(index));
-    magnitude_range(right.take(index));
+    let left_prefix = left.take(index);
+    let right_prefix = right.take(index);
+    assert(left_prefix.len() == index && right_prefix.len() == index);
+    magnitude_range(left_prefix);
+    magnitude_range(right_prefix);
+    assert(index > 0 ==> left_prefix[0] == left[0] && right_prefix[0] == right[0]);
+    assert(index > 1 ==> left_prefix[1] == left[1] && right_prefix[1] == right[1]);
+    assert(index > 2 ==> left_prefix[2] == left[2] && right_prefix[2] == right[2]);
     assert(index < 1 < left.len() ==> left[1] == right[1]);
     assert(index < 2 < left.len() ==> left[2] == right[2]);
     assert(index < 3 < left.len() ==> left[3] == right[3]);
-    let prefix_left = limb_sum(left.take(index));
-    let prefix_right = limb_sum(right.take(index));
+    let prefix_left = limb_sum(left_prefix);
+    let prefix_right = limb_sum(right_prefix);
     let base = radix_power(index);
     let diff = (left[index] as int) - (right[index] as int);
-    assert(limb_sum(left) - limb_sum(right) == diff * base + prefix_left - prefix_right);
+    assert(limb_sum(left) - limb_sum(right) == diff * base + prefix_left - prefix_right) by {
+        if index == 0 {} else if index == 1 {} else if index == 2 {} else { assert(index == 3); }
+    }
     if diff < 0 {
         assert(diff * base <= -base) by (nonlinear_arith) requires diff <= -1, base > 0;
     } else {

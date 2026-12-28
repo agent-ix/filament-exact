@@ -1021,77 +1021,90 @@ impl Integer {
         }
         let (a, b) = (self.magnitude(), other.magnitude());
         let (a, b) = (a.as_slice(), b.as_slice());
-        let mut order = if a.len() < b.len() {
-            core::cmp::Ordering::Less
-        } else if a.len() > b.len() {
-            core::cmp::Ordering::Greater
-        } else {
-            core::cmp::Ordering::Equal
+        let order = match compare_magnitudes_funded(a, b, funding) {
+            Ok(order) => order,
+            Err(error) => return Err(error),
         };
-        if matches!(order, core::cmp::Ordering::Equal) {
-            let mut remaining = a.len();
-            #[cfg_attr(verus_keep_ghost, verus_spec(
-                invariant
-                    remaining <= a@.len(),
-                    a@.len() == b@.len(),
-                    match order {
-                        core::cmp::Ordering::Equal => forall|i: int|
-                            remaining <= i < a@.len() ==> #[trigger] a@[i] == b@[i],
-                        _ => a@.len() <= 4 ==> order == verus_comparison::signed_order(
-                            verus_comparison::limb_sum(a@), verus_comparison::limb_sum(b@)),
-                    },
-                decreases remaining,
-            ))]
-            while remaining != 0 {
-                remaining -= 1;
-                if let Err(error) = funding.poll() {
-                    return Err(error);
-                }
-                let left = a[remaining];
-                let right = b[remaining];
-                order = if left < right {
-                    core::cmp::Ordering::Less
-                } else if left > right {
-                    core::cmp::Ordering::Greater
-                } else {
-                    core::cmp::Ordering::Equal
-                };
-                if !matches!(order, core::cmp::Ordering::Equal) {
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
-                        if a@.len() <= 4 {
-                            verus_comparison::differing_high_limb(a@, b@, remaining as int);
-                        }
-                    }
-                    break;
-                }
-            }
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                if matches!(order, core::cmp::Ordering::Equal) {
-                    assert(remaining == 0);
-                    assert(a@ =~= b@);
-                }
-            }
-        }
+        Ok(if negative { order.reverse() } else { order })
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    match result {
+        Ok(order) => verus_comparison::canonical(a@) && verus_comparison::canonical(b@)
+            ==> order == verus_comparison::signed_order(
+                verus_comparison::limb_sum(a@), verus_comparison::limb_sum(b@)),
+        Err(crate::identity_copy::IdentityCopyError::Cancelled(_)) => true,
+        Err(_) => false,
+    }
+))]
+fn compare_magnitudes_funded<E>(
+    a: &[u32],
+    b: &[u32],
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
+    if a.len() != b.len() {
         #[cfg(verus_keep_ghost)]
         proof! {
-            if let (Some(left), Some(right)) = (self.inline_view(), other.inline_view()) {
+            if verus_comparison::canonical(a@) && verus_comparison::canonical(b@) {
                 verus_comparison::canonical_magnitude_range(a@);
                 verus_comparison::canonical_magnitude_range(b@);
                 if a@.len() < b@.len() {
                     verus_comparison::radix_monotone(a@.len() as int, b@.len() as int - 1);
-                } else if b@.len() < a@.len() {
+                } else {
                     verus_comparison::radix_monotone(b@.len() as int, a@.len() as int - 1);
                 }
-                assert(order == verus_comparison::signed_order(
-                    verus_comparison::unsigned_value(left as int),
-                    verus_comparison::unsigned_value(right as int),
-                ));
             }
         }
-        Ok(if negative { order.reverse() } else { order })
+        return Ok(if a.len() < b.len() {
+            core::cmp::Ordering::Less
+        } else {
+            core::cmp::Ordering::Greater
+        });
     }
+
+    let mut remaining = a.len();
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            remaining <= a@.len(),
+            a@.len() == b@.len(),
+            forall|i: int| remaining <= i < a@.len() ==> #[trigger] a@[i] == b@[i],
+        decreases remaining,
+    ))]
+    while remaining != 0 {
+        let index = remaining - 1;
+        if let Err(error) = funding.poll() {
+            return Err(error);
+        }
+        let left = a[index];
+        let right = b[index];
+        if left != right {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if verus_comparison::canonical(a@) && verus_comparison::canonical(b@) {
+                    assert(forall|i: int| index < i < a@.len() ==> #[trigger] a@[i] == b@[i]);
+                    verus_comparison::differing_high_limb(a@, b@, index as int);
+                }
+            }
+            return Ok(if left < right {
+                core::cmp::Ordering::Less
+            } else {
+                core::cmp::Ordering::Greater
+            });
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i: int| index <= i < a@.len() implies #[trigger] a@[i] == b@[i] by {
+                if i > index {
+                    assert(remaining <= i);
+                }
+            }
+        }
+        remaining = index;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(a@ =~= b@); }
+    Ok(core::cmp::Ordering::Equal)
 }
 
 impl Hash for Integer {
@@ -1407,7 +1420,15 @@ impl Integer {
             let previous_rest = rest;
             #[cfg(verus_keep_ghost)]
             proof! {
-                verus_comparison::magnitude_range(limbs@.take(len as int));
+                let prefix = limbs@.take(len as int);
+                verus_comparison::magnitude_range(prefix);
+                if len == 4 {
+                    let full_radix = verus_comparison::radix_power(4);
+                    assert(full_radix == u128::MAX as int + 1);
+                    assert(rest as int * full_radix >= full_radix) by (nonlinear_arith)
+                        requires rest > 0, full_radix > 0;
+                    assert(magnitude as int >= full_radix);
+                }
                 assert(len < 4);
                 verus_comparison::split_low_limb(rest);
             }

@@ -353,7 +353,9 @@ fn trim_reserved(
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<(), IntegerReserveError> {
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant limbs@ == old(limbs)@,
+        invariant
+            limbs@ == old(limbs)@,
+            super::verus_comparison::canonical(limbs@),
         decreases limbs@.len(),
     ))]
     loop {
@@ -364,7 +366,10 @@ fn trim_reserved(
             return Ok(());
         }
         #[cfg(verus_keep_ghost)]
-        proof! { assert(false); }
+        proof! {
+            assert(limbs@.last() == limbs@[limbs@.len() as int - 1]);
+            assert(false);
+        }
         limbs.pop();
     }
 }
@@ -925,7 +930,8 @@ fn fold_inline_magnitude(
             assert(radix_power(high.len() as int) <= radix_power(3));
             assert(magnitude <= 0xffff_ffff_ffff_ffff_ffff_ffffu128);
             assert(lower == limbs@[remaining as int] as u128);
-            assert((magnitude << 32u32) == magnitude * 0x1_0000_0000u128) by (bit_vector);
+            assert((magnitude << 32u32) == magnitude * 0x1_0000_0000u128) by (bit_vector)
+                requires magnitude <= 0xffff_ffff_ffff_ffff_ffff_ffffu128;
             assert(((magnitude << 32u32) | lower) == (magnitude << 32u32) + lower) by (bit_vector)
                 requires lower <= u32::MAX as u128;
             prepend_limb(limbs@, remaining as int);
