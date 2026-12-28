@@ -263,11 +263,9 @@ impl<'a, E> Funding<'a, E> {
         match storage.reserve(bytes as u64) {
             Ok(lease) => Ok(Some(lease)),
             Err(crate::Stop::Physical(cause)) => Err(IdentityCopyError::Storage(cause)),
-            Err(
-                crate::Stop::ValueLimit { .. }
+            Err(crate::Stop::ValueLimit { .. }
                 | crate::Stop::Cancelled { .. }
-                | crate::Stop::Semantic(_),
-            ) => {
+                | crate::Stop::Semantic(_)) => {
                 unreachable!("storage budget returns only a physical stop")
             }
         }
