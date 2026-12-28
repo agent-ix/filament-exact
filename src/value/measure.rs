@@ -10,6 +10,8 @@
 //! against the caller's bounds.
 
 use ix_trace_rs::implements;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 use super::{
     retained_arc_bytes, retained_capacity_bytes, retained_value_arc_bytes, CollectionType,
@@ -18,7 +20,7 @@ use super::{
 };
 use crate::bounds::{Bounds, LimitKind};
 use crate::collection::MapType;
-use crate::decimal::DecimalType;
+use crate::decimal::{Decimal, DecimalType};
 use crate::integer::{Integer, IntegerInterval};
 use crate::quantity::{BoundedQuantityType, CarriedQuantityType, QuantityCarrier};
 use crate::rational::RationalDomain;
@@ -27,6 +29,7 @@ use crate::{OperationError, Stop};
 
 /// Retained bytes and the largest amount of each limited quantity in a
 /// subtree, independent of any caller's bounds.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Measure {
     bytes: usize,
@@ -37,6 +40,64 @@ pub(crate) struct Measure {
     text_scalars: u64,
     normalized_scalars: u64,
     unit_edges: u64,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl Measure {
+    /// Decimal admission quantities measured from the value's retained coefficient.
+    pub(crate) closed spec fn has_decimal_quantities(&self, decimal: &Decimal) -> bool {
+        &&& self.occurrence == 0
+        &&& self.text_input_bytes == 0
+        &&& self.text_scalars == 0
+        &&& self.normalized_scalars == 0
+        &&& self.unit_edges == 0
+        &&& match decimal.retained_inline() {
+            Some((coefficient, _)) => {
+                let magnitude = coefficient.unsigned_abs();
+                self.integer_bits == crate::native_decimal::verus_proofs::bits_of(magnitude)
+                    && self.decimal_digits == crate::native_decimal::verus_proofs::digits_of(magnitude)
+            },
+            None => true,
+        }
+    }
+}
+
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Measure {
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result matches Ok(measure) ==> measure.has_decimal_quantities(decimal)
+    ))]
+    fn decimal_funded<E>(
+        decimal: &Decimal,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Self, OperationError<E>> {
+        let representation = decimal.representation();
+        let coefficient = representation.coefficient();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            representation.inline_coefficient(coefficient);
+            if let Some(inline) = coefficient.inline_view() {
+                coefficient.inline_metadata(inline);
+            }
+        }
+        let integer_bits = coefficient.magnitude_bits();
+        let decimal_digits = coefficient.decimal_digits_funded(funding)?;
+        let bytes = decimal.retained_bytes();
+        Ok(Self {
+            bytes,
+            occurrence: 0,
+            integer_bits,
+            decimal_digits,
+            text_input_bytes: 0,
+            text_scalars: 0,
+            normalized_scalars: 0,
+            unit_edges: 0,
+        })
+    }
 }
 
 impl Measure {
@@ -85,6 +146,31 @@ impl Measure {
             bounds.check(LimitKind::ValueOccurrences, self.occurrence)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod decimal_measure_tests {
+    use ix_trace_rs::trace;
+
+    use super::{Decimal, Integer, Value};
+
+    #[test]
+    #[trace("FR-379-AC-8", "FR-418-AC-23")]
+    fn inline_decimal_measure_includes_materialized_coefficient_caches() {
+        let value = Value::Decimal(Decimal::new(Integer::from(10_i64), 1));
+        let before = value.retained_bytes();
+        let decimal = value.as_decimal().unwrap();
+        let retained = decimal.representation().coefficient();
+        let normalized = decimal.normalized().coefficient();
+        let _ = retained.as_big();
+        let _ = normalized.as_big();
+        let after = value.retained_bytes();
+        assert!(after > before);
+        assert_eq!(
+            after,
+            core::mem::size_of::<Value>() + retained.retained_bytes() + normalized.retained_bytes(),
+        );
     }
 }
 
@@ -376,15 +462,33 @@ impl MapType {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Value {
     /// The measure of a node that holds no child value, or the retained
     /// measure of an aggregate, formed when it was built.
     #[implements("FR-418-AC-23", "FR-418-AC-24")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        self.decimal_view() matches Some(decimal) ==> (
+            result matches Ok(measure) ==> measure.has_decimal_quantities(&decimal)
+        )
+    ))]
     pub(crate) fn measure_funded<E>(
         &self,
         funding: &mut Funding<'_, E>,
     ) -> Result<Measure, OperationError<E>> {
         funding.poll()?;
+        match self.as_decimal() {
+            Some(decimal) => Measure::decimal_funded(decimal, funding),
+            None => self.measure_other_funded(funding),
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.decimal_view().is_none()))]
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn measure_other_funded<E>(
+        &self,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Measure, OperationError<E>> {
         let mut measure = Measure::default();
         match self {
             Self::Option(option) => return Ok(option.measure),
@@ -400,12 +504,7 @@ impl Value {
                 measure.integer_bits(rational.max_part_bits());
                 measure.add_bytes(rational.retained_bytes());
             }
-            Self::Decimal(value) => {
-                let coefficient = value.representation().coefficient();
-                measure.integer_bits(coefficient.magnitude_bits());
-                measure.decimal_digits = coefficient.decimal_digits_funded(funding)?;
-                measure.add_bytes(value.retained_bytes());
-            }
+            Self::Decimal(_) => unreachable!("the Decimal branch measures its own payload"),
             Self::Quantity(quantity) => {
                 measure.integer_bits(quantity.magnitude().max_part_bits());
                 measure.unit(quantity.unit());
