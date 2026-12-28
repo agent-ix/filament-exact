@@ -1175,7 +1175,10 @@ impl Integer {
         }
         Ok(result)
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Integer {
     /// Floor quotient and divisor-signed remainder, reserving the exact work
     /// blocks before requesting them.
     #[implements(
@@ -1185,21 +1188,53 @@ impl Integer {
         "FR-418-AC-8",
         "FR-418-AC-9"
     )]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+        requires self.inline_view().is_some(), divisor.inline_view() == Some(10),
+        ensures
+            result matches Ok((quotient, remainder)) ==> (
+                quotient.inline_view().is_some() && remainder.inline_view().is_some()
+                && self.inline_view().unwrap() as int
+                    == quotient.inline_view().unwrap() as int * 10 + remainder.inline_view().unwrap() as int
+                && 0 <= remainder.inline_view().unwrap() < 10
+            )
+    ))]
     pub(crate) fn div_mod_floor_reserved(
         &self,
         divisor: NonZeroInteger<'_>,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<(Self, Self), IntegerReserveError> {
-        reservation.poll()?;
+        if reservation.poll().is_err() {
+            return Err(IntegerReserveError::Denied);
+        }
         let divisor = divisor.get();
         if let (Some(dividend), Some(by)) = (self.native(), divisor.native()) {
             if let (Some(quotient), remainder) = inline_floor_pair(dividend, by) {
-                return Ok((
-                    Self::inline_reserved(quotient, reservation)?,
-                    Self::inline_reserved(remainder, reservation)?,
-                ));
+                match Self::inline_reserved(quotient, reservation) {
+                    Ok(quotient) => {
+                        return match Self::inline_reserved(remainder, reservation) {
+                            Ok(remainder) => Ok((quotient, remainder)),
+                            Err(error) => Err(error),
+                        };
+                    }
+                    Err(error) => return Err(error),
+                }
             }
         }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(false); }
+        self.div_mod_floor_wide_reserved(divisor, reservation)
+    }
+}
+
+impl Integer {
+    // This path is reached only if the inline quotient was unavailable.
+    #[cfg_attr(verus_keep_ghost, verus_spec)]
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn div_mod_floor_wide_reserved(
+        &self,
+        divisor: &Integer,
+        reservation: &mut (impl Reservation + ?Sized),
+    ) -> Result<(Self, Self), IntegerReserveError> {
         if self.is_zero() {
             return Ok((
                 Self::inline_reserved(0, reservation)?,

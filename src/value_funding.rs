@@ -366,8 +366,21 @@ impl<'a, E> Funding<'a, E> {
         let result = value.copy_reserved(&mut adapter);
         adapter.finish(result)
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<E> Funding<'_, E> {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+        requires value.inline_view().is_some(), by.inline_view() == Some(10),
+        ensures
+            result matches Ok((quotient, remainder)) ==> (
+                quotient.inline_view().is_some() && remainder.inline_view().is_some()
+                && value.inline_view().unwrap() as int
+                    == quotient.inline_view().unwrap() as int * 10 + remainder.inline_view().unwrap() as int
+                && 0 <= remainder.inline_view().unwrap() < 10
+            )
+    ))]
     pub(crate) fn divide_floor(
         &mut self,
         value: &crate::Integer,
@@ -380,7 +393,9 @@ impl<'a, E> Funding<'a, E> {
         let result = value.div_mod_floor_reserved(by, &mut adapter);
         adapter.finish(result)
     }
+}
 
+impl<'a, E> Funding<'a, E> {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn power(
         &mut self,
@@ -688,6 +703,7 @@ pub(crate) fn bounded<T: BoundedOutput>(
 
 /// Adapter only for the existing storage-only numeric interface. It retains
 /// the first typed refusal; it owns neither counters nor an entitlement.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct NumericReservation<'a, 'p, E> {
     pub(crate) funding: &'a mut Funding<'p, E>,
     pub(crate) failure: Option<OperationError<E>>,
@@ -706,22 +722,39 @@ impl<E> NumericReservation<'_, '_, E> {
             }
         }
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<E> NumericReservation<'_, '_, E> {
     #[implements("FR-418-AC-2", "FR-418-AC-4")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(output => ensures
+        match result {
+            Ok(value) => output == Ok(value),
+            Err(_) => output.is_err(),
+        }
+    ))]
     pub(crate) fn finish<T>(
         &mut self,
         result: Result<T, crate::IntegerReserveError>,
     ) -> Result<T, OperationError<E>> {
         match result {
             Ok(value) => Ok(value),
-            Err(crate::IntegerReserveError::Denied) => Err(self
+            Err(error) => Err(self.finish_failure(error)),
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn finish_failure(&mut self, error: crate::IntegerReserveError) -> OperationError<E> {
+        match error {
+            crate::IntegerReserveError::Denied => self
                 .failure
                 .take()
-                .expect("denied adapter retains the caller refusal")),
-            Err(crate::IntegerReserveError::Allocation { requested }) => {
+                .expect("denied adapter retains the caller refusal"),
+            crate::IntegerReserveError::Allocation { requested } => {
                 if core::alloc::Layout::array::<u8>(requested).is_err() {
-                    Err(IdentityCopyError::Capacity { requested })
+                    IdentityCopyError::Capacity { requested }
                 } else {
-                    Err(IdentityCopyError::Allocation { requested })
+                    IdentityCopyError::Allocation { requested }
                 }
             }
         }
