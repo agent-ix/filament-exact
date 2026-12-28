@@ -103,19 +103,24 @@ impl DecimalRepresentation {
     pub fn new(coefficient: Integer, scale: u32) -> Self {
         Self { coefficient, scale }
     }
-}
 
-impl DecimalRepresentation {
     /// Signed coefficient.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        self.is_coefficient(result),
+        self.inline_pair_matches(result, self.stored_scale()),
+    ))]
     pub fn coefficient(&self) -> &Integer {
         &self.coefficient
     }
 
     /// Nonnegative scale.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures result == self.stored_scale()))]
     pub fn scale(&self) -> u32 {
         self.scale
     }
+}
 
+impl DecimalRepresentation {
     /// Remove trailing decimal zeros while `scale > 0`; zero becomes `(0, 0)`.
     #[implements("FR-418-AC-8")]
     pub(crate) fn normalized(&self) -> Self {
@@ -267,23 +272,56 @@ impl DecimalRepresentation {
         }
     }
 
-    closed spec fn inline_pair(&self) -> Option<(i128, u32)> {
+    /// The retained pair when its coefficient has an inline representation.
+    pub closed spec fn inline_pair(&self) -> Option<(i128, u32)> {
         Self::pair_of(self.coefficient.inline_view(), self.scale)
+    }
+
+    /// The scale stored with this coefficient.
+    pub closed spec fn stored_scale(&self) -> u32 {
+        self.scale
+    }
+
+    /// Identify the original coefficient borrowed from this representation.
+    pub closed spec fn is_coefficient(&self, coefficient: &Integer) -> bool {
+        coefficient == &self.coefficient
     }
 
     /// The inline projection of the supplied coefficient and scale.
     pub closed spec fn inline_pair_matches(&self, coefficient: &Integer, scale: u32) -> bool {
         self.inline_pair() == Self::pair_of(coefficient.inline_view(), scale)
     }
+
+    pub(crate) proof fn inline_coefficient(&self, coefficient: &Integer)
+        requires self.is_coefficient(coefficient),
+        ensures
+            self.inline_pair() == match coefficient.inline_view() {
+                Some(inline) => Some((inline, self.stored_scale())),
+                None => None,
+            },
+    {
+    }
 }
 
 impl Decimal {
-    pub(crate) closed spec fn retained_inline(&self) -> Option<(i128, u32)> {
+    /// The actual retained inline pair.
+    pub closed spec fn retained_inline(&self) -> Option<(i128, u32)> {
         self.representation.inline_pair()
     }
 
-    pub(crate) closed spec fn normalized_inline(&self) -> Option<(i128, u32)> {
+    /// The actual canonical inline pair stored by this Decimal.
+    pub closed spec fn normalized_inline(&self) -> Option<(i128, u32)> {
         self.normalized.inline_pair()
+    }
+
+    /// Identify the original retained representation borrowed from this Decimal.
+    pub closed spec fn is_retained_representation(&self, representation: &DecimalRepresentation) -> bool {
+        representation == &self.representation
+    }
+
+    /// Identify the original canonical representation borrowed from this Decimal.
+    pub closed spec fn is_normalized_representation(&self, representation: &DecimalRepresentation) -> bool {
+        representation == &self.normalized
     }
 
     pub(crate) closed spec fn normalized_correctly(&self) -> bool {
@@ -463,18 +501,31 @@ impl Decimal {
             },
         })
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Decimal {
     /// Pre-normalized provenance.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        self.is_retained_representation(result),
+        result.inline_pair() == self.retained_inline(),
+    ))]
     pub fn representation(&self) -> &DecimalRepresentation {
         &self.representation
     }
 
     /// Canonical mathematical representation.
     #[implements("FR-418-AC-8")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        self.is_normalized_representation(result),
+        result.inline_pair() == self.normalized_inline(),
+    ))]
     pub fn normalized(&self) -> &DecimalRepresentation {
         &self.normalized
     }
+}
 
+impl Decimal {
     /// Mathematical ordering. This is the unmetered scalar primitive consumed
     /// by the metered equality matrix; it is not itself an evaluator result.
     ///
