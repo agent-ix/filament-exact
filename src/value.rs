@@ -2851,6 +2851,7 @@ pub fn from_admitted_slots(
 }
 
 /// Retain already conforming slots supplied as a vector in declaration order.
+#[implements("FR-418-AC-9")]
 pub fn from_admitted_slots_vec(
     declaration: NodeKey,
     slots: Vec<FieldValue>,
