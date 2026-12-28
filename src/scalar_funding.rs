@@ -63,6 +63,22 @@ pub(crate) open spec fn finish_projection<T, E>(
 
 } // verus!
 
+/// Keep a mechanical funding failure as such until the scalar outcome boundary.
+#[cfg_attr(verus_keep_ghost, verus_spec(output => ensures
+    output == match result {
+        Ok(value) => Ok(value),
+        Err(error) => Err(Failure::Funding(error)),
+    },
+))]
+pub(crate) fn preserve_funding<T, E>(
+    result: Result<T, OperationError<E>>,
+) -> Result<T, Failure<E>> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(error) => Err(Failure::Funding(error)),
+    }
+}
+
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 #[cfg_attr(verus_keep_ghost, verus_spec(output => ensures output == split_projection(result)))]
 pub(crate) fn split<T, E>(

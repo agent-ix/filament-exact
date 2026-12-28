@@ -132,25 +132,24 @@ fn planned_equality_funded<E>(
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    requires left_occ.inline_view() == Some(1i128), right_occ.inline_view() == Some(1i128),
+    ensures result is Ok ==> bounds.check_projection(LimitKind::ValueOccurrences, crate::Needed::Exact(1)) == Ok(()),
+))]
 fn admit_plan_form_funded<E>(
     left_occ: &Integer,
     right_occ: &Integer,
     bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<(), Failure<E>> {
-    let size = if left_occ.compare_funded(right_occ, funding)?.is_lt() {
-        right_occ
-    } else {
-        left_occ
-    };
-    let size = funding.copy_integer(size)?;
-    funding.poll()?;
-    Bounds::admit_funded(
-        bounds,
-        SizeChecks::new().exact_size(LimitKind::ValueOccurrences, size),
-        funding,
-    )?;
-    Ok(())
+    use crate::scalar_funding::preserve_funding;
+
+    let order = preserve_funding(left_occ.compare_funded(right_occ, funding))?;
+    let size = if order.is_lt() { right_occ } else { left_occ };
+    let size = preserve_funding(funding.copy_integer(size))?;
+    preserve_funding(funding.poll())?;
+    let checks = SizeChecks::new().exact_size(LimitKind::ValueOccurrences, size);
+    Bounds::admit_funded(bounds, checks, funding)
 }
 
 /// One node of the occurrence-pair tree still to be formed.
