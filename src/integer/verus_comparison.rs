@@ -51,6 +51,11 @@ pub(crate) open spec fn unsigned_value(value: int) -> int {
     if value < 0 { -value } else { value }
 }
 
+pub(crate) open spec fn inline_from_magnitude(negative: bool, magnitude: int) -> Option<i128> {
+    let signed = if negative { -magnitude } else { magnitude };
+    if i128::MIN <= signed <= i128::MAX { Some(signed as i128) } else { None }
+}
+
 pub(crate) open spec fn radix_power(n: int) -> int {
     if n == 0 { 1 }
     else if n == 1 { 0x1_0000_0000 }
@@ -119,6 +124,21 @@ pub(crate) proof fn canonical_magnitude_range(limbs: Seq<u32>)
     if limbs.len() > 0 {
         assert(limbs[limbs.len() as int - 1] > 0);
     }
+}
+
+pub(crate) proof fn prepend_limb(limbs: Seq<u32>, index: int)
+    requires limbs.len() <= 4, 0 <= index < limbs.len(),
+    ensures
+        limb_sum(limbs.skip(index)) == limbs[index] as int
+            + limb_sum(limbs.skip(index + 1)) * radix_power(1),
+{
+    let suffix = limbs.skip(index);
+    let high = limbs.skip(index + 1);
+    assert(suffix.len() == high.len() + 1);
+    assert(suffix[0] == limbs[index]);
+    assert(high.len() > 0 ==> suffix[1] == high[0]);
+    assert(high.len() > 1 ==> suffix[2] == high[1]);
+    assert(high.len() > 2 ==> suffix[3] == high[2]);
 }
 
 pub(crate) proof fn differing_high_limb(left: Seq<u32>, right: Seq<u32>, index: int)

@@ -783,6 +783,61 @@ fn inline_floor_pair(dividend: i128, divisor: i128) -> (Option<i128>, i128) {
     (Some(quotient), remainder)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    requires limbs@.len() <= 4,
+    ensures result matches Ok(magnitude) ==> magnitude as int == super::verus_comparison::limb_sum(limbs@)
+))]
+fn fold_inline_magnitude(
+    limbs: &[u32],
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<u128, IntegerReserveError> {
+    let mut magnitude = 0_u128;
+    let mut remaining = limbs.len();
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            remaining <= limbs@.len() <= 4,
+            magnitude as int == super::verus_comparison::limb_sum(limbs@.skip(remaining as int)),
+        decreases remaining,
+    ))]
+    while remaining != 0 {
+        remaining -= 1;
+        if reservation.poll().is_err() {
+            return Err(IntegerReserveError::Denied);
+        }
+        let lower = limbs[remaining] as u128;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            use super::verus_comparison::{magnitude_range, prepend_limb, radix_power};
+            let high = limbs@.skip(remaining as int + 1);
+            magnitude_range(high);
+            assert(high.len() <= 3);
+            assert(radix_power(high.len() as int) <= radix_power(3));
+            assert(magnitude <= 0xffff_ffff_ffff_ffff_ffff_ffffu128);
+            assert(lower == limbs@[remaining as int] as u128);
+            assert((magnitude << 32u32) == magnitude * 0x1_0000_0000u128) by (bit_vector);
+            assert(((magnitude << 32u32) | lower) == (magnitude << 32u32) + lower) by (bit_vector)
+                requires lower <= u32::MAX as u128;
+            prepend_limb(limbs@, remaining as int);
+        }
+        magnitude = (magnitude << 32) | lower;
+    }
+    Ok(magnitude)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == super::verus_comparison::inline_from_magnitude(negative, magnitude as int)
+))]
+fn inline_signed_magnitude(negative: bool, magnitude: u128) -> Option<i128> {
+    if negative && magnitude == i128::MIN.unsigned_abs() {
+        return Some(i128::MIN);
+    }
+    if magnitude > i128::MAX as u128 {
+        return None;
+    }
+    let signed = magnitude as i128;
+    Some(if negative { -signed } else { signed })
+}
+
 impl Integer {
     pub(crate) fn copy_reserved(
         &self,
@@ -1005,17 +1060,8 @@ impl Integer {
     ) -> Result<Self, IntegerReserveError> {
         trim_reserved(&mut limbs, reservation)?;
         if limbs.len() <= 4 {
-            let mut magnitude = 0_u128;
-            for limb in limbs.iter().rev() {
-                reservation.poll()?;
-                magnitude = (magnitude << 32) | u128::from(*limb);
-            }
-            let inline = if negative {
-                0_i128.checked_sub_unsigned(magnitude)
-            } else {
-                i128::try_from(magnitude).ok()
-            };
-            if let Some(value) = inline {
+            let magnitude = fold_inline_magnitude(&limbs.limbs, reservation)?;
+            if let Some(value) = inline_signed_magnitude(negative, magnitude) {
                 return Self::inline_reserved(value, reservation);
             }
         }
