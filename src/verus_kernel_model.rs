@@ -67,7 +67,13 @@ pub assume_specification[ Cancel::cause ](cancel: &Cancel) -> Option<CancelCause
 #[verifier::external_body]
 pub struct ExStorageBudget(StorageBudget);
 
-pub assume_specification[ <StorageBudget as Clone>::clone ](budget: &StorageBudget) -> StorageBudget;
+/// The shared budget owner retained by a clone of its handle.
+pub uninterp spec fn storage_identity(budget: &StorageBudget) -> int;
+
+pub assume_specification[ <StorageBudget as Clone>::clone ](budget: &StorageBudget)
+    -> (cloned: StorageBudget)
+    ensures storage_identity(&cloned) == storage_identity(budget),
+;
 
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(E)]

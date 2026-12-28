@@ -61,7 +61,8 @@ impl StorageBudget {
     #[implements("FR-418-AC-15", "FR-418-AC-16")]
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         match result {
-            Ok(lease) => lease.reserved_bytes() == bytes,
+            Ok(lease) => lease.reserved_bytes() == bytes
+                && lease.owner_scope() == crate::verus_kernel_model::storage_identity(self),
             Err(stop) => stop is Physical,
         }
     ))]
@@ -110,6 +111,10 @@ impl StorageLease {
     /// Bytes recorded in the reservation returned by the actual owner.
     pub closed spec fn reserved_bytes(&self) -> u64 {
         self.bytes
+    }
+
+    pub(crate) closed spec fn owner_scope(&self) -> int {
+        crate::verus_kernel_model::storage_identity(&self.budget)
     }
 }
 

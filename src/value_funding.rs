@@ -47,6 +47,13 @@ impl<E> Funding<'_, E> {
     pub(crate) closed spec fn has_storage(&self) -> bool {
         self.storage.is_some()
     }
+
+    pub(crate) closed spec fn storage_scope(&self) -> Option<int> {
+        match &self.storage {
+            Some(storage) => Some(crate::verus_kernel_model::storage_identity(storage)),
+            None => None,
+        }
+    }
 }
 
 impl<T> Worklist<T> {
@@ -61,6 +68,13 @@ impl<T> Worklist<T> {
     pub(crate) closed spec fn lease_bytes(&self) -> Option<u64> {
         match &self.lease {
             Some(lease) => Some(lease.reserved_bytes()),
+            None => None,
+        }
+    }
+
+    pub(crate) closed spec fn lease_scope(&self) -> Option<int> {
+        match &self.lease {
+            Some(lease) => Some(lease.owner_scope()),
             None => None,
         }
     }
@@ -85,6 +99,7 @@ impl<T> Worklist<T> {
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         result.entries_view().len() == 0,
         result.lease_bytes().is_none(),
+        result.lease_scope().is_none(),
         result.capacity_view() == if crate::verus_kernel_model::element_bytes::<T>() == 0 {
             usize::MAX
         } else { 0 },
@@ -106,6 +121,7 @@ impl<T> Worklist<T> {
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         final(self).capacity_view() == old(self).capacity_view(),
         final(self).lease_bytes() == old(self).lease_bytes(),
+        final(self).lease_scope() == old(self).lease_scope(),
         if old(self).entries_view().len() == 0 {
             result.is_none() && final(self).entries_view() == old(self).entries_view()
         } else {
@@ -187,7 +203,7 @@ impl core::ops::Deref for SortedIndices {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<'a, E> Funding<'a, E> {
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-        result.cancel_scope().is_none(), !result.has_storage(),
+        result.cancel_scope().is_none(), !result.has_storage(), result.storage_scope().is_none(),
     ))]
     pub(crate) fn new() -> Self {
         Self {
@@ -201,6 +217,7 @@ impl<'a, E> Funding<'a, E> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(ensures
         final(self).cancel_scope() == old(self).cancel_scope(), final(self).has_storage(),
+        final(self).storage_scope() == Some(crate::verus_kernel_model::storage_identity(storage)),
     ))]
     pub(crate) fn storage(&mut self, storage: &crate::StorageBudget) {
         self.storage = Some(storage.clone());
@@ -217,8 +234,9 @@ impl<'a, E> Funding<'a, E> {
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         match result {
             Ok(Some(lease)) => self.has_storage()
-                && lease.reserved_bytes() as int == count as int * bytes_per_item as int,
-            Ok(None) => !self.has_storage(),
+                && lease.reserved_bytes() as int == count as int * bytes_per_item as int
+                && Some(lease.owner_scope()) == self.storage_scope(),
+            Ok(None) => !self.has_storage() && self.storage_scope().is_none(),
             Err(IdentityCopyError::Storage(_) | IdentityCopyError::Capacity { .. }) => true,
             Err(_) => false,
         },
@@ -294,8 +312,10 @@ impl<'a, E> Funding<'a, E> {
         ensures result matches Ok(()) ==> (
             final(pending).entries_view() == old(pending).entries_view().push(value)
             && final(pending).capacity_view() >= 4
+            && final(pending).lease_scope() == old(self).storage_scope()
             && final(self).has_storage() == old(self).has_storage()
             && final(self).cancel_scope() == old(self).cancel_scope()
+            && final(self).storage_scope() == old(self).storage_scope()
             && if old(self).has_storage() {
                 final(pending).lease_bytes().is_some()
                 && final(pending).lease_bytes().unwrap() as int
@@ -332,6 +352,7 @@ impl<'a, E> Funding<'a, E> {
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         final(self).has_storage() == old(self).has_storage(),
         final(self).cancel_scope() == old(self).cancel_scope(),
+        final(self).storage_scope() == old(self).storage_scope(),
     ))]
     pub(crate) fn initialize_payload(
         &mut self,
@@ -605,6 +626,7 @@ impl<E> Funding<'_, E> {
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         final(self).has_storage() == old(self).has_storage(),
         final(self).cancel_scope() == old(self).cancel_scope(),
+        final(self).storage_scope() == old(self).storage_scope(),
         match result {
             Ok(()) | Err(IdentityCopyError::Cancelled(_)) => true,
             _ => false,
@@ -637,6 +659,7 @@ impl<'a, E> Funding<'a, E> {
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         final(self).has_storage() == old(self).has_storage(),
         final(self).cancel_scope() == old(self).cancel_scope(),
+        final(self).storage_scope() == old(self).storage_scope(),
         old(values)@.len() == 0 && result.is_ok() ==> (
             final(values)@ == old(values)@
             && crate::verus_kernel_model::vec_capacity(final(values)) >= capacity
@@ -678,6 +701,7 @@ impl<'a, E> Funding<'a, E> {
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         final(self).has_storage() == old(self).has_storage(),
         final(self).cancel_scope() == old(self).cancel_scope(),
+        final(self).storage_scope() == old(self).storage_scope(),
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::external_body)]
     fn move_to_reserved<T>(
@@ -793,6 +817,7 @@ impl<'a, E> Funding<'a, E> {
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         final(self).has_storage() == old(self).has_storage(),
         final(self).cancel_scope() == old(self).cancel_scope(),
+        final(self).storage_scope() == old(self).storage_scope(),
         old(values)@.len() == 0
             && crate::verus_kernel_model::vec_capacity(old(values)) == 0
             && result.is_ok() ==> (
@@ -933,6 +958,7 @@ pub(crate) fn bounded<T: BoundedOutput>(
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
     result.cancel_scope() == Some(bounds.cancel_scope_identity()), result.has_storage(),
+    result.storage_scope() == Some(crate::verus_kernel_model::storage_identity(storage)),
 ))]
 pub(crate) fn bounded_funding(
     bounds: &crate::Bounds,
