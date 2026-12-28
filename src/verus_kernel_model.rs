@@ -10,6 +10,7 @@ use crate::decimal::RoundingMode;
 use crate::division::DivisionProfile;
 use crate::identity_copy::IdentityCopyError;
 use crate::ieee::{IeeeFlag, IeeeWidth};
+use crate::integer::IntegerReserveError;
 use crate::numeric::OrderingOperator;
 use crate::outcome::{Outcome, Refusal, Undefined};
 use crate::storage::{StorageBudget, StorageLease};
@@ -55,6 +56,9 @@ pub struct ExStorageLease(StorageLease);
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(E)]
 pub struct ExIdentityCopyError<E>(IdentityCopyError<E>);
+
+#[verifier::external_type_specification]
+pub struct ExIntegerReserveError(IntegerReserveError);
 
 #[verifier::external_type_specification]
 #[verifier::external_body]

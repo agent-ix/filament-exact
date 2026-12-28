@@ -92,7 +92,6 @@ fn fill_limbs(
 
 /// A reserved integer operation could not obtain its storage.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub enum IntegerReserveError {
     /// The caller's reservation refused a limb block; nothing was allocated for it.
     #[error("integer limb reservation denied")]
@@ -964,9 +963,11 @@ impl Integer {
         value: i128,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
-        let limbs = (128 - value.unsigned_abs().leading_zeros())
-            .max(1)
-            .div_ceil(32) as usize;
+        let magnitude = value.unsigned_abs();
+        #[cfg(verus_keep_ghost)]
+        proof! { crate::native_rational::verus_proofs::lemma_leading_zeros(magnitude); }
+        let bits = (128 - magnitude.leading_zeros()).max(1);
+        let limbs = ((bits + 31) / 32) as usize;
         if reservation.initialize_integer(0, limbs).is_err() {
             return Err(IntegerReserveError::Denied);
         }
