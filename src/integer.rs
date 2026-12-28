@@ -1280,14 +1280,21 @@ impl Integer {
     pub(crate) fn decimal_digits(&self) -> u64 {
         crate::value_funding::permitting(|funding| self.decimal_digits_funded(funding))
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Integer {
     /// The value as a `u64`, if it is one.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures result == self.inline_u64()))]
     pub fn to_u64(&self) -> Option<u64> {
         // LargeDigits is canonical and outside the signed i128 range, so
         // none of those values can fit u64. Do not materialize a BigInt image
         // merely to reject that bounded conversion.
-        self.native().and_then(|value| u64::try_from(value).ok())
+        match self.native() {
+            Some(value) if 0 <= value && value <= u64::MAX as i128 => Some(value as u64),
+            _ => None,
+        }
     }
 }
 

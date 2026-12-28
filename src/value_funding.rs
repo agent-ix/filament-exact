@@ -33,6 +33,20 @@ pub(crate) struct Funding<'a, E> {
     storage: Option<crate::StorageBudget>,
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl<E> Funding<'_, E> {
+    pub(crate) closed spec fn cancel_scope(&self) -> Option<int> {
+        match &self.cancel {
+            Some(cancel) => Some(crate::verus_kernel_model::cancel_identity(cancel)),
+            None => None,
+        }
+    }
+}
+
+}
+
 pub(crate) struct SortedIndices {
     indices: Vec<usize>,
     _lease: Option<crate::StorageLease>,
@@ -97,10 +111,6 @@ impl<'a, E> Funding<'a, E> {
             cancel: None,
             storage: None,
         }
-    }
-
-    pub(crate) fn observe(&mut self, cancel: crate::Cancel) {
-        self.cancel = Some(cancel);
     }
 
     pub(crate) fn storage(&mut self, storage: &crate::StorageBudget) {
@@ -349,6 +359,13 @@ impl<'a, E> Funding<'a, E> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<E> Funding<'_, E> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures
+        final(self).cancel_scope() == Some(crate::verus_kernel_model::cancel_identity(&cancel))
+    ))]
+    pub(crate) fn observe(&mut self, cancel: crate::Cancel) {
+        self.cancel = Some(cancel);
+    }
+
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     #[cfg_attr(verus_keep_ghost, verus_spec(result =>
         requires value.inline_view().is_some(),

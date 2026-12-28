@@ -51,6 +51,13 @@ pub struct ExCancelCause(CancelCause);
 #[verifier::external_body]
 pub struct ExCancel(Cancel);
 
+/// The shared state and deadline view retained by a cancellation handle.
+pub uninterp spec fn cancel_identity(cancel: &Cancel) -> int;
+
+pub assume_specification[ <Cancel as Clone>::clone ](cancel: &Cancel) -> (cloned: Cancel)
+    ensures cancel_identity(&cloned) == cancel_identity(cancel),
+;
+
 // A concurrent cancellation observation has no fixed result. The value
 // operation itself selects and propagates the observed cause.
 pub assume_specification[ Cancel::poll ](cancel: &Cancel) -> bool;
