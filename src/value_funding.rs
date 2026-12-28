@@ -353,8 +353,15 @@ impl<'a, E> Funding<'a, E> {
         let result = value.try_clone_with_budget(&mut adapter);
         adapter.finish(result)
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<E> Funding<'_, E> {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+        requires value.inline_view().is_some(),
+        ensures result matches Ok(copy) ==> copy.inline_view() == value.inline_view()
+    ))]
     pub(crate) fn copy_integer(
         &mut self,
         value: &crate::Integer,
@@ -366,10 +373,7 @@ impl<'a, E> Funding<'a, E> {
         let result = value.copy_reserved(&mut adapter);
         adapter.finish(result)
     }
-}
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl<E> Funding<'_, E> {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     #[cfg_attr(verus_keep_ghost, verus_spec(result =>
         requires value.inline_view().is_some(), by.inline_view() == Some(10),

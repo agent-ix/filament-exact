@@ -61,7 +61,44 @@ pub(crate) mod phase_probe {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    requires old(target)@.len() == source@.len() <= 4,
+    ensures result.is_ok() ==> target@ == source@
+))]
 fn copy_limbs(
+    target: &mut [u32],
+    source: &[u32],
+    reservation: &mut (impl Reservation + ?Sized),
+) -> Result<(), IntegerReserveError> {
+    if target.len() == source.len() && source.len() <= 4 {
+        if !source.is_empty() {
+            #[cfg(test)]
+            phase_probe::hit(phase_probe::Phase::Copy);
+            if reservation.poll().is_err() {
+                return Err(IntegerReserveError::Denied);
+            }
+            copy_admitted_slice(target, source);
+        }
+        return Ok(());
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(false); }
+    copy_limb_chunks(target, source, reservation)
+}
+
+// The standard slice primitive copies an already admitted, equal-sized block.
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires old(target)@.len() == source@.len(),
+    ensures target@ == source@
+))]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+fn copy_admitted_slice(target: &mut [u32], source: &[u32]) {
+    target.copy_from_slice(source);
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+fn copy_limb_chunks(
     target: &mut [u32],
     source: &[u32],
     reservation: &mut (impl Reservation + ?Sized),
@@ -111,17 +148,37 @@ impl From<ReservationDenied> for IntegerReserveError {
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7", "FR-418-AC-9")]
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    requires
+        super::verus_comparison::canonical(magnitude@),
+        super::verus_comparison::inline_from_magnitude(
+            negative, super::verus_comparison::limb_sum(magnitude@),
+        ).is_some(),
+    ensures result matches Ok(value) ==> value.inline_view()
+        == super::verus_comparison::inline_from_magnitude(
+            negative, super::verus_comparison::limb_sum(magnitude@),
+        )
+))]
 fn copy_magnitude_reserved(
     magnitude: &[u32],
     negative: bool,
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<Integer, IntegerReserveError> {
-    let mut limbs = limb_block(magnitude.len(), reservation)?;
-    copy_limbs(&mut limbs, magnitude, reservation)?;
+    let mut limbs = match limb_block(magnitude.len(), reservation) {
+        Ok(limbs) => limbs,
+        Err(error) => return Err(error),
+    };
+    if let Err(error) = copy_limbs(limbs.limbs.as_mut_slice(), magnitude, reservation) {
+        return Err(error);
+    }
     Integer::from_limbs(negative, limbs, reservation)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7", "FR-418-AC-9")]
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    requires value.inline_view().is_some(),
+    ensures result matches Ok(copy) ==> copy.inline_view() == value.inline_view()
+))]
 fn copy_reserved(
     value: &Integer,
     reservation: &mut (impl Reservation + ?Sized),
@@ -149,6 +206,7 @@ impl From<ReservationDenied> for IntegerParseError {
 }
 
 /// A limb allocation and the lease that follows it.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct LimbBlock {
     limbs: Vec<u32>,
     lease: Option<crate::StorageLease>,
@@ -170,14 +228,19 @@ impl core::ops::DerefMut for LimbBlock {
 
 /// Request one zeroed block of `len` limbs, asking `reservation` first.
 #[implements("FR-418-AC-2")]
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result matches Ok(block) ==> (
+        block.limbs@.len() == len
+        && forall|i: int| 0 <= i < len ==> #[trigger] block.limbs@[i] == 0
+    )
+))]
 fn limb_block(
     len: usize,
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<LimbBlock, IntegerReserveError> {
-    let mut block = Vec::new();
     if len == 0 {
         return Ok(LimbBlock {
-            limbs: block,
+            limbs: Vec::new(),
             lease: None,
         });
     }
@@ -186,21 +249,55 @@ fn limb_block(
             requested: usize::MAX,
         });
     };
-    let _ = core::alloc::Layout::array::<u32>(len)
-        .map_err(|_| IntegerReserveError::Allocation { requested: bytes })?;
-    reservation.initialize_integer(0, len)?;
-    let lease = reservation.reserve_block(bytes)?;
-    block
-        .try_reserve_exact(len)
-        .map_err(|_| IntegerReserveError::Allocation { requested: bytes })?;
-    for _ in 0..len {
-        reservation.poll()?;
+    if !limb_layout_admits(len) {
+        return Err(IntegerReserveError::Allocation { requested: bytes });
+    }
+    if reservation.initialize_integer(0, len).is_err() {
+        return Err(IntegerReserveError::Denied);
+    }
+    let lease = match reservation.reserve_block(bytes) {
+        Ok(lease) => lease,
+        Err(_) => return Err(IntegerReserveError::Denied),
+    };
+    let mut block = match allocate_empty_limb_buffer(len, bytes) {
+        Ok(block) => block,
+        Err(error) => return Err(error),
+    };
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            block@.len() <= len,
+            forall|i: int| 0 <= i < block@.len() ==> #[trigger] block@[i] == 0,
+        decreases len - block@.len(),
+    ))]
+    while block.len() < len {
+        if reservation.poll().is_err() {
+            return Err(IntegerReserveError::Denied);
+        }
         block.push(0);
     }
     Ok(LimbBlock {
         limbs: block,
         lease,
     })
+}
+
+// Layout validation and the actual allocation are mechanical boundaries.
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+fn limb_layout_admits(len: usize) -> bool {
+    Layout::array::<u32>(len).is_ok()
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result matches Ok(buffer) ==> buffer@.len() == 0
+))]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+fn allocate_empty_limb_buffer(len: usize, bytes: usize) -> Result<Vec<u32>, IntegerReserveError> {
+    let mut buffer = Vec::new();
+    buffer
+        .try_reserve_exact(len)
+        .map_err(|_| IntegerReserveError::Allocation { requested: bytes })?;
+    Ok(buffer)
 }
 
 /// `len` rounded up to a whole number of 64-bit digits, in limbs.
@@ -244,15 +341,27 @@ fn compare_magnitudes_reserved(
 
 /// Drop high zero limbs, keeping the block's capacity.
 #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-8", "FR-418-AC-9")]
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    requires super::verus_comparison::canonical(old(limbs)@),
+    ensures limbs@ == old(limbs)@
+))]
 fn trim_reserved(
     limbs: &mut Vec<u32>,
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<(), IntegerReserveError> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant limbs@ == old(limbs)@,
+        decreases limbs@.len(),
+    ))]
     loop {
-        reservation.poll()?;
-        if limbs.last() != Some(&0) {
+        if reservation.poll().is_err() {
+            return Err(IntegerReserveError::Denied);
+        }
+        if limbs.is_empty() || limbs[limbs.len() - 1] != 0 {
             return Ok(());
         }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(false); }
         limbs.pop();
     }
 }
@@ -837,14 +946,21 @@ fn inline_signed_magnitude(negative: bool, magnitude: u128) -> Option<i128> {
     Some(if negative { -signed } else { signed })
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Integer {
+    #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+        requires self.inline_view().is_some(),
+        ensures result matches Ok(copy) ==> copy.inline_view() == self.inline_view()
+    ))]
     pub(crate) fn copy_reserved(
         &self,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
         copy_reserved(self, reservation)
     }
+}
 
+impl Integer {
     /// Copy the admitted integer, retaining the live allocation's owner.
     pub fn checked_copy(
         &self,
@@ -1051,17 +1167,36 @@ fn fits_large_product(
     Ok(!reservation.finish(order)?.is_gt())
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Integer {
     /// A value from a sign and a limb block, inline when it fits `i128`.
     #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-8", "FR-418-AC-9")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+        requires
+            super::verus_comparison::canonical(limbs.limbs@),
+            super::verus_comparison::inline_from_magnitude(
+                negative, super::verus_comparison::limb_sum(limbs.limbs@),
+            ).is_some(),
+        ensures
+            result matches Ok(value) ==> value.inline_view()
+                == super::verus_comparison::inline_from_magnitude(
+                    negative, super::verus_comparison::limb_sum(limbs.limbs@),
+                )
+    ))]
     fn from_limbs(
         negative: bool,
-        mut limbs: LimbBlock,
+        limbs: LimbBlock,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
-        trim_reserved(&mut limbs, reservation)?;
-        if limbs.len() <= 4 {
-            let magnitude = fold_inline_magnitude(&limbs.limbs, reservation)?;
+        let mut limbs = limbs;
+        if let Err(error) = trim_reserved(&mut limbs.limbs, reservation) {
+            return Err(error);
+        }
+        if limbs.limbs.len() <= 4 {
+            let magnitude = match fold_inline_magnitude(&limbs.limbs, reservation) {
+                Ok(magnitude) => magnitude,
+                Err(error) => return Err(error),
+            };
             if let Some(value) = inline_signed_magnitude(negative, magnitude) {
                 return Self::inline_reserved(value, reservation);
             }
@@ -1073,7 +1208,9 @@ impl Integer {
             cache: once_cell::race::OnceBox::new(),
         }))
     }
+}
 
+impl Integer {
     /// `self + other`, asking `reservation` for the full size of the one limb
     /// block the sum needs before requesting it.
     ///
