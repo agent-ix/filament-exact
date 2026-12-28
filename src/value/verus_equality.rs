@@ -7,7 +7,7 @@ verus! {
 
 impl Value {
     /// The owner-issued Decimal variant, with its retained payload.
-    pub(crate) closed spec fn decimal_view(&self) -> Option<Decimal> {
+    pub(crate) open spec fn decimal_view(&self) -> Option<Decimal> {
         match self {
             Self::Decimal(value) => Some(*value),
             _ => None,

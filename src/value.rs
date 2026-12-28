@@ -1408,19 +1408,44 @@ impl Value {
             })())
         })
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Value {
+    // Aggregate occurrence counts come from retained measures. Their copy
+    // behavior is outside the scalar occurrence contract.
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn aggregate_occ_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Integer, crate::OperationError<E>> {
+        let occurrences = match self {
+            Self::Option(option) => &option.occ,
+            Self::Composite(composite) => &composite.occ,
+            Self::Union(union) => &union.occ,
+            Self::Collection(collection) => collection.occ(),
+            Self::Map(map) => map.occ(),
+            _ => unreachable!("only aggregates have retained occurrence counts"),
+        };
+        funding.copy_integer(occurrences)
+    }
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        self.decimal_view().is_some() ==> (
+            result matches Ok(count) ==> count.inline_view() == Some(1)
+        )
+    ))]
     pub(crate) fn occ_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Integer, crate::OperationError<E>> {
         funding.poll()?;
-        Ok(match self {
-            Self::Option(option) => funding.copy_integer(&option.occ)?,
-            Self::Composite(composite) => funding.copy_integer(&composite.occ)?,
-            Self::Union(union) => funding.copy_integer(&union.occ)?,
-            Self::Collection(collection) => funding.copy_integer(collection.occ())?,
-            Self::Map(map) => funding.copy_integer(map.occ())?,
+        match self {
+            Self::Option(_)
+            | Self::Composite(_)
+            | Self::Union(_)
+            | Self::Collection(_)
+            | Self::Map(_) => self.aggregate_occ_funded(funding),
             Self::Boolean(_)
             | Self::Integer(_)
             | Self::Rational(_)
@@ -1436,9 +1461,9 @@ impl Value {
             | Self::Timestamp(_)
             | Self::Enum(_)
             | Self::Population(_)
-            | Self::Reference(_) => funding.integer_units(1)?,
-            Self::UnavailableSequenceOccurrence => funding.integer_units(0)?,
-        })
+            | Self::Reference(_) => funding.integer_units(1),
+            Self::UnavailableSequenceOccurrence => funding.integer_units(0),
+        }
     }
 }
 
