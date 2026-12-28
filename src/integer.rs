@@ -541,43 +541,72 @@ impl Integer {
     pub(crate) fn try_clone(&self) -> Result<Self, IntegerCopyError> {
         self.try_clone_with(&mut |_| Ok(()))
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Integer {
     /// Copy this integer after admitting its copy work and exact limb storage.
     #[implements("FR-390-AC-10")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        self.inline_view().is_some() && result is Ok
+            ==> result->Ok_0.inline_view() == self.inline_view(),
+    ))]
     pub(crate) fn try_clone_with_budget(
         &self,
-        budget: &mut (impl IntegerDecimalBudget + ?Sized),
+        budget: &mut (impl crate::Reservation + ?Sized),
     ) -> Result<Self, crate::IntegerReserveError> {
-        budget.poll()?;
-        budget.initialize_integer(0, self.magnitude().as_slice().len().max(1))?;
+        if budget.poll().is_err() {
+            return Err(IntegerReserveError::Denied);
+        }
+        let magnitude = self.magnitude();
+        let len = magnitude.as_slice().len();
+        if budget
+            .initialize_integer(0, if len == 0 { 1 } else { len })
+            .is_err()
+        {
+            return Err(IntegerReserveError::Denied);
+        }
         match &self.0 {
             IntegerRepr::Small64 { value, .. } => Ok(Self::small64(*value)),
             IntegerRepr::Small128 { value, .. } => Ok(Self::small128(*value)),
             IntegerRepr::LargeDigits { sign, limbs, .. } => {
-                let requested = limbs.len().checked_mul(core::mem::size_of::<u32>()).ok_or(
-                    crate::IntegerReserveError::Allocation {
-                        requested: usize::MAX,
-                    },
-                )?;
-                let lease = budget.reserve_block(requested)?;
-                let mut copied = Vec::new();
-                copied
-                    .try_reserve_exact(limbs.len())
-                    .map_err(|_| crate::IntegerReserveError::Allocation { requested })?;
-                for limb in limbs {
-                    budget.poll()?;
-                    copied.push(*limb);
-                }
-                Ok(Self(IntegerRepr::LargeDigits {
-                    sign: *sign,
-                    limbs: copied,
-                    _storage: lease,
-                    cache: once_cell::race::OnceBox::new(),
-                }))
+                Self::try_clone_wide_with_budget(*sign, limbs, budget)
             }
         }
     }
 
+    // The inline-copy theorem does not assert any wide limb/allocator result.
+    #[cfg_attr(verus_keep_ghost, verus_spec)]
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn try_clone_wide_with_budget(
+        sign: Sign,
+        limbs: &[u32],
+        budget: &mut (impl crate::Reservation + ?Sized),
+    ) -> Result<Self, crate::IntegerReserveError> {
+        let requested = limbs.len().checked_mul(core::mem::size_of::<u32>()).ok_or(
+            crate::IntegerReserveError::Allocation {
+                requested: usize::MAX,
+            },
+        )?;
+        let lease = budget.reserve_block(requested)?;
+        let mut copied = Vec::new();
+        copied
+            .try_reserve_exact(limbs.len())
+            .map_err(|_| crate::IntegerReserveError::Allocation { requested })?;
+        for limb in limbs {
+            budget.poll()?;
+            copied.push(*limb);
+        }
+        Ok(Self(IntegerRepr::LargeDigits {
+            sign,
+            limbs: copied,
+            _storage: lease,
+            cache: once_cell::race::OnceBox::new(),
+        }))
+    }
+}
+
+impl Integer {
     #[cfg(test)]
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn try_clone_with_budget_using(

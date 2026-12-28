@@ -13,6 +13,18 @@ impl Value {
             _ => None,
         }
     }
+
+    /// A completed copy of an inline Decimal retains its exact pairs.
+    pub closed spec fn preserves_inline_decimal_copy(&self, original: &Self) -> bool {
+        match original.decimal_view() {
+            Some(decimal) if decimal.retained_inline().is_some() && decimal.normalized_inline().is_some()
+                => match self.decimal_view() {
+                    Some(copy) => copy.preserves_inline_copy(&decimal),
+                    None => false,
+                },
+            _ => true,
+        }
+    }
 }
 
 #[verifier::external_type_specification]

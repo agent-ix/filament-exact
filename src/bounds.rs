@@ -287,11 +287,6 @@ impl Bounds {
         Self { limits, cancel }
     }
 
-    /// Borrow the value limits.
-    pub fn limits(&self) -> &ValueLimits {
-        &self.limits
-    }
-
     /// Borrow the handle observed by operations using these bounds.
     pub fn cancel(&self) -> &Cancel {
         &self.cancel
@@ -335,6 +330,11 @@ impl Bounds {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bounds {
+    /// Borrow the value limits.
+    pub fn limits(&self) -> &ValueLimits {
+        &self.limits
+    }
+
     /// Poll the cancellation handle and preserve the observed cause.
     #[implements("FR-421-AC-2", "FR-383-AC-1")]
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures

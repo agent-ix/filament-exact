@@ -263,9 +263,11 @@ impl<'a, E> Funding<'a, E> {
         match storage.reserve(bytes as u64) {
             Ok(lease) => Ok(Some(lease)),
             Err(crate::Stop::Physical(cause)) => Err(IdentityCopyError::Storage(cause)),
-            Err(crate::Stop::ValueLimit { .. }
+            Err(
+                crate::Stop::ValueLimit { .. }
                 | crate::Stop::Cancelled { .. }
-                | crate::Stop::Semantic(_)) => {
+                | crate::Stop::Semantic(_),
+            ) => {
                 unreachable!("storage budget returns only a physical stop")
             }
         }
@@ -482,18 +484,6 @@ impl<'a, E> Funding<'a, E> {
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub(crate) fn copy_decimal(
-        &mut self,
-        value: &crate::Decimal,
-    ) -> Result<crate::Decimal, OperationError<E>> {
-        let mut adapter = NumericReservation {
-            funding: self,
-            failure: None,
-        };
-        let result = value.try_clone_with_budget(&mut adapter);
-        adapter.finish(result)
-    }
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn copy_quantity(
         &mut self,
         value: &crate::Quantity,
@@ -509,6 +499,23 @@ impl<'a, E> Funding<'a, E> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<E> Funding<'_, E> {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        value.retained_inline().is_some() && value.normalized_inline().is_some() && result is Ok
+            ==> result->Ok_0.preserves_inline_copy(value),
+    ))]
+    pub(crate) fn copy_decimal(
+        &mut self,
+        value: &crate::Decimal,
+    ) -> Result<crate::Decimal, OperationError<E>> {
+        let mut adapter = NumericReservation {
+            funding: self,
+            failure: None,
+        };
+        let result = value.try_clone_with_budget(&mut adapter);
+        adapter.finish(result)
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(ensures
         final(self).cancel_scope() == Some(crate::verus_kernel_model::cancel_identity(&cancel))
     ))]

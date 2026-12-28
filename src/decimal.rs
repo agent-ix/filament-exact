@@ -27,7 +27,7 @@ use ix_trace_rs::implements;
 
 use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::comparison::{IllTyped, IllTypedCause};
-use crate::integer::{Integer, IntegerDecimalBudget, IntegerReserveError, NonZeroInteger};
+use crate::integer::{Integer, IntegerReserveError, NonZeroInteger};
 use crate::outcome::{InexactTarget, Outcome, Refusal, Stop, Undefined};
 use crate::rational::Rational;
 use crate::value_funding::Funding;
@@ -340,6 +340,13 @@ impl Decimal {
         self.representation.inline_pair_matches(coefficient, scale) && self.normalized_correctly()
     }
 
+    /// A copy carries the same admitted retained and canonical inline pairs.
+    pub closed spec fn preserves_inline_copy(&self, original: &Self) -> bool {
+        self.retained_inline() == original.retained_inline()
+            && self.normalized_inline() == original.normalized_inline()
+            && self.normalized_correctly() == original.normalized_correctly()
+    }
+
     /// Agreement for the retained common scale or a scale-zero draw and
     /// an authenticated canonical literal. Other pairs use the full relation.
     pub(crate) closed spec fn coefficient_equality_agrees(&self, other: &Self, equal: bool) -> bool {
@@ -521,17 +528,24 @@ impl Decimal {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Decimal {
     /// Copy both retained representations through a caller budget.
     ///
     /// The authored representation and its normalized form are copied
     /// independently so the original provenance and scale remain unchanged.
     #[implements("FR-390-AC-10")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        self.retained_inline().is_some() && self.normalized_inline().is_some() && result is Ok
+            ==> result->Ok_0.preserves_inline_copy(self),
+    ))]
     pub(crate) fn try_clone_with_budget(
         &self,
-        budget: &mut (impl IntegerDecimalBudget + ?Sized),
+        budget: &mut (impl crate::Reservation + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
-        budget.poll().map_err(|_| IntegerReserveError::Denied)?;
+        if budget.poll().is_err() {
+            return Err(IntegerReserveError::Denied);
+        }
         Ok(Self {
             representation: DecimalRepresentation {
                 coefficient: self
