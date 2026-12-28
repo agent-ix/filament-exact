@@ -52,6 +52,23 @@ fn retain_i64_product_for_verus(product: i128) -> (retained: Option<i128>)
     retain_i64_product(product)
 }
 
+/// Compose the production widening and retention functions for every signed
+/// i64 pair. This is the mathematical capacity decision used by the native
+/// evaluator, independent of its caller limits and result-domain handling.
+fn retain_widened_i64_product_for_verus(left: i64, right: i64) -> (retained: Option<i128>)
+    ensures
+        retained == if i64::MIN as int <= (left as int) * (right as int)
+            && (left as int) * (right as int) <= i64::MAX as int {
+            Some(((left as int) * (right as int)) as i128)
+        } else {
+            None
+        },
+{
+    let product = widened_i64_product(left, right);
+    assert(product as int == (left as int) * (right as int));
+    retain_i64_product_for_verus(product)
+}
+
 }
 
 // The emitted and executed functions share the same Rust body.

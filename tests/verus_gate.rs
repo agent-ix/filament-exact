@@ -121,6 +121,7 @@ fn verus_proves_the_production_signed_product() {
                 "wide_product::retain_i64_product",
                 "wide_product::lemma_wide_i64_product",
                 "wide_product::retain_i64_product_for_verus",
+                "wide_product::retain_widened_i64_product_for_verus",
             ]
             .iter()
             .all(|name| report["func-details"][name]["failed_proof_notes"] == serde_json::json!([])),
