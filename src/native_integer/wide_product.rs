@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The signed product and its native result range.
 
+#[cfg(not(verus_keep_ghost))]
 use ix_trace_rs::implements;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -39,10 +40,16 @@ pub(crate) fn retain_i64_product(product: i128) -> Option<i128> {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
+#[implements("FR-397-AC-9")]
+pub(crate) fn i128_interval_contains(value: i128, lower: i128, upper: i128) -> bool {
+    lower <= value && value <= upper
+}
+
+#[cfg(verus_keep_ghost)]
 #[cfg_attr(verus_keep_ghost, verus_spec(inside =>
     ensures inside == (lower <= value && value <= upper)
 ))]
-#[implements("FR-397-AC-9")]
 pub(crate) fn i128_interval_contains(value: i128, lower: i128, upper: i128) -> bool {
     lower <= value && value <= upper
 }
