@@ -321,6 +321,7 @@ pub(crate) fn integer_arithmetic<E>(
     )
 }
 
+#[implements("FR-397-AC-9")]
 pub(crate) fn integer_arithmetic_with<E>(
     operation: IntegerArithmetic<'_>,
     bound: Option<&IntegerInterval>,

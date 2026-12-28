@@ -573,6 +573,7 @@ fn admit_arithmetic_retain(bounds: &Bounds) -> Result<(), Stop> {
 }
 
 /// Check physical capacity, mathematical membership and result magnitude.
+#[implements("FR-397-AC-9")]
 fn finish_arithmetic(
     calculated: Option<NativeInteger>,
     capacity: NativeIntegerInterval,
