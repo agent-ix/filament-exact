@@ -41,15 +41,15 @@ pub(crate) fn retain_i64_product(product: i128) -> Option<i128> {
 #[cfg(verus_keep_ghost)]
 verus! {
 
-proof fn lemma_retain_i64_product_exact_capacity(product: i128)
+fn retain_i64_product_for_verus(product: i128) -> (retained: Option<i128>)
     ensures
-        retain_i64_product(product)
-            == if i64::MIN as i128 <= product && product <= i64::MAX as i128 {
-                Some(product)
-            } else {
-                None
-            },
+        retained == if i64::MIN as i128 <= product && product <= i64::MAX as i128 {
+            Some(product)
+        } else {
+            None
+        },
 {
+    retain_i64_product(product)
 }
 
 }
