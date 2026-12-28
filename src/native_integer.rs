@@ -14,9 +14,13 @@ use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop, Undefined};
 use ix_trace_rs::implements;
 
 mod wide_product;
+#[cfg(not(verus_keep_ghost))]
+pub(crate) use wide_product::i128_interval_contains;
+#[cfg(verus_keep_ghost)]
+pub(crate) use wide_product::i128_interval_contains_for_verus as i128_interval_contains;
 use wide_product::retain_i64_product;
+pub(crate) use wide_product::widened_i64_product;
 pub use wide_product::WIDENED_I64_PRODUCT_SOURCE;
-pub(crate) use wide_product::{i128_interval_contains, widened_i64_product};
 
 /// The actual production module used to qualify the signed product.
 pub const WIDENED_I64_PRODUCT_PROOF_SOURCE: &str = include_str!("native_integer/wide_product.rs");

@@ -55,7 +55,11 @@ pub(crate) fn i128_interval_contains(value: i128, lower: i128, upper: i128) -> b
 #[cfg(verus_keep_ghost)]
 verus! {
 
-fn i128_interval_contains_for_verus(value: i128, lower: i128, upper: i128) -> (inside: bool)
+pub(crate) fn i128_interval_contains_for_verus(
+    value: i128,
+    lower: i128,
+    upper: i128,
+) -> (inside: bool)
     ensures inside == (lower <= value && value <= upper),
 {
     i128_interval_contains_body!(value, lower, upper)
