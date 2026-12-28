@@ -186,7 +186,7 @@ fn decimal_equality_verifier(source: Option<&Path>, module: &str, function: &str
 #[test]
 #[ignore = "requires installed Verus in the bounded maintainer job"]
 fn verus_proves_public_decimal_equality() {
-    let output = decimal_equality_verifier(None, "equality", "*::planned_equality")
+    let output = decimal_equality_verifier(None, "equality", "planned_equality")
         .output()
         .expect("start the public Decimal equality verifier");
     let log = String::from_utf8_lossy(&output.stdout);
@@ -221,7 +221,7 @@ fn verus_rejects_invalid_public_decimal_equality() {
         (
             "wrong-public-result",
             "equality",
-            "*::planned_equality",
+            "planned_equality",
             "equality.rs",
             "planned_decimal_equality(left, right, left_decimal, right_decimal, bounds, storage)",
             "match planned_decimal_equality(left, right, left_decimal, right_decimal, bounds, storage) {
@@ -232,7 +232,7 @@ fn verus_rejects_invalid_public_decimal_equality() {
         (
             "retained-scale",
             "decimal",
-            "*::numerically_equal_funded",
+            "numerically_equal_funded",
             "decimal.rs",
             "if self.normalized.scale != other.normalized.scale",
             "if self.representation.scale != other.representation.scale",
