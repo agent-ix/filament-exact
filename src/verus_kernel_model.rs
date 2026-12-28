@@ -4,7 +4,7 @@
 
 use vstd::prelude::*;
 
-use crate::bounds::{PhysicalStop, Stop};
+use crate::bounds::{LimitKind, Needed, PhysicalStop, SemanticStop, Stop, StorageClass};
 use crate::cancel::{Cancel, CancelCause};
 use crate::decimal::RoundingMode;
 use crate::division::DivisionProfile;
@@ -26,12 +26,23 @@ pub struct ExUndefined(Undefined);
 pub struct ExRefusal(Refusal);
 
 #[verifier::external_type_specification]
-#[verifier::external_body]
 pub struct ExStop(Stop);
 
 #[verifier::external_type_specification]
-#[verifier::external_body]
 pub struct ExPhysicalStop(PhysicalStop);
+
+#[verifier::external_type_specification]
+pub struct ExLimitKind(LimitKind);
+
+#[verifier::external_type_specification]
+pub struct ExNeeded(Needed);
+
+#[verifier::external_type_specification]
+pub struct ExStorageClass(StorageClass);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExSemanticStop(SemanticStop);
 
 #[verifier::external_type_specification]
 pub struct ExCancelCause(CancelCause);

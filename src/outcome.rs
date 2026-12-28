@@ -41,6 +41,9 @@ use crate::text::TextType;
 use alloc::boxed::Box;
 use ix_trace_rs::implements;
 
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
 /// Either a completed value or a typed stop.
 ///
 /// filament:canonical
@@ -68,14 +71,34 @@ impl<T> Outcome<T> {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+
 impl<T> Outcome<T> {
+    pub(crate) open spec fn from_stop_projection(result: Result<T, Stop>) -> Self {
+        match result {
+            Ok(value) => Self::Completed(value),
+            Err(stop) => Self::Stopped(stop),
+        }
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<T> Outcome<T> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(outcome => ensures
+        outcome == Self::from_stop_projection(result)
+    ))]
     pub(crate) fn from_stop(result: Result<T, Stop>) -> Self {
         match result {
             Ok(value) => Self::Completed(value),
             Err(reason) => Self::Stopped(reason),
         }
     }
+}
 
+impl<T> Outcome<T> {
     pub(crate) fn into_stop(self) -> Result<T, Stop> {
         match self {
             Self::Completed(value) => Ok(value),

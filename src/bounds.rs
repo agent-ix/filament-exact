@@ -5,6 +5,9 @@ use ix_trace_rs::implements;
 
 use crate::{Cancel, CancelCause, Refusal, Undefined};
 
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
 /// The dimensions of a value or a session's separate live occurrence limit.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum LimitKind {
@@ -200,15 +203,38 @@ pub enum Needed {
     Unrepresentable,
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+
 impl Needed {
-    /// Construct an exact size from widened arithmetic.
-    pub fn from_size(amount: u128) -> Self {
-        match u64::try_from(amount) {
-            Ok(amount) => Self::Exact(amount),
-            Err(_) => Self::Unrepresentable,
+    /// Preserve an exact amount when it fits the size payload.
+    pub closed spec fn from_size_projection(amount: u128) -> Self {
+        if amount <= u64::MAX as u128 {
+            Self::Exact(amount as u64)
+        } else {
+            Self::Unrepresentable
         }
     }
+}
 
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Needed {
+    /// Construct an exact size from widened arithmetic.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result == Self::from_size_projection(amount)
+    ))]
+    pub fn from_size(amount: u128) -> Self {
+        if amount <= u64::MAX as u128 {
+            Self::Exact(amount as u64)
+        } else {
+            Self::Unrepresentable
+        }
+    }
+}
+
+impl Needed {
     fn exceeds(self, bound: u64) -> bool {
         match self {
             Self::Exact(amount) | Self::AtLeast(amount) => amount > bound,
