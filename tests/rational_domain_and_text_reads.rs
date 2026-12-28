@@ -39,7 +39,6 @@ fn storage(bytes: u64) -> StorageBudget {
 
 const ROOMY: u64 = 1 << 20;
 
-#[trace("FR-417-AC-1")]
 #[test]
 fn public_text_byte_input_validates_before_reserving_storage() {
     let bounds = bounds(64, 8);
@@ -60,6 +59,27 @@ fn public_text_byte_input_validates_before_reserving_storage() {
     assert!(admitted.live() > 0);
     drop(payload);
     assert_eq!(admitted.live(), 0);
+}
+
+#[test]
+fn public_text_byte_input_keeps_utf8_scalars_across_poll_boundaries() {
+    let mut limits = *bounds(64, 1024).limits();
+    limits.text_scalars = 512;
+    let bounds = Bounds::new(limits, Cancel::new());
+    let storage = storage(ROOMY);
+    let mut input = "e".repeat(255).into_bytes();
+    input.extend_from_slice("😀é".as_bytes());
+    let payload = TextPayload::from_utf8(&input, &bounds, &storage).unwrap();
+    assert_eq!(payload.as_str().as_bytes(), input);
+    drop(payload);
+    input.push(0xff);
+    assert!(matches!(
+        TextPayload::from_utf8(&input, &bounds, &storage),
+        Err(TextInputError::InvalidUtf8(InvalidUtf8 {
+            valid_up_to: 261
+        }))
+    ));
+    assert_eq!(storage.live(), 0);
 }
 
 fn domain(lower: i64, upper: i64) -> RationalDomain {

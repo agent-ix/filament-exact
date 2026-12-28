@@ -427,8 +427,53 @@ impl TextPayload {
         bounds
             .check(LimitKind::TextInputBytes, length_amount(bytes.len()))
             .map_err(TextInputError::Stopped)?;
-        let text = parse_utf8(bytes)?;
-        Self::construct(text, None, bounds, storage).map_err(TextInputError::Stopped)
+        let mut offset = 0;
+        let mut scalars = 0;
+        while offset < bytes.len() {
+            bounds.poll().map_err(TextInputError::Stopped)?;
+            let chunk = utf8_chunk(&bytes[offset..]).map_err(|error| InvalidUtf8 {
+                valid_up_to: offset + error.valid_up_to,
+            });
+            bounds.poll().map_err(TextInputError::Stopped)?;
+            let chunk = chunk?;
+            scalars += length_amount(chunk.chars().count());
+            offset += chunk.len();
+        }
+        bounds
+            .check(LimitKind::TextScalars, scalars)
+            .map_err(TextInputError::Stopped)?;
+
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                let lease = context.workspace(bytes.len(), 1)?;
+                let mut text = String::new();
+                if !bytes.is_empty() {
+                    context.initialize_payload(crate::ValueRetention::Kept, bytes.len())?;
+                    context.block(crate::identity_copy::text_bytes(bytes.len())?)?;
+                    text.try_reserve_exact(bytes.len()).map_err(|_| {
+                        crate::OperationError::Allocation {
+                            requested: bytes.len(),
+                        }
+                    })?;
+                    let mut remaining = bytes;
+                    while !remaining.is_empty() {
+                        context.poll()?;
+                        let chunk =
+                            utf8_chunk(remaining).expect("the immutable bytes were validated");
+                        text.push_str(chunk);
+                        remaining = &remaining[chunk.len()..];
+                    }
+                }
+                Ok(context.boxed_with_storage(
+                    Self {
+                        text,
+                        provenance: TextProvenance::Runtime,
+                    },
+                    lease,
+                )?)
+            })())
+        })
+        .map_err(TextInputError::Stopped)
     }
 
     /// Copy already-decoded UTF-8 with its optional source spelling under live admission.
@@ -582,6 +627,20 @@ fn parse_utf8(bytes: &[u8]) -> Result<&str, InvalidUtf8> {
     core::str::from_utf8(bytes).map_err(|error| InvalidUtf8 {
         valid_up_to: error.valid_up_to(),
     })
+}
+
+/// Validate at most 256 bytes, keeping a partial scalar for the next chunk.
+fn utf8_chunk(bytes: &[u8]) -> Result<&str, InvalidUtf8> {
+    let end = bytes.len().min(256);
+    match core::str::from_utf8(&bytes[..end]) {
+        Ok(text) => Ok(text),
+        Err(error) if error.error_len().is_none() && end < bytes.len() => {
+            parse_utf8(&bytes[..error.valid_up_to()])
+        }
+        Err(error) => Err(InvalidUtf8 {
+            valid_up_to: error.valid_up_to(),
+        }),
+    }
 }
 
 /// A completed text value of one [`TextType`].
