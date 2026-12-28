@@ -56,6 +56,8 @@
 // A loop invariant is an attribute on the loop statement, which the compiler
 // Verus drives accepts only with this feature. No other build sees it.
 #![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
+// The Vec capacity observation names the allocator parameter in its signature.
+#![cfg_attr(verus_keep_ghost, feature(allocator_api))]
 
 extern crate alloc;
 // Unit tests use `std` (e.g. `HashSet` hash-consistency checks); the library
@@ -320,8 +322,8 @@ pub(crate) use decimal::{power_of_ten_bits, sbits, sdigits};
 pub(crate) use equality::plan_equality;
 #[cfg(test)]
 pub(crate) use numeric::rational_arithmetic_bits;
-pub use value::{from_admitted_slots, from_admitted_slots_vec};
 pub(crate) use value::{fill_slots, from_admitted_slots_fixture, record, tuple, union};
+pub use value::{from_admitted_slots, from_admitted_slots_vec};
 #[cfg(test)]
 extern crate self as filament_exact;
 
