@@ -40,18 +40,27 @@ pub(crate) fn retain_i64_product(product: i128) -> Option<i128> {
     }
 }
 
+macro_rules! i128_interval_contains_body {
+    ($value:expr, $lower:expr, $upper:expr) => {
+        $lower <= $value && $value <= $upper
+    };
+}
+
 #[cfg(not(verus_keep_ghost))]
 #[implements("FR-397-AC-9")]
 pub(crate) fn i128_interval_contains(value: i128, lower: i128, upper: i128) -> bool {
-    lower <= value && value <= upper
+    i128_interval_contains_body!(value, lower, upper)
 }
 
 #[cfg(verus_keep_ghost)]
-#[cfg_attr(verus_keep_ghost, verus_spec(inside =>
-    ensures inside == (lower <= value && value <= upper)
-))]
-pub(crate) fn i128_interval_contains(value: i128, lower: i128, upper: i128) -> bool {
-    lower <= value && value <= upper
+verus! {
+
+fn i128_interval_contains_for_verus(value: i128, lower: i128, upper: i128) -> (inside: bool)
+    ensures inside == (lower <= value && value <= upper),
+{
+    i128_interval_contains_body!(value, lower, upper)
+}
+
 }
 
 #[cfg(verus_keep_ghost)]
@@ -105,7 +114,7 @@ fn widened_i64_product_interval_for_verus(
     assert(product as int == (left as int) * (right as int));
     if let Some(retained) = retain_i64_product_for_verus(product) {
         assert(retained == product);
-        i128_interval_contains(retained, lower, upper)
+        i128_interval_contains_for_verus(retained, lower, upper)
     } else {
         false
     }
