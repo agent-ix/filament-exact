@@ -9,6 +9,7 @@ use ix_trace_rs::implements;
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(E))]
 pub(crate) enum Failure<E> {
     Semantic(Stop),
     Funding(OperationError<E>),
