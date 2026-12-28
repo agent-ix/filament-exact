@@ -218,6 +218,34 @@ fn run_owner(t: Ty, op: Op, limits: ValueLimits) -> Res {
     result
 }
 
+#[test]
+#[trace("TC-951", "FR-403-AC-5")]
+fn owner_and_native_order_inline_same_scale_at_zero_workspace() {
+    let bounds = recording(ValueLimits {
+        integer_bits: 2,
+        decimal_digits: 1,
+        scale_expansion: 0,
+        value_occurrences: 1,
+        ..limits_of(0)
+    });
+    let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+    let left = owner_d((1, 0));
+    let right = owner_d((2, 0));
+    let native = order_native_decimals(O::Less, d((1, 0)), d((2, 0)), &bounds);
+    let allocations = allocation_counter::measure(|| {
+        let owner = order_numbers(
+            O::Less,
+            OrderedOperands::Decimals(&left, &right),
+            &bounds,
+            &storage,
+        );
+        assert_eq!(owner, native);
+    });
+    assert_eq!(native, Outcome::Completed(true));
+    assert_eq!(allocations.count_total, 0);
+    assert_eq!(storage.live(), 0);
+}
+
 fn completed(t: Ty, op: Op) -> DecimalResult {
     match run_native(t, op, limits_of(u64::MAX)).unwrap() {
         Res::Arith(Outcome::Completed(result)) => result,

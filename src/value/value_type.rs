@@ -38,30 +38,77 @@ impl ValueType {
     ) -> Result<Self, crate::Stop> {
         crate::value_funding::bounded(bounds, storage, |context| {
             crate::scalar_funding::split((|| {
-                bounds.poll()?;
-                // Only a map has two children, and its key is necessarily a leaf.
-                // The remaining descriptor graph is a chain, walked without allocation.
-                let mut next = Some(self);
-                while let Some(node) = next {
-                    node.admit_node(bounds, context)?;
-                    if let Self::Map(map) = node {
-                        map.key().admit_node(bounds, context)?;
-                    }
-                    next = node.child();
-                }
+                self.admit_descriptor(bounds, context)?;
                 Ok(self.copy_funded(context)?)
             })())
         })
     }
 
+    /// Compare borrowed descriptors for exact type identity under the caller's
+    /// limits, cancellation and temporary storage owner.
+    #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5", "FR-418-AC-34")]
+    pub fn try_eq_bounded(
+        &self,
+        other: &Self,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<bool, crate::Stop> {
+        crate::value_funding::bounded(bounds, storage, |context| {
+            crate::scalar_funding::split((|| {
+                self.admit_descriptor(bounds, context)?;
+                other.admit_descriptor(bounds, context)?;
+                let equal = self.equal_funded(other, context)?;
+                bounds.poll()?;
+                Ok(equal)
+            })())
+        })
+    }
+
+    fn admit_descriptor<E>(
+        &self,
+        bounds: &crate::Bounds,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<(), crate::scalar_funding::Failure<E>> {
+        // Only a map has two children, and its key is necessarily a leaf.
+        let mut next = Some(self);
+        while let Some(node) = next {
+            node.admit_node(bounds, funding)?;
+            if let Self::Map(map) = node {
+                map.key().admit_node(bounds, funding)?;
+            }
+            next = node.child();
+        }
+        Ok(())
+    }
+
     /// Check the scalar components of one descriptor; callers walk its child links.
-    #[implements("FR-418-AC-23")]
+    #[implements("FR-418-AC-23", "FR-418-AC-34")]
     pub(super) fn admit_node<E>(
         &self,
         bounds: &crate::Bounds,
         funding: &mut Funding<'_, E>,
     ) -> Result<(), crate::scalar_funding::Failure<E>> {
         bounds.poll()?;
+        // The bit width is known before decimal digit sizing uses scratch.
+        let coefficient_bits = |domain: &crate::DecimalType| {
+            domain
+                .lower()
+                .magnitude_bits()
+                .max(domain.upper().magnitude_bits())
+        };
+        let decimal_bits = match self {
+            Self::Decimal(domain) => Some(coefficient_bits(domain)),
+            Self::CarriedQuantity(quantity) => match quantity.carrier() {
+                crate::QuantityCarrier::Decimal(domain) => {
+                    Some(coefficient_bits(domain).max(quantity.unit().bound_amounts().1))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(bits) = decimal_bits {
+            bounds.check(crate::LimitKind::IntegerBits, bits)?;
+        }
         self.node_measure(funding)?.check(bounds)?;
         Ok(())
     }
@@ -556,11 +603,15 @@ mod tests {
         CarriedQuantityType, DebugWriter, EffectiveId, EnumShape, FloatType, Integer,
         IntegerInterval, NodeKey, RationalDomain, Step, TextType, UnitId, ValueType, VariantId,
     };
-    use crate::collection::{CardinalityBound, CollectionKind, CollectionType};
+    use crate::collection::{CardinalityBound, CollectionKind, CollectionType, MapType};
     use crate::decimal::{DecimalType, RoundingMode};
     use crate::ieee::IeeeWidth;
-    use crate::quantity::QuantityCarrier;
+    use crate::quantity::{BoundedQuantityType, Quantity, QuantityCarrier};
     use crate::text::TextProfile;
+    use crate::{
+        Bounds, Cancel, CancelCause, LimitKind, Needed, PhysicalStop, Rational, Stop,
+        StorageBudget, StorageClass, ValueLimits,
+    };
     use alloc::vec::Vec;
     use core::cell::Cell;
     use core::fmt;
@@ -585,6 +636,218 @@ mod tests {
 
     fn interval(lower: i64, upper: i64) -> IntegerInterval {
         IntegerInterval::new(Integer::from(lower), Integer::from(upper)).expect("ordered")
+    }
+
+    fn descriptor_limits(integer_bits: u64) -> Bounds {
+        Bounds::new(
+            ValueLimits {
+                integer_bits,
+                decimal_digits: 100,
+                scale_expansion: 100,
+                text_input_bytes: 100,
+                text_scalars: 100,
+                normalized_scalars: 100,
+                unit_edges: 4,
+                value_occurrences: 1,
+            },
+            Cancel::new(),
+        )
+    }
+
+    #[test]
+    #[trace("FR-418-AC-34")]
+    fn bounded_descriptor_equality_preserves_nested_quantity_shape() {
+        let bounds = descriptor_limits(3);
+        let storage = StorageBudget::new(StorageClass::Workspace, 4096);
+        let carried = |unit, maximum, rounding| {
+            ValueType::option_fixture(ValueType::carried_quantity_fixture(
+                CarriedQuantityType::new(
+                    UnitId::declared(NodeKey::fixture(unit)),
+                    QuantityCarrier::Integer {
+                        domain: interval(-2, maximum),
+                        rounding,
+                    },
+                ),
+            ))
+        };
+        let original = carried(1, 7, RoundingMode::Exact);
+        for (other, expected) in [
+            (carried(1, 7, RoundingMode::Exact), true),
+            (carried(2, 7, RoundingMode::Exact), false),
+            (carried(1, 6, RoundingMode::Exact), false),
+            (carried(1, 7, RoundingMode::NearestEven), false),
+        ] {
+            assert_eq!(
+                original.try_eq_bounded(&other, &bounds, &storage),
+                Ok(expected)
+            );
+        }
+        let bounded = |numerator| {
+            let unit = UnitId::declared(NodeKey::fixture(1));
+            let magnitude = Rational::from_parts(
+                &Integer::from(numerator),
+                &Integer::from(3_i64),
+                &bounds,
+                &storage,
+            )
+            .unwrap();
+            ValueType::option_fixture(ValueType::bounded_quantity_fixture(
+                BoundedQuantityType::construct(
+                    unit.clone(),
+                    Some(Quantity::new(magnitude, unit)),
+                    None,
+                    &bounds,
+                    &storage,
+                )
+                .unwrap(),
+            ))
+        };
+        let first = bounded(-2_i64);
+        assert_eq!(
+            first.try_eq_bounded(&bounded(-2), &bounds, &storage),
+            Ok(true)
+        );
+        assert_eq!(
+            first.try_eq_bounded(&bounded(-1), &bounds, &storage),
+            Ok(false)
+        );
+    }
+
+    #[test]
+    #[trace("FR-418-AC-34")]
+    fn bounded_descriptor_equality_propagates_limits_storage_and_cancellation() {
+        let bounds = descriptor_limits(3);
+        let storage = StorageBudget::new(StorageClass::Workspace, 0);
+        let narrow = ValueType::option_fixture(ValueType::Int(interval(0, 7)));
+        let wide = ValueType::option_fixture(ValueType::Int(interval(0, 8)));
+        for (left, right) in [(&narrow, &wide), (&wide, &narrow)] {
+            assert!(matches!(
+                left.try_eq_bounded(right, &bounds, &storage),
+                Err(Stop::ValueLimit {
+                    limit: LimitKind::IntegerBits,
+                    bound: 3,
+                    ..
+                })
+            ));
+        }
+        let decimal = |upper| {
+            ValueType::Decimal(
+                DecimalType::new(Integer::zero(), upper, 0, 1, RoundingMode::Exact).unwrap(),
+            )
+        };
+        let inline = decimal(Integer::from(7_i64));
+        assert_eq!(inline.try_eq_bounded(&inline, &bounds, &storage), Ok(true));
+
+        let definition_bounds = descriptor_limits(129);
+        let definition_storage = StorageBudget::new(StorageClass::Workspace, 4096);
+        let coefficient = Integer::parse_canonical(
+            "340282366920938463463374607431768211456",
+            &definition_bounds,
+            &definition_storage,
+        )
+        .unwrap();
+        let wide_coefficient = decimal(coefficient);
+        for (descriptor, bit_ceiling, needed_bits) in [
+            (decimal(Integer::from(8_i64)), 3, 4),
+            (wide_coefficient.clone(), 128, 129),
+        ] {
+            let narrow_bounds = descriptor_limits(bit_ceiling);
+            let expected = Stop::ValueLimit {
+                limit: LimitKind::IntegerBits,
+                bound: bit_ceiling,
+                needed: Needed::Exact(needed_bits),
+            };
+            assert_eq!(
+                descriptor.try_eq_bounded(&descriptor, &narrow_bounds, &storage),
+                Err(expected.clone())
+            );
+            assert_eq!(
+                descriptor.checked_copy(&narrow_bounds, &storage),
+                Err(expected)
+            );
+            assert_eq!(storage.live(), 0);
+        }
+        assert_eq!(
+            wide_coefficient.try_eq_bounded(&wide_coefficient, &definition_bounds, &storage),
+            Err(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                class: StorageClass::Workspace,
+                bound: 0,
+                requested: Needed::Exact(4),
+            }))
+        );
+        assert_eq!(storage.live(), 0);
+
+        // Five radix chunks hold 2^128. At the last growth the four old
+        // chunks remain live alongside the new five.
+        let fit = StorageBudget::new(StorageClass::Workspace, 36);
+        assert_eq!(
+            wide_coefficient.try_eq_bounded(&wide_coefficient, &definition_bounds, &fit),
+            Ok(true)
+        );
+        assert_eq!(fit.live(), 0);
+        let short = StorageBudget::new(StorageClass::Workspace, 35);
+        assert_eq!(
+            wide_coefficient.try_eq_bounded(&wide_coefficient, &definition_bounds, &short),
+            Err(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                class: StorageClass::Workspace,
+                bound: 35,
+                requested: Needed::Exact(36),
+            }))
+        );
+        assert_eq!(short.live(), 0);
+
+        bounds.cancel().cancel(CancelCause::Requested);
+        assert_eq!(
+            narrow.try_eq_bounded(&narrow, &bounds, &storage),
+            Err(Stop::Cancelled {
+                cause: CancelCause::Requested
+            })
+        );
+    }
+
+    #[test]
+    #[trace("FR-418-AC-34")]
+    fn bounded_descriptor_equality_checks_both_map_keys() {
+        let bounds = descriptor_limits(3);
+        let zero = StorageBudget::new(StorageClass::Workspace, 0);
+        let map = |maximum| {
+            ValueType::map_fixture(
+                MapType::new(
+                    ValueType::Int(interval(0, maximum)),
+                    ValueType::Boolean,
+                    None,
+                )
+                .unwrap(),
+            )
+        };
+        assert_eq!(map(7).try_eq_bounded(&map(7), &bounds, &zero), Ok(true));
+        let expected = Stop::ValueLimit {
+            limit: LimitKind::IntegerBits,
+            bound: 3,
+            needed: Needed::Exact(4),
+        };
+        for (left, right) in [(8, 8), (7, 8), (8, 7)] {
+            assert_eq!(
+                map(left).try_eq_bounded(&map(right), &bounds, &zero),
+                Err(expected.clone())
+            );
+        }
+        assert_eq!(zero.live(), 0);
+    }
+
+    #[test]
+    #[trace("FR-418-AC-34")]
+    fn bounded_descriptor_equality_walks_deep_links_on_a_small_stack() {
+        on_small_stack(|| {
+            let first = deep_mixed();
+            let other = first.clone();
+            let storage = StorageBudget::new(StorageClass::Workspace, 0);
+            assert_eq!(
+                first.try_eq_bounded(&other, &descriptor_limits(3), &storage),
+                Ok(true)
+            );
+            assert_eq!(storage.live(), 0);
+        });
     }
 
     fn hash_of(value_type: &ValueType) -> u64 {
