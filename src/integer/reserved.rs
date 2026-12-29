@@ -1634,6 +1634,24 @@ impl Integer {
         Self::from_limbs(negative, quotient, reservation)
     }
 
+    /// Compute a GCD against a nonzero machine digit without copying the
+    /// magnitude into workspace. The divisor fits in the short divide width.
+    pub(crate) fn gcd_short_reserved(
+        &self,
+        divisor: core::num::NonZeroU64,
+        reservation: &mut (impl Reservation + ?Sized),
+    ) -> Result<Self, IntegerReserveError> {
+        let divisor = u128::from(divisor.get());
+        let mut remainder = 0_u128;
+        let magnitude = self.magnitude();
+        for limb in magnitude.as_slice().iter().rev() {
+            reservation.poll()?;
+            remainder = ((remainder << 32) | u128::from(*limb)) % divisor;
+        }
+        let divisor = binary_gcd_u128(remainder, divisor, reservation)?;
+        Self::inline_reserved(divisor as i128, reservation)
+    }
+
     /// The non-negative greatest common divisor, asking `reservation` for the
     /// full size of each work block (one copy of each operand) before
     /// requesting it. The result keeps the first operand's block.

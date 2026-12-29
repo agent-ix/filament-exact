@@ -267,8 +267,8 @@ pub(crate) use node_rank::{with_node_ranks, RankError, RankRequest, RankReservat
 pub use node_rank::{NodeRankTable, NodeRanks, Rank, RankedNode, RankedSegment};
 pub use numeric::{
     evaluate_boolean, evaluate_integer_arithmetic, evaluate_rational_arithmetic,
-    finish_rational_arithmetic, order_numbers, ArithmeticOperator, BooleanConnective,
-    IntegerArithmetic, OrderedOperands, OrderingOperator, RationalArithmetic,
+    finish_rational_arithmetic, order_numbers, verify_rational_sum_of_products, ArithmeticOperator,
+    BooleanConnective, IntegerArithmetic, OrderedOperands, OrderingOperator, RationalArithmetic,
 };
 pub use numeric_membership::{NumericMembershipFailure, NumericMembershipOperand};
 pub use numeric_text::{convert_numeric_text, NumericTextLoss};
