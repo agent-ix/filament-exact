@@ -272,8 +272,8 @@ fn native_text_uses_each_operands_bytes_and_scalars() {
 fn division_and_ordering_admit_scratch_before_computation() {
     let owner = storage();
     let generous = bounded(limits());
-    let large = integer(2).pow(&integer(400), &generous, &owner).unwrap();
-    let denominator = integer(2).pow(&integer(200), &generous, &owner).unwrap();
+    let large = integer(2).pow(&integer(400), &generous).unwrap();
+    let denominator = integer(2).pow(&integer(200), &generous).unwrap();
     let tiny = StorageBudget::new(StorageClass::Workspace, 0);
     assert!(matches!(
         divide(
@@ -282,8 +282,7 @@ fn division_and_ordering_admit_scratch_before_computation() {
             &large,
             &denominator,
             &IntegerDomain::Mathematical,
-            &generous,
-            &tiny
+            &generous
         ),
         Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
     ));
@@ -308,8 +307,7 @@ fn division_and_ordering_admit_scratch_before_computation() {
             &large,
             &integer(0),
             &IntegerDomain::Mathematical,
-            &cancelled,
-            &tiny
+            &cancelled
         ),
         Outcome::Stopped(Stop::Cancelled {
             cause: CancelCause::Deadline
@@ -379,9 +377,9 @@ fn loss_denominator_and_conversion_scale_boundaries() {
         scale_expansion: 2,
         ..limits()
     });
-    assert_eq!(loss.exact_denominator(&exact, &owner), Ok(integer(40)));
+    assert_eq!(loss.exact_denominator(&exact), Ok(integer(40)));
     assert_eq!(
-        loss.exact_denominator(&over, &owner),
+        loss.exact_denominator(&over),
         Err(Stop::ValueLimit {
             limit: LimitKind::ScaleExpansion,
             bound: 2,
@@ -389,9 +387,9 @@ fn loss_denominator_and_conversion_scale_boundaries() {
         })
     );
     let decimal = crate::DecimalRepresentation::new(integer(13), 3);
-    assert!(decimal.to_rational(&exact, &owner).is_ok());
+    assert!(decimal.to_rational(&exact).is_ok());
     assert!(matches!(
-        decimal.to_rational(&over, &owner),
+        decimal.to_rational(&over),
         Err(Stop::ValueLimit {
             limit: LimitKind::ScaleExpansion,
             ..
@@ -411,9 +409,9 @@ fn loss_denominator_and_conversion_scale_boundaries() {
         integer_bits: 1,
         ..limits()
     });
-    assert_eq!(thirds.exact_denominator(&two_bits, &owner), Ok(integer(3)));
+    assert_eq!(thirds.exact_denominator(&two_bits), Ok(integer(3)));
     assert!(matches!(
-        thirds.exact_denominator(&one_bit, &owner),
+        thirds.exact_denominator(&one_bit),
         Err(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
             bound: 1,
@@ -739,8 +737,7 @@ fn remaining_scalar_criteria_use_actual_bounds_and_independent_expected_values()
             &integer(-7),
             &two,
             &IntegerDomain::Mathematical,
-            &ample,
-            &owner
+            &ample
         ),
         Outcome::Completed(integer(-4))
     );
@@ -751,8 +748,7 @@ fn remaining_scalar_criteria_use_actual_bounds_and_independent_expected_values()
             &one,
             &zero,
             &IntegerDomain::Mathematical,
-            &ample,
-            &owner
+            &ample
         ),
         Outcome::Stopped(Stop::Semantic(SemanticStop::Undefined(
             Undefined::DivisionByZero
@@ -781,8 +777,7 @@ fn remaining_scalar_criteria_use_actual_bounds_and_independent_expected_values()
             &eight,
             &two,
             &IntegerDomain::Mathematical,
-            &bit_limit,
-            &no_storage
+            &bit_limit
         ),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
@@ -813,7 +808,7 @@ fn remaining_scalar_criteria_use_actual_bounds_and_independent_expected_values()
         evaluate_integer_arithmetic(IntegerArithmetic::Add(&source, &source), None, &ample),
         Outcome::Completed(expected)
     );
-    let large = integer(2).pow(&integer(500), &ample, &owner).unwrap();
+    let large = integer(2).pow(&integer(500), &ample).unwrap();
     assert!(matches!(
         evaluate_integer_arithmetic(IntegerArithmetic::Multiply(&large, &large), None, &ample),
         Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
@@ -976,12 +971,8 @@ fn boxed_refusal_decimal_text_and_compound_copy_own_storage() {
     ));
     assert_eq!(short.live(), 0);
     let exact = StorageBudget::new(StorageClass::Workspace, size);
-    let refusal = evaluate_integer_arithmetic(
-        IntegerArithmetic::Add(&one, &one),
-        Some(&target),
-        &bounds,
-        &exact,
-    );
+    let refusal =
+        evaluate_integer_arithmetic(IntegerArithmetic::Add(&one, &one), Some(&target), &bounds);
     assert!(matches!(
         &refusal,
         Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(
@@ -1451,7 +1442,7 @@ fn bounded_host_copy_and_type_owner_routes() {
     let source = storage();
     let integer = Integer::parse_canonical(&"9".repeat(120), &bounds).unwrap();
     let owner = storage();
-    let copied = integer.checked_copy(&bounds, &owner).unwrap();
+    let copied = integer.checked_copy(&bounds).unwrap();
     assert_eq!(integer, copied);
     let bytes = owner.live();
     assert!(bytes > 0);
@@ -1459,9 +1450,9 @@ fn bounded_host_copy_and_type_owner_routes() {
     assert_eq!(owner.live(), 0);
     let exact = StorageBudget::new(StorageClass::Workspace, bytes);
     let short = StorageBudget::new(StorageClass::Workspace, bytes - 1);
-    assert_eq!(integer.checked_copy(&bounds, &exact).unwrap(), integer);
+    assert_eq!(integer.checked_copy(&bounds).unwrap(), integer);
     assert!(matches!(
-        integer.checked_copy(&bounds, &short),
+        integer.checked_copy(&bounds),
         Err(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
     ));
     assert_eq!(short.live(), 0);
@@ -1785,7 +1776,6 @@ fn native_refusal_targets_own_live_metadata_and_readout_is_bounded() {
             NativeInteger::new(2),
             Some(interval),
             &bounds,
-            owner,
         )
     };
     let refusal = divide(&exact);
@@ -1832,7 +1822,7 @@ fn native_refusal_targets_own_live_metadata_and_readout_is_bounded() {
     let owner = storage();
     let native = NativeRational::from_i64_parts(3, 2).unwrap();
     assert_eq!(
-        native.to_rational(&bounds, &owner).unwrap(),
+        native.to_rational(&bounds).unwrap(),
         Rational::new(integer(3), integer(2)).unwrap()
     );
     let tight = bounded(ValueLimits {
@@ -1840,7 +1830,7 @@ fn native_refusal_targets_own_live_metadata_and_readout_is_bounded() {
         ..limits()
     });
     assert!(matches!(
-        native.to_rational(&tight, &owner),
+        native.to_rational(&tight),
         Err(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
             ..

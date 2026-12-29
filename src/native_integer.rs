@@ -614,7 +614,13 @@ pub fn evaluate_native_integer_multiply_i64(
     result_domain: Option<NativeIntegerInterval>,
     bounds: &Bounds,
 ) -> Result<Outcome<NativeInteger>, NativeIntegerAdmissionError> {
-    evaluate_native_integer_multiply_i64_with(left, right, result_domain, bounds)
+    evaluate_native_integer_multiply_i64_with(
+        left,
+        right,
+        result_domain,
+        bounds,
+        widened_i64_product,
+    )
 }
 
 pub(crate) fn evaluate_native_integer_multiply_i64_with(

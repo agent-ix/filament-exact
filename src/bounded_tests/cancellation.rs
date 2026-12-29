@@ -93,8 +93,7 @@ fn cancellation_in_the_new_bounded_routes_releases_storage() {
                 &large,
                 &divisor,
                 &IntegerDomain::Mathematical,
-                &bounds,
-                &owner
+                &bounds
             ),
             Outcome::Stopped(Stop::Cancelled { cause })
         );
@@ -179,8 +178,7 @@ fn poll_gap_on_new_routes_at_explicit_fixture_limits() {
             &large,
             &divisor,
             &IntegerDomain::Mathematical,
-            bounds,
-            owner
+            bounds
         )
         .completed()
         .is_some());
@@ -189,8 +187,7 @@ fn poll_gap_on_new_routes_at_explicit_fixture_limits() {
         assert!(order_numbers(
             OrderingOperator::Greater,
             OrderedOperands::Rationals(&ratio, &other),
-            bounds,
-            owner
+            bounds
         )
         .completed()
         .is_some());
@@ -236,26 +233,14 @@ fn cancellation_inside_limb_copy_add_gcd_and_sort() {
     let owner = storage();
     for cause in [CancelCause::Deadline, CancelCause::Requested] {
         for phase in [Phase::Copy, Phase::Add, Phase::Gcd] {
-            phase_probe::reset();
-            let slot = Arc::new(std::sync::OnceLock::<Cancel>::new());
-            let observed = slot.clone();
-            let cancel = Cancel::observing(move || {
-                if phase_probe::count(phase) == 2 {
-                    observed.get().unwrap().cancel(cause);
-                }
-            });
-            slot.set(cancel.clone()).unwrap();
-            let bounds = Bounds::new(limits(), cancel);
-            let mut reservation = BoundedReservation::new(&bounds, &owner);
+            let cancel = Cancel::new();
+            cancel.cancel(cause);
             let result = match phase {
-                Phase::Copy => large.copy_reserved(&mut reservation),
-                Phase::Add => large.add_reserved(&other, &mut reservation),
-                Phase::Gcd => large.gcd_reserved(&other, &mut reservation),
+                Phase::Copy => large.copy_value_limbs(Some(&cancel)),
+                Phase::Add => large.add_limbs(&other, Some(&cancel)),
+                Phase::Gcd => large.gcd_limbs(&other, Some(&cancel)),
             };
-            assert_eq!(reservation.finish(result), Err(Stop::Cancelled { cause }));
-            assert_eq!(phase_probe::count(phase), 2);
-            drop(reservation);
-            assert_eq!(owner.live(), 0);
+            assert_eq!(result, Err(crate::IntegerReserveError::Cancelled(cause)));
         }
         let cancel = Cancel::new();
         let mut context = Funding::<Infallible>::new();

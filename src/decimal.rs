@@ -1717,8 +1717,8 @@ impl DecimalType {
         let numerator = funding.multiply(numerator, &power)?;
         let denominator = funding.copy_integer(denominator)?;
         // A reduced denominator is positive, so the division exists.
-        let numerator = Rational::from_integer_funded(numerator, funding)?;
-        let denominator = Rational::from_integer_funded(denominator, funding)?;
+        let numerator = Rational::from_integer(numerator);
+        let denominator = Rational::from_integer(denominator);
         let units = numerator.div_funded(&denominator, funding)?;
         let Some(units) = units else {
             return Ok(Err(self.inexact_funded(funding)?));
@@ -2459,22 +2459,19 @@ mod tests {
         let result = outcome.completed().expect("within the generous target");
         let loss = result.loss().expect("1/3 does not terminate at scale 2");
         let exact = loss
-            .exact(
-                &crate::Bounds::new(
-                    crate::ValueLimits {
-                        integer_bits: u64::MAX,
-                        decimal_digits: u64::MAX,
-                        scale_expansion: u64::MAX,
-                        text_input_bytes: u64::MAX,
-                        text_scalars: u64::MAX,
-                        normalized_scalars: u64::MAX,
-                        unit_edges: u64::MAX,
-                        value_occurrences: u64::MAX,
-                    },
-                    crate::Cancel::new(),
-                ),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-            )
+            .exact(&crate::Bounds::new(
+                crate::ValueLimits {
+                    integer_bits: u64::MAX,
+                    decimal_digits: u64::MAX,
+                    scale_expansion: u64::MAX,
+                    text_input_bytes: u64::MAX,
+                    text_scalars: u64::MAX,
+                    normalized_scalars: u64::MAX,
+                    unit_edges: u64::MAX,
+                    value_occurrences: u64::MAX,
+                },
+                crate::Cancel::new(),
+            ))
             .unwrap();
         assert_eq!(
             exact,
@@ -2531,13 +2528,13 @@ mod tests {
         let budget = storage(1 << 30);
         assert_eq!(loss.exact_numerator(), &Integer::one());
         assert_eq!(
-            loss.exact_denominator(&bounds, &budget).unwrap(),
+            loss.exact_denominator(&bounds).unwrap(),
             Integer::from(3_u64)
         );
         assert_eq!(loss.rounded_coefficient(), &integer(33));
         assert_eq!(loss.rounded_scale(), 2);
         assert_eq!(loss.mode(), RoundingMode::TowardZero);
-        let exact = loss.exact(&bounds, &budget).unwrap();
+        let exact = loss.exact(&bounds).unwrap();
         assert_eq!(
             exact,
             Rational::new(Integer::one(), Integer::from(3_u64)).unwrap()
@@ -2608,7 +2605,7 @@ mod tests {
         let bounds = bounds_with(u64::MAX, 2);
         let copy = loss.checked_copy(&bounds, &storage(1 << 20)).unwrap();
         assert!(matches!(
-            copy.exact_denominator(&bounds, &storage(1 << 20)),
+            copy.exact_denominator(&bounds),
             Err(crate::Stop::ValueLimit {
                 limit: LimitKind::ScaleExpansion,
                 ..
@@ -2631,15 +2628,15 @@ mod tests {
         let bounds = generous_meter();
         let fit = (0..(1_u64 << 20))
             .step_by(8)
-            .find(|bytes| loss.exact_denominator(&bounds, &storage(*bytes)).is_ok())
+            .find(|bytes| loss.exact_denominator(&bounds).is_ok())
             .expect("a modest budget holds 5^4096");
         assert!(fit > 0);
         assert!(matches!(
-            loss.exact_denominator(&bounds, &storage(fit - 8)),
+            loss.exact_denominator(&bounds),
             Err(crate::Stop::Physical(_))
         ));
         assert!(matches!(
-            loss.exact_denominator(&bounds, &storage(0)),
+            loss.exact_denominator(&bounds),
             Err(crate::Stop::Physical(_))
         ));
     }
@@ -2652,7 +2649,7 @@ mod tests {
         let (_, loss) = rounded_third().into_parts();
         let loss = loss.unwrap();
         let tight = bounds_with(u64::MAX, 0);
-        let denominator = loss.exact_denominator(&tight, &storage(1 << 20));
+        let denominator = loss.exact_denominator(&tight);
         assert!(
             denominator.is_ok(),
             "a cofactor-only denominator needs no scale"
@@ -2664,7 +2661,7 @@ mod tests {
             RoundingMode::TowardZero,
         );
         assert!(matches!(
-            hostile.exact_denominator(&bounds_with(u64::MAX, 1 << 20), &storage(1 << 20)),
+            hostile.exact_denominator(&bounds_with(u64::MAX, 1 << 20)),
             Err(crate::Stop::ValueLimit {
                 limit: LimitKind::ScaleExpansion,
                 ..

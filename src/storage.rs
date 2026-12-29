@@ -269,7 +269,11 @@ impl<T> StorageBox<T> {
     }
 
     pub(crate) fn try_unowned(value: T) -> Result<Self, crate::Stop> {
-        let requested_bytes = Self::allocation_bytes()?;
+        let requested_bytes = Self::allocation_bytes().map_err(|_| {
+            Stop::Physical(PhysicalStop::Capacity {
+                requested: Needed::Unrepresentable,
+            })
+        })?;
         Self::try_new(value, None).map_err(|()| {
             crate::Stop::Physical(crate::PhysicalStop::Allocation { requested_bytes })
         })

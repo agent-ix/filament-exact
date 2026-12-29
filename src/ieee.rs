@@ -403,7 +403,7 @@ impl ExactScalar<'_> {
         match self {
             Self::Integer(value) => {
                 let value = funding.copy_integer(value)?;
-                Rational::from_integer_funded(value, funding)
+                Ok(Rational::from_integer(value))
             }
             Self::Rational(value) => funding.copy_rational(value),
             Self::Decimal(value) => value.representation().to_rational_funded(funding),

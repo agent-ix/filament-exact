@@ -201,7 +201,6 @@ fn owner_on(t: Ty, op: Op, meter: &mut Bounds) -> Res {
             operator,
             OrderedOperands::Decimals(&owner_d(a), &owner_d(b)),
             meter,
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
         )),
     }
 }

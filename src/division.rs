@@ -282,7 +282,6 @@ mod tests {
             &int(b),
             domain,
             &mut generous_meter(),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
     }
 
@@ -403,13 +402,7 @@ mod tests {
         let mut meter = generous_meter();
         let dividend = Integer::zero().sub(&Integer::from(7_u64));
         let divisor = Integer::from(3_u64);
-        let outcome = modulo(
-            &dividend,
-            &divisor,
-            &domain,
-            &mut meter,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        );
+        let outcome = modulo(&dividend, &divisor, &domain, &mut meter);
         let remainder = outcome
             .completed()
             .expect("euclidean mod is total for a nonzero divisor");

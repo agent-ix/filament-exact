@@ -1420,24 +1420,18 @@ impl Integer {
             let quotient = Self::from_limbs(quotient_negative, quotient, cancel)?;
             let remainder = if signs_differ && remainder != 0 {
                 let magnitude = i128::from(pair(&padded) - remainder);
-                Self::try_inline(
-                    if divisor.is_negative() {
-                        -magnitude
-                    } else {
-                        magnitude
-                    },
-                    cancel,
-                )?
+                Self::try_inline(if divisor.is_negative() {
+                    -magnitude
+                } else {
+                    magnitude
+                })?
             } else {
                 let magnitude = i128::from(remainder);
-                Self::try_inline(
-                    if self.is_negative() {
-                        -magnitude
-                    } else {
-                        magnitude
-                    },
-                    cancel,
-                )?
+                Self::try_inline(if self.is_negative() {
+                    -magnitude
+                } else {
+                    magnitude
+                })?
             };
             return Ok((quotient, remainder));
         }

@@ -133,13 +133,11 @@ fn power_admits_exact_size_before_construction() {
     });
     let three = Integer::from(3_i64);
     assert_eq!(
-        three
-            .pow(&Integer::from(5_i64), &configured, &owner)
-            .unwrap(),
+        three.pow(&Integer::from(5_i64), &configured).unwrap(),
         Integer::from(243_i64)
     );
     assert!(matches!(
-        three.pow(&Integer::from(6_i64), &configured, &owner),
+        three.pow(&Integer::from(6_i64), &configured),
         Err(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
             bound: 8,
@@ -152,20 +150,18 @@ fn power_admits_exact_size_before_construction() {
         ..limits()
     });
     assert!(matches!(
-        three.pow(&huge, &configured, &owner),
+        three.pow(&huge, &configured),
         Err(Stop::ValueLimit {
             needed: Needed::Unrepresentable,
             ..
         })
     ));
     assert_eq!(
-        Integer::one().pow(&huge, &configured, &owner).unwrap(),
+        Integer::one().pow(&huge, &configured).unwrap(),
         Integer::one()
     );
     assert_eq!(
-        Integer::zero()
-            .pow(&Integer::zero(), &configured, &owner)
-            .unwrap(),
+        Integer::zero().pow(&Integer::zero(), &configured).unwrap(),
         Integer::one()
     );
 }
@@ -184,9 +180,9 @@ fn decimal_scale_is_admitted_before_expansion() {
     });
     let decimal = DecimalRepresentation::new(Integer::one(), 2);
     let expected = Rational::new(Integer::one(), Integer::from(100_i64)).unwrap();
-    assert_eq!(decimal.to_rational(&exact, &owner).unwrap(), expected);
+    assert_eq!(decimal.to_rational(&exact).unwrap(), expected);
     assert!(matches!(
-        decimal.to_rational(&over, &owner),
+        decimal.to_rational(&over),
         Err(Stop::ValueLimit {
             limit: LimitKind::ScaleExpansion,
             ..
@@ -216,7 +212,7 @@ fn decimal_scale_is_admitted_before_expansion() {
         .unwrap();
     let loss = loss.loss().unwrap();
     assert_eq!(
-        loss.exact_denominator(&exact, &owner).unwrap(),
+        loss.exact_denominator(&exact).unwrap(),
         Integer::from(3_i64)
     );
 }
@@ -384,7 +380,7 @@ fn cancellation_mid_operation_releases_live_workspace() {
         assert_eq!(owner.live(), 0);
         let configured = cancel_after(50, cause);
         assert!(
-            matches!(Integer::from(3_i64).pow(&Integer::from(2048_i64), &configured, &owner), Err(Stop::Cancelled { cause: actual }) if actual == cause)
+            matches!(Integer::from(3_i64).pow(&Integer::from(2048_i64), &configured), Err(Stop::Cancelled { cause: actual }) if actual == cause)
         );
         assert_eq!(owner.live(), 0);
         let configured = cancel_after(50, cause);
@@ -500,20 +496,17 @@ fn fixture_poll_gap_measurements() {
     let b: Integer = "9876543210".repeat(repeats).parse().unwrap();
     measure_poll_gap("integer-add", |bounds, owner| {
         assert!(
-            evaluate_integer_arithmetic(IntegerArithmetic::Add(&a, &b), None, bounds, owner)
+            evaluate_integer_arithmetic(IntegerArithmetic::Add(&a, &b), None, bounds)
                 .completed()
                 .is_some()
         );
     });
     measure_poll_gap("integer-multiply", |bounds, owner| {
-        assert!(evaluate_integer_arithmetic(
-            IntegerArithmetic::Multiply(&a, &b),
-            None,
-            bounds,
-            owner
-        )
-        .completed()
-        .is_some());
+        assert!(
+            evaluate_integer_arithmetic(IntegerArithmetic::Multiply(&a, &b), None, bounds)
+                .completed()
+                .is_some()
+        );
     });
     let rational = Rational::new(a.clone(), b.clone()).unwrap();
     let other = Rational::new(b, a).unwrap();
@@ -521,8 +514,7 @@ fn fixture_poll_gap_measurements() {
         assert!(evaluate_rational_arithmetic(
             RationalArithmetic::Divide(&rational, &other),
             None,
-            bounds,
-            owner
+            bounds
         )
         .completed()
         .is_some());
@@ -531,8 +523,7 @@ fn fixture_poll_gap_measurements() {
         assert!(Integer::from(3_i64)
             .pow(
                 &Integer::from((limits.integer_bits / 2).min(workspace / 32)),
-                bounds,
-                owner
+                bounds
             )
             .is_ok());
     });

@@ -588,13 +588,15 @@ impl Integer {
                 requested: usize::MAX,
             },
         )?;
-        let lease = budget.reserve_block(requested)?;
+        let lease = budget
+            .reserve_block(requested)
+            .map_err(|_| IntegerReserveError::Denied)?;
         let mut copied = Vec::new();
         copied
             .try_reserve_exact(limbs.len())
             .map_err(|_| crate::IntegerReserveError::Allocation { requested })?;
         for limb in limbs {
-            budget.poll()?;
+            budget.poll().map_err(|_| IntegerReserveError::Denied)?;
             copied.push(*limb);
         }
         Ok(Self(IntegerRepr::LargeDigits {

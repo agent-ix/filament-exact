@@ -135,48 +135,16 @@ mod golden {
         let mathematical = IntegerDomain::Mathematical;
         let mut grid = vec![
             case("integer.add", limits(u64::MAX), |m| {
-                evaluate_integer_arithmetic(
-                    IntegerArithmetic::Add(&a, &b),
-                    None,
-                    m,
-                    &filament_exact::StorageBudget::new(
-                        filament_exact::StorageClass::Workspace,
-                        1 << 30,
-                    ),
-                )
+                evaluate_integer_arithmetic(IntegerArithmetic::Add(&a, &b), None, m)
             }),
             case("integer.subtract", limits(u64::MAX), |m| {
-                evaluate_integer_arithmetic(
-                    IntegerArithmetic::Subtract(&a, &b),
-                    None,
-                    m,
-                    &filament_exact::StorageBudget::new(
-                        filament_exact::StorageClass::Workspace,
-                        1 << 30,
-                    ),
-                )
+                evaluate_integer_arithmetic(IntegerArithmetic::Subtract(&a, &b), None, m)
             }),
             case("integer.multiply", limits(u64::MAX), |m| {
-                evaluate_integer_arithmetic(
-                    IntegerArithmetic::Multiply(&a, &b),
-                    None,
-                    m,
-                    &filament_exact::StorageBudget::new(
-                        filament_exact::StorageClass::Workspace,
-                        1 << 30,
-                    ),
-                )
+                evaluate_integer_arithmetic(IntegerArithmetic::Multiply(&a, &b), None, m)
             }),
             case("integer.negate", limits(u64::MAX), |m| {
-                evaluate_integer_arithmetic(
-                    IntegerArithmetic::Negate(&a),
-                    None,
-                    m,
-                    &filament_exact::StorageBudget::new(
-                        filament_exact::StorageClass::Workspace,
-                        1 << 30,
-                    ),
-                )
+                evaluate_integer_arithmetic(IntegerArithmetic::Negate(&a), None, m)
             }),
             case("integer.divide.truncating", limits(u64::MAX), |m| {
                 let minus = n(-7);
@@ -187,10 +155,6 @@ mod golden {
                     &b,
                     &mathematical,
                     m,
-                    &filament_exact::StorageBudget::new(
-                        filament_exact::StorageClass::Workspace,
-                        1 << 30,
-                    ),
                 )
             }),
             case("integer.divide.floor.remainder", limits(u64::MAX), |m| {
@@ -202,24 +166,11 @@ mod golden {
                     &b,
                     &mathematical,
                     m,
-                    &filament_exact::StorageBudget::new(
-                        filament_exact::StorageClass::Workspace,
-                        1 << 30,
-                    ),
                 )
             }),
             case("integer.modulo", limits(u64::MAX), |m| {
                 let minus = n(-7);
-                modulo(
-                    &minus,
-                    &b,
-                    &mathematical,
-                    m,
-                    &filament_exact::StorageBudget::new(
-                        filament_exact::StorageClass::Workspace,
-                        1 << 30,
-                    ),
-                )
+                modulo(&minus, &b, &mathematical, m)
             }),
             case("integer.divide.by-zero", limits(u64::MAX), |m| {
                 divide(
@@ -229,23 +180,10 @@ mod golden {
                     &zero,
                     &mathematical,
                     m,
-                    &filament_exact::StorageBudget::new(
-                        filament_exact::StorageClass::Workspace,
-                        1 << 30,
-                    ),
                 )
             }),
             case("integer.modulo.by-zero", limits(u64::MAX), |m| {
-                modulo(
-                    &a,
-                    &zero,
-                    &mathematical,
-                    m,
-                    &filament_exact::StorageBudget::new(
-                        filament_exact::StorageClass::Workspace,
-                        1 << 30,
-                    ),
-                )
+                modulo(&a, &zero, &mathematical, m)
             }),
         ];
 
@@ -288,10 +226,6 @@ mod golden {
                 OrderingOperator::Less,
                 filament_exact::OrderedOperands::Integers(&b, &a),
                 m,
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30,
-                ),
             )
         }));
 
@@ -370,15 +304,7 @@ mod golden {
 
         grid.push(case("rational.reduction", limits(u64::MAX), |m| {
             let (p, q) = (ratio(1, 6), ratio(1, 3));
-            evaluate_rational_arithmetic(
-                RationalArithmetic::Add(&p, &q),
-                None,
-                m,
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30,
-                ),
-            )
+            evaluate_rational_arithmetic(RationalArithmetic::Add(&p, &q), None, m)
         }));
 
         grid.push(case("ieee.add.inexact-overflow", limits(u64::MAX), |m| {
@@ -488,15 +414,7 @@ mod golden {
         // Operand bits equal the limit, so the operands charge is admitted at
         // exactly the limit and the next charge is the one denied.
         grid.push(case("meter.denied-at-exact-limit", limits(4), |m| {
-            evaluate_integer_arithmetic(
-                IntegerArithmetic::Add(&n(15), &n(1)),
-                None,
-                m,
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30,
-                ),
-            )
+            evaluate_integer_arithmetic(IntegerArithmetic::Add(&n(15), &n(1)), None, m)
         }));
         grid
     }

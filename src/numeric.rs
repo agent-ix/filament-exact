@@ -276,7 +276,12 @@ pub fn evaluate_integer_arithmetic(
     bound: Option<&IntegerInterval>,
     bounds: &Bounds,
 ) -> Outcome<Integer> {
-    evaluate_integer_arithmetic_with(operation, bound, bounds)
+    evaluate_integer_arithmetic_with(
+        operation,
+        bound,
+        bounds,
+        crate::native_integer::widened_i64_product,
+    )
 }
 
 pub(crate) fn evaluate_integer_arithmetic_with(

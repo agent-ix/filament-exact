@@ -431,7 +431,7 @@ fn parse_rational(text: &str, unit_name: Option<&str>, ctx: &Scope<'_>) -> Resul
         spelling
             .checked_decimal(ctx)?
             .representation()
-            .to_rational(ctx.bounds, ctx.storage)
+            .to_rational(ctx.bounds)
     }
 }
 
@@ -473,8 +473,7 @@ fn parse_float(text: &str, ctx: &Scope<'_>) -> Result<ParsedFloat, Stop> {
 
     let (bounds, storage) = (ctx.bounds, ctx.storage);
     let Some((exponent_negative, exponent)) = exponent else {
-        let value =
-            crate::DecimalRepresentation::new(coefficient, scale).to_rational(bounds, storage)?;
+        let value = crate::DecimalRepresentation::new(coefficient, scale).to_rational(bounds)?;
         return Ok(ParsedFloat::Finite(value, false));
     };
     let Some(exponent) = exponent else {
