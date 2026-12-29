@@ -430,27 +430,6 @@ impl Bounds {
         }
         Ok(())
     }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-        final(traversal).cancel_scope() == Some(self.cancel_scope_identity()),
-        result is Ok ==> requests.check_at(self, 7) == Ok(()),
-        match result {
-            Ok(()) => requests.admission_result(self, Ok(())),
-            Err(crate::operation_result::Failure::Semantic(stop)) => requests.admission_result(self, Err(stop))
-                && (stop is Cancelled || stop is ValueLimit),
-            Err(crate::operation_result::Failure::Access(_)) => false,
-        },
-    ))]
-    pub(crate) fn admit_with_traversal<E>(
-        &self,
-        requests: SizeChecks,
-        traversal: &mut crate::value_traversal::Traversal<'_, E>,
-    ) -> Result<(), crate::operation_result::Failure<E>> {
-        match self.admit(requests) {
-            Ok(()) => Ok(()),
-            Err(stop) => Err(crate::operation_result::Failure::Semantic(stop)),
-        }
-    }
 }
 
 /// A fixed set of simultaneously known semantic dimensions. These values are

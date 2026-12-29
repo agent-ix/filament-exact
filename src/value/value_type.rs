@@ -323,17 +323,7 @@ impl Clone for ValueType {
 }
 
 impl ValueType {
-    /// Copy this retained type through the caller's mechanical admission policy.
-    ///
-    /// This shares the native owner used by `Clone`: separately owned numeric,
-    /// enum and identity payloads are copied, while existing shared descriptors
-    /// remain shared. Work, initialized lengths and native storage blocks are
-    /// requested before their associated actions, using only `before`.
-    ///
-    /// Returns the original caller error as `OperationError::Policy` on the
-    /// first refusal, without later requests; impossible count/layout and native
-    /// allocator failures remain `Capacity` and `Allocation`, respectively.
-
+    /// Copy independent descriptor fields under the explicit owner and share existing links.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn copy_with_traversal<E>(
         &self,
