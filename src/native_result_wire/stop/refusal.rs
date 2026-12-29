@@ -453,7 +453,7 @@ impl RationalWire {
         if denominator.is_negative() || denominator.is_zero() {
             return Err(Invalid);
         }
-        let rational = Rational::from_parts(&numerator, &denominator, wire.bounds, wire.storage)?;
+        let rational = Rational::from_parts(&numerator, &denominator, wire.bounds)?;
         if rational.numerator() != &numerator || rational.denominator() != &denominator {
             return Err(Invalid);
         }

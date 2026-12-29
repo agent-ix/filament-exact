@@ -104,8 +104,7 @@ fn cancellation_in_the_new_bounded_routes_releases_storage() {
             order_numbers(
                 OrderingOperator::Greater,
                 OrderedOperands::Rationals(&ratio, &other),
-                &bounds,
-                &owner
+                &bounds
             ),
             Outcome::Stopped(Stop::Cancelled { cause })
         );

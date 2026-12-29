@@ -63,13 +63,8 @@ fn small_type(lower: i64, upper: i64, max_scale: u64, rounding: RoundingMode) ->
 }
 
 fn ratio(numerator: &Integer, denominator: i64) -> Rational {
-    Rational::from_parts(
-        numerator,
-        &Integer::from(denominator),
-        &roomy(),
-        &storage(ROOMY),
-    )
-    .expect("roomy bounds admit the rational")
+    Rational::from_parts(numerator, &Integer::from(denominator), &roomy())
+        .expect("roomy bounds admit the rational")
 }
 
 fn small_ratio(numerator: i64, denominator: i64) -> Rational {

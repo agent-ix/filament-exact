@@ -684,13 +684,9 @@ mod tests {
         }
         let bounded = |numerator| {
             let unit = UnitId::declared(NodeKey::fixture(1));
-            let magnitude = Rational::from_parts(
-                &Integer::from(numerator),
-                &Integer::from(3_i64),
-                &bounds,
-                &storage,
-            )
-            .unwrap();
+            let magnitude =
+                Rational::from_parts(&Integer::from(numerator), &Integer::from(3_i64), &bounds)
+                    .unwrap();
             ValueType::option_fixture(ValueType::bounded_quantity_fixture(
                 BoundedQuantityType::construct(
                     unit.clone(),
@@ -743,7 +739,6 @@ mod tests {
         let coefficient = Integer::parse_canonical(
             "340282366920938463463374607431768211456",
             &definition_bounds,
-            &definition_storage,
         )
         .unwrap();
         let wide_coefficient = decimal(coefficient);

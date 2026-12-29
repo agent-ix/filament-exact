@@ -577,7 +577,6 @@ mod tests {
                             },
                             crate::Cancel::new(),
                         ),
-                        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24),
                     )
                     .unwrap();
                     let lifted_numerator = Integer::from(coefficient).mul(
@@ -596,7 +595,6 @@ mod tests {
                                 },
                                 crate::Cancel::new(),
                             ),
-                            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24),
                         )
                         .unwrap(),
                     );

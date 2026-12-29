@@ -32,7 +32,7 @@
 //! # use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass, ValueLimits};
 //! # let bounds = Bounds::new(ValueLimits { integer_bits:128, decimal_digits:40, scale_expansion:40, text_input_bytes:128, text_scalars:128, normalized_scalars:128, unit_edges:128, value_occurrences:128 }, Cancel::new());
 //! # let storage = StorageBudget::new(StorageClass::Workspace,4096);
-//! let owner = Decimal::from_coefficient(Integer::from(5000_i64),2,&bounds,&storage).unwrap();
+//! let owner = Decimal::from_coefficient(Integer::from(5000_i64),2,&bounds).unwrap();
 //! let _ = NativeDecimal::from_bindings(&ty, owner, 2);
 //! ```
 //!
@@ -323,7 +323,7 @@ impl NativeDecimal {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Decimal, crate::Stop> {
-        Decimal::from_coefficient(Integer::from(self.coefficient), self.scale, bounds, storage)
+        Decimal::from_coefficient(Integer::from(self.coefficient), self.scale, bounds)
     }
 
     /// Explicit read-out into the owner's `Decimal`, retaining the pair

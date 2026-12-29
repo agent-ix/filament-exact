@@ -2,7 +2,7 @@
 //! Complete decimal ratios rounded once by the shared binary64 owner.
 
 use super::{append, Failure, LeasedString, Parser, Result};
-use crate::value_funding::NumericReservation;
+use crate::value_funding::integer_operation;
 use crate::{Integer, IntegerParseError, OperationError};
 use ix_trace_rs::implements;
 
@@ -175,15 +175,11 @@ impl<'a, E> Parser<'a, '_, '_, E> {
             let digit = core::str::from_utf8(&encoded).expect("validated ASCII decimal digit");
             append(&mut digits, digit, self.funding)?;
         }
-        let mut reservation = NumericReservation {
-            funding: self.funding,
-            failure: None,
-        };
-        match Integer::parse_reserved(&digits, &mut reservation) {
+        match Integer::parse_limbs(&digits, self.funding.cancel()) {
             Ok(value) => Ok(value),
             Err(IntegerParseError::NonCanonical(_)) => Err(Failure::Invalid),
             Err(IntegerParseError::Reserve(error)) => {
-                reservation.finish(Err(error)).map_err(Failure::Funding)
+                integer_operation(Err(error)).map_err(Failure::Funding)
             }
         }
     }

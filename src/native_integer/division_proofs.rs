@@ -171,7 +171,6 @@ fn evaluation(combo: Combo, divisor: Option<i128>, bits: u32) {
     let outcome = core::mem::ManuallyDrop::new(evaluate_native_integer_arithmetic(
         admitted,
         &mut generous_meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
     ));
     let outcome = &*outcome;
     let law = combo.profile();
@@ -201,7 +200,6 @@ fn evaluation(combo: Combo, divisor: Option<i128>, bits: u32) {
         NativeInteger(b),
         None,
         &mut generous_meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
     ));
     let companion = &*companion;
     match combo {

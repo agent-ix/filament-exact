@@ -1644,19 +1644,14 @@ impl Integer {
     }
 
     /// Exact `10^exponent`.
-    pub fn power_of_ten(
-        exponent: u64,
-        bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
-    ) -> Result<Self, crate::Stop> {
-        bounds.poll()?;
+    pub fn power_of_ten(exponent: u64, bounds: &crate::Bounds) -> Result<Self, crate::Stop> {
         bounds.check(crate::LimitKind::ScaleExpansion, exponent)?;
         if exponent == 0 {
             bounds.check(crate::LimitKind::IntegerBits, 1)?;
             bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
             return Ok(Self::one());
         }
-        Self::from(10_i64).pow(&Self::from(exponent), bounds, storage)
+        Self::from(10_i64).pow(&Self::from(exponent), bounds)
     }
 
     /// `bits(|factor| × |base|^exponent)` for a nonnegative `exponent`, derived
@@ -1673,9 +1668,7 @@ impl Integer {
         base: &Self,
         exponent: &Self,
         bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        bounds.poll()?;
         bounds.check(
             crate::LimitKind::IntegerBits,
             factor
@@ -1684,7 +1677,7 @@ impl Integer {
                 .max(exponent.magnitude_bits()),
         )?;
         bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
-        crate::value_funding::bounded(bounds, storage, |funding| {
+        crate::value_funding::scalar(bounds, |funding| {
             crate::scalar_funding::split(
                 Self::power_product_bits_funded(factor, base, exponent, funding)
                     .map_err(Into::into),
@@ -1742,14 +1735,12 @@ impl Integer {
         }
         // Use a finite precision ceiling derived from input widths and the
         // admitted storage owner. Never double into unbounded scratch.
-        let ceiling = funding.precision_ceiling(
-            factor
-                .magnitude_bits()
-                .saturating_add(base.magnitude_bits())
-                .saturating_add(exponent.magnitude_bits())
-                .saturating_mul(4)
-                .max(64),
-        );
+        let ceiling = factor
+            .magnitude_bits()
+            .saturating_add(base.magnitude_bits())
+            .saturating_add(exponent.magnitude_bits())
+            .saturating_mul(4)
+            .max(64);
         let mut precision = 64_u64.min(ceiling);
         loop {
             funding.poll()?;

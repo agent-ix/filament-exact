@@ -12,11 +12,13 @@ use core::cmp::Ordering;
 use core::fmt;
 use ix_trace_rs::implements;
 
+use crate::integer::reserved::finish_arithmetic;
 use crate::integer::{
     Integer, IntegerDecimalBudget, IntegerInterval, IntegerReserveError, NonZeroInteger,
 };
 use crate::numeric::ArithmeticOperator;
-use crate::reservation::Reservation;
+use crate::value_funding::integer_operation;
+use crate::Cancel;
 
 /// A reduced rational: positive denominator, `gcd(numerator, denominator) = 1`,
 /// and zero is exactly `0/1`. Construction is the only way to obtain one.
@@ -30,7 +32,7 @@ pub struct Rational {
 fn cancel_cross(
     numerator: &Integer,
     denominator: &Integer,
-    reservation: &mut impl Reservation,
+    cancel: Option<&Cancel>,
 ) -> Result<Option<(Integer, Integer)>, IntegerReserveError> {
     fn short(value: &Integer) -> Option<core::num::NonZeroU64> {
         u64::try_from(value.native()?.unsigned_abs())
@@ -41,17 +43,17 @@ fn cancel_cross(
     let divisor = match (short(numerator), short(denominator)) {
         (Some(n), _) if n.get() == 1 => return Ok(None),
         (_, Some(d)) if d.get() == 1 => return Ok(None),
-        (Some(n), _) => denominator.gcd_short_reserved(n, reservation)?,
-        (_, Some(d)) => numerator.gcd_short_reserved(d, reservation)?,
-        (None, None) => numerator.gcd_reserved(denominator, reservation)?,
+        (Some(n), _) => denominator.gcd_short_limbs(n, cancel)?,
+        (_, Some(d)) => numerator.gcd_short_limbs(d, cancel)?,
+        (None, None) => numerator.gcd_limbs(denominator, cancel)?,
     };
     if divisor == Integer::one() {
         return Ok(None);
     }
     let divisor = NonZeroInteger::from_proven_nonzero(&divisor);
     Ok(Some((
-        numerator.exact_div_reserved(divisor, reservation)?,
-        denominator.exact_div_reserved(divisor, reservation)?,
+        numerator.exact_div_limbs(divisor, cancel)?,
+        denominator.exact_div_limbs(divisor, cancel)?,
     )))
 }
 
@@ -70,6 +72,18 @@ pub enum RationalReserveError {
     /// The caller denied storage or the allocator refused an admitted block.
     #[error(transparent)]
     Reserve(#[from] IntegerReserveError),
+}
+
+pub(crate) fn finish_reduction(
+    result: Result<Rational, RationalReserveError>,
+) -> Result<Rational, crate::Stop> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(RationalReserveError::Reserve(error)) => finish_arithmetic(Err(error)),
+        Err(RationalReserveError::ZeroDenominator(_)) => Err(crate::Stop::Semantic(
+            crate::SemanticStop::Undefined(crate::Undefined::DivisionByZero),
+        )),
+    }
 }
 
 impl Rational {
@@ -129,42 +143,20 @@ impl Rational {
         numerator: &Integer,
         denominator: &Integer,
         bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        bounds.poll()?;
         bounds.check(
             crate::LimitKind::IntegerBits,
             numerator.magnitude_bits().max(denominator.magnitude_bits()),
         )?;
         bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
-        let mut reservation = crate::reservation::BoundedReservation::new(bounds, storage);
-        let result = Self::new_reserved(numerator, denominator, &mut reservation);
-        let result = reservation.finish_rational(result)?;
+        let cancel = Some(bounds.cancel());
+        let result = Self::reduce_parts(numerator, denominator, cancel);
+        let result = finish_reduction(result)?;
         bounds.check(crate::LimitKind::IntegerBits, result.max_part_bits())?;
         Ok(result)
     }
 
-    /// Normalize borrowed `numerator/denominator`, admitting every temporary
-    /// and result limb block through the caller's existing `reservation`.
-    /// The result is reduced with a positive denominator; zero is `0/1`.
-    /// Neither input is changed or cloned. Zero and inline arithmetic request
-    /// no storage, except where an intermediate exceeds the inline range.
-    ///
-    /// The optional [`Reservation::mechanical_work`] and
-    /// [`Reservation::initialize_integer`] hooks admit native limb work and
-    /// actual initialized numeric length, including canonical zero's inline
-    /// `0/1` parts. Their defaults permit without a debit or cancellation poll,
-    /// so a storage-only reservation still controls only allocation. A
-    /// reservation retains its precise denial cause externally;
-    /// [`crate::ReservationDenied`] itself carries no cause.
-    ///
-    /// # Errors
-    ///
-    /// [`RationalReserveError::ZeroDenominator`] before any storage request
-    /// for a zero denominator, including `0/0`. [`RationalReserveError::Reserve`]
-    /// preserves the Integer owner's denial or allocation details. Failure
-    /// returns no partial rational and releases temporary storage; prior
-    /// reservation admissions are not refunded.
+    /// Reduce a borrowed fraction and make its denominator positive.
     #[implements(
         "FR-416-AC-1",
         "FR-416-AC-2",
@@ -173,36 +165,30 @@ impl Rational {
         "FR-418-AC-2",
         "FR-418-AC-9"
     )]
-    pub(crate) fn new_reserved(
+    pub(crate) fn reduce_parts(
         numerator: &Integer,
         denominator: &Integer,
-        reservation: &mut (impl Reservation + ?Sized),
+        cancel: Option<&Cancel>,
     ) -> Result<Self, RationalReserveError> {
         if denominator.is_zero() {
             return Err(ZeroDenominator.into());
         }
         if numerator.is_zero() {
-            reservation
-                .poll()
-                .map_err(|_| IntegerReserveError::Denied)?;
-            reservation
-                .initialize_integer(0, 1)
-                .map_err(|_| IntegerReserveError::Denied)?;
-            return Self::from_integer_reserved(Integer::zero(), reservation).map_err(Into::into);
+            return Ok(Self::from_integer(Integer::zero()));
         }
-        let divisor = numerator.gcd_reserved(denominator, reservation)?;
+        let divisor = numerator.gcd_limbs(denominator, cancel)?;
         // Divide both parts by a gcd with the denominator's sign. In particular,
         // this avoids unreserved negation of a large part or inline minimum.
         let divisor = if denominator.is_negative() {
-            divisor.mul_reserved(&Integer::from(-1_i64), reservation)?
+            divisor.mul_limbs(&Integer::from(-1_i64), cancel)?
         } else {
             divisor
         };
         // The nonzero denominator makes the gcd nonzero; its sign is immaterial.
         let divisor = NonZeroInteger::from_proven_nonzero(&divisor);
         Ok(Self {
-            numerator: numerator.exact_div_reserved(divisor, reservation)?,
-            denominator: denominator.exact_div_reserved(divisor, reservation)?,
+            numerator: numerator.exact_div_limbs(divisor, cancel)?,
+            denominator: denominator.exact_div_limbs(divisor, cancel)?,
         })
     }
 
@@ -212,15 +198,10 @@ impl Rational {
         denominator: &Integer,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Result<Self, ZeroDenominator>, crate::OperationError<E>> {
-        funding.poll()?;
-        let mut adapter = crate::value_funding::NumericReservation {
-            funding,
-            failure: None,
-        };
-        match Self::new_reserved(numerator, denominator, &mut adapter) {
+        match Self::reduce_parts(numerator, denominator, funding.cancel()) {
             Ok(value) => Ok(Ok(value)),
             Err(RationalReserveError::ZeroDenominator(error)) => Ok(Err(error)),
-            Err(RationalReserveError::Reserve(error)) => adapter.finish(Err(error)),
+            Err(RationalReserveError::Reserve(error)) => integer_operation(Err(error)),
         }
     }
 
@@ -251,37 +232,10 @@ impl Rational {
     /// The exact integer `value/1`.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn from_integer(value: Integer) -> Self {
-        crate::value_funding::permitting(|funding| Self::from_integer_funded(value, funding))
-    }
-
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub(crate) fn from_integer_funded<E>(
-        value: Integer,
-        funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::OperationError<E>> {
-        let mut adapter = crate::value_funding::NumericReservation {
-            funding,
-            failure: None,
-        };
-        let result = Self::from_integer_reserved(value, &mut adapter);
-        adapter.finish(result)
-    }
-
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn from_integer_reserved(
-        value: Integer,
-        reservation: &mut (impl Reservation + ?Sized),
-    ) -> Result<Self, IntegerReserveError> {
-        reservation
-            .poll()
-            .map_err(|_| IntegerReserveError::Denied)?;
-        reservation
-            .initialize_integer(0, 1)
-            .map_err(|_| IntegerReserveError::Denied)?;
-        Ok(Self {
+        Self {
             numerator: value,
             denominator: Integer::one(),
-        })
+        }
     }
 
     /// Reduced signed numerator.
@@ -306,18 +260,16 @@ impl Rational {
         &self,
         exponent: u64,
         bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        bounds.poll()?;
         bounds.check(crate::LimitKind::ScaleExpansion, exponent)?;
         bounds.check(crate::LimitKind::IntegerBits, self.max_part_bits())?;
-        let mut reservation = crate::reservation::BoundedReservation::new(bounds, storage);
-        let power = Integer::from(10_i64).pow_reserved(&Integer::from(exponent), &mut reservation);
-        let power = reservation.finish(power)?;
-        let denominator = self.denominator.mul_reserved(&power, &mut reservation);
-        let denominator = reservation.finish(denominator)?;
-        let result = Self::new_reserved(&self.numerator, &denominator, &mut reservation);
-        let result = reservation.finish_rational(result)?;
+        let cancel = Some(bounds.cancel());
+        let power = Integer::from(10_i64).pow_limbs(&Integer::from(exponent), cancel);
+        let power = finish_arithmetic(power)?;
+        let denominator = self.denominator.mul_limbs(&power, cancel);
+        let denominator = finish_arithmetic(denominator)?;
+        let result = Self::reduce_parts(&self.numerator, &denominator, cancel);
+        let result = finish_reduction(result)?;
         bounds.check(crate::LimitKind::IntegerBits, result.max_part_bits())?;
         Ok(result)
     }
@@ -389,16 +341,18 @@ impl Rational {
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
         if self.is_zero() || other.is_zero() {
-            return Self::from_integer_funded(Integer::zero(), funding);
+            return Ok(Self::from_integer(Integer::zero()));
         }
-        let mut reservation = crate::value_funding::NumericReservation {
-            funding,
-            failure: None,
-        };
-        let first = cancel_cross(&self.numerator, &other.denominator, &mut reservation);
-        let first = reservation.finish(first)?;
-        let second = cancel_cross(&other.numerator, &self.denominator, &mut reservation);
-        let second = reservation.finish(second)?;
+        let first = integer_operation(cancel_cross(
+            &self.numerator,
+            &other.denominator,
+            funding.cancel(),
+        ))?;
+        let second = integer_operation(cancel_cross(
+            &other.numerator,
+            &self.denominator,
+            funding.cancel(),
+        ))?;
         let (left_num, right_den) = first
             .as_ref()
             .map_or((&self.numerator, &other.denominator), |(n, d)| (n, d));
@@ -423,14 +377,10 @@ impl Rational {
     ) -> Result<Self, crate::OperationError<E>> {
         if self.denominator.is_even() {
             let two = Integer::from(2_i64);
-            let mut reservation = crate::value_funding::NumericReservation {
-                funding,
-                failure: None,
-            };
-            let denominator = self
-                .denominator
-                .exact_div_reserved(NonZeroInteger::from_proven_nonzero(&two), &mut reservation);
-            let denominator = reservation.finish(denominator)?;
+            let denominator = integer_operation(
+                self.denominator
+                    .exact_div_limbs(NonZeroInteger::from_proven_nonzero(&two), funding.cancel()),
+            )?;
             Ok(Self {
                 numerator: funding.copy_integer(&self.numerator)?,
                 denominator,
@@ -515,14 +465,8 @@ impl Rational {
     /// Exact self^exponent, or None for zero raised to a negative power.
     /// Callers bound the result size before calling.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub fn pow(
-        &self,
-        exponent: &Integer,
-        bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
-    ) -> Result<Self, crate::Stop> {
+    pub fn pow(&self, exponent: &Integer, bounds: &crate::Bounds) -> Result<Self, crate::Stop> {
         use crate::LimitKind;
-        bounds.poll()?;
         bounds.check(LimitKind::IntegerBits, self.max_part_bits())?;
         bounds.check(LimitKind::IntegerBits, exponent.magnitude_bits())?;
         bounds.check(LimitKind::ValueOccurrences, 1)?;
@@ -531,16 +475,16 @@ impl Rational {
                 crate::Undefined::DivisionByZero,
             )));
         }
-        let numerator = self.numerator.pow(exponent, bounds, storage)?;
-        let denominator = self.denominator.pow(exponent, bounds, storage)?;
+        let numerator = self.numerator.pow(exponent, bounds)?;
+        let denominator = self.denominator.pow(exponent, bounds)?;
         let (numerator, denominator) = if exponent.is_negative() {
             (denominator, numerator)
         } else {
             (numerator, denominator)
         };
-        let mut reservation = crate::reservation::BoundedReservation::new(bounds, storage);
-        let value = Self::new_reserved(&numerator, &denominator, &mut reservation);
-        let value = reservation.finish_rational(value)?;
+        let cancel = Some(bounds.cancel());
+        let value = Self::reduce_parts(&numerator, &denominator, cancel);
+        let value = finish_reduction(value)?;
         bounds.check(LimitKind::IntegerBits, value.max_part_bits())?;
         Ok(value)
     }
@@ -572,20 +516,10 @@ impl Rational {
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Ordering, crate::OperationError<E>> {
-        let mut reservation = crate::value_funding::NumericReservation {
-            funding,
-            failure: None,
-        };
         // Denominators are positive, so cross multiplication preserves order.
-        let left = self
-            .numerator
-            .mul_reserved(&other.denominator, &mut reservation);
-        let left = reservation.finish(left)?;
-        let right = other
-            .numerator
-            .mul_reserved(&self.denominator, &mut reservation);
-        let right = reservation.finish(right)?;
-        left.compare_funded(&right, reservation.funding)
+        let left = funding.multiply(&self.numerator, &other.denominator)?;
+        let right = funding.multiply(&other.numerator, &self.denominator)?;
+        left.compare_funded(&right, funding)
     }
 }
 

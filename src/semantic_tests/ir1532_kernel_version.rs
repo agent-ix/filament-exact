@@ -121,11 +121,7 @@ mod golden {
             .admit(operands)
             .unwrap();
         case(name, limits(u64::MAX), |m| {
-            evaluate_native_integer_arithmetic(
-                admitted,
-                m,
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-            )
+            evaluate_native_integer_arithmetic(admitted, m)
         })
     }
 
@@ -348,7 +344,6 @@ mod golden {
                 NativeInteger::new(4),
                 None,
                 m,
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
         }));
         grid.push(case("native-integer.order", limits(u64::MAX), |m| {

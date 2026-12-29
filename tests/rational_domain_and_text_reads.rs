@@ -375,9 +375,7 @@ fn normalizing_length_is_bounded_by_normalized_scalars_not_input_bytes() {
 #[test]
 #[trace("FR-418-AC-29")]
 fn decimal_normalized_borrows_the_trailing_zero_free_pair() {
-    let decimal =
-        Decimal::from_coefficient(Integer::from(1500_i64), 2, &bounds(64, 64), &storage(ROOMY))
-            .unwrap();
+    let decimal = Decimal::from_coefficient(Integer::from(1500_i64), 2, &bounds(64, 64)).unwrap();
     assert_eq!(decimal.representation().scale(), 2);
     assert_eq!(decimal.normalized().scale(), 0);
     assert_eq!(decimal.normalized().coefficient(), &Integer::from(15_i64));

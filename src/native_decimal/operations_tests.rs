@@ -121,7 +121,6 @@ fn owner_outcome(ty: &NativeDecimalType, op: NativeDecimalOperation) -> Outcome<
         operation,
         &target,
         &mut Bounds::new(bounded(), crate::Cancel::new()),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
     )
 }
 

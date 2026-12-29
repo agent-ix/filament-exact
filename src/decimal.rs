@@ -15,8 +15,8 @@
 //! let bounds = Bounds::new(ValueLimits { integer_bits:128, decimal_digits:40, scale_expansion:40, text_input_bytes:128, text_scalars:128, normalized_scalars:128, unit_edges:128, value_occurrences:128 }, Cancel::new());
 //! let storage = StorageBudget::new(StorageClass::Workspace, 4096);
 //! let target = DecimalType::from_bounds(Integer::zero(), Integer::from(1000_i64), 0, 2, RoundingMode::Exact, &bounds, &storage).unwrap().unwrap();
-//! let one = Decimal::from_coefficient(Integer::one(), 0, &bounds, &storage).unwrap();
-//! let result = evaluate_decimal(DecimalOperation::Add(&one, &one), &target, &bounds, &storage).completed().unwrap();
+//! let one = Decimal::from_coefficient(Integer::one(), 0, &bounds).unwrap();
+//! let result = evaluate_decimal(DecimalOperation::Add(&one, &one), &target, &bounds).completed().unwrap();
 //! assert_eq!(result.value().representation().coefficient(), &Integer::from(200_i64));
 //! ```
 
@@ -207,12 +207,8 @@ impl DecimalRepresentation {
 impl DecimalRepresentation {
     /// Convert the authored coefficient and scale after admitting the expansion.
     #[implements("FR-418-AC-19")]
-    pub fn to_rational(
-        &self,
-        bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
-    ) -> Result<Rational, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |funding| {
+    pub fn to_rational(&self, bounds: &crate::Bounds) -> Result<Rational, crate::Stop> {
+        crate::value_funding::scalar(bounds, |funding| {
             crate::scalar_funding::split(self.to_rational_bounded_funded(bounds, funding))
         })
     }
@@ -457,14 +453,12 @@ impl Decimal {
         coefficient: Integer,
         scale: u32,
         bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
         use crate::scalar_funding::{finish_bounded_result, split};
 
-        bounds.poll()?;
         bounds.check(crate::LimitKind::IntegerBits, coefficient.magnitude_bits())?;
         bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
-        let mut funding = crate::value_funding::bounded_funding(bounds, storage);
+        let mut funding = crate::value_funding::scalar_traversal(bounds);
         let built = Self::from_coefficient_funded(coefficient, scale, bounds, &mut funding);
         finish_bounded_result(split(built))
     }
@@ -887,7 +881,7 @@ impl DecimalLoss {
             return Ok(None);
         }
         let mut reservation = crate::reservation::BoundedReservation::new(bounds, storage);
-        let reduced = Rational::new_reserved(&numerator, &cofactor, &mut reservation);
+        let reduced = Rational::reduce_parts(&numerator, &cofactor, Some(bounds.cancel()));
         let reduced = reservation.finish_rational(reduced)?;
         if reduced.denominator() != &cofactor || reduced.numerator() != &numerator {
             return Ok(None);
@@ -903,12 +897,7 @@ impl DecimalLoss {
     /// Materialize the positive reduced denominator after admitting both
     /// scale exponents and a decisive lower bound on its bit length.
     #[implements("FR-418-AC-5")]
-    pub fn exact_denominator(
-        &self,
-        bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
-    ) -> Result<Integer, crate::Stop> {
-        bounds.poll()?;
+    pub fn exact_denominator(&self, bounds: &crate::Bounds) -> Result<Integer, crate::Stop> {
         bounds.check(
             LimitKind::ScaleExpansion,
             self.exact.twos.max(self.exact.fives),
@@ -923,36 +912,31 @@ impl DecimalLoss {
         let fives = if self.exact.fives == 0 {
             Integer::one()
         } else {
-            Integer::from(5_i64).pow(&Integer::from(self.exact.fives), bounds, storage)?
+            Integer::from(5_i64).pow(&Integer::from(self.exact.fives), bounds)?
         };
         let twos = if self.exact.twos == 0 {
             Integer::one()
         } else {
-            Integer::from(2_i64).pow(&Integer::from(self.exact.twos), bounds, storage)?
+            Integer::from(2_i64).pow(&Integer::from(self.exact.twos), bounds)?
         };
-        let mut reservation = crate::reservation::BoundedReservation::new(bounds, storage);
-        let part = self.exact.cofactor.mul_reserved(&fives, &mut reservation);
-        let part = reservation.finish(part)?;
-        let denominator = part.mul_reserved(&twos, &mut reservation);
-        let denominator = reservation.finish(denominator)?;
+        let part = self.exact.cofactor.mul_limbs(&fives, Some(bounds.cancel()));
+        let part = crate::integer::reserved::finish_arithmetic(part)?;
+        let denominator = part.mul_limbs(&twos, Some(bounds.cancel()));
+        let denominator = crate::integer::reserved::finish_arithmetic(denominator)?;
         bounds.check(LimitKind::IntegerBits, denominator.magnitude_bits())?;
         Ok(denominator)
     }
 
     /// Materialize the exact mathematical loss value within the supplied bounds.
-    pub fn exact(
-        &self,
-        bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
-    ) -> Result<Rational, crate::Stop> {
+    pub fn exact(&self, bounds: &crate::Bounds) -> Result<Rational, crate::Stop> {
         bounds.check(
             LimitKind::IntegerBits,
             self.exact.numerator.magnitude_bits(),
         )?;
-        let denominator = self.exact_denominator(bounds, storage)?;
-        let mut reservation = crate::reservation::BoundedReservation::new(bounds, storage);
-        let result = Rational::new_reserved(&self.exact.numerator, &denominator, &mut reservation);
-        reservation.finish_rational(result)
+        let denominator = self.exact_denominator(bounds)?;
+        let result =
+            Rational::reduce_parts(&self.exact.numerator, &denominator, Some(bounds.cancel()));
+        crate::rational::finish_reduction(result)
     }
 
     /// Pre-normalized rounded coefficient.
@@ -1263,9 +1247,8 @@ pub fn evaluate_decimal(
     operation: DecimalOperation<'_>,
     target: &DecimalType,
     bounds: &Bounds,
-    storage: &crate::StorageBudget,
 ) -> Outcome<DecimalResult> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
+    crate::value_funding::scalar(bounds, |funding| {
         crate::scalar_funding::finish(evaluate(operation, target, bounds, funding))
     })
 }
@@ -1688,13 +1671,8 @@ impl DecimalType {
     /// `exact` refuses a nonzero discarded digit with `InexactDecimal`; a
     /// placed value outside this type is refused `DecimalOutOfDomain`.
     #[implements("FR-418-AC-30")]
-    pub fn place(
-        &self,
-        value: &Rational,
-        bounds: &Bounds,
-        storage: &crate::StorageBudget,
-    ) -> Result<DecimalResult, Stop> {
-        crate::value_funding::bounded(bounds, storage, |funding| {
+    pub fn place(&self, value: &Rational, bounds: &Bounds) -> Result<DecimalResult, Stop> {
+        crate::value_funding::scalar(bounds, |funding| {
             crate::scalar_funding::split(place(value, self, bounds, funding))
         })
     }
@@ -2345,7 +2323,6 @@ mod tests {
                 DecimalOperation::Add(&a, &b),
                 &target,
                 &mut generous_meter(),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
         };
         assert!(matches!(
@@ -2375,7 +2352,6 @@ mod tests {
             DecimalOperation::Negate(&min),
             &target,
             &mut generous_meter(),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .completed()
         .unwrap();
@@ -2404,7 +2380,7 @@ mod tests {
         let seven_quarters = Rational::new(integer(7), integer(4)).unwrap();
         assert_eq!(
             target
-                .place(&seven_quarters, &generous_meter(), &storage)
+                .place(&seven_quarters, &generous_meter())
                 .unwrap_err(),
             Stop::Semantic(crate::SemanticStop::Refused(Refusal::DecimalOutOfDomain {
                 target: crate::StorageBox::new(target.clone())
@@ -2412,7 +2388,7 @@ mod tests {
         );
 
         let half = Rational::new(integer(1), integer(2)).unwrap();
-        let result = target.place(&half, &generous_meter(), &storage).unwrap();
+        let result = target.place(&half, &generous_meter()).unwrap();
         assert_eq!(
             result.value().representation(),
             &DecimalRepresentation::new(integer(50), 2)
@@ -2439,12 +2415,7 @@ mod tests {
         let mut meter = generous_meter();
         let one = Decimal::new(Integer::from(100_u64), 2);
         let two = Decimal::new(Integer::from(200_u64), 2);
-        let outcome = evaluate_decimal(
-            DecimalOperation::Add(&one, &two),
-            &target,
-            &mut meter,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        );
+        let outcome = evaluate_decimal(DecimalOperation::Add(&one, &two), &target, &mut meter);
         let result = outcome.completed().expect("within the generous target");
         assert!(result
             .value()
@@ -2484,12 +2455,7 @@ mod tests {
         let mut meter = generous_meter();
         let one = Decimal::new(Integer::one(), 0);
         let three = Decimal::new(Integer::from(3_u64), 0);
-        let outcome = evaluate_decimal(
-            DecimalOperation::Divide(&one, &three),
-            &target,
-            &mut meter,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        );
+        let outcome = evaluate_decimal(DecimalOperation::Divide(&one, &three), &target, &mut meter);
         let result = outcome.completed().expect("within the generous target");
         let loss = result.loss().expect("1/3 does not terminate at scale 2");
         let exact = loss
@@ -2547,7 +2513,6 @@ mod tests {
             ),
             &target,
             &generous_meter(),
-            &storage(1 << 30),
         )
         .completed()
         .expect("within the generous target")
@@ -2589,7 +2554,6 @@ mod tests {
             DecimalOperation::Add(&one, &one),
             &target,
             &generous_meter(),
-            &storage(1 << 30),
         )
         .completed()
         .unwrap()

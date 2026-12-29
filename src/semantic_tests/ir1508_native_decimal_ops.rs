@@ -233,12 +233,7 @@ fn owner_and_native_order_inline_same_scale_at_zero_workspace() {
     let right = owner_d((2, 0));
     let native = order_native_decimals(O::Less, d((1, 0)), d((2, 0)), &bounds);
     let allocations = allocation_counter::measure(|| {
-        let owner = order_numbers(
-            O::Less,
-            OrderedOperands::Decimals(&left, &right),
-            &bounds,
-            &storage,
-        );
+        let owner = order_numbers(O::Less, OrderedOperands::Decimals(&left, &right), &bounds);
         assert_eq!(owner, native);
     });
     assert_eq!(native, Outcome::Completed(true));

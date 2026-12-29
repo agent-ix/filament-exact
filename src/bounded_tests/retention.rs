@@ -214,14 +214,9 @@ fn a_zero_coefficient_is_placed_at_the_largest_scale_without_expansion() {
     let zero = Decimal::new(Integer::zero(), 0);
     let bounds = bounds(ample());
     let results = [
-        evaluate_decimal(
-            DecimalOperation::Round(&zero),
-            &target,
-            &bounds,
-            &storage(SMALL),
-        )
-        .completed()
-        .unwrap(),
+        evaluate_decimal(DecimalOperation::Round(&zero), &target, &bounds)
+            .completed()
+            .unwrap(),
         target
             .place(
                 &Rational::from_integer(Integer::zero()),
@@ -251,7 +246,6 @@ fn a_retention_stop_reports_the_exact_size_without_materializing() {
         DecimalOperation::Multiply(&one, &one),
         &unit_target(1_000_000),
         &bounds(limits),
-        &storage(SMALL),
     );
     assert!(
         matches!(&outcome, Outcome::Stopped(found) if *found == stop(LimitKind::IntegerBits, bits - 1, bits)),
@@ -266,7 +260,6 @@ fn a_retention_stop_reports_the_exact_size_without_materializing() {
         DecimalOperation::Divide(&one, &one),
         &unit_target(u32::MAX),
         &bounds(limits),
-        &storage(SMALL),
     );
     assert!(
         matches!(&outcome, Outcome::Stopped(found) if *found == stop(LimitKind::DecimalDigits, 64, 4_294_967_296)),
@@ -297,7 +290,7 @@ fn retention_bounds_admit_exact_fit_and_refuse_one_under() {
                 integer_bits,
                 ..ample()
             };
-            evaluate_decimal(operation, &target, &bounds(limits), &storage(u64::MAX))
+            evaluate_decimal(operation, &target, &bounds(limits))
         };
         assert!(at(3322).completed().is_some());
         let under = at(3321);
@@ -326,7 +319,6 @@ fn retention_bounds_admit_exact_fit_and_refuse_one_under() {
         DecimalOperation::Add(&thirty, &three),
         &target,
         &bounds(limits),
-        &storage(u64::MAX),
     );
     assert!(
         matches!(&outcome, Outcome::Stopped(found) if *found == stop(LimitKind::IntegerBits, 5, 6)),

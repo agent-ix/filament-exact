@@ -225,10 +225,8 @@ impl<'a, E> Funding<'a, E> {
 }
 
 impl<'a, E> Funding<'a, E> {
-    pub(crate) fn precision_ceiling(&self, requested: u64) -> u64 {
-        self.storage.as_ref().map_or(requested, |storage| {
-            requested.min(storage.bound().saturating_mul(8)).max(1)
-        })
+    pub(crate) fn cancel(&self) -> Option<&crate::Cancel> {
+        self.cancel.as_ref()
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
@@ -263,9 +261,11 @@ impl<'a, E> Funding<'a, E> {
         match storage.reserve(bytes as u64) {
             Ok(lease) => Ok(Some(lease)),
             Err(crate::Stop::Physical(cause)) => Err(IdentityCopyError::Storage(cause)),
-            Err(crate::Stop::ValueLimit { .. }
+            Err(
+                crate::Stop::ValueLimit { .. }
                 | crate::Stop::Cancelled { .. }
-                | crate::Stop::Semantic(_)) => {
+                | crate::Stop::Semantic(_),
+            ) => {
                 unreachable!("storage budget returns only a physical stop")
             }
         }
@@ -367,13 +367,7 @@ impl<'a, E> Funding<'a, E> {
         &mut self,
         value: &crate::Integer,
     ) -> Result<crate::Integer, OperationError<E>> {
-        self.poll()?;
-        let mut adapter = NumericReservation {
-            funding: self,
-            failure: None,
-        };
-        let result = value.abs_reserved(&mut adapter);
-        adapter.finish(result)
+        integer_operation(value.abs_limbs(self.cancel()))
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
@@ -382,7 +376,6 @@ impl<'a, E> Funding<'a, E> {
         value: &crate::Integer,
         shift: u64,
     ) -> Result<crate::Integer, OperationError<E>> {
-        self.poll()?;
         if value.is_zero() {
             return self.integer_units(0);
         }
@@ -396,7 +389,6 @@ impl<'a, E> Funding<'a, E> {
         value: &crate::Integer,
         shift: u64,
     ) -> Result<crate::Integer, OperationError<E>> {
-        self.poll()?;
         if !value.is_negative() && shift >= value.magnitude_bits() {
             return self.integer_units(0);
         }
@@ -433,12 +425,7 @@ impl<'a, E> Funding<'a, E> {
         left: &crate::Integer,
         right: &crate::Integer,
     ) -> Result<crate::Integer, OperationError<E>> {
-        let mut adapter = NumericReservation {
-            funding: self,
-            failure: None,
-        };
-        let result = left.add_reserved(right, &mut adapter);
-        adapter.finish(result)
+        integer_operation(left.add_limbs(right, self.cancel()))
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
@@ -447,12 +434,7 @@ impl<'a, E> Funding<'a, E> {
         left: &crate::Integer,
         right: &crate::Integer,
     ) -> Result<crate::Integer, OperationError<E>> {
-        let mut adapter = NumericReservation {
-            funding: self,
-            failure: None,
-        };
-        let result = left.sub_reserved(right, &mut adapter);
-        adapter.finish(result)
+        integer_operation(left.sub_limbs(right, self.cancel()))
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
@@ -460,7 +442,7 @@ impl<'a, E> Funding<'a, E> {
         &mut self,
         value: &crate::Rational,
     ) -> Result<crate::Rational, OperationError<E>> {
-        let mut adapter = NumericReservation {
+        let mut adapter = OwnedCopy {
             funding: self,
             failure: None,
         };
@@ -473,7 +455,7 @@ impl<'a, E> Funding<'a, E> {
         &mut self,
         value: &crate::UnitId,
     ) -> Result<crate::UnitId, OperationError<E>> {
-        let mut adapter = NumericReservation {
+        let mut adapter = OwnedCopy {
             funding: self,
             failure: None,
         };
@@ -486,7 +468,7 @@ impl<'a, E> Funding<'a, E> {
         &mut self,
         value: &crate::Quantity,
     ) -> Result<crate::Quantity, OperationError<E>> {
-        let mut adapter = NumericReservation {
+        let mut adapter = OwnedCopy {
             funding: self,
             failure: None,
         };
@@ -506,7 +488,7 @@ impl<E> Funding<'_, E> {
         &mut self,
         value: &crate::Decimal,
     ) -> Result<crate::Decimal, OperationError<E>> {
-        let mut adapter = NumericReservation {
+        let mut adapter = OwnedCopy {
             funding: self,
             failure: None,
         };
@@ -530,12 +512,7 @@ impl<E> Funding<'_, E> {
         &mut self,
         value: &crate::Integer,
     ) -> Result<crate::Integer, OperationError<E>> {
-        let mut adapter = NumericReservation {
-            funding: self,
-            failure: None,
-        };
-        let result = value.copy_reserved(&mut adapter);
-        adapter.finish(result)
+        integer_operation(value.copy_value_limbs(self.cancel()))
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
@@ -554,12 +531,7 @@ impl<E> Funding<'_, E> {
         value: &crate::Integer,
         by: crate::NonZeroInteger<'_>,
     ) -> Result<(crate::Integer, crate::Integer), OperationError<E>> {
-        let mut adapter = NumericReservation {
-            funding: self,
-            failure: None,
-        };
-        let result = value.div_mod_floor_reserved(by, &mut adapter);
-        adapter.finish(result)
+        integer_operation(value.div_mod_floor_limbs(by, self.cancel()))
     }
 }
 
@@ -579,12 +551,7 @@ impl<'a, E> Funding<'a, E> {
         base: &crate::Integer,
         exponent: &crate::Integer,
     ) -> Result<crate::Integer, OperationError<E>> {
-        let mut adapter = NumericReservation {
-            funding: self,
-            failure: None,
-        };
-        let result = base.pow_reserved(exponent, &mut adapter);
-        adapter.finish(result)
+        integer_operation(base.pow_limbs(exponent, self.cancel()))
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
@@ -602,12 +569,7 @@ impl<'a, E> Funding<'a, E> {
         right: &crate::Integer,
         multiply: impl FnOnce(i64, i64) -> i128,
     ) -> Result<crate::Integer, OperationError<E>> {
-        let mut adapter = NumericReservation {
-            funding: self,
-            failure: None,
-        };
-        let result = left.mul_reserved_with(right, &mut adapter, multiply);
-        adapter.finish(result)
+        integer_operation(left.mul_limbs_with(right, self.cancel(), multiply))
     }
 }
 
@@ -879,13 +841,6 @@ impl<E> Funding<'_, E> {
         &mut self,
         value: u64,
     ) -> Result<crate::Integer, OperationError<E>> {
-        if let Err(error) = self.poll() {
-            return Err(error);
-        }
-        let limbs = if value <= u32::MAX as u64 { 1 } else { 2 };
-        if let Err(error) = self.initialize_integer(0, limbs) {
-            return Err(error);
-        }
         Ok(crate::Integer::small128(value as i128))
     }
 }
@@ -946,19 +901,36 @@ impl<T> BoundedOutput for Result<crate::Outcome<T>, crate::IllTyped> {
     }
 }
 
-pub(crate) fn bounded<T: BoundedOutput>(
+pub(crate) fn scalar<T: BoundedOutput>(
     bounds: &crate::Bounds,
-    storage: &crate::StorageBudget,
     operation: impl FnOnce(&mut Funding<'_, Infallible>) -> Result<T, OperationError<Infallible>>,
 ) -> T {
-    let mut funding = bounded_funding(bounds, storage);
-    match operation(&mut funding) {
+    finish(operation(&mut scalar_traversal(bounds)))
+}
+
+pub(crate) fn scalar_traversal(bounds: &crate::Bounds) -> Funding<'static, Infallible> {
+    let mut traversal = Funding::new();
+    bounds.observe_cancel(&mut traversal);
+    traversal
+}
+
+fn finish<T: BoundedOutput>(result: Result<T, OperationError<Infallible>>) -> T {
+    match result {
         Ok(result) => result,
         Err(error) => match crate::scalar_funding::funding_stop(error) {
             Ok(stop) => T::stopped(stop),
             Err(never) => crate::identity_copy::eliminate_infallible(never),
         },
     }
+}
+
+pub(crate) fn bounded<T: BoundedOutput>(
+    bounds: &crate::Bounds,
+    storage: &crate::StorageBudget,
+    operation: impl FnOnce(&mut Funding<'_, Infallible>) -> Result<T, OperationError<Infallible>>,
+) -> T {
+    let mut traversal = bounded_funding(bounds, storage);
+    finish(operation(&mut traversal))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
@@ -975,16 +947,31 @@ pub(crate) fn bounded_funding(
     funding
 }
 
-/// Adapter only for the existing storage-only numeric interface. It retains
-/// the first typed refusal; it owns neither counters nor an entitlement.
+pub(crate) fn integer_operation<T, E>(
+    result: Result<T, crate::IntegerReserveError>,
+) -> Result<T, OperationError<E>> {
+    result.map_err(|error| match error {
+        crate::IntegerReserveError::Cancelled(cause) => IdentityCopyError::Cancelled(cause),
+        crate::IntegerReserveError::Allocation { requested } => {
+            if core::alloc::Layout::array::<u8>(requested).is_err() {
+                IdentityCopyError::Capacity { requested }
+            } else {
+                IdentityCopyError::Allocation { requested }
+            }
+        }
+        crate::IntegerReserveError::Denied => unreachable!("arithmetic has no storage owner"),
+    })
+}
+
+/// Storage policy used only by explicit retained copies.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(E))]
-pub(crate) struct NumericReservation<'a, 'p, E> {
+pub(crate) struct OwnedCopy<'a, 'p, E> {
     pub(crate) funding: &'a mut Funding<'p, E>,
     pub(crate) failure: Option<OperationError<E>>,
 }
 
-impl<E> NumericReservation<'_, '_, E> {
+impl<E> OwnedCopy<'_, '_, E> {
     fn retain(
         &mut self,
         result: Result<(), OperationError<E>>,
@@ -1000,7 +987,7 @@ impl<E> NumericReservation<'_, '_, E> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl<E> NumericReservation<'_, '_, E> {
+impl<E> OwnedCopy<'_, '_, E> {
     #[implements("FR-418-AC-2", "FR-418-AC-4")]
     #[cfg_attr(verus_keep_ghost, verus_spec(output => ensures
         match result {
@@ -1021,6 +1008,7 @@ impl<E> NumericReservation<'_, '_, E> {
     #[cfg_attr(verus_keep_ghost, verifier::external_body)]
     fn finish_failure(&mut self, error: crate::IntegerReserveError) -> OperationError<E> {
         match error {
+            crate::IntegerReserveError::Cancelled(cause) => IdentityCopyError::Cancelled(cause),
             crate::IntegerReserveError::Denied => self
                 .failure
                 .take()
@@ -1036,9 +1024,9 @@ impl<E> NumericReservation<'_, '_, E> {
     }
 }
 
-impl<E> crate::IntegerDecimalBudget for NumericReservation<'_, '_, E> {}
+impl<E> crate::IntegerDecimalBudget for OwnedCopy<'_, '_, E> {}
 
-impl<E> crate::Reservation for NumericReservation<'_, '_, E> {
+impl<E> crate::Reservation for OwnedCopy<'_, '_, E> {
     fn reserve_block(
         &mut self,
         bytes: usize,

@@ -412,7 +412,6 @@ impl Bounds {
     /// Apply the value dimensions that are simultaneously known at a boundary.
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures requests.admission_result(self, result)))]
     pub(crate) fn admit(&self, requests: SizeChecks) -> Result<(), Stop> {
-        self.poll()?;
         let mut index = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant index <= 8, requests.passed_prefix(self, index as nat),

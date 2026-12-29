@@ -212,7 +212,7 @@ impl Resources<'_> {
     }
 
     fn read_integer(self, text: &str) -> Result<Integer> {
-        Integer::parse_canonical(text, self.bounds, self.storage).map_err(|stop| match stop {
+        Integer::parse_canonical(text, self.bounds).map_err(|stop| match stop {
             Stop::Semantic(crate::SemanticStop::IntegerSpelling) => NativeResultWireError::Invalid,
             stop => NativeResultWireError::Stopped(stop),
         })

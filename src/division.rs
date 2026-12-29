@@ -52,7 +52,6 @@ impl DivisionProfile {
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<(Integer, Integer), crate::OperationError<E>> {
         let (quotient, remainder) = funding.divide_floor(dividend, divisor)?;
-        funding.poll()?;
         let adjust = match self {
             Self::Floor => false,
             Self::Truncating => {
@@ -99,9 +98,8 @@ pub fn divide(
     divisor: &Integer,
     domain: &IntegerDomain,
     bounds: &Bounds,
-    storage: &crate::StorageBudget,
 ) -> Outcome<Integer> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
+    crate::value_funding::scalar(bounds, |funding| {
         crate::scalar_funding::finish(member_of(
             profile, member, dividend, divisor, domain, bounds, funding,
         ))
@@ -115,9 +113,8 @@ pub fn modulo(
     divisor: &Integer,
     domain: &IntegerDomain,
     bounds: &Bounds,
-    storage: &crate::StorageBudget,
 ) -> Outcome<Integer> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
+    crate::value_funding::scalar(bounds, |funding| {
         crate::scalar_funding::finish(euclidean_remainder(
             dividend, divisor, domain, bounds, funding,
         ))

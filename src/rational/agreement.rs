@@ -125,7 +125,6 @@ fn ordering() {
         op,
         OrderedOperands::Rationals(&left, &right),
         &mut meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
     ));
     finish_products(2);
     let (Outcome::Completed(a), Ok(Outcome::Completed(b))) = (&*public, &*native) else {
@@ -214,7 +213,6 @@ fn finish() {
         raw.1,
         bounded.then_some(&target),
         &meter(),
-        &storage,
     ));
     assert!(REDUCE.get().is_none());
     let inside = a <= n && n <= b && c <= d && d <= e;
@@ -312,12 +310,7 @@ fn arithmetic(op: RationalArithmetic<'_>, raw: (i128, i128)) {
         refuse,
         answer,
     }));
-    let actual = ManuallyDrop::new(evaluate_rational_arithmetic(
-        op,
-        domain,
-        &charges,
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
-    ));
+    let actual = ManuallyDrop::new(evaluate_rational_arithmetic(op, domain, &charges));
     assert!(FINISH.get().is_none());
     let propagated = match &*actual {
         Outcome::Completed(v) => {
@@ -440,7 +433,6 @@ arithmetic_bridge!(divide_zero, division_product, {
         RationalArithmetic::Divide(&left, &right),
         bounded.then_some(&target),
         &mut meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
     ));
     assert!(matches!(
         &*public,

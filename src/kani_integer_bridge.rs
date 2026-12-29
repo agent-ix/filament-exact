@@ -31,7 +31,7 @@ pub(crate) fn meter() -> Bounds {
 }
 pub(crate) fn unexpected_limbs(
     _: usize,
-    _: &mut (impl crate::reservation::Reservation + ?Sized),
+    _: Option<&crate::Cancel>,
 ) -> Result<crate::integer::reserved::LimbBlock, crate::IntegerReserveError> {
     panic!("unexpected limb allocation")
 }
@@ -90,21 +90,12 @@ fn arithmetic(
 ) {
     let target = bounds();
     let interval = ManuallyDrop::new(target.map(IntegerInterval::from_native_interval));
-    let public = evaluate_integer_arithmetic(
-        kind,
-        interval.as_ref(),
-        &mut meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
-    );
+    let public = evaluate_integer_arithmetic(kind, interval.as_ref(), &mut meter());
     let plan = NativeIntegerPlan::new(op, target).unwrap();
     let admitted = plan.admit(args).unwrap().into_non_division().unwrap();
     check(
         public,
-        evaluate_native_integer_non_division(
-            admitted,
-            &mut meter(),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        ),
+        evaluate_native_integer_non_division(admitted, &mut meter()),
         target,
     );
 }
@@ -168,7 +159,6 @@ bridge!(ordering, {
         op,
         OrderedOperands::Integers(&a, &b),
         &mut meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
     ));
     let native = ManuallyDrop::new(evaluate_native_integer_ordering(op, x, y, &mut meter()));
     assert!(matches!((&*public,&*native),(Outcome::Completed(l), Outcome::Completed(r)) if l == r));
@@ -247,7 +237,6 @@ bridge!(multiply, {
         IntegerArithmetic::Multiply(&a, &b),
         interval.as_ref(),
         &mut meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
         product,
     );
     let native = crate::native_integer::evaluate_native_integer_multiply_i64_with(
@@ -255,7 +244,6 @@ bridge!(multiply, {
         y,
         target,
         &mut meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         product,
     );
     let call = FIRST.get().unwrap();
@@ -320,22 +308,8 @@ fn division(member: Option<DivisionMember>) {
         ),
     });
     let native = ManuallyDrop::new(match member {
-        Some(m) => evaluate_native_integer_division(
-            profile,
-            m,
-            x,
-            y,
-            target,
-            &mut meter(),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        ),
-        None => evaluate_native_integer_modulo(
-            x,
-            y,
-            target,
-            &mut meter(),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        ),
+        Some(m) => evaluate_native_integer_division(profile, m, x, y, target, &mut meter()),
+        None => evaluate_native_integer_modulo(x, y, target, &mut meter()),
     });
     if y.value() == 0 {
         assert!(FIRST.get().is_none());

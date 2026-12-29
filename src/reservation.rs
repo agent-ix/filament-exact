@@ -143,6 +143,9 @@ impl<'a> BoundedReservation<'a> {
     ) -> Result<T, crate::Stop> {
         match result {
             Ok(value) => Ok(value),
+            Err(crate::IntegerReserveError::Cancelled(cause)) => {
+                Err(crate::Stop::Cancelled { cause })
+            }
             Err(crate::IntegerReserveError::Denied) => Err(self
                 .failure
                 .take()

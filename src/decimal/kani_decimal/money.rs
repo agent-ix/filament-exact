@@ -20,12 +20,7 @@ fn arithmetic(operation: DecimalOperation<'_>, expected: i64) {
         max_scale: 2,
         rounding: RoundingMode::Exact,
     };
-    let actual = ManuallyDrop::new(evaluate_decimal(
-        operation,
-        &target,
-        &mut meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
-    ));
+    let actual = ManuallyDrop::new(evaluate_decimal(operation, &target, &mut meter()));
     match &*actual {
         Outcome::Completed(result) => {
             assert!(admit);
@@ -99,7 +94,6 @@ fn compare() {
         crate::OrderingOperator::Less,
         crate::OrderedOperands::Decimals(&a, &b),
         &mut meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
     ));
     assert!(matches!(&*actual, Outcome::Completed(value) if *value == less));
     kani::cover!(less);

@@ -34,14 +34,12 @@ fn multiply(
         NativeInteger::new(i128::from(right)),
         Some(interval),
         bounds,
-        storage,
     )
     .unwrap();
     let general = evaluate_integer_arithmetic(
         IntegerArithmetic::Multiply(&Integer::from(left), &Integer::from(right)),
         Some(&interval.to_integer_interval()),
         bounds,
-        storage,
     );
     let general = match general {
         Outcome::Completed(value) => {
@@ -136,8 +134,7 @@ fn signed_i64_product_keeps_capacity_size_and_cancellation_precedence() {
             NativeInteger::new(i128::from(i64::MIN)),
             NativeInteger::new(-1),
             Some(interval),
-            &cancelled,
-            &storage,
+            &cancelled
         ),
         Err(NativeIntegerAdmissionError::CapacityExceeded {
             operation: NativeIntegerOperationKind::Multiply,

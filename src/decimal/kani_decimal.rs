@@ -130,12 +130,7 @@ fn dispatch(operation: DecimalOperation<'_>, expected: i64) {
         max_scale: 0,
         rounding: RoundingMode::Exact,
     };
-    let actual = ManuallyDrop::new(evaluate_decimal(
-        operation,
-        &target,
-        &mut meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
-    ));
+    let actual = ManuallyDrop::new(evaluate_decimal(operation, &target, &mut meter()));
     match &*actual {
         Outcome::Completed(result) => {
             assert!(admit);
@@ -231,7 +226,6 @@ fn compare_dispatch() {
         crate::OrderingOperator::Less,
         crate::OrderedOperands::Decimals(&a, &b),
         &mut meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
     ));
     assert!(matches!(&*result, Outcome::Completed(value) if *value != reverse));
     kani::cover!(reverse);
@@ -277,7 +271,7 @@ impl<'a, E> Funding<'a, E> {
 
 fn unexpected_limbs(
     _: usize,
-    _: &mut (impl crate::reservation::Reservation + ?Sized),
+    _: Option<&crate::Cancel>,
 ) -> Result<crate::integer::reserved::LimbBlock, crate::IntegerReserveError> {
     panic!("unexpected limb allocation")
 }

@@ -123,16 +123,11 @@ impl NativeRational {
 
     /// Materialize the admitted native fraction under the caller's bounded owner.
     #[cfg_attr(verus_keep_ghost, verus_verify(external))]
-    pub fn to_rational(
-        &self,
-        bounds: &Bounds,
-        storage: &crate::StorageBudget,
-    ) -> Result<Rational, Stop> {
+    pub fn to_rational(&self, bounds: &Bounds) -> Result<Rational, Stop> {
         Rational::from_parts(
             &Integer::from(self.numerator),
             &Integer::from(self.denominator),
             bounds,
-            storage,
         )
     }
 
@@ -298,8 +293,7 @@ fn admit_ordering(
     bounds.admit(SizeChecks::two(
         (LimitKind::IntegerBits, operand_bits(left, right)),
         (LimitKind::ValueOccurrences, 1),
-    ))?;
-    bounds.poll()
+    ))
 }
 
 /// Order two admitted carriers. The Boolean compares `a q` with `c p`.
@@ -332,7 +326,6 @@ pub fn native_rational_equal(
     bounds: &Bounds,
 ) -> Outcome<bool> {
     Outcome::from_stop((|| {
-        bounds.poll()?;
         bounds.check(LimitKind::ValueOccurrences, 1)?;
         bounds.check(
             LimitKind::IntegerBits,

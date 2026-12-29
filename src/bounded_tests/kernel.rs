@@ -86,12 +86,7 @@ fn arithmetic_refuses_the_unfit_semantic_value() {
     let six = Integer::from(6_i64);
     for context in [&configured, &configured.clone()] {
         assert_eq!(
-            evaluate_integer_arithmetic(
-                IntegerArithmetic::Subtract(&seven, &six),
-                None,
-                context,
-                &owner
-            ),
+            evaluate_integer_arithmetic(IntegerArithmetic::Subtract(&seven, &six), None, context),
             Outcome::Completed(Integer::one())
         );
     }
@@ -99,8 +94,7 @@ fn arithmetic_refuses_the_unfit_semantic_value() {
         evaluate_integer_arithmetic(
             IntegerArithmetic::Add(&seven, &Integer::one()),
             None,
-            &configured,
-            &owner
+            &configured
         ),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
@@ -113,8 +107,7 @@ fn arithmetic_refuses_the_unfit_semantic_value() {
         evaluate_integer_arithmetic(
             IntegerArithmetic::Subtract(&eight, &eight),
             None,
-            &configured,
-            &owner
+            &configured
         ),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
@@ -124,12 +117,7 @@ fn arithmetic_refuses_the_unfit_semantic_value() {
     ));
     let d = Rational::new(Integer::one(), seven).unwrap();
     assert_eq!(
-        evaluate_rational_arithmetic(
-            RationalArithmetic::Subtract(&d, &d),
-            None,
-            &configured,
-            &owner
-        ),
+        evaluate_rational_arithmetic(RationalArithmetic::Subtract(&d, &d), None, &configured),
         Outcome::Completed(Rational::from_integer(Integer::zero()))
     );
     assert_eq!(owner.live(), 0);
@@ -205,12 +193,9 @@ fn decimal_scale_is_admitted_before_expansion() {
         })
     ));
     let one = Rational::from_integer(Integer::one());
-    assert_eq!(
-        one.divided_by_power_of_ten(2, &exact, &owner).unwrap(),
-        expected
-    );
+    assert_eq!(one.divided_by_power_of_ten(2, &exact).unwrap(), expected);
     assert!(matches!(
-        one.divided_by_power_of_ten(2, &over, &owner),
+        one.divided_by_power_of_ten(2, &over),
         Err(Stop::ValueLimit {
             limit: LimitKind::ScaleExpansion,
             ..
@@ -226,7 +211,7 @@ fn decimal_scale_is_admitted_before_expansion() {
     .unwrap();
     let a = Decimal::new(Integer::one(), 0);
     let b = Decimal::new(Integer::from(3_i64), 0);
-    let loss = evaluate_decimal(DecimalOperation::Divide(&a, &b), &target, &exact, &owner)
+    let loss = evaluate_decimal(DecimalOperation::Divide(&a, &b), &target, &exact)
         .completed()
         .unwrap();
     let loss = loss.loss().unwrap();
@@ -394,7 +379,7 @@ fn cancellation_mid_operation_releases_live_workspace() {
     for cause in [CancelCause::Deadline, CancelCause::Requested] {
         let configured = cancel_after(50, cause);
         assert!(
-            matches!(evaluate_integer_arithmetic(IntegerArithmetic::Multiply(&large, &Integer::from(1234_i64)), None, &configured, &owner), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
+            matches!(evaluate_integer_arithmetic(IntegerArithmetic::Multiply(&large, &Integer::from(1234_i64)), None, &configured), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
         );
         assert_eq!(owner.live(), 0);
         let configured = cancel_after(50, cause);
@@ -405,7 +390,7 @@ fn cancellation_mid_operation_releases_live_workspace() {
         let configured = cancel_after(50, cause);
         let ratio = Rational::new(large.clone(), Integer::from(7_i64)).unwrap();
         assert!(
-            matches!(evaluate_rational_arithmetic(RationalArithmetic::Divide(&ratio, &ratio), None, &configured, &owner), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
+            matches!(evaluate_rational_arithmetic(RationalArithmetic::Divide(&ratio, &ratio), None, &configured), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
         );
         assert_eq!(owner.live(), 0);
         let configured = cancel_after(50, cause);
@@ -440,7 +425,7 @@ fn cancellation_mid_operation_releases_live_workspace() {
         )
         .unwrap();
         assert!(
-            matches!(evaluate_decimal(DecimalOperation::Add(&a, &b), &target, &configured, &owner), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
+            matches!(evaluate_decimal(DecimalOperation::Add(&a, &b), &target, &configured), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
         );
         assert_eq!(owner.live(), 0);
         let configured = cancel_after(50, cause);

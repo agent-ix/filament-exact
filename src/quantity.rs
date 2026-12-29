@@ -470,7 +470,7 @@ pub fn evaluate_quantity_arithmetic(
     } else {
         RationalArithmetic::Subtract(&left.magnitude, &right.magnitude)
     };
-    let outcome = evaluate_rational_arithmetic(arithmetic, None, bounds, storage);
+    let outcome = evaluate_rational_arithmetic(arithmetic, None, bounds);
     Ok(match outcome {
         Outcome::Completed(magnitude) => match bounds.admit(SizeChecks::new()) {
             Ok(()) => Outcome::Completed(Quantity::new(magnitude, left.unit.clone())),

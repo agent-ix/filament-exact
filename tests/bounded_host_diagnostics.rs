@@ -48,8 +48,8 @@ fn production_host_diagnostics_and_integer_hash_do_not_allocate() {
     let owner = StorageBudget::new(StorageClass::Workspace, 1 << 22);
     let small64 = Integer::from(-42_i64);
     let small128 = Integer::from(-42_i128);
-    let parsed = Integer::parse_canonical("-42", &bounds, &owner).unwrap();
-    let large = Integer::parse_canonical(&("9".repeat(120)), &bounds, &owner).unwrap();
+    let parsed = Integer::parse_canonical("-42", &bounds).unwrap();
+    let large = Integer::parse_canonical(&("9".repeat(120)), &bounds).unwrap();
     let large_copy = large.checked_copy(&bounds, &owner).unwrap();
     let mut ty = ValueType::Integer;
     for _ in 0..1024 {
