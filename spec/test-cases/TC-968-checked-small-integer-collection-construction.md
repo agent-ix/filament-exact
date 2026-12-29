@@ -34,7 +34,7 @@ Verify the surviving criteria of [FR-418](../functional/FR-418-caller-funded-val
 - FR-418-AC-19. Exact denominator, rational division by ten and decimal conversion admit exact scale and refuse one over before expansion.
 - FR-418-AC-20. Collections admit sources and indices before growth with exact-fit and over-limit controls; duplicate-heavy sources count only distinct results.
 - FR-418-AC-21. Text input, scalar, normalization and scratch boundaries admit exact fit and refuse over-limit growth; oversized decomposition refuses instead of truncating.
-- FR-418-AC-22. Equality limits payload bytes, graph nodes and pending pairs with exact-fit and over-limit controls even when both operands occupy one value occurrence.
+- FR-418-AC-22. Equality admits the live bytes held by aggregate and type graph traversal, including retained payloads and pending pairs, with exact-fit and over-limit controls. Direct scalar comparison uses value bounds without reserving traversal bytes.
 
 ## Expected Results
 
