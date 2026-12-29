@@ -121,7 +121,7 @@ spec fn settles_decimal_decision(
 
 } // verus!
 
-/// Evaluate the exact equality relation with admitted operand and traversal storage.
+/// Evaluate exact equality with admitted operands and storage for owned traversal.
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures planned_equality_agrees(left, right, result)))]
 pub fn planned_equality(
     left: &Value,
@@ -182,10 +182,15 @@ fn planned_decimal_equality_with_traversal<E>(
     use crate::operation_result::preserve_access_error;
 
     bounds.check(LimitKind::ValueOccurrences, 1)?;
-    for decimal in [left_decimal, right_decimal] {
-        let coefficient = decimal.representation().coefficient();
-        let digits = preserve_access_error(coefficient.decimal_digits_with_traversal(traversal))?;
+    let coefficients = [
+        left_decimal.representation().coefficient(),
+        right_decimal.representation().coefficient(),
+    ];
+    for coefficient in coefficients {
         bounds.check(LimitKind::IntegerBits, coefficient.magnitude_bits())?;
+    }
+    for coefficient in coefficients {
+        let digits = preserve_access_error(coefficient.decimal_digits_with_traversal(traversal))?;
         bounds.check(LimitKind::DecimalDigits, digits)?;
     }
     let equal = preserve_access_error(
@@ -249,6 +254,14 @@ fn scalar_equality(left: &Value, right: &Value, bounds: &Bounds) -> Option<Outco
                 *left, *right, bounds,
             ))
         }
+        (Value::Uuid(left), Value::Uuid(right)) => (|| {
+            admitted()?;
+            Ok(uuid_equal(left, right))
+        })(),
+        (Value::Timestamp(left), Value::Timestamp(right)) => (|| {
+            admitted()?;
+            Ok(left == right)
+        })(),
         _ => return None,
     };
     Some(crate::operation_result::finish_bounded_outcome(
@@ -1551,13 +1564,28 @@ mod tests {
         assert!(plan);
     }
 
-    #[trace("FR-397-AC-3", "FR-397-AC-5", "FR-418-AC-9", "FR-421-AC-1")]
+    #[trace(
+        "FR-397-AC-3",
+        "FR-397-AC-5",
+        "FR-418-AC-9",
+        "FR-418-AC-22",
+        "FR-421-AC-1"
+    )]
     #[test]
     fn inline_scalar_equality_uses_bounds_without_workspace_or_entry_polls() {
-        use crate::{Cancel, CancelCause, Decimal, Rational, StorageBudget, StorageClass};
+        use crate::{
+            Cancel, CancelCause, Decimal, Rational, StorageBudget, StorageClass, Timestamp, Uuid,
+        };
         let cancel = Cancel::observing(|| panic!("inline scalar equality polled"));
         cancel.cancel(CancelCause::Requested);
         let bounds = Bounds::new(generous_limits(), cancel);
+        let no_occurrences = Bounds::new(
+            crate::ValueLimits {
+                value_occurrences: 0,
+                ..generous_limits()
+            },
+            bounds.cancel().clone(),
+        );
         let owner = StorageBudget::new(StorageClass::Workspace, 0);
         let one = Integer::one();
         let two = Integer::from(2_i64);
@@ -1568,6 +1596,13 @@ mod tests {
                 crate::UnitId::declared(crate::NodeKey::fixture(2)),
             ))
         };
+        let uuid =
+            Value::Uuid(Uuid::from_canonical_text("00112233-4455-6677-8899-aabbccddeeff").unwrap());
+        let different_uuid =
+            Value::Uuid(Uuid::from_canonical_text("00112233-4455-6677-8899-aabbccddee00").unwrap());
+        let timestamp = Value::Timestamp(Timestamp::from_canonical_text_fixture("-1").unwrap());
+        let different_timestamp =
+            Value::Timestamp(Timestamp::from_canonical_text_fixture("0").unwrap());
         for (left, right, expected) in [
             (Value::Boolean(true), Value::Boolean(false), false),
             (
@@ -1577,6 +1612,10 @@ mod tests {
             ),
             (rational(one.clone()), rational(one.clone()), true),
             (quantity(one.clone()), quantity(one.clone()), true),
+            (uuid.clone(), uuid.clone(), true),
+            (uuid, different_uuid, false),
+            (timestamp.clone(), timestamp.clone(), true),
+            (timestamp, different_timestamp, false),
             (
                 Value::Decimal(Decimal::new(one, 0)),
                 Value::Decimal(Decimal::new(Integer::from(10_i64), 1)),
@@ -1586,6 +1625,14 @@ mod tests {
             assert_eq!(
                 planned_equality(&left, &right, &bounds, &owner),
                 Outcome::Completed(expected)
+            );
+            assert_eq!(
+                planned_equality(&left, &right, &no_occurrences, &owner),
+                Outcome::Stopped(Stop::ValueLimit {
+                    limit: LimitKind::ValueOccurrences,
+                    bound: 0,
+                    needed: crate::Needed::Exact(1),
+                })
             );
         }
         let tight = Bounds::new(
