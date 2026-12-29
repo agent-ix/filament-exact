@@ -213,8 +213,8 @@ pub use ieee::{
 };
 pub use integer::{
     BoundedInteger, DecimalText, EmptyInterval, Integer, IntegerCopyError, IntegerCopyFootprint,
-    IntegerDecimalBudgetError, IntegerDecimalError, IntegerDomain, IntegerError, IntegerInterval,
-    IntegerParseError, NonCanonicalInteger, NonZeroInteger, OutOfDomain, ZeroDivisor,
+    IntegerDecimalError, IntegerDomain, IntegerError, IntegerInterval, IntegerParseError,
+    NonCanonicalInteger, NonZeroInteger, OutOfDomain, ZeroDivisor,
 };
 #[cfg(feature = "json-object")]
 pub use json_object::JsonEvent;

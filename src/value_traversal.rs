@@ -601,20 +601,6 @@ impl<'a, E> Traversal<'a, E> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<E> Traversal<'_, E> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-        match result {
-            Ok(()) | Err(IdentityCopyError::Cancelled(_)) => true,
-            _ => false,
-        }
-    ))]
-    pub(crate) fn initialize_integer(
-        &mut self,
-        previous_limbs32: usize,
-        initialized_limbs32: usize,
-    ) -> Result<(), OperationError<E>> {
-        self.poll()
-    }
-
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         final(self).has_storage() == old(self).has_storage(),
@@ -1096,16 +1082,6 @@ impl<E> crate::Reservation for OwnedCopy<'_, '_, E> {
         self.retain(result)
     }
 
-    fn initialize_integer(
-        &mut self,
-        previous_limbs32: usize,
-        initialized_limbs32: usize,
-    ) -> Result<(), crate::ReservationDenied> {
-        let result = self
-            .traversal
-            .initialize_integer(previous_limbs32, initialized_limbs32);
-        self.retain(result)
-    }
     #[implements("FR-418-AC-2", "FR-418-AC-4")]
     fn reserve(&mut self, bytes: usize) -> Result<(), crate::ReservationDenied> {
         let result = (|| {

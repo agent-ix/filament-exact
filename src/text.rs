@@ -537,7 +537,7 @@ impl TextPayload {
 impl TextPayload {
     /// Read runtime payload bytes; invalid UTF-8 refuses before any profile.
     pub(crate) fn from_utf8_unbounded(bytes: &[u8]) -> Result<Self, InvalidUtf8> {
-        match Self::from_utf8_reserved(bytes, &mut Unlimited) {
+        match Self::from_utf8_for_owner(bytes, &mut Unlimited) {
             Ok(payload) => Ok(payload),
             Err(TextPayloadError::InvalidUtf8(error)) => Err(error),
             Err(TextPayloadError::Reservation(TextReservationError::Denied)) => {
@@ -554,12 +554,12 @@ impl TextPayload {
     /// Read runtime payload bytes, reserving the full owned String capacity
     /// before copying valid UTF-8.
     #[implements("FR-417-AC-1")]
-    pub(crate) fn from_utf8_reserved(
+    pub(crate) fn from_utf8_for_owner(
         bytes: &[u8],
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, TextPayloadError> {
         let text = parse_utf8(bytes)?;
-        Self::from_str_reserved(text, reservation)
+        Self::from_str_for_owner(text, reservation)
     }
 
     /// Copy already validated Rust UTF-8 through the original reservation.
@@ -567,11 +567,11 @@ impl TextPayload {
     /// this typed route performs no redundant byte validation. It retains
     /// the same TextPayloadError family and Runtime provenance.
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-417-AC-1")]
-    pub(crate) fn from_str_reserved(
+    pub(crate) fn from_str_for_owner(
         text: &str,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, TextPayloadError> {
-        let text = copy_text_reserved(text, reservation)?;
+        let text = copy_text_for_owner(text, reservation)?;
         Ok(Self {
             text,
             provenance: TextProvenance::Runtime,
@@ -791,7 +791,7 @@ fn construct_text_with_traversal<E>(
 }
 
 #[implements("FR-417-AC-1", "FR-418-AC-2")]
-fn copy_text_reserved(
+fn copy_text_for_owner(
     text: &str,
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<String, TextReservationError> {
@@ -818,7 +818,7 @@ fn copy_text_reserved(
 
 #[cfg(test)]
 #[implements("FR-417-AC-4", "FR-418-AC-2")]
-fn push_text_reserved(
+fn push_text_for_owner(
     buffer: &mut String,
     scalar: char,
     reservation: &mut (impl Reservation + ?Sized),
@@ -1449,12 +1449,12 @@ mod tests {
         };
         let mut text = String::with_capacity(32);
         text.push_str("prefix");
-        push_text_reserved(&mut text, 'é', &mut owner).unwrap();
+        push_text_for_owner(&mut text, 'é', &mut owner).unwrap();
         assert_eq!(owner.lengths, [2]);
         assert_eq!(owner.reserves, 0);
         owner.deny = true;
         assert_eq!(
-            push_text_reserved(&mut text, 'x', &mut owner),
+            push_text_for_owner(&mut text, 'x', &mut owner),
             Err(TextReservationError::Denied)
         );
         assert_eq!(text, "prefixé");

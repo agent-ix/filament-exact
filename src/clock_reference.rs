@@ -223,7 +223,7 @@ impl ClockPlaceReference {
     /// [`ClockPlaceReferenceReserveError`] if retained text storage is refused.
     #[implements("FR-415-AC-7", "FR-418-AC-2", "FR-418-AC-10")]
     #[cfg(test)]
-    pub(crate) fn new_reserved(
+    pub(crate) fn new_for_owner(
         universe: UniverseId,
         text: &str,
         reservation: &mut (impl Reservation + ?Sized),
@@ -934,7 +934,7 @@ mod tests {
     }
 
     fn make(universe: UniverseId, text: &str) -> ClockPlaceReference {
-        ClockPlaceReference::new_reserved(universe, text, &mut Unlimited)
+        ClockPlaceReference::new_for_owner(universe, text, &mut Unlimited)
             .expect("a canonical place id")
     }
 
@@ -944,7 +944,7 @@ mod tests {
 
     fn refusal(text: &str) -> Result<ClockPlaceReference, ConstructionRefusal> {
         let mut reservation = Recorder::new(false);
-        match ClockPlaceReference::new_reserved(u1(), text, &mut reservation) {
+        match ClockPlaceReference::new_for_owner(u1(), text, &mut reservation) {
             Ok(value) => {
                 assert_eq!(reservation.requests, [text.len()]);
                 Ok(value)
@@ -992,7 +992,7 @@ mod tests {
     fn reserved_constructor_charges_only_retained_text() {
         let universe = u1();
         let mut reservation = Recorder::new(false);
-        let value = ClockPlaceReference::new_reserved(universe, A, &mut reservation)
+        let value = ClockPlaceReference::new_for_owner(universe, A, &mut reservation)
             .expect("canonical text admitted");
         assert_eq!(value.text(), A);
         assert_eq!(value.universe(), &u1());
@@ -1000,14 +1000,14 @@ mod tests {
 
         let slot = place(P, r#""c/d""#, S, TQ, r#"[["slot","1","7"]]"#);
         let mut slot_reservation = Recorder::new(false);
-        let slot_result = ClockPlaceReference::new_reserved(u1(), &slot, &mut slot_reservation)
+        let slot_result = ClockPlaceReference::new_for_owner(u1(), &slot, &mut slot_reservation)
             .expect("canonical slot text admitted");
         assert_eq!(slot_reservation.requests, [slot.len()]);
         assert_eq!(slot_result.text(), slot);
 
         let mut denied = Recorder::new(true);
         assert!(matches!(
-            ClockPlaceReference::new_reserved(u1(), A, &mut denied),
+            ClockPlaceReference::new_for_owner(u1(), A, &mut denied),
             Err(ClockPlaceReferenceError::Reservation(
                 ClockPlaceReferenceReserveError::Denied
             ))
@@ -1016,7 +1016,7 @@ mod tests {
 
         let mut malformed = Recorder::new(false);
         assert!(matches!(
-            ClockPlaceReference::new_reserved(u1(), "place/v2/", &mut malformed),
+            ClockPlaceReference::new_for_owner(u1(), "place/v2/", &mut malformed),
             Err(ClockPlaceReferenceError::Construction(
                 ConstructionRefusal {
                     cause: ConstructionCause::PlaceIdNoncanonical,

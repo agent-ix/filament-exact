@@ -188,46 +188,17 @@ pub enum IntegerDecimalError {
     OutputSizeOverflow,
 }
 
-/// Admission of decimal conversion work and storage before either is performed.
-///
-/// Reservations count the full capacity of every requested block, including
-/// conversion scratch and the returned string. Nothing is credited when a block
-/// is released. Work counts one unit per binary limb visited, radix chunk
-/// multiply-add or append, and output digit, plus one setup unit. Implementations can poll their
-/// cancellation handle at these admission points and retain the precise cause
-/// of a denial. The enclosing consumer admits the source's scalar bit size.
+/// Allocation policy for an explicit retained copy.
 pub(crate) trait IntegerDecimalBudget: crate::Reservation {}
-
-/// A budgeted decimal conversion was denied by its caller or by the decimal
-/// output's byte bound or allocator.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum IntegerDecimalBudgetError {
-    /// Caller admission denied work or storage; the budget retains its cause.
-    #[error("integer decimal budget denied")]
-    Denied,
-    /// A byte, output-size or actual allocator refusal.
-    #[error(transparent)]
-    Decimal(#[from] IntegerDecimalError),
-}
 
 trait DecimalControl {
     type Error: From<IntegerDecimalError>;
 
-    fn poll(&mut self) -> Result<(), Self::Error>;
+    fn checkpoint(&mut self, index: usize) -> Result<(), Self::Error>;
     fn reserve(&mut self, additional: usize, capacity: usize) -> Result<(), Self::Error>;
 
-    fn chunk_growth_completed(&mut self) {}
-
-    fn initialize_integer(&mut self, _previous: usize, _limbs: usize) -> Result<(), Self::Error> {
-        Ok(())
-    }
-
-    fn initialize_payload(
-        &mut self,
-        _retention: crate::ValueRetention,
-        _bytes: usize,
-    ) -> Result<(), Self::Error> {
-        Ok(())
+    fn reserve_output(&mut self, required: usize) -> Result<(), Self::Error> {
+        self.reserve(required, required)
     }
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn allocation_failure(&self, additional: usize, _capacity: usize) -> Self::Error {
@@ -240,76 +211,82 @@ trait DecimalControl {
 
 struct DecimalTraversal<'a, 'p, E> {
     traversal: &'a mut crate::value_traversal::Traversal<'p, E>,
-    live_chunks: Option<crate::StorageLease>,
-    incoming_chunks: Option<crate::StorageLease>,
+    output_owner: Option<&'a crate::StorageBudget>,
+    output: Option<crate::StorageLease>,
 }
-struct DecimalTraversalError<E>(crate::OperationError<E>);
+enum DecimalTraversalError<E> {
+    Access(crate::OperationError<E>),
+    Decimal(IntegerDecimalError),
+}
+
 impl<E> From<IntegerDecimalError> for DecimalTraversalError<E> {
-    #[implements("FR-418-AC-4", "FR-418-AC-9")]
     fn from(error: IntegerDecimalError) -> Self {
-        Self(match error {
-            IntegerDecimalError::Allocation { requested } => {
+        Self::Decimal(error)
+    }
+}
+
+impl<E> DecimalTraversalError<E> {
+    fn access_error(self) -> crate::OperationError<E> {
+        match self {
+            Self::Access(error) => error,
+            Self::Decimal(IntegerDecimalError::Allocation { requested }) => {
                 if core::alloc::Layout::array::<u8>(requested).is_err() {
                     crate::IdentityCopyError::Capacity { requested }
                 } else {
                     crate::IdentityCopyError::Allocation { requested }
                 }
             }
-            IntegerDecimalError::ByteLimit { required, .. } => crate::IdentityCopyError::Capacity {
-                requested: required,
-            },
-            IntegerDecimalError::OutputSizeOverflow => crate::IdentityCopyError::Capacity {
-                requested: usize::MAX,
-            },
-        })
+            Self::Decimal(IntegerDecimalError::ByteLimit { required, .. }) => {
+                crate::IdentityCopyError::Capacity {
+                    requested: required,
+                }
+            }
+            Self::Decimal(IntegerDecimalError::OutputSizeOverflow) => {
+                crate::IdentityCopyError::Capacity {
+                    requested: usize::MAX,
+                }
+            }
+        }
     }
 }
+
 impl<E> DecimalControl for DecimalTraversal<'_, '_, E> {
     type Error = DecimalTraversalError<E>;
 
-    fn initialize_integer(&mut self, previous: usize, limbs: usize) -> Result<(), Self::Error> {
+    fn checkpoint(&mut self, index: usize) -> Result<(), Self::Error> {
         self.traversal
-            .initialize_integer(previous, limbs)
-            .map_err(DecimalTraversalError)
-    }
-
-    fn initialize_payload(
-        &mut self,
-        retention: crate::ValueRetention,
-        bytes: usize,
-    ) -> Result<(), Self::Error> {
-        self.traversal
-            .initialize_payload(retention, bytes)
-            .map_err(DecimalTraversalError)
-    }
-    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    fn poll(&mut self) -> Result<(), Self::Error> {
-        self.traversal.poll().map_err(DecimalTraversalError)
+            .checkpoint(index)
+            .map_err(DecimalTraversalError::Access)
     }
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-34")]
     fn reserve(&mut self, _: usize, capacity: usize) -> Result<(), Self::Error> {
         core::alloc::Layout::array::<u8>(capacity).map_err(|_| {
-            DecimalTraversalError(crate::IdentityCopyError::Capacity {
+            DecimalTraversalError::Access(crate::IdentityCopyError::Capacity {
                 requested: capacity,
             })
         })?;
-        self.traversal.poll().map_err(DecimalTraversalError)?;
-        self.incoming_chunks = self
-            .traversal
-            .workspace(capacity, 1)
-            .map_err(DecimalTraversalError)?;
-        self.traversal
-            .block(capacity)
-            .map_err(DecimalTraversalError)
+        Ok(())
     }
 
-    fn chunk_growth_completed(&mut self) {
-        // Reallocation can keep the old block alive until the new block is ready.
-        self.live_chunks = self.incoming_chunks.take();
+    fn reserve_output(&mut self, required: usize) -> Result<(), Self::Error> {
+        self.reserve(required, required)?;
+        if let Some(owner) = self.output_owner {
+            self.output = Some(
+                owner
+                    .reserve(crate::length_amount(required))
+                    .map_err(|stop| match stop {
+                        crate::Stop::Physical(cause) => {
+                            DecimalTraversalError::Access(crate::IdentityCopyError::Storage(cause))
+                        }
+                        _ => unreachable!("a storage owner returns only a physical stop"),
+                    })?,
+            );
+        }
+        Ok(())
     }
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn allocation_failure(&self, _: usize, capacity: usize) -> Self::Error {
-        DecimalTraversalError(crate::IdentityCopyError::Allocation {
+        DecimalTraversalError::Access(crate::IdentityCopyError::Allocation {
             requested: capacity,
         })
     }
@@ -320,43 +297,12 @@ struct LegacyDecimal<'a, F>(&'a mut F);
 impl<F: FnMut(usize) -> Result<(), IntegerDecimalError>> DecimalControl for LegacyDecimal<'_, F> {
     type Error = IntegerDecimalError;
 
-    fn poll(&mut self) -> Result<(), Self::Error> {
+    fn checkpoint(&mut self, _: usize) -> Result<(), Self::Error> {
         Ok(())
     }
 
     fn reserve(&mut self, additional: usize, _capacity: usize) -> Result<(), Self::Error> {
         self.0(additional)
-    }
-}
-
-struct BudgetedDecimal<'a, B: ?Sized>(&'a mut B);
-
-impl<B: IntegerDecimalBudget + ?Sized> DecimalControl for BudgetedDecimal<'_, B> {
-    type Error = IntegerDecimalBudgetError;
-
-    fn initialize_integer(&mut self, previous: usize, limbs: usize) -> Result<(), Self::Error> {
-        self.0
-            .initialize_integer(previous, limbs)
-            .map_err(|_| IntegerDecimalBudgetError::Denied)
-    }
-
-    fn initialize_payload(
-        &mut self,
-        retention: crate::ValueRetention,
-        bytes: usize,
-    ) -> Result<(), Self::Error> {
-        self.0
-            .initialize_payload(retention, bytes)
-            .map_err(|_| IntegerDecimalBudgetError::Denied)
-    }
-    fn poll(&mut self) -> Result<(), Self::Error> {
-        self.0.poll().map_err(|_| IntegerDecimalBudgetError::Denied)
-    }
-
-    fn reserve(&mut self, _additional: usize, capacity: usize) -> Result<(), Self::Error> {
-        self.0
-            .reserve(capacity)
-            .map_err(|_| IntegerDecimalBudgetError::Denied)
     }
 }
 
@@ -409,18 +355,14 @@ fn append_binary_limb<C: DecimalControl>(
     limb: u32,
     control: &mut C,
 ) -> Result<(), C::Error> {
-    control.poll()?;
     let mut carry = u64::from(limb);
-    for chunk in chunks.iter_mut() {
-        control.poll()?;
+    for (index, chunk) in chunks.iter_mut().enumerate() {
+        control.checkpoint(index)?;
         let value = u64::from(*chunk) * BINARY_LIMB_BASE + carry;
         *chunk = (value % DECIMAL_CHUNK_BASE) as u32;
         carry = value / DECIMAL_CHUNK_BASE;
     }
     while carry != 0 {
-        control.poll()?;
-        // One new initialized radix chunk; an existing prefix is only moved.
-        control.initialize_integer(chunks.len(), 1)?;
         if chunks.len() == chunks.capacity() {
             let requested = reservation_bytes::<u32>(chunks.len(), 1);
             if requested == usize::MAX {
@@ -437,7 +379,6 @@ fn append_binary_limb<C: DecimalControl>(
             chunks
                 .try_reserve_exact(1)
                 .map_err(|_| control.allocation_failure(requested, capacity))?;
-            control.chunk_growth_completed();
         }
         chunks.push((carry % DECIMAL_CHUNK_BASE) as u32);
         carry /= DECIMAL_CHUNK_BASE;
@@ -467,8 +408,7 @@ fn reserve_decimal_output<C: DecimalControl>(
             requested: required,
         }
     })?;
-    control.initialize_payload(crate::ValueRetention::Kept, required)?;
-    control.reserve(required, required)?;
+    control.reserve_output(required)?;
     output
         .try_reserve_exact(required)
         .map_err(|_| control.allocation_failure(required, required))?;
@@ -560,14 +500,6 @@ impl Integer {
         if budget.poll().is_err() {
             return Err(IntegerError::Denied);
         }
-        let magnitude = self.magnitude();
-        let len = magnitude.as_slice().len();
-        if budget
-            .initialize_integer(0, if len == 0 { 1 } else { len })
-            .is_err()
-        {
-            return Err(IntegerError::Denied);
-        }
         match &self.0 {
             IntegerRepr::Small64 { value, .. } => Ok(Self::small64(*value)),
             IntegerRepr::Small128 { value, .. } => Ok(Self::small128(*value)),
@@ -597,9 +529,11 @@ impl Integer {
         copied
             .try_reserve_exact(limbs.len())
             .map_err(|_| crate::IntegerError::Allocation { requested })?;
-        for limb in limbs {
-            budget.poll().map_err(|_| IntegerError::Denied)?;
-            copied.push(*limb);
+        for (index, chunk) in limbs.chunks(256).enumerate() {
+            if index != 0 {
+                budget.poll().map_err(|_| IntegerError::Denied)?;
+            }
+            copied.extend_from_slice(chunk);
         }
         Ok(Self(IntegerRepr::LargeDigits {
             sign,
@@ -623,9 +557,6 @@ impl Integer {
         if requested == usize::MAX {
             return Err(crate::IntegerError::Allocation { requested });
         }
-        budget
-            .initialize_integer(0, self.magnitude().as_slice().len().max(1))
-            .map_err(|_| crate::IntegerError::Denied)?;
         if requested > 0 {
             budget
                 .reserve(requested)
@@ -752,24 +683,17 @@ impl Integer {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<DecimalText, crate::Stop> {
-        bounds.poll()?;
         bounds.check(crate::LimitKind::IntegerBits, self.magnitude_bits())?;
-        let mut budget = crate::reservation::BoundedReservation::new(bounds, storage);
+        let mut traversal = crate::value_traversal::scalar_traversal(bounds);
+        let mut control = DecimalTraversal {
+            traversal: &mut traversal,
+            output_owner: Some(storage),
+            output: None,
+        };
         let max = usize::try_from(bounds.limits().text_input_bytes).unwrap_or(usize::MAX);
-        let result = self.try_to_decimal_string_with_budget(max, &mut budget);
-        match result {
-            Ok(value) => {
-                let lease = budget.transfer_output(value.capacity())?;
-                Ok(DecimalText {
-                    text: value,
-                    _storage: lease,
-                })
-            }
-            Err(IntegerDecimalBudgetError::Denied) => budget.finish(Err(IntegerError::Denied)),
-            Err(IntegerDecimalBudgetError::Decimal(IntegerDecimalError::Allocation {
-                requested,
-            })) => budget.finish(Err(IntegerError::Allocation { requested })),
-            Err(IntegerDecimalBudgetError::Decimal(IntegerDecimalError::ByteLimit {
+        let text = match self.decimal_string(max, &mut control) {
+            Ok(text) => text,
+            Err(DecimalTraversalError::Decimal(IntegerDecimalError::ByteLimit {
                 required,
                 ..
             })) => {
@@ -777,34 +701,24 @@ impl Integer {
                     crate::LimitKind::TextInputBytes,
                     crate::Needed::from_size(required as u128),
                 )?;
-                unreachable!("decimal output exceeded its checked byte bound")
+                unreachable!("decimal output exceeded its checked byte bound");
             }
-            Err(IntegerDecimalBudgetError::Decimal(IntegerDecimalError::OutputSizeOverflow)) => {
-                Err(crate::Stop::Physical(crate::PhysicalStop::Capacity {
-                    requested: crate::Needed::Unrepresentable,
-                }))
+            Err(error) => {
+                return Err(
+                    match crate::operation_result::access_stop(error.access_error()) {
+                        Ok(stop) => stop,
+                        Err(never) => match never {},
+                    },
+                )
             }
-        }
-    }
-
-    /// Render the same canonical decimal text as [`Self::try_to_decimal_string`],
-    /// admitting every scratch/output reservation and conversion step first.
-    ///
-    /// The budget's reservations are cumulative full-capacity bytes; work
-    /// admission can poll cancellation. No lazy `BigInt` image is materialized.
-    /// `max_bytes` bounds the final spelling, including its sign. Conversion
-    /// scratch is needed to determine that length and is independently admitted.
-    ///
-    /// # Errors
-    ///
-    /// [`IntegerDecimalBudgetError::Denied`] preserves a caller denial separately
-    /// from decimal byte bounds, size overflow and failed actual allocations.
-    pub(crate) fn try_to_decimal_string_with_budget(
-        &self,
-        max_bytes: usize,
-        budget: &mut (impl IntegerDecimalBudget + ?Sized),
-    ) -> Result<String, IntegerDecimalBudgetError> {
-        self.decimal_string(max_bytes, &mut BudgetedDecimal(budget))
+        };
+        let lease = control
+            .output
+            .expect("decimal output was admitted by its owner");
+        Ok(DecimalText {
+            text,
+            _storage: lease,
+        })
     }
 
     fn try_to_decimal_string_with(
@@ -834,13 +748,11 @@ impl Integer {
         let mut output = String::new();
         reserve_decimal_output(&mut output, required, control)?;
         if negative {
-            control.poll()?;
             output.push('-');
         }
-        control.poll()?;
         write_decimal_chunk(&mut output, highest, highest_digits);
-        for chunk in chunks.iter().rev().skip(1) {
-            control.poll()?;
+        for (index, chunk) in chunks.iter().rev().skip(1).enumerate() {
+            control.checkpoint(index)?;
             write_decimal_chunk(&mut output, *chunk, 9);
         }
         Ok(output)
@@ -848,7 +760,6 @@ impl Integer {
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn decimal_chunks<C: DecimalControl>(&self, control: &mut C) -> Result<Vec<u32>, C::Error> {
-        control.poll()?;
         let mut chunks = Vec::new();
         match &self.0 {
             IntegerRepr::Small64 { value, .. } => {
@@ -878,7 +789,8 @@ impl Integer {
                 }
             }
             IntegerRepr::LargeDigits { limbs, .. } => {
-                for limb in limbs.iter().rev() {
+                for (index, limb) in limbs.iter().rev().enumerate() {
+                    control.checkpoint(index)?;
                     append_binary_limb(&mut chunks, *limb, control)?;
                 }
             }
@@ -918,10 +830,12 @@ impl Integer {
     ) -> Result<u64, crate::OperationError<E>> {
         let mut control = DecimalTraversal {
             traversal,
-            live_chunks: None,
-            incoming_chunks: None,
+            output_owner: None,
+            output: None,
         };
-        let chunks = self.decimal_chunks(&mut control).map_err(|error| error.0)?;
+        let chunks = self
+            .decimal_chunks(&mut control)
+            .map_err(DecimalTraversalError::access_error)?;
         let highest = chunks.last().copied().unwrap_or(0);
         let highest_digits = if highest == 0 {
             1
@@ -929,7 +843,7 @@ impl Integer {
             highest.ilog10() as usize + 1
         };
         let len = decimal_length(chunks.len().max(1), highest_digits, false, usize::MAX)
-            .map_err(|error| DecimalTraversalError::<E>::from(error).0)?;
+            .map_err(|error| DecimalTraversalError::<E>::from(error).access_error())?;
         u64::try_from(len).map_err(|_| crate::IdentityCopyError::Capacity { requested: len })
     }
 }
@@ -2195,55 +2109,6 @@ mod tests {
 
     use ix_trace_rs::trace;
 
-    #[cfg(not(kani))]
-    #[test]
-    #[trace("FR-418-AC-1", "FR-418-AC-2")]
-    fn funded_inline_order_keeps_the_entry_and_compared_limb_polls() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
-
-        let high = 1i128 << 96;
-        let cases = [
-            (-1, 1, 1),
-            (1, 1i128 << 32, 1),
-            (high, high * 2, 2),
-            (high + 1, high + 2, 5),
-            (i128::MIN, i128::MIN, 5),
-            (0, 0, 1),
-        ];
-        for (left, right, polls) in cases {
-            for deadline_at in 1..=polls + 1 {
-                let observed = Arc::new(AtomicUsize::new(0));
-                let cancel = crate::Cancel::observing({
-                    let observed = Arc::clone(&observed);
-                    move || {
-                        observed.fetch_add(1, Ordering::Relaxed);
-                    }
-                })
-                .with_deadline({
-                    let observed = Arc::clone(&observed);
-                    move || observed.load(Ordering::Relaxed) >= deadline_at
-                });
-                let mut traversal =
-                    crate::value_traversal::Traversal::<core::convert::Infallible>::new();
-                traversal.observe(&cancel);
-                let result = Integer::from(left)
-                    .compare_with_traversal(&Integer::from(right), &mut traversal);
-                if deadline_at <= polls {
-                    assert!(matches!(
-                        result,
-                        Err(crate::identity_copy::IdentityCopyError::Cancelled(
-                            crate::CancelCause::Deadline,
-                        )),
-                    ));
-                } else {
-                    assert_eq!(result, Ok(left.cmp(&right)));
-                }
-                assert_eq!(observed.load(Ordering::Relaxed), polls.min(deadline_at));
-            }
-        }
-    }
-
     use super::*;
 
     fn assert_small128(value: &Integer) {
@@ -2268,60 +2133,31 @@ mod tests {
 
     #[trace("FR-418-AC-2")]
     #[test]
-    fn canonical_copy_separates_twenty_physical_bytes_from_twenty_four_logical_bytes() {
-        struct CopyBudget {
-            initialized: usize,
-            physical: usize,
-            denied: bool,
+    fn owned_integer_copy_reserves_the_retained_limb_capacity() {
+        struct Owner {
+            bytes: usize,
+            limit: usize,
         }
-        impl crate::Reservation for CopyBudget {
+        impl crate::Reservation for Owner {
             fn reserve(&mut self, bytes: usize) -> Result<(), crate::ReservationDenied> {
-                assert_eq!(
-                    self.initialized, 5,
-                    "logical admission precedes native allocation"
-                );
-                self.physical += bytes;
+                if bytes > self.limit {
+                    return Err(crate::ReservationDenied);
+                }
+                self.bytes += bytes;
                 Ok(())
             }
-            fn initialize_integer(
-                &mut self,
-                previous: usize,
-                limbs: usize,
-            ) -> Result<(), crate::ReservationDenied> {
-                assert_eq!(previous, 0);
-                self.initialized += limbs;
-                if self.denied {
-                    Err(crate::ReservationDenied)
-                } else {
-                    Ok(())
-                }
-            }
         }
-        impl IntegerDecimalBudget for CopyBudget {}
         let source: Integer = "340282366920938463463374607431768211456".parse().unwrap();
-        let mut budget = CopyBudget {
-            initialized: 0,
-            physical: 0,
-            denied: false,
+        let mut owner = Owner {
+            bytes: 0,
+            limit: source.copy_footprint().bytes,
         };
-        assert_eq!(source.try_clone_with_budget(&mut budget).unwrap(), source);
-        assert_eq!(budget.physical, 20);
-        assert_eq!(budget.initialized.div_ceil(2) * 8, 24);
-        let mut denied = CopyBudget {
-            initialized: 0,
-            physical: 0,
-            denied: true,
-        };
-        let actual = allocation_counter::measure(|| {
-            assert_eq!(
-                source.try_clone_with_budget(&mut denied),
-                Err(crate::IntegerError::Denied)
-            );
-        });
-        assert_eq!(denied.physical, 0);
+        assert_eq!(source.try_clone_with_budget(&mut owner).unwrap(), source);
+        assert_eq!(owner.bytes, source.copy_footprint().bytes);
+        owner.limit = 0;
         assert_eq!(
-            actual.count_total, 0,
-            "no allocator call follows denied initialization"
+            source.try_clone_with_budget(&mut owner),
+            Err(IntegerError::Denied)
         );
     }
 
@@ -3003,312 +2839,6 @@ mod tests {
                 required: 13,
                 limit: 12
             })
-        );
-    }
-
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    enum DecimalDenial {
-        Storage,
-        Work,
-        Cancelled(crate::CancelCause),
-    }
-
-    struct DecimalAdmission {
-        storage: usize,
-        work: u64,
-        storage_limit: usize,
-        work_limit: u64,
-        requests: Vec<usize>,
-        denial: Option<DecimalDenial>,
-        cancel: crate::Cancel,
-        cancel_after_scratch: bool,
-    }
-
-    impl DecimalAdmission {
-        fn new(storage_limit: usize, work_limit: u64) -> Self {
-            Self {
-                storage: 0,
-                work: 0,
-                storage_limit,
-                work_limit,
-                requests: Vec::new(),
-                denial: None,
-                cancel: crate::Cancel::new(),
-                cancel_after_scratch: false,
-            }
-        }
-    }
-
-    impl crate::Reservation for DecimalAdmission {
-        fn reserve(&mut self, bytes: usize) -> Result<(), crate::ReservationDenied> {
-            self.requests.push(bytes);
-            let next = self.storage.checked_add(bytes);
-            match next.filter(|total| *total <= self.storage_limit) {
-                Some(total) => {
-                    self.storage = total;
-                    Ok(())
-                }
-                None => {
-                    self.denial = Some(DecimalDenial::Storage);
-                    Err(crate::ReservationDenied)
-                }
-            }
-        }
-        fn poll(&mut self) -> Result<(), crate::ReservationDenied> {
-            if self.cancel_after_scratch && self.storage != 0 {
-                self.cancel.cancel(crate::CancelCause::Deadline);
-            }
-            if self.cancel.poll() {
-                self.denial = self.cancel.tripped().map(DecimalDenial::Cancelled);
-                return Err(crate::ReservationDenied);
-            }
-            let next = self.work.checked_add(1);
-            match next.filter(|total| *total <= self.work_limit) {
-                Some(total) => {
-                    self.work = total;
-                    Ok(())
-                }
-                None => {
-                    self.denial = Some(DecimalDenial::Work);
-                    Err(crate::ReservationDenied)
-                }
-            }
-        }
-    }
-
-    impl IntegerDecimalBudget for DecimalAdmission {}
-
-    #[test]
-    #[trace("FR-390-AC-10", "FR-418-AC-9")]
-    fn budgeted_native_copy_failure_keeps_the_exact_allocator_request() {
-        let source = Integer::from_str("340282366920938463463374607431768211456")
-            .expect("valid multi-limb integer");
-        let source_value = source.to_string();
-        let requested = source.copy_footprint().bytes;
-        let mut budget = DecimalAdmission::new(requested, u64::MAX);
-
-        let result = source.try_clone_with_budget_using(&mut budget, |_| {
-            Err(IntegerCopyError::Allocation { requested })
-        });
-
-        assert_eq!(result, Err(crate::IntegerError::Allocation { requested }));
-        assert_eq!(budget.requests, [requested]);
-        assert_eq!(
-            budget.work, 1,
-            "the native allocation failed before any limb-copy poll"
-        );
-        assert_eq!(source.to_string(), source_value);
-    }
-
-    #[test]
-    #[trace("TC-945", "FR-390-AC-2", "FR-390-AC-3", "FR-390-AC-8")]
-    fn budgeted_decimal_preserves_literal_bytes_and_exact_bounds() {
-        for spelling in [
-            "0", "1", "-1", "170141183460469231731687303715884105727",
-            "-98765432109876543210987654321098765432109876543210987654321098765432109876543210987654321098765432109876543210",
-        ] {
-            let value = Integer::from_str(spelling).unwrap();
-            let mut control = DecimalAdmission::new(usize::MAX, u64::MAX);
-            assert_eq!(value.try_to_decimal_string_with_budget(spelling.len(), &mut control).unwrap(), spelling);
-            assert_eq!(value.try_to_decimal_string(spelling.len()).unwrap(), spelling);
-            let mut exact = DecimalAdmission::new(control.storage, control.work);
-            assert_eq!(value.try_to_decimal_string_with_budget(spelling.len(), &mut exact).unwrap(), spelling);
-            let mut bytes = DecimalAdmission::new(usize::MAX, u64::MAX);
-            assert_eq!(value.try_to_decimal_string_with_budget(spelling.len() - 1, &mut bytes), Err(IntegerDecimalBudgetError::Decimal(IntegerDecimalError::ByteLimit { required: spelling.len(), limit: spelling.len() - 1 })));
-            assert_eq!(bytes.denial, None);
-            assert_eq!(value.to_string(), spelling);
-        }
-    }
-
-    #[test]
-    #[trace("TC-945", "FR-390-AC-8", "FR-390-AC-9")]
-    fn budgeted_decimal_denies_each_actual_growth_and_work_without_losing_its_cause() {
-        let spelling = "98765432109876543210987654321098765432109876543210987654321098765432109876543210987654321098765432109876543210";
-        let value = Integer::from_str(spelling).unwrap();
-        let mut control = DecimalAdmission::new(usize::MAX, u64::MAX);
-        assert_eq!(
-            value
-                .try_to_decimal_string_with_budget(spelling.len(), &mut control)
-                .unwrap(),
-            spelling
-        );
-        assert!(control.requests.len() > 2);
-        assert_eq!(control.requests.last(), Some(&spelling.len()));
-        let mut prefix = 0;
-        for request in &control.requests {
-            let mut denied = DecimalAdmission::new(prefix, u64::MAX);
-            assert_eq!(
-                value.try_to_decimal_string_with_budget(spelling.len(), &mut denied),
-                Err(IntegerDecimalBudgetError::Denied)
-            );
-            assert_eq!(denied.denial, Some(DecimalDenial::Storage));
-            assert_eq!(denied.storage, prefix);
-            assert_eq!(denied.requests.last(), Some(request));
-            assert_eq!(value.to_string(), spelling);
-            prefix += request;
-        }
-        let mut one_short = DecimalAdmission::new(control.storage - 1, u64::MAX);
-        assert_eq!(
-            value.try_to_decimal_string_with_budget(spelling.len(), &mut one_short),
-            Err(IntegerDecimalBudgetError::Denied)
-        );
-        assert_eq!(one_short.denial, Some(DecimalDenial::Storage));
-        assert_eq!(one_short.requests.last(), Some(&spelling.len()));
-        for work_limit in [0, control.work - 1] {
-            let mut denied = DecimalAdmission::new(usize::MAX, work_limit);
-            assert_eq!(
-                value.try_to_decimal_string_with_budget(spelling.len(), &mut denied),
-                Err(IntegerDecimalBudgetError::Denied)
-            );
-            assert_eq!(denied.denial, Some(DecimalDenial::Work));
-            assert!(denied.work <= work_limit);
-            if work_limit == 0 {
-                assert_eq!(denied.storage, 0);
-                assert!(denied.requests.is_empty());
-            }
-        }
-    }
-
-    #[test]
-    #[trace("TC-945", "FR-390-AC-8", "FR-390-AC-9")]
-    fn decimal_reservations_charge_full_scratch_capacity_not_growth_increment() {
-        // 2^32 has two base-10^9 chunks. Their requested u32 capacities
-        // are one and two elements, followed by the ten-byte spelling.
-        let value = Integer::from(4_294_967_296_i64);
-        let mut exact = DecimalAdmission::new(4 + 8 + 10, u64::MAX);
-        assert_eq!(
-            value
-                .try_to_decimal_string_with_budget(10, &mut exact)
-                .unwrap(),
-            "4294967296"
-        );
-        assert_eq!(exact.requests, [4, 8, 10]);
-        assert_eq!(exact.storage, 22);
-
-        let mut scratch_short = DecimalAdmission::new(4 + 8 - 1, u64::MAX);
-        assert_eq!(
-            value.try_to_decimal_string_with_budget(10, &mut scratch_short),
-            Err(IntegerDecimalBudgetError::Denied)
-        );
-        assert_eq!(scratch_short.requests, [4, 8]);
-        assert_eq!(scratch_short.storage, 4);
-        assert_eq!(scratch_short.denial, Some(DecimalDenial::Storage));
-
-        let mut output_short = DecimalAdmission::new(4 + 8 + 10 - 1, u64::MAX);
-        assert_eq!(
-            value.try_to_decimal_string_with_budget(10, &mut output_short),
-            Err(IntegerDecimalBudgetError::Denied)
-        );
-        assert_eq!(output_short.requests, [4, 8, 10]);
-        assert_eq!(output_short.storage, 12);
-        assert_eq!(output_short.denial, Some(DecimalDenial::Storage));
-    }
-
-    #[test]
-    #[trace("TC-945", "FR-390-AC-9")]
-    fn decimal_scratch_denial_precedes_growth_and_cancellation_interrupts_conversion() {
-        let mut chunks = Vec::new();
-        let mut denied = DecimalAdmission::new(0, u64::MAX);
-        assert_eq!(
-            append_binary_limb(&mut chunks, u32::MAX, &mut BudgetedDecimal(&mut denied)),
-            Err(IntegerDecimalBudgetError::Denied)
-        );
-        assert!(chunks.is_empty());
-        assert_eq!(chunks.capacity(), 0, "denied storage must not grow scratch");
-
-        let mut output = String::new();
-        let mut denied = DecimalAdmission::new(0, u64::MAX);
-        assert_eq!(
-            reserve_decimal_output(&mut output, 1, &mut BudgetedDecimal(&mut denied)),
-            Err(IntegerDecimalBudgetError::Denied)
-        );
-        assert!(output.is_empty());
-        assert_eq!(output.capacity(), 0, "denied storage must not grow output");
-
-        let spelling = "98765432109876543210987654321098765432109876543210987654321098765432109876543210987654321098765432109876543210";
-        let value = Integer::from_str(spelling).unwrap();
-        let mut cancelled = DecimalAdmission::new(usize::MAX, u64::MAX);
-        cancelled.cancel_after_scratch = true;
-        assert_eq!(
-            value.try_to_decimal_string_with_budget(spelling.len(), &mut cancelled),
-            Err(IntegerDecimalBudgetError::Denied)
-        );
-        assert!(
-            cancelled.storage > 0,
-            "conversion must have admitted real scratch before cancellation"
-        );
-        assert_eq!(
-            cancelled.denial,
-            Some(DecimalDenial::Cancelled(crate::CancelCause::Deadline))
-        );
-        let mut control = DecimalAdmission::new(usize::MAX, u64::MAX);
-        assert_eq!(
-            value
-                .try_to_decimal_string_with_budget(spelling.len(), &mut control)
-                .unwrap(),
-            spelling
-        );
-        assert!(control.work > cancelled.work);
-        assert_eq!(value.to_string(), spelling);
-    }
-
-    #[test]
-    #[trace("TC-945", "FR-390-AC-8", "FR-390-AC-9")]
-    fn large_decimal_tiny_caps_stop_at_admission_without_materializing_source_cache() {
-        let spelling = "9".repeat(4096);
-        let value = Integer::from_str(&spelling).unwrap();
-        let mut storage = DecimalAdmission::new(0, u64::MAX);
-        assert_eq!(
-            value.try_to_decimal_string_with_budget(1, &mut storage),
-            Err(IntegerDecimalBudgetError::Denied)
-        );
-        assert_eq!(storage.denial, Some(DecimalDenial::Storage));
-        assert_eq!(storage.storage, 0);
-        assert_eq!(storage.requests.len(), 1);
-        let mut work = DecimalAdmission::new(usize::MAX, 0);
-        assert_eq!(
-            value.try_to_decimal_string_with_budget(1, &mut work),
-            Err(IntegerDecimalBudgetError::Denied)
-        );
-        assert_eq!(work.denial, Some(DecimalDenial::Work));
-        assert!(work.requests.is_empty());
-        let mut cancelled = DecimalAdmission::new(usize::MAX, u64::MAX);
-        cancelled.cancel.cancel(crate::CancelCause::Requested);
-        assert_eq!(
-            value.try_to_decimal_string_with_budget(1, &mut cancelled),
-            Err(IntegerDecimalBudgetError::Denied)
-        );
-        assert_eq!(
-            cancelled.denial,
-            Some(DecimalDenial::Cancelled(crate::CancelCause::Requested))
-        );
-        assert!(cancelled.requests.is_empty());
-        let mut bytes = DecimalAdmission::new(usize::MAX, u64::MAX);
-        assert_eq!(
-            value.try_to_decimal_string_with_budget(1, &mut bytes),
-            Err(IntegerDecimalBudgetError::Decimal(
-                IntegerDecimalError::ByteLimit {
-                    required: spelling.len(),
-                    limit: 1
-                }
-            ))
-        );
-        assert_eq!(bytes.denial, None);
-        assert_ne!(bytes.requests.last(), Some(&spelling.len()));
-        if let IntegerRepr::LargeDigits { cache, .. } = &value.0 {
-            assert!(
-                cache.get().is_none(),
-                "bounded refusal must leave the lazy image untouched"
-            );
-        } else {
-            panic!("large fixture must use owned limbs");
-        }
-        let mut control = DecimalAdmission::new(usize::MAX, u64::MAX);
-        assert_eq!(
-            value
-                .try_to_decimal_string_with_budget(spelling.len(), &mut control)
-                .unwrap(),
-            spelling
         );
     }
 }

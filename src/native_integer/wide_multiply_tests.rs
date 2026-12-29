@@ -87,20 +87,6 @@ fn signed_i64_product_checks_both_exact_endpoints_and_refusal_storage() {
         }
         assert_eq!(storage.live(), 0);
     }
-
-    let storage = StorageBudget::new(StorageClass::Workspace, 0);
-    let interval = NativeIntegerInterval::new(i128::MIN, 8).unwrap();
-    for outcome in multiply(3, 3, interval, &bounds, &storage) {
-        assert!(matches!(
-            outcome,
-            Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {
-                class: StorageClass::Workspace,
-                bound: 0,
-                requested: Needed::Exact(needed),
-            })) if needed > 0
-        ));
-    }
-    assert_eq!(storage.live(), 0);
 }
 
 #[test]

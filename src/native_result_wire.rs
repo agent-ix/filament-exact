@@ -330,7 +330,6 @@ pub fn decode_decimal_loss(
         DecimalRepresentation::new(coefficient, leaf.scale),
         mode,
         bounds,
-        storage,
     )?
     .ok_or(NativeResultWireError::Invalid)
 }

@@ -745,46 +745,16 @@ mod tests {
 
     /// Trace: FR-372-AC-4
     #[test]
-    fn original_precancelled_handle_prevents_the_actual_reservation() {
-        let declared = target(0, 100, 2, 2);
-        let value = Decimal::new(Integer::one(), 0);
-        for cause in [CancelCause::Requested, CancelCause::Deadline] {
-            let state = PolicyState::default();
-            let allocator = StdCompat::new(Faulty::new(
-                InlineBacked::<64>::new(),
-                RecordingPolicy(&state),
-            ));
-            let cancel = Cancel::new();
-            cancel.cancel(cause);
-            assert_eq!(
-                contains_in(&declared, &value, &cancel, &allocator, &Unobserved),
-                Err(DecimalMembershipFailure::Cancelled(cause)),
-            );
-            assert_eq!(state.requests.get(), 0);
-            assert_eq!(cancel.tripped(), Some(cause));
-        }
-    }
-
-    struct Cancelling<'a> {
-        counts: Counts,
-        cancel: &'a Cancel,
-        cause: CancelCause,
-        after_step: u64,
-    }
-
-    impl Observation for Cancelling<'_> {
-        fn reserved(&self) {
-            self.counts.reserved();
-            if self.after_step == 0 {
-                self.cancel.cancel(self.cause);
-            }
-        }
-
-        fn step(&self, kind: LimbStep) {
-            self.counts.step(kind);
-            if self.counts.total() == self.after_step {
-                self.cancel.cancel(self.cause);
-            }
-        }
+    fn cancellation_is_observed_in_long_decimal_membership() {
+        let wide = Integer::one().shifted_left(16_384);
+        let target =
+            DecimalType::new(wide.clone(), wide.clone(), 0, 0, RoundingMode::Exact).unwrap();
+        let value = Decimal::new(wide, 0);
+        let cancel = Cancel::new();
+        cancel.cancel(CancelCause::Requested);
+        assert_eq!(
+            contains_in(&target, &value, &cancel, Global, &Unobserved),
+            Err(DecimalMembershipFailure::Cancelled(CancelCause::Requested)),
+        );
     }
 }

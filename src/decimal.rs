@@ -862,7 +862,6 @@ impl DecimalLoss {
         rounded: DecimalRepresentation,
         mode: RoundingMode,
         bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
     ) -> Result<Option<Self>, crate::Stop> {
         if mode == RoundingMode::Exact
             || cofactor.is_zero()
@@ -873,7 +872,7 @@ impl DecimalLoss {
             return Ok(None);
         }
         let divisible_by_five = |integer: &Integer| {
-            crate::value_traversal::bounded(bounds, storage, |traversal| {
+            crate::value_traversal::scalar(bounds, |traversal| {
                 crate::operation_result::split((|| {
                     let (_, count) = integer.split_factor_prime_with_traversal(5, 1, traversal)?;
                     Ok(count != 0)
@@ -883,9 +882,8 @@ impl DecimalLoss {
         if divisible_by_five(&cofactor)? || (fives != 0 && divisible_by_five(&numerator)?) {
             return Ok(None);
         }
-        let mut reservation = crate::reservation::BoundedReservation::new(bounds, storage);
         let reduced = Rational::reduce_parts(&numerator, &cofactor, Some(bounds.cancel()));
-        let reduced = reservation.finish_rational(reduced)?;
+        let reduced = crate::rational::finish_reduction(reduced)?;
         if reduced.denominator() != &cofactor || reduced.numerator() != &numerator {
             return Ok(None);
         }

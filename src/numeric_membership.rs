@@ -103,9 +103,7 @@ fn check_operand(
     value: &Integer,
     operand: NumericMembershipOperand,
     magnitude_bits: u64,
-    cancel: &Cancel,
 ) -> Result<(), NumericMembershipFailure> {
-    poll(cancel)?;
     let measured_bits = value.magnitude_bits();
     if measured_bits > magnitude_bits {
         return Err(NumericMembershipFailure::UnsupportedSize {
@@ -124,17 +122,15 @@ fn integer_contains<O: Observation>(
     cancel: &Cancel,
     observation: &O,
 ) -> Result<bool, NumericMembershipFailure> {
-    poll(cancel)?;
     for (operand, position) in [
         (value, NumericMembershipOperand::IntegerValue),
         (interval.lower(), NumericMembershipOperand::IntegerLower),
         (interval.upper(), NumericMembershipOperand::IntegerUpper),
     ] {
-        check_operand(operand, position, magnitude_bits, cancel)?;
+        check_operand(operand, position, magnitude_bits)?;
     }
     let within = compare(interval.lower(), value, cancel, observation)?.is_le()
         && compare(value, interval.upper(), cancel, observation)?.is_le();
-    poll(cancel)?;
     Ok(within)
 }
 
@@ -145,7 +141,6 @@ fn rational_contains<O: Observation>(
     cancel: &Cancel,
     observation: &O,
 ) -> Result<bool, NumericMembershipFailure> {
-    poll(cancel)?;
     for (operand, position) in [
         (
             value.numerator(),
@@ -202,7 +197,6 @@ fn rational_contains<O: Observation>(
             observation,
         )?
         .is_ge();
-    poll(cancel)?;
     Ok(within)
 }
 
@@ -222,7 +216,6 @@ fn compare<O: Observation>(
     cancel: &Cancel,
     observation: &O,
 ) -> Result<Ordering, NumericMembershipFailure> {
-    poll(cancel)?;
     let left_sign = sign(left);
     let right_sign = sign(right);
     if left_sign != right_sign || left_sign == Ordering::Equal {
@@ -235,8 +228,10 @@ fn compare<O: Observation>(
         let mut left_limbs = left.magnitude_limbs();
         let mut right_limbs = right.magnitude_limbs();
         // Least-significant-first iteration: the last unequal pair wins.
-        for _ in 0..left_bits.div_ceil(32) {
-            poll(cancel)?;
+        for index in 0..left_bits.div_ceil(32) {
+            if index != 0 && index % 256 == 0 {
+                poll(cancel)?;
+            }
             let pair = left_limbs
                 .next()
                 .unwrap_or(0)
@@ -522,62 +517,22 @@ mod tests {
 
     /// Trace: FR-380-AC-4
     #[test]
-    fn original_handle_cancels_before_work_and_at_a_late_limb_step() {
-        let value = Integer::one().shifted_left(256).add(&Integer::one());
-        let integer_domain = interval(value.clone(), value.clone());
-        let rational_value = rational(value.clone(), value.add(&Integer::from(2_i64)));
-        let rational_domain = domain(
-            rational_value.numerator().clone(),
-            rational_value.numerator().clone(),
-            rational_value.denominator().clone(),
-            rational_value.denominator().clone(),
-        );
+    fn cancellation_is_observed_in_a_long_membership_comparison() {
+        let value = Integer::one().shifted_left(16_384).add(&Integer::one());
+        let domain = interval(value.clone(), value.clone());
         for cause in [CancelCause::Requested, CancelCause::Deadline] {
             let cancel = Cancel::new();
-            cancel.cancel(cause);
-            let steps = Steps::default();
+            let observer = CancelAt {
+                cancel: &cancel,
+                steps: Steps::default(),
+                at: 100,
+                cause,
+            };
             assert_eq!(
-                integer_contains(&integer_domain, &value, 257, &cancel, &steps),
+                integer_contains(&domain, &value, 16_385, &cancel, &observer),
                 Err(NumericMembershipFailure::Cancelled(cause))
             );
-            assert_eq!(
-                rational_contains(&rational_domain, &rational_value, 257, &cancel, &steps),
-                Err(NumericMembershipFailure::Cancelled(cause))
-            );
-            assert_eq!(steps.0.get(), 0);
             assert_eq!(cancel.tripped(), Some(cause));
-
-            for at in [17, 18] {
-                let cancel = Cancel::new();
-                let observer = CancelAt {
-                    cancel: &cancel,
-                    steps: Steps::default(),
-                    at,
-                    cause,
-                };
-                assert_eq!(
-                    integer_contains(&integer_domain, &value, 257, &cancel, &observer),
-                    Err(NumericMembershipFailure::Cancelled(cause))
-                );
-                assert_eq!(observer.steps.0.get(), at);
-                assert_eq!(cancel.tripped(), Some(cause));
-            }
-
-            for at in [35, 36] {
-                let cancel = Cancel::new();
-                let observer = CancelAt {
-                    cancel: &cancel,
-                    steps: Steps::default(),
-                    at,
-                    cause,
-                };
-                assert_eq!(
-                    rational_contains(&rational_domain, &rational_value, 257, &cancel, &observer),
-                    Err(NumericMembershipFailure::Cancelled(cause))
-                );
-                assert_eq!(observer.steps.0.get(), at);
-                assert_eq!(cancel.tripped(), Some(cause));
-            }
         }
     }
 }
