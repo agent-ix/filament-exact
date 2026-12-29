@@ -1570,8 +1570,13 @@ fn quantity_arithmetic_bounds_and_polls_unit_identity_before_computing() {
     let bounds = bounded(limits());
     let make_unit = |offset: u8| {
         crate::UnitId::from_compound_terms(
-            (0..40)
-                .map(|index| (crate::NodeKey::fixture(index + offset), Integer::one()))
+            (0..600)
+                .map(|index| {
+                    (
+                        crate::NodeKey::fixture((index as u8).wrapping_add(offset)),
+                        Integer::one(),
+                    )
+                })
                 .collect(),
             &bounds,
             &owner,
@@ -1628,7 +1633,7 @@ fn quantity_arithmetic_bounds_and_polls_unit_identity_before_computing() {
     ));
     assert_eq!(workspace.live(), 0);
     let tight = bounded(ValueLimits {
-        unit_edges: 39,
+        unit_edges: 599,
         ..limits()
     });
     assert!(matches!(
@@ -1643,7 +1648,7 @@ fn quantity_arithmetic_bounds_and_polls_unit_identity_before_computing() {
     let observed = slot.clone();
     let count = AtomicUsize::new(0);
     let cancel = Cancel::observing(move || {
-        if count.fetch_add(1, Ordering::Relaxed) == 100 {
+        if count.fetch_add(1, Ordering::Relaxed) == 0 {
             observed.get().unwrap().cancel(CancelCause::Requested);
         }
     });
@@ -1758,8 +1763,7 @@ fn native_refusal_targets_and_readout_are_bounded() {
     let carrier = CarriedQuantityType::new(
         crate::UnitId::Declared(crate::NodeKey::fixture(1)),
         QuantityCarrier::Integer {
-            domain: crate::IntegerInterval::construct(integer(0), integer(10), &bounds, &owner)
-                .unwrap(),
+            domain: crate::IntegerInterval::construct(integer(0), integer(10), &bounds).unwrap(),
             rounding: RoundingMode::Exact,
         },
     );

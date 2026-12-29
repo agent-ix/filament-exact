@@ -515,9 +515,8 @@ impl<'a> CompareCursor<'a> {
     #[implements("FR-418-AC-2")]
     fn next_part<E>(
         &mut self,
-        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+        _traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Option<(ComparePart<'a>, Option<&'a NodeKey>)>, crate::OperationError<E>> {
-        traversal.poll()?;
         if let Some(child) = self.pending_child.take() {
             if self.frames.is_full() {
                 return Ok(None);
@@ -530,7 +529,6 @@ impl<'a> CompareCursor<'a> {
         }
 
         loop {
-            traversal.poll()?;
             let Some(frame) = self.frames.last_mut() else {
                 return Ok(Some((ComparePart::Done, None)));
             };
@@ -585,7 +583,10 @@ fn compare_streaming_with_traversal<E>(
 ) -> Result<Option<Ordering>, crate::OperationError<E>> {
     let mut a = CompareCursor::new(left);
     let mut b = CompareCursor::new(right);
+    let mut index = 0_usize;
     loop {
+        traversal.checkpoint(index)?;
+        index = index.wrapping_add(1);
         let Some((left_part, left_child)) = a.next_part(traversal)? else {
             return Ok(None);
         };
@@ -611,15 +612,17 @@ fn compare_part_at<'a, E>(
     mut index: usize,
     traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<ComparePart<'a>, crate::OperationError<E>> {
+    let mut depth = 0_usize;
     loop {
-        traversal.poll()?;
+        traversal.checkpoint(depth)?;
+        depth = depth.wrapping_add(1);
         if index == 0 {
             return Ok(ComparePart::Package(&node.inner.package));
         }
         index -= 1;
         let mut descended = false;
-        for segment in &node.inner.path {
-            traversal.poll()?;
+        for (position, segment) in node.inner.path.iter().enumerate() {
+            traversal.checkpoint(position)?;
             match segment {
                 FlatSegment::Text(text) => {
                     if index == 0 {
@@ -673,7 +676,7 @@ fn largest_matching_child_with_traversal<'a, E>(
     for (index, (left_segment, right_segment)) in
         left.inner.path.iter().zip(&right.inner.path).enumerate()
     {
-        traversal.poll()?;
+        traversal.checkpoint(index)?;
         if let (FlatSegment::Node(left_child), FlatSegment::Node(right_child)) =
             (left_segment, right_segment)
         {
@@ -695,12 +698,12 @@ fn compare_indexed_with_traversal<E>(
     right: &NodeKey,
     traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Ordering, crate::OperationError<E>> {
-    traversal.poll()?;
     if Arc::ptr_eq(&left.inner, &right.inner) {
         return Ok(Ordering::Equal);
     }
     let mut index = 0usize;
     loop {
+        traversal.checkpoint(index)?;
         let a = compare_part_at(left, index, traversal)?;
         let b = compare_part_at(right, index, traversal)?;
         let order = compare_parts(&a, &b, traversal)?;
@@ -720,7 +723,6 @@ fn compare_parts<E>(
     b: &ComparePart<'_>,
     traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Ordering, crate::OperationError<E>> {
-    traversal.poll()?;
     match (a, b) {
         (ComparePart::Package(a), ComparePart::Package(b))
         | (ComparePart::Text(a), ComparePart::Text(b)) => {
@@ -750,9 +752,8 @@ fn path_segments_order<E>(
     right: &[FlatSegment],
     traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Ordering, crate::OperationError<E>> {
-    traversal.poll()?;
-    for (left_segment, right_segment) in left.iter().zip(right) {
-        traversal.poll()?;
+    for (index, (left_segment, right_segment)) in left.iter().zip(right).enumerate() {
+        traversal.checkpoint(index)?;
         let order = match (left_segment, right_segment) {
             (FlatSegment::Text(a), FlatSegment::Text(b)) => {
                 traversal.bytes(a.as_bytes(), b.as_bytes())?
@@ -1061,7 +1062,6 @@ fn compare_structural_descent_with_traversal<E>(
     use_equal_cache: bool,
     traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Ordering, crate::OperationError<E>> {
-    traversal.poll()?;
     if Arc::ptr_eq(&self_key.inner, &other.inner) {
         return Ok(Ordering::Equal);
     }
@@ -1071,8 +1071,10 @@ fn compare_structural_descent_with_traversal<E>(
     let mut left = self_key;
     let mut right = other;
     let mut deferred_order = Ordering::Equal;
+    let mut depth = 0_usize;
     loop {
-        traversal.poll()?;
+        traversal.checkpoint(depth)?;
+        depth = depth.wrapping_add(1);
         if use_equal_cache && left.inner.is_cached_equal(&right.inner) {
             return Ok(deferred_order);
         }

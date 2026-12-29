@@ -95,14 +95,12 @@ fn domain_over(
     let big = bounds(64, 64);
     let roomy = storage(ROOMY);
     let interval = |lower: i64, upper: i64| {
-        IntegerInterval::construct(Integer::from(lower), Integer::from(upper), &big, &roomy)
-            .unwrap()
+        IntegerInterval::construct(Integer::from(lower), Integer::from(upper), &big).unwrap()
     };
     RationalDomain::construct(
         interval(numerator_lower, numerator_upper),
         interval(denominator_lower, denominator_upper),
         &big,
-        &roomy,
     )
     .unwrap()
 }
@@ -136,8 +134,7 @@ fn result_of_admits_the_exact_product_width_and_refuses_one_over() {
         &IntegerInterval::construct(
             Integer::from(1_i64),
             Integer::from(40_000_i64),
-            &bounds(64, 64),
-            &storage(ROOMY)
+            &bounds(64, 64)
         )
         .unwrap()
     );

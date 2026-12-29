@@ -54,13 +54,11 @@ fn malformed_number_stop_requires_the_scanner_index() {
 #[trace("FSL-FR-1059-AC-3")]
 fn native_stop_retains_details_absent_from_the_portable_record() {
     let (bounds, storage) = resources();
-    let interval =
-        IntegerInterval::construct((-17_i64).into(), 21_i64.into(), &bounds, &storage).unwrap();
+    let interval = IntegerInterval::construct((-17_i64).into(), 21_i64.into(), &bounds).unwrap();
     let target = InexactTarget::integer(&interval, &bounds, &storage).unwrap();
-    let denominator =
-        IntegerInterval::construct(2_i64.into(), 9_i64.into(), &bounds, &storage).unwrap();
+    let denominator = IntegerInterval::construct(2_i64.into(), 9_i64.into(), &bounds).unwrap();
     let rational_target =
-        crate::RationalDomain::construct(interval.clone(), denominator, &bounds, &storage).unwrap();
+        crate::RationalDomain::construct(interval.clone(), denominator, &bounds).unwrap();
     let field = MemberId::construct(
         MemberOwner::Node(NodeKey::fixture(1)),
         "amount".into(),

@@ -362,12 +362,7 @@ impl IntervalWire {
     fn read(self, wire: Resources<'_>) -> Result<IntegerInterval> {
         let lower = wire.read_integer(&self.lower)?;
         let upper = wire.read_integer(&self.upper)?;
-        Ok(IntegerInterval::construct(
-            lower,
-            upper,
-            wire.bounds,
-            wire.storage,
-        )?)
+        Ok(IntegerInterval::construct(lower, upper, wire.bounds)?)
     }
 }
 
@@ -426,7 +421,6 @@ impl RationalDomainWire {
             self.numerator.read(wire)?,
             self.denominator.read(wire)?,
             wire.bounds,
-            wire.storage,
         )?)
     }
 }

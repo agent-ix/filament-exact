@@ -59,7 +59,11 @@ impl QuantityResultInterval {
                     self.min().max_part_bits().max(self.max().max_part_bits()),
                 )?;
                 self.unit().admit_bounds(bounds)?;
-                Ok(self.copy_with_traversal(context)?)
+                Ok(Self {
+                    unit: context.copy_unit(&self.unit)?,
+                    min: context.copy_rational_for_owner(&self.min)?,
+                    max: context.copy_rational_for_owner(&self.max)?,
+                })
             })())
         })
     }
@@ -86,7 +90,7 @@ impl QuantityResultInterval {
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
         Ok(Self {
-            unit: traversal.copy_unit(&self.unit)?,
+            unit: self.unit.clone(),
             min: traversal.copy_rational(&self.min)?,
             max: traversal.copy_rational(&self.max)?,
         })
@@ -702,6 +706,70 @@ mod tests {
 
     fn unit(byte: u8) -> UnitId {
         UnitId::declared(crate::node::NodeKey::fixture(byte))
+    }
+
+    #[trace("FR-418-AC-9", "FR-421-AC-1")]
+    #[test]
+    fn inline_refusals_preserve_their_domains_without_entry_polls() {
+        let bounds = Bounds::new(
+            *generous_meter().limits(),
+            crate::Cancel::observing(|| panic!("inline refusal polled cancellation")),
+        );
+        let one = Integer::one();
+        let interval = IntegerInterval::construct(Integer::zero(), one.clone(), &bounds).unwrap();
+        let denominator = IntegerInterval::construct(one.clone(), one.clone(), &bounds).unwrap();
+        let domain = RationalDomain::construct(interval, denominator, &bounds).unwrap();
+        let value = Rational::from_integer(one);
+        let sum = evaluate_rational_arithmetic(
+            RationalArithmetic::Add(&value, &value),
+            Some(&domain),
+            &bounds,
+        );
+        assert!(matches!(
+            sum, Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::RationalOutOfDomain { target }
+            ))) if *target == domain
+        ));
+
+        // Use separately constructed identities to exercise comparison of
+        // their components as well as copying the refusal metadata.
+        let interval =
+            QuantityResultInterval::new(unit(1), Rational::from_integer(Integer::zero()), value);
+        let outside = Quantity::new(Rational::from_integer(Integer::from(2_i64)), unit(1));
+        assert!(matches!(
+            admit_quantity_result(outside, &interval, &bounds).unwrap(),
+            Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::BoundedQuantityOutOfDomain { target }
+            ))) if *target == interval
+        ));
+    }
+
+    #[trace("FR-418-AC-9", "FR-419-AC-1")]
+    #[test]
+    fn retained_quantity_interval_copies_keep_endpoint_leases() {
+        use crate::{PhysicalStop, StorageBudget, StorageClass};
+
+        let bounds = generous_meter();
+        let wide = Integer::one().shifted_left(192);
+        let wider = wide.add(&Integer::one());
+        let bytes = (wide.copy_footprint().bytes + wider.copy_footprint().bytes) as u64;
+        let interval = QuantityResultInterval::new(
+            unit(1),
+            Rational::from_integer(wide),
+            Rational::from_integer(wider),
+        );
+        let empty = StorageBudget::new(StorageClass::Retained, 0);
+        assert!(matches!(
+            interval.checked_copy(&bounds, &empty),
+            Err(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+        ));
+        assert_eq!(empty.live(), 0);
+        let owner = StorageBudget::new(StorageClass::Retained, bytes);
+        let copy = interval.checked_copy(&bounds, &owner).unwrap();
+        assert_eq!(copy, interval);
+        assert_eq!(owner.live(), bytes);
+        drop(copy);
+        assert_eq!(owner.live(), 0);
     }
 
     /// The bounded target admits exact endpoints and retains its typed

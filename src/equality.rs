@@ -130,10 +130,8 @@ pub fn planned_equality(
     storage: &crate::StorageBudget,
 ) -> Outcome<bool> {
     if let (Some(left_decimal), Some(right_decimal)) = (left.as_decimal(), right.as_decimal()) {
-        let mut traversal = crate::value_traversal::owned_traversal(bounds, storage);
+        let mut traversal = crate::value_traversal::scalar_traversal(bounds);
         let decision = planned_decimal_equality_with_traversal(
-            left,
-            right,
             left_decimal,
             right_decimal,
             bounds,
@@ -161,6 +159,9 @@ fn planned_equality_other(
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Outcome<bool> {
+    if let Some(outcome) = scalar_equality(left, right, bounds) {
+        return outcome;
+    }
     crate::value_traversal::bounded(bounds, storage, |traversal| {
         crate::operation_result::finish(planned_equality_with_traversal(
             left, right, bounds, traversal,
@@ -169,13 +170,10 @@ fn planned_equality_other(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
-    requires left.decimal_view() == Some(*left_decimal), right.decimal_view() == Some(*right_decimal),
     ensures result matches Ok(equal) ==> left_decimal.coefficient_equality_agrees(right_decimal, equal),
         result matches Err(Failure::Semantic(stop)) ==> stop is Cancelled || stop is ValueLimit,
 ))]
 fn planned_decimal_equality_with_traversal<E>(
-    left: &Value,
-    right: &Value,
     left_decimal: &crate::Decimal,
     right_decimal: &crate::Decimal,
     bounds: &Bounds,
@@ -183,21 +181,79 @@ fn planned_decimal_equality_with_traversal<E>(
 ) -> Result<bool, Failure<E>> {
     use crate::operation_result::preserve_access_error;
 
-    admit_operands_with_traversal(left, right, bounds, traversal)?;
-    let mut charged =
-        charge_pair_with_traversal(left, right, LeafRelation::Ordinary, Some(bounds), traversal)?;
-    preserve_access_error(traversal.poll())?;
-    let _root = charged.pending.pop();
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(_root == Some(Pair::Values(left, right, LeafRelation::Ordinary)));
-        assert(charged.pending.entries_view().len() == 0);
+    bounds.check(LimitKind::ValueOccurrences, 1)?;
+    for decimal in [left_decimal, right_decimal] {
+        let coefficient = decimal.representation().coefficient();
+        let digits = preserve_access_error(coefficient.decimal_digits_with_traversal(traversal))?;
+        bounds.check(LimitKind::IntegerBits, coefficient.magnitude_bits())?;
+        bounds.check(LimitKind::DecimalDigits, digits)?;
     }
-    preserve_access_error(traversal.poll())?;
     let equal = preserve_access_error(
         left_decimal.numerically_equal_with_traversal(right_decimal, traversal),
     )?;
     Ok(fold_equal(true, equal))
+}
+
+/// Decide a scalar root directly. Only aggregate traversal needs a pair worklist.
+#[implements("FR-418-AC-1", "FR-418-AC-9")]
+fn scalar_equality(left: &Value, right: &Value, bounds: &Bounds) -> Option<Outcome<bool>> {
+    let mut traversal = crate::value_traversal::scalar_traversal(bounds);
+    let admitted = || bounds.check(LimitKind::ValueOccurrences, 1);
+    let result = match (left, right) {
+        (Value::Integer(left), Value::Integer(right)) => (|| {
+            admitted()?;
+            bounds.check(LimitKind::IntegerBits, left.magnitude_bits())?;
+            bounds.check(LimitKind::IntegerBits, right.magnitude_bits())?;
+            Ok(integer_equal(left, right, &mut traversal)?)
+        })(),
+        (Value::Rational(left), Value::Rational(right)) => (|| {
+            admitted()?;
+            bounds.check(LimitKind::IntegerBits, left.max_part_bits())?;
+            bounds.check(LimitKind::IntegerBits, right.max_part_bits())?;
+            Ok(left.equal_with_traversal(right, &mut traversal)?)
+        })(),
+        (Value::Quantity(left), Value::Quantity(right)) => (|| {
+            admitted()?;
+            for quantity in [left, right] {
+                let mut bits = quantity.magnitude().max_part_bits();
+                let terms = quantity.unit().compound_terms().unwrap_or_default();
+                for (index, (_, exponent)) in terms.iter().enumerate() {
+                    traversal.checkpoint(index)?;
+                    bits = bits.max(exponent.magnitude_bits());
+                }
+                bounds.check(LimitKind::IntegerBits, bits)?;
+                bounds.check(LimitKind::UnitEdges, crate::length_amount(terms.len()))?;
+            }
+            if !left
+                .unit()
+                .equal_with_traversal(right.unit(), &mut traversal)?
+            {
+                return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                    Refusal::CheckedInvariant {
+                        cause: CheckedInvariantCause::ValueKindMismatch,
+                    },
+                ))
+                .into());
+            }
+            Ok(left
+                .magnitude()
+                .equal_with_traversal(right.magnitude(), &mut traversal)?)
+        })(),
+        (Value::Float(left), Value::Float(right)) if left.width() == right.width() => (|| {
+            admitted()?;
+            bounds.check(LimitKind::IntegerBits, u64::from(left.width().bits()))?;
+            Ok(left.numeric_equal(*right))
+        })(),
+        (Value::Boolean(left), Value::Boolean(right)) => {
+            return Some(crate::evaluate_native_boolean_equality(
+                *left, *right, bounds,
+            ))
+        }
+        _ => return None,
+    };
+    Some(crate::operation_result::finish_bounded_outcome(
+        crate::operation_result::finish(result),
+    ))
 }
 
 #[cfg(test)]
@@ -1495,83 +1551,63 @@ mod tests {
         assert!(plan);
     }
 
-    #[trace("FR-418-AC-2", "FR-418-AC-15", "FR-418-AC-22")]
+    #[trace("FR-397-AC-3", "FR-397-AC-5", "FR-418-AC-9", "FR-421-AC-1")]
     #[test]
-    fn decimal_root_equality_keeps_payload_and_pair_leases_through_the_leaf() {
-        use crate::{
-            Cancel, CancelCause, Decimal, Needed, PhysicalStop, StorageBudget, StorageClass,
-        };
-        use core::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::{Arc, Mutex, OnceLock};
-
-        let left = Value::Decimal(Decimal::new(Integer::one(), 0));
-        let right = Value::Decimal(Decimal::new(Integer::from(10_i64), 1));
-        // Inline operands retain no heap payload beyond the Value itself.
-        // A first push requests the current worklist minimum of four pairs.
-        let payload = 2 * core::mem::size_of::<Value>() as u64;
-        let total = payload + 4 * core::mem::size_of::<Pair<'_>>() as u64;
-        let owner = StorageBudget::new(StorageClass::Workspace, total);
-        let live_at_poll = Arc::new(Mutex::new(Vec::new()));
-        let cancel = Cancel::observing({
-            let owner = owner.clone();
-            let live_at_poll = Arc::clone(&live_at_poll);
-            move || live_at_poll.lock().unwrap().push(owner.live())
-        });
+    fn inline_scalar_equality_uses_bounds_without_workspace_or_entry_polls() {
+        use crate::{Cancel, CancelCause, Decimal, Rational, StorageBudget, StorageClass};
+        let cancel = Cancel::observing(|| panic!("inline scalar equality polled"));
+        cancel.cancel(CancelCause::Requested);
         let bounds = Bounds::new(generous_limits(), cancel);
-        assert_eq!(
-            planned_equality(&left, &right, &bounds, &owner),
-            Outcome::Completed(true)
-        );
-        assert_eq!(owner.live(), 0);
-        let trace = live_at_poll.lock().unwrap();
-        assert!(trace.contains(&(payload / 2)));
-        // Four polls in the charged push, two around the pop, one in
-        // Decimal equality, and the entry and one limb of Integer comparison
-        // all retain both payloads and the root worklist.
-        let charged = trace.iter().position(|&live| live == total).unwrap();
-        assert_eq!(&trace[charged..], &[total; 9]);
-
-        let tight = StorageBudget::new(StorageClass::Workspace, total - 1);
-        assert_eq!(
-            planned_equality(&left, &right, &generous_meter(), &tight),
-            Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {
-                class: StorageClass::Workspace,
-                bound: total - 1,
-                requested: Needed::Exact(total),
-            }))
-        );
-        assert_eq!(tight.live(), 0);
-
-        for cancel_at in [8, 9] {
-            let owner = StorageBudget::new(StorageClass::Workspace, total);
-            let handle = Arc::new(OnceLock::<Cancel>::new());
-            let cancel = Cancel::observing({
-                let owner = owner.clone();
-                let handle = Arc::downgrade(&handle);
-                let polls = AtomicUsize::new(0);
-                move || {
-                    if owner.live() == total
-                        && polls.fetch_add(1, Ordering::Relaxed) + 1 == cancel_at
-                    {
-                        handle
-                            .upgrade()
-                            .unwrap()
-                            .get()
-                            .unwrap()
-                            .cancel(CancelCause::Requested);
-                    }
-                }
-            });
-            assert!(handle.set(cancel.clone()).is_ok());
-            let bounds = Bounds::new(generous_limits(), cancel);
+        let owner = StorageBudget::new(StorageClass::Workspace, 0);
+        let one = Integer::one();
+        let two = Integer::from(2_i64);
+        let rational = |n| Value::Rational(Rational::new(n, two.clone()).unwrap());
+        let quantity = |n| {
+            Value::Quantity(crate::Quantity::new(
+                Rational::from_integer(n),
+                crate::UnitId::declared(crate::NodeKey::fixture(2)),
+            ))
+        };
+        for (left, right, expected) in [
+            (Value::Boolean(true), Value::Boolean(false), false),
+            (
+                Value::Integer(one.clone()),
+                Value::Integer(two.clone()),
+                false,
+            ),
+            (rational(one.clone()), rational(one.clone()), true),
+            (quantity(one.clone()), quantity(one.clone()), true),
+            (
+                Value::Decimal(Decimal::new(one, 0)),
+                Value::Decimal(Decimal::new(Integer::from(10_i64), 1)),
+                true,
+            ),
+        ] {
             assert_eq!(
                 planned_equality(&left, &right, &bounds, &owner),
-                Outcome::Stopped(Stop::Cancelled {
-                    cause: CancelCause::Requested
-                })
+                Outcome::Completed(expected)
             );
-            assert_eq!(owner.live(), 0);
         }
+        let tight = Bounds::new(
+            crate::ValueLimits {
+                integer_bits: 1,
+                ..generous_limits()
+            },
+            bounds.cancel().clone(),
+        );
+        assert_eq!(
+            planned_equality(
+                &Value::Integer(two.clone()),
+                &Value::Integer(two),
+                &tight,
+                &owner
+            ),
+            Outcome::Stopped(Stop::ValueLimit {
+                limit: LimitKind::IntegerBits,
+                bound: 1,
+                needed: crate::Needed::Exact(2),
+            })
+        );
     }
 
     /// Structural equality uses IEEE numeric equality at float leaves: NaN is

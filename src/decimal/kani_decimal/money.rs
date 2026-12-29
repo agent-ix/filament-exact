@@ -51,7 +51,7 @@ macro_rules! dispatch {
     ($name:ident, $body:block) => {
         #[kani::proof]
         #[kani::stub(crate::decimal::place_rounded, super::unexpected_rounding)]
-        #[kani::stub(crate::integer::limbs::compare_magnitudes_reserved, unexpected_large_comparison)]
+        #[kani::stub(crate::integer::limbs::compare_magnitudes_limbs, unexpected_large_comparison)]
         #[kani::stub(crate::integer::limbs::limb_block, super::unexpected_limbs)]
         #[kani::stub(crate::integer::Integer::clone_large, super::unexpected_large_copy)]
         #[kani::stub(crate::decimal::DecimalType::contains_with_traversal, super::unexpected_interval)]
@@ -104,7 +104,7 @@ fn compare() {
 // production constructor independently of arithmetic and range admission.
 #[kani::proof]
 #[kani::stub(
-    crate::integer::limbs::compare_magnitudes_reserved,
+    crate::integer::limbs::compare_magnitudes_limbs,
     unexpected_large_comparison
 )]
 #[kani::stub(crate::integer::limbs::limb_block, super::unexpected_limbs)]
@@ -144,7 +144,7 @@ fn normalize_two() {
 fn unexpected_large_comparison(
     _: &[u32],
     _: &[u32],
-    _: &mut (impl crate::reservation::Reservation + ?Sized),
+    _: Option<&crate::Cancel>,
 ) -> Result<Ordering, crate::IntegerError> {
     panic!("unexpected limb comparison")
 }

@@ -1911,11 +1911,9 @@ impl IntegerInterval {
         lower: Integer,
         upper: Integer,
         bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_traversal::bounded(bounds, storage, |context| {
+        crate::value_traversal::scalar(bounds, |context| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 bounds.check(
                     crate::LimitKind::IntegerBits,
                     lower.magnitude_bits().max(upper.magnitude_bits()),

@@ -741,7 +741,6 @@ impl UnitId {
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         use core::cmp::Ordering;
-        traversal.poll()?;
         match (self, other) {
             (Self::Declared(left), Self::Declared(right)) => {
                 left.compare_with_traversal(right, traversal)
@@ -749,8 +748,8 @@ impl UnitId {
             (Self::Declared(_), Self::Compound(_)) => Ok(Ordering::Less),
             (Self::Compound(_), Self::Declared(_)) => Ok(Ordering::Greater),
             (Self::Compound(left), Self::Compound(right)) => {
-                for ((a, x), (b, y)) in left.iter().zip(right.iter()) {
-                    traversal.poll()?;
+                for (index, ((a, x), (b, y))) in left.iter().zip(right.iter()).enumerate() {
+                    traversal.checkpoint(index)?;
                     let order = a.compare_with_traversal(b, traversal)?;
                     if order.is_ne() {
                         return Ok(order);
@@ -803,14 +802,15 @@ impl UnitId {
     }
 
     pub(crate) fn admit_bounds(&self, bounds: &crate::Bounds) -> Result<(), crate::Stop> {
-        bounds.poll()?;
         if let Self::Compound(terms) = self {
             bounds.check(
                 crate::LimitKind::UnitEdges,
                 crate::length_amount(terms.len()),
             )?;
-            for (_, exponent) in terms.iter() {
-                bounds.poll()?;
+            for (index, (_, exponent)) in terms.iter().enumerate() {
+                if index != 0 && index % 256 == 0 {
+                    bounds.poll()?;
+                }
                 bounds.check(crate::LimitKind::IntegerBits, exponent.magnitude_bits())?;
             }
         }

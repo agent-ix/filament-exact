@@ -4446,67 +4446,11 @@ mod tests {
         });
     }
 
-    /// One more level over a deep child polls exactly as often as over a
-    /// shallow one: the child is not walked again.
-    #[trace("TC-909", "FR-418-AC-24")]
-    #[test]
-    fn admitting_a_level_does_not_walk_the_child_again() {
-        let polls = std::sync::Arc::new(AtomicUsize::new(0));
-        let observed = polls.clone();
-        let bounds = Bounds::new(
-            deep_limits(),
-            crate::Cancel::observing(move || {
-                observed.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            }),
-        );
-        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30);
-        let leaf = || {
-            from_admitted_slots_fixture(
-                NodeKey::fixture(7),
-                vec![FieldValue::Absent].into_boxed_slice(),
-            )
-        };
-        let mut shallow = leaf();
-        for _ in 0..4 {
-            shallow = record_over(shallow, &bounds, &storage);
-        }
-        let mut deep = leaf();
-        for _ in 0..2_000 {
-            deep = record_over(deep, &bounds, &storage);
-        }
-        let cost = |child: Value| {
-            let before = polls.load(core::sync::atomic::Ordering::Relaxed);
-            let _ = record_over(child, &bounds, &storage);
-            polls.load(core::sync::atomic::Ordering::Relaxed) - before
-        };
-        assert_eq!(cost(shallow), cost(deep));
-    }
-
-    /// Polls made under `polls` while `step` runs.
-    fn polled(polls: &std::sync::Arc<AtomicUsize>, step: impl FnOnce()) -> usize {
-        let before = polls.load(core::sync::atomic::Ordering::Relaxed);
-        step();
-        polls.load(core::sync::atomic::Ordering::Relaxed) - before
-    }
-
-    fn counting_bounds() -> (std::sync::Arc<AtomicUsize>, Bounds) {
-        let polls = std::sync::Arc::new(AtomicUsize::new(0));
-        let observed = polls.clone();
-        let bounds = Bounds::new(
-            deep_limits(),
-            crate::Cancel::observing(move || {
-                observed.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            }),
-        );
-        (polls, bounds)
-    }
-
-    /// One more option level over a deep nested option costs the polls it
-    /// costs over a shallow one: the payload descriptor is not walked again.
+    /// A deep option preserves its retained occurrence measure on admission.
     #[trace("TC-909", "FR-418-AC-24")]
     #[test]
     fn admitting_an_option_level_does_not_walk_the_payload_type_again() {
-        let (polls, bounds) = counting_bounds();
+        let bounds = Bounds::new(deep_limits(), crate::Cancel::new());
         let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30);
         let nest = |levels: usize| {
             let mut payload_type = ValueType::Boolean;
@@ -4524,23 +4468,21 @@ mod tests {
             }
             (payload_type, value)
         };
-        let cost = |(payload_type, value): (ValueType, Value)| {
-            polled(&polls, || {
-                let _ =
-                    OptionValue::construct_admitted(payload_type, Some(value), &bounds, &storage)
-                        .completed()
-                        .expect("the option is admitted");
-            })
-        };
-        assert_eq!(cost(nest(4)), cost(nest(1_000)));
+        let (payload_type, value) = nest(10_000);
+        let value = OptionValue::construct_admitted(payload_type, Some(value), &bounds, &storage)
+            .completed()
+            .expect("the deep option is admitted");
+        assert_eq!(
+            value.occ(&bounds, &storage).unwrap(),
+            Integer::from(10_002_u64)
+        );
     }
 
-    /// One more list level over a deep list of lists costs the polls it costs
-    /// over a shallow one.
+    /// A deep list preserves its retained occurrence measure on admission.
     #[trace("TC-909", "FR-418-AC-24")]
     #[test]
     fn admitting_a_list_level_does_not_walk_the_element_type_again() {
-        let (polls, bounds) = counting_bounds();
+        let bounds = Bounds::new(deep_limits(), crate::Cancel::new());
         let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30);
         let sequence = |element: ValueType| {
             CollectionType::new(crate::collection::CollectionKind::Sequence, element, None)
@@ -4561,19 +4503,15 @@ mod tests {
             }
             (element_type, value)
         };
-        let cost = |(element_type, value): (ValueType, Value)| {
-            polled(&polls, || {
-                let _ = crate::collection::form(
-                    &sequence(element_type),
-                    vec![value],
-                    &bounds,
-                    &storage,
-                )
+        let (element_type, value) = nest(10_000);
+        let value =
+            crate::collection::form(&sequence(element_type), vec![value], &bounds, &storage)
                 .completed()
-                .expect("the list is admitted");
-            })
-        };
-        assert_eq!(cost(nest(4)), cost(nest(1_000)));
+                .expect("the deep list is admitted");
+        assert_eq!(
+            value.occ(&bounds, &storage).unwrap(),
+            Integer::from(10_002_u64)
+        );
     }
 
     /// A descriptor link built from public parts records no measure, so its

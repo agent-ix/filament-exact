@@ -376,7 +376,7 @@ fn division(member: Option<DivisionMember>) {
 fn unexpected_limb_comparison(
     _: &[u32],
     _: &[u32],
-    _: &mut (impl crate::reservation::Reservation + ?Sized),
+    _: Option<&crate::Cancel>,
 ) -> Result<core::cmp::Ordering, crate::IntegerError> {
     panic!("unexpected limb arithmetic")
 }
@@ -386,7 +386,7 @@ macro_rules! division_bridge {
         #[kani::proof]
         #[kani::stub(crate::integer::Integer::compare_with_traversal, crate::integer::Integer::inline_order)]
         #[kani::stub(crate::integer::limbs::limb_block, unexpected_limbs)]
-        #[kani::stub(crate::integer::limbs::compare_magnitudes_reserved, unexpected_limb_comparison)]
+        #[kani::stub(crate::integer::limbs::compare_magnitudes_limbs, unexpected_limb_comparison)]
         #[kani::stub(crate::integer::Integer::clone_large, unexpected_large_copy)]
         #[kani::stub(crate::native_integer::__fsl_truncating_pair, pair)]
         fn $name() $body

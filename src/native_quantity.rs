@@ -19,7 +19,7 @@
 //! let ty = CarriedQuantityType::new(
 //!     UnitId::Declared(key),
 //!     QuantityCarrier::Integer {
-//!         domain: IntegerInterval::construct(Integer::from(0_i64), Integer::from(100_i64), &bounds, &storage).unwrap(),
+//!         domain: IntegerInterval::construct(Integer::from(0_i64), Integer::from(100_i64), &bounds).unwrap(),
 //!         rounding: RoundingMode::Exact,
 //!     },
 //! );

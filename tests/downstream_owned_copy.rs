@@ -389,9 +389,8 @@ fn direct_and_nested_descriptor_copies_enforce_current_bounds() {
     let copies = owner();
     let endpoint = Integer::parse_canonical(&"9".repeat(100), &wide).unwrap();
     let bits = endpoint.magnitude_bits();
-    let descriptor = ValueType::Int(
-        IntegerInterval::construct(Integer::zero(), endpoint, &wide, &source).unwrap(),
-    );
+    let descriptor =
+        ValueType::Int(IntegerInterval::construct(Integer::zero(), endpoint, &wide).unwrap());
     let owned = descriptor.checked_copy(&wide, &copies).unwrap();
     assert_eq!(owned, descriptor);
     assert!(copies.live() > 0);

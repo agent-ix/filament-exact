@@ -61,3 +61,33 @@ fn rational_reduction_preserves_exact_value_and_canonical_parts() {
         }
     }
 }
+
+#[test]
+#[trace("FR-416-AC-4")]
+fn rational_reduction_preserves_failure_details() {
+    use crate::{CancelCause, IntegerError, PhysicalStop, SemanticStop, Stop, Undefined};
+
+    let finish = crate::rational::finish_reduction;
+    assert_eq!(
+        finish(Err(IntegerError::Allocation { requested: 64 }.into())),
+        Err(Stop::Physical(PhysicalStop::Allocation {
+            requested_bytes: 64
+        }))
+    );
+    assert_eq!(
+        finish(Err(IntegerError::Cancelled(CancelCause::Deadline).into())),
+        Err(Stop::Cancelled {
+            cause: CancelCause::Deadline
+        })
+    );
+    assert_eq!(
+        finish(Rational::reduce_parts(
+            &Integer::one(),
+            &Integer::zero(),
+            None
+        )),
+        Err(Stop::Semantic(SemanticStop::Undefined(
+            Undefined::DivisionByZero
+        )))
+    );
+}

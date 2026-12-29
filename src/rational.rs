@@ -74,6 +74,7 @@ pub enum RationalError {
     Reserve(#[from] IntegerError),
 }
 
+#[implements("FR-416-AC-4")]
 pub(crate) fn finish_reduction(
     result: Result<Rational, RationalError>,
 ) -> Result<Rational, crate::Stop> {
@@ -616,7 +617,6 @@ impl RationalDomain {
         &self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        traversal.poll()?;
         Ok(Self {
             numerator: self.numerator.copy_with_traversal(traversal)?,
             denominator: self.denominator.copy_with_traversal(traversal)?,
@@ -669,11 +669,9 @@ impl RationalDomain {
         numerator: IntegerInterval,
         denominator: IntegerInterval,
         bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_traversal::bounded(bounds, storage, |context| {
+        crate::value_traversal::scalar(bounds, |context| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 for endpoint in [
                     numerator.lower(),
                     numerator.upper(),

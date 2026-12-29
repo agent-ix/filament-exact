@@ -25,7 +25,7 @@ Verify the value bounds and explicit storage ownership of FR-361 and FR-418.
 7. Verify equality of nested operands at the exact count and one over. Use a large scalar payload, nested type graph and pending comparison stack to exercise their separately admitted storage.
 8. Check the typed result of operand, semantic and actual-result failures. Assert cancellation propagates its direct cause without partial retention.
 9. From a downstream crate, copy borrowed native String, Bytes and numeric values into owned collection and composite inputs. Use independent owners for source, copy and container, and check leases while each owner is live and after drop. Exercise duplicate bag members and a shared nested source after dropping its original handle. Use wider-source/narrower-copy limits for native payloads and direct and nested numeric descriptors, including map keys. Verify storage denial, cancellation and construction refusal release unretained copies and workspace.
-10. Build a record nested 100,000 levels deep through the bounded constructors on a small stack. Refuse a parent whose nested leaf exceeds a narrower bound.
+10. Build a record nested 100,000 levels deep through the bounded constructors on a small stack. Confirm the stored occurrence measure after admitting deep options and lists. Refuse a parent whose nested leaf exceeds a narrower bound.
 11. Round a decimal result, take its parts and read the loss exactly at the bound and one over, including a denominator past the scale-expansion bound.
 12. Place an integer target at exact-fit storage and bounds and one under each.
 

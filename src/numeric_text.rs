@@ -630,7 +630,7 @@ mod tests {
     fn complete_integer_outside_the_checked_domain_is_refused() {
         let (bounds, storage) = resources(64);
         let target = ValueType::Int(
-            IntegerInterval::construct(0_i64.into(), 9_i64.into(), &bounds, &storage).unwrap(),
+            IntegerInterval::construct(0_i64.into(), 9_i64.into(), &bounds).unwrap(),
         );
         let source = Value::string("10", &bounds, &storage).unwrap();
         assert!(matches!(

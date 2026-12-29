@@ -918,6 +918,9 @@ pub(crate) fn scalar<T: BoundedOutput>(
     finish(operation(&mut scalar_traversal(bounds)))
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result.cancel_scope() == Some(bounds.cancel_scope_identity()), !result.has_storage(),
+))]
 pub(crate) fn scalar_traversal(bounds: &crate::Bounds) -> Traversal<'_, Infallible> {
     let mut traversal = Traversal::new();
     traversal.observe(bounds.cancel());
