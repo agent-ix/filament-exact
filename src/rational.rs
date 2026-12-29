@@ -382,7 +382,7 @@ impl Rational {
 
     /// Multiply canonical operands by cancelling the two cross factors
     /// before forming their products.
-    #[implements("FR-418-AC-35")]
+    #[implements("FR-418-AC-35", "FR-418-AC-36")]
     pub(crate) fn certificate_product_funded<E>(
         &self,
         other: &Self,
@@ -416,7 +416,7 @@ impl Rational {
 
     /// Double a canonical rational using only parity. If the denominator
     /// is even, the numerator is already odd and dividing by two suffices.
-    #[implements("FR-418-AC-35")]
+    #[implements("FR-418-AC-35", "FR-418-AC-36")]
     pub(crate) fn certificate_double_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
