@@ -1567,13 +1567,22 @@ fn quantity_arithmetic_bounds_and_polls_unit_identity_before_computing() {
         Arc, OnceLock,
     };
     let owner = storage();
-    let bounds = bounded(limits());
-    let make_unit = |offset: u8| {
+    let limits = ValueLimits {
+        unit_edges: 600,
+        ..limits()
+    };
+    let bounds = bounded(limits);
+    let make_unit = |offset: u64| {
         crate::UnitId::from_compound_terms(
             (0..600)
                 .map(|index| {
                     (
-                        crate::NodeKey::fixture((index as u8).wrapping_add(offset)),
+                        crate::NodeKey::new(
+                            "test",
+                            vec![crate::PathSegment::Text("unit".into())],
+                            index + offset,
+                        )
+                        .unwrap(),
                         Integer::one(),
                     )
                 })
@@ -1605,7 +1614,7 @@ fn quantity_arithmetic_bounds_and_polls_unit_identity_before_computing() {
     let workspace = storage();
     let cancelled = Cancel::new();
     cancelled.cancel(CancelCause::Deadline);
-    let pre = Bounds::new(limits(), cancelled);
+    let pre = Bounds::new(limits, cancelled);
     assert!(matches!(
         crate::evaluate_quantity_arithmetic(crate::QuantityArithmetic::Add(&left, &right), &pre)
             .unwrap(),
@@ -1634,7 +1643,7 @@ fn quantity_arithmetic_bounds_and_polls_unit_identity_before_computing() {
     assert_eq!(workspace.live(), 0);
     let tight = bounded(ValueLimits {
         unit_edges: 599,
-        ..limits()
+        ..limits
     });
     assert!(matches!(
         crate::evaluate_quantity_arithmetic(crate::QuantityArithmetic::Add(&left, &right), &tight)
@@ -1656,7 +1665,7 @@ fn quantity_arithmetic_bounds_and_polls_unit_identity_before_computing() {
     assert!(matches!(
         crate::evaluate_quantity_arithmetic(
             crate::QuantityArithmetic::Add(&left, &right),
-            &Bounds::new(limits(), cancel)
+            &Bounds::new(limits, cancel)
         )
         .unwrap(),
         Outcome::Stopped(Stop::Cancelled {
