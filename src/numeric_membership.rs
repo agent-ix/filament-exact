@@ -167,7 +167,7 @@ fn rational_contains<O: Observation>(
             NumericMembershipOperand::RationalDenominatorUpper,
         ),
     ] {
-        check_operand(operand, position, magnitude_bits, cancel)?;
+        check_operand(operand, position, magnitude_bits)?;
     }
     let within = compare(
         domain.numerator().lower(),
