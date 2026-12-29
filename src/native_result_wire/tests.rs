@@ -262,7 +262,7 @@ fn decimal_loss_wire_round_trips_unexpanded_factors_and_refuses_noncanonical_par
     let decoded = decode_decimal_loss(written.canonical_text(), &bounds, &storage).unwrap();
     assert_eq!(decoded, loss);
     assert!(matches!(
-        decoded.exact_denominator(&bounds, &storage),
+        decoded.exact_denominator(&bounds),
         Err(Stop::ValueLimit {
             limit: LimitKind::ScaleExpansion,
             ..

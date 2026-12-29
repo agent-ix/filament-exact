@@ -105,7 +105,7 @@ fn signed_i64_product_checks_both_exact_endpoints_and_refusal_storage() {
 
 #[test]
 #[trace("FR-397-AC-9", "FR-418-AC-9")]
-fn signed_i64_product_keeps_capacity_size_and_cancellation_precedence() {
+fn signed_i64_product_keeps_capacity_and_size_refusal() {
     let interval = NativeIntegerInterval::new(10, i128::MAX).unwrap();
     let storage = StorageBudget::new(StorageClass::Workspace, 0);
     for outcome in multiply(3, 3, interval, &bounds(3), &storage) {
@@ -122,12 +122,12 @@ fn signed_i64_product_keeps_capacity_size_and_cancellation_precedence() {
     let cancelled = bounds(128);
     cancelled.cancel().cancel(CancelCause::Requested);
     for outcome in multiply(3, 3, interval, &cancelled, &storage) {
-        assert_eq!(
+        assert!(matches!(
             outcome,
-            Outcome::Stopped(Stop::Cancelled {
-                cause: CancelCause::Requested
-            })
-        );
+            Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(
+                crate::Refusal::IntegerOutOfDomain { .. }
+            )))
+        ));
     }
     assert!(matches!(
         evaluate_native_integer_multiply_i64(

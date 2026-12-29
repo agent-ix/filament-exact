@@ -117,7 +117,7 @@ impl Resources<'_> {
             match run(traversal) {
                 Ok(value) => Ok(Ok(Ok(value))),
                 Err(Fault::Invalid) => Ok(Ok(Err(NativeResultWireError::Invalid))),
-                Err(Fault::Traversal(stop)) => Err(stop),
+                Err(Fault::Stopped(stop)) => Err(stop),
                 Err(Fault::Stopped(stop)) => Ok(Err(stop)),
             }
         })?

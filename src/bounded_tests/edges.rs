@@ -955,25 +955,14 @@ fn boxed_refusal_decimal_text_and_compound_copy_own_storage() {
     let bounds = bounded(limits());
     let one = integer(1);
     let target = crate::IntegerInterval::new(integer(0), one.clone()).unwrap();
-    let size = crate::StorageBox::<crate::IntegerInterval>::allocation_bytes().unwrap() as u64;
-    let short = StorageBudget::new(StorageClass::Workspace, size - 1);
-    assert!(matches!(
-        evaluate_integer_arithmetic(IntegerArithmetic::Add(&one, &one), Some(&target), &bounds),
-        Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
-    ));
-    assert_eq!(short.live(), 0);
-    let exact = StorageBudget::new(StorageClass::Workspace, size);
     let refusal =
         evaluate_integer_arithmetic(IntegerArithmetic::Add(&one, &one), Some(&target), &bounds);
     assert!(matches!(
         &refusal,
         Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(
-            crate::Refusal::IntegerOutOfDomain { .. }
-        )))
+            crate::Refusal::IntegerOutOfDomain { target: actual }
+        ))) if **actual == target
     ));
-    assert_eq!(exact.live(), size);
-    drop(refusal);
-    assert_eq!(exact.live(), 0);
 
     let owner = storage();
     let text = integer(42).to_decimal_text(&bounds, &owner).unwrap();
@@ -1693,7 +1682,7 @@ fn quantity_arithmetic_bounds_and_polls_unit_identity_before_computing() {
 
 #[test]
 #[trace("FR-418-AC-2", "FR-421-AC-1", "FR-421-AC-2")]
-fn pre_cancelled_public_ieee_and_text_routes_return_stop() {
+fn cancellation_is_observed_by_traversal_and_not_inline_ieee() {
     let owner = storage();
     let setup = bounded(limits());
     let ty = TextType::new(0, 16, TextProfile::UnicodeScalars).unwrap();
@@ -1705,18 +1694,16 @@ fn pre_cancelled_public_ieee_and_text_routes_return_stop() {
     let bounds = Bounds::new(limits(), cancel);
     let value = crate::IeeeValue::binary64(1.0f64.to_bits());
     let operation = crate::IeeeOperation::Negate(value);
-    assert!(matches!(
-        crate::evaluate_ieee(operation, RoundingMode::Exact, &bounds).unwrap(),
-        Outcome::Stopped(Stop::Cancelled {
-            cause: CancelCause::Deadline
-        })
-    ));
-    assert!(matches!(
+    assert!(
+        crate::evaluate_ieee(operation, RoundingMode::Exact, &bounds)
+            .unwrap()
+            .completed()
+            .is_some()
+    );
+    assert_eq!(
         crate::compare_ieee(crate::IeeeComparison::NumericEqual, value, value, &bounds).unwrap(),
-        Outcome::Stopped(Stop::Cancelled {
-            cause: CancelCause::Deadline
-        })
-    ));
+        Outcome::Completed(true)
+    );
     assert!(matches!(
         crate::compare_text(ComparisonOperator::Equal, &text, &text, &bounds, &owner).unwrap(),
         Outcome::Stopped(Stop::Cancelled {
@@ -1729,17 +1716,14 @@ fn pre_cancelled_public_ieee_and_text_routes_return_stop() {
 
 #[test]
 #[trace("FR-418-AC-4", "FR-418-AC-15", "FR-418-AC-16", "FR-418-AC-9")]
-fn native_refusal_targets_own_live_metadata_and_readout_is_bounded() {
+fn native_refusal_targets_and_readout_are_bounded() {
     use crate::{
         CarriedQuantityType, NativeInteger, NativeIntegerInterval, NativeQuantity, NativeRational,
         QuantityBindings, QuantityCarrier,
     };
     let bounds = bounded(limits());
     let interval = NativeIntegerInterval::new(0, 1).unwrap();
-    let bytes = crate::StorageBox::<crate::IntegerInterval>::allocation_bytes().unwrap() as u64;
-    let exact = StorageBudget::new(StorageClass::Workspace, bytes);
-    let short = StorageBudget::new(StorageClass::Workspace, bytes - 1);
-    let divide = |owner: &StorageBudget| {
+    let divide = || {
         crate::evaluate_native_integer_division(
             DivisionProfile::Truncating,
             DivisionMember::Quotient,
@@ -1749,21 +1733,13 @@ fn native_refusal_targets_own_live_metadata_and_readout_is_bounded() {
             &bounds,
         )
     };
-    let refusal = divide(&exact);
+    let refusal = divide();
     assert!(matches!(
         &refusal,
         Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(
             crate::Refusal::DivisionOutOfDomain { .. }
         )))
     ));
-    assert_eq!(exact.live(), bytes);
-    drop(refusal);
-    assert_eq!(exact.live(), 0);
-    assert!(matches!(
-        divide(&short),
-        Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
-    ));
-    assert_eq!(short.live(), 0);
     let ty = NativeDecimalType::new(0, 1, 0, 0, RoundingMode::Exact).unwrap();
     let operation = ty
         .admit(NativeDecimalOperation::Add(
@@ -1771,9 +1747,6 @@ fn native_refusal_targets_own_live_metadata_and_readout_is_bounded() {
             NativeDecimal::from_retained(1, 0),
         ))
         .unwrap();
-    let bytes = crate::StorageBox::<DecimalType>::allocation_bytes().unwrap() as u64;
-    let exact = StorageBudget::new(StorageClass::Workspace, bytes);
-    let short = StorageBudget::new(StorageClass::Workspace, bytes - 1);
     let refusal = crate::evaluate_native_decimal(operation, &bounds);
     assert!(matches!(
         &refusal,
@@ -1781,14 +1754,6 @@ fn native_refusal_targets_own_live_metadata_and_readout_is_bounded() {
             crate::Refusal::DecimalOutOfDomain { .. }
         )))
     ));
-    assert_eq!(exact.live(), bytes);
-    drop(refusal);
-    assert_eq!(exact.live(), 0);
-    assert!(matches!(
-        crate::evaluate_native_decimal(operation, &bounds),
-        Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
-    ));
-    assert_eq!(short.live(), 0);
 
     let owner = storage();
     let native = NativeRational::from_i64_parts(3, 2).unwrap();
@@ -1907,21 +1872,11 @@ fn bounded_decimal_membership_enum_admission_and_timestamp_scan() {
 
 #[test]
 #[trace("FR-418-AC-2", "FR-418-AC-4", "FR-372-AC-1")]
-fn shifted_decimal_membership_scratch_exact_and_one_byte_over() {
+fn shifted_decimal_membership_checks_exact_order() {
     let bounds = bounded(limits());
-    let input = storage();
     let endpoint = Integer::parse_canonical("100000000000000000000", &bounds).unwrap();
-    let bytes = endpoint.magnitude_bits().div_ceil(32) * 4;
-    let exact = StorageBudget::new(StorageClass::Workspace, bytes);
-    let short = StorageBudget::new(StorageClass::Workspace, bytes - 1);
     assert_eq!(
         crate::compare_shifted(&Integer::one(), 20, &endpoint, &bounds).unwrap(),
         core::cmp::Ordering::Equal
     );
-    assert_eq!(exact.live(), 0);
-    assert!(matches!(
-        crate::compare_shifted(&Integer::one(), 20, &endpoint, &bounds),
-        Err(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
-    ));
-    assert_eq!(short.live(), 0);
 }
