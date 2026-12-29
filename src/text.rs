@@ -416,6 +416,7 @@ pub struct TextPayload {
 impl TextPayload {
     /// Validate runtime UTF-8 bytes and retain the payload under caller-owned bounds and storage.
     /// Invalid UTF-8 is refused before making a storage reservation.
+    #[implements("FR-417-AC-1")]
     pub fn from_utf8(
         bytes: &[u8],
         bounds: &Bounds,
@@ -553,7 +554,6 @@ impl TextPayload {
 
     /// Read runtime payload bytes, reserving the full owned String capacity
     /// before copying valid UTF-8.
-    #[implements("FR-417-AC-1")]
     pub(crate) fn from_utf8_for_owner(
         bytes: &[u8],
         reservation: &mut (impl Reservation + ?Sized),
@@ -566,7 +566,7 @@ impl TextPayload {
     /// The general byte constructor still owns its InvalidUtf8 decision;
     /// this typed route performs no redundant byte validation. It retains
     /// the same TextPayloadError family and Runtime provenance.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-417-AC-1")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn from_str_for_owner(
         text: &str,
         reservation: &mut (impl Reservation + ?Sized),
@@ -790,7 +790,7 @@ fn construct_text_with_traversal<E>(
     })
 }
 
-#[implements("FR-417-AC-1", "FR-418-AC-2")]
+#[implements("FR-418-AC-2")]
 fn copy_text_for_owner(
     text: &str,
     reservation: &mut (impl Reservation + ?Sized),

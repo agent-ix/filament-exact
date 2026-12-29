@@ -21,7 +21,7 @@ When a caller needs a separate owned copy of an admitted structural `EffectiveId
 ## Outputs
 
 - A separately owned, structurally equal identity on success.
-- A typed copy error distinguishing `Allocation { requested: usize }` for a failed representable allocator reservation and `Capacity { requested: usize }` for an unrepresentable count, byte product or layout. No partial identity is returned. `requested` is the minimum additional payload-byte amount, or `usize::MAX` when that amount cannot be represented.
+- `EffectiveId::copy_controlled` reports a typed internal copy error that the bounded public consumer projects to `Stop::Physical(Allocation { requested_bytes })` or `Stop::Physical(Capacity { requested })`. The no-policy `NodeKey::try_clone` retains its existing `InvalidNodeKey::Allocation { requested }` mapping for both native refusal and impossible capacity. No partial identity is returned. `requested` is the minimum additional payload-byte amount, or `usize::MAX` when that amount cannot be represented.
 
 ## Behavior
 
@@ -40,7 +40,7 @@ When a caller needs a separate owned copy of an admitted structural `EffectiveId
 | FR-391-AC-1 | A root-only `EffectiveId` and a member identity with at least 10,000 owner links each copy successfully through the crate copy entry point. The result is separately owned, equals and hashes like the source, retains its exact root-first package/node bytes and compares identically against identities differing at the root, a middle owner, or the leaf. Copy and destruction use bounded call-stack depth independent of owner depth. | Test |
 | FR-391-AC-2 | An injected native allocation refusal returns `Allocation { requested }`, no partial copy and an unchanged source. The copy returns an equal identity on success, and allocation failure remains distinct from count or layout incapacity. | Test |
 | FR-391-AC-3 | The checked-count calculation used by production chain reservation is exercised with synthetic counts at the exact representable multiplication boundary and one above it, without allocating a near-`usize::MAX` vector. The boundary returns the exact product; overflow returns `Capacity { requested: usize::MAX }` before allocation. A representable count with an unrepresentable layout returns `Capacity`, not `Allocation`. The no-policy `NodeKey::try_clone` reports synthetic count or byte overflow as `InvalidNodeKey::Allocation { requested: usize::MAX }` under FR-389-AC-12. Source values remain unchanged. | Test |
-| FR-391-AC-4 | A consumer can match the copy error without inspecting text: allocator refusal maps to `EnvironmentFailure::Allocation`, and overflow or layout incapacity maps to `EnvironmentFailure::Capacity`. Copy and destruction use bounded call-stack depth independent of owner depth. | Test |
+| FR-391-AC-4 | A bounded `EffectiveId` consumer maps native allocator refusal to `Stop::Physical(Allocation { requested_bytes })` and overflow or layout incapacity to `Stop::Physical(Capacity { requested })`, preserving the byte amount without parsing text. The no-policy `NodeKey::try_clone` continues to map allocator refusal and capacity incapacity to `InvalidNodeKey::Allocation { requested }` under FR-389-AC-12. Copy and destruction use bounded call-stack depth independent of owner depth. | Test |
 | FR-391-AC-5 | ⛔ RETIRED (QSL-5105). Structural copies do not expose per-allocation policy callbacks. Fallible allocation and checked capacity behavior remain covered by FR-391-AC-2/3 and FR-389. | Withdrawn |
 
 ## Dependencies
