@@ -299,14 +299,12 @@ fn division(member: Option<DivisionMember>) {
             &b,
             &domain,
             &mut meter(),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         ),
         None => modulo(
             &a,
             &b,
             &domain,
             &mut meter(),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         ),
     });
     let native = ManuallyDrop::new(match member {
