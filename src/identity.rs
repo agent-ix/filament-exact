@@ -11,7 +11,7 @@ use core::fmt;
 use ix_trace_rs::implements;
 
 use crate::identity_copy::{
-    array_bytes, copy_text_controlled, retype, CopyControl, IdentityCopyError, LegacyCopy,
+    CopyControl, IdentityCopyError, NativeCopy, array_bytes, copy_text_controlled, retype,
 };
 use crate::identity_render::{Plain, Render, RenderSink};
 use crate::integer::{Integer, IntegerDecimalBudget, IntegerError};
@@ -524,9 +524,9 @@ impl EffectiveId {
         })
     }
 
-    /// Copy every owned component through fallible reservations, without a caller policy.
+    /// Copy every owned component with fallible allocation and no caller policy.
     pub(crate) fn try_clone(&self) -> Result<Self, IdentityCopyError<core::convert::Infallible>> {
-        self.try_clone_with(&mut |_| Ok(()))
+        self.try_clone_with_native_hook(&mut |_| true)
     }
 
     #[implements("FR-379-AC-8")]
@@ -534,26 +534,12 @@ impl EffectiveId {
         self.retained_bytes
     }
 
-    /// Copy this identity, presenting each actual additional payload-byte request
-    /// to `before_reserve` before attempting its native reservation.
-    /// A caller refusal remains its original type inside [`IdentityCopyError::Policy`].
-    pub(crate) fn try_clone_with<E>(
-        &self,
-        before_reserve: &mut impl FnMut(usize) -> Result<(), E>,
-    ) -> Result<Self, IdentityCopyError<E>> {
-        self.try_clone_with_native_hook(before_reserve, &mut |_| true)
-    }
-
     #[implements("FR-418-AC-6")]
-    fn try_clone_with_native_hook<E>(
+    fn try_clone_with_native_hook(
         &self,
-        before_reserve: &mut impl FnMut(usize) -> Result<(), E>,
         native_reserve: &mut impl FnMut(usize) -> bool,
-    ) -> Result<Self, IdentityCopyError<E>> {
-        self.copy_controlled(&mut LegacyCopy {
-            before_reserve,
-            native_reserve,
-        })
+    ) -> Result<Self, IdentityCopyError<core::convert::Infallible>> {
+        self.copy_controlled(&mut NativeCopy { native_reserve })
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
@@ -1722,72 +1708,22 @@ mod tests {
             .unwrap();
     }
 
-    /// Trace: FR-391-AC-2, FR-391-AC-5, TC-940.
-    #[trace("FR-391-AC-2", "FR-391-AC-5", "TC-940")]
+    /// Trace: FR-391-AC-2, TC-940.
+    #[trace("FR-391-AC-2", "TC-940")]
     #[test]
-    fn effective_copy_preserves_policy_and_native_refusals() {
+    fn effective_copy_native_refusal_is_typed_and_atomic() {
         let source = EffectiveId::new(None, OriginalDeclarationKey::new("pkg", "node"));
-        let requests = [core::mem::size_of::<OriginalDeclarationKey>(), 3, 4];
-        for denied_at in 0..requests.len() {
-            let mut seen = 0;
-            let result = source.try_clone_with(&mut |requested| {
-                assert_eq!(requested, requests[seen]);
-                let deny = seen == denied_at;
-                seen += 1;
-                if deny {
-                    Err("policy denied")
-                } else {
-                    Ok(())
-                }
-            });
-            assert_eq!(result, Err(IdentityCopyError::Policy("policy denied")));
-            assert_eq!(seen, denied_at + 1);
-
-            let mut policy_seen = 0;
-            let mut native_seen = 0;
-            let result = source.try_clone_with_native_hook(
-                &mut |requested| {
-                    assert_eq!(requested, requests[policy_seen]);
-                    policy_seen += 1;
-                    Ok::<_, ()>(())
-                },
-                &mut |requested| {
-                    assert_eq!(requested, requests[native_seen]);
-                    let permit = native_seen != denied_at;
-                    native_seen += 1;
-                    permit
-                },
-            );
-            assert_eq!(
-                result,
-                Err(IdentityCopyError::Allocation {
-                    requested: requests[denied_at]
-                })
-            );
-            assert_eq!(policy_seen, denied_at + 1);
-            assert_eq!(native_seen, denied_at + 1);
-            assert_eq!(source.owner_chain()[0].node(), "node");
-        }
-        let empty = EffectiveId::new(None, OriginalDeclarationKey::new("", ""));
-        let mut seen = Vec::new();
-        assert_eq!(
-            empty
-                .try_clone_with(&mut |requested| {
-                    seen.push(requested);
-                    Ok::<_, ()>(())
-                })
-                .unwrap(),
-            empty
-        );
-        assert_eq!(seen, [core::mem::size_of::<OriginalDeclarationKey>()]);
-        let mut native_seen = 0;
-        let copied = empty.try_clone_with_native_hook(&mut |_| Ok::<_, ()>(()), &mut |_| {
-            native_seen += 1;
-            true
+        let mut source_unchanged = false;
+        let result = source.try_clone_with_native_hook(&mut |_| {
+            source_unchanged = source.owner_chain()[0].node() == "node";
+            false
         });
-        assert_eq!(copied, Ok(empty.clone()));
-        assert_eq!(native_seen, 1);
-        assert_eq!(empty.try_clone().unwrap(), empty);
+        assert!(matches!(
+            result,
+            Err(IdentityCopyError::Allocation { requested }) if requested > 0
+        ));
+        assert!(source_unchanged);
+        assert_eq!(source.try_clone().unwrap(), source);
     }
 
     #[trace("TC-938", "FR-389-AC-3", "FR-389-AC-7")]

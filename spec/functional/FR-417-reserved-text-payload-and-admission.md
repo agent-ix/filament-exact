@@ -25,8 +25,8 @@ An admitted Text or Boolean comparison, or a typed Stop preserving semantic boun
 
 ## Behavior
 
-1. Poll cancellation while copying and check decoded scalar count while decoding.
-2. Perform Unicode 17 normalization under checked scratch storage, polling bounded traversal and sort loops. Preserve raw provenance and normalized retained text.
+1. Check decoded scalar count while decoding and honor observed cancellation.
+2. Perform Unicode 17 normalization under checked scratch storage. Preserve raw provenance and normalized retained text, and honor observed cancellation during normalization.
 3. Check normalized scalar size and declared profile length before publication. Text comparison checks profile compatibility and each operand's bounds.
 4. On failure, reclaim temporary leases and publish no partial result. The former caller-policy event interface and the unbounded owner constructor are retired.
 
@@ -34,8 +34,8 @@ An admitted Text or Boolean comparison, or a typed Stop preserving semantic boun
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-417-AC-1 | `from_utf8_reserved` rejects invalid UTF-8, preserves the exact scalar sequence for valid input, and distinguishes storage-limit, capacity and allocator refusals. | Test (TC-965) |
-| FR-417-AC-2 | For each text profile, admit_text_reserved and admit_text agree on type, payload, provenance, retained sequence and typed bounded outcome under all-admitting external storage policy. Non-normalizing profiles retain the source payload without a second buffer. | Test (TC-965) |
+| FR-417-AC-1 | `TextPayload::from_utf8` rejects invalid UTF-8, preserves the exact scalar sequence for valid input, and returns typed size, storage, capacity or allocation refusals where applicable. | Test (TC-965) |
+| FR-417-AC-2 | For each text profile, bounded admission preserves the declared type, source payload, provenance and retained sequence. Non-normalizing profiles retain the source payload without a second buffer. | Test (TC-965) |
 | FR-417-AC-3 | A storage refusal returns its typed cause with no Text. Semantic size and declared length stops preserve their causes and source provenance. | Test (TC-965) |
 | FR-417-AC-4 | Normalized output growth remains within the applicable storage bound; storage and allocation failures produce no partial Text. | Test (TC-965) |
 | FR-417-AC-5 | Native literal construction preserves Runtime provenance, type, payload, retained sequence and length refusal of the ordinary owner for all six profiles, including empty, non-ASCII, supplementary and combining/compatibility inputs. Both use applicable Bounds; normalization retains no fixed native-capacity restriction. | Test |

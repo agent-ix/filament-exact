@@ -106,20 +106,21 @@ pub(crate) trait CopyControl<E> {
     }
 }
 
-pub(crate) struct LegacyCopy<'a, E> {
-    pub(crate) before_reserve: &'a mut dyn FnMut(usize) -> Result<(), E>,
+pub(crate) struct NativeCopy<'a> {
     pub(crate) native_reserve: &'a mut dyn FnMut(usize) -> bool,
 }
 
-impl<E> CopyControl<E> for LegacyCopy<'_, E> {
+impl CopyControl<core::convert::Infallible> for NativeCopy<'_> {
     #[implements("FR-418-AC-2", "FR-418-AC-6")]
-    fn poll(&mut self) -> Result<(), IdentityCopyError<E>> {
+    fn poll(&mut self) -> Result<(), IdentityCopyError<core::convert::Infallible>> {
         Ok(())
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
-    fn block(&mut self, requested: usize) -> Result<(), IdentityCopyError<E>> {
-        (self.before_reserve)(requested).map_err(IdentityCopyError::Policy)?;
+    fn block(
+        &mut self,
+        requested: usize,
+    ) -> Result<(), IdentityCopyError<core::convert::Infallible>> {
         if !(self.native_reserve)(requested) {
             return Err(IdentityCopyError::Allocation { requested });
         }
@@ -150,15 +151,11 @@ impl<E> CopyControl<E> for crate::value_traversal::Traversal<'_, E> {
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
 pub(crate) fn copy_text<E>(
     text: &str,
-    before_reserve: &mut impl FnMut(usize) -> Result<(), E>,
     native_reserve: &mut impl FnMut(usize) -> bool,
-) -> Result<String, IdentityCopyError<E>> {
+) -> Result<String, IdentityCopyError<core::convert::Infallible>> {
     copy_text_controlled(
         text,
-        &mut LegacyCopy {
-            before_reserve,
-            native_reserve,
-        },
+        &mut NativeCopy { native_reserve },
         crate::ValueRetention::Kept,
     )
 }
