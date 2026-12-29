@@ -109,7 +109,7 @@ struct Resources<'a> {
 }
 
 impl Resources<'_> {
-    fn fund<T>(
+    fn with_owner<T>(
         self,
         run: impl FnOnce(&mut Traversal<'_, Infallible>) -> codec::Result<T>,
     ) -> Result<T> {
@@ -117,7 +117,7 @@ impl Resources<'_> {
             match run(traversal) {
                 Ok(value) => Ok(Ok(Ok(value))),
                 Err(Fault::Invalid) => Ok(Ok(Err(NativeResultWireError::Invalid))),
-                Err(Fault::Stopped(stop)) => Err(stop),
+                Err(Fault::Access(error)) => Err(error),
                 Err(Fault::Stopped(stop)) => Ok(Err(stop)),
             }
         })?
@@ -131,7 +131,7 @@ impl Resources<'_> {
         self.bounds.poll()?;
         self.bounds.check(LimitKind::ValueOccurrences, 1)?;
         let detail = make_detail()?;
-        let text = self.fund(|traversal| {
+        let text = self.with_owner(|traversal| {
             let mut output = Output {
                 text: Text::new(),
                 traversal,
@@ -155,7 +155,7 @@ impl Resources<'_> {
             return Err(NativeResultWireError::Invalid);
         }
         drop(canonical);
-        self.fund(|traversal| {
+        self.with_owner(|traversal| {
             let mut input = Input::new(text, traversal);
             expect(&mut input, b'[')?;
             if &*input.string()? != VERSION {
@@ -192,7 +192,7 @@ impl Resources<'_> {
             LimitKind::TextInputBytes,
             crate::length_amount(original.len()),
         )?;
-        self.fund(|traversal| {
+        self.with_owner(|traversal| {
             let mut text = Text::new();
             builder::append(&mut text, original, traversal)?;
             Ok(text)
@@ -203,7 +203,7 @@ impl Resources<'_> {
         let mut list = List::new();
         for item in items {
             let item = item?;
-            self.fund(|traversal| Ok(traversal.push_pending(&mut list, item)?))?;
+            self.with_owner(|traversal| Ok(traversal.push_pending(&mut list, item)?))?;
         }
         Ok(list)
     }

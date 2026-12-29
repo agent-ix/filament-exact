@@ -144,4 +144,27 @@ fn powers_and_inline_arithmetic_do_not_poll() {
     .unwrap();
     assert_eq!(sum.numerator(), &Integer::one());
     assert_eq!(sum.denominator(), &Integer::one());
+    let left = crate::Decimal::from_coefficient(Integer::from(2_i64), 0, &bounds).unwrap();
+    let right = crate::Decimal::from_coefficient(Integer::one(), 0, &bounds).unwrap();
+    let target = crate::DecimalType::from_bounds(
+        Integer::zero(),
+        Integer::from(10_i64),
+        0,
+        0,
+        crate::RoundingMode::Exact,
+        &bounds,
+    )
+    .unwrap()
+    .unwrap();
+    let sum = crate::evaluate_decimal(
+        crate::DecimalOperation::Add(&left, &right),
+        &target,
+        &bounds,
+    )
+    .completed()
+    .unwrap();
+    assert_eq!(
+        sum.value().representation().coefficient(),
+        &Integer::from(3_i64)
+    );
 }

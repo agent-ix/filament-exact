@@ -922,7 +922,6 @@ impl Integer {
             incoming_chunks: None,
         };
         let chunks = self.decimal_chunks(&mut control).map_err(|error| error.0)?;
-        control.traversal.poll()?;
         let highest = chunks.last().copied().unwrap_or(0);
         let highest_digits = if highest == 0 {
             1
@@ -1532,7 +1531,6 @@ impl Integer {
         limit: u64,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<(Self, u64), crate::OperationError<E>> {
-        traversal.poll()?;
         let mut remaining = traversal.copy_integer(self)?;
         if remaining.is_zero() {
             return Ok((remaining, 0));
@@ -1541,14 +1539,12 @@ impl Integer {
         let mut powers = crate::value_traversal::Worklist::new();
         traversal.push_pending(&mut powers, (Self::from(i64::from(prime)), 1_u64))?;
         loop {
-            traversal.poll()?;
             let (power, width) = powers.last().expect("the ladder starts with its prime");
             if *width > limit - count {
                 break;
             }
             let divisor = NonZeroInteger::from_proven_nonzero(power);
             let (quotient, remainder) = traversal.divide_floor(&remaining, divisor)?;
-            traversal.poll()?;
             if !remainder.is_zero() {
                 break;
             }
@@ -1563,7 +1559,6 @@ impl Integer {
             traversal.push_pending(&mut powers, next)?;
         }
         for (power, width) in powers.iter().rev() {
-            traversal.poll()?;
             if *width > limit - count {
                 continue;
             }
@@ -1691,7 +1686,6 @@ impl Integer {
         let factor = traversal.absolute(factor)?;
         let base = traversal.absolute(base)?;
         let exponent = traversal.absolute(exponent)?;
-        traversal.poll()?;
         if factor.is_zero() || base.is_zero() && !exponent.is_zero() {
             return traversal.integer_units(1);
         }
@@ -1706,7 +1700,7 @@ impl Integer {
         let mut power_shift = None;
         let mut power_of_two = true;
         for (at, limb) in magnitude.as_slice().iter().enumerate() {
-            traversal.poll()?;
+            traversal.checkpoint(at)?;
             if *limb == 0 {
                 continue;
             }
@@ -1743,7 +1737,6 @@ impl Integer {
             .max(64);
         let mut precision = 64_u64.min(ceiling);
         loop {
-            traversal.poll()?;
             let (low, high) = bracket_bits(&factor, &base, &exponent, precision, traversal)?;
             if low.compare_with_traversal(&high, traversal)?.is_eq() {
                 return Ok(low);
@@ -1774,7 +1767,6 @@ fn bracket_bits<E>(
     traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<(Integer, Integer), crate::OperationError<E>> {
     let (low, high, shift) = bracket(factor, base, exponent, precision, traversal)?;
-    traversal.poll()?;
     let low_bits = if low.is_zero() {
         0
     } else {
@@ -1811,7 +1803,6 @@ fn bracket<E>(
                     shift: &mut Integer,
                     traversal: &mut crate::value_traversal::Traversal<'_, E>|
      -> Result<(), crate::OperationError<E>> {
-        traversal.poll()?;
         let excess = high.magnitude_bits().saturating_sub(precision);
         if excess > 0 {
             *low = traversal.shift_right(low, excess)?;
@@ -1825,8 +1816,8 @@ fn bracket<E>(
         Ok(())
     };
     let limbs = exponent.magnitude();
-    for bit in (0..exponent.magnitude_bits()).rev() {
-        traversal.poll()?;
+    for (index, bit) in (0..exponent.magnitude_bits()).rev().enumerate() {
+        traversal.checkpoint(index)?;
         low = traversal.multiply(&low, &low)?;
         high = traversal.multiply(&high, &high)?;
         shift = traversal.add(&shift, &shift)?;
@@ -1959,7 +1950,6 @@ impl IntegerInterval {
         &self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        traversal.poll()?;
         Ok(Self {
             lower: traversal.copy_integer(&self.lower)?,
             upper: traversal.copy_integer(&self.upper)?,
@@ -2148,7 +2138,6 @@ impl IntegerDomain {
         value: &Integer,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        traversal.poll()?;
         match self {
             Self::Mathematical => Ok(true),
             Self::Bounded(interval) => interval.contains_with_traversal(value, traversal),

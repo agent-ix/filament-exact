@@ -138,12 +138,7 @@ fn checked_scratch_layout(
 
 trait Control {
     type Error;
-    fn work(&mut self) -> Result<(), Self::Error>;
-    fn before_reserve(&mut self, bytes: usize) -> Result<(), Self::Error>;
-
-    fn initialize_integer(&mut self, _limbs: usize) -> Result<(), Self::Error> {
-        Ok(())
-    }
+    fn checkpoint(&mut self, index: usize) -> Result<(), Self::Error>;
     fn error(&self, failure: DecimalMembershipFailure) -> Self::Error;
     fn reserved(&self) {}
     fn step(&self, _kind: LimbStep) {}
@@ -153,20 +148,25 @@ struct Legacy<'a, O> {
     cancel: &'a Cancel,
     observation: &'a O,
 }
+
 impl<O: Observation> Control for Legacy<'_, O> {
     type Error = DecimalMembershipFailure;
-    fn work(&mut self) -> Result<(), Self::Error> {
-        poll(self.cancel)
-    }
-    fn before_reserve(&mut self, _: usize) -> Result<(), Self::Error> {
+
+    fn checkpoint(&mut self, index: usize) -> Result<(), Self::Error> {
+        if index != 0 && index % 256 == 0 {
+            poll(self.cancel)?;
+        }
         Ok(())
     }
+
     fn error(&self, failure: Self::Error) -> Self::Error {
         failure
     }
+
     fn reserved(&self) {
         self.observation.reserved();
     }
+
     fn step(&self, kind: LimbStep) {
         self.observation.step(kind);
     }
@@ -174,31 +174,21 @@ impl<O: Observation> Control for Legacy<'_, O> {
 
 struct KernelControl<'a, 'p, E> {
     traversal: &'a mut Traversal<'p, E>,
-    lease: Option<crate::StorageLease>,
 }
+
 impl<'a, 'p, E> KernelControl<'a, 'p, E> {
     fn new(traversal: &'a mut Traversal<'p, E>) -> Self {
-        Self {
-            traversal,
-            lease: None,
-        }
+        Self { traversal }
     }
 }
+
 impl<E> Control for KernelControl<'_, '_, E> {
     type Error = OperationError<E>;
-    fn work(&mut self) -> Result<(), Self::Error> {
-        self.traversal.poll()
+
+    fn checkpoint(&mut self, index: usize) -> Result<(), Self::Error> {
+        self.traversal.checkpoint(index)
     }
-    fn before_reserve(&mut self, bytes: usize) -> Result<(), Self::Error> {
-        let lease = self.traversal.workspace(bytes, 1)?;
-        self.traversal.block(bytes)?;
-        self.lease = lease;
-        Ok(())
-    }
-    #[implements("FR-418-AC-2")]
-    fn initialize_integer(&mut self, limbs: usize) -> Result<(), Self::Error> {
-        self.traversal.initialize_integer(0, limbs)
-    }
+
     fn error(&self, failure: DecimalMembershipFailure) -> Self::Error {
         match failure {
             DecimalMembershipFailure::Capacity { magnitude_bits } => IdentityCopyError::Capacity {
@@ -212,9 +202,7 @@ impl<E> Control for KernelControl<'_, '_, E> {
                     requested: layout_bytes,
                 }
             }
-            DecimalMembershipFailure::Cancelled(_) => {
-                unreachable!("builder control returns the original caller cancellation")
-            }
+            DecimalMembershipFailure::Cancelled(cause) => IdentityCopyError::Cancelled(cause),
         }
     }
 }
@@ -260,12 +248,10 @@ fn contains_parts_controlled<A: Allocator, C: Control>(
     coefficient: &Integer,
     normalized_scale: u32,
     allocator: A,
-    mut control: C,
+    control: C,
 ) -> Result<bool, C::Error> {
-    control.work()?;
     let scale = normalized_scale.max(target.min_scale());
     if scale > target.max_scale() {
-        control.work()?;
         return Ok(false);
     }
     let magnitude_bits = coefficient
@@ -284,7 +270,6 @@ fn contains_parts_controlled<A: Allocator, C: Control>(
         && comparison
             .compare(coefficient, shift, target.upper())?
             .is_le();
-    comparison.control.work()?;
     Ok(admitted)
 }
 
@@ -352,11 +337,8 @@ impl<A: Allocator, C: Control> Comparison<A, C> {
     fn copy_endpoint(&mut self, endpoint: &Integer) -> Result<(), C::Error> {
         let mut digits = endpoint.magnitude_limbs();
         if self.scratch.is_empty() {
-            let (limbs, layout) =
+            let (limbs, _) =
                 scratch_layout(self.magnitude_bits).map_err(|error| self.control.error(error))?;
-            self.control.initialize_integer(limbs)?;
-            self.control.before_reserve(layout.size())?;
-            self.control.work()?;
             self.scratch
                 .try_reserve_exact(limbs)
                 .map_err(|error| match error.kind() {
@@ -373,16 +355,15 @@ impl<A: Allocator, C: Control> Comparison<A, C> {
                 })
                 .map_err(|error| self.control.error(error))?;
             self.control.reserved();
-            self.control.work()?;
-            for _ in 0..limbs {
-                self.control.work()?;
+            for index in 0..limbs {
+                self.control.checkpoint(index)?;
                 // The fallible reservation has admitted every push in this loop.
                 self.scratch.push(digits.next().unwrap_or(0));
                 self.control.step(LimbStep::Copy);
             }
         } else {
-            for limb in &mut self.scratch {
-                self.control.work()?;
+            for (index, limb) in self.scratch.iter_mut().enumerate() {
+                self.control.checkpoint(index)?;
                 *limb = digits.next().unwrap_or(0);
                 self.control.step(LimbStep::Copy);
             }
@@ -392,11 +373,12 @@ impl<A: Allocator, C: Control> Comparison<A, C> {
 
     fn divide_endpoint(&mut self, shift: u64) -> Result<bool, C::Error> {
         let mut discarded = false;
-        for _ in 0..shift.min(self.magnitude_bits) {
+        for shift in 0..shift.min(self.magnitude_bits) {
+            self.control.checkpoint(shift as usize)?;
             let mut carry = 0_u64;
             let mut nonzero = false;
-            for limb in self.scratch.iter_mut().rev() {
-                self.control.work()?;
+            for (index, limb) in self.scratch.iter_mut().rev().enumerate() {
+                self.control.checkpoint(index)?;
                 let combined = (carry << 32) + u64::from(*limb);
                 // carry < 10, so combined / 10 fits one u32 magnitude limb.
                 *limb = (combined / 10) as u32;
@@ -418,7 +400,6 @@ impl<A: Allocator, C: Control> Comparison<A, C> {
         shift: u64,
         endpoint: &Integer,
     ) -> Result<Ordering, C::Error> {
-        self.control.work()?;
         let coefficient_sign = sign(coefficient);
         let signs = coefficient_sign.cmp(&sign(endpoint));
         if signs != Ordering::Equal || coefficient_sign == Ordering::Equal {
@@ -431,8 +412,8 @@ impl<A: Allocator, C: Control> Comparison<A, C> {
         // In least-significant-first order, each later unequal limb supersedes
         // the previous comparison. This pads the borrowed coefficient without
         // a scan or a second scratch buffer.
-        for limb in &self.scratch {
-            self.control.work()?;
+        for (index, limb) in self.scratch.iter().enumerate() {
+            self.control.checkpoint(index)?;
             let order = digits.next().unwrap_or(0).cmp(limb);
             if order != Ordering::Equal {
                 magnitude = order;

@@ -146,7 +146,6 @@ impl DecimalRepresentation {
         &self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        traversal.poll()?;
         if self.coefficient.is_zero() {
             #[cfg(verus_keep_ghost)]
             proof! { verus_equality::normalize_zero(self.scale); }
@@ -174,9 +173,8 @@ impl DecimalRepresentation {
             decreases scale,
         ))]
         while scale > 0 {
-            traversal.poll()?;
+            traversal.checkpoint((self.scale - scale) as usize)?;
             let (quotient, remainder) = traversal.divide_floor(&coefficient, divisor)?;
-            traversal.poll()?;
             if !remainder.is_zero() {
                 #[cfg(verus_keep_ghost)]
                 proof! {
@@ -221,7 +219,6 @@ impl DecimalRepresentation {
         bounds: &crate::Bounds,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Rational, crate::operation_result::Failure<E>> {
-        bounds.poll()?;
         bounds.check(LimitKind::IntegerBits, self.coefficient.magnitude_bits())?;
         bounds.check(LimitKind::ValueOccurrences, 1)?;
         bounds.check(LimitKind::ScaleExpansion, u64::from(self.scale))?;
@@ -230,7 +227,6 @@ impl DecimalRepresentation {
             self.coefficient.decimal_digits_with_traversal(traversal)?,
         )?;
         let result = self.to_rational_with_traversal(traversal)?;
-        bounds.poll()?;
         bounds.check(LimitKind::IntegerBits, result.max_part_bits())?;
         Ok(result)
     }
@@ -605,7 +601,6 @@ impl Decimal {
         other: &Self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Ordering, crate::OperationError<E>> {
-        traversal.poll()?;
         if self.representation.scale == other.representation.scale {
             return coefficient_order(
                 self.representation.coefficient(),
@@ -749,7 +744,6 @@ impl ExactLossValue {
         ten_exponent: u64,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        traversal.poll()?;
         if value.is_zero() {
             return Ok(Self {
                 numerator: Integer::zero(),
@@ -870,7 +864,6 @@ impl DecimalLoss {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Option<Self>, crate::Stop> {
-        bounds.poll()?;
         if mode == RoundingMode::Exact
             || cofactor.is_zero()
             || cofactor.is_negative()
@@ -1020,7 +1013,6 @@ impl DecimalType {
         &self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        traversal.poll()?;
         Ok(Self {
             lower: traversal.copy_integer(&self.lower)?,
             upper: traversal.copy_integer(&self.upper)?,
@@ -1116,18 +1108,15 @@ impl DecimalType {
         let malformed = IllTyped {
             cause: IllTypedCause::MalformedDecimalType,
         };
-        traversal.poll()?;
         let Ok(max_scale) = u32::try_from(max_scale) else {
             return Ok(Err(malformed));
         };
-        traversal.poll()?;
         let Ok(min_scale) = u32::try_from(min_scale) else {
             return Ok(Err(malformed));
         };
         if lower.compare_with_traversal(&upper, traversal)?.is_gt() {
             return Ok(Err(malformed));
         }
-        traversal.poll()?;
         if min_scale > max_scale {
             return Ok(Err(malformed));
         }
@@ -1342,7 +1331,6 @@ impl Plan<'_> {
         self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Intermediate, crate::operation_result::Failure<E>> {
-        traversal.poll()?;
         Ok(match self {
             Self::Combine {
                 combine,
@@ -1464,12 +1452,10 @@ fn admit_operands<E>(
     bounds: &Bounds,
     traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<(), crate::operation_result::Failure<E>> {
-    bounds.poll()?;
     let inputs = operands(operation);
     let mut input_bits = 0;
     let mut input_digits = 0;
     for value in inputs {
-        traversal.poll()?;
         let bits = value.coefficient().magnitude_bits();
         bounds.check(LimitKind::IntegerBits, bits)?;
         input_bits = input_bits.max(bits);
@@ -1593,7 +1579,6 @@ fn check_result<E>(
     traversal: &mut Traversal<'_, E>,
 ) -> Result<(), crate::operation_result::Failure<E>> {
     let coefficient = result.value().representation().coefficient();
-    bounds.poll()?;
     bounds.check(LimitKind::IntegerBits, coefficient.magnitude_bits())?;
     bounds.check(
         LimitKind::DecimalDigits,
@@ -1712,7 +1697,6 @@ impl DecimalType {
         let placing = if let Some(coefficient) = exact {
             Placing::Placed(coefficient)
         } else {
-            traversal.poll()?;
             if self.rounding == RoundingMode::Exact {
                 return Ok(Err(self.inexact_with_traversal(traversal)?));
             }
@@ -1769,7 +1753,6 @@ fn place<E>(
     bounds: &Bounds,
     traversal: &mut Traversal<'_, E>,
 ) -> Result<DecimalResult, crate::operation_result::Failure<E>> {
-    bounds.poll()?;
     Bounds::admit(
         bounds,
         SizeChecks::new()
@@ -1814,7 +1797,6 @@ impl Placement {
         self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Result<Placed, Refusal>, crate::OperationError<E>> {
-        traversal.poll()?;
         let value = match self.placing {
             Placing::Placed(value) => value,
             Placing::Deferred(value) => {
@@ -1889,13 +1871,11 @@ fn exact_coefficient_with_traversal<E>(
     let mut remaining = traversal.copy_integer(value.denominator())?;
     let mut counts = [0_u64; 2];
     for (count, prime) in counts.iter_mut().zip([2_i64, 5]) {
-        traversal.poll()?;
         let prime = Integer::from(prime);
         let divisor = NonZeroInteger::from_proven_nonzero(&prime);
         loop {
-            traversal.poll()?;
+            traversal.checkpoint(*count as usize)?;
             let (quotient, remainder) = traversal.divide_floor(&remaining, divisor)?;
-            traversal.poll()?;
             if !remainder.is_zero() {
                 break;
             }
@@ -1913,7 +1893,6 @@ fn exact_coefficient_with_traversal<E>(
     {
         return Ok(None);
     }
-    traversal.poll()?;
     let scale = counts[0].max(counts[1]);
     let Ok(scale) = u32::try_from(scale) else {
         return Ok(None);
@@ -1963,7 +1942,6 @@ impl Coefficient {
         // Normalizing trailing zeros and lifting back to this fixed scale
         // restores the original coefficient. A scale interval can instead
         // admit a shorter representation, so it still needs normalization.
-        traversal.poll()?;
         if self.scale == target.max_scale && target.min_scale == target.max_scale {
             return if fixed_range(&self.coefficient, target.lower(), target.upper(), traversal)? {
                 Ok(Ok(()))
@@ -1989,7 +1967,6 @@ impl Coefficient {
         target: &DecimalType,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<DecimalResult, crate::OperationError<E>> {
-        traversal.poll()?;
         let representation = if self.scale == target.max_scale {
             self.unshifted_representation(traversal)?
         } else {
@@ -2075,7 +2052,6 @@ fn in_target_units_with_traversal<E>(
     target_scale: u32,
     traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<TargetUnits, crate::OperationError<E>> {
-    traversal.poll()?;
     let (value, scale) = match intermediate {
         Intermediate::Quotient(quotient) if quotient.is_integer() => {
             return Ok(TargetUnits::Exact {
@@ -2109,7 +2085,6 @@ fn reduce_scale_with_traversal<E>(
     target_scale: u32,
     traversal: &mut Traversal<'_, E>,
 ) -> Result<TargetUnits, crate::OperationError<E>> {
-    traversal.poll()?;
     if value.is_zero() {
         return Ok(TargetUnits::Exact {
             coefficient: Integer::zero(),
@@ -2130,7 +2105,6 @@ fn reduce_scale_with_traversal<E>(
     let divisor = NonZeroInteger::from_proven_nonzero(&power);
     let (quotient, remainder) = crate::division::DivisionProfile::Truncating
         .apply_with_traversal(value, divisor, traversal)?;
-    traversal.poll()?;
     if remainder.is_zero() {
         Ok(TargetUnits::Exact {
             coefficient: quotient,
@@ -2149,7 +2123,6 @@ fn expand_one_with_traversal<E>(
     (coefficient, shift): Shifted<'_>,
     traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Integer, crate::OperationError<E>> {
-    traversal.poll()?;
     if shift == 0 || coefficient.is_zero() {
         traversal.copy_integer(coefficient)
     } else {
@@ -2196,7 +2169,6 @@ pub(crate) fn sbits_with_traversal<E>(
     shift: u64,
     traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Integer, crate::OperationError<E>> {
-    traversal.poll()?;
     let bits = traversal.integer_units(coefficient.magnitude_bits())?;
     if shift == 0 {
         Ok(bits)
@@ -2245,7 +2217,6 @@ fn round_with_traversal<E>(
     let divisor = NonZeroInteger::from_proven_nonzero(value.denominator());
     let (floor, remainder) = traversal.divide_floor(value.numerator(), divisor)?;
     let ceiling = traversal.add(&floor, &Integer::one())?;
-    traversal.poll()?;
     let negative = value.numerator().is_negative();
     match mode {
         RoundingMode::Exact => Ok(None),
@@ -2259,7 +2230,6 @@ fn round_with_traversal<E>(
                 Ordering::Less => true,
                 Ordering::Greater => false,
                 Ordering::Equal => {
-                    traversal.poll()?;
                     if mode == RoundingMode::NearestEven {
                         floor.is_even()
                     } else {
