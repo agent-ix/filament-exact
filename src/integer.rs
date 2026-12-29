@@ -1834,7 +1834,7 @@ impl IntegerInterval {
                 for endpoint in [self.lower(), self.upper()] {
                     bounds.check(crate::LimitKind::IntegerBits, endpoint.magnitude_bits())?;
                 }
-                Ok(self.copy_with_traversal(context)?)
+                Ok(self.copy_for_owner(context)?)
             })())
         })
     }
@@ -1867,6 +1867,16 @@ impl IntegerInterval {
         Ok(Self {
             lower: traversal.copy_integer(&self.lower)?,
             upper: traversal.copy_integer(&self.upper)?,
+        })
+    }
+
+    pub(crate) fn copy_for_owner<E>(
+        &self,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+    ) -> Result<Self, crate::OperationError<E>> {
+        Ok(Self {
+            lower: traversal.copy_integer_for_owner(&self.lower)?,
+            upper: traversal.copy_integer_for_owner(&self.upper)?,
         })
     }
 

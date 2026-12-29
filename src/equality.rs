@@ -226,7 +226,7 @@ fn planned_equality_with_traversal<E>(
     requires left.decimal_view().is_some(), right.decimal_view().is_some(),
     ensures result is Ok ==> (
         bounds.check_projection(LimitKind::ValueOccurrences, crate::Needed::Exact(1)) == Ok(())
-        && final(traversal).cancel_scope() == Some(bounds.cancel_scope_identity())
+        && final(traversal).cancel_scope() == old(traversal).cancel_scope()
     ),
         result matches Err(Failure::Semantic(stop)) ==> stop is Cancelled || stop is ValueLimit,
 ))]
@@ -251,7 +251,7 @@ fn admit_operands_with_traversal<E>(
     requires left_occ.inline_view() == Some(1i128), right_occ.inline_view() == Some(1i128),
     ensures result is Ok ==> (
         bounds.check_projection(LimitKind::ValueOccurrences, crate::Needed::Exact(1)) == Ok(())
-        && final(traversal).cancel_scope() == Some(bounds.cancel_scope_identity())
+        && final(traversal).cancel_scope() == old(traversal).cancel_scope()
     ),
         result matches Err(Failure::Semantic(stop)) ==> stop is Cancelled || stop is ValueLimit,
 ))]
