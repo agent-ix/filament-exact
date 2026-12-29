@@ -417,6 +417,55 @@ pub fn evaluate_rational_arithmetic(
     })
 }
 
+/// Return `prefix + left × right` under the caller's bounds and live storage.
+///
+/// The reduced product must fit even when adding it to the prefix would
+/// cancel it. A caller can therefore admit each term in source order.
+#[implements("FR-418-AC-36")]
+pub fn evaluate_rational_product_prefix(
+    prefix: &Rational,
+    left: &Rational,
+    right: &Rational,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+) -> Outcome<Rational> {
+    crate::value_funding::bounded(bounds, storage, |funding| {
+        crate::scalar_funding::finish((|| {
+            for bits in [
+                prefix.max_part_bits(),
+                left.max_part_bits().max(right.max_part_bits()),
+            ] {
+                Bounds::admit_funded(
+                    bounds,
+                    SizeChecks::new()
+                        .size(LimitKind::IntegerBits, bits)
+                        .size(LimitKind::ValueOccurrences, 1),
+                    funding,
+                )?;
+            }
+            let product = left.certificate_product_funded(right, funding)?;
+            bounds.check(LimitKind::IntegerBits, product.max_part_bits())?;
+            let sum = if prefix.is_zero() {
+                product
+            } else if product.is_zero() {
+                funding.copy_rational(prefix)?
+            } else if prefix.equal_funded(&product, funding)? {
+                prefix.certificate_double_funded(funding)?
+            } else {
+                rational_arithmetic(
+                    RationalArithmetic::Add(prefix, &product),
+                    None,
+                    bounds,
+                    funding,
+                )?
+            };
+            bounds.check(LimitKind::IntegerBits, sum.max_part_bits())?;
+            funding.poll()?;
+            Ok(sum)
+        })())
+    })
+}
+
 /// Verify that the supplied value equals the exact sum of the supplied products.
 ///
 /// Checks the supplied value, every factor, each reduced product and each
@@ -640,6 +689,121 @@ mod tests {
         )
         .unwrap();
         (left, right, product)
+    }
+
+    #[trace("FR-418-AC-36")]
+    #[test]
+    fn rational_certificate_prefix_matches_ordered_arithmetic() {
+        use crate::integer::reserved::phase_probe::{self, Phase};
+
+        let (left, right, product) = certificate_wide_factors();
+        let zero = certificate_fraction(0, 1);
+        let third = certificate_fraction(1, 3);
+        let bounds = generous_meter();
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 4096);
+        for (prefix, a, b) in [
+            (&zero, &left, &right),
+            (&product, &right, &left),
+            (&product, &zero, &right),
+            (&third, &left, &third),
+            (&third, &third, &certificate_fraction(1, 1)),
+        ] {
+            let expected = prefix.add(&a.mul(b));
+            phase_probe::reset();
+            assert_eq!(
+                evaluate_rational_product_prefix(prefix, a, b, &bounds, &storage),
+                Outcome::Completed(expected),
+            );
+            assert_eq!(phase_probe::count(Phase::Gcd), 0);
+            assert_eq!(storage.live(), 0);
+        }
+    }
+
+    #[trace("FR-418-AC-36")]
+    #[test]
+    fn rational_certificate_prefix_funds_wide_unequal_addition() {
+        let (_, _, prefix) = certificate_wide_factors();
+        let one = certificate_fraction(1, 1);
+        let bounds = generous_meter();
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 4096);
+        assert_eq!(
+            evaluate_rational_product_prefix(&prefix, &one, &one, &bounds, &storage),
+            Outcome::Completed(prefix.add(&one)),
+        );
+        assert_eq!(storage.live(), 0);
+
+        // The inline product succeeds without storage. Only adding the wide
+        // prefix needs a limb block under this caller's owner.
+        let empty = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        let zero = certificate_fraction(0, 1);
+        assert_eq!(
+            evaluate_rational_product_prefix(&zero, &one, &one, &bounds, &empty),
+            Outcome::Completed(certificate_fraction(1, 1)),
+        );
+        assert!(matches!(
+            evaluate_rational_product_prefix(&prefix, &one, &one, &bounds, &empty),
+            Outcome::Stopped(Stop::Physical(crate::PhysicalStop::WorkspaceLimit {
+                class: crate::StorageClass::Workspace,
+                bound: 0,
+                requested: crate::Needed::Exact(1..),
+            }))
+        ));
+        assert_eq!(empty.live(), 0);
+    }
+
+    #[trace("FR-418-AC-36")]
+    #[test]
+    fn rational_certificate_prefix_preserves_stops_and_releases_storage() {
+        let zero = certificate_fraction(0, 1);
+        let one = certificate_fraction(1, 1);
+        let four = certificate_fraction(4, 1);
+        let seven = certificate_fraction(7, 1);
+        let offset = certificate_fraction(-20, 1);
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 4096);
+        for (prefix, a, b, bound, needed) in [
+            (&four, &zero, &zero, 2, 3),
+            (&zero, &zero, &four, 2, 3),
+            // The final result 29 fits in five bits, but the product 49 does not.
+            (&offset, &seven, &seven, 5, 6),
+            (&four, &four, &one, 3, 4),
+        ] {
+            let bounds = Bounds::new(
+                ValueLimits {
+                    integer_bits: bound,
+                    ..*generous_meter().limits()
+                },
+                crate::Cancel::new(),
+            );
+            assert_eq!(
+                evaluate_rational_product_prefix(prefix, a, b, &bounds, &storage),
+                Outcome::Stopped(Stop::ValueLimit {
+                    limit: LimitKind::IntegerBits,
+                    bound,
+                    needed: crate::Needed::Exact(needed),
+                }),
+            );
+            assert_eq!(storage.live(), 0);
+        }
+        let (left, right, product) = certificate_wide_factors();
+        let bounds = generous_meter();
+        let limited = crate::StorageBudget::new(crate::StorageClass::Workspace, 40);
+        assert!(matches!(
+            evaluate_rational_product_prefix(&zero, &left, &right, &bounds, &limited),
+            Outcome::Stopped(Stop::Physical(crate::PhysicalStop::WorkspaceLimit {
+                bound: 40,
+                requested: crate::Needed::Exact(72),
+                ..
+            }))
+        ));
+        assert_eq!(limited.live(), 0);
+        bounds.cancel().cancel(crate::CancelCause::Deadline);
+        assert_eq!(
+            evaluate_rational_product_prefix(&product, &zero, &right, &bounds, &storage),
+            Outcome::Stopped(Stop::Cancelled {
+                cause: crate::CancelCause::Deadline
+            }),
+        );
+        assert_eq!(storage.live(), 0);
     }
 
     #[trace("FR-418-AC-35")]
