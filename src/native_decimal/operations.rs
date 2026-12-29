@@ -941,7 +941,6 @@ pub(super) fn evaluate(
     operation: AdmittedNativeDecimalOperation,
     bounds: &Bounds,
 ) -> Result<NativeDecimalResult, NativeStop> {
-    bounds.poll()?;
     let (left, right) = match operation.source {
         NativeDecimalOperation::Add(a, b)
         | NativeDecimalOperation::Subtract(a, b)
@@ -950,7 +949,6 @@ pub(super) fn evaluate(
         NativeDecimalOperation::Negate(a) | NativeDecimalOperation::Round(a) => (a, None),
     };
     for value in [Some(left), right].into_iter().flatten() {
-        bounds.poll()?;
         let magnitude = value.coefficient.unsigned_abs();
         bounds.check(LimitKind::IntegerBits, bits_of(magnitude))?;
         bounds.check(LimitKind::DecimalDigits, digits_of(magnitude))?;

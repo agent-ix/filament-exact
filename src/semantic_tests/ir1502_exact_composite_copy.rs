@@ -2,7 +2,7 @@
 //! Focused budgeted-copy controls for exact composite values (FR-390-AC-10).
 
 use filament_exact::{
-    Decimal, DecimalRepresentation, Integer, IntegerDecimalBudget, IntegerReserveError, NodeKey,
+    Decimal, DecimalRepresentation, Integer, IntegerDecimalBudget, IntegerError, NodeKey,
     PathSegment, Quantity, Rational, Reservation, ReservationDenied, UnitId,
 };
 use ix_trace_rs::trace;
@@ -54,7 +54,7 @@ fn key(name: &str, ordinal: u64) -> NodeKey {
 
 fn assert_copy_denials<T>(
     source: T,
-    copy: impl Fn(&T, &mut Budget) -> Result<T, IntegerReserveError>,
+    copy: impl Fn(&T, &mut Budget) -> Result<T, IntegerError>,
     equivalent: impl Fn(&T, &T) -> bool,
     expected_storage: &[usize],
 ) where
@@ -75,7 +75,7 @@ fn assert_copy_denials<T>(
         };
         assert!(matches!(
             copy(&source, &mut budget),
-            Err(IntegerReserveError::Denied)
+            Err(IntegerError::Denied)
         ));
         assert_eq!(budget.work.len(), denied + 1);
         assert!(equivalent(&source, &snapshot));
@@ -88,7 +88,7 @@ fn assert_copy_denials<T>(
         };
         assert!(matches!(
             copy(&source, &mut budget),
-            Err(IntegerReserveError::Denied)
+            Err(IntegerError::Denied)
         ));
         assert_eq!(budget.storage.len(), denied + 1);
         assert!(equivalent(&source, &snapshot));

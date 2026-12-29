@@ -86,19 +86,19 @@ const _: () = assert!(
 #[cfg(test)]
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn scalar_count(text: &str) -> usize {
-    crate::value_funding::permitting(|funding| scalar_count_funded(text, funding))
+    crate::value_traversal::permitting(|traversal| scalar_count_with_traversal(text, traversal))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn scalar_count_funded<E>(
+fn scalar_count_with_traversal<E>(
     text: &str,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<usize, crate::OperationError<E>> {
     let mut scalars = text.chars();
     let mut count = 0;
     loop {
         // One UTF8 scalar decode consumes at most four bytes.
-        funding.poll()?;
+        traversal.poll()?;
         if scalars.next().is_none() {
             return Ok(count);
         }
@@ -175,19 +175,13 @@ impl TextProfile {
     /// limit; a normalizing profile admits each retained scalar against the
     /// normalized-scalar limit while counting. The count polls cancellation.
     #[implements("FR-418-AC-28")]
-    pub fn length(
-        self,
-        retained: &str,
-        bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
-    ) -> Result<u64, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |funding| {
-            crate::scalar_funding::split((|| {
-                bounds.poll()?;
+    pub fn length(self, retained: &str, bounds: &crate::Bounds) -> Result<u64, crate::Stop> {
+        crate::value_traversal::scalar(bounds, |traversal| {
+            crate::operation_result::split((|| {
                 if self.normalization().is_some() {
                     let mut normalized = 0;
-                    for _ in retained.chars() {
-                        bounds.poll()?;
+                    for (index, _) in retained.chars().enumerate() {
+                        traversal.checkpoint(index)?;
                         normalized += 1;
                         bounds.check(crate::LimitKind::NormalizedScalars, normalized)?;
                     }
@@ -197,22 +191,22 @@ impl TextProfile {
                     crate::LimitKind::TextInputBytes,
                     length_amount(retained.len()),
                 )?;
-                Ok(self.length_funded(retained, funding)?)
+                Ok(self.length_with_traversal(retained, traversal)?)
             })())
         })
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn length_funded<E>(
+    fn length_with_traversal<E>(
         self,
         retained: &str,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<u64, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         let count = match self {
             Self::BinaryUtf8 => retained.len(),
             Self::UnicodeScalars | Self::Nfc | Self::Nfd | Self::Nfkc | Self::Nfkd => {
-                scalar_count_funded(retained, funding)?
+                scalar_count_with_traversal(retained, traversal)?
             }
         };
         Ok(length_amount(count))
@@ -223,23 +217,25 @@ impl TextProfile {
     /// [`Self::length`] above.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn order(self, left: &str, right: &str) -> Ordering {
-        crate::value_funding::permitting(|funding| self.order_funded(left, right, funding))
+        crate::value_traversal::permitting(|traversal| {
+            self.order_with_traversal(left, right, traversal)
+        })
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn order_funded<E>(
+    fn order_with_traversal<E>(
         self,
         left: &str,
         right: &str,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Ordering, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         match self {
-            Self::BinaryUtf8 => funding.bytes(left.as_bytes(), right.as_bytes()),
+            Self::BinaryUtf8 => traversal.bytes(left.as_bytes(), right.as_bytes()),
             Self::UnicodeScalars | Self::Nfc | Self::Nfd | Self::Nfkc | Self::Nfkd => {
                 let (mut left, mut right) = (left.chars(), right.chars());
                 loop {
-                    funding.poll()?;
+                    traversal.poll()?;
                     let order = left.next().cmp(&right.next());
                     if order.is_ne() {
                         return Ok(order);
@@ -363,17 +359,19 @@ impl TextType {
     /// [`TextProfile::length`].
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn admits(&self, retained: &str) -> bool {
-        crate::value_funding::permitting(|funding| self.admits_funded(retained, funding))
+        crate::value_traversal::permitting(|traversal| {
+            self.admits_with_traversal(retained, traversal)
+        })
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn admits_funded<E>(
+    fn admits_with_traversal<E>(
         &self,
         retained: &str,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        let length = self.profile.length_funded(retained, funding)?;
-        funding.poll()?;
+        let length = self.profile.length_with_traversal(retained, traversal)?;
+        traversal.poll()?;
         Ok((self.min..=self.max).contains(&length))
     }
 }
@@ -443,8 +441,8 @@ impl TextPayload {
             .check(LimitKind::TextScalars, scalars)
             .map_err(TextInputError::Stopped)?;
 
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 let lease = context.workspace(bytes.len(), 1)?;
                 let mut text = String::new();
                 if !bytes.is_empty() {
@@ -483,8 +481,8 @@ impl TextPayload {
         bounds: &Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<crate::StorageBox<Self>, Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
                 bounds.check(LimitKind::TextInputBytes, crate::length_amount(text.len()))?;
                 let mut scalars = 0;
@@ -539,7 +537,7 @@ impl TextPayload {
 impl TextPayload {
     /// Read runtime payload bytes; invalid UTF-8 refuses before any profile.
     pub(crate) fn from_utf8_unbounded(bytes: &[u8]) -> Result<Self, InvalidUtf8> {
-        match Self::from_utf8_reserved(bytes, &mut Unlimited) {
+        match Self::from_utf8_for_owner(bytes, &mut Unlimited) {
             Ok(payload) => Ok(payload),
             Err(TextPayloadError::InvalidUtf8(error)) => Err(error),
             Err(TextPayloadError::Reservation(TextReservationError::Denied)) => {
@@ -556,12 +554,12 @@ impl TextPayload {
     /// Read runtime payload bytes, reserving the full owned String capacity
     /// before copying valid UTF-8.
     #[implements("FR-417-AC-1")]
-    pub(crate) fn from_utf8_reserved(
+    pub(crate) fn from_utf8_for_owner(
         bytes: &[u8],
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, TextPayloadError> {
         let text = parse_utf8(bytes)?;
-        Self::from_str_reserved(text, reservation)
+        Self::from_str_for_owner(text, reservation)
     }
 
     /// Copy already validated Rust UTF-8 through the original reservation.
@@ -569,11 +567,11 @@ impl TextPayload {
     /// this typed route performs no redundant byte validation. It retains
     /// the same TextPayloadError family and Runtime provenance.
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-417-AC-1")]
-    pub(crate) fn from_str_reserved(
+    pub(crate) fn from_str_for_owner(
         text: &str,
         reservation: &mut (impl Reservation + ?Sized),
     ) -> Result<Self, TextPayloadError> {
-        let text = copy_text_reserved(text, reservation)?;
+        let text = copy_text_for_owner(text, reservation)?;
         Ok(Self {
             text,
             provenance: TextProvenance::Runtime,
@@ -705,8 +703,8 @@ pub fn admit_text(
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Outcome<Text> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::finish(admit(payload, text_type, bounds, funding))
+    crate::value_traversal::bounded(bounds, storage, |traversal| {
+        crate::operation_result::finish(admit(payload, text_type, bounds, traversal))
     })
 }
 
@@ -715,23 +713,16 @@ pub fn admit_text(
 /// before comparing, cancellation is polled for every compared byte, and
 /// nothing is allocated.
 #[implements("FR-418-AC-31")]
-pub fn compare_bytes(
-    left: &[u8],
-    right: &[u8],
-    bounds: &Bounds,
-    storage: &crate::StorageBudget,
-) -> Result<Ordering, Stop> {
+pub fn compare_bytes(left: &[u8], right: &[u8], bounds: &Bounds) -> Result<Ordering, Stop> {
     bounds.poll()?;
     for operand in [left, right] {
         bounds.check(LimitKind::TextInputBytes, length_amount(operand.len()))?;
     }
-    crate::value_funding::bounded(bounds, storage, |funding| {
-        funding.bytes(left, right).map(Ok)
-    })
+    crate::value_traversal::scalar(bounds, |traversal| traversal.bytes(left, right).map(Ok))
 }
 
 /// Construct a runtime Text literal using the original caller's mechanical
-/// funding policy. This constructs a value without scalar evaluation charges;
+/// traversal policy. This constructs a value without scalar evaluation charges;
 /// Bounds-taking admission and comparison retain their original accounting.
 ///
 /// # Errors
@@ -745,25 +736,27 @@ pub fn text_from_str(
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Outcome<Text> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::finish(construct_text_funded(text, text_type, bounds, funding))
+    crate::value_traversal::bounded(bounds, storage, |traversal| {
+        crate::operation_result::finish(construct_text_with_traversal(
+            text, text_type, bounds, traversal,
+        ))
     })
 }
 
 #[implements("FR-417-AC-5", "FR-417-AC-6", "FR-418-AC-13")]
-fn construct_text_funded<E>(
+fn construct_text_with_traversal<E>(
     text: &str,
     text_type: &TextType,
     bounds: &Bounds,
-    funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Text, crate::scalar_funding::Failure<E>> {
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
+) -> Result<Text, crate::operation_result::Failure<E>> {
     bounds.poll()?;
     bounds.check(LimitKind::TextInputBytes, length_amount(text.len()))?;
-    let mut payload_lease = funding.workspace(text.len(), 1)?;
+    let mut payload_lease = traversal.workspace(text.len(), 1)?;
     let payload = TextPayload {
         text: crate::identity_copy::copy_text_controlled(
             text,
-            funding,
+            traversal,
             crate::ValueRetention::Kept,
         )?,
         provenance: TextProvenance::Runtime,
@@ -771,15 +764,15 @@ fn construct_text_funded<E>(
     let PreparedText {
         sequences: [retained],
         lease,
-    } = prepare_selected_funded(
+    } = prepare_selected_with_traversal(
         text_type.profile,
         [&payload],
         Some(text_type),
         Some(bounds),
-        funding,
+        traversal,
         TextPreparation::BorrowNonnormal,
     )?;
-    funding.poll()?;
+    traversal.poll()?;
     if let Some(lease) = lease {
         if let Some(payload) = &mut payload_lease {
             payload
@@ -798,7 +791,7 @@ fn construct_text_funded<E>(
 }
 
 #[implements("FR-417-AC-1", "FR-418-AC-2")]
-fn copy_text_reserved(
+fn copy_text_for_owner(
     text: &str,
     reservation: &mut (impl Reservation + ?Sized),
 ) -> Result<String, TextReservationError> {
@@ -825,7 +818,7 @@ fn copy_text_reserved(
 
 #[cfg(test)]
 #[implements("FR-417-AC-4", "FR-418-AC-2")]
-fn push_text_reserved(
+fn push_text_for_owner(
     buffer: &mut String,
     scalar: char,
     reservation: &mut (impl Reservation + ?Sized),
@@ -905,18 +898,18 @@ pub fn compare_text(
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Result<Outcome<bool>, IllTyped> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
-        compare_text_funded(operator, left, right, bounds, funding)
+    crate::value_traversal::bounded(bounds, storage, |traversal| {
+        compare_text_with_traversal(operator, left, right, bounds, traversal)
     })
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
-fn compare_text_funded<E>(
+fn compare_text_with_traversal<E>(
     operator: ComparisonOperator,
     left: &Text,
     right: &Text,
     bounds: &Bounds,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Result<Outcome<bool>, IllTyped>, crate::OperationError<E>> {
     let profile = left.text_type.profile;
     if profile != right.text_type.profile {
@@ -924,14 +917,14 @@ fn compare_text_funded<E>(
             cause: IllTypedCause::DistinctTextProfiles,
         }));
     }
-    crate::scalar_funding::finish((|| {
-        funding.poll()?;
+    crate::operation_result::finish((|| {
+        traversal.poll()?;
         compare(
             operator,
             profile,
             [&left.payload, &right.payload],
             bounds,
-            funding,
+            traversal,
         )
     })())
     .map(Ok)
@@ -941,17 +934,17 @@ fn admit<E>(
     payload: &TextPayload,
     text_type: &TextType,
     bounds: &Bounds,
-    funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Text, crate::scalar_funding::Failure<E>> {
-    let ([retained], mut lease) = prepare_funded(
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
+) -> Result<Text, crate::operation_result::Failure<E>> {
+    let ([retained], mut lease) = prepare_with_traversal(
         text_type.profile,
         [payload],
         Some(text_type),
         bounds,
-        funding,
+        traversal,
     )?;
-    funding.grow_workspace(&mut lease, payload.retained_bytes())?;
-    let payload = payload.copy_funded(funding)?;
+    traversal.grow_workspace(&mut lease, payload.retained_bytes())?;
+    let payload = payload.copy_with_traversal(traversal)?;
     bounds.poll()?;
     Ok(Text {
         text_type: *text_type,
@@ -966,11 +959,12 @@ fn compare<E>(
     profile: TextProfile,
     payloads: [&TextPayload; 2],
     bounds: &Bounds,
-    funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<bool, crate::scalar_funding::Failure<E>> {
-    let ([left, right], _lease) = prepare_funded(profile, payloads, None, bounds, funding)?;
-    let ordering = profile.order_funded(&left, &right, funding)?;
-    funding.poll()?;
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
+) -> Result<bool, crate::operation_result::Failure<E>> {
+    let ([left, right], _lease) =
+        prepare_with_traversal(profile, payloads, None, bounds, traversal)?;
+    let ordering = profile.order_with_traversal(&left, &right, traversal)?;
+    traversal.poll()?;
     Ok(operator.holds(ordering))
 }
 
@@ -984,19 +978,19 @@ fn compare<E>(
 /// `text.normalize-output` for a normalizing profile; always before
 /// `text.result-retain`.
 #[implements("FR-418-AC-9")]
-fn prepare_funded<const N: usize, E>(
+fn prepare_with_traversal<const N: usize, E>(
     profile: TextProfile,
     payloads: [&TextPayload; N],
     bound: Option<&TextType>,
     bounds: &Bounds,
-    funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<([String; N], Option<crate::StorageLease>), crate::scalar_funding::Failure<E>> {
-    let PreparedText { sequences, lease } = prepare_selected_funded(
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
+) -> Result<([String; N], Option<crate::StorageLease>), crate::operation_result::Failure<E>> {
+    let PreparedText { sequences, lease } = prepare_selected_with_traversal(
         profile,
         payloads,
         bound,
         Some(bounds),
-        funding,
+        traversal,
         TextPreparation::Copy,
     )?;
     Ok((
@@ -1025,16 +1019,15 @@ enum TextPreparation {
     "FR-418-AC-13",
     "FR-418-AC-21"
 )]
-fn prepare_selected_funded<const N: usize, E>(
+fn prepare_selected_with_traversal<const N: usize, E>(
     profile: TextProfile,
     payloads: [&TextPayload; N],
     bound: Option<&TextType>,
     bounds: Option<&Bounds>,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
     preparation: TextPreparation,
-) -> Result<PreparedText<N>, crate::scalar_funding::Failure<E>> {
+) -> Result<PreparedText<N>, crate::operation_result::Failure<E>> {
     if let Some(bounds) = bounds {
-        funding.observe(bounds.cancel().clone());
         bounds.poll()?;
     }
     let inputs = payloads.map(TextPayload::as_str);
@@ -1047,7 +1040,7 @@ fn prepare_selected_funded<const N: usize, E>(
     for input in inputs {
         let mut count = 0_u64;
         for _ in input.chars() {
-            funding.poll()?;
+            traversal.poll()?;
             count += 1;
             if let Some(bounds) = bounds {
                 bounds.check(LimitKind::TextScalars, count)?;
@@ -1055,20 +1048,20 @@ fn prepare_selected_funded<const N: usize, E>(
         }
     }
     if profile == TextProfile::BinaryUtf8 {
-        check_length_funded(bound, &inputs, funding)?;
+        check_length_with_traversal(bound, &inputs, traversal)?;
     }
     let mut lease = None;
     let mut sequences = payloads.map(|_| None);
     let Some(form) = profile.normalization() else {
         if profile == TextProfile::UnicodeScalars {
-            check_length_funded(bound, &inputs, funding)?;
+            check_length_with_traversal(bound, &inputs, traversal)?;
         }
         if let TextPreparation::Copy = preparation {
             for (input, sequence) in inputs.iter().zip(sequences.iter_mut()) {
-                funding.grow_workspace(&mut lease, input.len())?;
+                traversal.grow_workspace(&mut lease, input.len())?;
                 *sequence = Some(crate::identity_copy::copy_text_controlled(
                     input,
-                    funding,
+                    traversal,
                     crate::ValueRetention::Temporary,
                 )?);
             }
@@ -1076,32 +1069,30 @@ fn prepare_selected_funded<const N: usize, E>(
         return Ok(PreparedText { sequences, lease });
     };
     if let Some(bounds) = bounds {
-        funding.poll()?;
+        traversal.poll()?;
     }
     for (input, prepared) in inputs.iter().zip(sequences.iter_mut()) {
         *prepared = Some(String::new());
         let sequence = prepared.as_mut().expect("normalization owns its output");
-        let scalars =
-            crate::native_text::normalize_funded(form, input, funding).map_err(|failure| {
-                match failure {
-                    crate::native_text::NormalizeFailure::Funding(error) => error,
-                    crate::native_text::NormalizeFailure::Refusal(
-                        crate::native_text::NormalizeRefusal::ExceedsCapacity,
-                    ) => unreachable!("the funded normalization workspace grows dynamically"),
-                    crate::native_text::NormalizeFailure::Refusal(
-                        crate::native_text::NormalizeRefusal::InvalidUtf8,
-                    ) => unreachable!("the funded normalization input is already valid UTF-8"),
-                    crate::native_text::NormalizeFailure::Refusal(
-                        crate::native_text::NormalizeRefusal::LengthAboveCapacity,
-                    ) => unreachable!("the funded normalization input has no fixed capacity"),
-                }
+        let scalars = crate::native_text::normalize_with_traversal(form, input, traversal)
+            .map_err(|failure| match failure {
+                crate::native_text::NormalizeFailure::Access(error) => error,
+                crate::native_text::NormalizeFailure::Refusal(
+                    crate::native_text::NormalizeRefusal::ExceedsCapacity,
+                ) => unreachable!("the builder normalization workspace grows dynamically"),
+                crate::native_text::NormalizeFailure::Refusal(
+                    crate::native_text::NormalizeRefusal::InvalidUtf8,
+                ) => unreachable!("the builder normalization input is already valid UTF-8"),
+                crate::native_text::NormalizeFailure::Refusal(
+                    crate::native_text::NormalizeRefusal::LengthAboveCapacity,
+                ) => unreachable!("the builder normalization input has no fixed capacity"),
             })?;
         if let Some(bounds) = bounds {
             bounds.check(LimitKind::NormalizedScalars, length_amount(scalars.len()))?;
         }
         let mut bytes = 0_usize;
         for normalized in scalars.iter() {
-            funding.poll()?;
+            traversal.poll()?;
             let scalar = char::from_u32(normalized.scalar)
                 .expect("the Exact normalization tables contain valid Unicode scalars");
             bytes =
@@ -1111,40 +1102,40 @@ fn prepare_selected_funded<const N: usize, E>(
                         requested: usize::MAX,
                     })?;
         }
-        funding.grow_workspace(&mut lease, bytes)?;
-        funding.initialize_payload(crate::ValueRetention::Kept, bytes)?;
-        funding.block(bytes)?;
+        traversal.grow_workspace(&mut lease, bytes)?;
+        traversal.initialize_payload(crate::ValueRetention::Kept, bytes)?;
+        traversal.block(bytes)?;
         sequence
             .try_reserve_exact(bytes)
             .map_err(|_| crate::IdentityCopyError::Allocation { requested: bytes })?;
         for normalized in scalars.iter() {
-            funding.poll()?;
+            traversal.poll()?;
             let scalar = char::from_u32(normalized.scalar)
                 .expect("the Exact normalization tables contain valid Unicode scalars");
             sequence.push(scalar);
         }
     }
-    check_length_funded(
+    check_length_with_traversal(
         bound,
         &sequences
             .each_ref()
             .map(|sequence| sequence.as_deref().expect("normalization owns its output")),
-        funding,
+        traversal,
     )?;
     Ok(PreparedText { sequences, lease })
 }
 
 /// Refuse a retained sequence outside an admission's declared length bounds.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn check_length_funded<E>(
+fn check_length_with_traversal<E>(
     bound: Option<&TextType>,
     sequences: &[&str],
-    funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<(), crate::scalar_funding::Failure<E>> {
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
+) -> Result<(), crate::operation_result::Failure<E>> {
     if let Some(text_type) = bound {
         for sequence in sequences {
-            funding.poll()?;
-            if !text_type.admits_funded(sequence, funding)? {
+            traversal.poll()?;
+            if !text_type.admits_with_traversal(sequence, traversal)? {
                 return Err(Stop::Semantic(crate::SemanticStop::Refused(
                     Refusal::TextLengthOutOfDomain { target: *text_type },
                 ))
@@ -1158,7 +1149,7 @@ fn check_length_funded<E>(
 impl TextProvenance {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        crate::value_traversal::permitting(|traversal| self.copy_with_traversal(traversal))
     }
 }
 
@@ -1170,17 +1161,17 @@ impl Clone for TextProvenance {
 }
 impl TextProvenance {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn copy_funded<E>(
+    fn copy_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         Ok(match self {
             Self::Runtime => Self::Runtime,
             Self::SourceLiteral(spelling) => {
                 let copied = crate::identity_copy::copy_text_controlled(
                     spelling,
-                    funding,
+                    traversal,
                     crate::ValueRetention::Kept,
                 )?;
                 // The shared copy owner creates an exact-capacity standard
@@ -1193,7 +1184,7 @@ impl TextProvenance {
 impl TextPayload {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        crate::value_traversal::permitting(|traversal| self.copy_with_traversal(traversal))
     }
 }
 
@@ -1205,16 +1196,16 @@ impl Clone for TextPayload {
 }
 impl TextPayload {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn copy_funded<E>(
+    fn copy_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
         let text = crate::identity_copy::copy_text_controlled(
             &self.text,
-            funding,
+            traversal,
             crate::ValueRetention::Kept,
         )?;
-        let provenance = self.provenance.copy_funded(funding)?;
+        let provenance = self.provenance.copy_with_traversal(traversal)?;
         Ok(Self { text, provenance })
     }
 }
@@ -1225,8 +1216,8 @@ impl Text {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
                 bounds.check(
                     crate::LimitKind::TextInputBytes,
@@ -1247,7 +1238,7 @@ impl Text {
                     }
                 }
                 bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
-                Ok(self.copy_funded(context)?)
+                Ok(self.copy_with_traversal(context)?)
             })())
         })
     }
@@ -1256,7 +1247,7 @@ impl Text {
 impl Text {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        crate::value_traversal::permitting(|traversal| self.copy_with_traversal(traversal))
     }
 }
 
@@ -1268,18 +1259,18 @@ impl Clone for Text {
 }
 impl Text {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub(crate) fn copy_funded<E>(
+    pub(crate) fn copy_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         let text_type = self.text_type;
-        let lease = funding.workspace(self.retained_bytes(), 1)?;
-        let payload = self.payload.copy_funded(funding)?;
+        let lease = traversal.workspace(self.retained_bytes(), 1)?;
+        let payload = self.payload.copy_with_traversal(traversal)?;
         let retained = match &self.retained {
             Some(text) => Some(crate::identity_copy::copy_text_controlled(
                 text,
-                funding,
+                traversal,
                 crate::ValueRetention::Kept,
             )?),
             None => None,
@@ -1458,12 +1449,12 @@ mod tests {
         };
         let mut text = String::with_capacity(32);
         text.push_str("prefix");
-        push_text_reserved(&mut text, 'é', &mut owner).unwrap();
+        push_text_for_owner(&mut text, 'é', &mut owner).unwrap();
         assert_eq!(owner.lengths, [2]);
         assert_eq!(owner.reserves, 0);
         owner.deny = true;
         assert_eq!(
-            push_text_reserved(&mut text, 'x', &mut owner),
+            push_text_for_owner(&mut text, 'x', &mut owner),
             Err(TextReservationError::Denied)
         );
         assert_eq!(text, "prefixé");
@@ -1476,10 +1467,10 @@ mod tests {
     fn native_literal_text_preserves_admitted_allocator_failure() {
         let declared = TextType::new(0, 8, TextProfile::Nfc).unwrap();
         let owner = crate::StorageBudget::new(crate::StorageClass::Workspace, 16);
-        let mut context = crate::value_funding::Funding::<core::convert::Infallible>::new();
+        let mut context = crate::value_traversal::Traversal::<core::convert::Infallible>::new();
         context.storage(&owner);
         context.native = |_| false;
-        let result = crate::scalar_funding::split(construct_text_funded(
+        let result = crate::operation_result::split(construct_text_with_traversal(
             "é",
             &declared,
             &generous_meter(),
@@ -1493,7 +1484,7 @@ mod tests {
         assert_eq!(owner.live(), 0);
         let capacity = context.worklist_with_capacity::<u64>(isize::MAX as usize / 8 + 1);
         let capacity =
-            crate::scalar_funding::split(capacity.map(|_| ()).map_err(Into::into)).unwrap();
+            crate::operation_result::split(capacity.map(|_| ()).map_err(Into::into)).unwrap();
         assert!(matches!(
             capacity,
             Err(crate::Stop::Physical(crate::PhysicalStop::Capacity { .. }))

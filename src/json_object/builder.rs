@@ -6,7 +6,7 @@ use core::cmp::Ordering;
 use ix_trace_rs::implements;
 
 use super::JsonObjectError;
-use crate::value_funding::{Funding, Worklist};
+use crate::value_traversal::{Traversal, Worklist};
 use crate::OperationError;
 
 mod cursor;
@@ -15,12 +15,12 @@ pub(super) use cursor::walk;
 
 pub(crate) enum Failure<E> {
     Invalid,
-    Funding(OperationError<E>),
+    Access(OperationError<E>),
 }
 impl<E> From<OperationError<E>> for Failure<E> {
     #[implements("FR-385-AC-9", "FR-418-AC-13")]
     fn from(original: OperationError<E>) -> Self {
-        Self::Funding(original)
+        Self::Access(original)
     }
 }
 type Result<T, E> = core::result::Result<T, Failure<E>>;
@@ -51,7 +51,7 @@ impl core::ops::Deref for LeasedString {
 pub(crate) fn append<E>(
     out: &mut LeasedString,
     value: &str,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<(), E> {
     let required = append_length(out.len(), value.len())?;
     let growth = if required > out.text.capacity() {
@@ -67,10 +67,10 @@ pub(crate) fn append<E>(
     } else {
         None
     };
-    funding.poll()?;
+    traversal.poll()?;
     if let Some(capacity) = growth {
-        let next = funding.workspace(capacity, 1)?;
-        funding.block(capacity)?;
+        let next = traversal.workspace(capacity, 1)?;
+        traversal.block(capacity)?;
         let mut replacement = String::new();
         replacement
             .try_reserve_exact(capacity)
@@ -78,14 +78,14 @@ pub(crate) fn append<E>(
                 requested: capacity,
             })?;
         for scalar in out.text.chars() {
-            funding.poll()?;
+            traversal.poll()?;
             replacement.push(scalar);
         }
         out.text = replacement;
         out.lease = next;
     }
     for scalar in value.chars() {
-        funding.poll()?;
+        traversal.poll()?;
         out.text.push(scalar);
     }
     Ok(())
@@ -110,7 +110,7 @@ pub(super) fn append_length<E>(
 pub(crate) struct Parser<'a, 'f, 'p, E> {
     text: &'a str,
     at: usize,
-    pub(crate) funding: &'f mut Funding<'p, E>,
+    pub(crate) traversal: &'f mut Traversal<'p, E>,
 }
 
 #[derive(Clone, Copy)]
@@ -135,17 +135,17 @@ struct Frame {
 }
 
 impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
-    pub(crate) fn new(text: &'a str, funding: &'f mut Funding<'p, E>) -> Self {
+    pub(crate) fn new(text: &'a str, traversal: &'f mut Traversal<'p, E>) -> Self {
         Self {
             text,
             at: 0,
-            funding,
+            traversal,
         }
     }
 
     #[implements("FR-385-AC-9", "FR-418-AC-13")]
     pub(crate) fn peek(&mut self) -> Result<Option<u8>, E> {
-        self.funding.poll()?;
+        self.traversal.poll()?;
         Ok(self.text.as_bytes().get(self.at).copied())
     }
     #[implements("FR-385-AC-9", "FR-418-AC-13")]
@@ -171,7 +171,7 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
                 digit @ b'A'..=b'F' => digit - b'A' + 10,
                 _ => return Err(Failure::Invalid),
             };
-            self.funding.poll()?;
+            self.traversal.poll()?;
             value = value * 16 + u16::from(digit);
         }
         Ok(value)
@@ -183,9 +183,9 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
         }
         let mut output = LeasedString::new();
         while let Some(scalar) = self.string_scalar()? {
-            self.funding.poll()?;
+            self.traversal.poll()?;
             let mut bytes = [0_u8; 4];
-            append(&mut output, scalar.encode_utf8(&mut bytes), self.funding)?;
+            append(&mut output, scalar.encode_utf8(&mut bytes), self.traversal)?;
         }
         Ok(output)
     }
@@ -218,12 +218,12 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
                         if !(0xdc00..=0xdfff).contains(&second) {
                             return Err(Failure::Invalid);
                         }
-                        self.funding.poll()?;
+                        self.traversal.poll()?;
                         0x10000 + (u32::from(first) - 0xd800) * 1024 + u32::from(second) - 0xdc00
                     } else {
                         u32::from(first)
                     };
-                    self.funding.poll()?;
+                    self.traversal.poll()?;
                     char::from_u32(scalar).ok_or(Failure::Invalid)?
                 }
                 _ => return Err(Failure::Invalid),
@@ -233,7 +233,7 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
                 return Err(Failure::Invalid);
             }
             // One UTF-8 decode consumes at most four typed-str bytes.
-            self.funding.poll()?;
+            self.traversal.poll()?;
             let scalar = self.text[self.at..]
                 .chars()
                 .next()
@@ -247,7 +247,7 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
     fn keyword(&mut self, expected: &str) -> Result<LeasedString, E> {
         self.take_keyword(expected)?;
         let mut output = LeasedString::new();
-        append(&mut output, expected, self.funding)?;
+        append(&mut output, expected, self.traversal)?;
         Ok(output)
     }
 
@@ -273,8 +273,8 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
                 } else {
                     State::ObjectFirst
                 };
-                self.funding.poll()?; // eventual frame/child-buffer release
-                self.funding.push_pending(
+                self.traversal.poll()?; // eventual frame/child-buffer release
+                self.traversal.push_pending(
                     frames,
                     Frame {
                         state,
@@ -287,7 +287,7 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
             Some(b'"') => {
                 let decoded = self.string()?;
                 let mut output = LeasedString::new();
-                quote(&mut output, &decoded, self.funding)?;
+                quote(&mut output, &decoded, self.traversal)?;
                 Ok(Some(output))
             }
             Some(b'n') => self.keyword("null").map(Some),
@@ -299,14 +299,14 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
     }
     #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10")]
     fn finish_frame(&mut self, frames: &mut Worklist<Frame>) -> Result<LeasedString, E> {
-        self.funding.poll()?;
+        self.traversal.poll()?;
         let frame = frames.pop().ok_or(Failure::Invalid)?;
         let object = matches!(frame.state, State::ObjectFirst | State::ObjectComma);
         let ordered = if object {
             let ordered =
-                self.funding
-                    .sorted_indices(frame.children.len(), |left, right, funding| {
-                        funding.poll()?;
+                self.traversal
+                    .sorted_indices(frame.children.len(), |left, right, traversal| {
+                        traversal.poll()?;
                         utf16_compare(
                             frame.children[left]
                                 .key
@@ -316,16 +316,16 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
                                 .key
                                 .as_deref()
                                 .ok_or(Failure::Invalid)?,
-                            funding,
+                            traversal,
                         )
                     })?;
             let mut previous: Option<&str> = None;
             for index in ordered.iter() {
-                self.funding.poll()?;
+                self.traversal.poll()?;
                 let child = &frame.children[*index];
                 let key = child.key.as_deref().ok_or(Failure::Invalid)?;
                 if let Some(previous) = previous {
-                    if utf16_compare(previous, key, self.funding)? == Ordering::Equal {
+                    if utf16_compare(previous, key, self.traversal)? == Ordering::Equal {
                         return Err(Failure::Invalid);
                     }
                 }
@@ -336,29 +336,29 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
             None
         };
         let mut output = LeasedString::new();
-        append(&mut output, if object { "{" } else { "[" }, self.funding)?;
+        append(&mut output, if object { "{" } else { "[" }, self.traversal)?;
         if let Some(ordered) = ordered {
             for (position, index) in ordered.iter().copied().enumerate() {
-                self.funding.poll()?;
+                self.traversal.poll()?;
                 let child = &frame.children[index];
                 let key = child.key.as_deref().ok_or(Failure::Invalid)?;
                 if position != 0 {
-                    append(&mut output, ",", self.funding)?;
+                    append(&mut output, ",", self.traversal)?;
                 }
-                quote(&mut output, key, self.funding)?;
-                append(&mut output, ":", self.funding)?;
-                append(&mut output, &child.value, self.funding)?;
+                quote(&mut output, key, self.traversal)?;
+                append(&mut output, ":", self.traversal)?;
+                append(&mut output, &child.value, self.traversal)?;
             }
         } else {
             for (position, child) in frame.children.iter().enumerate() {
-                self.funding.poll()?;
+                self.traversal.poll()?;
                 if position != 0 {
-                    append(&mut output, ",", self.funding)?;
+                    append(&mut output, ",", self.traversal)?;
                 }
-                append(&mut output, &child.value, self.funding)?;
+                append(&mut output, &child.value, self.traversal)?;
             }
         }
-        append(&mut output, if object { "}" } else { "]" }, self.funding)?;
+        append(&mut output, if object { "}" } else { "]" }, self.traversal)?;
         Ok(output)
     }
     #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-418-AC-13")]
@@ -367,7 +367,7 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
         let mut completed = self.value(&mut frames)?;
         loop {
             if let Some(value) = completed.take() {
-                self.funding.poll()?;
+                self.traversal.poll()?;
                 let Some(frame) = frames.last_mut() else {
                     self.whitespace()?;
                     if self.peek()?.is_some() {
@@ -376,8 +376,8 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
                     return Ok(value);
                 };
                 let key = frame.key.take();
-                self.funding.poll()?; // cleanup of the owned child slot
-                self.funding
+                self.traversal.poll()?; // cleanup of the owned child slot
+                self.traversal
                     .push_pending(&mut frame.children, Child { key, value })?;
                 frame.state = match frame.state {
                     State::ArrayFirst | State::ArrayValue => State::ArrayComma,
@@ -386,7 +386,7 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
                 };
             }
             self.whitespace()?;
-            self.funding.poll()?;
+            self.traversal.poll()?;
             let state = frames.last().ok_or(Failure::Invalid)?.state;
             match state {
                 State::ArrayFirst | State::ArrayComma if self.peek()? == Some(b']') => {
@@ -411,7 +411,7 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
                 State::ObjectFirst | State::ObjectKey => {
                     let key = self.string()?;
                     let frame = frames.last_mut().ok_or(Failure::Invalid)?;
-                    self.funding.poll()?;
+                    self.traversal.poll()?;
                     frame.key = Some(key);
                     frame.state = State::ObjectColon;
                 }
@@ -430,10 +430,14 @@ impl<'a, 'f, 'p, E> Parser<'a, 'f, 'p, E> {
 }
 
 #[implements("FR-385-AC-8", "FR-385-AC-9")]
-fn utf16_compare<E>(left: &str, right: &str, funding: &mut Funding<'_, E>) -> Result<Ordering, E> {
+fn utf16_compare<E>(
+    left: &str,
+    right: &str,
+    traversal: &mut Traversal<'_, E>,
+) -> Result<Ordering, E> {
     let (mut left, mut right) = (left.encode_utf16(), right.encode_utf16());
     loop {
-        funding.poll()?;
+        traversal.poll()?;
         match (left.next(), right.next()) {
             (Some(left), Some(right)) if left == right => {}
             (Some(left), Some(right)) => return Ok(left.cmp(&right)),
@@ -448,15 +452,15 @@ fn utf16_compare<E>(left: &str, right: &str, funding: &mut Funding<'_, E>) -> Re
 pub(crate) fn quote<E>(
     output: &mut LeasedString,
     value: &str,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<(), E> {
-    append(output, "\"", funding)?;
+    append(output, "\"", traversal)?;
     let mut chars = value.chars();
     loop {
-        funding.poll()?;
+        traversal.poll()?;
         let Some(scalar) = chars.next() else { break };
         if let Some(escape) = fixed_escape(scalar) {
-            append(output, escape, funding)?;
+            append(output, escape, traversal)?;
             continue;
         }
         match scalar {
@@ -472,15 +476,15 @@ pub(crate) fn quote<E>(
                     digits[(value % 16) as usize],
                 ];
                 let text = core::str::from_utf8(&escaped).expect("six ASCII JSON escape bytes");
-                append(output, text, funding)?;
+                append(output, text, traversal)?;
             }
             scalar => {
                 let mut bytes = [0; 4];
-                append(output, scalar.encode_utf8(&mut bytes), funding)?;
+                append(output, scalar.encode_utf8(&mut bytes), traversal)?;
             }
         }
     }
-    append(output, "\"", funding)
+    append(output, "\"", traversal)
 }
 
 fn fixed_escape(scalar: char) -> Option<&'static str> {
@@ -496,10 +500,10 @@ fn fixed_escape(scalar: char) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn quoted_bytes<E>(text: &str, funding: &mut Funding<'_, E>) -> Result<u128, E> {
+pub(crate) fn quoted_bytes<E>(text: &str, traversal: &mut Traversal<'_, E>) -> Result<u128, E> {
     let mut bytes = 2_u128;
     for scalar in text.chars() {
-        funding.poll()?;
+        traversal.poll()?;
         let width = match fixed_escape(scalar) {
             Some(escape) => escape.len(),
             None if scalar < '\u{20}' => 6,
@@ -513,21 +517,21 @@ pub(crate) fn quoted_bytes<E>(text: &str, funding: &mut Funding<'_, E>) -> Resul
 #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10", "FR-418-AC-13")]
 pub(super) fn construct<E>(
     text: &str,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> core::result::Result<core::result::Result<LeasedString, JsonObjectError>, OperationError<E>> {
-    funding.poll()?;
+    traversal.poll()?;
     let result = Parser {
         text,
         at: 0,
-        funding,
+        traversal,
     }
     .parse();
     match result {
         Ok(output) => {
-            funding.poll()?;
+            traversal.poll()?;
             Ok(Ok(output))
         }
         Err(Failure::Invalid) => Ok(Err(JsonObjectError::InvalidJson)),
-        Err(Failure::Funding(original)) => Err(original),
+        Err(Failure::Access(original)) => Err(original),
     }
 }

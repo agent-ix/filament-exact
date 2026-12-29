@@ -32,12 +32,7 @@ fn compare(
     right: &Decimal,
     meter: &mut Bounds,
 ) -> Outcome<bool> {
-    order_numbers(
-        operator,
-        OrderedOperands::Decimals(left, right),
-        meter,
-        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
-    )
+    order_numbers(operator, OrderedOperands::Decimals(left, right), meter)
 }
 
 #[trace("FR-363-AC-1", "FR-363-AC-3", "TC-911")]

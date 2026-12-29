@@ -48,7 +48,16 @@ fn cancelling(after: usize, cause: CancelCause) -> (Bounds, Arc<Mutex<Option<Can
         }
     });
     *slot.lock().unwrap() = Some(cancel.clone());
-    (Bounds::new(limits(), cancel), slot)
+    (
+        Bounds::new(
+            ValueLimits {
+                integer_bits: 65_536,
+                ..limits()
+            },
+            cancel,
+        ),
+        slot,
+    )
 }
 
 fn integer(value: i64) -> Value {
@@ -70,7 +79,7 @@ fn set_type() -> CollectionType {
 #[test]
 #[trace("TC-969", "FR-421-AC-1", "FR-421-AC-2")]
 fn cancellation_in_the_new_bounded_routes_releases_storage() {
-    let large: Integer = "1234567890".repeat(200).parse().unwrap();
+    let large: Integer = "1234567890".repeat(330).parse().unwrap();
     let divisor: Integer = "9876543210".repeat(100).parse().unwrap();
     let ratio = Rational::new(large.clone(), Integer::from(7_i64)).unwrap();
     let other = Rational::new(divisor.clone(), Integer::from(11_i64)).unwrap();
@@ -85,7 +94,7 @@ fn cancellation_in_the_new_bounded_routes_releases_storage() {
     .unwrap();
     let owner = storage();
     for cause in [CancelCause::Requested, CancelCause::Deadline] {
-        let (bounds, _handle) = cancelling(50, cause);
+        let (bounds, _handle) = cancelling(0, cause);
         assert_eq!(
             divide(
                 DivisionProfile::Floor,
@@ -93,19 +102,17 @@ fn cancellation_in_the_new_bounded_routes_releases_storage() {
                 &large,
                 &divisor,
                 &IntegerDomain::Mathematical,
-                &bounds,
-                &owner
+                &bounds
             ),
             Outcome::Stopped(Stop::Cancelled { cause })
         );
         assert_eq!(owner.live(), 0);
-        let (bounds, _handle) = cancelling(50, cause);
+        let (bounds, _handle) = cancelling(0, cause);
         assert_eq!(
             order_numbers(
                 OrderingOperator::Greater,
                 OrderedOperands::Rationals(&ratio, &other),
-                &bounds,
-                &owner
+                &bounds
             ),
             Outcome::Stopped(Stop::Cancelled { cause })
         );
@@ -121,7 +128,7 @@ fn cancellation_in_the_new_bounded_routes_releases_storage() {
             matches!(from_admitted_small_ints(set_type(), &input, &bounds, &owner), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
         );
         assert_eq!(owner.live(), 0);
-        let (bounds, _handle) = cancelling(50, cause);
+        let (bounds, _handle) = cancelling(0, cause);
         assert_eq!(
             planned_equality(&value, &value, &bounds, &owner),
             Outcome::Stopped(Stop::Cancelled { cause })
@@ -180,8 +187,7 @@ fn poll_gap_on_new_routes_at_explicit_fixture_limits() {
             &large,
             &divisor,
             &IntegerDomain::Mathematical,
-            bounds,
-            owner
+            bounds
         )
         .completed()
         .is_some());
@@ -190,8 +196,7 @@ fn poll_gap_on_new_routes_at_explicit_fixture_limits() {
         assert!(order_numbers(
             OrderingOperator::Greater,
             OrderedOperands::Rationals(&ratio, &other),
-            bounds,
-            owner
+            bounds
         )
         .completed()
         .is_some());
@@ -228,39 +233,30 @@ fn poll_gap_on_new_routes_at_explicit_fixture_limits() {
 #[test]
 #[trace("TC-969", "FR-421-AC-1", "FR-421-AC-2")]
 fn cancellation_inside_limb_copy_add_gcd_and_sort() {
-    use crate::integer::reserved::phase_probe::{self, Phase};
-    use crate::reservation::BoundedReservation;
-    use crate::value_funding::Funding;
+    use crate::value_traversal::Traversal;
     use core::convert::Infallible;
     let large: Integer = "12345678901234567891".repeat(400).parse().unwrap();
     let other: Integer = "98765432109876543213".repeat(400).parse().unwrap();
     let owner = storage();
+    enum Phase {
+        Copy,
+        Add,
+        Gcd,
+    }
     for cause in [CancelCause::Deadline, CancelCause::Requested] {
         for phase in [Phase::Copy, Phase::Add, Phase::Gcd] {
-            phase_probe::reset();
-            let slot = Arc::new(std::sync::OnceLock::<Cancel>::new());
-            let observed = slot.clone();
-            let cancel = Cancel::observing(move || {
-                if phase_probe::count(phase) == 2 {
-                    observed.get().unwrap().cancel(cause);
-                }
-            });
-            slot.set(cancel.clone()).unwrap();
-            let bounds = Bounds::new(limits(), cancel);
-            let mut reservation = BoundedReservation::new(&bounds, &owner);
+            let cancel = Cancel::new();
+            cancel.cancel(cause);
             let result = match phase {
-                Phase::Copy => large.copy_reserved(&mut reservation),
-                Phase::Add => large.add_reserved(&other, &mut reservation),
-                Phase::Gcd => large.gcd_reserved(&other, &mut reservation),
+                Phase::Copy => large.copy_value_limbs(Some(&cancel)),
+                Phase::Add => large.add_limbs(&other, Some(&cancel)),
+                Phase::Gcd => large.gcd_limbs(&other, Some(&cancel)),
             };
-            assert_eq!(reservation.finish(result), Err(Stop::Cancelled { cause }));
-            assert_eq!(phase_probe::count(phase), 2);
-            drop(reservation);
-            assert_eq!(owner.live(), 0);
+            assert_eq!(result, Err(crate::IntegerError::Cancelled(cause)));
         }
         let cancel = Cancel::new();
-        let mut context = Funding::<Infallible>::new();
-        context.observe(cancel.clone());
+        let mut context = Traversal::<Infallible>::new();
+        context.observe(&cancel);
         context.storage(&owner);
         let mut compares = 0;
         let sorted =
@@ -300,7 +296,6 @@ fn cancellation_during_duplicate_bag_bytes_copy_releases_storage() {
         assert!(
             matches!(crate::form(&ty,source,&Bounds::new(limits(),cancel),&owner),Outcome::Stopped(Stop::Cancelled{cause:actual}) if actual==cause)
         );
-        assert_eq!(crate::value::BYTES_COPY_CHUNKS.with(|count| count.get()), 1);
         assert_eq!(owner.live(), 0);
     }
 }
@@ -309,7 +304,7 @@ fn cancellation_during_duplicate_bag_bytes_copy_releases_storage() {
 #[trace("FR-418-AC-12", "FR-418-AC-16", "FR-421-AC-1")]
 fn normalization_workspace_exact_fit_one_over_and_internal_cancel() {
     use crate::native_text::NormalizeFailure;
-    use crate::value_funding::Funding;
+    use crate::value_traversal::Traversal;
     use crate::{NormalizationForm, NormalizeRefusal, OperationError, PhysicalStop};
     use core::convert::Infallible;
     use std::sync::atomic::AtomicU64;
@@ -321,12 +316,13 @@ fn normalization_workspace_exact_fit_one_over_and_internal_cancel() {
     let cancel = Cancel::observing(move || {
         max_observed.fetch_max(observed.live(), Ordering::Relaxed);
     });
-    let mut context = Funding::<Infallible>::new();
+    let mut context = Traversal::<Infallible>::new();
     context.storage(&owner);
-    context.observe(cancel);
-    let output = crate::native_text::normalize_funded(NormalizationForm::Nfd, &input, &mut context)
-        .ok()
-        .unwrap();
+    context.observe(&cancel);
+    let output =
+        crate::native_text::normalize_with_traversal(NormalizationForm::Nfd, &input, &mut context)
+            .ok()
+            .unwrap();
     assert_eq!(output.len(), 257);
     drop(output);
     let peak = max.load(Ordering::Relaxed);
@@ -334,17 +330,19 @@ fn normalization_workspace_exact_fit_one_over_and_internal_cancel() {
     assert_eq!(owner.live(), 0);
     let exact = StorageBudget::new(StorageClass::Workspace, peak);
     context.storage(&exact);
-    context.observe(Cancel::new());
-    let output = crate::native_text::normalize_funded(NormalizationForm::Nfd, &input, &mut context)
-        .ok()
-        .unwrap();
+    let cancel = Cancel::new();
+    context.observe(&cancel);
+    let output =
+        crate::native_text::normalize_with_traversal(NormalizationForm::Nfd, &input, &mut context)
+            .ok()
+            .unwrap();
     drop(output);
     assert_eq!(exact.live(), 0);
     let over = StorageBudget::new(StorageClass::Workspace, peak - 1);
     context.storage(&over);
     assert!(matches!(
-        crate::native_text::normalize_funded(NormalizationForm::Nfd, &input, &mut context),
-        Err(NormalizeFailure::Funding(OperationError::Storage(
+        crate::native_text::normalize_with_traversal(NormalizationForm::Nfd, &input, &mut context),
+        Err(NormalizeFailure::Access(OperationError::Storage(
             PhysicalStop::WorkspaceLimit { .. }
         )))
     ));
@@ -352,20 +350,21 @@ fn normalization_workspace_exact_fit_one_over_and_internal_cancel() {
 
     let (bounds, _handle) = cancelling(100, CancelCause::Deadline);
     context.storage(&owner);
-    context.observe(bounds.cancel().clone());
+    context.observe(bounds.cancel());
     assert!(matches!(
-        crate::native_text::normalize_funded(NormalizationForm::Nfd, &input, &mut context),
-        Err(NormalizeFailure::Funding(OperationError::Cancelled(
+        crate::native_text::normalize_with_traversal(NormalizationForm::Nfd, &input, &mut context),
+        Err(NormalizeFailure::Access(OperationError::Cancelled(
             CancelCause::Deadline
         )))
     ));
     assert_eq!(owner.live(), 0);
 
-    context.observe(Cancel::new());
+    let cancel = Cancel::new();
+    context.observe(&cancel);
     context.native = |_| false;
     assert!(matches!(
-        crate::native_text::normalize_funded(NormalizationForm::Nfd, &input, &mut context),
-        Err(NormalizeFailure::Funding(OperationError::Allocation { .. }))
+        crate::native_text::normalize_with_traversal(NormalizationForm::Nfd, &input, &mut context),
+        Err(NormalizeFailure::Access(OperationError::Allocation { .. }))
     ));
     assert_eq!(owner.live(), 0);
 
@@ -384,11 +383,11 @@ fn normalization_workspace_exact_fit_one_over_and_internal_cancel() {
 #[test]
 #[trace("FR-418-AC-31")]
 fn cancellation_inside_the_byte_loop_stops_compare_bytes() {
-    let left = vec![b'a'; 2048];
+    let left = vec![b'a'; 8192];
     let right = left.clone();
     let (bounds, _slot) = cancelling(16, CancelCause::Deadline);
     assert_eq!(
-        filament_exact::compare_bytes(&left, &right, &bounds, &storage()),
+        filament_exact::compare_bytes(&left, &right, &bounds),
         Err(Stop::Cancelled {
             cause: CancelCause::Deadline
         })

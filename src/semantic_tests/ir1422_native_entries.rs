@@ -157,23 +157,10 @@ fn division_and_modulus_match_the_integer_path() {
                                 N::new(b),
                                 native_domain,
                                 m,
-                                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
                             ))
                         };
-                        let existing = |m: &mut Bounds| {
-                            divide(
-                                profile,
-                                member,
-                                &ia,
-                                &ib,
-                                &general_domain,
-                                m,
-                                &filament_exact::StorageBudget::new(
-                                    filament_exact::StorageClass::Workspace,
-                                    1 << 30,
-                                ),
-                            )
-                        };
+                        let existing =
+                            |m: &mut Bounds| divide(profile, member, &ia, &ib, &general_domain, m);
                         let leaves_i128 = member == DivisionMember::Quotient
                             && a == i128::MIN
                             && b == -1
@@ -208,21 +195,9 @@ fn division_and_modulus_match_the_integer_path() {
                             N::new(b),
                             native_domain,
                             m,
-                            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
                         ))
                     },
-                    &|m| {
-                        modulo(
-                            &ia,
-                            &ib,
-                            &general_domain,
-                            m,
-                            &filament_exact::StorageBudget::new(
-                                filament_exact::StorageClass::Workspace,
-                                1 << 30,
-                            ),
-                        )
-                    },
+                    &|m| modulo(&ia, &ib, &general_domain, m),
                 );
             }
         }
@@ -241,7 +216,6 @@ fn division_semantics_zero_and_negative_laws() {
             N::new(b),
             None,
             meter,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
     };
     // -7 / 2: truncating -3, floor -4, Euclidean -4; -7 / -2: 3, 3, 4.
@@ -260,23 +234,11 @@ fn division_semantics_zero_and_negative_laws() {
         );
     }
     assert_eq!(
-        evaluate_native_integer_modulo(
-            N::new(-7),
-            N::new(2),
-            None,
-            &mut meter,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-        ),
+        evaluate_native_integer_modulo(N::new(-7), N::new(2), None, &mut meter),
         Outcome::Completed(N::new(1))
     );
     assert_eq!(
-        evaluate_native_integer_modulo(
-            N::new(-7),
-            N::new(-2),
-            None,
-            &mut meter,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-        ),
+        evaluate_native_integer_modulo(N::new(-7), N::new(-2), None, &mut meter),
         Outcome::Completed(N::new(1))
     );
     assert_eq!(
@@ -295,14 +257,8 @@ fn multiply_pair(a: i128, b: i128, domain: Option<(Range, IntegerInterval)>) {
         &format!("mul {a} {b} {domain:?}"),
         &|m| {
             abstracted(
-                evaluate_native_integer_multiply_i64(
-                    N::new(a),
-                    N::new(b),
-                    native_domain,
-                    m,
-                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-                )
-                .unwrap(),
+                evaluate_native_integer_multiply_i64(N::new(a), N::new(b), native_domain, m)
+                    .unwrap(),
             )
         },
         &|m| {
@@ -310,10 +266,6 @@ fn multiply_pair(a: i128, b: i128, domain: Option<(Range, IntegerInterval)>) {
                 IntegerArithmetic::Multiply(&ia, &ib),
                 general_domain.as_ref(),
                 m,
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30,
-                ),
             )
         },
     );

@@ -92,10 +92,6 @@ fn ieee_nan_selection_quiets_first_and_reports_later_signaling() {
                 IeeeOperation::Add(left, right),
                 RoundingMode::NearestEven,
                 &mut meter(),
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30,
-                ),
             )
             .unwrap()
             .completed()
@@ -108,7 +104,6 @@ fn ieee_nan_selection_quiets_first_and_reports_later_signaling() {
             IeeeOperation::Add(positive_quiet, other_quiet),
             RoundingMode::NearestEven,
             &mut meter(),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
         )
         .unwrap()
         .completed()
@@ -119,7 +114,6 @@ fn ieee_nan_selection_quiets_first_and_reports_later_signaling() {
             IeeeOperation::FusedMultiplyAdd(positive_quiet, value(width, one), negative_signaling),
             RoundingMode::NearestEven,
             &mut meter(),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
         )
         .unwrap()
         .completed()
@@ -141,11 +135,7 @@ fn ieee_nan_width_conversion_refuses_unrepresentable_payload() {
                 IeeeValue::binary64(exp64 | quiet64 | payload),
                 IeeeWidth::Binary32,
                 RoundingMode::NearestEven,
-                &mut m,
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30
-                )
+                &mut m
             ),
             Outcome::Stopped(filament_exact::Stop::Semantic(
                 filament_exact::SemanticStop::Refused(Refusal::IeeeNanPayloadNotRepresentable {
@@ -162,7 +152,6 @@ fn ieee_nan_width_conversion_refuses_unrepresentable_payload() {
             IeeeWidth::Binary32,
             RoundingMode::NearestEven,
             &mut m,
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
         )
         .completed()
         .unwrap();
@@ -185,14 +174,9 @@ fn ieee_signed_zero_converts_to_canonical_rational_with_loss() {
         (0_u32, None),
         (0x8000_0000, Some(IeeeExactLoss::NegativeZeroSign)),
     ] {
-        let result = ieee_to_exact(
-            IeeeValue::binary32(bits),
-            &domain,
-            &mut meter(),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
-        )
-        .completed()
-        .unwrap();
+        let result = ieee_to_exact(IeeeValue::binary32(bits), &domain, &mut meter())
+            .completed()
+            .unwrap();
         assert_eq!(
             result.value(),
             &Rational::new(Integer::zero(), Integer::one()).unwrap()
@@ -236,33 +220,15 @@ fn ieee_total_order_separates_ten_classes_and_signed_zero() {
             let (left, right) = (value(width, pair[0]), value(width, pair[1]));
             assert!(left.total_order_key() < right.total_order_key());
             assert_eq!(
-                compare_ieee(
-                    IeeeComparison::TotalOrder,
-                    left,
-                    right,
-                    &mut meter(),
-                    &filament_exact::StorageBudget::new(
-                        filament_exact::StorageClass::Workspace,
-                        1 << 30
-                    )
-                )
-                .unwrap()
-                .completed(),
+                compare_ieee(IeeeComparison::TotalOrder, left, right, &mut meter())
+                    .unwrap()
+                    .completed(),
                 Some(true)
             );
             assert_eq!(
-                compare_ieee(
-                    IeeeComparison::TotalOrder,
-                    right,
-                    left,
-                    &mut meter(),
-                    &filament_exact::StorageBudget::new(
-                        filament_exact::StorageClass::Workspace,
-                        1 << 30
-                    )
-                )
-                .unwrap()
-                .completed(),
+                compare_ieee(IeeeComparison::TotalOrder, right, left, &mut meter())
+                    .unwrap()
+                    .completed(),
                 Some(false)
             );
         }
@@ -283,11 +249,7 @@ fn ieee_total_order_separates_ten_classes_and_signed_zero() {
                 IeeeComparison::NumericEqual,
                 value(width, sign),
                 value(width, 0),
-                &mut meter(),
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30
-                )
+                &mut meter()
             )
             .unwrap()
             .completed(),

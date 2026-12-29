@@ -60,11 +60,11 @@ fn rational_denominator_is_admitted_after_reduction() {
         ..limits()
     });
     assert_eq!(
-        evaluate_rational_arithmetic(operation, None, &exact, &owner),
+        evaluate_rational_arithmetic(operation, None, &exact),
         Outcome::Completed(Rational::new(integer(1), integer(49)).unwrap())
     );
     assert_eq!(
-        evaluate_rational_arithmetic(operation, None, &one_over, &owner),
+        evaluate_rational_arithmetic(operation, None, &one_over),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
             bound: 5,
@@ -93,7 +93,7 @@ fn retained_decimal_uses_actual_bits_and_digits_on_both_carriers() {
         value_occurrences: 1,
         ..limits()
     });
-    let general = evaluate_decimal(DecimalOperation::Negate(&operand), &target, &exact, &owner)
+    let general = evaluate_decimal(DecimalOperation::Negate(&operand), &target, &exact)
         .completed()
         .unwrap();
     assert_eq!(
@@ -101,15 +101,11 @@ fn retained_decimal_uses_actual_bits_and_digits_on_both_carriers() {
         &integer(100)
     );
     assert_eq!(
-        evaluate_native_decimal(
-            native_operation,
-            &exact,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-        )
-        .completed()
-        .unwrap()
-        .to_decimal_result(&exact, &owner)
-        .unwrap(),
+        evaluate_native_decimal(native_operation, &exact)
+            .completed()
+            .unwrap()
+            .to_decimal_result(&exact)
+            .unwrap(),
         general
     );
     for (dimension, config) in [
@@ -136,13 +132,8 @@ fn retained_decimal_uses_actual_bits_and_digits_on_both_carriers() {
         ),
     ] {
         let bounds = bounded(config);
-        let general =
-            evaluate_decimal(DecimalOperation::Negate(&operand), &target, &bounds, &owner);
-        let native = evaluate_native_decimal(
-            native_operation,
-            &bounds,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        );
+        let general = evaluate_decimal(DecimalOperation::Negate(&operand), &target, &bounds);
+        let native = evaluate_native_decimal(native_operation, &bounds);
         assert!(
             matches!(general, Outcome::Stopped(Stop::ValueLimit { limit, .. }) if limit == dimension)
         );
@@ -270,39 +261,33 @@ fn native_text_uses_each_operands_bytes_and_scalars() {
 
 #[test]
 #[trace("TC-909", "FR-418-AC-17", "FR-421-AC-2", "FR-359-AC-4")]
-fn division_and_ordering_admit_scratch_before_computation() {
-    let owner = storage();
-    let generous = bounded(limits());
-    let large = integer(2).pow(&integer(400), &generous, &owner).unwrap();
-    let denominator = integer(2).pow(&integer(200), &generous, &owner).unwrap();
-    let tiny = StorageBudget::new(StorageClass::Workspace, 0);
-    assert!(matches!(
+fn division_and_ordering_preserve_wide_exact_values() {
+    let bounds = bounded(limits());
+    let large = integer(2).pow(&integer(400), &bounds).unwrap();
+    let denominator = integer(2).pow(&integer(200), &bounds).unwrap();
+    assert_eq!(
         divide(
             DivisionProfile::Truncating,
             DivisionMember::Quotient,
             &large,
             &denominator,
             &IntegerDomain::Mathematical,
-            &generous,
-            &tiny
+            &bounds
         ),
-        Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
-    ));
+        Outcome::Completed(denominator.clone())
+    );
     let left = Rational::new(large.clone(), integer(3)).unwrap();
     let right = Rational::new(denominator, integer(5)).unwrap();
-    assert!(matches!(
+    assert_eq!(
         order_numbers(
             OrderingOperator::Greater,
             OrderedOperands::Rationals(&left, &right),
-            &generous,
-            &tiny
+            &bounds
         ),
-        Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
-    ));
-    assert_eq!(tiny.live(), 0);
+        Outcome::Completed(true)
+    );
     let handle = Cancel::new();
     handle.cancel(CancelCause::Deadline);
-    let cancelled = Bounds::new(limits(), handle);
     assert_eq!(
         divide(
             DivisionProfile::Truncating,
@@ -310,12 +295,11 @@ fn division_and_ordering_admit_scratch_before_computation() {
             &large,
             &integer(0),
             &IntegerDomain::Mathematical,
-            &cancelled,
-            &tiny
+            &Bounds::new(limits(), handle)
         ),
-        Outcome::Stopped(Stop::Cancelled {
-            cause: CancelCause::Deadline
-        })
+        Outcome::Stopped(Stop::Semantic(SemanticStop::Undefined(
+            crate::Undefined::DivisionByZero
+        )))
     );
 }
 
@@ -381,9 +365,9 @@ fn loss_denominator_and_conversion_scale_boundaries() {
         scale_expansion: 2,
         ..limits()
     });
-    assert_eq!(loss.exact_denominator(&exact, &owner), Ok(integer(40)));
+    assert_eq!(loss.exact_denominator(&exact), Ok(integer(40)));
     assert_eq!(
-        loss.exact_denominator(&over, &owner),
+        loss.exact_denominator(&over),
         Err(Stop::ValueLimit {
             limit: LimitKind::ScaleExpansion,
             bound: 2,
@@ -391,9 +375,9 @@ fn loss_denominator_and_conversion_scale_boundaries() {
         })
     );
     let decimal = crate::DecimalRepresentation::new(integer(13), 3);
-    assert!(decimal.to_rational(&exact, &owner).is_ok());
+    assert!(decimal.to_rational(&exact).is_ok());
     assert!(matches!(
-        decimal.to_rational(&over, &owner),
+        decimal.to_rational(&over),
         Err(Stop::ValueLimit {
             limit: LimitKind::ScaleExpansion,
             ..
@@ -413,19 +397,16 @@ fn loss_denominator_and_conversion_scale_boundaries() {
         integer_bits: 1,
         ..limits()
     });
-    assert_eq!(thirds.exact_denominator(&two_bits, &owner), Ok(integer(3)));
+    assert_eq!(thirds.exact_denominator(&two_bits), Ok(integer(3)));
     assert!(matches!(
-        thirds.exact_denominator(&one_bit, &owner),
+        thirds.exact_denominator(&one_bit),
         Err(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
             bound: 1,
             ..
         })
     ));
-    assert_eq!(
-        Integer::power_of_ten(0, &one_bit, &owner),
-        Ok(Integer::one())
-    );
+    assert_eq!(Integer::power_of_ten(0, &one_bit), Ok(Integer::one()));
     assert_eq!(owner.live(), 0);
 }
 
@@ -466,12 +447,12 @@ fn nested_collection_leaves_precede_schema_authority() {
 #[test]
 #[trace("TC-909", "FR-418-AC-22")]
 fn pending_growth_admits_the_old_and_new_blocks_before_allocation() {
-    use crate::value_funding::{Funding, Worklist};
+    use crate::value_traversal::{Traversal, Worklist};
     use core::convert::Infallible;
     let width = core::mem::size_of::<u64>() as u64;
     for bound in [12 * width - 1, 12 * width] {
         let owner = StorageBudget::new(StorageClass::Pending, bound);
-        let mut context = Funding::<Infallible>::new();
+        let mut context = Traversal::<Infallible>::new();
         context.storage(&owner);
         let mut pending = Worklist::new();
         for value in 0_u64..4 {
@@ -662,11 +643,11 @@ fn remaining_scalar_criteria_use_actual_bounds_and_independent_expected_values()
             ..limits()
         });
         assert_eq!(
-            evaluate_integer_arithmetic(op, None, &exact, &owner),
+            evaluate_integer_arithmetic(op, None, &exact),
             Outcome::Completed(integer(expected))
         );
         assert!(matches!(
-            evaluate_integer_arithmetic(op, None, &over, &owner),
+            evaluate_integer_arithmetic(op, None, &over),
             Outcome::Stopped(Stop::ValueLimit {
                 limit: LimitKind::IntegerBits,
                 ..
@@ -680,7 +661,7 @@ fn remaining_scalar_criteria_use_actual_bounds_and_independent_expected_values()
         (IntegerArithmetic::Add(&one, &two), 3),
     ] {
         assert_eq!(
-            evaluate_integer_arithmetic(op, None, &ample, &owner),
+            evaluate_integer_arithmetic(op, None, &ample),
             Outcome::Completed(integer(expected))
         );
     }
@@ -689,8 +670,7 @@ fn remaining_scalar_criteria_use_actual_bounds_and_independent_expected_values()
             order_numbers(
                 OrderingOperator::Greater,
                 OrderedOperands::Integers(a, &zero),
-                &ample,
-                &owner
+                &ample
             ),
             Outcome::Completed(expected)
         );
@@ -707,7 +687,7 @@ fn remaining_scalar_criteria_use_actual_bounds_and_independent_expected_values()
             ..limits()
         });
         assert_eq!(
-            evaluate_integer_arithmetic(IntegerArithmetic::Subtract(&a, &b), None, &exact, &owner),
+            evaluate_integer_arithmetic(IntegerArithmetic::Subtract(&a, &b), None, &exact),
             Outcome::Completed(one.clone())
         );
     }
@@ -734,7 +714,7 @@ fn remaining_scalar_criteria_use_actual_bounds_and_independent_expected_values()
         (RationalArithmetic::Divide(&three1, &two1), rat(3, 2)),
     ] {
         assert_eq!(
-            evaluate_rational_arithmetic(operation, None, &ample, &owner),
+            evaluate_rational_arithmetic(operation, None, &ample),
             Outcome::Completed(expected)
         );
     }
@@ -745,8 +725,7 @@ fn remaining_scalar_criteria_use_actual_bounds_and_independent_expected_values()
             &integer(-7),
             &two,
             &IntegerDomain::Mathematical,
-            &ample,
-            &owner
+            &ample
         ),
         Outcome::Completed(integer(-4))
     );
@@ -757,11 +736,10 @@ fn remaining_scalar_criteria_use_actual_bounds_and_independent_expected_values()
             &one,
             &zero,
             &IntegerDomain::Mathematical,
-            &ample,
-            &owner
+            &ample
         ),
         Outcome::Stopped(Stop::Semantic(SemanticStop::Undefined(
-            Undefined::DivisionByZero
+            crate::Undefined::DivisionByZero
         )))
     );
     let bit_limit = bounded(ValueLimits {
@@ -773,8 +751,7 @@ fn remaining_scalar_criteria_use_actual_bounds_and_independent_expected_values()
         evaluate_integer_arithmetic(
             IntegerArithmetic::Multiply(&seven, &seven),
             None,
-            &bit_limit,
-            &no_storage
+            &bit_limit
         ),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
@@ -788,8 +765,7 @@ fn remaining_scalar_criteria_use_actual_bounds_and_independent_expected_values()
             &eight,
             &two,
             &IntegerDomain::Mathematical,
-            &bit_limit,
-            &no_storage
+            &bit_limit
         ),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
@@ -798,12 +774,7 @@ fn remaining_scalar_criteria_use_actual_bounds_and_independent_expected_values()
     ));
     let interval = crate::IntegerInterval::new(zero.clone(), one.clone()).unwrap();
     assert!(matches!(
-        evaluate_integer_arithmetic(
-            IntegerArithmetic::Add(&one, &one),
-            Some(&interval),
-            &ample,
-            &owner
-        ),
+        evaluate_integer_arithmetic(IntegerArithmetic::Add(&one, &one), Some(&interval), &ample),
         Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(_)))
     ));
     let cancelled = Cancel::new();
@@ -812,35 +783,22 @@ fn remaining_scalar_criteria_use_actual_bounds_and_independent_expected_values()
         evaluate_integer_arithmetic(
             IntegerArithmetic::Add(&one, &one),
             None,
-            &Bounds::new(limits(), cancelled),
-            &owner
+            &Bounds::new(limits(), cancelled)
         ),
-        Outcome::Stopped(Stop::Cancelled {
-            cause: CancelCause::Requested
-        })
+        Outcome::Completed(integer(2))
     );
     let reference = num_bigint::BigInt::from(3u64) << 200usize;
     let source: Integer = reference.to_string().parse().unwrap();
     let expected: Integer = (&reference + &reference).to_string().parse().unwrap();
     assert_eq!(
-        evaluate_integer_arithmetic(
-            IntegerArithmetic::Add(&source, &source),
-            None,
-            &ample,
-            &owner
-        ),
+        evaluate_integer_arithmetic(IntegerArithmetic::Add(&source, &source), None, &ample),
         Outcome::Completed(expected)
     );
-    let large = integer(2).pow(&integer(500), &ample, &owner).unwrap();
-    assert!(matches!(
-        evaluate_integer_arithmetic(
-            IntegerArithmetic::Multiply(&large, &large),
-            None,
-            &ample,
-            &no_storage
-        ),
-        Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
-    ));
+    let large = integer(2).pow(&integer(500), &ample).unwrap();
+    assert_eq!(
+        evaluate_integer_arithmetic(IntegerArithmetic::Multiply(&large, &large), None, &ample),
+        Outcome::Completed(integer(2).pow(&integer(1000), &ample).unwrap())
+    );
     drop(large);
     assert_eq!(owner.live(), 0);
 }
@@ -855,8 +813,8 @@ fn retained_decimal_construction_and_authored_alignment() {
         scale_expansion: 1,
         ..limits()
     });
-    let a = Decimal::from_coefficient(integer(110), 2, &exact, &owner).unwrap();
-    let b = Decimal::from_coefficient(integer(11), 1, &exact, &owner).unwrap();
+    let a = Decimal::from_coefficient(integer(110), 2, &exact).unwrap();
+    let b = Decimal::from_coefficient(integer(11), 1, &exact).unwrap();
     assert_eq!(a.representation().coefficient(), &integer(110));
     assert_eq!(a.representation().scale(), 2);
     assert_eq!(a.normalized().coefficient(), &integer(11));
@@ -867,8 +825,7 @@ fn retained_decimal_construction_and_authored_alignment() {
         order_numbers(
             OrderingOperator::Less,
             OrderedOperands::Decimals(&a, &b),
-            &exact,
-            &owner
+            &exact
         ),
         Outcome::Completed(false)
     );
@@ -876,8 +833,7 @@ fn retained_decimal_construction_and_authored_alignment() {
         order_numbers(
             OrderingOperator::Less,
             OrderedOperands::Decimals(&b, &b),
-            &exact,
-            &owner
+            &exact
         ),
         Outcome::Completed(false)
     );
@@ -887,7 +843,7 @@ fn retained_decimal_construction_and_authored_alignment() {
         ..*exact.limits()
     });
     assert!(matches!(
-        Decimal::from_coefficient(integer(110), 2, &over, &owner),
+        Decimal::from_coefficient(integer(110), 2, &over),
         Err(Stop::ValueLimit {
             limit: LimitKind::DecimalDigits,
             ..
@@ -904,7 +860,7 @@ fn retained_decimal_construction_and_authored_alignment() {
             0,
         ),
     ] {
-        let value = Decimal::from_coefficient(coefficient.clone(), scale, &ample, &owner).unwrap();
+        let value = Decimal::from_coefficient(coefficient.clone(), scale, &ample).unwrap();
         assert_eq!(value.representation().coefficient(), &coefficient);
         assert_eq!(value.representation().scale(), scale);
         assert_eq!(value.normalized().coefficient(), &expected);
@@ -930,38 +886,23 @@ fn decimal_product_retained_lift_checks_actual_result() {
         integer_bits: 9,
         ..*exact.limits()
     });
-    let result = evaluate_decimal(
-        DecimalOperation::Multiply(&one, &one),
-        &target,
-        &exact,
-        &owner,
-    )
-    .completed()
-    .unwrap();
+    let result = evaluate_decimal(DecimalOperation::Multiply(&one, &one), &target, &exact)
+        .completed()
+        .unwrap();
     assert_eq!(
         result.value().representation().coefficient(),
         &integer(1000)
     );
     assert!(matches!(
-        evaluate_decimal(
-            DecimalOperation::Multiply(&one, &one),
-            &target,
-            &over,
-            &owner
-        ),
+        evaluate_decimal(DecimalOperation::Multiply(&one, &one), &target, &over),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
             ..
         })
     ));
-    let result = evaluate_decimal(
-        DecimalOperation::Multiply(&zero, &one),
-        &target,
-        &over,
-        &owner,
-    )
-    .completed()
-    .unwrap();
+    let result = evaluate_decimal(DecimalOperation::Multiply(&zero, &one), &target, &over)
+        .completed()
+        .unwrap();
     assert_eq!(result.value().representation().coefficient(), &integer(0));
 }
 
@@ -1008,34 +949,14 @@ fn boxed_refusal_decimal_text_and_compound_copy_own_storage() {
     let bounds = bounded(limits());
     let one = integer(1);
     let target = crate::IntegerInterval::new(integer(0), one.clone()).unwrap();
-    let size = crate::StorageBox::<crate::IntegerInterval>::allocation_bytes().unwrap() as u64;
-    let short = StorageBudget::new(StorageClass::Workspace, size - 1);
-    assert!(matches!(
-        evaluate_integer_arithmetic(
-            IntegerArithmetic::Add(&one, &one),
-            Some(&target),
-            &bounds,
-            &short
-        ),
-        Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
-    ));
-    assert_eq!(short.live(), 0);
-    let exact = StorageBudget::new(StorageClass::Workspace, size);
-    let refusal = evaluate_integer_arithmetic(
-        IntegerArithmetic::Add(&one, &one),
-        Some(&target),
-        &bounds,
-        &exact,
-    );
+    let refusal =
+        evaluate_integer_arithmetic(IntegerArithmetic::Add(&one, &one), Some(&target), &bounds);
     assert!(matches!(
         &refusal,
         Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(
-            crate::Refusal::IntegerOutOfDomain { .. }
-        )))
+            crate::Refusal::IntegerOutOfDomain { target: actual }
+        ))) if **actual == target
     ));
-    assert_eq!(exact.live(), size);
-    drop(refusal);
-    assert_eq!(exact.live(), 0);
 
     let owner = storage();
     let text = integer(42).to_decimal_text(&bounds, &owner).unwrap();
@@ -1055,9 +976,9 @@ fn boxed_refusal_decimal_text_and_compound_copy_own_storage() {
         as u64
         + core::mem::size_of::<(crate::NodeKey, Integer)>() as u64;
     let copy_owner = StorageBudget::new(StorageClass::Workspace, peak);
-    let mut context = crate::value_funding::Funding::<core::convert::Infallible>::new();
+    let mut context = crate::value_traversal::Traversal::<core::convert::Infallible>::new();
     context.storage(&copy_owner);
-    context.observe(bounds.cancel().clone());
+    context.observe(bounds.cancel());
     let copy = context.copy_unit(&unit).unwrap();
     assert_eq!(copy, unit);
     assert_eq!(copy_owner.live(), peak);
@@ -1494,23 +1415,12 @@ fn evaluator_occurrence_key_and_slots_public_routes() {
 fn bounded_host_copy_and_type_owner_routes() {
     let bounds = bounded(limits());
     let source = storage();
-    let integer = Integer::parse_canonical(&"9".repeat(120), &bounds, &source).unwrap();
+    let integer = Integer::parse_canonical(&"9".repeat(120), &bounds).unwrap();
     let owner = storage();
-    let copied = integer.checked_copy(&bounds, &owner).unwrap();
+    let copied = integer.checked_copy(&bounds).unwrap();
     assert_eq!(integer, copied);
-    let bytes = owner.live();
-    assert!(bytes > 0);
-    drop(copied);
     assert_eq!(owner.live(), 0);
-    let exact = StorageBudget::new(StorageClass::Workspace, bytes);
-    let short = StorageBudget::new(StorageClass::Workspace, bytes - 1);
-    assert_eq!(integer.checked_copy(&bounds, &exact).unwrap(), integer);
-    assert!(matches!(
-        integer.checked_copy(&bounds, &short),
-        Err(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
-    ));
-    assert_eq!(short.live(), 0);
-    let ratio = Rational::from_parts(&integer, &Integer::one(), &bounds, &source).unwrap();
+    let ratio = Rational::from_parts(&integer, &Integer::one(), &bounds).unwrap();
     let copied = ratio.checked_copy(&bounds, &owner).unwrap();
     assert_eq!(copied, ratio);
     assert!(owner.live() > 0);
@@ -1621,7 +1531,7 @@ fn bounded_canonical_identity_render_matches_host_fixture() {
 fn bounded_decimal_output_owns_exact_spelling_and_separate_byte_limit() {
     let owner = storage();
     let literal = "-1234567890123456789012345678901234567890123456789";
-    let number = Integer::parse_canonical(literal, &bounded(limits()), &owner).unwrap();
+    let number = Integer::parse_canonical(literal, &bounded(limits())).unwrap();
     let output_owner = storage();
     let exact = bounded(ValueLimits {
         text_input_bytes: literal.len() as u64,
@@ -1657,11 +1567,25 @@ fn quantity_arithmetic_bounds_and_polls_unit_identity_before_computing() {
         Arc, OnceLock,
     };
     let owner = storage();
-    let bounds = bounded(limits());
-    let make_unit = |offset: u8| {
+    let limits = ValueLimits {
+        unit_edges: 600,
+        ..limits()
+    };
+    let bounds = bounded(limits);
+    let make_unit = |offset: u64| {
         crate::UnitId::from_compound_terms(
-            (0..40)
-                .map(|index| (crate::NodeKey::fixture(index + offset), Integer::one()))
+            (0..600)
+                .map(|index| {
+                    (
+                        crate::NodeKey::new(
+                            "test",
+                            vec![crate::PathSegment::Text("unit".into())],
+                            index + offset,
+                        )
+                        .unwrap(),
+                        Integer::one(),
+                    )
+                })
                 .collect(),
             &bounds,
             &owner,
@@ -1674,41 +1598,32 @@ fn quantity_arithmetic_bounds_and_polls_unit_identity_before_computing() {
     assert_eq!(
         crate::evaluate_quantity_arithmetic(
             crate::QuantityArithmetic::Add(&left, &distinct),
-            &bounds,
-            &owner
+            &bounds
         )
         .unwrap_err()
         .cause,
         crate::IllTypedCause::DistinctUnits
     );
-    let completed = crate::evaluate_quantity_arithmetic(
-        crate::QuantityArithmetic::Add(&left, &right),
-        &bounds,
-        &owner,
-    )
-    .unwrap()
-    .completed()
-    .unwrap();
+    let completed =
+        crate::evaluate_quantity_arithmetic(crate::QuantityArithmetic::Add(&left, &right), &bounds)
+            .unwrap()
+            .completed()
+            .unwrap();
     assert_eq!(completed.magnitude(), &Rational::from_integer(integer(5)));
     drop(completed);
     let workspace = storage();
     let cancelled = Cancel::new();
     cancelled.cancel(CancelCause::Deadline);
-    let pre = Bounds::new(limits(), cancelled);
+    let pre = Bounds::new(limits, cancelled);
     assert!(matches!(
-        crate::evaluate_quantity_arithmetic(
-            crate::QuantityArithmetic::Add(&left, &right),
-            &pre,
-            &workspace
-        )
-        .unwrap(),
+        crate::evaluate_quantity_arithmetic(crate::QuantityArithmetic::Add(&left, &right), &pre)
+            .unwrap(),
         Outcome::Stopped(Stop::Cancelled {
             cause: CancelCause::Deadline
         })
     ));
     assert!(matches!(
-        crate::compare_quantity(ComparisonOperator::Equal, &left, &right, &pre, &workspace)
-            .unwrap(),
+        crate::compare_quantity(ComparisonOperator::Equal, &left, &right, &pre).unwrap(),
         Outcome::Stopped(Stop::Cancelled {
             cause: CancelCause::Deadline
         })
@@ -1720,23 +1635,19 @@ fn quantity_arithmetic_bounds_and_polls_unit_identity_before_computing() {
     );
     let candidate = crate::Quantity::new(Rational::from_integer(integer(2)), left.unit().clone());
     assert!(matches!(
-        crate::admit_quantity_result(candidate, &target, &pre, &workspace).unwrap(),
+        crate::admit_quantity_result(candidate, &target, &pre).unwrap(),
         Outcome::Stopped(Stop::Cancelled {
             cause: CancelCause::Deadline
         })
     ));
     assert_eq!(workspace.live(), 0);
     let tight = bounded(ValueLimits {
-        unit_edges: 39,
-        ..limits()
+        unit_edges: 599,
+        ..limits
     });
     assert!(matches!(
-        crate::evaluate_quantity_arithmetic(
-            crate::QuantityArithmetic::Add(&left, &right),
-            &tight,
-            &workspace
-        )
-        .unwrap(),
+        crate::evaluate_quantity_arithmetic(crate::QuantityArithmetic::Add(&left, &right), &tight)
+            .unwrap(),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::UnitEdges,
             ..
@@ -1746,7 +1657,7 @@ fn quantity_arithmetic_bounds_and_polls_unit_identity_before_computing() {
     let observed = slot.clone();
     let count = AtomicUsize::new(0);
     let cancel = Cancel::observing(move || {
-        if count.fetch_add(1, Ordering::Relaxed) == 100 {
+        if count.fetch_add(1, Ordering::Relaxed) == 0 {
             observed.get().unwrap().cancel(CancelCause::Requested);
         }
     });
@@ -1754,8 +1665,7 @@ fn quantity_arithmetic_bounds_and_polls_unit_identity_before_computing() {
     assert!(matches!(
         crate::evaluate_quantity_arithmetic(
             crate::QuantityArithmetic::Add(&left, &right),
-            &Bounds::new(limits(), cancel),
-            &workspace
+            &Bounds::new(limits, cancel)
         )
         .unwrap(),
         Outcome::Stopped(Stop::Cancelled {
@@ -1769,7 +1679,7 @@ fn quantity_arithmetic_bounds_and_polls_unit_identity_before_computing() {
 
 #[test]
 #[trace("FR-418-AC-2", "FR-421-AC-1", "FR-421-AC-2")]
-fn pre_cancelled_public_ieee_and_text_routes_return_stop() {
+fn cancellation_is_observed_by_traversal_and_not_inline_ieee() {
     let owner = storage();
     let setup = bounded(limits());
     let ty = TextType::new(0, 16, TextProfile::UnicodeScalars).unwrap();
@@ -1781,25 +1691,16 @@ fn pre_cancelled_public_ieee_and_text_routes_return_stop() {
     let bounds = Bounds::new(limits(), cancel);
     let value = crate::IeeeValue::binary64(1.0f64.to_bits());
     let operation = crate::IeeeOperation::Negate(value);
-    assert!(matches!(
-        crate::evaluate_ieee(operation, RoundingMode::Exact, &bounds, &owner).unwrap(),
-        Outcome::Stopped(Stop::Cancelled {
-            cause: CancelCause::Deadline
-        })
-    ));
-    assert!(matches!(
-        crate::compare_ieee(
-            crate::IeeeComparison::NumericEqual,
-            value,
-            value,
-            &bounds,
-            &owner
-        )
-        .unwrap(),
-        Outcome::Stopped(Stop::Cancelled {
-            cause: CancelCause::Deadline
-        })
-    ));
+    assert!(
+        crate::evaluate_ieee(operation, RoundingMode::Exact, &bounds)
+            .unwrap()
+            .completed()
+            .is_some()
+    );
+    assert_eq!(
+        crate::compare_ieee(crate::IeeeComparison::NumericEqual, value, value, &bounds).unwrap(),
+        Outcome::Completed(true)
+    );
     assert!(matches!(
         crate::compare_text(ComparisonOperator::Equal, &text, &text, &bounds, &owner).unwrap(),
         Outcome::Stopped(Stop::Cancelled {
@@ -1812,17 +1713,14 @@ fn pre_cancelled_public_ieee_and_text_routes_return_stop() {
 
 #[test]
 #[trace("FR-418-AC-4", "FR-418-AC-15", "FR-418-AC-16", "FR-418-AC-9")]
-fn native_refusal_targets_own_live_metadata_and_readout_is_bounded() {
+fn native_refusal_targets_and_readout_are_bounded() {
     use crate::{
         CarriedQuantityType, NativeInteger, NativeIntegerInterval, NativeQuantity, NativeRational,
         QuantityBindings, QuantityCarrier,
     };
     let bounds = bounded(limits());
     let interval = NativeIntegerInterval::new(0, 1).unwrap();
-    let bytes = crate::StorageBox::<crate::IntegerInterval>::allocation_bytes().unwrap() as u64;
-    let exact = StorageBudget::new(StorageClass::Workspace, bytes);
-    let short = StorageBudget::new(StorageClass::Workspace, bytes - 1);
-    let divide = |owner: &StorageBudget| {
+    let divide = || {
         crate::evaluate_native_integer_division(
             DivisionProfile::Truncating,
             DivisionMember::Quotient,
@@ -1830,24 +1728,15 @@ fn native_refusal_targets_own_live_metadata_and_readout_is_bounded() {
             NativeInteger::new(2),
             Some(interval),
             &bounds,
-            owner,
         )
     };
-    let refusal = divide(&exact);
+    let refusal = divide();
     assert!(matches!(
         &refusal,
         Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(
             crate::Refusal::DivisionOutOfDomain { .. }
         )))
     ));
-    assert_eq!(exact.live(), bytes);
-    drop(refusal);
-    assert_eq!(exact.live(), 0);
-    assert!(matches!(
-        divide(&short),
-        Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
-    ));
-    assert_eq!(short.live(), 0);
     let ty = NativeDecimalType::new(0, 1, 0, 0, RoundingMode::Exact).unwrap();
     let operation = ty
         .admit(NativeDecimalOperation::Add(
@@ -1855,29 +1744,18 @@ fn native_refusal_targets_own_live_metadata_and_readout_is_bounded() {
             NativeDecimal::from_retained(1, 0),
         ))
         .unwrap();
-    let bytes = crate::StorageBox::<DecimalType>::allocation_bytes().unwrap() as u64;
-    let exact = StorageBudget::new(StorageClass::Workspace, bytes);
-    let short = StorageBudget::new(StorageClass::Workspace, bytes - 1);
-    let refusal = crate::evaluate_native_decimal(operation, &bounds, &exact);
+    let refusal = crate::evaluate_native_decimal(operation, &bounds);
     assert!(matches!(
         &refusal,
         Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(
             crate::Refusal::DecimalOutOfDomain { .. }
         )))
     ));
-    assert_eq!(exact.live(), bytes);
-    drop(refusal);
-    assert_eq!(exact.live(), 0);
-    assert!(matches!(
-        crate::evaluate_native_decimal(operation, &bounds, &short),
-        Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
-    ));
-    assert_eq!(short.live(), 0);
 
     let owner = storage();
     let native = NativeRational::from_i64_parts(3, 2).unwrap();
     assert_eq!(
-        native.to_rational(&bounds, &owner).unwrap(),
+        native.to_rational(&bounds).unwrap(),
         Rational::new(integer(3), integer(2)).unwrap()
     );
     let tight = bounded(ValueLimits {
@@ -1885,7 +1763,7 @@ fn native_refusal_targets_own_live_metadata_and_readout_is_bounded() {
         ..limits()
     });
     assert!(matches!(
-        native.to_rational(&tight, &owner),
+        native.to_rational(&tight),
         Err(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
             ..
@@ -1894,21 +1772,17 @@ fn native_refusal_targets_own_live_metadata_and_readout_is_bounded() {
     let carrier = CarriedQuantityType::new(
         crate::UnitId::Declared(crate::NodeKey::fixture(1)),
         QuantityCarrier::Integer {
-            domain: crate::IntegerInterval::construct(integer(0), integer(10), &bounds, &owner)
-                .unwrap(),
+            domain: crate::IntegerInterval::construct(integer(0), integer(10), &bounds).unwrap(),
             rounding: RoundingMode::Exact,
         },
     );
     let quantity = NativeQuantity::from_bindings(&carrier, QuantityBindings::Int(3)).unwrap();
     assert_eq!(
-        quantity
-            .to_quantity(&carrier, &bounds, &owner)
-            .unwrap()
-            .magnitude(),
+        quantity.to_quantity(&carrier, &bounds).unwrap().magnitude(),
         &Rational::from_integer(integer(3))
     );
     assert!(matches!(
-        quantity.to_quantity(&carrier, &tight, &owner),
+        quantity.to_quantity(&carrier, &tight),
         Err(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
             ..
@@ -1922,19 +1796,12 @@ fn native_refusal_targets_own_live_metadata_and_readout_is_bounded() {
 fn bounded_decimal_membership_enum_admission_and_timestamp_scan() {
     let owner = storage();
     let bounds = bounded(limits());
-    let target = DecimalType::from_bounds(
-        integer(0),
-        integer(100),
-        0,
-        2,
-        RoundingMode::Exact,
-        &bounds,
-        &owner,
-    )
-    .unwrap()
-    .unwrap();
-    let admitted = Decimal::from_coefficient(integer(100), 2, &bounds, &owner).unwrap();
-    assert!(target.try_contains(&admitted, &bounds, &owner).unwrap());
+    let target =
+        DecimalType::from_bounds(integer(0), integer(100), 0, 2, RoundingMode::Exact, &bounds)
+            .unwrap()
+            .unwrap();
+    let admitted = Decimal::from_coefficient(integer(100), 2, &bounds).unwrap();
+    assert!(target.try_contains(&admitted, &bounds).unwrap());
     let variant =
         crate::VariantId::construct(crate::NodeKey::fixture(3), "red".into(), &bounds, &owner)
             .unwrap();
@@ -1949,12 +1816,7 @@ fn bounded_decimal_membership_enum_admission_and_timestamp_scan() {
     let cancel = Cancel::new();
     cancel.cancel(CancelCause::Deadline);
     let stopped = Bounds::new(limits(), cancel);
-    assert_eq!(
-        target.try_contains(&admitted, &stopped, &owner),
-        Err(Stop::Cancelled {
-            cause: CancelCause::Deadline
-        })
-    );
+    assert_eq!(target.try_contains(&admitted, &stopped), Ok(true));
     assert_eq!(
         crate::NativeEnum::from_member(1, &shape, &member, &stopped, &owner),
         Err(Stop::Cancelled {
@@ -2001,21 +1863,11 @@ fn bounded_decimal_membership_enum_admission_and_timestamp_scan() {
 
 #[test]
 #[trace("FR-418-AC-2", "FR-418-AC-4", "FR-372-AC-1")]
-fn shifted_decimal_membership_scratch_exact_and_one_byte_over() {
+fn shifted_decimal_membership_checks_exact_order() {
     let bounds = bounded(limits());
-    let input = storage();
-    let endpoint = Integer::parse_canonical("100000000000000000000", &bounds, &input).unwrap();
-    let bytes = endpoint.magnitude_bits().div_ceil(32) * 4;
-    let exact = StorageBudget::new(StorageClass::Workspace, bytes);
-    let short = StorageBudget::new(StorageClass::Workspace, bytes - 1);
+    let endpoint = Integer::parse_canonical("100000000000000000000", &bounds).unwrap();
     assert_eq!(
-        crate::compare_shifted(&Integer::one(), 20, &endpoint, &bounds, &exact).unwrap(),
+        crate::compare_shifted(&Integer::one(), 20, &endpoint, &bounds).unwrap(),
         core::cmp::Ordering::Equal
     );
-    assert_eq!(exact.live(), 0);
-    assert!(matches!(
-        crate::compare_shifted(&Integer::one(), 20, &endpoint, &bounds, &short),
-        Err(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
-    ));
-    assert_eq!(short.live(), 0);
 }

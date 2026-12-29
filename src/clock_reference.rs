@@ -71,15 +71,15 @@ impl ClockPlaceReference {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
                 bounds.check(
                     crate::LimitKind::TextInputBytes,
                     crate::length_amount(self.text().len()),
                 )?;
                 bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
-                Ok(self.copy_funded(context)?)
+                Ok(self.copy_with_traversal(context)?)
             })())
         })
     }
@@ -88,7 +88,7 @@ impl ClockPlaceReference {
 impl ClockPlaceReference {
     #[implements("FR-418-AC-2", "FR-418-AC-10")]
     pub(crate) fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        crate::value_traversal::permitting(|traversal| self.copy_with_traversal(traversal))
     }
 }
 
@@ -100,15 +100,15 @@ impl Clone for ClockPlaceReference {
 }
 impl ClockPlaceReference {
     #[implements("FR-418-AC-2", "FR-418-AC-10")]
-    pub(crate) fn copy_funded<E>(
+    pub(crate) fn copy_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        let universe = self.universe.copy_funded(funding)?;
-        let lease = funding.workspace(self.text.len(), 1)?;
+        let universe = self.universe.copy_with_traversal(traversal)?;
+        let lease = traversal.workspace(self.text.len(), 1)?;
         let text = crate::identity_copy::copy_text_controlled(
             &self.text,
-            funding,
+            traversal,
             crate::ValueRetention::Kept,
         )?;
         Ok(Self {
@@ -173,8 +173,8 @@ impl ClockPlaceReference {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
                 bounds.check(
                     crate::LimitKind::TextInputBytes,
@@ -183,7 +183,7 @@ impl ClockPlaceReference {
                 bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
                 let valid = {
                     let scan = FundedScan {
-                        funding: core::cell::RefCell::new(&mut *context),
+                        traversal: core::cell::RefCell::new(&mut *context),
                         failure: core::cell::RefCell::new(None),
                     };
                     let valid = is_canonical_place_id_controlled(text, &scan);
@@ -223,7 +223,7 @@ impl ClockPlaceReference {
     /// [`ClockPlaceReferenceReserveError`] if retained text storage is refused.
     #[implements("FR-415-AC-7", "FR-418-AC-2", "FR-418-AC-10")]
     #[cfg(test)]
-    pub(crate) fn new_reserved(
+    pub(crate) fn new_for_owner(
         universe: UniverseId,
         text: &str,
         reservation: &mut (impl Reservation + ?Sized),
@@ -308,7 +308,7 @@ impl Scan for PermittingScan {
 
 #[cfg(feature = "json-object")]
 struct FundedScan<'a, 'p, E> {
-    funding: core::cell::RefCell<&'a mut crate::value_funding::Funding<'p, E>>,
+    traversal: core::cell::RefCell<&'a mut crate::value_traversal::Traversal<'p, E>>,
     failure: core::cell::RefCell<Option<crate::OperationError<E>>>,
 }
 #[cfg(feature = "json-object")]
@@ -318,7 +318,7 @@ impl<E> Scan for FundedScan<'_, '_, E> {
         if self.failure.borrow().is_some() {
             return false;
         }
-        match self.funding.borrow_mut().poll() {
+        match self.traversal.borrow_mut().poll() {
             Ok(()) => true,
             Err(error) => {
                 *self.failure.borrow_mut() = Some(error);
@@ -934,7 +934,7 @@ mod tests {
     }
 
     fn make(universe: UniverseId, text: &str) -> ClockPlaceReference {
-        ClockPlaceReference::new_reserved(universe, text, &mut Unlimited)
+        ClockPlaceReference::new_for_owner(universe, text, &mut Unlimited)
             .expect("a canonical place id")
     }
 
@@ -944,7 +944,7 @@ mod tests {
 
     fn refusal(text: &str) -> Result<ClockPlaceReference, ConstructionRefusal> {
         let mut reservation = Recorder::new(false);
-        match ClockPlaceReference::new_reserved(u1(), text, &mut reservation) {
+        match ClockPlaceReference::new_for_owner(u1(), text, &mut reservation) {
             Ok(value) => {
                 assert_eq!(reservation.requests, [text.len()]);
                 Ok(value)
@@ -992,7 +992,7 @@ mod tests {
     fn reserved_constructor_charges_only_retained_text() {
         let universe = u1();
         let mut reservation = Recorder::new(false);
-        let value = ClockPlaceReference::new_reserved(universe, A, &mut reservation)
+        let value = ClockPlaceReference::new_for_owner(universe, A, &mut reservation)
             .expect("canonical text admitted");
         assert_eq!(value.text(), A);
         assert_eq!(value.universe(), &u1());
@@ -1000,14 +1000,14 @@ mod tests {
 
         let slot = place(P, r#""c/d""#, S, TQ, r#"[["slot","1","7"]]"#);
         let mut slot_reservation = Recorder::new(false);
-        let slot_result = ClockPlaceReference::new_reserved(u1(), &slot, &mut slot_reservation)
+        let slot_result = ClockPlaceReference::new_for_owner(u1(), &slot, &mut slot_reservation)
             .expect("canonical slot text admitted");
         assert_eq!(slot_reservation.requests, [slot.len()]);
         assert_eq!(slot_result.text(), slot);
 
         let mut denied = Recorder::new(true);
         assert!(matches!(
-            ClockPlaceReference::new_reserved(u1(), A, &mut denied),
+            ClockPlaceReference::new_for_owner(u1(), A, &mut denied),
             Err(ClockPlaceReferenceError::Reservation(
                 ClockPlaceReferenceReserveError::Denied
             ))
@@ -1016,7 +1016,7 @@ mod tests {
 
         let mut malformed = Recorder::new(false);
         assert!(matches!(
-            ClockPlaceReference::new_reserved(u1(), "place/v2/", &mut malformed),
+            ClockPlaceReference::new_for_owner(u1(), "place/v2/", &mut malformed),
             Err(ClockPlaceReferenceError::Construction(
                 ConstructionRefusal {
                     cause: ConstructionCause::PlaceIdNoncanonical,
@@ -1384,28 +1384,13 @@ mod tests {
         }
     }
 
-    #[trace("FR-415-AC-4")]
+    #[trace("FR-415-AC-4", "FR-418-AC-22")]
     #[test]
     fn equality_is_by_place_text_including_across_universes() {
-        let boolean_plan = plan_equality(
-            &Value::Boolean(true),
-            &Value::Boolean(true),
-            &crate::Bounds::new(
-                crate::ValueLimits {
-                    integer_bits: u64::MAX,
-                    decimal_digits: u64::MAX,
-                    scale_expansion: u64::MAX,
-                    text_input_bytes: u64::MAX,
-                    text_scalars: u64::MAX,
-                    normalized_scalars: u64::MAX,
-                    unit_edges: u64::MAX,
-                    value_occurrences: u64::MAX,
-                },
-                crate::Cancel::new(),
-            ),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        );
+        let bounds = Bounds::new(limits(), crate::Cancel::new());
+        let workspace = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
         let base = val(u1(), A);
+        let compare = |other| planned_equality(&base, &other, &bounds, &workspace);
         let other_member = A.replacen(&hex(r#"ix://i/C/x"#), &hex(r#"ix://i/C/y"#), 1);
         assert_ne!(other_member, A);
         let other_population = place(
@@ -1415,100 +1400,15 @@ mod tests {
             T,
             "[]",
         );
-        assert_eq!(equal(&base, &val(u1(), A)), Outcome::Completed(true));
+        assert_eq!(compare(val(u1(), A)), Outcome::Completed(true));
+        assert_eq!(compare(val(u2(), A)), Outcome::Completed(true));
         for text in [a_with(r#""c/e""#), other_member, other_population] {
-            let other = val(u1(), &text);
-            assert_eq!(equal(&base, &other), Outcome::Completed(false));
-            assert_eq!(
-                plan_equality(
-                    &base,
-                    &other,
-                    &crate::Bounds::new(
-                        crate::ValueLimits {
-                            integer_bits: u64::MAX,
-                            decimal_digits: u64::MAX,
-                            scale_expansion: u64::MAX,
-                            text_input_bytes: u64::MAX,
-                            text_scalars: u64::MAX,
-                            normalized_scalars: u64::MAX,
-                            unit_edges: u64::MAX,
-                            value_occurrences: u64::MAX
-                        },
-                        crate::Cancel::new()
-                    ),
-                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-                ),
-                boolean_plan
-            );
+            assert_eq!(compare(val(u1(), &text)), Outcome::Completed(false));
         }
         assert_eq!(
-            plan_equality(
-                &base,
-                &base,
-                &crate::Bounds::new(
-                    crate::ValueLimits {
-                        integer_bits: u64::MAX,
-                        decimal_digits: u64::MAX,
-                        scale_expansion: u64::MAX,
-                        text_input_bytes: u64::MAX,
-                        text_scalars: u64::MAX,
-                        normalized_scalars: u64::MAX,
-                        unit_edges: u64::MAX,
-                        value_occurrences: u64::MAX
-                    },
-                    crate::Cancel::new()
-                ),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-            ),
-            boolean_plan
+            compare(val(u2(), &a_with(r#""c/e""#))),
+            Outcome::Completed(false),
         );
-        let elsewhere = val(u2(), &a_with(r#""c/e""#));
-        assert_eq!(equal(&base, &elsewhere), Outcome::Completed(false));
-        assert_eq!(
-            plan_equality(
-                &base,
-                &elsewhere,
-                &crate::Bounds::new(
-                    crate::ValueLimits {
-                        integer_bits: u64::MAX,
-                        decimal_digits: u64::MAX,
-                        scale_expansion: u64::MAX,
-                        text_input_bytes: u64::MAX,
-                        text_scalars: u64::MAX,
-                        normalized_scalars: u64::MAX,
-                        unit_edges: u64::MAX,
-                        value_occurrences: u64::MAX
-                    },
-                    crate::Cancel::new()
-                ),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-            ),
-            boolean_plan
-        );
-
-        let same_text_elsewhere = val(u2(), A);
-        assert_eq!(
-            plan_equality(
-                &base,
-                &same_text_elsewhere,
-                &crate::Bounds::new(
-                    crate::ValueLimits {
-                        integer_bits: u64::MAX,
-                        decimal_digits: u64::MAX,
-                        scale_expansion: u64::MAX,
-                        text_input_bytes: u64::MAX,
-                        text_scalars: u64::MAX,
-                        normalized_scalars: u64::MAX,
-                        unit_edges: u64::MAX,
-                        value_occurrences: u64::MAX
-                    },
-                    crate::Cancel::new()
-                ),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-            ),
-            boolean_plan
-        );
-        assert_eq!(equal(&base, &same_text_elsewhere), Outcome::Completed(true));
     }
 
     #[trace("FR-415-AC-4", "FR-415-AC-5")]

@@ -153,8 +153,8 @@ impl Identifier {
                 crate::SemanticStop::InvalidIdentifier,
             ));
         }
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split(
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split(
                 crate::identity::retain_identity_text(value, bounds, context).map(Self),
             )
         })
@@ -515,9 +515,8 @@ impl<'a> CompareCursor<'a> {
     #[implements("FR-418-AC-2")]
     fn next_part<E>(
         &mut self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        _traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Option<(ComparePart<'a>, Option<&'a NodeKey>)>, crate::OperationError<E>> {
-        funding.poll()?;
         if let Some(child) = self.pending_child.take() {
             if self.frames.is_full() {
                 return Ok(None);
@@ -530,7 +529,6 @@ impl<'a> CompareCursor<'a> {
         }
 
         loop {
-            funding.poll()?;
             let Some(frame) = self.frames.last_mut() else {
                 return Ok(Some((ComparePart::Done, None)));
             };
@@ -572,25 +570,30 @@ impl<'a> CompareCursor<'a> {
 
 #[cfg(test)]
 fn compare_streaming(left: &NodeKey, right: &NodeKey) -> Option<Ordering> {
-    crate::value_funding::permitting(|funding| compare_streaming_funded(left, right, funding))
+    crate::value_traversal::permitting(|traversal| {
+        compare_streaming_with_traversal(left, right, traversal)
+    })
 }
 
 #[implements("FR-418-AC-2")]
-fn compare_streaming_funded<E>(
+fn compare_streaming_with_traversal<E>(
     left: &NodeKey,
     right: &NodeKey,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Option<Ordering>, crate::OperationError<E>> {
     let mut a = CompareCursor::new(left);
     let mut b = CompareCursor::new(right);
+    let mut index = 0_usize;
     loop {
-        let Some((left_part, left_child)) = a.next_part(funding)? else {
+        traversal.checkpoint(index)?;
+        index = index.wrapping_add(1);
+        let Some((left_part, left_child)) = a.next_part(traversal)? else {
             return Ok(None);
         };
-        let Some((right_part, right_child)) = b.next_part(funding)? else {
+        let Some((right_part, right_child)) = b.next_part(traversal)? else {
             return Ok(None);
         };
-        let order = compare_parts(&left_part, &right_part, funding)?;
+        let order = compare_parts(&left_part, &right_part, traversal)?;
         if !order.is_eq() || left_part == ComparePart::Done {
             return Ok(Some(order));
         }
@@ -607,17 +610,19 @@ fn compare_streaming_funded<E>(
 fn compare_part_at<'a, E>(
     mut node: &'a NodeKey,
     mut index: usize,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<ComparePart<'a>, crate::OperationError<E>> {
+    let mut depth = 0_usize;
     loop {
-        funding.poll()?;
+        traversal.checkpoint(depth)?;
+        depth = depth.wrapping_add(1);
         if index == 0 {
             return Ok(ComparePart::Package(&node.inner.package));
         }
         index -= 1;
         let mut descended = false;
-        for segment in &node.inner.path {
-            funding.poll()?;
+        for (position, segment) in node.inner.path.iter().enumerate() {
+            traversal.checkpoint(position)?;
             match segment {
                 FlatSegment::Text(text) => {
                     if index == 0 {
@@ -654,14 +659,16 @@ fn largest_matching_child<'a>(
     left: &'a NodeKey,
     right: &'a NodeKey,
 ) -> Option<(usize, &'a NodeKey, &'a NodeKey)> {
-    crate::value_funding::permitting(|funding| largest_matching_child_funded(left, right, funding))
+    crate::value_traversal::permitting(|traversal| {
+        largest_matching_child_with_traversal(left, right, traversal)
+    })
 }
 
 #[implements("FR-418-AC-2")]
-fn largest_matching_child_funded<'a, E>(
+fn largest_matching_child_with_traversal<'a, E>(
     left: &'a NodeKey,
     right: &'a NodeKey,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Option<(usize, &'a NodeKey, &'a NodeKey)>, crate::OperationError<E>> {
     #[cfg(test)]
     construction_probe::compare_visit();
@@ -669,7 +676,7 @@ fn largest_matching_child_funded<'a, E>(
     for (index, (left_segment, right_segment)) in
         left.inner.path.iter().zip(&right.inner.path).enumerate()
     {
-        funding.poll()?;
+        traversal.checkpoint(index)?;
         if let (FlatSegment::Node(left_child), FlatSegment::Node(right_child)) =
             (left_segment, right_segment)
         {
@@ -686,20 +693,20 @@ fn largest_matching_child_funded<'a, E>(
 }
 
 #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
-fn compare_indexed_funded<E>(
+fn compare_indexed_with_traversal<E>(
     left: &NodeKey,
     right: &NodeKey,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Ordering, crate::OperationError<E>> {
-    funding.poll()?;
     if Arc::ptr_eq(&left.inner, &right.inner) {
         return Ok(Ordering::Equal);
     }
     let mut index = 0usize;
     loop {
-        let a = compare_part_at(left, index, funding)?;
-        let b = compare_part_at(right, index, funding)?;
-        let order = compare_parts(&a, &b, funding)?;
+        traversal.checkpoint(index)?;
+        let a = compare_part_at(left, index, traversal)?;
+        let b = compare_part_at(right, index, traversal)?;
+        let order = compare_parts(&a, &b, traversal)?;
         if order.is_ne() || a == ComparePart::Done {
             return Ok(order);
         }
@@ -714,12 +721,13 @@ fn compare_indexed_funded<E>(
 fn compare_parts<E>(
     a: &ComparePart<'_>,
     b: &ComparePart<'_>,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Ordering, crate::OperationError<E>> {
-    funding.poll()?;
     match (a, b) {
         (ComparePart::Package(a), ComparePart::Package(b))
-        | (ComparePart::Text(a), ComparePart::Text(b)) => funding.bytes(a.as_bytes(), b.as_bytes()),
+        | (ComparePart::Text(a), ComparePart::Text(b)) => {
+            traversal.bytes(a.as_bytes(), b.as_bytes())
+        }
         _ => Ok(a.cmp(b)),
     }
 }
@@ -729,12 +737,12 @@ impl NodeKey {
     /// native-storage policy, preserving the native order and typed refusal.
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5", "FR-418-AC-6")]
-    pub(crate) fn compare_funded<E>(
+    pub(crate) fn compare_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Ordering, crate::OperationError<E>> {
-        compare_structural_descent_funded(self, other, true, funding)
+        compare_structural_descent_with_traversal(self, other, true, traversal)
     }
 }
 
@@ -742,18 +750,19 @@ impl NodeKey {
 fn path_segments_order<E>(
     left: &[FlatSegment],
     right: &[FlatSegment],
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Ordering, crate::OperationError<E>> {
-    funding.poll()?;
-    for (left_segment, right_segment) in left.iter().zip(right) {
-        funding.poll()?;
+    for (index, (left_segment, right_segment)) in left.iter().zip(right).enumerate() {
+        traversal.checkpoint(index)?;
         let order = match (left_segment, right_segment) {
             (FlatSegment::Text(a), FlatSegment::Text(b)) => {
-                funding.bytes(a.as_bytes(), b.as_bytes())?
+                traversal.bytes(a.as_bytes(), b.as_bytes())?
             }
             (FlatSegment::Text(_), FlatSegment::Node(_)) => Ordering::Less,
             (FlatSegment::Node(_), FlatSegment::Text(_)) => Ordering::Greater,
-            (FlatSegment::Node(a), FlatSegment::Node(b)) => compare_indexed_funded(a, b, funding)?,
+            (FlatSegment::Node(a), FlatSegment::Node(b)) => {
+                compare_indexed_with_traversal(a, b, traversal)?
+            }
         };
         if !order.is_eq() {
             return Ok(order);
@@ -1041,19 +1050,18 @@ fn compare_structural_descent(
     other: &NodeKey,
     use_equal_cache: bool,
 ) -> Ordering {
-    crate::value_funding::permitting(|funding| {
-        compare_structural_descent_funded(self_key, other, use_equal_cache, funding)
+    crate::value_traversal::permitting(|traversal| {
+        compare_structural_descent_with_traversal(self_key, other, use_equal_cache, traversal)
     })
 }
 
 #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
-fn compare_structural_descent_funded<E>(
+fn compare_structural_descent_with_traversal<E>(
     self_key: &NodeKey,
     other: &NodeKey,
     use_equal_cache: bool,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Ordering, crate::OperationError<E>> {
-    funding.poll()?;
     if Arc::ptr_eq(&self_key.inner, &other.inner) {
         return Ok(Ordering::Equal);
     }
@@ -1063,17 +1071,19 @@ fn compare_structural_descent_funded<E>(
     let mut left = self_key;
     let mut right = other;
     let mut deferred_order = Ordering::Equal;
+    let mut depth = 0_usize;
     loop {
-        funding.poll()?;
+        traversal.checkpoint(depth)?;
+        depth = depth.wrapping_add(1);
         if use_equal_cache && left.inner.is_cached_equal(&right.inner) {
             return Ok(deferred_order);
         }
         let Some((index, left_child, right_child)) =
-            largest_matching_child_funded(left, right, funding)?
+            largest_matching_child_with_traversal(left, right, traversal)?
         else {
             break;
         };
-        let package_order = funding.bytes(
+        let package_order = traversal.bytes(
             left.inner.package.as_bytes(),
             right.inner.package.as_bytes(),
         )?;
@@ -1083,7 +1093,7 @@ fn compare_structural_descent_funded<E>(
         let prefix_order = path_segments_order(
             &left.inner.path[..index],
             &right.inner.path[..index],
-            funding,
+            traversal,
         )?;
         if !prefix_order.is_eq() {
             return Ok(prefix_order);
@@ -1091,7 +1101,7 @@ fn compare_structural_descent_funded<E>(
         let suffix_order = path_segments_order(
             &left.inner.path[index + 1..],
             &right.inner.path[index + 1..],
-            funding,
+            traversal,
         )?;
         let local_order = if suffix_order.is_eq() {
             left.inner.ordinal.cmp(&right.inner.ordinal)
@@ -1107,10 +1117,10 @@ fn compare_structural_descent_funded<E>(
             return Ok(deferred_order);
         }
     }
-    if let Some(order) = compare_streaming_funded(left, right, funding)? {
+    if let Some(order) = compare_streaming_with_traversal(left, right, traversal)? {
         return Ok(if order.is_eq() { deferred_order } else { order });
     }
-    let order = compare_indexed_funded(left, right, funding)?;
+    let order = compare_indexed_with_traversal(left, right, traversal)?;
     Ok(if order.is_eq() { deferred_order } else { order })
 }
 
@@ -1956,7 +1966,7 @@ impl NodeKey {
         crate::identity_render::render_bounded(&DebugKey(self), bounds, storage)
     }
     // The one original Display core. Ordinary rendering runs it over the
-    // formatter; the funded route runs it over a sink that admits each step.
+    // formatter; the builder route runs it over a sink that admits each step.
     fn render_display<S: RenderSink>(&self, sink: &mut S) -> fmt::Result {
         let mut pending = Vec::new();
         sink.push(&mut pending, RenderPart::Node(self))?;

@@ -89,7 +89,7 @@ fn operand() -> ManuallyDrop<Rational> {
 fn skip_order_size<E>(
     _: &Rational,
     _: &Rational,
-    _: &mut crate::value_funding::Funding<'_, E>,
+    _: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Integer, crate::OperationError<E>> {
     Ok(Integer::one())
 }
@@ -98,12 +98,12 @@ fn skip_order_size<E>(
 #[kani::stub(i128::checked_mul, checked_product)]
 #[kani::stub(crate::native_integer::widened_i64_product, replay_product)]
 #[kani::stub(
-    crate::integer::Integer::compare_funded,
+    crate::integer::Integer::compare_with_traversal,
     crate::integer::Integer::inline_order
 )]
-#[kani::stub(crate::numeric::rational_ordering_bits_funded, skip_order_size)]
+#[kani::stub(crate::numeric::rational_ordering_bits_with_traversal, skip_order_size)]
 #[kani::stub(
-    crate::integer::reserved::limb_block,
+    crate::integer::limbs::limb_block,
     crate::kani_integer_bridge::unexpected_limbs
 )]
 fn ordering() {
@@ -125,7 +125,6 @@ fn ordering() {
         op,
         OrderedOperands::Rationals(&left, &right),
         &mut meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
     ));
     finish_products(2);
     let (Outcome::Completed(a), Ok(Outcome::Completed(b))) = (&*public, &*native) else {
@@ -159,7 +158,7 @@ std::thread_local! {
 fn normalization<E>(
     n: &Integer,
     d: &Integer,
-    _: &mut crate::value_funding::Funding<'_, E>,
+    _: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Result<Rational, ZeroDenominator>, crate::OperationError<E>> {
     let step = REDUCE.take().unwrap();
     assert!(n.native() == Some(step.raw.0));
@@ -172,21 +171,21 @@ fn normalization<E>(
 
 fn skip_arithmetic_size<E>(
     _: RationalArithmetic<'_>,
-    _: &mut crate::value_funding::Funding<'_, E>,
+    _: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Integer, crate::OperationError<E>> {
     Ok(Integer::one())
 }
 
 #[kani::proof]
 #[kani::stub(
-    crate::integer::Integer::compare_funded,
+    crate::integer::Integer::compare_with_traversal,
     crate::integer::Integer::inline_order
 )]
 #[kani::stub(
     crate::integer::Integer::clone_large,
     crate::kani_integer_bridge::unexpected_large_copy
 )]
-#[kani::stub(crate::Rational::normalize_funded, normalization)]
+#[kani::stub(crate::Rational::normalize_with_traversal, normalization)]
 fn finish() {
     let raw: (i128, i128) = kani::any();
     kani::assume(raw.1 != 0);
@@ -214,7 +213,6 @@ fn finish() {
         raw.1,
         bounded.then_some(&target),
         &meter(),
-        &storage,
     ));
     assert!(REDUCE.get().is_none());
     let inside = a <= n && n <= b && c <= d && d <= e;
@@ -262,15 +260,15 @@ fn observe_finish<E>(
     d: &Integer,
     domain: Option<&RationalDomain>,
     meter: &crate::Bounds,
-    funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Rational, crate::scalar_funding::Failure<E>> {
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
+) -> Result<Rational, crate::operation_result::Failure<E>> {
     let call = FINISH.take().unwrap();
     assert!(n.native() == Some(call.raw.0) && d.native() == Some(call.raw.1));
     assert!(core::ptr::eq(meter, call.meter));
     assert!(domain.map(core::ptr::from_ref) == call.target);
     if call.refuse {
-        let target = domain.unwrap().copy_funded(funding)?;
-        let target = funding.boxed(target)?;
+        let target = domain.unwrap().copy_with_traversal(traversal)?;
+        let target = traversal.boxed(target)?;
         return Err(crate::Stop::Semantic(crate::SemanticStop::Refused(
             Refusal::RationalOutOfDomain { target },
         ))
@@ -312,12 +310,7 @@ fn arithmetic(op: RationalArithmetic<'_>, raw: (i128, i128)) {
         refuse,
         answer,
     }));
-    let actual = ManuallyDrop::new(evaluate_rational_arithmetic(
-        op,
-        domain,
-        &charges,
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
-    ));
+    let actual = ManuallyDrop::new(evaluate_rational_arithmetic(op, domain, &charges));
     assert!(FINISH.get().is_none());
     let propagated = match &*actual {
         Outcome::Completed(v) => {
@@ -358,19 +351,19 @@ macro_rules! arithmetic_bridge {
         #[kani::stub(i128::checked_mul, $product)]
         #[kani::stub(crate::native_integer::widened_i64_product, replay_product)]
         #[kani::stub(
-            crate::integer::Integer::compare_funded,
+            crate::integer::Integer::compare_with_traversal,
             crate::integer::Integer::inline_order
         )]
-        #[kani::stub(crate::numeric::rational_arithmetic_bits_funded, skip_arithmetic_size)]
+        #[kani::stub(crate::numeric::rational_arithmetic_bits_with_traversal, skip_arithmetic_size)]
         #[kani::stub(
-            crate::integer::reserved::limb_block,
+            crate::integer::limbs::limb_block,
             crate::kani_integer_bridge::unexpected_limbs
         )]
         #[kani::stub(
             crate::integer::Integer::clone_large,
             crate::kani_integer_bridge::unexpected_large_copy
         )]
-        #[kani::stub(crate::numeric::finish_rational_funded, observe_finish)]
+        #[kani::stub(crate::numeric::finish_rational_with_traversal, observe_finish)]
         fn $name() $body
     };
 }
@@ -440,7 +433,6 @@ arithmetic_bridge!(divide_zero, division_product, {
         RationalArithmetic::Divide(&left, &right),
         bounded.then_some(&target),
         &mut meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
     ));
     assert!(matches!(
         &*public,

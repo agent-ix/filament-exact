@@ -537,51 +537,19 @@ fn owner_side(
     let (l, r) = (left.to_rational_fixture(), right.to_rational_fixture());
     let outcome = match op {
         Op::Add => map_outcome(
-            evaluate_rational_arithmetic(
-                RationalArithmetic::Add(&l, &r),
-                None,
-                &mut meter,
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30,
-                ),
-            ),
+            evaluate_rational_arithmetic(RationalArithmetic::Add(&l, &r), None, &mut meter),
             Answer::Value,
         ),
         Op::Subtract => map_outcome(
-            evaluate_rational_arithmetic(
-                RationalArithmetic::Subtract(&l, &r),
-                None,
-                &mut meter,
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30,
-                ),
-            ),
+            evaluate_rational_arithmetic(RationalArithmetic::Subtract(&l, &r), None, &mut meter),
             Answer::Value,
         ),
         Op::Multiply => map_outcome(
-            evaluate_rational_arithmetic(
-                RationalArithmetic::Multiply(&l, &r),
-                None,
-                &mut meter,
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30,
-                ),
-            ),
+            evaluate_rational_arithmetic(RationalArithmetic::Multiply(&l, &r), None, &mut meter),
             Answer::Value,
         ),
         Op::Order(operator) => map_outcome(
-            order_numbers(
-                operator,
-                OrderedOperands::Rationals(&l, &r),
-                &mut meter,
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30,
-                ),
-            ),
+            order_numbers(operator, OrderedOperands::Rationals(&l, &r), &mut meter),
             Answer::Flag,
         ),
         Op::Equal => map_outcome(

@@ -450,25 +450,19 @@ fn owner_route(ty: &CarriedQuantityType, bindings: B) -> Option<Rational> {
                 Some(
                     value
                         .normalized()
-                        .to_rational(
-                            &filament_exact::Bounds::new(
-                                filament_exact::ValueLimits {
-                                    integer_bits: u64::MAX,
-                                    decimal_digits: u64::MAX,
-                                    scale_expansion: u64::MAX,
-                                    text_input_bytes: u64::MAX,
-                                    text_scalars: u64::MAX,
-                                    normalized_scalars: u64::MAX,
-                                    unit_edges: u64::MAX,
-                                    value_occurrences: u64::MAX,
-                                },
-                                filament_exact::Cancel::new(),
-                            ),
-                            &filament_exact::StorageBudget::new(
-                                filament_exact::StorageClass::Workspace,
-                                1 << 30,
-                            ),
-                        )
+                        .to_rational(&filament_exact::Bounds::new(
+                            filament_exact::ValueLimits {
+                                integer_bits: u64::MAX,
+                                decimal_digits: u64::MAX,
+                                scale_expansion: u64::MAX,
+                                text_input_bytes: u64::MAX,
+                                text_scalars: u64::MAX,
+                                normalized_scalars: u64::MAX,
+                                unit_edges: u64::MAX,
+                                value_occurrences: u64::MAX,
+                            },
+                            filament_exact::Cancel::new(),
+                        ))
                         .unwrap(),
                 )
             } else {
@@ -616,25 +610,19 @@ fn the_exponent_reference_agrees_with_the_owner_route_to_scale_64() {
         for scale in 0..=64_u32 {
             let owner = Decimal::new(Integer::from(coefficient), scale)
                 .normalized()
-                .to_rational(
-                    &filament_exact::Bounds::new(
-                        filament_exact::ValueLimits {
-                            integer_bits: u64::MAX,
-                            decimal_digits: u64::MAX,
-                            scale_expansion: u64::MAX,
-                            text_input_bytes: u64::MAX,
-                            text_scalars: u64::MAX,
-                            normalized_scalars: u64::MAX,
-                            unit_edges: u64::MAX,
-                            value_occurrences: u64::MAX,
-                        },
-                        filament_exact::Cancel::new(),
-                    ),
-                    &filament_exact::StorageBudget::new(
-                        filament_exact::StorageClass::Workspace,
-                        1 << 30,
-                    ),
-                )
+                .to_rational(&filament_exact::Bounds::new(
+                    filament_exact::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX,
+                    },
+                    filament_exact::Cancel::new(),
+                ))
                 .unwrap();
             let fit = |i: &Integer| i <= &int(i128::MAX);
             let expected = (fit(owner.numerator()) && fit(owner.denominator())).then_some(owner);

@@ -42,8 +42,8 @@ impl Role {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split(
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split(
                 crate::identity::retain_identity_text(role, bounds, context).map(Self),
             )
         })

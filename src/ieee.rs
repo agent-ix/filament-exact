@@ -27,7 +27,7 @@ use crate::decimal::{Decimal, RoundingMode};
 use crate::integer::{Integer, NonZeroInteger};
 use crate::outcome::{Outcome, Refusal, Stop, Undefined};
 use crate::rational::{Rational, RationalDomain};
-use crate::value_funding::Funding;
+use crate::value_traversal::Traversal;
 
 #[cfg(verus_keep_ghost)]
 #[allow(unused_imports)]
@@ -371,22 +371,21 @@ impl ExactScalar<'_> {
     /// `ieee.operands` size of the source: `bits(n)`, `maxparts`, or
     /// `max(bits(coefficient), bits(10^scale))` of the retained decimal.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn operand_bits_funded<E>(
+    fn operand_bits_with_traversal<E>(
         self,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<u64, crate::OperationError<E>> {
-        funding.poll()?;
         Ok(match self {
             Self::Integer(value) => value.magnitude_bits(),
             Self::Rational(value) => value.max_part_bits(),
             Self::Decimal(value) => {
                 let retained = value.representation();
-                let scale = funding.integer_units(u64::from(retained.scale()))?;
-                let power_bits = Integer::power_product_bits_funded(
+                let scale = traversal.integer_units(u64::from(retained.scale()))?;
+                let power_bits = Integer::power_product_bits_with_traversal(
                     &Integer::one(),
                     &Integer::from(10_i64),
                     &scale,
-                    funding,
+                    traversal,
                 )?
                 .to_u64()
                 .expect("bits(10^scale) of a u32 scale fits u64");
@@ -396,17 +395,17 @@ impl ExactScalar<'_> {
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn exact_value_funded<E>(
+    fn exact_value_with_traversal<E>(
         self,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Rational, crate::OperationError<E>> {
         match self {
             Self::Integer(value) => {
-                let value = funding.copy_integer(value)?;
-                Rational::from_integer_funded(value, funding)
+                let value = traversal.copy_integer(value)?;
+                Ok(Rational::from_integer(value))
             }
-            Self::Rational(value) => funding.copy_rational(value),
-            Self::Decimal(value) => value.representation().to_rational_funded(funding),
+            Self::Rational(value) => traversal.copy_rational(value),
+            Self::Decimal(value) => value.representation().to_rational_with_traversal(traversal),
         }
     }
 }
@@ -720,19 +719,18 @@ pub fn evaluate_ieee<'a, O: Into<IeeeOperand<'a>>>(
     operation: IeeeOperation<O>,
     rounding: RoundingMode,
     bounds: &Bounds,
-    storage: &crate::StorageBudget,
 ) -> Result<Outcome<IeeeResult>, IllTyped> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
-        evaluate_ieee_funded(operation, rounding, bounds, funding)
+    crate::value_traversal::scalar(bounds, |traversal| {
+        evaluate_ieee_with_traversal(operation, rounding, bounds, traversal)
     })
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn evaluate_ieee_funded<'a, E, O: Into<IeeeOperand<'a>>>(
+fn evaluate_ieee_with_traversal<'a, E, O: Into<IeeeOperand<'a>>>(
     operation: IeeeOperation<O>,
     rounding: RoundingMode,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Result<Outcome<IeeeResult>, IllTyped>, crate::OperationError<E>> {
     // The closed operation carries at most three fixed-size operands; mapping
     // and checking their kind/width performs no heap allocation.
@@ -745,11 +743,8 @@ fn evaluate_ieee_funded<'a, E, O: Into<IeeeOperand<'a>>>(
         Ok(value) => value,
         Err(error) => return Ok(Err(error)),
     };
-    crate::scalar_funding::finish((|| {
-        funding.poll()?;
-        arithmetic(operation, width, rounding, bounds, funding)
-    })())
-    .map(Ok)
+    crate::operation_result::finish(arithmetic(operation, width, rounding, bounds, traversal))
+        .map(Ok)
 }
 
 /// Compare two same-width IEEE values with the selected intrinsic.
@@ -759,20 +754,19 @@ pub fn compare_ieee<'a>(
     left: impl Into<IeeeOperand<'a>>,
     right: impl Into<IeeeOperand<'a>>,
     bounds: &Bounds,
-    storage: &crate::StorageBudget,
 ) -> Result<Outcome<bool>, IllTyped> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
-        compare_ieee_funded(comparison, left, right, bounds, funding)
+    crate::value_traversal::scalar(bounds, |traversal| {
+        compare_ieee_with_traversal(comparison, left, right, bounds, traversal)
     })
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn compare_ieee_funded<'a, E>(
+fn compare_ieee_with_traversal<'a, E>(
     comparison: IeeeComparison,
     left: impl Into<IeeeOperand<'a>>,
     right: impl Into<IeeeOperand<'a>>,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Result<Outcome<bool>, IllTyped>, crate::OperationError<E>> {
     let (left, right) = match (ieee_operand(left), ieee_operand(right)) {
         (Ok(a), Ok(b)) => (a, b),
@@ -782,11 +776,8 @@ fn compare_ieee_funded<'a, E>(
         Ok(width) => width,
         Err(error) => return Ok(Err(error)),
     };
-    crate::scalar_funding::finish((|| {
-        funding.poll()?;
-        compare(comparison, left, right, width, bounds, funding)
-    })())
-    .map(Ok)
+    crate::operation_result::finish(compare(comparison, left, right, width, bounds, traversal))
+        .map(Ok)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -796,10 +787,9 @@ fn compare<E>(
     right: IeeeValue,
     width: IeeeWidth,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
-) -> Result<bool, crate::scalar_funding::Failure<E>> {
-    admit_operands(bounds, width, 2, funding)?;
-    funding.poll()?;
+    traversal: &mut Traversal<'_, E>,
+) -> Result<bool, crate::operation_result::Failure<E>> {
+    admit_operands(bounds, width, 2, traversal)?;
     let result = match comparison {
         IeeeComparison::NumericEqual => match (decode(left), decode(right)) {
             (Class::Nan { .. }, _) | (_, Class::Nan { .. }) => false,
@@ -811,7 +801,7 @@ fn compare<E>(
         IeeeComparison::TotalOrder => left.total_order_key() <= right.total_order_key(),
         IeeeComparison::BitIdentical => left.bits == right.bits,
     };
-    admit_result(bounds, funding)?;
+    admit_result(bounds, traversal)?;
     Ok(result)
 }
 
@@ -822,10 +812,9 @@ pub fn convert_ieee_width(
     target: IeeeWidth,
     rounding: RoundingMode,
     bounds: &Bounds,
-    storage: &crate::StorageBudget,
 ) -> Outcome<IeeeResult> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::finish(convert_width(value, target, rounding, bounds, funding))
+    crate::value_traversal::scalar(bounds, |traversal| {
+        crate::operation_result::finish(convert_width(value, target, rounding, bounds, traversal))
     })
 }
 
@@ -835,10 +824,9 @@ pub fn ieee_to_exact(
     value: IeeeValue,
     domain: &RationalDomain,
     bounds: &Bounds,
-    storage: &crate::StorageBudget,
 ) -> Outcome<IeeeExact> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::finish(to_exact(value, domain, bounds, funding))
+    crate::value_traversal::scalar(bounds, |traversal| {
+        crate::operation_result::finish(to_exact(value, domain, bounds, traversal))
     })
 }
 
@@ -847,10 +835,9 @@ fn to_exact<E>(
     value: IeeeValue,
     domain: &RationalDomain,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
-) -> Result<IeeeExact, crate::scalar_funding::Failure<E>> {
-    admit_operands(bounds, value.width, 1, funding)?;
-    funding.poll()?;
+    traversal: &mut Traversal<'_, E>,
+) -> Result<IeeeExact, crate::operation_result::Failure<E>> {
+    admit_operands(bounds, value.width, 1, traversal)?;
     let exact = match decode(value) {
         Class::Nan { .. } | Class::Infinite { .. } => {
             return Err(
@@ -858,29 +845,29 @@ fn to_exact<E>(
             )
         }
         Class::Zero { negative } => {
-            admit_exact_result(bounds, 1, funding)?;
+            admit_exact_result(bounds, 1, traversal)?;
             IeeeExact {
                 value: Rational::from_integer(Integer::zero()),
                 loss: negative.then_some(IeeeExactLoss::NegativeZeroSign),
             }
         }
         Class::Finite(finite) => {
-            admit_exact_result(bounds, finite.max_part_bits(), funding)?;
+            admit_exact_result(bounds, finite.max_part_bits(), traversal)?;
             IeeeExact {
-                value: finite.to_rational_funded(funding)?,
+                value: finite.to_rational_with_traversal(traversal)?,
                 loss: None,
             }
         }
     };
-    if !domain.contains_funded(&exact.value, funding)? {
-        let target = domain.copy_funded(funding)?;
-        let target = funding.boxed(target)?;
+    if !domain.contains_with_traversal(&exact.value, traversal)? {
+        let target = domain.copy_with_traversal(traversal)?;
+        let target = traversal.boxed(target)?;
         return Err(Stop::Semantic(crate::SemanticStop::Refused(
             Refusal::IeeeRationalOutOfDomain { target },
         ))
         .into());
     }
-    admit_result(bounds, funding)?;
+    admit_result(bounds, traversal)?;
     Ok(exact)
 }
 
@@ -891,10 +878,15 @@ pub fn exact_to_ieee<'a>(
     width: IeeeWidth,
     rounding: RoundingMode,
     bounds: &Bounds,
-    storage: &crate::StorageBudget,
 ) -> Outcome<IeeeResult> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::finish(from_exact(source.into(), width, rounding, bounds, funding))
+    crate::value_traversal::scalar(bounds, |traversal| {
+        crate::operation_result::finish(from_exact(
+            source.into(),
+            width,
+            rounding,
+            bounds,
+            traversal,
+        ))
     })
 }
 
@@ -904,15 +896,14 @@ fn from_exact<E>(
     width: IeeeWidth,
     rounding: RoundingMode,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
-) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
-    let bits = source.operand_bits_funded(funding)?;
-    admit_operand_bits(bounds, bits, 1, funding)?;
-    admit_width(bounds, width, funding)?;
-    let value = source.exact_value_funded(funding)?;
-    funding.poll()?;
+    traversal: &mut Traversal<'_, E>,
+) -> Result<IeeeResult, crate::operation_result::Failure<E>> {
+    let bits = source.operand_bits_with_traversal(traversal)?;
+    admit_operand_bits(bounds, bits, 1, traversal)?;
+    admit_width(bounds, width, traversal)?;
+    let value = source.exact_value_with_traversal(traversal)?;
     let negative = value.numerator().is_negative();
-    let magnitude = funding.absolute(value.numerator())?;
+    let magnitude = traversal.absolute(value.numerator())?;
     let exact = if magnitude.is_zero() {
         Exact::Zero { negative: false }
     } else {
@@ -923,11 +914,11 @@ fn from_exact<E>(
                 value.denominator(),
                 0,
                 width.format(),
-                funding,
+                traversal,
             )?,
         }
     };
-    finish_rounding(bounds, exact, width, rounding, funding)
+    finish_rounding(bounds, exact, width, rounding, traversal)
 }
 
 // ---- format -----------------------------------------------------------------
@@ -937,24 +928,22 @@ fn from_exact<E>(
 /// without performing a scalar operation or creating a Bounds.
 #[cfg(feature = "json-object")]
 #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10", "FR-418-AC-13")]
-pub(crate) fn binary64_ratio_bits_funded<E>(
+pub(crate) fn binary64_ratio_bits_with_traversal<E>(
     numerator: &Integer,
     denominator: &Integer,
     negative: bool,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<u64, crate::OperationError<E>> {
-    funding.poll()?;
     let format = IeeeWidth::Binary64.format();
     let exact = if numerator.is_zero() {
         Exact::Zero { negative }
     } else {
         Exact::Real {
             negative,
-            approximation: approximate(numerator, denominator, 0, format, funding)?,
+            approximation: approximate(numerator, denominator, 0, format, traversal)?,
         }
     };
     // The existing rounding leaf uses only bounded binary64 fields and flags.
-    funding.poll()?;
     Ok(round(format, exact, RoundingMode::NearestEven).0)
 }
 
@@ -1062,19 +1051,20 @@ impl Finite {
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn to_rational_funded<E>(
+    fn to_rational_with_traversal<E>(
         self,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Rational, crate::OperationError<E>> {
-        funding.poll()?;
         let magnitude = i128::from(self.significand);
         let signed = Integer::from(if self.negative { -magnitude } else { magnitude });
         let shift = self.exponent.unsigned_abs();
         if self.exponent >= 0 {
-            Ok(Rational::from_integer(funding.shift_left(&signed, shift)?))
+            Ok(Rational::from_integer(
+                traversal.shift_left(&signed, shift)?,
+            ))
         } else {
-            let denominator = funding.shift_left(&Integer::one(), shift)?;
-            Rational::normalize_funded(&signed, &denominator, funding)
+            let denominator = traversal.shift_left(&Integer::one(), shift)?;
+            Rational::normalize_with_traversal(&signed, &denominator, traversal)
                 .map(|value| value.expect("a power of two is nonzero"))
         }
     }
@@ -1146,9 +1136,9 @@ fn admit_operands<E>(
     bounds: &Bounds,
     width: IeeeWidth,
     arity: u64,
-    funding: &mut Funding<'_, E>,
-) -> Result<(), crate::scalar_funding::Failure<E>> {
-    admit_operand_bits(bounds, width_bits(width), arity, funding)
+    traversal: &mut Traversal<'_, E>,
+) -> Result<(), crate::operation_result::Failure<E>> {
+    admit_operand_bits(bounds, width_bits(width), arity, traversal)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -1156,15 +1146,14 @@ fn admit_operand_bits<E>(
     bounds: &Bounds,
     integer_bits: u64,
     _arity: u64,
-    funding: &mut Funding<'_, E>,
-) -> Result<(), crate::scalar_funding::Failure<E>> {
-    Bounds::admit_funded(
+    traversal: &mut Traversal<'_, E>,
+) -> Result<(), crate::operation_result::Failure<E>> {
+    Bounds::admit(
         bounds,
         SizeChecks::two(
             (LimitKind::IntegerBits, integer_bits),
             (LimitKind::ValueOccurrences, 1),
         ),
-        funding,
     )?;
     Ok(())
 }
@@ -1173,12 +1162,11 @@ fn admit_operand_bits<E>(
 fn admit_width<E>(
     bounds: &Bounds,
     width: IeeeWidth,
-    funding: &mut Funding<'_, E>,
-) -> Result<(), crate::scalar_funding::Failure<E>> {
-    Bounds::admit_funded(
+    traversal: &mut Traversal<'_, E>,
+) -> Result<(), crate::operation_result::Failure<E>> {
+    Bounds::admit(
         bounds,
         SizeChecks::new().size(LimitKind::IntegerBits, width_bits(width)),
-        funding,
     )?;
     Ok(())
 }
@@ -1187,12 +1175,11 @@ fn admit_width<E>(
 fn admit_exact_result<E>(
     bounds: &Bounds,
     max_part_bits: u64,
-    funding: &mut Funding<'_, E>,
-) -> Result<(), crate::scalar_funding::Failure<E>> {
-    Bounds::admit_funded(
+    traversal: &mut Traversal<'_, E>,
+) -> Result<(), crate::operation_result::Failure<E>> {
+    Bounds::admit(
         bounds,
         SizeChecks::new().size(LimitKind::IntegerBits, max_part_bits),
-        funding,
     )?;
     Ok(())
 }
@@ -1200,9 +1187,8 @@ fn admit_exact_result<E>(
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn admit_result<E>(
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
-) -> Result<(), crate::scalar_funding::Failure<E>> {
-    funding.poll()?;
+    traversal: &mut Traversal<'_, E>,
+) -> Result<(), crate::operation_result::Failure<E>> {
     Ok(())
 }
 
@@ -1269,14 +1255,13 @@ fn arithmetic<E>(
     width: IeeeWidth,
     rounding: RoundingMode,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
-) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
+    traversal: &mut Traversal<'_, E>,
+) -> Result<IeeeResult, crate::operation_result::Failure<E>> {
     let format = width.format();
-    admit_operands(bounds, width, operation.arity(), funding)?;
-    funding.poll()?;
+    admit_operands(bounds, width, operation.arity(), traversal)?;
     let provenance = IeeeProvenance { width, rounding };
     if let IeeeOperation::Negate(value) = operation {
-        admit_result(bounds, funding)?;
+        admit_result(bounds, traversal)?;
         return Ok(IeeeResult {
             value: IeeeValue {
                 width,
@@ -1308,12 +1293,12 @@ fn arithmetic<E>(
     .unwrap_or_else(Plan::Classified);
     match plan {
         Plan::Classified(classified) => {
-            retain_classified(bounds, classified, width, provenance, funding)
+            retain_classified(bounds, classified, width, provenance, traversal)
         }
         Plan::Finite(finite) => {
-            admit_width(bounds, width, funding)?;
-            let exact = finite.exact(format, rounding, funding)?;
-            finish_rounding(bounds, exact, width, rounding, funding)
+            admit_width(bounds, width, traversal)?;
+            let exact = finite.exact(format, rounding, traversal)?;
+            finish_rounding(bounds, exact, width, rounding, traversal)
         }
     }
 }
@@ -1357,9 +1342,9 @@ fn retain_classified<E>(
     classified: Classified,
     width: IeeeWidth,
     provenance: IeeeProvenance,
-    funding: &mut Funding<'_, E>,
-) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
-    admit_result(bounds, funding)?;
+    traversal: &mut Traversal<'_, E>,
+) -> Result<IeeeResult, crate::operation_result::Failure<E>> {
+    admit_result(bounds, traversal)?;
     Ok(IeeeResult {
         value: IeeeValue {
             width,
@@ -1377,11 +1362,10 @@ fn finish_rounding<E>(
     exact: Exact,
     width: IeeeWidth,
     rounding: RoundingMode,
-    funding: &mut Funding<'_, E>,
-) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
-    admit_width(bounds, width, funding)?;
+    traversal: &mut Traversal<'_, E>,
+) -> Result<IeeeResult, crate::operation_result::Failure<E>> {
+    admit_width(bounds, width, traversal)?;
     // Rounding uses only fixed-size bits/flags and bounded format fields.
-    funding.poll()?;
     let (bits, flags) = round(width.format(), exact, rounding);
     // `value-accounting.md`: strict `exact` refuses after `ieee.round` and
     // before `ieee.result-retain`.
@@ -1394,7 +1378,7 @@ fn finish_rounding<E>(
             .into(),
         );
     }
-    admit_result(bounds, funding)?;
+    admit_result(bounds, traversal)?;
     Ok(IeeeResult {
         value: IeeeValue { width, bits },
         flags,
@@ -1564,22 +1548,20 @@ impl Approximation {
     fn on_grid<E>(
         format: Format,
         log2: i64,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
         scaled: impl FnOnce(
             i64,
-            &mut Funding<'_, E>,
+            &mut Traversal<'_, E>,
         ) -> Result<(Integer, bool), crate::OperationError<E>>,
     ) -> Result<Self, crate::OperationError<E>> {
-        funding.poll()?;
         let above = log2 - format.fraction() - format.quantum_min();
         let (quantum, index) = if above > 0 {
             (log2 - format.fraction(), above.unsigned_abs())
         } else {
             (format.quantum_min(), 0)
         };
-        let (q, exact) = scaled(quantum - 2, funding)?;
+        let (q, exact) = scaled(quantum - 2, traversal)?;
         // The grid gives q < 2^(p+3), with p<=52; native conversion is bounded.
-        funding.poll()?;
         let q = q.to_u64().expect("q < 2^(p+3) by the grid choice");
         Ok(Self {
             q,
@@ -1618,16 +1600,15 @@ impl FiniteOperation {
         self,
         format: Format,
         rounding: RoundingMode,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Exact, crate::OperationError<E>> {
-        funding.poll()?;
         match self {
-            Self::Add(a, b) => sum(format, rounding, dyadic_term(a), dyadic_term(b), funding),
+            Self::Add(a, b) => sum(format, rounding, dyadic_term(a), dyadic_term(b), traversal),
             Self::Multiply(a, b) => {
                 let negative = a.negative() != b.negative();
                 let ((x, ex), (y, ey)) = (signed_dyadic(a), signed_dyadic(b));
-                let value = funding.multiply(&x, &y)?;
-                real_from(format, negative, value, ex + ey, funding)
+                let value = traversal.multiply(&x, &y)?;
+                real_from(format, negative, value, ex + ey, traversal)
             }
             Self::Divide(a, divisor) => {
                 let negative = a.negative() != divisor.negative;
@@ -1639,7 +1620,7 @@ impl FiniteOperation {
                             &Integer::from(divisor.significand),
                             dividend.exponent - divisor.exponent,
                             format,
-                            funding,
+                            traversal,
                         )?,
                     }),
                     Operand::Zero { .. } | Operand::Infinite { .. } => Ok(Exact::Zero { negative }),
@@ -1648,7 +1629,7 @@ impl FiniteOperation {
             Self::SquareRoot(a) => match a {
                 Operand::Finite(finite) => Ok(Exact::Real {
                     negative: false,
-                    approximation: square_root(format, finite, funding)?,
+                    approximation: square_root(format, finite, traversal)?,
                 }),
                 Operand::Zero { negative } | Operand::Infinite { negative } => {
                     Ok(Exact::Zero { negative })
@@ -1658,10 +1639,10 @@ impl FiniteOperation {
                 let ((x, ex), (y, ey)) = (signed_dyadic(a), signed_dyadic(b));
                 let product = Term {
                     negative: a.negative() != b.negative(),
-                    value: funding.multiply(&x, &y)?,
+                    value: traversal.multiply(&x, &y)?,
                     exponent: ex + ey,
                 };
-                sum(format, rounding, product, dyadic_term(c), funding)
+                sum(format, rounding, product, dyadic_term(c), traversal)
             }
         }
     }
@@ -1687,9 +1668,8 @@ fn sum<E>(
     rounding: RoundingMode,
     left: Term,
     right: Term,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Exact, crate::OperationError<E>> {
-    funding.poll()?;
     if left.value.is_zero() && right.value.is_zero() {
         let negative = if left.negative == right.negative {
             left.negative
@@ -1699,17 +1679,16 @@ fn sum<E>(
         return Ok(Exact::Zero { negative });
     }
     let exponent = left.exponent.min(right.exponent);
-    let left = funding.shift_left(&left.value, (left.exponent - exponent).unsigned_abs())?;
-    let right = funding.shift_left(&right.value, (right.exponent - exponent).unsigned_abs())?;
-    let total = funding.add(&left, &right)?;
-    funding.poll()?;
+    let left = traversal.shift_left(&left.value, (left.exponent - exponent).unsigned_abs())?;
+    let right = traversal.shift_left(&right.value, (right.exponent - exponent).unsigned_abs())?;
+    let total = traversal.add(&left, &right)?;
     if total.is_zero() {
         return Ok(Exact::Zero {
             negative: rounding == RoundingMode::TowardNegative,
         });
     }
     let negative = total.is_negative();
-    real_from(format, negative, total, exponent, funding)
+    real_from(format, negative, total, exponent, traversal)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -1718,16 +1697,15 @@ fn real_from<E>(
     negative: bool,
     value: Integer,
     exponent: i64,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Exact, crate::OperationError<E>> {
-    funding.poll()?;
     if value.is_zero() {
         return Ok(Exact::Zero { negative });
     }
-    let magnitude = funding.absolute(&value)?;
+    let magnitude = traversal.absolute(&value)?;
     Ok(Exact::Real {
         negative,
-        approximation: approximate(&magnitude, &Integer::one(), exponent, format, funding)?,
+        approximation: approximate(&magnitude, &Integer::one(), exponent, format, traversal)?,
     })
 }
 
@@ -1739,65 +1717,67 @@ fn approximate<E>(
     denominator: &Integer,
     exponent: i64,
     format: Format,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Approximation, crate::OperationError<E>> {
-    funding.poll()?;
     let difference =
         i128::from(numerator.magnitude_bits()) - i128::from(denominator.magnitude_bits());
     let shift = u64::try_from(difference.unsigned_abs())
         .expect("difference of two u64 bit counts fits u64");
     let at_least = if difference >= 0 {
-        let shifted = funding.shift_left(denominator, shift)?;
-        numerator.compare_funded(&shifted, funding)?.is_ge()
+        let shifted = traversal.shift_left(denominator, shift)?;
+        numerator
+            .compare_with_traversal(&shifted, traversal)?
+            .is_ge()
     } else {
-        let shifted = funding.shift_left(numerator, shift)?;
-        shifted.compare_funded(denominator, funding)?.is_ge()
+        let shifted = traversal.shift_left(numerator, shift)?;
+        shifted
+            .compare_with_traversal(denominator, traversal)?
+            .is_ge()
     };
     let log2 = if at_least { difference } else { difference - 1 } + i128::from(exponent);
     let (least, greatest) = (format.quantum_min() - 3, format.emax() + 2);
     match i64::try_from(log2) {
         Ok(log2) if log2 > least && log2 < greatest => {
-            Approximation::on_grid(format, log2, funding, |target, funding| {
+            Approximation::on_grid(format, log2, traversal, |target, traversal| {
                 let scale = exponent - target;
                 let (n, d) = if scale >= 0 {
                     (
-                        funding.shift_left(numerator, scale.unsigned_abs())?,
-                        funding.copy_integer(denominator)?,
+                        traversal.shift_left(numerator, scale.unsigned_abs())?,
+                        traversal.copy_integer(denominator)?,
                     )
                 } else {
                     (
-                        funding.copy_integer(numerator)?,
-                        funding.shift_left(denominator, scale.unsigned_abs())?,
+                        traversal.copy_integer(numerator)?,
+                        traversal.shift_left(denominator, scale.unsigned_abs())?,
                     )
                 };
                 let divisor = NonZeroInteger::from_proven_nonzero(&d);
-                let (q, remainder) = funding.divide_floor(&n, divisor)?;
-                funding.poll()?;
+                let (q, remainder) = traversal.divide_floor(&n, divisor)?;
                 Ok((q, remainder.is_zero()))
             })
         }
-        Ok(log2) if log2 <= least => tiny(format, funding),
-        Ok(_) => huge(format, funding),
-        Err(_) if log2 < 0 => tiny(format, funding),
-        Err(_) => huge(format, funding),
+        Ok(log2) if log2 <= least => tiny(format, traversal),
+        Ok(_) => huge(format, traversal),
+        Err(_) if log2 < 0 => tiny(format, traversal),
+        Err(_) => huge(format, traversal),
     }
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn tiny<E>(
     format: Format,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Approximation, crate::OperationError<E>> {
-    Approximation::on_grid(format, format.quantum_min() - 3, funding, |_, _| {
+    Approximation::on_grid(format, format.quantum_min() - 3, traversal, |_, _| {
         Ok((Integer::zero(), false))
     })
 }
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn huge<E>(
     format: Format,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Approximation, crate::OperationError<E>> {
-    Approximation::on_grid(format, format.emax() + 2, funding, |_, _| {
+    Approximation::on_grid(format, format.emax() + 2, traversal, |_, _| {
         Ok((Integer::from(1_u64 << (format.fraction_bits + 2)), false))
     })
 }
@@ -1805,21 +1785,19 @@ fn huge<E>(
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn integer_square_root<E>(
     value: &Integer,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Integer, crate::OperationError<E>> {
-    funding.poll()?;
     if value.is_zero() {
         return Ok(Integer::zero());
     }
-    let mut estimate = funding.shift_left(&Integer::one(), value.magnitude_bits() / 2 + 1)?;
+    let mut estimate = traversal.shift_left(&Integer::one(), value.magnitude_bits() / 2 + 1)?;
     let two = Integer::from(2_i64);
     loop {
-        funding.poll()?;
         let divisor = NonZeroInteger::from_proven_nonzero(&estimate);
-        let (quotient, _) = funding.divide_floor(value, divisor)?;
-        let sum = funding.add(&estimate, &quotient)?;
-        let (next, _) = funding.divide_floor(&sum, NonZeroInteger::from_proven_nonzero(&two))?;
-        if next.compare_funded(&estimate, funding)?.is_ge() {
+        let (quotient, _) = traversal.divide_floor(value, divisor)?;
+        let sum = traversal.add(&estimate, &quotient)?;
+        let (next, _) = traversal.divide_floor(&sum, NonZeroInteger::from_proven_nonzero(&two))?;
+        if next.compare_with_traversal(&estimate, traversal)?.is_ge() {
             return Ok(estimate);
         }
         estimate = next;
@@ -1830,24 +1808,24 @@ fn integer_square_root<E>(
 fn square_root<E>(
     format: Format,
     operand: Finite,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Approximation, crate::OperationError<E>> {
     let radicand = Integer::from(operand.significand);
     let log2 = (bit_length(operand.significand) - 1 + operand.exponent).div_euclid(2);
-    Approximation::on_grid(format, log2, funding, |target, funding| {
+    Approximation::on_grid(format, log2, traversal, |target, traversal| {
         let scale = operand.exponent - 2 * target;
         let shift = scale.unsigned_abs();
         let (whole, dropped) = if scale >= 0 {
-            (funding.shift_left(&radicand, shift)?, false)
+            (traversal.shift_left(&radicand, shift)?, false)
         } else {
-            let whole = funding.shift_right(&radicand, shift)?;
-            let lifted = funding.shift_left(&whole, shift)?;
-            let dropped = lifted.compare_funded(&radicand, funding)?.is_ne();
+            let whole = traversal.shift_right(&radicand, shift)?;
+            let lifted = traversal.shift_left(&whole, shift)?;
+            let dropped = lifted.compare_with_traversal(&radicand, traversal)?.is_ne();
             (whole, dropped)
         };
-        let q = integer_square_root(&whole, funding)?;
-        let squared = funding.multiply(&q, &q)?;
-        let exact = !dropped && squared.compare_funded(&whole, funding)?.is_eq();
+        let q = integer_square_root(&whole, traversal)?;
+        let squared = traversal.multiply(&q, &q)?;
+        let exact = !dropped && squared.compare_with_traversal(&whole, traversal)?.is_eq();
         Ok((q, exact))
     })
 }
@@ -1948,10 +1926,9 @@ fn convert_width<E>(
     target: IeeeWidth,
     rounding: RoundingMode,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
-) -> Result<IeeeResult, crate::scalar_funding::Failure<E>> {
-    admit_operands(bounds, value.width, 1, funding)?;
-    funding.poll()?;
+    traversal: &mut Traversal<'_, E>,
+) -> Result<IeeeResult, crate::operation_result::Failure<E>> {
+    admit_operands(bounds, value.width, 1, traversal)?;
     let (source, format) = (value.width.format(), target.format());
     let provenance = IeeeProvenance {
         width: target,
@@ -1986,11 +1963,17 @@ fn convert_width<E>(
         }
         Class::Infinite { negative } => Classified::exact(format.infinity(negative)),
         Class::Zero { negative } => {
-            admit_width(bounds, target, funding)?;
-            return finish_rounding(bounds, Exact::Zero { negative }, target, rounding, funding);
+            admit_width(bounds, target, traversal)?;
+            return finish_rounding(
+                bounds,
+                Exact::Zero { negative },
+                target,
+                rounding,
+                traversal,
+            );
         }
         Class::Finite(finite) => {
-            admit_width(bounds, target, funding)?;
+            admit_width(bounds, target, traversal)?;
             let exact = Exact::Real {
                 negative: finite.negative,
                 approximation: approximate(
@@ -1998,13 +1981,13 @@ fn convert_width<E>(
                     &Integer::one(),
                     finite.exponent,
                     format,
-                    funding,
+                    traversal,
                 )?,
             };
-            return finish_rounding(bounds, exact, target, rounding, funding);
+            return finish_rounding(bounds, exact, target, rounding, traversal);
         }
     };
-    retain_classified(bounds, classified, target, provenance, funding)
+    retain_classified(bounds, classified, target, provenance, traversal)
 }
 
 #[cfg(test)]
@@ -2051,7 +2034,6 @@ mod tests {
             IeeeOperation::Add(one, one),
             RoundingMode::NearestEven,
             &mut meter,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .expect("same width");
         let result = outcome.completed().expect("charges available");
@@ -2067,25 +2049,12 @@ mod tests {
         let mut meter = generous_meter();
         let one64 = IeeeValue::binary64(0x3ff0_0000_0000_0000);
         let other_one64 = IeeeValue::binary64(0x3ff0_0000_0000_0000);
-        let outcome = compare_ieee(
-            IeeeComparison::NumericEqual,
-            one64,
-            other_one64,
-            &mut meter,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        )
-        .expect("same width");
+        let outcome = compare_ieee(IeeeComparison::NumericEqual, one64, other_one64, &mut meter)
+            .expect("same width");
         assert_eq!(outcome.completed(), Some(true));
 
         let one32 = IeeeValue::binary32(0x3f80_0000);
-        assert!(compare_ieee(
-            IeeeComparison::NumericEqual,
-            one64,
-            one32,
-            &mut meter,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-        )
-        .is_err());
+        assert!(compare_ieee(IeeeComparison::NumericEqual, one64, one32, &mut meter).is_err());
     }
 
     /// Explicitly converting binary64 `1.0` to binary32
@@ -2101,7 +2070,6 @@ mod tests {
             IeeeWidth::Binary32,
             RoundingMode::NearestEven,
             &mut meter,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         );
         let result = outcome.completed().expect("charges available");
         assert_eq!(result.value().bits(), 0x3f80_0000);
@@ -2127,22 +2095,12 @@ mod tests {
         let mut meter = generous_meter();
 
         let one64 = IeeeValue::binary64(0x3ff0_0000_0000_0000);
-        let outcome = ieee_to_exact(
-            one64,
-            &domain,
-            &mut meter,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        );
+        let outcome = ieee_to_exact(one64, &domain, &mut meter);
         let exact = outcome.completed().expect("within the generous domain");
         assert_eq!(exact.value(), &Rational::from_integer(Integer::one()));
 
         let nan = IeeeValue::binary64(0x7ff8_0000_0000_0000);
-        let outcome = ieee_to_exact(
-            nan,
-            &domain,
-            &mut meter,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        );
+        let outcome = ieee_to_exact(nan, &domain, &mut meter);
         assert!(matches!(
             outcome,
             Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(
@@ -2163,7 +2121,6 @@ mod tests {
             IeeeWidth::Binary64,
             RoundingMode::NearestEven,
             &mut meter,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         );
         let result = outcome.completed().expect("1 is exactly representable");
         assert_eq!(result.value().bits(), 0x3ff0_0000_0000_0000);
@@ -2258,12 +2215,7 @@ mod rational_target_ieee {
         let domain = domain(3, Integer::from(2_i64));
         for (value, width) in fixtures() {
             let mut meter = Bounds::new(limits(), crate::Cancel::new());
-            let outcome: Outcome<IeeeExact> = ieee_to_exact(
-                value,
-                &domain,
-                &mut meter,
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-            );
+            let outcome: Outcome<IeeeExact> = ieee_to_exact(value, &domain, &mut meter);
             assert_value(outcome, 3, 2, None);
         }
         for (value, width, loss) in [
@@ -2281,17 +2233,7 @@ mod rational_target_ieee {
             ),
         ] {
             let mut meter = Bounds::new(limits(), crate::Cancel::new());
-            assert_value(
-                ieee_to_exact(
-                    value,
-                    &domain,
-                    &mut meter,
-                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-                ),
-                0,
-                1,
-                loss,
-            );
+            assert_value(ieee_to_exact(value, &domain, &mut meter), 0, 1, loss);
         }
     }
 
@@ -2311,12 +2253,7 @@ mod rational_target_ieee {
         ] {
             let mut meter = Bounds::new(limits(), crate::Cancel::new());
             assert_eq!(
-                ieee_to_exact(
-                    value,
-                    &domain,
-                    &mut meter,
-                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-                ),
+                ieee_to_exact(value, &domain, &mut meter),
                 Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Undefined(
                     Undefined::IeeeNotFinite
                 )))
@@ -2331,12 +2268,7 @@ mod rational_target_ieee {
             for (value, width) in fixtures() {
                 let mut meter = Bounds::new(limits(), crate::Cancel::new());
                 assert_eq!(
-                    ieee_to_exact(
-                        value,
-                        &domain,
-                        &mut meter,
-                        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-                    ),
+                    ieee_to_exact(value, &domain, &mut meter),
                     Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
                         Refusal::IeeeRationalOutOfDomain {
                             target: crate::StorageBox::new(domain.clone()),
@@ -2364,12 +2296,7 @@ mod rational_target_ieee {
             };
             let mut meter = Bounds::new(configured, crate::Cancel::new());
             assert!(matches!(
-                ieee_to_exact(
-                    value,
-                    &domain,
-                    &mut meter,
-                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-                ),
+                ieee_to_exact(value, &domain, &mut meter),
                 Outcome::Stopped(crate::Stop::ValueLimit {
                     limit: LimitKind::IntegerBits,
                     ..
@@ -2378,14 +2305,9 @@ mod rational_target_ieee {
 
             assert_eq!(meter.limits(), &configured);
             let mut meter = Bounds::new(limits(), crate::Cancel::new());
-            let exact = ieee_to_exact(
-                value,
-                &domain,
-                &mut meter,
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-            )
-            .completed()
-            .unwrap();
+            let exact = ieee_to_exact(value, &domain, &mut meter)
+                .completed()
+                .unwrap();
             assert_eq!(
                 exact.value(),
                 &Rational::new(Integer::one(), denominator).unwrap()
@@ -2404,12 +2326,7 @@ mod rational_target_ieee {
                 cancel.cancel(cause);
                 let bounds = Bounds::new(limits(), cancel.clone());
                 assert_eq!(
-                    ieee_to_exact(
-                        value,
-                        &domain,
-                        &bounds,
-                        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-                    ),
+                    ieee_to_exact(value, &domain, &bounds),
                     Outcome::Stopped(crate::Stop::Cancelled { cause })
                 );
                 assert_eq!(cancel.tripped(), Some(cause));
@@ -2417,29 +2334,14 @@ mod rational_target_ieee {
                     let (cancel, _keep_observer) = cancel_at(poll, cause);
                     let bounds = Bounds::new(limits(), cancel.clone());
                     assert_eq!(
-                        ieee_to_exact(
-                            value,
-                            &domain,
-                            &bounds,
-                            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-                        ),
+                        ieee_to_exact(value, &domain, &bounds),
                         Outcome::Stopped(crate::Stop::Cancelled { cause })
                     );
                 }
             }
             let cancel = Cancel::new();
             let bounds = Bounds::new(limits(), cancel.clone());
-            assert_value(
-                ieee_to_exact(
-                    value,
-                    &domain,
-                    &bounds,
-                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-                ),
-                3,
-                2,
-                None,
-            );
+            assert_value(ieee_to_exact(value, &domain, &bounds), 3, 2, None);
             assert_eq!(cancel.tripped(), None);
         }
     }

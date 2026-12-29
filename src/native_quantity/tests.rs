@@ -117,22 +117,19 @@ fn owner_decimal(
     }
     let exact = value
         .normalized()
-        .to_rational(
-            &crate::Bounds::new(
-                crate::ValueLimits {
-                    integer_bits: u64::MAX,
-                    decimal_digits: u64::MAX,
-                    scale_expansion: u64::MAX,
-                    text_input_bytes: u64::MAX,
-                    text_scalars: u64::MAX,
-                    normalized_scalars: u64::MAX,
-                    unit_edges: u64::MAX,
-                    value_occurrences: u64::MAX,
-                },
-                crate::Cancel::new(),
-            ),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        )
+        .to_rational(&crate::Bounds::new(
+            crate::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            crate::Cancel::new(),
+        ))
         .unwrap();
     match (exact.numerator().native(), exact.denominator().native()) {
         (Some(n), Some(d)) => Ok((n, d)),

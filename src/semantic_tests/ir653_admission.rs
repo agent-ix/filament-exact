@@ -78,8 +78,7 @@ fn large_floor_quotient_completes_at_exact_operand_bit_limit_and_denies_below() 
             &dividend,
             &divisor,
             &IntegerDomain::Mathematical,
-            &mut meter,
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
+            &mut meter
         )
         .completed(),
         Some(reference)
@@ -95,7 +94,6 @@ fn large_floor_quotient_completes_at_exact_operand_bit_limit_and_denies_below() 
             &divisor,
             &IntegerDomain::Mathematical,
             &mut meter,
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
         )
     });
     let Outcome::Stopped(stop) = outcome else {
@@ -125,7 +123,6 @@ fn huge_decimal_target_denies_retain_before_power_allocation() {
             DecimalOperation::Multiply(&left, &right),
             &target,
             &mut meter,
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
         )
     });
     let Outcome::Stopped(stop) = outcome else {

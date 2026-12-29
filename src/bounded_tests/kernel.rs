@@ -86,12 +86,7 @@ fn arithmetic_refuses_the_unfit_semantic_value() {
     let six = Integer::from(6_i64);
     for context in [&configured, &configured.clone()] {
         assert_eq!(
-            evaluate_integer_arithmetic(
-                IntegerArithmetic::Subtract(&seven, &six),
-                None,
-                context,
-                &owner
-            ),
+            evaluate_integer_arithmetic(IntegerArithmetic::Subtract(&seven, &six), None, context),
             Outcome::Completed(Integer::one())
         );
     }
@@ -99,8 +94,7 @@ fn arithmetic_refuses_the_unfit_semantic_value() {
         evaluate_integer_arithmetic(
             IntegerArithmetic::Add(&seven, &Integer::one()),
             None,
-            &configured,
-            &owner
+            &configured
         ),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
@@ -113,8 +107,7 @@ fn arithmetic_refuses_the_unfit_semantic_value() {
         evaluate_integer_arithmetic(
             IntegerArithmetic::Subtract(&eight, &eight),
             None,
-            &configured,
-            &owner
+            &configured
         ),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
@@ -124,12 +117,7 @@ fn arithmetic_refuses_the_unfit_semantic_value() {
     ));
     let d = Rational::new(Integer::one(), seven).unwrap();
     assert_eq!(
-        evaluate_rational_arithmetic(
-            RationalArithmetic::Subtract(&d, &d),
-            None,
-            &configured,
-            &owner
-        ),
+        evaluate_rational_arithmetic(RationalArithmetic::Subtract(&d, &d), None, &configured),
         Outcome::Completed(Rational::from_integer(Integer::zero()))
     );
     assert_eq!(owner.live(), 0);
@@ -145,13 +133,11 @@ fn power_admits_exact_size_before_construction() {
     });
     let three = Integer::from(3_i64);
     assert_eq!(
-        three
-            .pow(&Integer::from(5_i64), &configured, &owner)
-            .unwrap(),
+        three.pow(&Integer::from(5_i64), &configured).unwrap(),
         Integer::from(243_i64)
     );
     assert!(matches!(
-        three.pow(&Integer::from(6_i64), &configured, &owner),
+        three.pow(&Integer::from(6_i64), &configured),
         Err(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
             bound: 8,
@@ -164,20 +150,18 @@ fn power_admits_exact_size_before_construction() {
         ..limits()
     });
     assert!(matches!(
-        three.pow(&huge, &configured, &owner),
+        three.pow(&huge, &configured),
         Err(Stop::ValueLimit {
             needed: Needed::Unrepresentable,
             ..
         })
     ));
     assert_eq!(
-        Integer::one().pow(&huge, &configured, &owner).unwrap(),
+        Integer::one().pow(&huge, &configured).unwrap(),
         Integer::one()
     );
     assert_eq!(
-        Integer::zero()
-            .pow(&Integer::zero(), &configured, &owner)
-            .unwrap(),
+        Integer::zero().pow(&Integer::zero(), &configured).unwrap(),
         Integer::one()
     );
 }
@@ -196,21 +180,18 @@ fn decimal_scale_is_admitted_before_expansion() {
     });
     let decimal = DecimalRepresentation::new(Integer::one(), 2);
     let expected = Rational::new(Integer::one(), Integer::from(100_i64)).unwrap();
-    assert_eq!(decimal.to_rational(&exact, &owner).unwrap(), expected);
+    assert_eq!(decimal.to_rational(&exact).unwrap(), expected);
     assert!(matches!(
-        decimal.to_rational(&over, &owner),
+        decimal.to_rational(&over),
         Err(Stop::ValueLimit {
             limit: LimitKind::ScaleExpansion,
             ..
         })
     ));
     let one = Rational::from_integer(Integer::one());
-    assert_eq!(
-        one.divided_by_power_of_ten(2, &exact, &owner).unwrap(),
-        expected
-    );
+    assert_eq!(one.divided_by_power_of_ten(2, &exact).unwrap(), expected);
     assert!(matches!(
-        one.divided_by_power_of_ten(2, &over, &owner),
+        one.divided_by_power_of_ten(2, &over),
         Err(Stop::ValueLimit {
             limit: LimitKind::ScaleExpansion,
             ..
@@ -226,12 +207,12 @@ fn decimal_scale_is_admitted_before_expansion() {
     .unwrap();
     let a = Decimal::new(Integer::one(), 0);
     let b = Decimal::new(Integer::from(3_i64), 0);
-    let loss = evaluate_decimal(DecimalOperation::Divide(&a, &b), &target, &exact, &owner)
+    let loss = evaluate_decimal(DecimalOperation::Divide(&a, &b), &target, &exact)
         .completed()
         .unwrap();
     let loss = loss.loss().unwrap();
     assert_eq!(
-        loss.exact_denominator(&exact, &owner).unwrap(),
+        loss.exact_denominator(&exact).unwrap(),
         Integer::from(3_i64)
     );
 }
@@ -352,12 +333,20 @@ fn text_checks_each_operand_and_normalized_retention() {
 
 #[test]
 #[trace("TC-909", "FR-418-AC-22")]
-fn equality_admits_payload_and_pending_storage() {
+fn aggregate_equality_admits_payload_and_pending_storage() {
     let configured = bounds(ValueLimits {
-        value_occurrences: 1,
+        value_occurrences: 2,
         ..limits()
     });
-    let value = Value::Bytes(vec![9; 1024].into());
+    let ty = CollectionType::new(CollectionKind::Sequence, ValueType::Bytes, None);
+    let value = form(
+        &ty,
+        vec![Value::Bytes(vec![9; 1024].into())],
+        &configured,
+        &storage(),
+    )
+    .completed()
+    .unwrap();
     let ample = storage();
     assert_eq!(
         planned_equality(&value, &value, &configured, &ample),
@@ -372,6 +361,128 @@ fn equality_admits_payload_and_pending_storage() {
     assert_eq!(insufficient.live(), 0);
 }
 
+#[test]
+#[trace("TC-909", "FR-418-AC-22")]
+fn borrowed_payload_equality_checks_value_limits_without_workspace() {
+    let actual = bounds(limits());
+    let text_type = TextType::new(0, 8, TextProfile::Nfc).unwrap();
+    let text = Value::Text(
+        admit_text(
+            &TextPayload::from_utf8_unbounded("e\u{301}x".as_bytes()).unwrap(),
+            &text_type,
+            &actual,
+            &storage(),
+        )
+        .completed()
+        .unwrap(),
+    );
+    let string = Value::String("e\u{301}x".to_string().into());
+    let bytes = Value::Bytes(vec![1; 4].into());
+    let workspace = StorageBudget::new(StorageClass::Workspace, 0);
+    let cancel = Cancel::observing(|| panic!("a short borrowed leaf polled"));
+    cancel.cancel(CancelCause::Requested);
+    let configured = ValueLimits {
+        text_input_bytes: 4,
+        text_scalars: 3,
+        normalized_scalars: 2,
+        value_occurrences: 1,
+        ..limits()
+    };
+    for value in [&text, &string, &bytes] {
+        assert_eq!(
+            planned_equality(
+                value,
+                value,
+                &Bounds::new(configured, cancel.clone()),
+                &workspace,
+            ),
+            Outcome::Completed(true),
+        );
+    }
+    for (value, kind, bound, needed, tight) in [
+        (
+            &bytes,
+            LimitKind::TextInputBytes,
+            3,
+            4,
+            ValueLimits {
+                text_input_bytes: 3,
+                ..configured
+            },
+        ),
+        (
+            &string,
+            LimitKind::TextScalars,
+            2,
+            3,
+            ValueLimits {
+                text_scalars: 2,
+                ..configured
+            },
+        ),
+        (
+            &text,
+            LimitKind::NormalizedScalars,
+            1,
+            2,
+            ValueLimits {
+                normalized_scalars: 1,
+                ..configured
+            },
+        ),
+        (
+            &text,
+            LimitKind::ValueOccurrences,
+            0,
+            1,
+            ValueLimits {
+                value_occurrences: 0,
+                ..configured
+            },
+        ),
+    ] {
+        assert_eq!(
+            planned_equality(
+                value,
+                value,
+                &Bounds::new(tight, cancel.clone()),
+                &workspace,
+            ),
+            Outcome::Stopped(Stop::ValueLimit {
+                limit: kind,
+                bound,
+                needed: Needed::Exact(needed),
+            }),
+        );
+    }
+}
+
+#[test]
+#[trace("TC-909", "FR-418-AC-22", "FR-421-AC-1")]
+fn borrowed_payload_equality_observes_cancellation_during_long_traversal() {
+    let workspace = StorageBudget::new(StorageClass::Workspace, 0);
+    for value in [
+        Value::Bytes(vec![9; 1024].into()),
+        Value::String("é".repeat(1024).into()),
+    ] {
+        assert_eq!(
+            planned_equality(&value, &value, &bounds(limits()), &workspace),
+            Outcome::Completed(true),
+        );
+        assert_eq!(
+            planned_equality(
+                &value,
+                &value,
+                &cancel_after(0, CancelCause::Deadline),
+                &workspace,
+            ),
+            Outcome::Stopped(Stop::Cancelled {
+                cause: CancelCause::Deadline
+            }),
+        );
+    }
+}
+
 fn cancel_after(limit: usize, cause: CancelCause) -> Bounds {
     let handle = Arc::new(OnceLock::<Cancel>::new());
     let observed = Arc::new(AtomicUsize::new(0));
@@ -383,38 +494,46 @@ fn cancel_after(limit: usize, cause: CancelCause) -> Bounds {
         }
     });
     handle.set(cancel.clone()).unwrap();
-    Bounds::new(limits(), cancel)
+    Bounds::new(
+        ValueLimits {
+            integer_bits: 65_536,
+            decimal_digits: 32_768,
+            scale_expansion: 16_384,
+            ..limits()
+        },
+        cancel,
+    )
 }
 
 #[test]
 #[trace("FR-421-AC-1", "FR-421-AC-2")]
 fn cancellation_mid_operation_releases_live_workspace() {
     let owner = storage();
-    let large: Integer = "1234567890".repeat(200).parse().unwrap();
+    let large: Integer = "1234567890".repeat(300).parse().unwrap();
     for cause in [CancelCause::Deadline, CancelCause::Requested] {
-        let configured = cancel_after(50, cause);
+        let configured = cancel_after(0, cause);
         assert!(
-            matches!(evaluate_integer_arithmetic(IntegerArithmetic::Multiply(&large, &Integer::from(1234_i64)), None, &configured, &owner), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
+            matches!(evaluate_integer_arithmetic(IntegerArithmetic::Multiply(&large, &Integer::from(1234_i64)), None, &configured), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
         );
         assert_eq!(owner.live(), 0);
-        let configured = cancel_after(50, cause);
+        let configured = cancel_after(0, cause);
         assert!(
-            matches!(Integer::from(3_i64).pow(&Integer::from(2048_i64), &configured, &owner), Err(Stop::Cancelled { cause: actual }) if actual == cause)
+            matches!(Integer::from(3_i64).pow(&Integer::from(8192_i64), &configured), Err(Stop::Cancelled { cause: actual }) if actual == cause)
         );
         assert_eq!(owner.live(), 0);
-        let configured = cancel_after(50, cause);
+        let configured = cancel_after(0, cause);
         let ratio = Rational::new(large.clone(), Integer::from(7_i64)).unwrap();
         assert!(
-            matches!(evaluate_rational_arithmetic(RationalArithmetic::Divide(&ratio, &ratio), None, &configured, &owner), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
+            matches!(evaluate_rational_arithmetic(RationalArithmetic::Divide(&ratio, &ratio), None, &configured), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
         );
         assert_eq!(owner.live(), 0);
-        let configured = cancel_after(50, cause);
+        let configured = cancel_after(0, cause);
         let a = Decimal::new(Integer::one(), 0);
-        let b = Decimal::new(Integer::one(), 1024);
+        let b = Decimal::new(Integer::one(), 8192);
         let target = DecimalType::new(
             Integer::zero(),
             Integer::power_of_ten(
-                1025,
+                8193,
                 &filament_exact::Bounds::new(
                     filament_exact::ValueLimits {
                         integer_bits: 65536,
@@ -428,22 +547,18 @@ fn cancellation_mid_operation_releases_live_workspace() {
                     },
                     filament_exact::Cancel::new(),
                 ),
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 24,
-                ),
             )
             .unwrap(),
             0,
-            1024,
+            8192,
             RoundingMode::Exact,
         )
         .unwrap();
         assert!(
-            matches!(evaluate_decimal(DecimalOperation::Add(&a, &b), &target, &configured, &owner), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
+            matches!(evaluate_decimal(DecimalOperation::Add(&a, &b), &target, &configured), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
         );
         assert_eq!(owner.live(), 0);
-        let configured = cancel_after(50, cause);
+        let configured = cancel_after(0, cause);
         let value = Value::Bytes(vec![2; 4096].into());
         assert!(
             matches!(planned_equality(&value, &value, &configured, &owner), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
@@ -456,7 +571,7 @@ fn cancellation_mid_operation_releases_live_workspace() {
             matches!(admit_text(&payload, &ty, &configured, &owner), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
         );
         assert_eq!(owner.live(), 0);
-        let configured = cancel_after(50, cause);
+        let configured = cancel_after(0, cause);
         let set = CollectionType::new(CollectionKind::Set, ValueType::Integer, None);
         let source = (0..256)
             .map(|value| Value::Integer(Integer::from(value as i64)))
@@ -515,20 +630,17 @@ fn fixture_poll_gap_measurements() {
     let b: Integer = "9876543210".repeat(repeats).parse().unwrap();
     measure_poll_gap("integer-add", |bounds, owner| {
         assert!(
-            evaluate_integer_arithmetic(IntegerArithmetic::Add(&a, &b), None, bounds, owner)
+            evaluate_integer_arithmetic(IntegerArithmetic::Add(&a, &b), None, bounds)
                 .completed()
                 .is_some()
         );
     });
     measure_poll_gap("integer-multiply", |bounds, owner| {
-        assert!(evaluate_integer_arithmetic(
-            IntegerArithmetic::Multiply(&a, &b),
-            None,
-            bounds,
-            owner
-        )
-        .completed()
-        .is_some());
+        assert!(
+            evaluate_integer_arithmetic(IntegerArithmetic::Multiply(&a, &b), None, bounds)
+                .completed()
+                .is_some()
+        );
     });
     let rational = Rational::new(a.clone(), b.clone()).unwrap();
     let other = Rational::new(b, a).unwrap();
@@ -536,8 +648,7 @@ fn fixture_poll_gap_measurements() {
         assert!(evaluate_rational_arithmetic(
             RationalArithmetic::Divide(&rational, &other),
             None,
-            bounds,
-            owner
+            bounds
         )
         .completed()
         .is_some());
@@ -546,8 +657,7 @@ fn fixture_poll_gap_measurements() {
         assert!(Integer::from(3_i64)
             .pow(
                 &Integer::from((limits.integer_bits / 2).min(workspace / 32)),
-                bounds,
-                owner
+                bounds
             )
             .is_ok());
     });
@@ -579,7 +689,6 @@ fn fixture_poll_gap_measurements() {
                 },
                 filament_exact::Cancel::new(),
             ),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
         )
         .unwrap(),
         0,
@@ -589,7 +698,7 @@ fn fixture_poll_gap_measurements() {
     .unwrap();
     measure_poll_gap("decimal-alignment", |bounds, owner| {
         assert!(
-            evaluate_decimal(DecimalOperation::Add(&left, &right), &target, bounds, owner)
+            evaluate_decimal(DecimalOperation::Add(&left, &right), &target, bounds)
                 .completed()
                 .is_some()
         );

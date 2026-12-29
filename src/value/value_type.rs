@@ -16,7 +16,7 @@
 //! cursor then follows their child types without re-entering full descriptor
 //! equality, keeping the native call stack bounded.
 
-use crate::value_funding::{permitting, Funding};
+use crate::value_traversal::{permitting, Traversal};
 use crate::OperationError;
 use alloc::vec::Vec;
 use core::fmt;
@@ -36,10 +36,10 @@ impl ValueType {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 self.admit_descriptor(bounds, context)?;
-                Ok(self.copy_funded(context)?)
+                Ok(self.copy_with_traversal(context)?)
             })())
         })
     }
@@ -53,11 +53,11 @@ impl ValueType {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<bool, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 self.admit_descriptor(bounds, context)?;
                 other.admit_descriptor(bounds, context)?;
-                let equal = self.equal_funded(other, context)?;
+                let equal = self.equal_with_traversal(other, context)?;
                 bounds.poll()?;
                 Ok(equal)
             })())
@@ -67,14 +67,14 @@ impl ValueType {
     fn admit_descriptor<E>(
         &self,
         bounds: &crate::Bounds,
-        funding: &mut Funding<'_, E>,
-    ) -> Result<(), crate::scalar_funding::Failure<E>> {
+        traversal: &mut Traversal<'_, E>,
+    ) -> Result<(), crate::operation_result::Failure<E>> {
         // Only a map has two children, and its key is necessarily a leaf.
         let mut next = Some(self);
         while let Some(node) = next {
-            node.admit_node(bounds, funding)?;
+            node.admit_node(bounds, traversal)?;
             if let Self::Map(map) = node {
-                map.key().admit_node(bounds, funding)?;
+                map.key().admit_node(bounds, traversal)?;
             }
             next = node.child();
         }
@@ -86,8 +86,8 @@ impl ValueType {
     pub(super) fn admit_node<E>(
         &self,
         bounds: &crate::Bounds,
-        funding: &mut Funding<'_, E>,
-    ) -> Result<(), crate::scalar_funding::Failure<E>> {
+        traversal: &mut Traversal<'_, E>,
+    ) -> Result<(), crate::operation_result::Failure<E>> {
         bounds.poll()?;
         // The bit width is known before decimal digit sizing uses scratch.
         let coefficient_bits = |domain: &crate::DecimalType| {
@@ -109,7 +109,7 @@ impl ValueType {
         if let Some(bits) = decimal_bits {
             bounds.check(crate::LimitKind::IntegerBits, bits)?;
         }
-        self.node_measure(funding)?.check(bounds)?;
+        self.node_measure(traversal)?.check(bounds)?;
         Ok(())
     }
 }
@@ -194,9 +194,9 @@ impl ValueType {
     fn shallow_eq<E>(
         &self,
         other: &Self,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<bool, OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         Ok(match (self, other) {
             (Self::Boolean, Self::Boolean)
             | (Self::Integer, Self::Integer)
@@ -207,28 +207,36 @@ impl ValueType {
             | (Self::JsonObject, Self::JsonObject)
             | (Self::ClockReference, Self::ClockReference)
             | (Self::Option(_), Self::Option(_)) => true,
-            (Self::Int(left), Self::Int(right)) => left.equal_funded(right, funding)?,
-            (Self::Rational(left), Self::Rational(right)) => left.equal_funded(right, funding)?,
-            (Self::Decimal(left), Self::Decimal(right)) => left.equal_funded(right, funding)?,
+            (Self::Int(left), Self::Int(right)) => left.equal_with_traversal(right, traversal)?,
+            (Self::Rational(left), Self::Rational(right)) => {
+                left.equal_with_traversal(right, traversal)?
+            }
+            (Self::Decimal(left), Self::Decimal(right)) => {
+                left.equal_with_traversal(right, traversal)?
+            }
             (Self::Float(left), Self::Float(right)) => left == right,
-            (Self::Quantity(left), Self::Quantity(right)) => left.equal_funded(right, funding)?,
+            (Self::Quantity(left), Self::Quantity(right)) => {
+                left.equal_with_traversal(right, traversal)?
+            }
             (Self::CarriedQuantity(left), Self::CarriedQuantity(right)) => {
-                left.equal_funded(right, funding)?
+                left.equal_with_traversal(right, traversal)?
             }
             (Self::BoundedQuantity(left), Self::BoundedQuantity(right)) => {
-                left.equal_funded(right, funding)?
+                left.equal_with_traversal(right, traversal)?
             }
             (Self::Text(left), Self::Text(right)) => left == right,
-            (Self::Enum(left), Self::Enum(right)) => left.equal_funded(right, funding)?,
+            (Self::Enum(left), Self::Enum(right)) => left.equal_with_traversal(right, traversal)?,
             (Self::Composite(left), Self::Composite(right)) => {
-                left.compare_funded(right, funding)?.is_eq()
+                left.compare_with_traversal(right, traversal)?.is_eq()
             }
             (Self::Collection(left), Self::Collection(right)) => {
-                left.same_outer_funded(right, funding)?
+                left.same_outer_with_traversal(right, traversal)?
             }
-            (Self::Map(left), Self::Map(right)) => left.same_outer_funded(right, funding)?,
+            (Self::Map(left), Self::Map(right)) => {
+                left.same_outer_with_traversal(right, traversal)?
+            }
             (Self::Reference(left), Self::Reference(right)) => {
-                left.compare_funded(right, funding)?.is_eq()
+                left.compare_with_traversal(right, traversal)?.is_eq()
             }
             (Self::Population(left), Self::Population(right)) => left == right,
             (
@@ -303,7 +311,7 @@ impl ValueType {
     /// costs one `Arc` increment however deep the chain below it runs.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn clone(&self) -> Self {
-        permitting(|funding| self.copy_funded(funding))
+        permitting(|traversal| self.copy_with_traversal(traversal))
     }
 }
 
@@ -315,23 +323,13 @@ impl Clone for ValueType {
 }
 
 impl ValueType {
-    /// Copy this retained type through the caller's mechanical admission policy.
-    ///
-    /// This shares the native owner used by `Clone`: separately owned numeric,
-    /// enum and identity payloads are copied, while existing shared descriptors
-    /// remain shared. Work, initialized lengths and native storage blocks are
-    /// requested before their associated actions, using only `before`.
-    ///
-    /// Returns the original caller error as `OperationError::Policy` on the
-    /// first refusal, without later requests; impossible count/layout and native
-    /// allocator failures remain `Capacity` and `Allocation`, respectively.
-
+    /// Copy independent descriptor fields under the explicit owner and share existing links.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub(crate) fn copy_funded<E>(
+    pub(crate) fn copy_with_traversal<E>(
         &self,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Self, OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         Ok(match self {
             Self::Boolean => Self::Boolean,
             Self::Integer => Self::Integer,
@@ -341,15 +339,15 @@ impl ValueType {
             Self::Bytes => Self::Bytes,
             Self::JsonObject => Self::JsonObject,
             Self::ClockReference => Self::ClockReference,
-            Self::Int(interval) => Self::Int(interval.copy_funded(funding)?),
-            Self::Rational(domain) => Self::Rational(domain.copy_funded(funding)?),
-            Self::Decimal(declared) => Self::Decimal(declared.copy_funded(funding)?),
+            Self::Int(interval) => Self::Int(interval.copy_for_owner(traversal)?),
+            Self::Rational(domain) => Self::Rational(domain.copy_for_owner(traversal)?),
+            Self::Decimal(declared) => Self::Decimal(declared.copy_for_owner(traversal)?),
             Self::Float(declared) => Self::Float(*declared),
-            Self::Quantity(unit) => Self::Quantity(funding.copy_unit(unit)?),
+            Self::Quantity(unit) => Self::Quantity(traversal.copy_unit(unit)?),
             Self::CarriedQuantity(carried) => Self::CarriedQuantity(carried.clone()),
             Self::BoundedQuantity(bounded) => Self::BoundedQuantity(bounded.clone()),
             Self::Text(declared) => Self::Text(*declared),
-            Self::Enum(shape) => Self::Enum(shape.copy_funded(funding)?),
+            Self::Enum(shape) => Self::Enum(shape.copy_with_traversal(traversal)?),
             Self::Option(payload) => Self::Option(payload.clone()),
             Self::Composite(declaration) => Self::Composite(declaration.clone()),
             Self::Collection(collection) => Self::Collection(collection.clone()),
@@ -364,18 +362,18 @@ impl ValueType {
     /// Compare retained declared types using exact type identity, admitting
     /// each link and numeric or structural component through the supplied
     /// caller callback. This is the same primitive used by `PartialEq` and
-    /// funded membership, and preserves the original typed caller refusal.
+    /// builder membership, and preserves the original typed caller refusal.
 
     /// Compares the two chains link by link.
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
-    pub(crate) fn equal_funded<E>(
+    pub(crate) fn equal_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<bool, OperationError<E>> {
         let (mut left, mut right) = (self, other);
         loop {
-            if !left.shallow_eq(right, funding)? {
+            if !left.shallow_eq(right, traversal)? {
                 return Ok(false);
             }
             // `shallow_eq` matched the variants, so both have a child or
@@ -684,13 +682,9 @@ mod tests {
         }
         let bounded = |numerator| {
             let unit = UnitId::declared(NodeKey::fixture(1));
-            let magnitude = Rational::from_parts(
-                &Integer::from(numerator),
-                &Integer::from(3_i64),
-                &bounds,
-                &storage,
-            )
-            .unwrap();
+            let magnitude =
+                Rational::from_parts(&Integer::from(numerator), &Integer::from(3_i64), &bounds)
+                    .unwrap();
             ValueType::option_fixture(ValueType::bounded_quantity_fixture(
                 BoundedQuantityType::construct(
                     unit.clone(),
@@ -743,7 +737,6 @@ mod tests {
         let coefficient = Integer::parse_canonical(
             "340282366920938463463374607431768211456",
             &definition_bounds,
-            &definition_storage,
         )
         .unwrap();
         let wide_coefficient = decimal(coefficient);

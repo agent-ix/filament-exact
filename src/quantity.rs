@@ -17,9 +17,9 @@ use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::decimal::{DecimalType, RoundingMode};
 use crate::identity::UnitId;
-use crate::integer::{IntegerDecimalBudget, IntegerInterval, IntegerReserveError};
+use crate::integer::{IntegerDecimalBudget, IntegerError, IntegerInterval};
 use crate::numeric::{
-    evaluate_rational_arithmetic, rational_ordering_bits_funded, RationalArithmetic,
+    evaluate_rational_arithmetic, rational_ordering_bits_with_traversal, RationalArithmetic,
 };
 use crate::outcome::{Outcome, Refusal, Stop};
 use crate::rational::{Rational, RationalDomain};
@@ -51,15 +51,19 @@ impl QuantityResultInterval {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
                 bounds.check(
                     crate::LimitKind::IntegerBits,
                     self.min().max_part_bits().max(self.max().max_part_bits()),
                 )?;
                 self.unit().admit_bounds(bounds)?;
-                Ok(self.copy_funded(context)?)
+                Ok(Self {
+                    unit: context.copy_unit(&self.unit)?,
+                    min: context.copy_rational_for_owner(&self.min)?,
+                    max: context.copy_rational_for_owner(&self.max)?,
+                })
             })())
         })
     }
@@ -68,7 +72,7 @@ impl QuantityResultInterval {
 impl QuantityResultInterval {
     #[implements("FR-418-AC-9")]
     pub(crate) fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        crate::value_traversal::permitting(|traversal| self.copy_with_traversal(traversal))
     }
 }
 
@@ -81,14 +85,14 @@ impl Clone for QuantityResultInterval {
 
 impl QuantityResultInterval {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    fn copy_funded<E>(
+    fn copy_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
         Ok(Self {
-            unit: funding.copy_unit(&self.unit)?,
-            min: funding.copy_rational(&self.min)?,
-            max: funding.copy_rational(&self.max)?,
+            unit: self.unit.clone(),
+            min: traversal.copy_rational(&self.min)?,
+            max: traversal.copy_rational(&self.max)?,
         })
     }
 
@@ -123,36 +127,37 @@ pub fn admit_quantity_result(
     result: Quantity,
     target: &QuantityResultInterval,
     bounds: &Bounds,
-    storage: &crate::StorageBudget,
 ) -> Result<Outcome<Quantity>, IllTyped> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
-        admit_result_funded(result, target, bounds, funding)
+    crate::value_traversal::scalar(bounds, |traversal| {
+        admit_result_with_traversal(result, target, bounds, traversal)
     })
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-fn admit_result_funded<E>(
+fn admit_result_with_traversal<E>(
     result: Quantity,
     target: &QuantityResultInterval,
     bounds: &Bounds,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Result<Outcome<Quantity>, IllTyped>, crate::OperationError<E>> {
     let admission =
-        (|| -> Result<Result<Quantity, IllTyped>, crate::scalar_funding::Failure<E>> {
+        (|| -> Result<Result<Quantity, IllTyped>, crate::operation_result::Failure<E>> {
             result.unit.admit_bounds(bounds)?;
             target.unit.admit_bounds(bounds)?;
-            if !result.unit.equal_funded(&target.unit, funding)? {
+            if !result.unit.equal_with_traversal(&target.unit, traversal)? {
                 return Ok(Err(IllTyped {
                     cause: IllTypedCause::DistinctUnits,
                 }));
             }
             let below =
-                order_rationals_funded(&result.magnitude, &target.min, bounds, funding)?.is_lt();
+                order_rationals_with_traversal(&result.magnitude, &target.min, bounds, traversal)?
+                    .is_lt();
             let above =
-                order_rationals_funded(&result.magnitude, &target.max, bounds, funding)?.is_gt();
+                order_rationals_with_traversal(&result.magnitude, &target.max, bounds, traversal)?
+                    .is_gt();
             if below || above {
-                let target = target.copy_funded(funding)?;
-                let target = funding.boxed(target)?;
+                let target = target.copy_with_traversal(traversal)?;
+                let target = traversal.boxed(target)?;
                 return Err(Stop::Semantic(crate::SemanticStop::Refused(
                     Refusal::BoundedQuantityOutOfDomain { target },
                 ))
@@ -160,7 +165,7 @@ fn admit_result_funded<E>(
             }
             Ok(Ok(result))
         })();
-    match crate::scalar_funding::finish(admission)? {
+    match crate::operation_result::finish(admission)? {
         Outcome::Completed(value) => Ok(value.map(Outcome::Completed)),
         Outcome::Stopped(stop) => Ok(Ok(Outcome::Stopped(stop))),
     }
@@ -202,13 +207,15 @@ pub struct CarriedQuantityType {
 
 impl CarriedQuantityType {
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
-    pub(crate) fn equal_funded<E>(
+    pub(crate) fn equal_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        Ok(self.unit.equal_funded(&other.unit, funding)?
-            && self.carrier.equal_funded(&other.carrier, funding)?)
+        Ok(self.unit.equal_with_traversal(&other.unit, traversal)?
+            && self
+                .carrier
+                .equal_with_traversal(&other.carrier, traversal)?)
     }
 }
 
@@ -236,8 +243,8 @@ impl Quantity {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
                 bounds.check(
                     crate::LimitKind::IntegerBits,
@@ -253,13 +260,15 @@ impl Quantity {
 
 impl Quantity {
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
-    pub(crate) fn equal_funded<E>(
+    pub(crate) fn equal_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        Ok(self.magnitude.equal_funded(&other.magnitude, funding)?
-            && self.unit.equal_funded(&other.unit, funding)?)
+        Ok(self
+            .magnitude
+            .equal_with_traversal(&other.magnitude, traversal)?
+            && self.unit.equal_with_traversal(&other.unit, traversal)?)
     }
 }
 
@@ -281,8 +290,8 @@ impl Quantity {
     pub(crate) fn try_clone_with_budget(
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
-    ) -> Result<Self, IntegerReserveError> {
-        budget.poll().map_err(|_| IntegerReserveError::Denied)?;
+    ) -> Result<Self, IntegerError> {
+        budget.poll().map_err(|_| IntegerError::Denied)?;
         Ok(Self {
             magnitude: self.magnitude.try_clone_with_budget(budget)?,
             unit: self.unit.try_clone_with_budget(budget)?,
@@ -318,19 +327,19 @@ pub struct BoundedQuantityType {
 
 impl BoundedQuantityType {
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
-    pub(crate) fn equal_funded<E>(
+    pub(crate) fn equal_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        if !self.unit.equal_funded(&other.unit, funding)? {
+        if !self.unit.equal_with_traversal(&other.unit, traversal)? {
             return Ok(false);
         }
         for (left, right) in [(&self.min, &other.min), (&self.max, &other.max)] {
-            funding.poll()?;
+            traversal.poll()?;
             match (left, right) {
                 (Some(left), Some(right)) => {
-                    if !left.equal_funded(right, funding)? {
+                    if !left.equal_with_traversal(right, traversal)? {
                         return Ok(false);
                     }
                 }
@@ -369,8 +378,8 @@ impl BoundedQuantityType {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 unit.admit_bounds(bounds)?;
                 for endpoint in [&min, &max].into_iter().flatten() {
                     endpoint.unit().admit_bounds(bounds)?;
@@ -378,7 +387,7 @@ impl BoundedQuantityType {
                         crate::LimitKind::IntegerBits,
                         endpoint.magnitude().max_part_bits(),
                     )?;
-                    if !endpoint.unit().equal_funded(&unit, context)? {
+                    if !endpoint.unit().equal_with_traversal(&unit, context)? {
                         return Err(crate::Stop::Semantic(
                             crate::SemanticStop::MalformedBoundedQuantityType,
                         )
@@ -408,18 +417,21 @@ impl BoundedQuantityType {
     /// Whether `quantity` is in this type's unit with a magnitude inside
     /// the bounds. An empty type admits nothing.
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
-    pub(crate) fn admits_funded<E>(
+    pub(crate) fn admits_with_traversal<E>(
         &self,
         quantity: &Quantity,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        if !quantity.unit().equal_funded(&self.unit, funding)? {
+        if !quantity
+            .unit()
+            .equal_with_traversal(&self.unit, traversal)?
+        {
             return Ok(false);
         }
         if let Some(min) = &self.min {
             if min
                 .magnitude
-                .compare_funded(&quantity.magnitude, funding)?
+                .compare_with_traversal(&quantity.magnitude, traversal)?
                 .is_gt()
             {
                 return Ok(false);
@@ -428,7 +440,7 @@ impl BoundedQuantityType {
         if let Some(max) = &self.max {
             if quantity
                 .magnitude
-                .compare_funded(&max.magnitude, funding)?
+                .compare_with_traversal(&max.magnitude, traversal)?
                 .is_gt()
             {
                 return Ok(false);
@@ -443,17 +455,16 @@ impl BoundedQuantityType {
 pub fn evaluate_quantity_arithmetic(
     operation: QuantityArithmetic<'_>,
     bounds: &Bounds,
-    storage: &crate::StorageBudget,
 ) -> Result<Outcome<Quantity>, IllTyped> {
     let (left, right, add) = match operation {
         QuantityArithmetic::Add(left, right) => (left, right, true),
         QuantityArithmetic::Subtract(left, right) => (left, right, false),
     };
-    let same = crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::split((|| {
+    let same = crate::value_traversal::scalar(bounds, |traversal| {
+        crate::operation_result::split((|| {
             left.unit.admit_bounds(bounds)?;
             right.unit.admit_bounds(bounds)?;
-            Ok(left.unit.equal_funded(&right.unit, funding)?)
+            Ok(left.unit.equal_with_traversal(&right.unit, traversal)?)
         })())
     });
     match same {
@@ -470,7 +481,7 @@ pub fn evaluate_quantity_arithmetic(
     } else {
         RationalArithmetic::Subtract(&left.magnitude, &right.magnitude)
     };
-    let outcome = evaluate_rational_arithmetic(arithmetic, None, bounds, storage);
+    let outcome = evaluate_rational_arithmetic(arithmetic, None, bounds);
     Ok(match outcome {
         Outcome::Completed(magnitude) => match bounds.admit(SizeChecks::new()) {
             Ok(()) => Outcome::Completed(Quantity::new(magnitude, left.unit.clone())),
@@ -501,25 +512,24 @@ pub fn compare_quantity(
     left: &Quantity,
     right: &Quantity,
     bounds: &Bounds,
-    storage: &crate::StorageBudget,
 ) -> Result<Outcome<bool>, IllTyped> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
+    crate::value_traversal::scalar(bounds, |traversal| {
         let result = (|| {
             left.unit.admit_bounds(bounds)?;
             right.unit.admit_bounds(bounds)?;
-            if !left.unit.equal_funded(&right.unit, funding)? {
+            if !left.unit.equal_with_traversal(&right.unit, traversal)? {
                 return Ok(Err(IllTyped {
                     cause: IllTypedCause::DistinctUnits,
                 }));
             }
-            Ok(Ok(operator.holds(order_rationals_funded(
+            Ok(Ok(operator.holds(order_rationals_with_traversal(
                 &left.magnitude,
                 &right.magnitude,
                 bounds,
-                funding,
+                traversal,
             )?)))
         })();
-        match crate::scalar_funding::finish(result)? {
+        match crate::operation_result::finish(result)? {
             Outcome::Completed(result) => Ok(result.map(Outcome::Completed)),
             Outcome::Stopped(stop) => Ok(Ok(Outcome::Stopped(stop))),
         }
@@ -527,36 +537,37 @@ pub fn compare_quantity(
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-fn order_rationals_funded<E>(
+fn order_rationals_with_traversal<E>(
     left: &Rational,
     right: &Rational,
     bounds: &Bounds,
-    funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<core::cmp::Ordering, crate::scalar_funding::Failure<E>> {
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
+) -> Result<core::cmp::Ordering, crate::operation_result::Failure<E>> {
     let bits = left.max_part_bits().max(right.max_part_bits());
-    Bounds::admit_funded(
+    Bounds::admit(
         bounds,
         SizeChecks::new()
             .size(LimitKind::IntegerBits, bits)
             .size(LimitKind::ValueOccurrences, 1),
-        funding,
     )?;
 
-    let ordering = left.compare_funded(right, funding)?;
-    Bounds::admit_funded(bounds, SizeChecks::new(), funding)?;
+    let ordering = left.compare_with_traversal(right, traversal)?;
+    Bounds::admit(bounds, SizeChecks::new())?;
     Ok(ordering)
 }
 
 impl QuantityCarrier {
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
-    pub(crate) fn equal_funded<E>(
+    pub(crate) fn equal_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         match (self, other) {
-            (Self::Decimal(left), Self::Decimal(right)) => left.equal_funded(right, funding),
+            (Self::Decimal(left), Self::Decimal(right)) => {
+                left.equal_with_traversal(right, traversal)
+            }
             (
                 Self::Integer {
                     domain: left,
@@ -566,8 +577,10 @@ impl QuantityCarrier {
                     domain: right,
                     rounding: b,
                 },
-            ) => Ok(left.equal_funded(right, funding)? && a == b),
-            (Self::Rational(left), Self::Rational(right)) => left.equal_funded(right, funding),
+            ) => Ok(left.equal_with_traversal(right, traversal)? && a == b),
+            (Self::Rational(left), Self::Rational(right)) => {
+                left.equal_with_traversal(right, traversal)
+            }
             (Self::Decimal(_), Self::Integer { .. } | Self::Rational(_))
             | (Self::Integer { .. }, Self::Decimal(_) | Self::Rational(_))
             | (Self::Rational(_), Self::Decimal(_) | Self::Integer { .. }) => Ok(false),
@@ -656,7 +669,7 @@ impl core::hash::Hash for QuantityCarrier {
 impl Quantity {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| funding.copy_quantity(self))
+        crate::value_traversal::permitting(|traversal| traversal.copy_quantity(self))
     }
 }
 
@@ -695,6 +708,70 @@ mod tests {
         UnitId::declared(crate::node::NodeKey::fixture(byte))
     }
 
+    #[trace("FR-418-AC-9", "FR-421-AC-1")]
+    #[test]
+    fn inline_refusals_preserve_their_domains_without_entry_polls() {
+        let bounds = Bounds::new(
+            *generous_meter().limits(),
+            crate::Cancel::observing(|| panic!("inline refusal polled cancellation")),
+        );
+        let one = Integer::one();
+        let interval = IntegerInterval::construct(Integer::zero(), one.clone(), &bounds).unwrap();
+        let denominator = IntegerInterval::construct(one.clone(), one.clone(), &bounds).unwrap();
+        let domain = RationalDomain::construct(interval, denominator, &bounds).unwrap();
+        let value = Rational::from_integer(one);
+        let sum = evaluate_rational_arithmetic(
+            RationalArithmetic::Add(&value, &value),
+            Some(&domain),
+            &bounds,
+        );
+        assert!(matches!(
+            sum, Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::RationalOutOfDomain { target }
+            ))) if *target == domain
+        ));
+
+        // Use separately constructed identities to exercise comparison of
+        // their components as well as copying the refusal metadata.
+        let interval =
+            QuantityResultInterval::new(unit(1), Rational::from_integer(Integer::zero()), value);
+        let outside = Quantity::new(Rational::from_integer(Integer::from(2_i64)), unit(1));
+        assert!(matches!(
+            admit_quantity_result(outside, &interval, &bounds).unwrap(),
+            Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(
+                Refusal::BoundedQuantityOutOfDomain { target }
+            ))) if *target == interval
+        ));
+    }
+
+    #[trace("FR-418-AC-9", "FR-419-AC-1")]
+    #[test]
+    fn retained_quantity_interval_copies_keep_endpoint_leases() {
+        use crate::{PhysicalStop, StorageBudget, StorageClass};
+
+        let bounds = generous_meter();
+        let wide = Integer::one().shifted_left(192);
+        let wider = wide.add(&Integer::one());
+        let bytes = (wide.copy_footprint().bytes + wider.copy_footprint().bytes) as u64;
+        let interval = QuantityResultInterval::new(
+            unit(1),
+            Rational::from_integer(wide),
+            Rational::from_integer(wider),
+        );
+        let empty = StorageBudget::new(StorageClass::Retained, 0);
+        assert!(matches!(
+            interval.checked_copy(&bounds, &empty),
+            Err(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+        ));
+        assert_eq!(empty.live(), 0);
+        let owner = StorageBudget::new(StorageClass::Retained, bytes);
+        let copy = interval.checked_copy(&bounds, &owner).unwrap();
+        assert_eq!(copy, interval);
+        assert_eq!(owner.live(), bytes);
+        drop(copy);
+        assert_eq!(owner.live(), 0);
+    }
+
     /// The bounded target admits exact endpoints and retains its typed
     /// unit and endpoints when an outside result is refused.
     #[trace("TC-942", "FR-395-AC-1", "FR-395-AC-2", "QSpec-FR-322-AC-384")]
@@ -710,7 +787,6 @@ mod tests {
                 Quantity::new(boundary.clone(), metres.clone()),
                 &target,
                 &mut generous_meter(),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .expect("same unit");
             assert_eq!(
@@ -720,13 +796,8 @@ mod tests {
         }
 
         let outside = Quantity::new(Rational::from_integer(Integer::from(2_u64)), metres.clone());
-        let refusal = admit_quantity_result(
-            outside,
-            &target,
-            &mut generous_meter(),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        )
-        .expect("same unit");
+        let refusal =
+            admit_quantity_result(outside, &target, &mut generous_meter()).expect("same unit");
         let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(reason))) =
             &refusal
         else {
@@ -745,13 +816,8 @@ mod tests {
         assert_eq!(retained.max(), &max);
 
         let lower = Quantity::new(Rational::from_integer(Integer::from(-2_i64)), metres);
-        let refusal = admit_quantity_result(
-            lower,
-            &target,
-            &mut generous_meter(),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        )
-        .expect("same unit");
+        let refusal =
+            admit_quantity_result(lower, &target, &mut generous_meter()).expect("same unit");
         let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
             Refusal::BoundedQuantityOutOfDomain { target: retained },
         ))) = refusal
@@ -777,13 +843,8 @@ mod tests {
             Integer::from(6_u64),
         ] {
             let result = Quantity::new(Rational::from_integer(value), metres.clone());
-            let outcome = admit_quantity_result(
-                result,
-                &target,
-                &mut generous_meter(),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-            )
-            .expect("same unit");
+            let outcome =
+                admit_quantity_result(result, &target, &mut generous_meter()).expect("same unit");
             let Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
                 Refusal::BoundedQuantityOutOfDomain { target: retained },
             ))) = outcome
@@ -813,12 +874,7 @@ mod tests {
         );
         let result = Quantity::new(Rational::from_integer(Integer::one()), metres);
         assert!(matches!(
-            admit_quantity_result(
-                result,
-                &target,
-                &mut meter,
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-            ),
+            admit_quantity_result(result, &target, &mut meter),
             Ok(Outcome::Stopped(_))
         ));
     }
@@ -831,12 +887,9 @@ mod tests {
         let left = Quantity::new(Rational::from_integer(Integer::one()), metres.clone());
         let right = Quantity::new(Rational::from_integer(Integer::one()), metres.clone());
         let mut meter = generous_meter();
-        let outcome = evaluate_quantity_arithmetic(
-            QuantityArithmetic::Add(&left, &right),
-            &mut meter,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        )
-        .expect("same unit");
+        let outcome =
+            evaluate_quantity_arithmetic(QuantityArithmetic::Add(&left, &right), &mut meter)
+                .expect("same unit");
         let sum = outcome.completed().expect("charges available");
         assert_eq!(sum.unit(), &metres);
         assert_eq!(
@@ -853,14 +906,8 @@ mod tests {
         let metres = Quantity::new(Rational::from_integer(Integer::one()), unit(1));
         let seconds = Quantity::new(Rational::from_integer(Integer::one()), unit(2));
         let mut meter = generous_meter();
-        let err = compare_quantity(
-            ComparisonOperator::Equal,
-            &metres,
-            &seconds,
-            &mut meter,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        )
-        .unwrap_err();
+        let err =
+            compare_quantity(ComparisonOperator::Equal, &metres, &seconds, &mut meter).unwrap_err();
         assert_eq!(err.cause, IllTypedCause::DistinctUnits);
     }
 
@@ -876,14 +923,8 @@ mod tests {
         let right = Quantity::new(Rational::from_integer(Integer::from(2_u64)), metres);
 
         let mut generous = generous_meter();
-        let outcome = compare_quantity(
-            ComparisonOperator::Less,
-            &left,
-            &right,
-            &mut generous,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        )
-        .expect("same unit");
+        let outcome = compare_quantity(ComparisonOperator::Less, &left, &right, &mut generous)
+            .expect("same unit");
         assert!(outcome.completed().expect("charges available"));
 
         let mut tight = Bounds::new(
@@ -893,14 +934,8 @@ mod tests {
             },
             crate::Cancel::new(),
         );
-        let outcome = compare_quantity(
-            ComparisonOperator::Less,
-            &left,
-            &right,
-            &mut tight,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        )
-        .expect("same unit");
+        let outcome = compare_quantity(ComparisonOperator::Less, &left, &right, &mut tight)
+            .expect("same unit");
         assert!(matches!(outcome, Outcome::Stopped(_)));
     }
 }

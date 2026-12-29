@@ -2,15 +2,15 @@
 //! Native kernel stop detail omitted from the portable FR-286 record.
 
 use crate::{
-    CancelCause, Component, ConstructionCause, ConstructionRefusal, EffectiveId, InvalidNodeKey,
-    JsonObjectError, LimitKind, MemberId, MemberOwner, NativeEnumRefusal, NativeTextRefusal,
-    Needed, OriginalDeclarationKey, PhysicalStop, SemanticStop, Stop, StorageClass,
-    TextNotAdmittedCause, Undefined, node_wire::NodeWireError,
+    node_wire::NodeWireError, CancelCause, Component, ConstructionCause, ConstructionRefusal,
+    EffectiveId, InvalidNodeKey, JsonObjectError, LimitKind, MemberId, MemberOwner,
+    NativeEnumRefusal, NativeTextRefusal, Needed, OriginalDeclarationKey, PhysicalStop,
+    SemanticStop, Stop, StorageClass, TextNotAdmittedCause, Undefined,
 };
 
 use super::{
-    Count, Input, List, NativeResultWireError::Invalid, Output, Resources, Result, Text, Wire,
-    codec,
+    codec, Count, Input, List, NativeResultWireError::Invalid, Output, Resources, Result, Text,
+    Wire,
 };
 
 // Closed native unit vocabularies with one exhaustive mapping in both directions.

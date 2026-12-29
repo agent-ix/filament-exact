@@ -6,7 +6,7 @@ use core::fmt::{self, Write};
 use core::ops::Deref;
 use ix_trace_rs::implements;
 
-use crate::value_funding::{Funding, ValueRetention};
+use crate::value_traversal::{Traversal, ValueRetention};
 use crate::{Bounds, LimitKind, OperationError, Stop, StorageLease};
 
 use super::{Component, ConstructionCause, ConstructionRefusal};
@@ -41,13 +41,14 @@ impl NativeString {
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-15", "FR-418-AC-23")]
-    pub(super) fn copy_funded<E>(
+    pub(super) fn copy_with_traversal<E>(
         text: &str,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Self, OperationError<E>> {
-        funding.poll()?;
-        let lease = funding.workspace(text.len(), 1)?;
-        let text = crate::identity_copy::copy_text_controlled(text, funding, ValueRetention::Kept)?;
+        traversal.poll()?;
+        let lease = traversal.workspace(text.len(), 1)?;
+        let text =
+            crate::identity_copy::copy_text_controlled(text, traversal, ValueRetention::Kept)?;
         Ok(Self {
             text,
             _storage: lease,
@@ -122,23 +123,23 @@ impl NativeBytes {
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-15", "FR-418-AC-23")]
-    pub(super) fn copy_funded<E>(
+    pub(super) fn copy_with_traversal<E>(
         bytes: &[u8],
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Self, OperationError<E>> {
-        Self::copy_parts_funded(&[bytes], bytes.len(), funding)
+        Self::copy_parts_with_traversal(&[bytes], bytes.len(), traversal)
     }
 
-    pub(super) fn copy_parts_funded<E>(
+    pub(super) fn copy_parts_with_traversal<E>(
         parts: &[&[u8]],
         length: usize,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Self, OperationError<E>> {
-        funding.poll()?;
-        let lease = funding.workspace(length, 1)?;
-        let mut copied = funding.vector(ValueRetention::Kept, length)?;
+        traversal.poll()?;
+        let lease = traversal.workspace(length, 1)?;
+        let mut copied = traversal.vector(ValueRetention::Kept, length)?;
         for chunk in parts.iter().flat_map(|part| part.chunks(256)) {
-            funding.poll()?;
+            traversal.poll()?;
             copied.extend_from_slice(chunk);
             #[cfg(test)]
             super::BYTES_COPY_CHUNKS.with(|count| count.set(count.get() + 1));
@@ -341,7 +342,7 @@ impl Timestamp {
     pub(crate) fn key_bytes<'a, E>(
         self,
         bytes: &'a mut [u8; 40],
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<&'a [u8], crate::OperationError<E>> {
         // Every i128 magnitude has at most 39 decimal digits, plus one sign.
         // The same fixed buffer handles MIN through unsigned_abs, without an
@@ -349,7 +350,7 @@ impl Timestamp {
         let mut magnitude = self.0.unsigned_abs();
         let mut start = bytes.len();
         loop {
-            funding.poll()?;
+            traversal.poll()?;
             start -= 1;
             bytes[start] = b'0' + (magnitude % 10) as u8;
             magnitude /= 10;
@@ -358,7 +359,7 @@ impl Timestamp {
             }
         }
         if self.0 < 0 {
-            funding.poll()?;
+            traversal.poll()?;
             start -= 1;
             bytes[start] = b'-';
         }
@@ -366,15 +367,15 @@ impl Timestamp {
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
-    pub(crate) fn compare_funded<E>(
+    pub(crate) fn compare_with_traversal<E>(
         self,
         other: Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         let (mut left, mut right) = ([0; 40], [0; 40]);
-        let left = self.key_bytes(&mut left, funding)?;
-        let right = other.key_bytes(&mut right, funding)?;
-        funding.bytes(left, right)
+        let left = self.key_bytes(&mut left, traversal)?;
+        let right = other.key_bytes(&mut right, traversal)?;
+        traversal.bytes(left, right)
     }
 }
 
@@ -382,7 +383,8 @@ impl fmt::Display for Timestamp {
     #[implements("FR-370-AC-7", "FR-418-AC-1")]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut bytes = [0; 40];
-        let bytes = crate::value_funding::permitting(|funding| self.key_bytes(&mut bytes, funding));
+        let bytes =
+            crate::value_traversal::permitting(|traversal| self.key_bytes(&mut bytes, traversal));
         let text = core::str::from_utf8(bytes).map_err(|_| fmt::Error)?;
         let magnitude = text.strip_prefix('-').unwrap_or(text);
         formatter.pad_integral(self.0 >= 0, "", magnitude)

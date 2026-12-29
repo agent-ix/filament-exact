@@ -1,6 +1,6 @@
 ---
 id: FR-396
-title: "Charge integer operation storage to a caller reservation"
+title: "Integer arithmetic under value bounds"
 type: FR
 org: agent-ix
 relationships:
@@ -9,51 +9,30 @@ relationships:
   - target: ix://agent-ix/filament-contract-ir/FR-038
     type: references
 ---
-# FR-396: Charge integer operation storage to a caller reservation
-
-> **Bounded execution revision:** FR-359, FR-418 and FR-421 supersede ordered accounting and cumulative-limit obligations in this document. Assertions or procedures that require work pricing, charge events or counts, predicted workspace as a semantic value-limit, or cancellation encoded as an accounting denial are retired. The remaining semantic, storage and type obligations remain active under the new typed-stop and admission contracts.
+# FR-396: Integer arithmetic under value bounds
 
 ## Description
 
-When a consumer parses a signed decimal integer or performs arithmetic on admitted `Integer` values under a memory budget, the exact kernel SHALL expose a variant of each operation that asks a caller `Reservation` for the full size of every limb block before requesting it from the allocator, and that returns the denial with no partial value. The consumer owns the budget, its locus and the refusal it reports; the kernel owns the amounts asked and their order. IR FR-038 ("Owner prerequisites of the budget-charged read") is the consuming requirement.
+The kernel SHALL parse and compute exact signed integers under the caller’s value bounds. It SHALL check applicable operand and result size limits and return the original semantic or physical failure without a partial value. Integer arithmetic SHALL use the same implementation for inline and large operands within their respective representations. Work and temporary buffers have no per-operation byte accounting.
 
-## Inputs
-
-- A canonical decimal spelling, borrowed `Integer` operands, an exponent, or a `NonZeroInteger` divisor, and a `&mut` value implementing `Reservation`: `fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied>`. The trait and the unit `ReservationDenied` have the shape of `quire-canonical`'s, so one caller meter implements both; this leaf does not depend on that crate.
-
-## Outputs
-
-- `Integer::parse_reserved`, `add_reserved`, `sub_reserved`, `mul_reserved`, `abs_reserved`, `pow_reserved`, `exact_div_reserved`, `div_mod_floor_reserved` and `gcd_reserved`, each returning the value or `IntegerReserveError::{Denied, Allocation { requested }}`; the parse returns `IntegerParseError::{NonCanonical, Reserve}`.
-
-## Behavior
-
-1. **Charge before request, in full.** Each limb block an operation requests is a `Vec<u32>` requested once with its exact capacity. The operation calls `reserve` once per block with that capacity in bytes (limb count times four, `usize::MAX` reported as `Allocation` if the product overflows), and requests the block only after `Ok`. Nothing is credited back when a block is released. The sum of the amounts asked therefore equals the bytes the operation requests from the allocator; a block that holds a temporary result later narrowed to an inline value is charged in full.
-2. **Blocks per operation.** The hot loops read two limbs as one 64-bit digit, so a block that holds digits has an even limb count (a zero pad limb on top of an odd-length value). Parse of a spelling outside `i128`: one block of `even(ceil(ceil(10 * digits / 3) / 32))` limbs. Sum and subtraction: one result block sized to the larger magnitude plus one limb for equal signs (`max(left, right)` limbs for opposite signs). Product: one block of `left + right` limbs, then, when the shorter factor has at least 64 limbs (Karatsuba), one scratch block of exactly the limbs the recursive split needs, asked after the product block. Absolute value of an inline value other than `i128::MIN` requests nothing; `i128::MIN` and a large value request one result block containing the magnitude limbs. Exact division: a divisor work copy and a dividend work copy of one more digit and a quotient of `dividend - divisor + 1` digits, in that order (one-digit divisors: the quotient block only). Floor division uses a quotient block plus a dividend remainder work copy; for a multi-digit divisor it also uses one divisor work copy, and reuses that block as the adjusted floor remainder when signs differ and the remainder is nonzero. A one-digit divisor keeps the remainder in a scalar. A dividend smaller than the divisor copies only the remainder when it must return a large remainder. GCD: one even-length work copy of each operand (a single copy of the nonzero operand when the other is zero). Power uses square-and-multiply over the absolute exponent: an initial reserved copy of the base, then each multiplication's result and any Karatsuba scratch blocks in algorithm order; exponent zero and a zero base request nothing, while exponent one returns the reserved base copy. A native result that fits `i128` requests nothing. A parse, sum, subtraction, product, quotient or gcd whose operands and result fit `i128` requests nothing, as does a zero product, a quotient with magnitude below the divisor's for exact division, and equal operands of opposite sign in a sum or subtraction.
-3. **Denial.** When `reserve` returns `ReservationDenied`, the operation requests no further block, releases those it holds and returns `IntegerReserveError::Denied` (or `IntegerParseError::Reserve(Denied)`) with no value. A failed allocator request after an admitted charge returns `Allocation { requested }` with the amount charged for that block. A non-canonical spelling is refused before any request.
-4. **Allocation-free reads.** Comparison (`Ord`, `Eq`), `is_zero`, `is_negative` and `is_even` allocate nothing for every storage form, including a value held as limbs; they do not build the lazy `BigInt` image.
-5. **One implementation.** The unmetered `Integer::add`, `sub`, `mul`, `abs`, `pow`, `exact_div`, `div_mod_floor`, `gcd` and `FromStr` are these operations run with a reservation that admits every request, so the result and its limb storage are the reserved operation's. Every value outside `i128` is held as limbs, none as a bare `BigInt`; `as_big` builds the image on first use as it does for a copy, and `from_big` drops the image it was given after taking its limbs. The previously measured entries retain their existing performance criteria: within 1.5 times `num-bigint`'s time at 300 and 3,000 digits for multiplication, exact division and parse, and within about 1.5 times for gcd, measured by `src/semantic_tests/ir1404_perf.rs` (ignored by default). No new benchmark criterion is added for the four reserved siblings in this change.
+Cancellation SHALL be observed at a coarse stride within loops whose length depends on the size of the admitted value. Inline arithmetic uses no cancellation poll.
 
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-396-AC-1 | For zero, both signs, the `i128` edges and the first values outside them, and multi-limb spellings, `parse_reserved` returns a value equal to an independent `BigInt` parse. The bytes recorded by the reservation equal the bytes the allocator observes around the call, with one request per block; a spelling inside `i128` requests nothing; a non-canonical spelling returns `NonCanonical` with no request. | Test (TC-943) |
-| FR-396-AC-2 | For each pair of AC-1 values, add_reserved equals the independent sum. Each native block is admitted before allocation; a physical denial yields no partial result. | Test (TC-943) |
-| FR-396-AC-3 | The same holds for `mul_reserved` against the independent product. | Test (TC-943) |
-| FR-396-AC-4 | The same holds for `exact_div_reserved` of each product by each nonzero factor, against the other factor, across the one-digit and multi-digit divisor routes. | Test (TC-943) |
-| FR-396-AC-5 | The same holds for gcd_reserved over multi-limb common factors, mixed signs, a zero operand, both zero and gcd(i128::MIN, i128::MIN). The internal pure arithmetic control returns the same values. | Test (TC-943) |
-| FR-396-AC-6 | `Ord`, `Eq`, `is_zero`, `is_negative` and `is_even` over all AC-1 values in both large storage forms perform zero allocations, and `cmp` agrees with the independent order on adjacent values. | Test (TC-943) |
-| FR-396-AC-7 | For every pair of AC-1 inputs the internal arithmetic control and reserved arithmetic agree with independent sum, product and exact quotient results. | Test (TC-943) |
-| FR-396-AC-8 | For reproducibly random decimal operands of 1 to 3,000 digits around limb-pair, Karatsuba and split boundaries, sum, product, parse, quotient and gcd agree with independent num-bigint. Each native block is admitted before allocation, including the multiplication scratch block. | Test (TC-943) |
-| FR-396-AC-9 | For signed operands including i128::MIN, immediately outside i128 and multi-limb values, sub_reserved and abs_reserved agree with independent BigInt. Native results allocate nothing; denied storage returns no partial result. | Test (TC-943) |
-| FR-396-AC-10 | Power agrees with independent BigInt for zero, one, negative and positive bases and exponents including zero, one, negative and multi-limb exponent. Trivial bases precede host exponent-width conversion. Nontrivial exponents use bounded pre-sizing and no over-bound result is constructed. Denied physical storage returns no partial power. | Test (TC-943) |
-| FR-396-AC-11 | Floor quotient and remainder agree with the independent mathematical oracle for every sign combination, exact and inexact, one- and multi-digit divisors, i128 boundaries and multi-limb inputs. Denied storage returns no pair. | Test (TC-943) |
-
-## Status
-
-Implemented.
+| FR-396-AC-1 | Parsing preserves the canonical decimal spelling and agrees with an independent integer oracle for both signs, inline edges and multi-limb values. | Test |
+| FR-396-AC-2 | Addition agrees with an independent integer oracle across signed inline and multi-limb values. | Test |
+| FR-396-AC-3 | Multiplication agrees with an independent integer oracle across signed inline and multi-limb values. | Test |
+| FR-396-AC-4 | Exact division of each product by a nonzero factor gives the other factor for single-limb and multi-limb divisors. | Test |
+| FR-396-AC-5 | GCD agrees with an independent oracle on signed and zero operands, inline edges and multi-limb common factors. | Test |
+| FR-396-AC-6 | Comparison and sign and parity reads allocate nothing and agree with an independent oracle. | Test |
+| FR-396-AC-7 | The bounded and internal arithmetic entries agree on admitted sums, products and exact quotients. | Test |
+| FR-396-AC-8 | Randomized decimal operands around limb and multiplication split boundaries agree with an independent oracle. | Test |
+| FR-396-AC-9 | Subtraction and absolute value agree with an independent oracle, including at the inline edges. | Test |
+| FR-396-AC-10 | Power agrees with an independent oracle. Trivial bases precede host exponent-width conversion, and an over-bound result is refused before construction. | Test |
+| FR-396-AC-11 | Floor quotient and remainder agree with an independent oracle for all sign combinations and both exact and inexact division. | Test |
 
 ## Dependencies
 
-- [FR-390](./FR-390-fallible-integer-copy-and-decimal-output.md) owns the fallible copy and decimal output that share the limb representation.
-- IR FR-038 owns the budget, its read-storage locus and the consuming call sites.
+FR-418 defines value bounds and physical failures. FR-421 defines cancellation.

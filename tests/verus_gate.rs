@@ -217,7 +217,7 @@ fn copy_source_tree(source: &Path, copy: &Path) -> std::io::Result<()> {
 #[ignore = "requires installed Verus in the bounded maintainer job"]
 fn verus_rejects_invalid_public_decimal_equality() {
     const SETTLEMENT: &str =
-        "crate::scalar_funding::finish_bounded_outcome(crate::scalar_funding::finish(decision))";
+        "crate::operation_result::finish_bounded_outcome(crate::operation_result::finish(decision))";
     let production = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     for (name, module, function, source_file, original, replacement) in [
         (
@@ -226,7 +226,7 @@ fn verus_rejects_invalid_public_decimal_equality() {
             "planned_equality",
             "equality.rs",
             SETTLEMENT,
-            "match crate::scalar_funding::finish_bounded_outcome(crate::scalar_funding::finish(decision)) {
+            "match crate::operation_result::finish_bounded_outcome(crate::operation_result::finish(decision)) {
                 Outcome::Completed(equal) => Outcome::Completed(!equal),
                 Outcome::Stopped(stop) => Outcome::Stopped(stop),
             }",
@@ -245,7 +245,7 @@ fn verus_rejects_invalid_public_decimal_equality() {
         (
             "retained-scale",
             "decimal",
-            "numerically_equal_funded",
+            "numerically_equal_with_traversal",
             "decimal.rs",
             "if self.normalized.scale != other.normalized.scale",
             "if self.representation.scale != other.representation.scale",

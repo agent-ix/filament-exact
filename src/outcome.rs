@@ -425,13 +425,13 @@ impl InexactTarget {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, Stop> {
-        let copy = crate::value_funding::bounded(bounds, storage, |funding| {
-            crate::scalar_funding::split((|| {
+        let copy = crate::value_traversal::bounded(bounds, storage, |traversal| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
                 for endpoint in [interval.lower(), interval.upper()] {
                     bounds.check(crate::LimitKind::IntegerBits, endpoint.magnitude_bits())?;
                 }
-                Ok(interval.copy_funded(funding)?)
+                Ok(interval.copy_with_traversal(traversal)?)
             })())
         })?;
         crate::StorageBox::admitted(copy, bounds, storage).map(Self::Integer)

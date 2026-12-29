@@ -86,10 +86,6 @@ fn modulo_is_euclidean_after_every_division_profile() {
                 &b,
                 &IntegerDomain::Mathematical,
                 &mut Bounds::new(limits(), filament_exact::Cancel::new()),
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30,
-                ),
             )
             .completed()
             .unwrap();
@@ -98,11 +94,7 @@ fn modulo_is_euclidean_after_every_division_profile() {
                     &a,
                     &b,
                     &IntegerDomain::Mathematical,
-                    &mut Bounds::new(limits(), filament_exact::Cancel::new()),
-                    &filament_exact::StorageBudget::new(
-                        filament_exact::StorageClass::Workspace,
-                        1 << 30
-                    )
+                    &mut Bounds::new(limits(), filament_exact::Cancel::new())
                 )
                 .completed(),
                 Some(Integer::from(expected))

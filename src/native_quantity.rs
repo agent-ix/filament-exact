@@ -19,7 +19,7 @@
 //! let ty = CarriedQuantityType::new(
 //!     UnitId::Declared(key),
 //!     QuantityCarrier::Integer {
-//!         domain: IntegerInterval::construct(Integer::from(0_i64), Integer::from(100_i64), &bounds, &storage).unwrap(),
+//!         domain: IntegerInterval::construct(Integer::from(0_i64), Integer::from(100_i64), &bounds).unwrap(),
 //!         rounding: RoundingMode::Exact,
 //!     },
 //! );
@@ -55,7 +55,7 @@
 //! # use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass, ValueLimits};
 //! # let bounds = Bounds::new(ValueLimits { integer_bits:128, decimal_digits:40, scale_expansion:40, text_input_bytes:128, text_scalars:128, normalized_scalars:128, unit_edges:128, value_occurrences:128 }, Cancel::new());
 //! # let storage = StorageBudget::new(StorageClass::Workspace, 4096);
-//! let rational = Rational::from_parts(&Integer::one(), &Integer::one(), &bounds, &storage).unwrap();
+//! let rational = Rational::from_parts(&Integer::one(), &Integer::one(), &bounds).unwrap();
 //! let _ = NativeQuantity::from_bindings(&rational, QuantityBindings::Int(1));
 //! ```
 
@@ -227,14 +227,12 @@ impl NativeQuantity {
         &self,
         ty: &CarriedQuantityType,
         bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
     ) -> Result<Quantity, crate::Stop> {
         ty.unit().admit_bounds(bounds)?;
         let magnitude = Rational::from_parts(
             &Integer::from(self.numerator),
             &Integer::from(self.denominator),
             bounds,
-            storage,
         )?;
         Ok(Quantity::new(magnitude, ty.unit().clone()))
     }

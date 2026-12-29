@@ -28,12 +28,12 @@
 
 use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::integer::Integer;
+use crate::operation_result::Failure;
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop};
-use crate::scalar_funding::Failure;
 use crate::value::{FieldValue, Value};
 #[cfg(any(test, kani))]
-use crate::value_funding::permitting;
-use crate::value_funding::{Funding, Worklist};
+use crate::value_traversal::permitting;
+use crate::value_traversal::{Traversal, Worklist};
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use ix_trace_rs::implements;
@@ -49,21 +49,150 @@ pub mod kani_equality;
 fn integer_equal<E>(
     left: &Integer,
     right: &Integer,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<bool, crate::OperationError<E>> {
-    Ok(left.compare_funded(right, funding)?.is_eq())
+    Ok(left.compare_with_traversal(right, traversal)?.is_eq())
 }
 
 fn retained_text_equal<E>(
     left: &str,
     right: &str,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<bool, crate::OperationError<E>> {
-    Ok(funding.bytes(left.as_bytes(), right.as_bytes())?.is_eq())
+    Ok(traversal.bytes(left.as_bytes(), right.as_bytes())?.is_eq())
 }
 
 fn uuid_equal(left: &crate::Uuid, right: &crate::Uuid) -> bool {
     left == right
+}
+
+fn admit_borrowed_operand<E>(
+    value: &Value,
+    bounds: &Bounds,
+    traversal: &mut Traversal<'_, E>,
+) -> Result<(), Failure<E>> {
+    let (bytes, source, normalized) = match value {
+        Value::Text(text) => {
+            let source = text.payload().as_str();
+            let normalized = text
+                .text_type()
+                .profile()
+                .normalization()
+                .map(|_| text.retained());
+            (source.len(), Some(source), normalized)
+        }
+        Value::String(text) => (text.len(), Some(text.as_str()), None),
+        Value::Bytes(bytes) => (bytes.len(), None, None),
+        Value::JsonObject(json) => (json.canonical_text().len(), None, None),
+        Value::ClockReference(reference) => (reference.text().len(), None, None),
+        _ => return Ok(()),
+    };
+    bounds.check(LimitKind::TextInputBytes, crate::length_amount(bytes))?;
+    for (kind, text) in [
+        (LimitKind::TextScalars, source),
+        (LimitKind::NormalizedScalars, normalized),
+    ] {
+        if let Some(text) = text {
+            let mut count = 0;
+            for (index, _) in text.chars().enumerate() {
+                traversal.checkpoint(index)?;
+                count += 1;
+            }
+            bounds.check(kind, count)?;
+        }
+    }
+    Ok(())
+}
+
+/// Compare borrowed leaf payloads. An enclosing traversal already checked the
+/// operand measures, so only a root comparison supplies bounds here.
+#[implements("FR-418-AC-1", "FR-418-AC-9", "FR-418-AC-22")]
+fn borrowed_leaf_equality<E>(
+    left: &Value,
+    right: &Value,
+    bounds: Option<&Bounds>,
+    traversal: &mut Traversal<'_, E>,
+) -> Result<Option<bool>, Failure<E>> {
+    let admit = |traversal: &mut Traversal<'_, E>| -> Result<(), Failure<E>> {
+        if let Some(bounds) = bounds {
+            bounds.check(LimitKind::ValueOccurrences, 1)?;
+            admit_borrowed_operand(left, bounds, traversal)?;
+            admit_borrowed_operand(right, bounds, traversal)?;
+        }
+        Ok(())
+    };
+    let equal = match (left, right) {
+        (Value::Text(left), Value::Text(right)) => {
+            admit(traversal)?;
+            if left.text_type().profile() != right.text_type().profile() {
+                return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                    Refusal::CheckedInvariant {
+                        cause: CheckedInvariantCause::ValueKindMismatch,
+                    },
+                ))
+                .into());
+            }
+            retained_text_equal(left.retained(), right.retained(), traversal)?
+        }
+        (Value::String(left), Value::String(right)) => {
+            admit(traversal)?;
+            retained_text_equal(left.as_str(), right.as_str(), traversal)?
+        }
+        (Value::Bytes(left), Value::Bytes(right)) => {
+            admit(traversal)?;
+            traversal.bytes(left, right)?.is_eq()
+        }
+        (Value::JsonObject(left), Value::JsonObject(right)) => {
+            admit(traversal)?;
+            retained_text_equal(left.canonical_text(), right.canonical_text(), traversal)?
+        }
+        (Value::ClockReference(left), Value::ClockReference(right)) => {
+            admit(traversal)?;
+            retained_text_equal(left.text(), right.text(), traversal)?
+        }
+        (Value::Enum(left), Value::Enum(right)) => {
+            admit(traversal)?;
+            // The variant identity determines equality independently of rank.
+            left.variant()
+                .equal_with_traversal(right.variant(), traversal)?
+        }
+        (Value::Reference(left), Value::Reference(right)) => {
+            admit(traversal)?;
+            if !left
+                .universe()
+                .compare_with_traversal(right.universe(), traversal)?
+                .is_eq()
+            {
+                let copy_universe =
+                    |universe: &crate::UniverseId, traversal: &mut Traversal<'_, E>| {
+                        if bounds.is_some() {
+                            Ok(universe.clone())
+                        } else {
+                            universe.copy_with_traversal(traversal)
+                        }
+                    };
+                return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                    Refusal::ForeignReference {
+                        required: copy_universe(left.universe(), traversal)?,
+                        supplied: copy_universe(right.universe(), traversal)?,
+                    },
+                ))
+                .into());
+            }
+            left.compare_with_traversal(right, traversal)?.is_eq()
+        }
+        (Value::Population(_), Value::Population(_)) => {
+            admit(traversal)?;
+            return Err(
+                Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
+                    cause: CheckedInvariantCause::PopulationPair,
+                }))
+                .into(),
+            );
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(equal))
 }
 
 #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-9")]
@@ -78,14 +207,14 @@ fn uuid_equal(left: &crate::Uuid, right: &crate::Uuid) -> bool {
 fn decimal_pair_equality<E>(
     left: &Value,
     right: &Value,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Option<bool>, Failure<E>> {
     let (Some(left), Some(right)) = (left.as_decimal(), right.as_decimal()) else {
         return Ok(None);
     };
-    match left.numerically_equal_funded(right, funding) {
+    match left.numerically_equal_with_traversal(right, traversal) {
         Ok(equal) => Ok(Some(equal)),
-        Err(error) => Err(Failure::Funding(error)),
+        Err(error) => Err(Failure::Access(error)),
     }
 }
 
@@ -114,14 +243,14 @@ spec fn settles_decimal_decision(
     match decision {
         Ok(equal) => result == Outcome::Completed(equal),
         Err(Failure::Semantic(stop)) => result == Outcome::Stopped(stop),
-        Err(Failure::Funding(error)) => result matches Outcome::Stopped(stop)
-            && crate::scalar_funding::funding_stop_projection(error) == Ok(stop),
+        Err(Failure::Access(error)) => result matches Outcome::Stopped(stop)
+            && crate::operation_result::access_stop_projection(error) == Ok(stop),
     }
 }
 
 } // verus!
 
-/// Evaluate the exact equality relation with admitted operand and traversal storage.
+/// Evaluate exact equality with admitted operands and storage for owned traversal.
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures planned_equality_agrees(left, right, result)))]
 pub fn planned_equality(
     left: &Value,
@@ -130,19 +259,18 @@ pub fn planned_equality(
     storage: &crate::StorageBudget,
 ) -> Outcome<bool> {
     if let (Some(left_decimal), Some(right_decimal)) = (left.as_decimal(), right.as_decimal()) {
-        let mut funding = crate::value_funding::bounded_funding(bounds, storage);
-        let decision = planned_decimal_equality_funded(
-            left,
-            right,
+        let mut traversal = crate::value_traversal::scalar_traversal(bounds);
+        let decision = planned_decimal_equality_with_traversal(
             left_decimal,
             right_decimal,
             bounds,
-            &mut funding,
+            &mut traversal,
         );
         #[cfg(verus_keep_ghost)]
         proof_decl! { let ghost observed = decision; }
-        let outcome =
-            crate::scalar_funding::finish_bounded_outcome(crate::scalar_funding::finish(decision));
+        let outcome = crate::operation_result::finish_bounded_outcome(
+            crate::operation_result::finish(decision),
+        );
         #[cfg(verus_keep_ghost)]
         proof! { assert(settles_decimal_decision(observed, outcome)); }
         outcome
@@ -160,39 +288,118 @@ fn planned_equality_other(
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Outcome<bool> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::finish(planned_equality_funded(left, right, bounds, funding))
+    if let Some(outcome) = scalar_equality(left, right, bounds) {
+        return outcome;
+    }
+    crate::value_traversal::bounded(bounds, storage, |traversal| {
+        crate::operation_result::finish(planned_equality_with_traversal(
+            left, right, bounds, traversal,
+        ))
     })
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
-    requires left.decimal_view() == Some(*left_decimal), right.decimal_view() == Some(*right_decimal),
     ensures result matches Ok(equal) ==> left_decimal.coefficient_equality_agrees(right_decimal, equal),
         result matches Err(Failure::Semantic(stop)) ==> stop is Cancelled || stop is ValueLimit,
 ))]
-fn planned_decimal_equality_funded<E>(
-    left: &Value,
-    right: &Value,
+fn planned_decimal_equality_with_traversal<E>(
     left_decimal: &crate::Decimal,
     right_decimal: &crate::Decimal,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<bool, Failure<E>> {
-    use crate::scalar_funding::preserve_funding;
+    use crate::operation_result::preserve_access_error;
 
-    admit_operands_funded(left, right, bounds, funding)?;
-    let mut charged =
-        charge_pair_funded(left, right, LeafRelation::Ordinary, Some(bounds), funding)?;
-    preserve_funding(funding.poll())?;
-    let _root = charged.pending.pop();
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(_root == Some(Pair::Values(left, right, LeafRelation::Ordinary)));
-        assert(charged.pending.entries_view().len() == 0);
+    bounds.check(LimitKind::ValueOccurrences, 1)?;
+    let coefficients = [
+        left_decimal.representation().coefficient(),
+        right_decimal.representation().coefficient(),
+    ];
+    for coefficient in coefficients {
+        bounds.check(LimitKind::IntegerBits, coefficient.magnitude_bits())?;
     }
-    preserve_funding(funding.poll())?;
-    let equal = preserve_funding(left_decimal.numerically_equal_funded(right_decimal, funding))?;
+    for coefficient in coefficients {
+        let digits = preserve_access_error(coefficient.decimal_digits_with_traversal(traversal))?;
+        bounds.check(LimitKind::DecimalDigits, digits)?;
+    }
+    let equal = preserve_access_error(
+        left_decimal.numerically_equal_with_traversal(right_decimal, traversal),
+    )?;
     Ok(fold_equal(true, equal))
+}
+
+/// Decide a scalar root directly. Only aggregate traversal needs a pair worklist.
+#[implements("FR-418-AC-1", "FR-418-AC-9")]
+fn scalar_equality(left: &Value, right: &Value, bounds: &Bounds) -> Option<Outcome<bool>> {
+    let mut traversal = crate::value_traversal::scalar_traversal(bounds);
+    let admitted = || bounds.check(LimitKind::ValueOccurrences, 1);
+    let result = match (left, right) {
+        (Value::Integer(left), Value::Integer(right)) => (|| {
+            admitted()?;
+            bounds.check(LimitKind::IntegerBits, left.magnitude_bits())?;
+            bounds.check(LimitKind::IntegerBits, right.magnitude_bits())?;
+            Ok(integer_equal(left, right, &mut traversal)?)
+        })(),
+        (Value::Rational(left), Value::Rational(right)) => (|| {
+            admitted()?;
+            bounds.check(LimitKind::IntegerBits, left.max_part_bits())?;
+            bounds.check(LimitKind::IntegerBits, right.max_part_bits())?;
+            Ok(left.equal_with_traversal(right, &mut traversal)?)
+        })(),
+        (Value::Quantity(left), Value::Quantity(right)) => (|| {
+            admitted()?;
+            for quantity in [left, right] {
+                let mut bits = quantity.magnitude().max_part_bits();
+                let terms = quantity.unit().compound_terms().unwrap_or_default();
+                for (index, (_, exponent)) in terms.iter().enumerate() {
+                    traversal.checkpoint(index)?;
+                    bits = bits.max(exponent.magnitude_bits());
+                }
+                bounds.check(LimitKind::IntegerBits, bits)?;
+                bounds.check(LimitKind::UnitEdges, crate::length_amount(terms.len()))?;
+            }
+            if !left
+                .unit()
+                .equal_with_traversal(right.unit(), &mut traversal)?
+            {
+                return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                    Refusal::CheckedInvariant {
+                        cause: CheckedInvariantCause::ValueKindMismatch,
+                    },
+                ))
+                .into());
+            }
+            Ok(left
+                .magnitude()
+                .equal_with_traversal(right.magnitude(), &mut traversal)?)
+        })(),
+        (Value::Float(left), Value::Float(right)) if left.width() == right.width() => (|| {
+            admitted()?;
+            bounds.check(LimitKind::IntegerBits, u64::from(left.width().bits()))?;
+            Ok(left.numeric_equal(*right))
+        })(),
+        (Value::Boolean(left), Value::Boolean(right)) => {
+            return Some(crate::evaluate_native_boolean_equality(
+                *left, *right, bounds,
+            ))
+        }
+        (Value::Uuid(left), Value::Uuid(right)) => (|| {
+            admitted()?;
+            Ok(uuid_equal(left, right))
+        })(),
+        (Value::Timestamp(left), Value::Timestamp(right)) => (|| {
+            admitted()?;
+            Ok(left == right)
+        })(),
+        _ => match borrowed_leaf_equality(left, right, Some(bounds), &mut traversal) {
+            Ok(Some(equal)) => Ok(equal),
+            Ok(None) => return None,
+            Err(failure) => Err(failure),
+        },
+    };
+    Some(crate::operation_result::finish_bounded_outcome(
+        crate::operation_result::finish(result),
+    ))
 }
 
 #[cfg(test)]
@@ -206,14 +413,14 @@ pub(crate) fn plan_equality(
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn planned_equality_funded<E>(
+fn planned_equality_with_traversal<E>(
     left: &Value,
     right: &Value,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<bool, Failure<E>> {
-    admit_operands_funded(left, right, bounds, funding)?;
-    plan_pairs_funded(left, right, LeafRelation::Ordinary, Some(bounds), funding)
+    admit_operands_with_traversal(left, right, bounds, traversal)?;
+    plan_pairs_with_traversal(left, right, LeafRelation::Ordinary, Some(bounds), traversal)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -221,25 +428,24 @@ fn planned_equality_funded<E>(
     requires left.decimal_view().is_some(), right.decimal_view().is_some(),
     ensures result is Ok ==> (
         bounds.check_projection(LimitKind::ValueOccurrences, crate::Needed::Exact(1)) == Ok(())
-        && final(funding).cancel_scope() == Some(bounds.cancel_scope_identity())
+        && final(traversal).cancel_scope() == old(traversal).cancel_scope()
     ),
         result matches Err(Failure::Semantic(stop)) ==> stop is Cancelled || stop is ValueLimit,
 ))]
-fn admit_operands_funded<E>(
+fn admit_operands_with_traversal<E>(
     left: &Value,
     right: &Value,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<(), Failure<E>> {
-    use crate::scalar_funding::preserve_funding;
+    use crate::operation_result::preserve_access_error;
 
-    bounds.observe_cancel(funding);
     if let Err(stop) = bounds.poll() {
         return Err(Failure::Semantic(stop));
     }
-    let left_occ = preserve_funding(left.occ_funded(funding))?;
-    let right_occ = preserve_funding(right.occ_funded(funding))?;
-    admit_plan_form_funded(&left_occ, &right_occ, bounds, funding)
+    let left_occ = preserve_access_error(left.occ_with_traversal(traversal))?;
+    let right_occ = preserve_access_error(right.occ_with_traversal(traversal))?;
+    admit_plan_form_with_traversal(&left_occ, &right_occ, bounds, traversal)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -247,24 +453,24 @@ fn admit_operands_funded<E>(
     requires left_occ.inline_view() == Some(1i128), right_occ.inline_view() == Some(1i128),
     ensures result is Ok ==> (
         bounds.check_projection(LimitKind::ValueOccurrences, crate::Needed::Exact(1)) == Ok(())
-        && final(funding).cancel_scope() == Some(bounds.cancel_scope_identity())
+        && final(traversal).cancel_scope() == old(traversal).cancel_scope()
     ),
         result matches Err(Failure::Semantic(stop)) ==> stop is Cancelled || stop is ValueLimit,
 ))]
-fn admit_plan_form_funded<E>(
+fn admit_plan_form_with_traversal<E>(
     left_occ: &Integer,
     right_occ: &Integer,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<(), Failure<E>> {
-    use crate::scalar_funding::preserve_funding;
+    use crate::operation_result::preserve_access_error;
 
-    let order = preserve_funding(left_occ.compare_funded(right_occ, funding))?;
+    let order = preserve_access_error(left_occ.compare_with_traversal(right_occ, traversal))?;
     let size = if order.is_lt() { right_occ } else { left_occ };
-    let size = preserve_funding(funding.copy_integer(size))?;
-    preserve_funding(funding.poll())?;
+    let size = preserve_access_error(traversal.copy_integer(size))?;
+    preserve_access_error(traversal.poll())?;
     let checks = SizeChecks::new().exact_size(LimitKind::ValueOccurrences, size);
-    Bounds::admit_funded(bounds, checks, funding)
+    Bounds::admit(bounds, checks).map_err(Failure::Semantic)
 }
 
 /// One node of the occurrence-pair tree still to be formed.
@@ -312,20 +518,20 @@ struct ChargedPair<'a> {
         } else { true }
     ),
 ))]
-fn charge_pair_funded<'a, E>(
+fn charge_pair_with_traversal<'a, E>(
     left: &'a Value,
     right: &'a Value,
     relation: LeafRelation,
     bounds: Option<&Bounds>,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<ChargedPair<'a>, Failure<E>> {
-    let (_, left_payload) = left.retained_bytes_funded(bounds, funding)?;
-    let (_, right_payload) = right.retained_bytes_funded(bounds, funding)?;
+    let (_, left_payload) = left.retained_bytes_with_traversal(bounds, traversal)?;
+    let (_, right_payload) = right.retained_bytes_with_traversal(bounds, traversal)?;
     #[cfg(verus_keep_ghost)]
     proof! { nonzero_pair_layout(); }
     let mut pending = Worklist::new();
-    crate::scalar_funding::preserve_funding(
-        funding.push_pending(&mut pending, Pair::Values(left, right, relation)),
+    crate::operation_result::preserve_access_error(
+        traversal.push_pending(&mut pending, Pair::Values(left, right, relation)),
     )?;
     Ok(ChargedPair {
         pending,
@@ -363,9 +569,10 @@ fn plan_pairs_with_relation(
     right: &Value,
     relation: LeafRelation,
 ) -> Result<bool, Refusal> {
-    permitting(|funding| {
-        match crate::scalar_funding::split(plan_pairs_funded(left, right, relation, None, funding))?
-        {
+    permitting(|traversal| {
+        match crate::operation_result::split(plan_pairs_with_traversal(
+            left, right, relation, None, traversal,
+        ))? {
             Ok(plan) => Ok(Ok(plan)),
             Err(Stop::Semantic(crate::SemanticStop::Refused(refusal))) => Ok(Err(refusal)),
             Err(_) => unreachable!("pair planning has no semantic bounds"),
@@ -374,22 +581,22 @@ fn plan_pairs_with_relation(
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-22")]
-pub(crate) fn plan_pairs_funded<E>(
+pub(crate) fn plan_pairs_with_traversal<E>(
     left: &Value,
     right: &Value,
     relation: LeafRelation,
     bounds: Option<&Bounds>,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<bool, Failure<E>> {
     let mut equal = true;
-    let mut charged = charge_pair_funded(left, right, relation, bounds, funding)?;
+    let mut charged = charge_pair_with_traversal(left, right, relation, bounds, traversal)?;
     let pending = &mut charged.pending;
     // Keep the root references available directly for the first dispatch.
-    // Its funded worklist entry still accounts for exactly the same storage
+    // Its builder worklist entry still accounts for exactly the same storage
     // and work as a descendant.
     let mut root = Some((left, right, relation));
     while !pending.is_empty() {
-        funding.poll()?;
+        traversal.poll()?;
         let Some(pair) = pending.pop() else {
             break;
         };
@@ -417,8 +624,12 @@ pub(crate) fn plan_pairs_funded<E>(
                 }
             }
         };
-        funding.poll()?;
-        if let Some(leaf) = decimal_pair_equality(left, right, funding)? {
+        traversal.poll()?;
+        if let Some(leaf) = decimal_pair_equality(left, right, traversal)? {
+            equal = fold_equal(equal, leaf);
+            continue;
+        }
+        if let Some(leaf) = borrowed_leaf_equality(left, right, None, traversal)? {
             equal = fold_equal(equal, leaf);
             continue;
         }
@@ -428,48 +639,19 @@ pub(crate) fn plan_pairs_funded<E>(
                 LeafRelation::Membership => l.bits() == r.bits(),
             },
             (Value::Boolean(l), Value::Boolean(r)) => l == r,
-            (Value::Integer(l), Value::Integer(r)) => integer_equal(l, r, funding)?,
-            (Value::Rational(l), Value::Rational(r)) => l.equal_funded(r, funding)?,
+            (Value::Integer(l), Value::Integer(r)) => integer_equal(l, r, traversal)?,
+            (Value::Rational(l), Value::Rational(r)) => l.equal_with_traversal(r, traversal)?,
             (Value::Quantity(l), Value::Quantity(r))
-                if l.unit().equal_funded(r.unit(), funding)? =>
+                if l.unit().equal_with_traversal(r.unit(), traversal)? =>
             {
-                l.magnitude().equal_funded(r.magnitude(), funding)?
+                l.magnitude()
+                    .equal_with_traversal(r.magnitude(), traversal)?
             }
-            (Value::Text(l), Value::Text(r))
-                if l.text_type().profile() == r.text_type().profile() =>
-            {
-                retained_text_equal(l.retained(), r.retained(), funding)?
-            }
-            (Value::String(l), Value::String(r)) => {
-                funding.bytes(l.as_bytes(), r.as_bytes())?.is_eq()
-            }
-            (Value::Bytes(l), Value::Bytes(r)) => funding.bytes(l, r)?.is_eq(),
-            (Value::JsonObject(l), Value::JsonObject(r)) => funding
-                .bytes(l.canonical_text().as_bytes(), r.canonical_text().as_bytes())?
-                .is_eq(),
             (Value::Uuid(l), Value::Uuid(r)) => uuid_equal(l, r),
             (Value::Timestamp(l), Value::Timestamp(r)) => l == r,
-            // Identity and equality use the `VariantId` only
-            // -- the paired rank is ignored here, exactly as it is
-            // absent from `ValueType::Enum`'s own admission-checked identity.
-            (Value::Enum(l), Value::Enum(r)) => l.variant().equal_funded(r.variant(), funding)?,
-            (Value::Reference(l), Value::Reference(r)) => {
-                if !l.universe().compare_funded(r.universe(), funding)?.is_eq() {
-                    return Err(Failure::Semantic(Stop::Semantic(
-                        crate::SemanticStop::Refused(Refusal::ForeignReference {
-                            required: l.universe().copy_funded(funding)?,
-                            supplied: r.universe().copy_funded(funding)?,
-                        }),
-                    )));
-                }
-                l.compare_funded(r, funding)?.is_eq()
-            }
-            (Value::ClockReference(l), Value::ClockReference(r)) => funding
-                .bytes(l.text().as_bytes(), r.text().as_bytes())?
-                .is_eq(),
             (Value::Option(l), Value::Option(r)) => match (l.payload(), r.payload()) {
                 (Some(l), Some(r)) => {
-                    funding.push_pending(pending, Pair::Values(l, r, relation))?;
+                    traversal.push_pending(pending, Pair::Values(l, r, relation))?;
                     continue;
                 }
                 (l, r) => l.is_some() == r.is_some(),
@@ -480,7 +662,7 @@ pub(crate) fn plan_pairs_funded<E>(
             (Value::Composite(l), Value::Composite(r))
                 if !l
                     .declaration()
-                    .compare_funded(r.declaration(), funding)?
+                    .compare_with_traversal(r.declaration(), traversal)?
                     .is_eq() =>
             {
                 false
@@ -488,16 +670,16 @@ pub(crate) fn plan_pairs_funded<E>(
             (Value::Composite(l), Value::Composite(r)) if l.slots().len() == r.slots().len() => {
                 let slots = l.slots().iter().zip(r.slots()).rev();
                 for (l, r) in slots {
-                    funding.push_pending(pending, Pair::Slots(l, r, relation))?;
+                    traversal.push_pending(pending, Pair::Slots(l, r, relation))?;
                 }
                 continue;
             }
             (Value::Union(l), Value::Union(r))
                 if l.declaration()
-                    .compare_funded(r.declaration(), funding)?
+                    .compare_with_traversal(r.declaration(), traversal)?
                     .is_eq() =>
             {
-                if !l.variant().equal_funded(r.variant(), funding)? {
+                if !l.variant().equal_with_traversal(r.variant(), traversal)? {
                     false
                 } else if l.payload().len() != r.payload().len() {
                     return Err(Failure::Semantic(Stop::Semantic(
@@ -507,7 +689,7 @@ pub(crate) fn plan_pairs_funded<E>(
                     )));
                 } else {
                     for (l, r) in l.payload().iter().zip(r.payload()).rev() {
-                        funding.push_pending(pending, Pair::Values(l, r, relation))?;
+                        traversal.push_pending(pending, Pair::Values(l, r, relation))?;
                     }
                     continue;
                 }
@@ -532,28 +714,32 @@ pub(crate) fn plan_pairs_funded<E>(
                     };
                     let ranks = l.iter().zip(r).rev();
                     for (l, r) in ranks {
-                        funding.push_pending(pending, Pair::Values(l, r, element_relation))?;
+                        traversal.push_pending(pending, Pair::Values(l, r, element_relation))?;
                     }
                     continue;
                 }
             }
             (Value::Map(l), Value::Map(r)) => {
-                if !l.map_type().equal_funded(r.map_type(), funding)?
+                if !l.map_type().equal_with_traversal(r.map_type(), traversal)?
                     || l.entries().len() != r.entries().len()
                 {
                     false
                 } else {
-                    let matches =
-                        map_entry_matches_funded(l.entries(), r.entries(), relation, funding)?;
+                    let matches = map_entry_matches_with_traversal(
+                        l.entries(),
+                        r.entries(),
+                        relation,
+                        traversal,
+                    )?;
                     if let Some(matches) = matches {
                         for (left_key, left_value, right_key, right_value) in
                             matches.iter().copied().rev()
                         {
-                            funding.push_pending(
+                            traversal.push_pending(
                                 pending,
                                 Pair::MapKeys(left_key, right_key, relation),
                             )?;
-                            funding.push_pending(
+                            traversal.push_pending(
                                 pending,
                                 Pair::Values(left_value, right_value, relation),
                             )?;
@@ -563,13 +749,6 @@ pub(crate) fn plan_pairs_funded<E>(
                         false
                     }
                 }
-            }
-            (Value::Population(_), Value::Population(_)) => {
-                return Err(Failure::Semantic(Stop::Semantic(
-                    crate::SemanticStop::Refused(Refusal::CheckedInvariant {
-                        cause: CheckedInvariantCause::PopulationPair,
-                    }),
-                )));
             }
             (
                 Value::Boolean(_)
@@ -609,12 +788,12 @@ pub(crate) fn plan_pairs_funded<E>(
 }
 
 #[implements("FR-410-AC-6", "FR-418-AC-2", "FR-418-AC-9")]
-fn map_entry_matches_funded<'a, E>(
+fn map_entry_matches_with_traversal<'a, E>(
     left: &'a [(Value, Value)],
     right: &'a [(Value, Value)],
     relation: LeafRelation,
-    funding: &mut Funding<'_, E>,
-) -> Result<Option<crate::value_funding::Worklist<MapEntryMatch<'a>>>, Failure<E>> {
+    traversal: &mut Traversal<'_, E>,
+) -> Result<Option<crate::value_traversal::Worklist<MapEntryMatch<'a>>>, Failure<E>> {
     let invariant = || {
         Failure::Semantic(Stop::Semantic(crate::SemanticStop::Refused(
             Refusal::CheckedInvariant {
@@ -622,39 +801,45 @@ fn map_entry_matches_funded<'a, E>(
             },
         )))
     };
-    let sort = |entries: &[(Value, Value)], funding: &mut Funding<'_, E>| {
-        funding.sorted_indices::<Failure<E>>(entries.len(), |l, r, funding| {
-            crate::key::compare_membership_keys_funded(&entries[l].0, &entries[r].0, funding)?
-                .ok_or_else(invariant)
+    let sort = |entries: &[(Value, Value)], traversal: &mut Traversal<'_, E>| {
+        traversal.sorted_indices::<Failure<E>>(entries.len(), |l, r, traversal| {
+            crate::key::compare_membership_keys_with_traversal(
+                &entries[l].0,
+                &entries[r].0,
+                traversal,
+            )?
+            .ok_or_else(invariant)
         })
     };
-    let left_order = sort(left, funding)?;
-    let right_order = sort(right, funding)?;
-    let mut matches = funding.worklist_with_capacity(left.len())?;
+    let left_order = sort(left, traversal)?;
+    let right_order = sort(right, traversal)?;
+    let mut matches = traversal.worklist_with_capacity(left.len())?;
     for (l, r) in left_order.iter().copied().zip(right_order.iter().copied()) {
-        funding.poll()?;
+        traversal.poll()?;
         let left_entry = &left[l];
         let right_entry = &right[r];
         let order = match (&left_entry.0, &right_entry.0, relation) {
             (Value::Float(l), Value::Float(r), LeafRelation::Ordinary)
                 if l.width() == r.width() =>
             {
-                funding.poll()?;
+                traversal.poll()?;
                 Some(if l.numeric_equal(*r) {
                     Ordering::Equal
                 } else {
                     l.total_order_key().cmp(&r.total_order_key())
                 })
             }
-            _ => {
-                crate::key::compare_membership_keys_funded(&left_entry.0, &right_entry.0, funding)?
-            }
+            _ => crate::key::compare_membership_keys_with_traversal(
+                &left_entry.0,
+                &right_entry.0,
+                traversal,
+            )?,
         }
         .ok_or_else(invariant)?;
         if order != Ordering::Equal {
             return Ok(None);
         }
-        funding.push_pending(
+        traversal.push_pending(
             &mut matches,
             (&left_entry.0, &left_entry.1, &right_entry.0, &right_entry.1),
         )?;
@@ -1473,83 +1658,97 @@ mod tests {
         assert!(plan);
     }
 
-    #[trace("FR-418-AC-2", "FR-418-AC-15", "FR-418-AC-22")]
+    #[trace(
+        "FR-397-AC-3",
+        "FR-397-AC-5",
+        "FR-418-AC-9",
+        "FR-418-AC-22",
+        "FR-421-AC-1"
+    )]
     #[test]
-    fn decimal_root_equality_keeps_payload_and_pair_leases_through_the_leaf() {
+    fn inline_scalar_equality_uses_bounds_without_workspace_or_entry_polls() {
         use crate::{
-            Cancel, CancelCause, Decimal, Needed, PhysicalStop, StorageBudget, StorageClass,
+            Cancel, CancelCause, Decimal, Rational, StorageBudget, StorageClass, Timestamp, Uuid,
         };
-        use core::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::{Arc, Mutex, OnceLock};
-
-        let left = Value::Decimal(Decimal::new(Integer::one(), 0));
-        let right = Value::Decimal(Decimal::new(Integer::from(10_i64), 1));
-        // Inline operands retain no heap payload beyond the Value itself.
-        // A first push requests the current worklist minimum of four pairs.
-        let payload = 2 * core::mem::size_of::<Value>() as u64;
-        let total = payload + 4 * core::mem::size_of::<Pair<'_>>() as u64;
-        let owner = StorageBudget::new(StorageClass::Workspace, total);
-        let live_at_poll = Arc::new(Mutex::new(Vec::new()));
-        let cancel = Cancel::observing({
-            let owner = owner.clone();
-            let live_at_poll = Arc::clone(&live_at_poll);
-            move || live_at_poll.lock().unwrap().push(owner.live())
-        });
+        let cancel = Cancel::observing(|| panic!("inline scalar equality polled"));
+        cancel.cancel(CancelCause::Requested);
         let bounds = Bounds::new(generous_limits(), cancel);
-        assert_eq!(
-            planned_equality(&left, &right, &bounds, &owner),
-            Outcome::Completed(true)
+        let no_occurrences = Bounds::new(
+            crate::ValueLimits {
+                value_occurrences: 0,
+                ..generous_limits()
+            },
+            bounds.cancel().clone(),
         );
-        assert_eq!(owner.live(), 0);
-        let trace = live_at_poll.lock().unwrap();
-        assert!(trace.contains(&(payload / 2)));
-        // Four polls in the charged push, two around the pop, one in
-        // Decimal equality, and the entry and one limb of Integer comparison
-        // all retain both payloads and the root worklist.
-        let charged = trace.iter().position(|&live| live == total).unwrap();
-        assert_eq!(&trace[charged..], &[total; 9]);
-
-        let tight = StorageBudget::new(StorageClass::Workspace, total - 1);
-        assert_eq!(
-            planned_equality(&left, &right, &generous_meter(), &tight),
-            Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {
-                class: StorageClass::Workspace,
-                bound: total - 1,
-                requested: Needed::Exact(total),
-            }))
-        );
-        assert_eq!(tight.live(), 0);
-
-        for cancel_at in [8, 9] {
-            let owner = StorageBudget::new(StorageClass::Workspace, total);
-            let handle = Arc::new(OnceLock::<Cancel>::new());
-            let cancel = Cancel::observing({
-                let owner = owner.clone();
-                let handle = Arc::downgrade(&handle);
-                let polls = AtomicUsize::new(0);
-                move || {
-                    if owner.live() == total
-                        && polls.fetch_add(1, Ordering::Relaxed) + 1 == cancel_at
-                    {
-                        handle
-                            .upgrade()
-                            .unwrap()
-                            .get()
-                            .unwrap()
-                            .cancel(CancelCause::Requested);
-                    }
-                }
-            });
-            assert!(handle.set(cancel.clone()).is_ok());
-            let bounds = Bounds::new(generous_limits(), cancel);
+        let owner = StorageBudget::new(StorageClass::Workspace, 0);
+        let one = Integer::one();
+        let two = Integer::from(2_i64);
+        let rational = |n| Value::Rational(Rational::new(n, two.clone()).unwrap());
+        let quantity = |n| {
+            Value::Quantity(crate::Quantity::new(
+                Rational::from_integer(n),
+                crate::UnitId::declared(crate::NodeKey::fixture(2)),
+            ))
+        };
+        let uuid =
+            Value::Uuid(Uuid::from_canonical_text("00112233-4455-6677-8899-aabbccddeeff").unwrap());
+        let different_uuid =
+            Value::Uuid(Uuid::from_canonical_text("00112233-4455-6677-8899-aabbccddee00").unwrap());
+        let timestamp = Value::Timestamp(Timestamp::from_canonical_text_fixture("-1").unwrap());
+        let different_timestamp =
+            Value::Timestamp(Timestamp::from_canonical_text_fixture("0").unwrap());
+        for (left, right, expected) in [
+            (Value::Boolean(true), Value::Boolean(false), false),
+            (
+                Value::Integer(one.clone()),
+                Value::Integer(two.clone()),
+                false,
+            ),
+            (rational(one.clone()), rational(one.clone()), true),
+            (quantity(one.clone()), quantity(one.clone()), true),
+            (uuid.clone(), uuid.clone(), true),
+            (uuid, different_uuid, false),
+            (timestamp.clone(), timestamp.clone(), true),
+            (timestamp, different_timestamp, false),
+            (
+                Value::Decimal(Decimal::new(one, 0)),
+                Value::Decimal(Decimal::new(Integer::from(10_i64), 1)),
+                true,
+            ),
+        ] {
             assert_eq!(
                 planned_equality(&left, &right, &bounds, &owner),
-                Outcome::Stopped(Stop::Cancelled {
-                    cause: CancelCause::Requested
+                Outcome::Completed(expected)
+            );
+            assert_eq!(
+                planned_equality(&left, &right, &no_occurrences, &owner),
+                Outcome::Stopped(Stop::ValueLimit {
+                    limit: LimitKind::ValueOccurrences,
+                    bound: 0,
+                    needed: crate::Needed::Exact(1),
                 })
             );
-            assert_eq!(owner.live(), 0);
         }
+        let tight = Bounds::new(
+            crate::ValueLimits {
+                integer_bits: 1,
+                ..generous_limits()
+            },
+            bounds.cancel().clone(),
+        );
+        assert_eq!(
+            planned_equality(
+                &Value::Integer(two.clone()),
+                &Value::Integer(two),
+                &tight,
+                &owner
+            ),
+            Outcome::Stopped(Stop::ValueLimit {
+                limit: LimitKind::IntegerBits,
+                bound: 1,
+                needed: crate::Needed::Exact(2),
+            })
+        );
     }
 
     /// Structural equality uses IEEE numeric equality at float leaves: NaN is
@@ -1662,12 +1861,13 @@ mod tests {
         let decomposed = Value::String("e\u{301}".to_owned().into());
         let equal_copy = Value::String("e\u{301}".to_owned().into());
         let compare = |left: &Value, right: &Value| {
-            let mut meter = generous_meter();
+            let cancel = crate::Cancel::observing(|| panic!("short text equality polled"));
+            cancel.cancel(crate::CancelCause::Requested);
             planned_equality(
                 left,
                 right,
-                &mut meter,
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+                &Bounds::new(generous_limits(), cancel),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 0),
             )
             .completed()
             .expect("same native String type compares")
@@ -1803,12 +2003,13 @@ mod tests {
         let empty = json("{}");
         let empty_copy = json("{}");
         let compare = |left: &Value, right: &Value| {
-            let mut meter = generous_meter();
+            let cancel = crate::Cancel::observing(|| panic!("short JSON equality polled"));
+            cancel.cancel(crate::CancelCause::Requested);
             planned_equality(
                 left,
                 right,
-                &mut meter,
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+                &Bounds::new(generous_limits(), cancel),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 0),
             )
             .completed()
             .expect("admitted same-kind values compare")
@@ -2106,12 +2307,45 @@ mod tests {
         let Err(refusal) = plan_pairs(&left, &right) else {
             panic!("expected ForeignReference");
         };
+        let expected = Refusal::ForeignReference {
+            required: left_universe,
+            supplied: right_universe,
+        };
+        assert_eq!(refusal, expected);
+        let cancel = crate::Cancel::observing(|| panic!("short reference equality polled"));
+        cancel.cancel(crate::CancelCause::Requested);
+        let bounds = Bounds::new(generous_limits(), cancel);
+        let workspace = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
         assert_eq!(
-            refusal,
-            Refusal::ForeignReference {
-                required: left_universe,
-                supplied: right_universe,
-            }
+            planned_equality(&left, &left, &bounds, &workspace),
+            Outcome::Completed(true),
+        );
+        assert_eq!(
+            planned_equality(&left, &right, &bounds, &workspace),
+            Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(expected))),
+        );
+    }
+
+    #[test]
+    #[trace("FR-418-AC-22")]
+    fn enum_root_equality_compares_variants_without_workspace_or_entry_polls() {
+        use crate::value::EnumMember;
+
+        let first = crate::VariantId::fixture(1);
+        let left = Value::Enum(EnumMember::new(first.clone(), 0));
+        let same_variant = Value::Enum(EnumMember::new(first, 1));
+        let different_variant = Value::Enum(EnumMember::new(crate::VariantId::fixture(2), 0));
+        let cancel = crate::Cancel::observing(|| panic!("short enum equality polled"));
+        cancel.cancel(crate::CancelCause::Requested);
+        let bounds = Bounds::new(generous_limits(), cancel);
+        let workspace = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        assert_eq!(
+            planned_equality(&left, &same_variant, &bounds, &workspace),
+            Outcome::Completed(true),
+        );
+        assert_eq!(
+            planned_equality(&left, &different_variant, &bounds, &workspace),
+            Outcome::Completed(false),
         );
     }
 }

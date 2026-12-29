@@ -8,7 +8,7 @@ impl Integer {
     fn inline_order<E>(
         &self,
         other: &Self,
-        _: &mut crate::value_funding::Funding<'_, E>,
+        _: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         Ok(self.native().unwrap().cmp(&other.native().unwrap()))
     }
@@ -31,8 +31,8 @@ pub(crate) fn meter() -> Bounds {
 }
 pub(crate) fn unexpected_limbs(
     _: usize,
-    _: &mut (impl crate::reservation::Reservation + ?Sized),
-) -> Result<crate::integer::reserved::LimbBlock, crate::IntegerReserveError> {
+    _: Option<&crate::Cancel>,
+) -> Result<crate::integer::limbs::LimbBlock, crate::IntegerError> {
     panic!("unexpected limb allocation")
 }
 
@@ -90,21 +90,12 @@ fn arithmetic(
 ) {
     let target = bounds();
     let interval = ManuallyDrop::new(target.map(IntegerInterval::from_native_interval));
-    let public = evaluate_integer_arithmetic(
-        kind,
-        interval.as_ref(),
-        &mut meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
-    );
+    let public = evaluate_integer_arithmetic(kind, interval.as_ref(), &mut meter());
     let plan = NativeIntegerPlan::new(op, target).unwrap();
     let admitted = plan.admit(args).unwrap().into_non_division().unwrap();
     check(
         public,
-        evaluate_native_integer_non_division(
-            admitted,
-            &mut meter(),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        ),
+        evaluate_native_integer_non_division(admitted, &mut meter()),
         target,
     );
 }
@@ -121,8 +112,8 @@ fn operand() -> (ManuallyDrop<Integer>, NativeInteger, NativeIntegerInterval) {
 macro_rules! bridge {
     ($name:ident, $body:block $(, $path:path, $replacement:ident)?) => {
         #[kani::proof]
-        #[kani::stub(crate::integer::Integer::compare_funded, crate::integer::Integer::inline_order)]
-        #[kani::stub(crate::integer::reserved::limb_block, unexpected_limbs)]
+        #[kani::stub(crate::integer::Integer::compare_with_traversal, crate::integer::Integer::inline_order)]
+        #[kani::stub(crate::integer::limbs::limb_block, unexpected_limbs)]
         #[kani::stub(crate::integer::Integer::clone_large, unexpected_large_copy)]
         $(#[kani::stub($path, $replacement)])?
         fn $name() $body
@@ -168,7 +159,6 @@ bridge!(ordering, {
         op,
         OrderedOperands::Integers(&a, &b),
         &mut meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
     ));
     let native = ManuallyDrop::new(evaluate_native_integer_ordering(op, x, y, &mut meter()));
     assert!(matches!((&*public,&*native),(Outcome::Completed(l), Outcome::Completed(r)) if l == r));
@@ -185,7 +175,9 @@ fn inline_compare() {
     let b: i128 = kani::any();
     let left = ManuallyDrop::new(inline(a));
     let right = ManuallyDrop::new(inline(b));
-    let order = crate::value_funding::permitting(|funding| left.compare_funded(&right, funding));
+    let order = crate::value_traversal::permitting(|traversal| {
+        left.compare_with_traversal(&right, traversal)
+    });
     assert!(order == a.cmp(&b));
     kani::cover!(a == i128::MIN && b == i128::MAX);
     kani::cover!(a == b);
@@ -247,7 +239,6 @@ bridge!(multiply, {
         IntegerArithmetic::Multiply(&a, &b),
         interval.as_ref(),
         &mut meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
         product,
     );
     let native = crate::native_integer::evaluate_native_integer_multiply_i64_with(
@@ -255,7 +246,6 @@ bridge!(multiply, {
         y,
         target,
         &mut meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         product,
     );
     let call = FIRST.get().unwrap();
@@ -309,33 +299,17 @@ fn division(member: Option<DivisionMember>) {
             &b,
             &domain,
             &mut meter(),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         ),
         None => modulo(
             &a,
             &b,
             &domain,
             &mut meter(),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         ),
     });
     let native = ManuallyDrop::new(match member {
-        Some(m) => evaluate_native_integer_division(
-            profile,
-            m,
-            x,
-            y,
-            target,
-            &mut meter(),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        ),
-        None => evaluate_native_integer_modulo(
-            x,
-            y,
-            target,
-            &mut meter(),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        ),
+        Some(m) => evaluate_native_integer_division(profile, m, x, y, target, &mut meter()),
+        None => evaluate_native_integer_modulo(x, y, target, &mut meter()),
     });
     if y.value() == 0 {
         assert!(FIRST.get().is_none());
@@ -400,17 +374,17 @@ fn division(member: Option<DivisionMember>) {
 fn unexpected_limb_comparison(
     _: &[u32],
     _: &[u32],
-    _: &mut (impl crate::reservation::Reservation + ?Sized),
-) -> Result<core::cmp::Ordering, crate::IntegerReserveError> {
+    _: Option<&crate::Cancel>,
+) -> Result<core::cmp::Ordering, crate::IntegerError> {
     panic!("unexpected limb arithmetic")
 }
 
 macro_rules! division_bridge {
     ($name:ident, $body:block) => {
         #[kani::proof]
-        #[kani::stub(crate::integer::Integer::compare_funded, crate::integer::Integer::inline_order)]
-        #[kani::stub(crate::integer::reserved::limb_block, unexpected_limbs)]
-        #[kani::stub(crate::integer::reserved::compare_magnitudes_reserved, unexpected_limb_comparison)]
+        #[kani::stub(crate::integer::Integer::compare_with_traversal, crate::integer::Integer::inline_order)]
+        #[kani::stub(crate::integer::limbs::limb_block, unexpected_limbs)]
+        #[kani::stub(crate::integer::limbs::compare_magnitudes_limbs, unexpected_limb_comparison)]
         #[kani::stub(crate::integer::Integer::clone_large, unexpected_large_copy)]
         #[kani::stub(crate::native_integer::__fsl_truncating_pair, pair)]
         fn $name() $body
@@ -435,7 +409,7 @@ fn scalar_equality(left: Value, right: Value, native: Outcome<bool>) -> bool {
 
 #[kani::proof]
 #[kani::stub(
-    crate::integer::Integer::compare_funded,
+    crate::integer::Integer::compare_with_traversal,
     crate::integer::Integer::inline_order
 )]
 fn integer_equality() {

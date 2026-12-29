@@ -68,7 +68,7 @@ impl fmt::Debug for JsonObject {
 impl JsonObject {
     /// Retain text written by the internal canonical JSON encoder.
     #[cfg(feature = "json-object")]
-    pub(crate) fn from_canonical_output(output: funded::LeasedString) -> Self {
+    pub(crate) fn from_canonical_output(output: builder::LeasedString) -> Self {
         Self(output.text, output.lease)
     }
 
@@ -78,15 +78,15 @@ impl JsonObject {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
                 bounds.check(
                     crate::LimitKind::TextInputBytes,
                     crate::length_amount(self.canonical_text().len()),
                 )?;
                 bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
-                Ok(self.copy_funded(context)?)
+                Ok(self.copy_with_traversal(context)?)
             })())
         })
     }
@@ -95,7 +95,7 @@ impl JsonObject {
 impl JsonObject {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        crate::value_traversal::permitting(|traversal| self.copy_with_traversal(traversal))
     }
 }
 
@@ -107,12 +107,12 @@ impl Clone for JsonObject {
 }
 impl JsonObject {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub(crate) fn copy_funded<E>(
+    pub(crate) fn copy_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        let lease = funding.workspace(self.0.len(), 1)?;
-        crate::identity_copy::copy_text_controlled(&self.0, funding, crate::ValueRetention::Kept)
+        let lease = traversal.workspace(self.0.len(), 1)?;
+        crate::identity_copy::copy_text_controlled(&self.0, traversal, crate::ValueRetention::Kept)
             .map(|text| Self(text, lease))
     }
 
@@ -129,15 +129,15 @@ impl JsonObject {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |funding| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |traversal| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
                 bounds.check(
                     crate::LimitKind::TextInputBytes,
                     crate::length_amount(text.len()),
                 )?;
                 bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
-                let result = funded::construct(text, funding)?;
+                let result = builder::construct(text, traversal)?;
                 result
                     .map(|output| Self(output.text, output.lease))
                     .map_err(|error| {
@@ -168,11 +168,11 @@ impl JsonObject {
         storage: &crate::StorageBudget,
         mut receive: impl FnMut(JsonEvent<'a>) -> Result<(), crate::Stop>,
     ) -> Result<(), crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |funding| {
-            crate::scalar_funding::split(funded::walk(
+        crate::value_traversal::bounded(bounds, storage, |traversal| {
+            crate::operation_result::split(builder::walk(
                 self.canonical_text(),
                 bounds,
-                funding,
+                traversal,
                 &mut receive,
             ))
         })
@@ -186,10 +186,10 @@ impl JsonObject {
     }
 }
 
+#[cfg(feature = "json-object")]
+pub(crate) mod builder;
 #[cfg(all(test, feature = "json-object"))]
 mod cursor_tests;
-#[cfg(feature = "json-object")]
-pub(crate) mod funded;
 #[cfg(all(test, feature = "json-object"))]
 mod legacy_oracle;
 

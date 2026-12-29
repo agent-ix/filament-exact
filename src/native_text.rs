@@ -29,7 +29,7 @@ mod normal_form;
 mod normalize;
 
 pub(crate) use normalize::normalize_text;
-pub(crate) use normalize::{normalize_funded, NormalizeFailure};
+pub(crate) use normalize::{normalize_with_traversal, NormalizeFailure};
 pub use normalize::{unwind_bound, NormalizeRefusal, NormalizedSize};
 
 /// The capacity C of a [`NativeText`] in bytes, for the payload and for the

@@ -34,14 +34,12 @@ fn multiply(
         NativeInteger::new(i128::from(right)),
         Some(interval),
         bounds,
-        storage,
     )
     .unwrap();
     let general = evaluate_integer_arithmetic(
         IntegerArithmetic::Multiply(&Integer::from(left), &Integer::from(right)),
         Some(&interval.to_integer_interval()),
         bounds,
-        storage,
     );
     let general = match general {
         Outcome::Completed(value) => {
@@ -89,25 +87,11 @@ fn signed_i64_product_checks_both_exact_endpoints_and_refusal_storage() {
         }
         assert_eq!(storage.live(), 0);
     }
-
-    let storage = StorageBudget::new(StorageClass::Workspace, 0);
-    let interval = NativeIntegerInterval::new(i128::MIN, 8).unwrap();
-    for outcome in multiply(3, 3, interval, &bounds, &storage) {
-        assert!(matches!(
-            outcome,
-            Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {
-                class: StorageClass::Workspace,
-                bound: 0,
-                requested: Needed::Exact(needed),
-            })) if needed > 0
-        ));
-    }
-    assert_eq!(storage.live(), 0);
 }
 
 #[test]
 #[trace("FR-397-AC-9", "FR-418-AC-9")]
-fn signed_i64_product_keeps_capacity_size_and_cancellation_precedence() {
+fn signed_i64_product_keeps_capacity_and_size_refusal() {
     let interval = NativeIntegerInterval::new(10, i128::MAX).unwrap();
     let storage = StorageBudget::new(StorageClass::Workspace, 0);
     for outcome in multiply(3, 3, interval, &bounds(3), &storage) {
@@ -124,20 +108,19 @@ fn signed_i64_product_keeps_capacity_size_and_cancellation_precedence() {
     let cancelled = bounds(128);
     cancelled.cancel().cancel(CancelCause::Requested);
     for outcome in multiply(3, 3, interval, &cancelled, &storage) {
-        assert_eq!(
+        assert!(matches!(
             outcome,
-            Outcome::Stopped(Stop::Cancelled {
-                cause: CancelCause::Requested
-            })
-        );
+            Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(
+                crate::Refusal::IntegerOutOfDomain { .. }
+            )))
+        ));
     }
     assert!(matches!(
         evaluate_native_integer_multiply_i64(
             NativeInteger::new(i128::from(i64::MIN)),
             NativeInteger::new(-1),
             Some(interval),
-            &cancelled,
-            &storage,
+            &cancelled
         ),
         Err(NativeIntegerAdmissionError::CapacityExceeded {
             operation: NativeIntegerOperationKind::Multiply,

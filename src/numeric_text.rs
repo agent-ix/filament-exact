@@ -171,8 +171,7 @@ fn convert_decimal(text: &str, target: &DecimalType, ctx: &Scope<'_>) -> Result<
     }
     let decimal = spelling.checked_decimal(ctx)?;
     let (bounds, storage) = (ctx.bounds, ctx.storage);
-    let result =
-        evaluate_decimal(DecimalOperation::Round(&decimal), target, bounds, storage).into_stop()?;
+    let result = evaluate_decimal(DecimalOperation::Round(&decimal), target, bounds).into_stop()?;
     if decimal.representation().scale() <= target.max_scale() {
         return Ok((Value::Decimal(decimal), None));
     }
@@ -196,26 +195,13 @@ fn convert_float(text: &str, target: &FloatType, ctx: &Scope<'_>) -> Result<Conv
         ParsedFloat::Extreme { overflow, negative } => {
             let (bounds, storage) = (ctx.bounds, ctx.storage);
             let magnitude = if overflow {
-                rational(
-                    &Integer::power_of_ten(400, bounds, storage)?,
-                    &Integer::one(),
-                    ctx,
-                )?
+                rational(&Integer::power_of_ten(400, bounds)?, &Integer::one(), ctx)?
             } else {
-                rational(
-                    &Integer::one(),
-                    &Integer::power_of_ten(500, bounds, storage)?,
-                    ctx,
-                )?
+                rational(&Integer::one(), &Integer::power_of_ten(500, bounds)?, ctx)?
             };
             let value = if negative {
-                evaluate_rational_arithmetic(
-                    RationalArithmetic::Negate(&magnitude),
-                    None,
-                    bounds,
-                    storage,
-                )
-                .into_stop()?
+                evaluate_rational_arithmetic(RationalArithmetic::Negate(&magnitude), None, bounds)
+                    .into_stop()?
             } else {
                 magnitude
             };
@@ -233,14 +219,7 @@ fn round_float(
     if negative_zero {
         return Ok((Value::Float(negative_zero_value(target.width())), None));
     }
-    let result = exact_to_ieee(
-        value,
-        target.width(),
-        target.rounding(),
-        ctx.bounds,
-        ctx.storage,
-    )
-    .into_stop()?;
+    let result = exact_to_ieee(value, target.width(), target.rounding(), ctx.bounds).into_stop()?;
     let loss =
         (result.flags() != IeeeFlags::EMPTY).then_some(NumericTextLoss::IeeeFlags(result.flags()));
     Ok((Value::Float(result.value()), loss))
@@ -248,18 +227,13 @@ fn round_float(
 
 /// The rational `numerator / denominator`, reduced.
 fn rational(numerator: &Integer, denominator: &Integer, ctx: &Scope<'_>) -> Result<Rational, Stop> {
-    Rational::from_parts(numerator, denominator, ctx.bounds, ctx.storage)
+    Rational::from_parts(numerator, denominator, ctx.bounds)
 }
 
 /// The product of two integers under the context's limits.
 fn multiply(left: &Integer, right: &Integer, ctx: &Scope<'_>) -> Result<Integer, Stop> {
-    evaluate_integer_arithmetic(
-        IntegerArithmetic::Multiply(left, right),
-        None,
-        ctx.bounds,
-        ctx.storage,
-    )
-    .into_stop()
+    evaluate_integer_arithmetic(IntegerArithmetic::Multiply(left, right), None, ctx.bounds)
+        .into_stop()
 }
 
 /// The unread suffix and scalar position in the original retained spelling.
@@ -365,7 +339,7 @@ fn parse_integer(text: &str, ctx: &Scope<'_>) -> Result<Integer, Stop> {
     let negative = scanner.take('-');
     scanner.natural(negative)?;
     scanner.end()?;
-    Integer::parse_canonical(text, ctx.bounds, ctx.storage)
+    Integer::parse_canonical(text, ctx.bounds)
 }
 
 /// The original spans of a valid decimal significand.
@@ -410,7 +384,7 @@ impl DecimalText<'_> {
         }
         spelling.push_str(whole);
         spelling.push_str(fraction);
-        let coefficient = Integer::parse_canonical(&spelling, ctx.bounds, ctx.storage)?;
+        let coefficient = Integer::parse_canonical(&spelling, ctx.bounds)?;
         let scale = u32::try_from(self.fraction.len()).map_err(|_| {
             Stop::Physical(PhysicalStop::Capacity {
                 requested: Needed::Exact(length_amount(self.fraction.len())),
@@ -421,7 +395,7 @@ impl DecimalText<'_> {
 
     fn checked_decimal(&self, ctx: &Scope<'_>) -> Result<Decimal, Stop> {
         let (coefficient, scale, _) = self.checked_parts(ctx)?;
-        Decimal::from_coefficient(coefficient, scale, ctx.bounds, ctx.storage)
+        Decimal::from_coefficient(coefficient, scale, ctx.bounds)
     }
 }
 
@@ -443,14 +417,14 @@ fn parse_rational(text: &str, unit_name: Option<&str>, ctx: &Scope<'_>) -> Resul
     }
     scanner.end()?;
     if let Some(denominator) = denominator {
-        let numerator = Integer::parse_canonical(numerator, ctx.bounds, ctx.storage)?;
-        let denominator = Integer::parse_canonical(denominator, ctx.bounds, ctx.storage)?;
+        let numerator = Integer::parse_canonical(numerator, ctx.bounds)?;
+        let denominator = Integer::parse_canonical(denominator, ctx.bounds)?;
         rational(&numerator, &denominator, ctx)
     } else {
         spelling
             .checked_decimal(ctx)?
             .representation()
-            .to_rational(ctx.bounds, ctx.storage)
+            .to_rational(ctx.bounds)
     }
 }
 
@@ -492,8 +466,7 @@ fn parse_float(text: &str, ctx: &Scope<'_>) -> Result<ParsedFloat, Stop> {
 
     let (bounds, storage) = (ctx.bounds, ctx.storage);
     let Some((exponent_negative, exponent)) = exponent else {
-        let value =
-            crate::DecimalRepresentation::new(coefficient, scale).to_rational(bounds, storage)?;
+        let value = crate::DecimalRepresentation::new(coefficient, scale).to_rational(bounds)?;
         return Ok(ParsedFloat::Finite(value, false));
     };
     let Some(exponent) = exponent else {
@@ -520,7 +493,7 @@ fn parse_float(text: &str, ctx: &Scope<'_>) -> Result<ParsedFloat, Stop> {
         bound: bounds.limits().scale_expansion,
         needed: Needed::Unrepresentable,
     })?;
-    let power = Integer::power_of_ten(places, bounds, storage)?;
+    let power = Integer::power_of_ten(places, bounds)?;
     let value = if shift >= 0 {
         let scaled = multiply(&coefficient, &power, ctx)?;
         rational(&scaled, &Integer::one(), ctx)?
@@ -657,7 +630,7 @@ mod tests {
     fn complete_integer_outside_the_checked_domain_is_refused() {
         let (bounds, storage) = resources(64);
         let target = ValueType::Int(
-            IntegerInterval::construct(0_i64.into(), 9_i64.into(), &bounds, &storage).unwrap(),
+            IntegerInterval::construct(0_i64.into(), 9_i64.into(), &bounds).unwrap(),
         );
         let source = Value::string("10", &bounds, &storage).unwrap();
         assert!(matches!(

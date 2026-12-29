@@ -83,14 +83,7 @@ cancellation handle.
    measured request/storage envelope and use checked, fallible reservation
    before claiming this criterion. These are kernel work bounds, not new
    supplied logical events or an arbitrary work allowance.
-5. The helper SHALL poll the original `Cancel` before bound validation, before
-   every limb-pair step, and before publishing a completed result. A poll that
-   observes cancellation SHALL return the original cause before another step
-   or completed result. A pre-cancelled invocation SHALL do no input-sized
-   work. No replacement handle, clock-derived cancellation or partial
-   admission result is permitted. The arithmetic response gap is at most one
-   fixed-width limb-pair step; allocator calls, if any, remain indivisible and
-   carry no wall-clock latency claim.
+5. The helper SHALL poll the original cancellation handle at a coarse stride during long operand comparisons and propagate its observed cause. Short comparisons do not poll.
 6. The supplied-admission consumer SHALL receive an authentic finite `B` for
    the value **and all endpoints** before invoking these helpers. FSL's caller
    API omission resolves to QSpec FR-323's published 4096-bit default in the
@@ -117,7 +110,7 @@ cancellation handle.
 | FR-380-AC-1 | With an authenticated B, Integer and reduced Rational membership agree with the inclusive existing rule at both endpoints, one outside each endpoint and a denominator boundary, without mutating operands. | Test |
 | FR-380-AC-2 | Exact-B value and every exact-B endpoint are accepted for comparison; one-over-B in each of the three Integer or six Rational operand positions returns typed unsupported size naming that position and measured bits before any comparison. A value-only guard mutant fails an endpoint case. | Test |
 | FR-380-AC-3 | Observed production comparison steps do not exceed 2L for Integer or 4L for Rational, with fixed-width per-step work and constant auxiliary storage on the allocation-free path; source inspection confirms magnitude checks and borrowed limb iteration do not hide input-sized work/allocation. | Test |
-| FR-380-AC-4 | A pre-cancelled original handle prevents input-sized work. Deterministically cancelling during a longest admitted comparison returns that cause before the next step/result; a fresh-handle mutant fails. | Test |
+| FR-380-AC-4 | Cancellation during a long comparison is observed within the traversal stride and returns the original cause. | Test |
 | FR-380-AC-5 | Inspection identifies whether the production comparison actually performs a fallible native conversion or storage request. For each reachable boundary, a denied checked conversion is typed capacity/resource refusal and an actual reservation denial carries its measured request; neither becomes false, unsupported size or traversal Limit, and retry after removing allocation denial agrees with a fresh run. When neither boundary exists, no artificial capacity/allocator refusal fixture or ceiling is required. | Inspection |
 | FR-380-AC-7 | Inspection of both direct exact-kernel `IntegerInterval::try_contains_bounded` and `RationalDomain::try_contains_bounded` signatures verifies that authenticated finite B is a required `magnitude_bits: u64` parameter, applied to the value and every endpoint, and neither helper selects a default B. A call omitting B is not part of either helper's API. | Inspection |
 

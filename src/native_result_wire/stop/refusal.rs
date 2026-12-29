@@ -362,12 +362,7 @@ impl IntervalWire {
     fn read(self, wire: Resources<'_>) -> Result<IntegerInterval> {
         let lower = wire.read_integer(&self.lower)?;
         let upper = wire.read_integer(&self.upper)?;
-        Ok(IntegerInterval::construct(
-            lower,
-            upper,
-            wire.bounds,
-            wire.storage,
-        )?)
+        Ok(IntegerInterval::construct(lower, upper, wire.bounds)?)
     }
 }
 
@@ -401,7 +396,6 @@ impl DecimalWire {
             u64::from(self.max_scale),
             mode,
             wire.bounds,
-            wire.storage,
         )?
         .map_err(|_| Invalid)
     }
@@ -427,7 +421,6 @@ impl RationalDomainWire {
             self.numerator.read(wire)?,
             self.denominator.read(wire)?,
             wire.bounds,
-            wire.storage,
         )?)
     }
 }
@@ -453,7 +446,7 @@ impl RationalWire {
         if denominator.is_negative() || denominator.is_zero() {
             return Err(Invalid);
         }
-        let rational = Rational::from_parts(&numerator, &denominator, wire.bounds, wire.storage)?;
+        let rational = Rational::from_parts(&numerator, &denominator, wire.bounds)?;
         if rational.numerator() != &numerator || rational.denominator() != &denominator {
             return Err(Invalid);
         }
@@ -538,7 +531,9 @@ impl UnitWire {
                     if exponent.is_zero() || decoded.last().is_some_and(|(last, _)| last >= &node) {
                         return Err(Invalid);
                     }
-                    wire.fund(|funding| Ok(funding.push_pending(&mut decoded, (node, exponent))?))?;
+                    wire.with_owner(|traversal| {
+                        Ok(traversal.push_pending(&mut decoded, (node, exponent))?)
+                    })?;
                 }
                 Ok(UnitId::from_wire_terms(decoded, wire.bounds, wire.storage)?)
             }

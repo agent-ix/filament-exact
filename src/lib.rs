@@ -155,17 +155,17 @@ mod numeric;
 mod numeric_membership;
 mod numeric_text;
 mod numeric_type_equality;
+mod operation_result;
 mod outcome;
 mod quantity;
 mod rational;
 mod reference;
 mod reservation;
-mod scalar_funding;
 mod stop_record;
 mod storage;
 mod text;
 mod value;
-mod value_funding;
+mod value_traversal;
 #[cfg(verus_keep_ghost)]
 mod verus_kernel_model;
 #[cfg(verus_keep_ghost)]
@@ -213,9 +213,8 @@ pub use ieee::{
 };
 pub use integer::{
     BoundedInteger, DecimalText, EmptyInterval, Integer, IntegerCopyError, IntegerCopyFootprint,
-    IntegerDecimalBudgetError, IntegerDecimalError, IntegerDomain, IntegerInterval,
-    IntegerParseError, IntegerReserveError, NonCanonicalInteger, NonZeroInteger, OutOfDomain,
-    ZeroDivisor,
+    IntegerDecimalError, IntegerDomain, IntegerError, IntegerInterval, IntegerParseError,
+    NonCanonicalInteger, NonZeroInteger, OutOfDomain, ZeroDivisor,
 };
 #[cfg(feature = "json-object")]
 pub use json_object::JsonEvent;
@@ -281,7 +280,7 @@ pub use quantity::{
     CarriedQuantityType, Quantity, QuantityArithmetic, QuantityCarrier, QuantityResultInterval,
 };
 pub use rational::{
-    NonPositiveDenominatorBound, Rational, RationalDomain, RationalReserveError, ZeroDenominator,
+    NonPositiveDenominatorBound, Rational, RationalDomain, RationalError, ZeroDenominator,
 };
 pub use reference::ObjectReference;
 pub(crate) use reservation::{Reservation, ReservationDenied};
@@ -309,7 +308,7 @@ pub use value::{
     FieldValue, NativeBytes, NativeString, OptionValue, Presence, Timestamp, UnionMember,
     UnionValue, Uuid, Value, ValueType,
 };
-pub(crate) use value_funding::{OperationError, ValueRetention};
+pub(crate) use value_traversal::{OperationError, ValueRetention};
 
 #[cfg(test)]
 mod bounded_tests;

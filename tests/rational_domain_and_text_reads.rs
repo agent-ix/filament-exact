@@ -95,14 +95,12 @@ fn domain_over(
     let big = bounds(64, 64);
     let roomy = storage(ROOMY);
     let interval = |lower: i64, upper: i64| {
-        IntegerInterval::construct(Integer::from(lower), Integer::from(upper), &big, &roomy)
-            .unwrap()
+        IntegerInterval::construct(Integer::from(lower), Integer::from(upper), &big).unwrap()
     };
     RationalDomain::construct(
         interval(numerator_lower, numerator_upper),
         interval(denominator_lower, denominator_upper),
         &big,
-        &roomy,
     )
     .unwrap()
 }
@@ -115,32 +113,13 @@ fn integer_bits_stop(bound: u64, needed: u64) -> Stop {
     }
 }
 
-/// The smallest storage bound under which `operation` completes, found by
-/// search, so the test pins the exact-fit and one-byte-under behaviour.
-fn smallest_storage<T>(operation: impl Fn(&StorageBudget) -> Result<T, Stop>) -> u64 {
-    (0..=ROOMY)
-        .find(|bytes| operation(&storage(*bytes)).is_ok())
-        .expect("completes under a roomy budget")
-}
-
 #[test]
 #[trace("FR-418-AC-27")]
 fn negated_admits_exact_fit_and_refuses_one_over() {
     let source = domain(-200, 7);
-    let result = source
-        .negated(&bounds(8, 64), &storage(ROOMY))
-        .expect("200 fits eight bits");
+    let result = source.negated(&bounds(8, 64)).expect("200 fits eight bits");
     assert_eq!(result.numerator(), domain(-7, 200).numerator());
-    assert_eq!(
-        source.negated(&bounds(7, 64), &storage(ROOMY)),
-        Err(integer_bits_stop(7, 8))
-    );
-    let fit = smallest_storage(|budget| source.negated(&bounds(8, 64), budget));
-    assert!(fit > 0);
-    assert!(matches!(
-        source.negated(&bounds(8, 64), &storage(fit - 1)),
-        Err(Stop::Physical(_))
-    ));
+    assert_eq!(source.negated(&bounds(7, 64)), Err(integer_bits_stop(7, 8)));
 }
 
 #[test]
@@ -148,49 +127,21 @@ fn negated_admits_exact_fit_and_refuses_one_over() {
 fn result_of_admits_the_exact_product_width_and_refuses_one_over() {
     let operand = domain(1, 200);
     let product = operand
-        .result_of(
-            ArithmeticOperator::Multiply,
-            &operand,
-            &bounds(16, 64),
-            &storage(ROOMY),
-        )
+        .result_of(ArithmeticOperator::Multiply, &operand, &bounds(16, 64))
         .expect("40000 fits sixteen bits");
     assert_eq!(
         product.numerator(),
         &IntegerInterval::construct(
             Integer::from(1_i64),
             Integer::from(40_000_i64),
-            &bounds(64, 64),
-            &storage(ROOMY)
+            &bounds(64, 64)
         )
         .unwrap()
     );
     assert_eq!(
-        operand.result_of(
-            ArithmeticOperator::Multiply,
-            &operand,
-            &bounds(15, 64),
-            &storage(ROOMY)
-        ),
+        operand.result_of(ArithmeticOperator::Multiply, &operand, &bounds(15, 64)),
         Err(integer_bits_stop(15, 16))
     );
-    let fit = smallest_storage(|budget| {
-        operand.result_of(
-            ArithmeticOperator::Multiply,
-            &operand,
-            &bounds(16, 64),
-            budget,
-        )
-    });
-    assert!(matches!(
-        operand.result_of(
-            ArithmeticOperator::Multiply,
-            &operand,
-            &bounds(16, 64),
-            &storage(fit - 1)
-        ),
-        Err(Stop::Physical(_))
-    ));
 }
 
 #[test]
@@ -198,16 +149,10 @@ fn result_of_admits_the_exact_product_width_and_refuses_one_over() {
 fn contains_domain_answers_and_admits_endpoints() {
     let outer = domain(-200, 200);
     let inner = domain(-5, 7);
+    assert_eq!(outer.contains_domain(&inner, &bounds(8, 64)), Ok(true));
+    assert_eq!(inner.contains_domain(&outer, &bounds(8, 64)), Ok(false));
     assert_eq!(
-        outer.contains_domain(&inner, &bounds(8, 64), &storage(ROOMY)),
-        Ok(true)
-    );
-    assert_eq!(
-        inner.contains_domain(&outer, &bounds(8, 64), &storage(ROOMY)),
-        Ok(false)
-    );
-    assert_eq!(
-        outer.contains_domain(&inner, &bounds(7, 64), &storage(ROOMY)),
+        outer.contains_domain(&inner, &bounds(7, 64)),
         Err(integer_bits_stop(7, 8))
     );
 }
@@ -224,11 +169,11 @@ fn assert_fits_exactly(
 ) {
     let [nl, nu, dl, du] = expected;
     assert_eq!(
-        left.result_of(operator, right, &bounds(fit_bits, 64), &storage(ROOMY)),
+        left.result_of(operator, right, &bounds(fit_bits, 64)),
         Ok(domain_over(nl, nu, dl, du))
     );
     assert_eq!(
-        left.result_of(operator, right, &bounds(fit_bits - 1, 64), &storage(ROOMY)),
+        left.result_of(operator, right, &bounds(fit_bits - 1, 64)),
         Err(integer_bits_stop(fit_bits - 1, refused_needs))
     );
 }
@@ -322,15 +267,12 @@ fn text_length_counts_per_profile_and_admits_the_exact_byte_bound() {
     let text = "h\u{e9}llo";
     assert_eq!(text.len(), 6);
     assert_eq!(
-        TextProfile::UnicodeScalars.length(text, &bounds(64, 6), &storage(ROOMY)),
+        TextProfile::UnicodeScalars.length(text, &bounds(64, 6)),
         Ok(5)
     );
+    assert_eq!(TextProfile::BinaryUtf8.length(text, &bounds(64, 6)), Ok(6));
     assert_eq!(
-        TextProfile::BinaryUtf8.length(text, &bounds(64, 6), &storage(ROOMY)),
-        Ok(6)
-    );
-    assert_eq!(
-        TextProfile::UnicodeScalars.length(text, &bounds(64, 5), &storage(ROOMY)),
+        TextProfile::UnicodeScalars.length(text, &bounds(64, 5)),
         Err(Stop::ValueLimit {
             limit: LimitKind::TextInputBytes,
             bound: 5,
@@ -351,19 +293,11 @@ fn normalizing_length_is_bounded_by_normalized_scalars_not_input_bytes() {
     let scalars = u64::try_from(retained.chars().count()).unwrap();
     assert!(retained.len() > 3 && scalars > 1);
     assert_eq!(
-        TextProfile::Nfkd.length(
-            retained,
-            &bounds_with_normalized(64, 3, scalars),
-            &storage(ROOMY)
-        ),
+        TextProfile::Nfkd.length(retained, &bounds_with_normalized(64, 3, scalars)),
         Ok(scalars)
     );
     assert_eq!(
-        TextProfile::Nfkd.length(
-            retained,
-            &bounds_with_normalized(64, 3, scalars - 1),
-            &storage(ROOMY)
-        ),
+        TextProfile::Nfkd.length(retained, &bounds_with_normalized(64, 3, scalars - 1)),
         Err(Stop::ValueLimit {
             limit: LimitKind::NormalizedScalars,
             bound: scalars - 1,
@@ -375,9 +309,7 @@ fn normalizing_length_is_bounded_by_normalized_scalars_not_input_bytes() {
 #[test]
 #[trace("FR-418-AC-29")]
 fn decimal_normalized_borrows_the_trailing_zero_free_pair() {
-    let decimal =
-        Decimal::from_coefficient(Integer::from(1500_i64), 2, &bounds(64, 64), &storage(ROOMY))
-            .unwrap();
+    let decimal = Decimal::from_coefficient(Integer::from(1500_i64), 2, &bounds(64, 64)).unwrap();
     assert_eq!(decimal.representation().scale(), 2);
     assert_eq!(decimal.normalized().scale(), 0);
     assert_eq!(decimal.normalized().coefficient(), &Integer::from(15_i64));

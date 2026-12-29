@@ -17,7 +17,7 @@ use crate::{
     LimitKind, NodeKey, RoundingMode, Stop, StorageBudget,
 };
 
-use crate::{json_object::funded, value_funding::Funding};
+use crate::{json_object::builder, value_traversal::Traversal};
 
 #[macro_use]
 mod codec;
@@ -109,15 +109,17 @@ struct Resources<'a> {
 }
 
 impl Resources<'_> {
-    fn fund<T>(
+    fn with_owner<T>(
         self,
-        run: impl FnOnce(&mut Funding<'_, Infallible>) -> codec::Result<T>,
+        run: impl FnOnce(&mut Traversal<'_, Infallible>) -> codec::Result<T>,
     ) -> Result<T> {
-        crate::value_funding::bounded(self.bounds, self.storage, |funding| match run(funding) {
-            Ok(value) => Ok(Ok(Ok(value))),
-            Err(Fault::Invalid) => Ok(Ok(Err(NativeResultWireError::Invalid))),
-            Err(Fault::Funding(stop)) => Err(stop),
-            Err(Fault::Stopped(stop)) => Ok(Err(stop)),
+        crate::value_traversal::bounded(self.bounds, self.storage, |traversal| {
+            match run(traversal) {
+                Ok(value) => Ok(Ok(Ok(value))),
+                Err(Fault::Invalid) => Ok(Ok(Err(NativeResultWireError::Invalid))),
+                Err(Fault::Access(error)) => Err(error),
+                Err(Fault::Stopped(stop)) => Ok(Err(stop)),
+            }
         })?
     }
 
@@ -129,10 +131,10 @@ impl Resources<'_> {
         self.bounds.poll()?;
         self.bounds.check(LimitKind::ValueOccurrences, 1)?;
         let detail = make_detail()?;
-        let text = self.fund(|funding| {
+        let text = self.with_owner(|traversal| {
             let mut output = Output {
                 text: Text::new(),
-                funding,
+                traversal,
                 bounds: self.bounds,
             };
             output.raw("[")?;
@@ -153,8 +155,8 @@ impl Resources<'_> {
             return Err(NativeResultWireError::Invalid);
         }
         drop(canonical);
-        self.fund(|funding| {
-            let mut input = Input::new(text, funding);
+        self.with_owner(|traversal| {
+            let mut input = Input::new(text, traversal);
             expect(&mut input, b'[')?;
             if &*input.string()? != VERSION {
                 return Err(Fault::Invalid);
@@ -190,9 +192,9 @@ impl Resources<'_> {
             LimitKind::TextInputBytes,
             crate::length_amount(original.len()),
         )?;
-        self.fund(|funding| {
+        self.with_owner(|traversal| {
             let mut text = Text::new();
-            funded::append(&mut text, original, funding)?;
+            builder::append(&mut text, original, traversal)?;
             Ok(text)
         })
     }
@@ -201,7 +203,7 @@ impl Resources<'_> {
         let mut list = List::new();
         for item in items {
             let item = item?;
-            self.fund(|funding| Ok(funding.push_pending(&mut list, item)?))?;
+            self.with_owner(|traversal| Ok(traversal.push_pending(&mut list, item)?))?;
         }
         Ok(list)
     }
@@ -212,7 +214,7 @@ impl Resources<'_> {
     }
 
     fn read_integer(self, text: &str) -> Result<Integer> {
-        Integer::parse_canonical(text, self.bounds, self.storage).map_err(|stop| match stop {
+        Integer::parse_canonical(text, self.bounds).map_err(|stop| match stop {
             Stop::Semantic(crate::SemanticStop::IntegerSpelling) => NativeResultWireError::Invalid,
             stop => NativeResultWireError::Stopped(stop),
         })
@@ -328,7 +330,6 @@ pub fn decode_decimal_loss(
         DecimalRepresentation::new(coefficient, leaf.scale),
         mode,
         bounds,
-        storage,
     )?
     .ok_or(NativeResultWireError::Invalid)
 }

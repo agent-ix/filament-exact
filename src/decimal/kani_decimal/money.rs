@@ -20,12 +20,7 @@ fn arithmetic(operation: DecimalOperation<'_>, expected: i64) {
         max_scale: 2,
         rounding: RoundingMode::Exact,
     };
-    let actual = ManuallyDrop::new(evaluate_decimal(
-        operation,
-        &target,
-        &mut meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
-    ));
+    let actual = ManuallyDrop::new(evaluate_decimal(operation, &target, &mut meter()));
     match &*actual {
         Outcome::Completed(result) => {
             assert!(admit);
@@ -56,14 +51,14 @@ macro_rules! dispatch {
     ($name:ident, $body:block) => {
         #[kani::proof]
         #[kani::stub(crate::decimal::place_rounded, super::unexpected_rounding)]
-        #[kani::stub(crate::integer::reserved::compare_magnitudes_reserved, unexpected_large_comparison)]
-        #[kani::stub(crate::integer::reserved::limb_block, super::unexpected_limbs)]
+        #[kani::stub(crate::integer::limbs::compare_magnitudes_limbs, unexpected_large_comparison)]
+        #[kani::stub(crate::integer::limbs::limb_block, super::unexpected_limbs)]
         #[kani::stub(crate::integer::Integer::clone_large, super::unexpected_large_copy)]
-        #[kani::stub(crate::decimal::DecimalType::contains_funded, super::unexpected_interval)]
-        #[kani::stub(crate::decimal::reduce_scale_funded, super::unexpected_reduction)]
+        #[kani::stub(crate::decimal::DecimalType::contains_with_traversal, super::unexpected_interval)]
+        #[kani::stub(crate::decimal::reduce_scale_with_traversal, super::unexpected_reduction)]
         #[kani::stub(
-            crate::value_funding::Funding::power,
-            crate::value_funding::Funding::unexpected_power
+            crate::value_traversal::Traversal::power,
+            crate::value_traversal::Traversal::unexpected_power
         )]
         fn $name() $body
     };
@@ -88,7 +83,7 @@ dispatch!(negate, {
 
 #[kani::proof]
 #[kani::stub(
-    crate::decimal_membership::compare_shifted_funded,
+    crate::decimal_membership::compare_shifted_with_traversal,
     super::unexpected_alignment
 )]
 fn compare() {
@@ -99,7 +94,6 @@ fn compare() {
         crate::OrderingOperator::Less,
         crate::OrderedOperands::Decimals(&a, &b),
         &mut meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
     ));
     assert!(matches!(&*actual, Outcome::Completed(value) if *value == less));
     kani::cover!(less);
@@ -110,10 +104,10 @@ fn compare() {
 // production constructor independently of arithmetic and range admission.
 #[kani::proof]
 #[kani::stub(
-    crate::integer::reserved::compare_magnitudes_reserved,
+    crate::integer::limbs::compare_magnitudes_limbs,
     unexpected_large_comparison
 )]
-#[kani::stub(crate::integer::reserved::limb_block, super::unexpected_limbs)]
+#[kani::stub(crate::integer::limbs::limb_block, super::unexpected_limbs)]
 #[kani::stub(crate::integer::Integer::clone_large, super::unexpected_large_copy)]
 fn normalize_two() {
     // Exactly [-2^64, 2^64 - 1], including both extremes of the
@@ -150,7 +144,7 @@ fn normalize_two() {
 fn unexpected_large_comparison(
     _: &[u32],
     _: &[u32],
-    _: &mut (impl crate::reservation::Reservation + ?Sized),
-) -> Result<Ordering, crate::IntegerReserveError> {
+    _: Option<&crate::Cancel>,
+) -> Result<Ordering, crate::IntegerError> {
     panic!("unexpected limb comparison")
 }

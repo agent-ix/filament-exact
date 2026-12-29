@@ -14,7 +14,7 @@ use crate::identity_copy::{
     array_bytes, copy_text_controlled, retype, CopyControl, IdentityCopyError, LegacyCopy,
 };
 use crate::identity_render::{Plain, Render, RenderSink};
-use crate::integer::{Integer, IntegerDecimalBudget, IntegerReserveError};
+use crate::integer::{Integer, IntegerDecimalBudget, IntegerError};
 use crate::node::NodeKey;
 
 /// The original declaration key retained by model intake.
@@ -26,16 +26,16 @@ pub struct OriginalDeclarationKey {
 
 impl OriginalDeclarationKey {
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
-    pub(crate) fn compare_funded<E>(
+    pub(crate) fn compare_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
-        let order = funding.bytes(self.package.as_bytes(), other.package.as_bytes())?;
+        let order = traversal.bytes(self.package.as_bytes(), other.package.as_bytes())?;
         if order.is_ne() {
             return Ok(order);
         }
-        funding.bytes(self.node.as_bytes(), other.node.as_bytes())
+        traversal.bytes(self.node.as_bytes(), other.node.as_bytes())
     }
 }
 
@@ -55,8 +55,8 @@ impl OriginalDeclarationKey {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 Ok(Self {
                     package: retain_identity_text(package, bounds, context)?,
                     node: retain_identity_text(node, bounds, context)?,
@@ -67,13 +67,13 @@ impl OriginalDeclarationKey {
 
     #[cfg(feature = "json-object")]
     pub(crate) fn from_wire_parts(
-        package: crate::json_object::funded::LeasedString,
-        node: crate::json_object::funded::LeasedString,
+        package: crate::json_object::builder::LeasedString,
+        node: crate::json_object::builder::LeasedString,
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 Ok(Self {
                     package: retain_wire_text(package, bounds, context)?,
                     node: retain_wire_text(node, bounds, context)?,
@@ -108,8 +108,8 @@ impl OriginalDeclarationKey {
 pub(crate) fn retain_identity_text<E>(
     text: String,
     bounds: &crate::Bounds,
-    context: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<crate::StorageBox<String>, crate::scalar_funding::Failure<E>> {
+    context: &mut crate::value_traversal::Traversal<'_, E>,
+) -> Result<crate::StorageBox<String>, crate::operation_result::Failure<E>> {
     bounds.poll()?;
     bounds.check(
         crate::LimitKind::TextInputBytes,
@@ -121,10 +121,10 @@ pub(crate) fn retain_identity_text<E>(
 
 #[cfg(feature = "json-object")]
 fn retain_wire_text<E>(
-    text: crate::json_object::funded::LeasedString,
+    text: crate::json_object::builder::LeasedString,
     bounds: &crate::Bounds,
-    context: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<crate::StorageBox<String>, crate::scalar_funding::Failure<E>> {
+    context: &mut crate::value_traversal::Traversal<'_, E>,
+) -> Result<crate::StorageBox<String>, crate::operation_result::Failure<E>> {
     bounds.poll()?;
     bounds.check(
         crate::LimitKind::TextInputBytes,
@@ -160,7 +160,7 @@ fn admit_chain_level(
     bounds: &crate::Bounds,
     storage: &crate::StorageBudget,
 ) -> Result<(), crate::Stop> {
-    crate::value_funding::bounded(bounds, storage, |context| {
+    crate::value_traversal::bounded(bounds, storage, |context| {
         context.poll()?;
         if chain.len() < chain.capacity() {
             return Ok(Ok(()));
@@ -237,8 +237,8 @@ impl EffectiveId {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
                 bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
                 let lease = context.workspace(
@@ -270,7 +270,7 @@ impl EffectiveId {
     ) -> Result<crate::IdentityText, crate::Stop> {
         crate::identity_render::render_bounded(&DebugId(self), bounds, storage)
     }
-    // The one original Debug core; the funded route runs it over a sink.
+    // The one original Debug core; the builder route runs it over a sink.
     fn render_debug<S: RenderSink>(&self, sink: &mut S) -> fmt::Result {
         sink.write_str("EffectiveId([")?;
         for (index, part) in self.chain.iter().enumerate() {
@@ -291,8 +291,8 @@ impl EffectiveId {
 fn checked_copy_identity_text<E>(
     text: &str,
     bounds: &crate::Bounds,
-    context: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<crate::StorageBox<String>, crate::scalar_funding::Failure<E>> {
+    context: &mut crate::value_traversal::Traversal<'_, E>,
+) -> Result<crate::StorageBox<String>, crate::operation_result::Failure<E>> {
     bounds.poll()?;
     bounds.check(
         crate::LimitKind::TextInputBytes,
@@ -343,21 +343,20 @@ impl EffectiveId {
     /// native-storage policy, preserving the native order and typed refusal.
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
-    pub(crate) fn compare_funded<E>(
+    pub(crate) fn compare_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         // Recursive owner identity reaches the null owner first: depth wins
         // before the root-to-leaf original declaration components.
-        funding.poll()?;
         let order = self.chain.len().cmp(&other.chain.len());
         if order.is_ne() {
             return Ok(order);
         }
-        for (left, right) in self.chain.iter().zip(&other.chain) {
-            funding.poll()?;
-            let order = left.compare_funded(right, funding)?;
+        for (index, (left, right)) in self.chain.iter().zip(&other.chain).enumerate() {
+            traversal.checkpoint(index)?;
+            let order = left.compare_with_traversal(right, traversal)?;
             if order.is_ne() {
                 return Ok(order);
             }
@@ -394,8 +393,8 @@ impl EffectiveId {
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
         let prefix = owner.map_or(&[][..], |owner| owner.owner_chain());
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 let length =
                     prefix
                         .len()
@@ -499,8 +498,8 @@ impl EffectiveId {
             return Ok(None);
         }
         let prefix = &self.chain[..self.chain.len() - 1];
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 let lease = context
                     .workspace(prefix.len(), core::mem::size_of::<OriginalDeclarationKey>())?;
                 let mut chain = context.vector(crate::ValueRetention::Kept, prefix.len())?;
@@ -648,22 +647,22 @@ pub struct UniverseId(crate::StorageBox<NodeKey>);
 
 impl UniverseId {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
-    pub(crate) fn copy_funded<E>(
+    pub(crate) fn copy_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         let root = self.root_type().clone();
-        funding.boxed(root).map(Self)
+        traversal.boxed(root).map(Self)
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
-    pub(crate) fn compare_funded<E>(
+    pub(crate) fn compare_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
-        self.0.compare_funded(&other.0, funding)
+        self.0.compare_with_traversal(&other.0, traversal)
     }
 }
 
@@ -674,8 +673,8 @@ impl UniverseId {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split(context.boxed(root_type).map(Self).map_err(Into::into))
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split(context.boxed(root_type).map(Self).map_err(Into::into))
         })
     }
 
@@ -735,25 +734,26 @@ impl UnitId {
     /// Compare borrowed unit identities through the original caller policy.
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
-    pub(crate) fn compare_funded<E>(
+    pub(crate) fn compare_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         use core::cmp::Ordering;
-        funding.poll()?;
         match (self, other) {
-            (Self::Declared(left), Self::Declared(right)) => left.compare_funded(right, funding),
+            (Self::Declared(left), Self::Declared(right)) => {
+                left.compare_with_traversal(right, traversal)
+            }
             (Self::Declared(_), Self::Compound(_)) => Ok(Ordering::Less),
             (Self::Compound(_), Self::Declared(_)) => Ok(Ordering::Greater),
             (Self::Compound(left), Self::Compound(right)) => {
-                for ((a, x), (b, y)) in left.iter().zip(right.iter()) {
-                    funding.poll()?;
-                    let order = a.compare_funded(b, funding)?;
+                for (index, ((a, x), (b, y))) in left.iter().zip(right.iter()).enumerate() {
+                    traversal.checkpoint(index)?;
+                    let order = a.compare_with_traversal(b, traversal)?;
                     if order.is_ne() {
                         return Ok(order);
                     }
-                    let order = x.compare_funded(y, funding)?;
+                    let order = x.compare_with_traversal(y, traversal)?;
                     if order.is_ne() {
                         return Ok(order);
                     }
@@ -763,12 +763,12 @@ impl UnitId {
         }
     }
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
-    pub(crate) fn equal_funded<E>(
+    pub(crate) fn equal_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        self.compare_funded(other, funding)
+        self.compare_with_traversal(other, traversal)
             .map(core::cmp::Ordering::is_eq)
     }
 }
@@ -801,14 +801,15 @@ impl UnitId {
     }
 
     pub(crate) fn admit_bounds(&self, bounds: &crate::Bounds) -> Result<(), crate::Stop> {
-        bounds.poll()?;
         if let Self::Compound(terms) = self {
             bounds.check(
                 crate::LimitKind::UnitEdges,
                 crate::length_amount(terms.len()),
             )?;
-            for (_, exponent) in terms.iter() {
-                bounds.poll()?;
+            for (index, (_, exponent)) in terms.iter().enumerate() {
+                if index != 0 && index % 256 == 0 {
+                    bounds.poll()?;
+                }
                 bounds.check(crate::LimitKind::IntegerBits, exponent.magnitude_bits())?;
             }
         }
@@ -827,7 +828,7 @@ impl UnitId {
 
     #[cfg(feature = "json-object")]
     pub(crate) fn from_wire_terms(
-        terms: crate::value_funding::Worklist<(NodeKey, Integer)>,
+        terms: crate::value_traversal::Worklist<(NodeKey, Integer)>,
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
@@ -841,8 +842,8 @@ impl UnitId {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
                 bounds.check(
                     crate::LimitKind::UnitEdges,
@@ -868,41 +869,41 @@ impl UnitId {
     pub(crate) fn try_clone_with_budget(
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
-    ) -> Result<Self, IntegerReserveError> {
+    ) -> Result<Self, IntegerError> {
         match self {
             Self::Declared(node) => {
-                budget.poll().map_err(|_| IntegerReserveError::Denied)?;
+                budget.poll().map_err(|_| IntegerError::Denied)?;
                 Ok(Self::Declared(node.clone()))
             }
             Self::Compound(terms) => {
-                budget.poll().map_err(|_| IntegerReserveError::Denied)?;
+                budget.poll().map_err(|_| IntegerError::Denied)?;
                 let requested = terms
                     .len()
                     .saturating_mul(core::mem::size_of::<(NodeKey, Integer)>());
                 if requested == usize::MAX {
-                    return Err(IntegerReserveError::Allocation { requested });
+                    return Err(IntegerError::Allocation { requested });
                 }
                 budget
                     .initialize_payload(crate::ValueRetention::Kept, requested)
-                    .map_err(|_| IntegerReserveError::Denied)?;
+                    .map_err(|_| IntegerError::Denied)?;
                 let mut lease = budget
                     .reserve_block(requested)
-                    .map_err(|_| IntegerReserveError::Denied)?;
+                    .map_err(|_| IntegerError::Denied)?;
                 let mut copied = Vec::new();
                 copied
                     .try_reserve_exact(terms.len())
-                    .map_err(|_| IntegerReserveError::Allocation { requested })?;
+                    .map_err(|_| IntegerError::Allocation { requested })?;
                 for (node, exponent) in terms.iter() {
-                    budget.poll().map_err(|_| IntegerReserveError::Denied)?;
+                    budget.poll().map_err(|_| IntegerError::Denied)?;
                     copied.push((node.clone(), exponent.try_clone_with_budget(budget)?));
                 }
                 let metadata = crate::StorageBox::<Vec<(NodeKey, Integer)>>::allocation_bytes()
-                    .map_err(|_| IntegerReserveError::Allocation {
+                    .map_err(|_| IntegerError::Allocation {
                         requested: usize::MAX,
                     })?;
                 let metadata_lease = budget
                     .reserve_block(metadata)
-                    .map_err(|_| IntegerReserveError::Denied)?;
+                    .map_err(|_| IntegerError::Denied)?;
                 if let Some(metadata_lease) = metadata_lease {
                     if let Some(existing) = &mut lease {
                         existing
@@ -914,7 +915,7 @@ impl UnitId {
                 }
                 crate::StorageBox::try_new(copied, lease)
                     .map(Self::Compound)
-                    .map_err(|_| IntegerReserveError::Allocation {
+                    .map_err(|_| IntegerError::Allocation {
                         requested: metadata,
                     })
             }
@@ -945,9 +946,9 @@ impl UnitId {
         }
     }
 
-    pub(crate) fn retained_bytes_funded<E>(
+    pub(crate) fn retained_bytes_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<usize, crate::OperationError<E>> {
         match self {
             Self::Declared(node) => Ok(node.retained_bytes()),
@@ -960,7 +961,7 @@ impl UnitId {
                             .unwrap_or(usize::MAX),
                     );
                 for (node, integer) in terms.iter() {
-                    funding.poll()?;
+                    traversal.poll()?;
                     bytes = bytes
                         .saturating_add(node.retained_bytes())
                         .saturating_add(integer.retained_bytes());
@@ -1023,33 +1024,33 @@ impl Clone for VariantId {
 
 impl VariantId {
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6")]
-    pub(crate) fn copy_funded<E>(
+    pub(crate) fn copy_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         Ok(self.clone())
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
-    pub(crate) fn compare_funded<E>(
+    pub(crate) fn compare_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
-        let order = self.owner.compare_funded(&other.owner, funding)?;
+        let order = self.owner.compare_with_traversal(&other.owner, traversal)?;
         if order.is_ne() {
             return Ok(order);
         }
-        funding.bytes(self.case.as_bytes(), other.case.as_bytes())
+        traversal.bytes(self.case.as_bytes(), other.case.as_bytes())
     }
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
-    pub(crate) fn equal_funded<E>(
+    pub(crate) fn equal_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        self.compare_funded(other, funding)
+        self.compare_with_traversal(other, traversal)
             .map(core::cmp::Ordering::is_eq)
     }
 }
@@ -1078,8 +1079,8 @@ impl VariantId {
         if case.is_empty() {
             return Err(crate::Stop::Semantic(crate::SemanticStop::EmptyVariantName));
         }
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 Ok(Self {
                     owner,
                     case: retain_identity_text(case, bounds, context)?,
@@ -1168,18 +1169,18 @@ impl PartialEq for MemberId {
 }
 impl MemberOwner {
     #[implements("FR-389-AC-5", "FR-418-AC-2", "FR-418-AC-9")]
-    fn same_funded<E>(
+    fn same_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         match (self, other) {
             (Self::Node(left), Self::Node(right)) => left
-                .compare_funded(right, funding)
+                .compare_with_traversal(right, traversal)
                 .map(core::cmp::Ordering::is_eq),
             (Self::Effective(left), Self::Effective(right)) => left
-                .compare_funded(right, funding)
+                .compare_with_traversal(right, traversal)
                 .map(core::cmp::Ordering::is_eq),
             _ => Ok(false),
         }
@@ -1187,15 +1188,15 @@ impl MemberOwner {
 }
 impl MemberId {
     #[implements("FR-389-AC-5", "FR-418-AC-2", "FR-418-AC-9")]
-    pub(crate) fn same_funded<E>(
+    pub(crate) fn same_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        if !self.owner.same_funded(&other.owner, funding)? {
+        if !self.owner.same_with_traversal(&other.owner, traversal)? {
             return Ok(false);
         }
-        funding
+        traversal
             .bytes(self.member.as_bytes(), other.member.as_bytes())
             .map(core::cmp::Ordering::is_eq)
     }
@@ -1212,11 +1213,11 @@ impl Clone for MemberOwner {
 }
 impl MemberOwner {
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6")]
-    fn copy_funded<E>(
+    fn copy_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         Ok(match self {
             Self::Node(node) => Self::Node(node.clone()),
             Self::Effective(identity) => Self::Effective(identity.clone()),
@@ -1234,11 +1235,11 @@ impl Clone for MemberId {
 }
 impl MemberId {
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6")]
-    pub(crate) fn copy_funded<E>(
+    pub(crate) fn copy_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        let owner = self.owner.copy_funded(funding)?;
+        let owner = self.owner.copy_with_traversal(traversal)?;
         let member = self.member.clone();
         Ok(Self { owner, member })
     }
@@ -1269,8 +1270,8 @@ impl MemberId {
         if member.is_empty() {
             return Err(crate::Stop::Semantic(crate::SemanticStop::EmptyMemberName));
         }
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 Ok(Self {
                     owner,
                     member: retain_identity_text(member, bounds, context)?,
@@ -1282,7 +1283,7 @@ impl MemberId {
     #[cfg(feature = "json-object")]
     pub(crate) fn from_wire_parts(
         owner: MemberOwner,
-        member: crate::json_object::funded::LeasedString,
+        member: crate::json_object::builder::LeasedString,
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
@@ -1290,8 +1291,8 @@ impl MemberId {
         if member.is_empty() {
             return Err(crate::Stop::Semantic(crate::SemanticStop::EmptyMemberName));
         }
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 Ok(Self {
                     owner,
                     member: retain_wire_text(member, bounds, context)?,
@@ -1369,21 +1370,21 @@ pub struct ObjectId(crate::StorageBox<String>);
 
 impl ObjectId {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
-    pub(crate) fn copy_funded<E>(
+    pub(crate) fn copy_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         Ok(Self(self.0.clone()))
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
-    pub(crate) fn compare_funded<E>(
+    pub(crate) fn compare_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
-        funding.bytes(self.0.as_bytes(), other.0.as_bytes())
+        traversal.bytes(self.0.as_bytes(), other.0.as_bytes())
     }
 }
 
@@ -1413,8 +1414,10 @@ impl ObjectId {
                 crate::SemanticStop::EmptyObjectIdentity,
             ));
         }
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split(retain_identity_text(identity, bounds, context).map(Self))
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split(
+                retain_identity_text(identity, bounds, context).map(Self),
+            )
         })
     }
 

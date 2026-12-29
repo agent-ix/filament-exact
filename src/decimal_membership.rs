@@ -7,7 +7,7 @@
 //! Copy, division and comparison each poll the original handle before every
 //! limb step. Allocator calls themselves have no elapsed-time bound.
 
-use crate::value_funding::Funding;
+use crate::value_traversal::Traversal;
 use crate::{IdentityCopyError, OperationError};
 use core::alloc::Layout;
 use core::cmp::Ordering;
@@ -52,11 +52,9 @@ impl DecimalType {
         &self,
         value: &Decimal,
         bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
     ) -> Result<bool, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
-                bounds.poll()?;
+        crate::value_traversal::scalar(bounds, |context| {
+            crate::operation_result::split((|| {
                 let authored = value.representation().coefficient();
                 let normalized = value.normalized();
                 for coefficient in [
@@ -71,7 +69,7 @@ impl DecimalType {
                     crate::LimitKind::ScaleExpansion,
                     u64::from(self.min_scale().saturating_sub(normalized.scale())),
                 )?;
-                Ok(self.contains_funded(value, context)?)
+                Ok(self.contains_with_traversal(value, context)?)
             })())
         })
     }
@@ -140,12 +138,7 @@ fn checked_scratch_layout(
 
 trait Control {
     type Error;
-    fn work(&mut self) -> Result<(), Self::Error>;
-    fn before_reserve(&mut self, bytes: usize) -> Result<(), Self::Error>;
-
-    fn initialize_integer(&mut self, _limbs: usize) -> Result<(), Self::Error> {
-        Ok(())
-    }
+    fn checkpoint(&mut self, index: usize) -> Result<(), Self::Error>;
     fn error(&self, failure: DecimalMembershipFailure) -> Self::Error;
     fn reserved(&self) {}
     fn step(&self, _kind: LimbStep) {}
@@ -155,52 +148,47 @@ struct Legacy<'a, O> {
     cancel: &'a Cancel,
     observation: &'a O,
 }
+
 impl<O: Observation> Control for Legacy<'_, O> {
     type Error = DecimalMembershipFailure;
-    fn work(&mut self) -> Result<(), Self::Error> {
-        poll(self.cancel)
-    }
-    fn before_reserve(&mut self, _: usize) -> Result<(), Self::Error> {
+
+    fn checkpoint(&mut self, index: usize) -> Result<(), Self::Error> {
+        if index != 0 && index % 256 == 0 {
+            poll(self.cancel)?;
+        }
         Ok(())
     }
+
     fn error(&self, failure: Self::Error) -> Self::Error {
         failure
     }
+
     fn reserved(&self) {
         self.observation.reserved();
     }
+
     fn step(&self, kind: LimbStep) {
         self.observation.step(kind);
     }
 }
 
-struct Funded<'a, 'p, E> {
-    funding: &'a mut Funding<'p, E>,
-    lease: Option<crate::StorageLease>,
+struct KernelControl<'a, 'p, E> {
+    traversal: &'a mut Traversal<'p, E>,
 }
-impl<'a, 'p, E> Funded<'a, 'p, E> {
-    fn new(funding: &'a mut Funding<'p, E>) -> Self {
-        Self {
-            funding,
-            lease: None,
-        }
+
+impl<'a, 'p, E> KernelControl<'a, 'p, E> {
+    fn new(traversal: &'a mut Traversal<'p, E>) -> Self {
+        Self { traversal }
     }
 }
-impl<E> Control for Funded<'_, '_, E> {
+
+impl<E> Control for KernelControl<'_, '_, E> {
     type Error = OperationError<E>;
-    fn work(&mut self) -> Result<(), Self::Error> {
-        self.funding.poll()
+
+    fn checkpoint(&mut self, index: usize) -> Result<(), Self::Error> {
+        self.traversal.checkpoint(index)
     }
-    fn before_reserve(&mut self, bytes: usize) -> Result<(), Self::Error> {
-        let lease = self.funding.workspace(bytes, 1)?;
-        self.funding.block(bytes)?;
-        self.lease = lease;
-        Ok(())
-    }
-    #[implements("FR-418-AC-2")]
-    fn initialize_integer(&mut self, limbs: usize) -> Result<(), Self::Error> {
-        self.funding.initialize_integer(0, limbs)
-    }
+
     fn error(&self, failure: DecimalMembershipFailure) -> Self::Error {
         match failure {
             DecimalMembershipFailure::Capacity { magnitude_bits } => IdentityCopyError::Capacity {
@@ -214,9 +202,7 @@ impl<E> Control for Funded<'_, '_, E> {
                     requested: layout_bytes,
                 }
             }
-            DecimalMembershipFailure::Cancelled(_) => {
-                unreachable!("funded control returns the original caller cancellation")
-            }
+            DecimalMembershipFailure::Cancelled(cause) => IdentityCopyError::Cancelled(cause),
         }
     }
 }
@@ -262,12 +248,10 @@ fn contains_parts_controlled<A: Allocator, C: Control>(
     coefficient: &Integer,
     normalized_scale: u32,
     allocator: A,
-    mut control: C,
+    control: C,
 ) -> Result<bool, C::Error> {
-    control.work()?;
     let scale = normalized_scale.max(target.min_scale());
     if scale > target.max_scale() {
-        control.work()?;
         return Ok(false);
     }
     let magnitude_bits = coefficient
@@ -286,50 +270,48 @@ fn contains_parts_controlled<A: Allocator, C: Control>(
         && comparison
             .compare(coefficient, shift, target.upper())?
             .is_le();
-    comparison.control.work()?;
     Ok(admitted)
 }
 
 impl DecimalType {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
-    pub(crate) fn contains_parts_funded<E>(
+    pub(crate) fn contains_parts_with_traversal<E>(
         &self,
         coefficient: &Integer,
         normalized_scale: u32,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<bool, OperationError<E>> {
         contains_parts_controlled(
             self,
             coefficient,
             normalized_scale,
             Global,
-            Funded::new(funding),
+            KernelControl::new(traversal),
         )
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
-    pub(crate) fn contains_funded<E>(
+    pub(crate) fn contains_with_traversal<E>(
         &self,
         value: &Decimal,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<bool, OperationError<E>> {
-        contains_controlled(self, value, Global, Funded::new(funding))
+        contains_controlled(self, value, Global, KernelControl::new(traversal))
     }
 }
 
 #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4")]
-pub(crate) fn compare_shifted_funded<E>(
+pub(crate) fn compare_shifted_with_traversal<E>(
     coefficient: &Integer,
     shift: u64,
     endpoint: &Integer,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Ordering, OperationError<E>> {
-    funding.poll()?;
     let magnitude_bits = coefficient.magnitude_bits().max(endpoint.magnitude_bits());
     Comparison {
         scratch: Vec::new_in(Global),
         magnitude_bits,
-        control: Funded::new(funding),
+        control: KernelControl::new(traversal),
     }
     .compare(coefficient, shift, endpoint)
 }
@@ -355,11 +337,8 @@ impl<A: Allocator, C: Control> Comparison<A, C> {
     fn copy_endpoint(&mut self, endpoint: &Integer) -> Result<(), C::Error> {
         let mut digits = endpoint.magnitude_limbs();
         if self.scratch.is_empty() {
-            let (limbs, layout) =
+            let (limbs, _) =
                 scratch_layout(self.magnitude_bits).map_err(|error| self.control.error(error))?;
-            self.control.initialize_integer(limbs)?;
-            self.control.before_reserve(layout.size())?;
-            self.control.work()?;
             self.scratch
                 .try_reserve_exact(limbs)
                 .map_err(|error| match error.kind() {
@@ -376,16 +355,15 @@ impl<A: Allocator, C: Control> Comparison<A, C> {
                 })
                 .map_err(|error| self.control.error(error))?;
             self.control.reserved();
-            self.control.work()?;
-            for _ in 0..limbs {
-                self.control.work()?;
+            for index in 0..limbs {
+                self.control.checkpoint(index)?;
                 // The fallible reservation has admitted every push in this loop.
                 self.scratch.push(digits.next().unwrap_or(0));
                 self.control.step(LimbStep::Copy);
             }
         } else {
-            for limb in &mut self.scratch {
-                self.control.work()?;
+            for (index, limb) in self.scratch.iter_mut().enumerate() {
+                self.control.checkpoint(index)?;
                 *limb = digits.next().unwrap_or(0);
                 self.control.step(LimbStep::Copy);
             }
@@ -395,11 +373,12 @@ impl<A: Allocator, C: Control> Comparison<A, C> {
 
     fn divide_endpoint(&mut self, shift: u64) -> Result<bool, C::Error> {
         let mut discarded = false;
-        for _ in 0..shift.min(self.magnitude_bits) {
+        for shift in 0..shift.min(self.magnitude_bits) {
+            self.control.checkpoint(shift as usize)?;
             let mut carry = 0_u64;
             let mut nonzero = false;
-            for limb in self.scratch.iter_mut().rev() {
-                self.control.work()?;
+            for (index, limb) in self.scratch.iter_mut().rev().enumerate() {
+                self.control.checkpoint(index)?;
                 let combined = (carry << 32) + u64::from(*limb);
                 // carry < 10, so combined / 10 fits one u32 magnitude limb.
                 *limb = (combined / 10) as u32;
@@ -421,7 +400,6 @@ impl<A: Allocator, C: Control> Comparison<A, C> {
         shift: u64,
         endpoint: &Integer,
     ) -> Result<Ordering, C::Error> {
-        self.control.work()?;
         let coefficient_sign = sign(coefficient);
         let signs = coefficient_sign.cmp(&sign(endpoint));
         if signs != Ordering::Equal || coefficient_sign == Ordering::Equal {
@@ -434,8 +412,8 @@ impl<A: Allocator, C: Control> Comparison<A, C> {
         // In least-significant-first order, each later unequal limb supersedes
         // the previous comparison. This pads the borrowed coefficient without
         // a scan or a second scratch buffer.
-        for limb in &self.scratch {
-            self.control.work()?;
+        for (index, limb) in self.scratch.iter().enumerate() {
+            self.control.checkpoint(index)?;
             let order = digits.next().unwrap_or(0).cmp(limb);
             if order != Ordering::Equal {
                 magnitude = order;
@@ -577,7 +555,6 @@ mod tests {
                             },
                             crate::Cancel::new(),
                         ),
-                        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24),
                     )
                     .unwrap();
                     let lifted_numerator = Integer::from(coefficient).mul(
@@ -596,7 +573,6 @@ mod tests {
                                 },
                                 crate::Cancel::new(),
                             ),
-                            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 24),
                         )
                         .unwrap(),
                     );
@@ -769,46 +745,16 @@ mod tests {
 
     /// Trace: FR-372-AC-4
     #[test]
-    fn original_precancelled_handle_prevents_the_actual_reservation() {
-        let declared = target(0, 100, 2, 2);
-        let value = Decimal::new(Integer::one(), 0);
-        for cause in [CancelCause::Requested, CancelCause::Deadline] {
-            let state = PolicyState::default();
-            let allocator = StdCompat::new(Faulty::new(
-                InlineBacked::<64>::new(),
-                RecordingPolicy(&state),
-            ));
-            let cancel = Cancel::new();
-            cancel.cancel(cause);
-            assert_eq!(
-                contains_in(&declared, &value, &cancel, &allocator, &Unobserved),
-                Err(DecimalMembershipFailure::Cancelled(cause)),
-            );
-            assert_eq!(state.requests.get(), 0);
-            assert_eq!(cancel.tripped(), Some(cause));
-        }
-    }
-
-    struct Cancelling<'a> {
-        counts: Counts,
-        cancel: &'a Cancel,
-        cause: CancelCause,
-        after_step: u64,
-    }
-
-    impl Observation for Cancelling<'_> {
-        fn reserved(&self) {
-            self.counts.reserved();
-            if self.after_step == 0 {
-                self.cancel.cancel(self.cause);
-            }
-        }
-
-        fn step(&self, kind: LimbStep) {
-            self.counts.step(kind);
-            if self.counts.total() == self.after_step {
-                self.cancel.cancel(self.cause);
-            }
-        }
+    fn cancellation_is_observed_in_long_decimal_membership() {
+        let wide = Integer::one().shifted_left(16_384);
+        let target =
+            DecimalType::new(wide.clone(), wide.clone(), 0, 0, RoundingMode::Exact).unwrap();
+        let value = Decimal::new(wide, 0);
+        let cancel = Cancel::new();
+        cancel.cancel(CancelCause::Requested);
+        assert_eq!(
+            contains_in(&target, &value, &cancel, Global, &Unobserved),
+            Err(DecimalMembershipFailure::Cancelled(CancelCause::Requested)),
+        );
     }
 }

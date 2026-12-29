@@ -180,13 +180,7 @@ fn owner_outcome(
     rounding: RoundingMode,
     bounds: &Bounds,
 ) -> NativeOutcome {
-    evaluate_ieee(
-        owner_operation(operation),
-        rounding,
-        bounds,
-        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
-    )
-    .map(|outcome| match outcome {
+    evaluate_ieee(owner_operation(operation), rounding, bounds).map(|outcome| match outcome {
         Outcome::Completed(result) => {
             assert_eq!(result.provenance().rounding(), rounding);
             assert_eq!(result.provenance().width(), result.value().width());
@@ -705,7 +699,6 @@ fn comparisons_equal_the_owner_with_charges_on_the_grid_and_at_limits() {
                             nf(width, a).to_ieee_value(),
                             nf(width, b).to_ieee_value(),
                             &Bounds::new(limits, Cancel::new()),
-                            &storage,
                         );
                         assert_eq!(native, owner, "{comparison:?} {a:#x} {b:#x} {limits:?}");
                         native
@@ -972,13 +965,8 @@ fn rust_float_comparisons_match_exact_on_boundary_pairs() {
                     (BitIdentical, identical),
                 ] {
                     let bounds = generous();
-                    let owner = compare_ieee(
-                        comparison,
-                        a.to_ieee_value(),
-                        b.to_ieee_value(),
-                        &bounds,
-                        &storage,
-                    );
+                    let owner =
+                        compare_ieee(comparison, a.to_ieee_value(), b.to_ieee_value(), &bounds);
                     assert_eq!(
                         compare_native_float(comparison, a, b, &bounds),
                         owner,

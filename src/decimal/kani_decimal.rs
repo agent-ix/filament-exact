@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Agreement with the decisions of the arbitrary-precision Decimal evaluator.
-//! Funding permits the decision. No budget or physical storage claim.
+//! Traversal permits the decision. No budget or physical storage claim.
 use super::*;
-use crate::value_funding::permitting;
+use crate::value_traversal::permitting;
 use core::mem::ManuallyDrop;
 
 /// Read the inline result in the signed machine carrier.
@@ -86,7 +86,7 @@ fn retention_decision() {
     let c: i128 = kani::any();
     let scale: u32 = kani::any();
     let placed = Coefficient::exact(c.into(), scale);
-    let retained = permitting(|funding| placed.unshifted_representation(funding));
+    let retained = permitting(|traversal| placed.unshifted_representation(traversal));
     assert!(retained.coefficient().native() == Some(c));
     assert!(retained.scale() == scale);
     assert!(placed.loss.is_none());
@@ -130,12 +130,7 @@ fn dispatch(operation: DecimalOperation<'_>, expected: i64) {
         max_scale: 0,
         rounding: RoundingMode::Exact,
     };
-    let actual = ManuallyDrop::new(evaluate_decimal(
-        operation,
-        &target,
-        &mut meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20),
-    ));
+    let actual = ManuallyDrop::new(evaluate_decimal(operation, &target, &mut meter()));
     match &*actual {
         Outcome::Completed(result) => {
             assert!(admit);
@@ -161,17 +156,20 @@ fn dispatch(operation: DecimalOperation<'_>, expected: i64) {
 
 #[kani::proof]
 #[kani::stub(crate::decimal::place_rounded, unexpected_rounding)]
-#[kani::stub(crate::integer::reserved::limb_block, unexpected_limbs)]
+#[kani::stub(crate::integer::limbs::limb_block, unexpected_limbs)]
 #[kani::stub(crate::integer::Integer::clone_large, unexpected_large_copy)]
-#[kani::stub(crate::decimal::DecimalType::contains_funded, unexpected_interval)]
-#[kani::stub(crate::decimal::reduce_scale_funded, unexpected_reduction)]
 #[kani::stub(
-    crate::value_funding::Funding::divide_floor,
-    crate::value_funding::Funding::unexpected_division
+    crate::decimal::DecimalType::contains_with_traversal,
+    unexpected_interval
+)]
+#[kani::stub(crate::decimal::reduce_scale_with_traversal, unexpected_reduction)]
+#[kani::stub(
+    crate::value_traversal::Traversal::divide_floor,
+    crate::value_traversal::Traversal::unexpected_division
 )]
 #[kani::stub(
-    crate::value_funding::Funding::power,
-    crate::value_funding::Funding::unexpected_power
+    crate::value_traversal::Traversal::power,
+    crate::value_traversal::Traversal::unexpected_power
 )]
 fn add_dispatch() {
     let a = whole(2);
@@ -181,17 +179,20 @@ fn add_dispatch() {
 
 #[kani::proof]
 #[kani::stub(crate::decimal::place_rounded, unexpected_rounding)]
-#[kani::stub(crate::integer::reserved::limb_block, unexpected_limbs)]
+#[kani::stub(crate::integer::limbs::limb_block, unexpected_limbs)]
 #[kani::stub(crate::integer::Integer::clone_large, unexpected_large_copy)]
-#[kani::stub(crate::decimal::DecimalType::contains_funded, unexpected_interval)]
-#[kani::stub(crate::decimal::reduce_scale_funded, unexpected_reduction)]
 #[kani::stub(
-    crate::value_funding::Funding::divide_floor,
-    crate::value_funding::Funding::unexpected_division
+    crate::decimal::DecimalType::contains_with_traversal,
+    unexpected_interval
+)]
+#[kani::stub(crate::decimal::reduce_scale_with_traversal, unexpected_reduction)]
+#[kani::stub(
+    crate::value_traversal::Traversal::divide_floor,
+    crate::value_traversal::Traversal::unexpected_division
 )]
 #[kani::stub(
-    crate::value_funding::Funding::power,
-    crate::value_funding::Funding::unexpected_power
+    crate::value_traversal::Traversal::power,
+    crate::value_traversal::Traversal::unexpected_power
 )]
 fn subtract_dispatch() {
     let a = whole(2);
@@ -201,17 +202,20 @@ fn subtract_dispatch() {
 
 #[kani::proof]
 #[kani::stub(crate::decimal::place_rounded, unexpected_rounding)]
-#[kani::stub(crate::integer::reserved::limb_block, unexpected_limbs)]
+#[kani::stub(crate::integer::limbs::limb_block, unexpected_limbs)]
 #[kani::stub(crate::integer::Integer::clone_large, unexpected_large_copy)]
-#[kani::stub(crate::decimal::DecimalType::contains_funded, unexpected_interval)]
-#[kani::stub(crate::decimal::reduce_scale_funded, unexpected_reduction)]
 #[kani::stub(
-    crate::value_funding::Funding::divide_floor,
-    crate::value_funding::Funding::unexpected_division
+    crate::decimal::DecimalType::contains_with_traversal,
+    unexpected_interval
+)]
+#[kani::stub(crate::decimal::reduce_scale_with_traversal, unexpected_reduction)]
+#[kani::stub(
+    crate::value_traversal::Traversal::divide_floor,
+    crate::value_traversal::Traversal::unexpected_division
 )]
 #[kani::stub(
-    crate::value_funding::Funding::power,
-    crate::value_funding::Funding::unexpected_power
+    crate::value_traversal::Traversal::power,
+    crate::value_traversal::Traversal::unexpected_power
 )]
 fn negate_dispatch() {
     let a = whole(2);
@@ -220,7 +224,7 @@ fn negate_dispatch() {
 
 #[kani::proof]
 #[kani::stub(
-    crate::decimal_membership::compare_shifted_funded,
+    crate::decimal_membership::compare_shifted_with_traversal,
     unexpected_alignment
 )]
 fn compare_dispatch() {
@@ -231,7 +235,6 @@ fn compare_dispatch() {
         crate::OrderingOperator::Less,
         crate::OrderedOperands::Decimals(&a, &b),
         &mut meter(),
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
     ));
     assert!(matches!(&*result, Outcome::Completed(value) if *value != reverse));
     kani::cover!(reverse);
@@ -246,19 +249,19 @@ fn unexpected_rounding<E>(
     _: Rational,
     _: &Intermediate,
     _: &DecimalType,
-    _: &mut Funding<'_, E>,
-) -> Result<Coefficient, crate::scalar_funding::Failure<E>> {
+    _: &mut Traversal<'_, E>,
+) -> Result<Coefficient, crate::operation_result::Failure<E>> {
     panic!("unexpected rounding")
 }
 fn unexpected_reduction<E>(
     _: &Integer,
     _: u64,
     _: u32,
-    _: &mut Funding<'_, E>,
+    _: &mut Traversal<'_, E>,
 ) -> Result<TargetUnits, crate::OperationError<E>> {
     panic!("unexpected scale reduction")
 }
-impl<'a, E> Funding<'a, E> {
+impl<'a, E> Traversal<'a, E> {
     fn unexpected_division(
         &mut self,
         _: &Integer,
@@ -277,15 +280,15 @@ impl<'a, E> Funding<'a, E> {
 
 fn unexpected_limbs(
     _: usize,
-    _: &mut (impl crate::reservation::Reservation + ?Sized),
-) -> Result<crate::integer::reserved::LimbBlock, crate::IntegerReserveError> {
+    _: Option<&crate::Cancel>,
+) -> Result<crate::integer::limbs::LimbBlock, crate::IntegerError> {
     panic!("unexpected limb allocation")
 }
 
 fn unexpected_interval<E>(
     _: &DecimalType,
     _: &Decimal,
-    _: &mut Funding<'_, E>,
+    _: &mut Traversal<'_, E>,
 ) -> Result<bool, crate::OperationError<E>> {
     panic!("unexpected scale interval membership")
 }
@@ -304,7 +307,7 @@ fn unexpected_alignment<E>(
     _: &Integer,
     _: u64,
     _: &Integer,
-    _: &mut Funding<'_, E>,
+    _: &mut Traversal<'_, E>,
 ) -> Result<Ordering, crate::OperationError<E>> {
     panic!("unexpected aligned Decimal comparison")
 }

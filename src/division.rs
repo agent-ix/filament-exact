@@ -41,18 +41,19 @@ impl DivisionProfile {
         dividend: &Integer,
         divisor: NonZeroInteger<'_>,
     ) -> (Integer, Integer) {
-        crate::value_funding::permitting(|funding| self.apply_funded(dividend, divisor, funding))
+        crate::value_traversal::permitting(|traversal| {
+            self.apply_with_traversal(dividend, divisor, traversal)
+        })
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub(crate) fn apply_funded<E>(
+    pub(crate) fn apply_with_traversal<E>(
         self,
         dividend: &Integer,
         divisor: NonZeroInteger<'_>,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<(Integer, Integer), crate::OperationError<E>> {
-        let (quotient, remainder) = funding.divide_floor(dividend, divisor)?;
-        funding.poll()?;
+        let (quotient, remainder) = traversal.divide_floor(dividend, divisor)?;
         let adjust = match self {
             Self::Floor => false,
             Self::Truncating => {
@@ -62,8 +63,8 @@ impl DivisionProfile {
         };
         if adjust {
             Ok((
-                funding.add(&quotient, &Integer::one())?,
-                funding.subtract(&remainder, divisor.get())?,
+                traversal.add(&quotient, &Integer::one())?,
+                traversal.subtract(&remainder, divisor.get())?,
             ))
         } else {
             Ok((quotient, remainder))
@@ -99,11 +100,10 @@ pub fn divide(
     divisor: &Integer,
     domain: &IntegerDomain,
     bounds: &Bounds,
-    storage: &crate::StorageBudget,
 ) -> Outcome<Integer> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::finish(member_of(
-            profile, member, dividend, divisor, domain, bounds, funding,
+    crate::value_traversal::scalar(bounds, |traversal| {
+        crate::operation_result::finish(member_of(
+            profile, member, dividend, divisor, domain, bounds, traversal,
         ))
     })
 }
@@ -115,11 +115,10 @@ pub fn modulo(
     divisor: &Integer,
     domain: &IntegerDomain,
     bounds: &Bounds,
-    storage: &crate::StorageBudget,
 ) -> Outcome<Integer> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::finish(euclidean_remainder(
-            dividend, divisor, domain, bounds, funding,
+    crate::value_traversal::scalar(bounds, |traversal| {
+        crate::operation_result::finish(euclidean_remainder(
+            dividend, divisor, domain, bounds, traversal,
         ))
     })
 }
@@ -148,12 +147,12 @@ fn admit_divisor(divisor: &Integer) -> Result<NonZeroInteger<'_>, Stop> {
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn refused_interval<E>(
     domain: &IntegerDomain,
-    funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<crate::StorageBox<IntegerInterval>, crate::scalar_funding::Failure<E>> {
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
+) -> Result<crate::StorageBox<IntegerInterval>, crate::operation_result::Failure<E>> {
     match domain {
         IntegerDomain::Bounded(interval) => {
-            let target = interval.copy_funded(funding)?;
-            Ok(funding.boxed(target)?)
+            let target = interval.copy_with_traversal(traversal)?;
+            Ok(traversal.boxed(target)?)
         }
         IntegerDomain::Mathematical => Err(Stop::Semantic(crate::SemanticStop::Refused(
             Refusal::CheckedInvariant {
@@ -173,16 +172,17 @@ fn member_of<E>(
     divisor: &Integer,
     domain: &IntegerDomain,
     bounds: &Bounds,
-    funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Integer, crate::scalar_funding::Failure<E>> {
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
+) -> Result<Integer, crate::operation_result::Failure<E>> {
     admit_operands(operand_bits(dividend, divisor), bounds)?;
     let admitted_divisor = admit_divisor(divisor)?;
-    let (quotient, remainder) = profile.apply_funded(dividend, admitted_divisor, funding)?;
+    let (quotient, remainder) =
+        profile.apply_with_traversal(dividend, admitted_divisor, traversal)?;
     let exposed = member.select(quotient, remainder);
-    if !domain.contains_funded(&exposed, funding)? {
+    if !domain.contains_with_traversal(&exposed, traversal)? {
         return Err(
             Stop::Semantic(crate::SemanticStop::Refused(Refusal::DivisionOutOfDomain {
-                domain: refused_interval(domain, funding)?,
+                domain: refused_interval(domain, traversal)?,
                 member,
             }))
             .into(),
@@ -198,16 +198,16 @@ fn euclidean_remainder<E>(
     divisor: &Integer,
     domain: &IntegerDomain,
     bounds: &Bounds,
-    funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Integer, crate::scalar_funding::Failure<E>> {
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
+) -> Result<Integer, crate::operation_result::Failure<E>> {
     admit_operands(operand_bits(dividend, divisor), bounds)?;
     let admitted_divisor = admit_divisor(divisor)?;
     let (_, remainder) =
-        DivisionProfile::Euclidean.apply_funded(dividend, admitted_divisor, funding)?;
-    if !domain.contains_funded(&remainder, funding)? {
+        DivisionProfile::Euclidean.apply_with_traversal(dividend, admitted_divisor, traversal)?;
+    if !domain.contains_with_traversal(&remainder, traversal)? {
         return Err(
             Stop::Semantic(crate::SemanticStop::Refused(Refusal::ModuloOutOfDomain {
-                domain: refused_interval(domain, funding)?,
+                domain: refused_interval(domain, traversal)?,
             }))
             .into(),
         );
@@ -252,8 +252,8 @@ mod tests {
     #[trace("FR-369-AC-2", "FR-418-AC-9")]
     fn refused_interval_requires_a_bounded_domain() {
         let refused = |domain: &IntegerDomain| {
-            crate::value_funding::permitting(|funding| {
-                crate::scalar_funding::split(refused_interval(domain, funding))
+            crate::value_traversal::permitting(|traversal| {
+                crate::operation_result::split(refused_interval(domain, traversal))
             })
         };
         assert_eq!(
@@ -285,7 +285,6 @@ mod tests {
             &int(b),
             domain,
             &mut generous_meter(),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
     }
 
@@ -406,13 +405,7 @@ mod tests {
         let mut meter = generous_meter();
         let dividend = Integer::zero().sub(&Integer::from(7_u64));
         let divisor = Integer::from(3_u64);
-        let outcome = modulo(
-            &dividend,
-            &divisor,
-            &domain,
-            &mut meter,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        );
+        let outcome = modulo(&dividend, &divisor, &domain, &mut meter);
         let remainder = outcome
             .completed()
             .expect("euclidean mod is total for a nonzero divisor");

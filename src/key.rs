@@ -36,7 +36,7 @@ use core::cmp::Ordering;
 use ix_trace_rs::implements;
 
 use crate::value::{FieldValue, Value};
-use crate::value_funding::{permitting, Funding, Worklist};
+use crate::value_traversal::{permitting, Traversal, Worklist};
 use crate::OperationError;
 
 #[derive(Clone, Copy)]
@@ -81,11 +81,11 @@ impl<'a> Sort<'a> {
     #[implements("FR-418-AC-2", "FR-418-AC-4")]
     fn new<E>(
         entries: &'a [(Value, Value)],
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Self, OperationError<E>> {
         let mut source = Worklist::new();
         for entry in entries {
-            funding.push_pending(&mut source, entry)?;
+            traversal.push_pending(&mut source, entry)?;
         }
         let output = Worklist::new();
         Ok(Self {
@@ -105,18 +105,18 @@ impl<'a> Sort<'a> {
     fn emit<E>(
         &mut self,
         source: usize,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<(), OperationError<E>> {
         // The merge positions give the output offset without another cursor.
         // After the first pass both buffers already own all initialized slots.
         let target = self.left + (self.right - self.middle);
         let entry = self.source[source];
         if let Some(slot) = self.output.get_mut(target) {
-            funding.poll()?;
+            traversal.poll()?;
             *slot = entry;
             Ok(())
         } else {
-            funding.push_pending(&mut self.output, entry)
+            traversal.push_pending(&mut self.output, entry)
         }
     }
 
@@ -128,7 +128,7 @@ impl<'a> Sort<'a> {
         result: Option<Ordering>,
         tasks: &mut Worklist<Task<'a>>,
         sorted: &mut Option<Worklist<&'a (Value, Value)>>,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Option<Ordering>, OperationError<E>> {
         if self.waiting {
             let Some(order) = result else {
@@ -136,16 +136,16 @@ impl<'a> Sort<'a> {
                 return Ok(None);
             };
             if order.is_le() {
-                self.emit(self.left, funding)?;
+                self.emit(self.left, traversal)?;
                 self.left += 1;
             } else {
-                self.emit(self.right, funding)?;
+                self.emit(self.right, traversal)?;
                 self.right += 1;
             }
             self.waiting = false;
         }
         loop {
-            funding.poll()?;
+            traversal.poll()?;
             if self.width >= self.source.len() {
                 *sorted = Some(self.source);
                 return Ok(Some(Ordering::Equal));
@@ -153,15 +153,16 @@ impl<'a> Sort<'a> {
             if self.left < self.middle && self.right < self.end {
                 let (left, right) = (&self.source[self.left].0, &self.source[self.right].0);
                 self.waiting = true;
-                funding.push_pending(tasks, Task::Sort(self))?;
-                funding.push_pending(tasks, Task::Values(left, right, KeyRelation::Membership))?;
+                traversal.push_pending(tasks, Task::Sort(self))?;
+                traversal
+                    .push_pending(tasks, Task::Values(left, right, KeyRelation::Membership))?;
                 return Ok(Some(Ordering::Equal));
             }
             if self.left < self.middle {
-                self.emit(self.left, funding)?;
+                self.emit(self.left, traversal)?;
                 self.left += 1;
             } else if self.right < self.end {
-                self.emit(self.right, funding)?;
+                self.emit(self.right, traversal)?;
                 self.right += 1;
             } else if self.start < self.source.len() {
                 self.left = self.start;
@@ -190,7 +191,9 @@ impl<'a> Sort<'a> {
 /// membership uses Float bit identity while ordinary Float equality has no key.
 #[implements("FR-410-AC-7", "FR-418-AC-1")]
 pub(crate) fn compare_keys_fixture(left: &Value, right: &Value) -> Option<Ordering> {
-    permitting(|funding| compare_keys_with_relation(left, right, KeyRelation::Equality, funding))
+    permitting(|traversal| {
+        compare_keys_with_relation(left, right, KeyRelation::Equality, traversal)
+    })
 }
 
 /// Compare admitted canonical value keys under the shared bounds and storage.
@@ -201,10 +204,10 @@ pub fn compare_keys(
     bounds: &crate::Bounds,
     storage: &crate::StorageBudget,
 ) -> Result<Option<Ordering>, crate::Stop> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::split((|| {
+    crate::value_traversal::bounded(bounds, storage, |traversal| {
+        crate::operation_result::split((|| {
             for value in [left, right] {
-                let count = value.occ_funded(funding)?;
+                let count = value.occ_with_traversal(traversal)?;
                 bounds.check_needed(
                     crate::LimitKind::ValueOccurrences,
                     count
@@ -212,25 +215,25 @@ pub fn compare_keys(
                         .map_or(crate::Needed::Unrepresentable, crate::Needed::Exact),
                 )?;
             }
-            let (_, _left) = left.retained_bytes_funded(Some(bounds), funding)?;
-            let (_, _right) = right.retained_bytes_funded(Some(bounds), funding)?;
+            let (_, _left) = left.retained_bytes_with_traversal(Some(bounds), traversal)?;
+            let (_, _right) = right.retained_bytes_with_traversal(Some(bounds), traversal)?;
             Ok(compare_keys_with_relation(
                 left,
                 right,
                 KeyRelation::Equality,
-                funding,
+                traversal,
             )?)
         })())
     })
 }
 
 #[implements("FR-418-AC-1", "FR-418-AC-2")]
-pub(crate) fn compare_membership_keys_funded<E>(
+pub(crate) fn compare_membership_keys_with_traversal<E>(
     left: &Value,
     right: &Value,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Option<Ordering>, OperationError<E>> {
-    compare_keys_with_relation(left, right, KeyRelation::Membership, funding)
+    compare_keys_with_relation(left, right, KeyRelation::Membership, traversal)
 }
 
 #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
@@ -238,7 +241,7 @@ fn compare_keys_with_relation<'a, E>(
     left: &'a Value,
     right: &'a Value,
     relation: KeyRelation,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Option<Ordering>, OperationError<E>> {
     #[cfg(test)]
     KEY_COMPARISONS.with(|count| {
@@ -247,36 +250,38 @@ fn compare_keys_with_relation<'a, E>(
         }
     });
     let mut tasks = Worklist::new();
-    funding.push_pending(&mut tasks, Task::Values(left, right, relation))?;
+    traversal.push_pending(&mut tasks, Task::Values(left, right, relation))?;
     let mut result = Some(Ordering::Equal);
     let mut sorted = None;
     while !tasks.is_empty() {
-        funding.poll()?;
+        traversal.poll()?;
         let Some(task) = tasks.pop() else {
             break;
         };
         match task {
             Task::Values(left, right, relation) => {
-                result = leaf(left, right, relation, &mut tasks, funding)?
+                result = leaf(left, right, relation, &mut tasks, traversal)?
             }
             Task::Children(children) => {
                 if result != Some(Ordering::Equal) {
                     continue;
                 }
-                result = children.advance(&mut tasks, funding)?;
+                result = children.advance(&mut tasks, traversal)?;
             }
-            Task::Sort(sort) => result = sort.advance(result, &mut tasks, &mut sorted, funding)?,
+            Task::Sort(sort) => {
+                result = sort.advance(result, &mut tasks, &mut sorted, traversal)?
+            }
             Task::LeftSorted(right, relation) => {
                 if let Some(left) = sorted.take() {
-                    funding.push_pending(&mut tasks, Task::RightSorted(left, relation))?;
-                    let sort = Sort::new(right, funding)?;
-                    funding.push_pending(&mut tasks, Task::Sort(sort))?;
+                    traversal.push_pending(&mut tasks, Task::RightSorted(left, relation))?;
+                    let sort = Sort::new(right, traversal)?;
+                    traversal.push_pending(&mut tasks, Task::Sort(sort))?;
                 }
             }
             Task::RightSorted(left, relation) => {
                 if let Some(right) = sorted.take() {
                     result = Some(Ordering::Equal);
-                    funding.push_pending(
+                    traversal.push_pending(
                         &mut tasks,
                         Task::Children(Children::Map(left, right, 0, false, relation)),
                     )?;
@@ -292,17 +297,17 @@ impl<'a> Children<'a> {
     fn advance<E>(
         self,
         tasks: &mut Worklist<Task<'a>>,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Option<Ordering>, OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         match self {
             Self::Values(left, right, at, relation, length) => {
                 if let (Some(a), Some(b)) = (left.get(at), right.get(at)) {
-                    funding.push_pending(
+                    traversal.push_pending(
                         tasks,
                         Task::Children(Self::Values(left, right, at + 1, relation, length)),
                     )?;
-                    funding.push_pending(tasks, Task::Values(a, b, relation))?;
+                    traversal.push_pending(tasks, Task::Values(a, b, relation))?;
                 } else {
                     return Ok(Some(if length {
                         left.len().cmp(&right.len())
@@ -317,18 +322,18 @@ impl<'a> Children<'a> {
                 };
                 match (a, b) {
                     (FieldValue::Present(a), FieldValue::Present(b)) => {
-                        funding.push_pending(
+                        traversal.push_pending(
                             tasks,
                             Task::Children(Self::Slots(left, right, at + 1, relation)),
                         )?;
-                        funding.push_pending(tasks, Task::Values(a, b, relation))?;
+                        traversal.push_pending(tasks, Task::Values(a, b, relation))?;
                     }
                     _ => {
                         let order = slot_rank(a).cmp(&slot_rank(b));
                         if order.is_ne() {
                             return Ok(Some(order));
                         }
-                        funding.push_pending(
+                        traversal.push_pending(
                             tasks,
                             Task::Children(Self::Slots(left, right, at + 1, relation)),
                         )?;
@@ -344,11 +349,11 @@ impl<'a> Children<'a> {
                 } else {
                     (&a.0, &b.0, at, KeyRelation::Membership)
                 };
-                funding.push_pending(
+                traversal.push_pending(
                     tasks,
                     Task::Children(Self::Map(left, right, next, !value, relation)),
                 )?;
-                funding.push_pending(tasks, Task::Values(a, b, key_relation))?;
+                traversal.push_pending(tasks, Task::Values(a, b, key_relation))?;
             }
         }
         Ok(Some(Ordering::Equal))
@@ -369,9 +374,9 @@ fn leaf<'a, E>(
     right: &'a Value,
     relation: KeyRelation,
     tasks: &mut Worklist<Task<'a>>,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Option<Ordering>, OperationError<E>> {
-    funding.poll()?;
+    traversal.poll()?;
     let order = match (left, right) {
         (Value::Float(a), Value::Float(b))
             if matches!(relation, KeyRelation::Membership) && a.width() == b.width() =>
@@ -379,53 +384,56 @@ fn leaf<'a, E>(
             a.total_order_key().cmp(&b.total_order_key())
         }
         (Value::Boolean(a), Value::Boolean(b)) => a.cmp(b),
-        (Value::Integer(a), Value::Integer(b)) => a.compare_funded(b, funding)?,
-        (Value::Rational(a), Value::Rational(b)) => a.compare_funded(b, funding)?,
-        (Value::Decimal(a), Value::Decimal(b)) => a.compare_funded(b, funding)?,
+        (Value::Integer(a), Value::Integer(b)) => a.compare_with_traversal(b, traversal)?,
+        (Value::Rational(a), Value::Rational(b)) => a.compare_with_traversal(b, traversal)?,
+        (Value::Decimal(a), Value::Decimal(b)) => a.compare_with_traversal(b, traversal)?,
         (Value::Quantity(a), Value::Quantity(b)) => {
-            if !a.unit().equal_funded(b.unit(), funding)? {
+            if !a.unit().equal_with_traversal(b.unit(), traversal)? {
                 return Ok(None);
             }
-            a.magnitude().compare_funded(b.magnitude(), funding)?
+            a.magnitude()
+                .compare_with_traversal(b.magnitude(), traversal)?
         }
         (Value::Text(a), Value::Text(b)) => {
-            funding.bytes(a.retained().as_bytes(), b.retained().as_bytes())?
+            traversal.bytes(a.retained().as_bytes(), b.retained().as_bytes())?
         }
-        (Value::String(a), Value::String(b)) => funding.bytes(a.as_bytes(), b.as_bytes())?,
-        (Value::Bytes(a), Value::Bytes(b)) => funding.bytes(a, b)?,
+        (Value::String(a), Value::String(b)) => traversal.bytes(a.as_bytes(), b.as_bytes())?,
+        (Value::Bytes(a), Value::Bytes(b)) => traversal.bytes(a, b)?,
         (Value::JsonObject(a), Value::JsonObject(b)) => {
-            funding.bytes(a.canonical_text().as_bytes(), b.canonical_text().as_bytes())?
+            traversal.bytes(a.canonical_text().as_bytes(), b.canonical_text().as_bytes())?
         }
         // Hex digits preserve octet order, and hyphens occupy fixed positions.
-        (Value::Uuid(a), Value::Uuid(b)) => funding.bytes(&a.octets(), &b.octets())?,
-        (Value::Timestamp(a), Value::Timestamp(b)) => a.compare_funded(*b, funding)?,
+        (Value::Uuid(a), Value::Uuid(b)) => traversal.bytes(&a.octets(), &b.octets())?,
+        (Value::Timestamp(a), Value::Timestamp(b)) => a.compare_with_traversal(*b, traversal)?,
         (Value::Enum(a), Value::Enum(b)) => {
             let order = a.rank().cmp(&b.rank());
-            if order.is_eq() && !a.variant().equal_funded(b.variant(), funding)? {
+            if order.is_eq() && !a.variant().equal_with_traversal(b.variant(), traversal)? {
                 return Ok(None);
             }
             order
         }
-        (Value::Reference(a), Value::Reference(b)) => a.compare_funded(b, funding)?,
+        (Value::Reference(a), Value::Reference(b)) => a.compare_with_traversal(b, traversal)?,
         (Value::ClockReference(a), Value::ClockReference(b)) => {
-            funding.bytes(a.text().as_bytes(), b.text().as_bytes())?
+            traversal.bytes(a.text().as_bytes(), b.text().as_bytes())?
         }
         (Value::Option(a), Value::Option(b)) => match (a.payload(), b.payload()) {
             (Some(a), Some(b)) => {
-                funding.push_pending(tasks, Task::Values(a, b, relation))?;
+                traversal.push_pending(tasks, Task::Values(a, b, relation))?;
                 Ordering::Equal
             }
             (a, b) => a.is_some().cmp(&b.is_some()),
         },
         (Value::Composite(a), Value::Composite(b)) => {
-            let order = a.declaration().compare_funded(b.declaration(), funding)?;
+            let order = a
+                .declaration()
+                .compare_with_traversal(b.declaration(), traversal)?;
             if order.is_ne() {
                 order
             } else {
                 if a.slots().len() != b.slots().len() {
                     return Ok(None);
                 }
-                funding.push_pending(
+                traversal.push_pending(
                     tasks,
                     Task::Children(Children::Slots(a.slots(), b.slots(), 0, relation)),
                 )?;
@@ -434,21 +442,21 @@ fn leaf<'a, E>(
         }
         (Value::Union(a), Value::Union(b)) => {
             if a.declaration()
-                .compare_funded(b.declaration(), funding)?
+                .compare_with_traversal(b.declaration(), traversal)?
                 .is_ne()
             {
                 return Ok(None);
             }
-            let order = funding.bytes(
+            let order = traversal.bytes(
                 a.member().identifier().as_bytes(),
                 b.member().identifier().as_bytes(),
             )?;
-            let equal = a.variant().equal_funded(b.variant(), funding)?;
+            let equal = a.variant().equal_with_traversal(b.variant(), traversal)?;
             if order.is_eq() {
                 if !equal || a.payload().len() != b.payload().len() {
                     return Ok(None);
                 }
-                funding.push_pending(
+                traversal.push_pending(
                     tasks,
                     Task::Children(Children::Values(
                         a.payload(),
@@ -469,7 +477,7 @@ fn leaf<'a, E>(
             } else {
                 KeyRelation::Membership
             };
-            funding.push_pending(
+            traversal.push_pending(
                 tasks,
                 Task::Children(Children::Values(
                     a.elements(),
@@ -482,9 +490,9 @@ fn leaf<'a, E>(
             Ordering::Equal
         }
         (Value::Map(a), Value::Map(b)) => {
-            funding.push_pending(tasks, Task::LeftSorted(b.entries(), relation))?;
-            let sort = Sort::new(a.entries(), funding)?;
-            funding.push_pending(tasks, Task::Sort(sort))?;
+            traversal.push_pending(tasks, Task::LeftSorted(b.entries(), relation))?;
+            let sort = Sort::new(a.entries(), traversal)?;
+            traversal.push_pending(tasks, Task::Sort(sort))?;
             Ordering::Equal
         }
         _ => return Ok(None),
@@ -813,9 +821,9 @@ mod tests {
             crate::Cancel::new(),
         );
         let owner = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
-        let mut context = crate::value_funding::Funding::<core::convert::Infallible>::new();
+        let mut context = crate::value_traversal::Traversal::<core::convert::Infallible>::new();
         context.storage(&owner);
-        context.observe(bounds.cancel().clone());
+        context.observe(bounds.cancel());
         let half = crate::Rational::new(Integer::from(1_i64), Integer::from(2_i64)).unwrap();
         let thirds = crate::Rational::new(Integer::from(2_i64), Integer::from(3_i64)).unwrap();
         for (left, right, order) in [
@@ -853,13 +861,21 @@ mod tests {
         }
         let a = crate::NodeKey::fixture(1);
         let b = crate::NodeKey::fixture(2);
-        assert_ne!(a.compare_funded(&b, &mut context).unwrap(), Ordering::Equal);
-        assert_eq!(a.compare_funded(&a, &mut context).unwrap(), Ordering::Equal);
+        assert_ne!(
+            a.compare_with_traversal(&b, &mut context).unwrap(),
+            Ordering::Equal
+        );
+        assert_eq!(
+            a.compare_with_traversal(&a, &mut context).unwrap(),
+            Ordering::Equal
+        );
         let unit = crate::UnitId::declared(a.clone());
         let other_unit = crate::UnitId::declared(b);
-        assert!(!unit.equal_funded(&other_unit, &mut context).unwrap());
+        assert!(!unit
+            .equal_with_traversal(&other_unit, &mut context)
+            .unwrap());
         assert!(unit
-            .equal_funded(&crate::UnitId::declared(a), &mut context)
+            .equal_with_traversal(&crate::UnitId::declared(a), &mut context)
             .unwrap());
 
         let ty = crate::MapType::new(
@@ -888,7 +904,9 @@ mod tests {
         let equal = map(1);
         let changed = map(2);
         let declared = crate::ValueType::map_fixture(ty);
-        assert!(declared.admits_funded(&first, &mut context).unwrap());
+        assert!(declared
+            .admits_with_traversal(&first, &mut context)
+            .unwrap());
         assert_eq!(
             compare_keys_with_relation(&first, &equal, KeyRelation::Equality, &mut context)
                 .unwrap(),

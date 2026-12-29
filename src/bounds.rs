@@ -402,17 +402,9 @@ impl Bounds {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bounds {
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures
-        final(funding).cancel_scope() == Some(self.cancel_scope_identity()),
-    ))]
-    pub(crate) fn observe_cancel<E>(&self, funding: &mut crate::value_funding::Funding<'_, E>) {
-        funding.observe(self.cancel.clone());
-    }
-
     /// Apply the value dimensions that are simultaneously known at a boundary.
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures requests.admission_result(self, result)))]
     pub(crate) fn admit(&self, requests: SizeChecks) -> Result<(), Stop> {
-        self.poll()?;
         let mut index = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant index <= 8, requests.passed_prefix(self, index as nat),
@@ -437,28 +429,6 @@ impl Bounds {
             index += 1;
         }
         Ok(())
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-        final(funding).cancel_scope() == Some(self.cancel_scope_identity()),
-        result is Ok ==> requests.check_at(self, 7) == Ok(()),
-        match result {
-            Ok(()) => requests.admission_result(self, Ok(())),
-            Err(crate::scalar_funding::Failure::Semantic(stop)) => requests.admission_result(self, Err(stop))
-                && (stop is Cancelled || stop is ValueLimit),
-            Err(crate::scalar_funding::Failure::Funding(_)) => false,
-        },
-    ))]
-    pub(crate) fn admit_funded<E>(
-        &self,
-        requests: SizeChecks,
-        funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<(), crate::scalar_funding::Failure<E>> {
-        self.observe_cancel(funding);
-        match self.admit(requests) {
-            Ok(()) => Ok(()),
-            Err(stop) => Err(crate::scalar_funding::Failure::Semantic(stop)),
-        }
     }
 }
 

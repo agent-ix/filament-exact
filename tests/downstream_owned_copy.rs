@@ -39,8 +39,7 @@ fn owned_leaves_move_into_collection_and_composite() {
     let container = owner();
     let text = Value::string("e\u{301}", &bounds, &source_owner).unwrap();
     let bytes = Value::bytes(&[0, 0xff, 0x80], &bounds, &source_owner).unwrap();
-    let integer =
-        Value::Integer(Integer::parse_canonical(&"9".repeat(100), &bounds, &source_owner).unwrap());
+    let integer = Value::Integer(Integer::parse_canonical(&"9".repeat(100), &bounds).unwrap());
     let source_bytes = source_owner.live();
 
     let text_copy = text.checked_copy(&bounds, &copies).unwrap();
@@ -388,11 +387,10 @@ fn direct_and_nested_descriptor_copies_enforce_current_bounds() {
     });
     let source = owner();
     let copies = owner();
-    let endpoint = Integer::parse_canonical(&"9".repeat(100), &wide, &source).unwrap();
+    let endpoint = Integer::parse_canonical(&"9".repeat(100), &wide).unwrap();
     let bits = endpoint.magnitude_bits();
-    let descriptor = ValueType::Int(
-        IntegerInterval::construct(Integer::zero(), endpoint, &wide, &source).unwrap(),
-    );
+    let descriptor =
+        ValueType::Int(IntegerInterval::construct(Integer::zero(), endpoint, &wide).unwrap());
     let owned = descriptor.checked_copy(&wide, &copies).unwrap();
     assert_eq!(owned, descriptor);
     assert!(copies.live() > 0);

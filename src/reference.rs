@@ -25,35 +25,37 @@ impl ObjectReference {
     /// storage policy. Structural NodeKey payload remains shared.
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
-    pub(crate) fn copy_funded<E>(
+    pub(crate) fn copy_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         Ok(Self {
-            universe: self.universe.copy_funded(funding)?,
+            universe: self.universe.copy_with_traversal(traversal)?,
             object_type: self.object_type.clone(),
-            object: self.object.copy_funded(funding)?,
+            object: self.object.copy_with_traversal(traversal)?,
         })
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
-    pub(crate) fn compare_funded<E>(
+    pub(crate) fn compare_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
-        let order = self.universe.compare_funded(&other.universe, funding)?;
+        let order = self
+            .universe
+            .compare_with_traversal(&other.universe, traversal)?;
         if order.is_ne() {
             return Ok(order);
         }
         let order = self
             .object_type
-            .compare_funded(&other.object_type, funding)?;
+            .compare_with_traversal(&other.object_type, traversal)?;
         if order.is_ne() {
             return Ok(order);
         }
-        self.object.compare_funded(&other.object, funding)
+        self.object.compare_with_traversal(&other.object, traversal)
     }
 }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Unicode 17 normalization over this crate's constant tables and one shared
 //! decomposition, ordering and composition core. The fixed proof entrypoint
-//! uses const-capacity arrays; ordinary Text uses caller-funded dynamic
+//! uses const-capacity arrays; ordinary Text uses caller-builder dynamic
 //! workspace storage. Neither path reads normalization decisions from the
 //! `unicode-normalization` dependency.
 
@@ -10,7 +10,7 @@ use ix_trace_rs::implements;
 
 use crate::identity_copy::IdentityCopyError;
 use crate::text::NormalizationForm;
-use crate::value_funding::{Funding, OperationError};
+use crate::value_traversal::{OperationError, Traversal};
 
 mod tables;
 #[cfg(test)]
@@ -82,11 +82,11 @@ pub(crate) struct NormalizedScalar {
     class: u8,
 }
 
-/// The internal refusal or first caller funding error from the shared core.
+/// The internal refusal or first caller traversal error from the shared core.
 #[derive(Debug)]
 pub(crate) enum NormalizeFailure<E> {
     Refusal(NormalizeRefusal),
-    Funding(OperationError<E>),
+    Access(OperationError<E>),
 }
 
 trait Workspace<E> {
@@ -154,7 +154,7 @@ impl<E, const D: usize> Workspace<E> for FixedWorkspace<'_, D> {
 struct FundedWorkspace<'a, 'p, E> {
     values: Vec<NormalizedScalar>,
     lease: Option<crate::StorageLease>,
-    funding: &'a mut Funding<'p, E>,
+    traversal: &'a mut Traversal<'p, E>,
 }
 
 pub(crate) struct NormalizedScalars {
@@ -201,16 +201,16 @@ impl<E> Workspace<E> for FundedWorkspace<'_, '_, E> {
 
     fn push(&mut self, scalar: u32, class: u8) -> Result<(), NormalizeFailure<E>> {
         let required = self.values.len().checked_add(1).ok_or_else(|| {
-            NormalizeFailure::Funding(IdentityCopyError::Capacity {
+            NormalizeFailure::Access(IdentityCopyError::Capacity {
                 requested: usize::MAX,
             })
         })?;
-        self.funding
+        self.traversal
             .initialize_payload(
                 crate::ValueRetention::Temporary,
                 core::mem::size_of::<NormalizedScalar>(),
             )
-            .map_err(NormalizeFailure::Funding)?;
+            .map_err(NormalizeFailure::Access)?;
         if required > self.values.capacity() {
             let capacity = self
                 .values
@@ -220,23 +220,23 @@ impl<E> Workspace<E> for FundedWorkspace<'_, '_, E> {
                 .max(required);
             let bytes = capacity
                 .checked_mul(core::mem::size_of::<NormalizedScalar>())
-                .ok_or(NormalizeFailure::Funding(IdentityCopyError::Capacity {
+                .ok_or(NormalizeFailure::Access(IdentityCopyError::Capacity {
                     requested: usize::MAX,
                 }))?;
             let previous = self.values.capacity() * core::mem::size_of::<NormalizedScalar>();
-            self.funding
+            self.traversal
                 .grow_workspace(&mut self.lease, bytes - previous)
-                .map_err(NormalizeFailure::Funding)?;
-            self.funding
+                .map_err(NormalizeFailure::Access)?;
+            self.traversal
                 .reserve(&mut self.values, capacity)
-                .map_err(NormalizeFailure::Funding)?;
+                .map_err(NormalizeFailure::Access)?;
         }
         self.values.push(NormalizedScalar { scalar, class });
         Ok(())
     }
 
     fn poll(&mut self) -> Result<(), NormalizeFailure<E>> {
-        self.funding.poll().map_err(NormalizeFailure::Funding)
+        self.traversal.poll().map_err(NormalizeFailure::Access)
     }
 }
 
@@ -298,14 +298,14 @@ pub(crate) fn normalize_text<const N: usize, const D: usize, const R: usize>(
         )
         .map_err(|failure| match failure {
             NormalizeFailure::Refusal(refusal) => refusal,
-            NormalizeFailure::Funding(IdentityCopyError::Policy(never)) => match never {},
-            NormalizeFailure::Funding(IdentityCopyError::Cancelled(_)) => {
+            NormalizeFailure::Access(IdentityCopyError::Policy(never)) => match never {},
+            NormalizeFailure::Access(IdentityCopyError::Cancelled(_)) => {
                 unreachable!("fixed normalization has no cancellation handle")
             }
-            NormalizeFailure::Funding(IdentityCopyError::Storage(_)) => {
+            NormalizeFailure::Access(IdentityCopyError::Storage(_)) => {
                 unreachable!("fixed normalization has no storage owner")
             }
-            NormalizeFailure::Funding(
+            NormalizeFailure::Access(
                 IdentityCopyError::Capacity { .. } | IdentityCopyError::Allocation { .. },
             ) => NormalizeRefusal::ExceedsCapacity,
         })?
@@ -320,17 +320,17 @@ pub(crate) fn normalize_text<const N: usize, const D: usize, const R: usize>(
 /// Normalize ordinary Text through the same Exact-owned Unicode decision core
 /// as the fixed proof path, admitting each workspace action to the caller.
 #[implements("FR-418-AC-12", "FR-418-AC-13")]
-pub(crate) fn normalize_funded<E>(
+pub(crate) fn normalize_with_traversal<E>(
     form: NormalizationForm,
     input: &str,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<NormalizedScalars, NormalizeFailure<E>> {
     let compatibility = matches!(form, NormalizationForm::Nfkc | NormalizationForm::Nfkd);
     let compose = matches!(form, NormalizationForm::Nfc | NormalizationForm::Nfkc);
     let mut workspace = FundedWorkspace {
         values: Vec::new(),
         lease: None,
-        funding,
+        traversal,
     };
     normalize_core(
         compatibility,
@@ -447,7 +447,7 @@ impl ScalarInput for SliceScalarInput<'_> {
     }
 }
 
-/// The single Unicode decision core used by the fixed proof and funded Text
+/// The single Unicode decision core used by the fixed proof and builder Text
 /// workspaces. Input decoding and storage ownership are adapters; decomposition,
 /// ordering and composition decisions live here.
 #[implements("FR-418-AC-12")]

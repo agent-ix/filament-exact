@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The funded canonical leaf traversal. Each node is a closed ordered array.
+//! The builder canonical leaf traversal. Each node is a closed ordered array.
 
 use core::convert::Infallible;
 
-use crate::json_object::funded::{self, Failure, Parser};
-use crate::value_funding::{Funding, Worklist};
+use crate::json_object::builder::{self, Failure, Parser};
+use crate::value_traversal::{Traversal, Worklist};
 
-pub(super) use funded::LeasedString as Text;
+pub(super) use builder::LeasedString as Text;
 pub(super) type Input<'a, 'f, 'p> = Parser<'a, 'f, 'p, Infallible>;
 pub(super) enum Fault {
     Invalid,
-    Funding(crate::OperationError<Infallible>),
+    Access(crate::OperationError<Infallible>),
     Stopped(crate::Stop),
 }
 
@@ -18,14 +18,14 @@ impl From<Failure<Infallible>> for Fault {
     fn from(failure: Failure<Infallible>) -> Self {
         match failure {
             Failure::Invalid => Self::Invalid,
-            Failure::Funding(error) => Self::Funding(error),
+            Failure::Access(error) => Self::Access(error),
         }
     }
 }
 
 impl From<crate::OperationError<Infallible>> for Fault {
     fn from(error: crate::OperationError<Infallible>) -> Self {
-        Self::Funding(error)
+        Self::Access(error)
     }
 }
 pub(super) type Result<T> = core::result::Result<T, Fault>;
@@ -33,20 +33,20 @@ pub(super) type List<T> = Worklist<T>;
 
 pub(super) struct Output<'f, 'p> {
     pub(super) text: Text,
-    pub(super) funding: &'f mut Funding<'p, Infallible>,
+    pub(super) traversal: &'f mut Traversal<'p, Infallible>,
     pub(super) bounds: &'f crate::Bounds,
 }
 
 impl Output<'_, '_> {
     pub(super) fn raw(&mut self, text: &str) -> Result<()> {
         self.admit_append(u128::from(crate::length_amount(text.len())))?;
-        Ok(funded::append(&mut self.text, text, self.funding)?)
+        Ok(builder::append(&mut self.text, text, self.traversal)?)
     }
 
     pub(super) fn string(&mut self, text: &str) -> Result<()> {
-        let bytes = funded::quoted_bytes(text, self.funding)?;
+        let bytes = builder::quoted_bytes(text, self.traversal)?;
         self.admit_append(bytes)?;
-        Ok(funded::quote(&mut self.text, text, self.funding)?)
+        Ok(builder::quote(&mut self.text, text, self.traversal)?)
     }
 
     fn admit_append(&self, bytes: u128) -> Result<()> {
@@ -104,7 +104,7 @@ impl<T: Wire> Wire for Worklist<T> {
         }
         loop {
             let item = T::read(input)?;
-            input.funding.push_pending(&mut list, item)?;
+            input.traversal.push_pending(&mut list, item)?;
             match input.take()? {
                 b',' => {}
                 b']' => return Ok(list),

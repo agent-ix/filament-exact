@@ -7,8 +7,8 @@ use std::prelude::v1::*;
 use filament_exact::{
     evaluate_decimal, order_numbers, planned_equality, Bounds, Cancel, CancelCause, Decimal,
     DecimalOperation, DecimalType, InexactTarget, Integer, LimitKind, Needed, OrderedOperands,
-    OrderingOperator, Outcome, PhysicalStop, Refusal, RoundingMode, Stop, StorageBudget,
-    StorageClass, Value, ValueLimits,
+    OrderingOperator, Outcome, Refusal, RoundingMode, Stop, StorageBudget, StorageClass, Value,
+    ValueLimits,
 };
 use ix_trace_rs::trace;
 
@@ -103,15 +103,17 @@ fn planned_decimal_equality_preserves_retained_and_normalized_answers() {
 
 #[trace("FR-418-AC-2", "FR-418-AC-22")]
 #[test]
-fn planned_decimal_equality_preserves_admission_and_cancellation() {
+fn planned_decimal_equality_checks_occurrences_without_traversal_storage() {
     let value = Value::Decimal(decimal(120, 2));
-    let workspace = StorageBudget::new(StorageClass::Workspace, 1 << 30);
+    let workspace = StorageBudget::new(StorageClass::Workspace, 0);
+    let cancel = Cancel::observing(|| panic!("inline decimal equality polled"));
+    cancel.cancel(CancelCause::Requested);
     let short = Bounds::new(
         ValueLimits {
             value_occurrences: 0,
             ..limits()
         },
-        Cancel::new(),
+        cancel.clone(),
     );
     assert!(matches!(
         planned_equality(&value, &value, &short, &workspace),
@@ -121,23 +123,56 @@ fn planned_decimal_equality_preserves_admission_and_cancellation() {
             needed: Needed::Exact(1),
         })
     ));
-    let cancel = Cancel::new();
-    cancel.cancel(CancelCause::Requested);
     let cancelled = Bounds::new(limits(), cancel);
     assert_eq!(
-        planned_equality(&value, &value, &cancelled, &workspace).into_stop(),
-        Err(Stop::Cancelled {
+        planned_equality(&value, &value, &cancelled, &workspace),
+        Outcome::Completed(true),
+    );
+    assert_eq!(workspace.live(), 0);
+}
+
+#[trace("TC-909", "FR-418-AC-9", "FR-421-AC-1")]
+#[test]
+fn planned_decimal_equality_checks_both_bit_widths_before_digit_conversion() {
+    let workspace = StorageBudget::new(StorageClass::Workspace, 0);
+    let left = Value::Decimal(Decimal::new(Integer::one().shifted_left(8192), 0));
+    let right = Value::Decimal(Decimal::new(Integer::one().shifted_left(16384), 0));
+    let cancel =
+        Cancel::observing(|| panic!("an over-bound pair reached decimal digit conversion"));
+    cancel.cancel(CancelCause::Requested);
+    let tight = Bounds::new(
+        ValueLimits {
+            integer_bits: 8193,
+            ..limits()
+        },
+        cancel,
+    );
+    for (left, right) in [(&left, &right), (&right, &left)] {
+        assert_eq!(
+            planned_equality(left, right, &tight, &workspace),
+            Outcome::Stopped(Stop::ValueLimit {
+                limit: LimitKind::IntegerBits,
+                bound: 8193,
+                needed: Needed::Exact(16385),
+            })
+        );
+    }
+}
+
+#[trace("FR-421-AC-1")]
+#[test]
+fn planned_decimal_equality_observes_cancellation_during_wide_conversion() {
+    let workspace = StorageBudget::new(StorageClass::Workspace, 0);
+    let wide = Value::Decimal(Decimal::new(Integer::one().shifted_left(8192), 0));
+    let cancel = Cancel::new();
+    cancel.cancel(CancelCause::Requested);
+    let bounds = Bounds::new(limits(), cancel);
+    assert_eq!(
+        planned_equality(&wide, &wide, &bounds, &workspace),
+        Outcome::Stopped(Stop::Cancelled {
             cause: CancelCause::Requested,
         })
     );
-    let bounds = Bounds::new(limits(), Cancel::new());
-    let no_workspace = StorageBudget::new(StorageClass::Workspace, 0);
-    assert!(matches!(
-        planned_equality(&value, &value, &bounds, &no_workspace),
-        Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
-    ));
-    assert_eq!(no_workspace.live(), 0);
-    assert_eq!(workspace.live(), 0);
 }
 
 /// Trace: TC-913, FR-365-AC-1
@@ -158,10 +193,6 @@ fn decimal_half_ties_follow_all_six_rounding_modes() {
                 DecimalOperation::Round(&decimal(input, 1)),
                 &target,
                 &mut meter,
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30,
-                ),
             );
             match expected {
                 Some(coefficient) => {
@@ -194,7 +225,7 @@ fn default_decimal_rounding_is_strict_exact() {
     assert_eq!(target.rounding(), RoundingMode::Exact);
     let mut meter = Bounds::new(limits(), filament_exact::Cancel::new());
     assert!(
-        matches!(evaluate_decimal(DecimalOperation::Round(&decimal(1, 1)), &target, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)),
+        matches!(evaluate_decimal(DecimalOperation::Round(&decimal(1, 1)), &target, &mut meter),
         Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::InexactDecimal {
             target: InexactTarget::Decimal(actual)
         }))) if *actual == target)
