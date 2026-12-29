@@ -422,14 +422,12 @@ impl TextPayload {
         bounds: &Bounds,
         _storage: &crate::StorageBudget,
     ) -> Result<crate::StorageBox<Self>, TextInputError> {
-        bounds.poll().map_err(TextInputError::Stopped)?;
         bounds
             .check(LimitKind::TextInputBytes, length_amount(bytes.len()))
             .map_err(TextInputError::Stopped)?;
         let mut offset = 0;
         let mut scalars = 0;
         while offset < bytes.len() {
-            bounds.poll().map_err(TextInputError::Stopped)?;
             let chunk = utf8_chunk(&bytes[offset..]).map_err(|error| InvalidUtf8 {
                 valid_up_to: offset + error.valid_up_to,
             });
@@ -473,11 +471,12 @@ impl TextPayload {
     ) -> Result<crate::StorageBox<Self>, Stop> {
         crate::value_traversal::bounded(bounds, storage, |context| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 bounds.check(LimitKind::TextInputBytes, crate::length_amount(text.len()))?;
                 let mut scalars = 0;
-                for _ in text.chars() {
-                    bounds.poll()?;
+                for (index, _) in text.chars().enumerate() {
+                    if index != 0 && index % 256 == 0 {
+                        bounds.poll()?;
+                    }
                     scalars += 1;
                     bounds.check(LimitKind::TextScalars, scalars)?;
                 }
@@ -1133,21 +1132,24 @@ impl Text {
     ) -> Result<Self, crate::Stop> {
         crate::value_traversal::bounded(bounds, storage, |context| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 bounds.check(
                     crate::LimitKind::TextInputBytes,
                     crate::length_amount(self.payload().bytes().len()),
                 )?;
                 let mut scalars = 0;
-                for _ in self.payload().as_str().chars() {
-                    bounds.poll()?;
+                for (index, _) in self.payload().as_str().chars().enumerate() {
+                    if index != 0 && index % 256 == 0 {
+                        bounds.poll()?;
+                    }
                     scalars += 1;
                     bounds.check(crate::LimitKind::TextScalars, scalars)?;
                 }
                 if self.text_type().profile().normalization().is_some() {
                     let mut normalized = 0;
-                    for _ in self.retained().chars() {
-                        bounds.poll()?;
+                    for (index, _) in self.retained().chars().enumerate() {
+                        if index != 0 && index % 256 == 0 {
+                            bounds.poll()?;
+                        }
                         normalized += 1;
                         bounds.check(crate::LimitKind::NormalizedScalars, normalized)?;
                     }

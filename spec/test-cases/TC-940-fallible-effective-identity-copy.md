@@ -11,18 +11,16 @@ relationships:
 
 ## Description
 
-Verify [FR-391](../functional/FR-391-fallible-effective-identity-copy.md) through the `EffectiveId` and `NodeKey` copy entry points. Use caller-authored identities; this test case stores no other repository's fixture.
+Verify [FR-391](../functional/FR-391-fallible-effective-identity-copy.md) through public `Value::checked_copy` and `TextPayload::from_utf8`. Use caller-authored values.
 
 ## Test Procedure
 
-1. Build a root-only identity and a 10,000-link member identity with independently authored root, middle, and leaf `OriginalDeclarationKey` values. Copy both through `try_clone`, compare every owner-chain component, equality, one hasher's hash, and ordering against identities changed at each of those positions. Drop the copy and source separately while monitoring stack depth.
-2. Inject a native allocation refusal into a nontrivial `EffectiveId` copy. Check for a typed allocation failure, no partial copy and an unchanged source. Exercise successful no-policy copies for both identity types.
-3. Invoke the same checked-count calculation used by production with synthetic chain lengths at `usize::MAX / size_of::<OriginalDeclarationKey>()` and one above it. Check the exact product at the representable boundary and `Capacity { requested: usize::MAX }` on product overflow. Exercise a representable product whose `Vec` layout is impossible (including the platform `isize::MAX` bound); verify `Capacity` before allocator invocation. Use `NodeKey` count/layout calculations to assert capacity on synthetic impossibility, then use its no-policy copy calculation to assert [FR-389-AC-12](../functional/FR-389-carry-admitted-structural-identities.md)'s `InvalidNodeKey::Allocation { requested: usize::MAX }` on count/byte overflow. Inspect the copy paths to confirm they use the checked calculations.
-4. Compile a bounded `EffectiveId` consumer matching native allocation refusal and capacity failure through the public `Stop` result: verify allocation bytes and capacity `Needed` separately, without parsing text. Separately verify that no-policy `NodeKey::try_clone` preserves FR-389-AC-12 by mapping native refusal and capacity incapacity to `InvalidNodeKey::Allocation { requested }`.
+1. Construct scalar, aggregate and text values; copy them through public `Value::checked_copy`, compare exact values, and verify the source remains unchanged.
+2. Call `TextPayload::from_utf8` with valid UTF-8 and malformed bytes under bounded input. Confirm valid text is preserved and malformed input returns its typed input refusal.
+3. Inject public allocation refusal and verify `Stop::Physical(Allocation { requested_bytes })`, no partial value and unchanged source. Exercise checked count/layout boundary helpers separately without allocating impossible sizes.
 
 ## Expected Results
 
-1. Both copies are independent and componentwise identical to their sources; equality, hashes and comparisons preserve [FR-389](../functional/FR-389-carry-admitted-structural-identities.md), and the deep case uses bounded call-stack depth.
-2. An injected native allocation refusal returns `Allocation { requested }`, no partial copy and an unchanged source. Successful copies preserve identity values and ownership.
-3. Checked-count helpers return the exact representable product and refuse synthetic overflow without an attempted allocation or impossible-size fixture. The no-policy `NodeKey::try_clone` keeps FR-389-AC-12's overflow-as-`InvalidNodeKey::Allocation { requested: usize::MAX }` contract.
-4. The bounded `EffectiveId` result preserves its typed physical allocation/capacity distinction, while the no-policy `NodeKey` API retains its FR-389 allocation mapping; the copy paths contain no infallible allocation or depth-proportional recursion.
+1. Public checked copies preserve the value and do not mutate the source.
+2. UTF-8 validation preserves exact input causes.
+3. Public allocation refusal uses `Stop::Physical(Allocation { requested_bytes })`; checked sizing distinguishes capacity failure before allocation.

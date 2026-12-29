@@ -583,7 +583,10 @@ pub(crate) fn plan_pairs_with_traversal<E>(
     // Its builder worklist entry still accounts for exactly the same storage
     // and work as a descendant.
     let mut root = Some((left, right, relation));
+    let mut visited = 0_usize;
     while !pending.is_empty() {
+        traversal.checkpoint(visited)?;
+        visited = visited.saturating_add(1);
         let Some(pair) = pending.pop() else {
             break;
         };
