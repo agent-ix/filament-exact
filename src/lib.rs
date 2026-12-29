@@ -323,7 +323,7 @@ pub(crate) use equality::plan_equality;
 #[cfg(test)]
 pub(crate) use numeric::rational_arithmetic_bits;
 pub(crate) use value::{fill_slots, from_admitted_slots_fixture, record, tuple, union};
-pub use value::{from_admitted_slots, from_admitted_slots_vec};
+pub use value::{from_admitted_slots, from_admitted_slots_vec, from_admitted_vec};
 #[cfg(test)]
 extern crate self as filament_exact;
 

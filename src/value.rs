@@ -2982,18 +2982,33 @@ pub(crate) fn from_admitted_slots_fixture(declaration: NodeKey, slots: Box<[Fiel
 }
 
 /// Retain already conforming slots in declaration order with bounded admission.
+#[implements("FR-418-AC-9")]
 pub fn from_admitted_slots(
     declaration: NodeKey,
     slots: Box<[FieldValue]>,
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Outcome<Value> {
-    from_admitted_slots_vec(declaration, slots.into_vec(), bounds, storage)
+    from_admitted_vec(declaration, slots.into_vec(), bounds, storage)
 }
 
 /// Retain already conforming slots supplied as a vector in declaration order.
 #[implements("FR-418-AC-9")]
 pub fn from_admitted_slots_vec(
+    declaration: NodeKey,
+    slots: Vec<FieldValue>,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+) -> Outcome<Value> {
+    from_admitted_vec(declaration, slots, bounds, storage)
+}
+
+/// Retain already conforming values supplied as a vector in declaration order.
+///
+/// The vector moves into the composite constructor, which charges its actual
+/// capacity under `storage` while preserving the original bounds and polling.
+#[implements("FR-418-AC-9")]
+pub fn from_admitted_vec(
     declaration: NodeKey,
     slots: Vec<FieldValue>,
     bounds: &Bounds,
@@ -4369,7 +4384,7 @@ mod tests {
     /// One record `Node { next: Node }` level over `child` through the bounded
     /// constructor, with every poll made under `bounds` counted.
     fn record_over(child: Value, bounds: &Bounds, storage: &crate::StorageBudget) -> Value {
-        from_admitted_slots_vec(
+        from_admitted_vec(
             NodeKey::fixture(7),
             vec![FieldValue::Present(child)],
             bounds,
