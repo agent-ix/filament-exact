@@ -20,7 +20,20 @@ pub struct StorageBudget {
 struct Shared {
     class: StorageClass,
     bound: u64,
-    live: Mutex<u64>,
+    live: Mutex<Usage>,
+}
+
+#[derive(Default)]
+struct Usage {
+    current: u64,
+    peak: u64,
+}
+
+// Keep budget diagnostics independent of allocation history.
+impl core::fmt::Debug for Usage {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.current.fmt(formatter)
+    }
 }
 
 /// A reservation of live storage bytes. Moving it transfers ownership.
@@ -39,7 +52,7 @@ impl StorageBudget {
             shared: Arc::new(Shared {
                 class,
                 bound,
-                live: Mutex::new(0),
+                live: Mutex::new(Usage::default()),
             }),
         }
     }
@@ -51,7 +64,14 @@ impl StorageBudget {
 
     /// Live bytes in all leases of this owner.
     pub fn live(&self) -> u64 {
-        *self.shared.live.lock()
+        self.shared.live.lock().current
+    }
+
+    /// Largest simultaneous live reservation on this owner since creation.
+    /// Clones share the peak. Releases and denied growth leave it unchanged.
+    #[must_use]
+    pub fn peak_live(&self) -> u64 {
+        self.shared.live.lock().peak
     }
 }
 
@@ -81,11 +101,15 @@ impl StorageBudget {
     #[cfg_attr(verus_keep_ghost, verifier::external_body)]
     fn grow(&self, bytes: u64) -> Result<(), PhysicalStop> {
         let mut live = self.shared.live.lock();
-        let needed = Needed::from_size(u128::from(*live) + u128::from(bytes));
-        let next = live.checked_add(bytes).filter(|next| *next <= self.bound());
+        let needed = Needed::from_size(u128::from(live.current) + u128::from(bytes));
+        let next = live
+            .current
+            .checked_add(bytes)
+            .filter(|next| *next <= self.bound());
         match next {
             Some(next) => {
-                *live = next;
+                live.current = next;
+                live.peak = live.peak.max(next);
                 Ok(())
             }
             None => Err(PhysicalStop::WorkspaceLimit {
@@ -100,7 +124,7 @@ impl StorageBudget {
 impl StorageBudget {
     fn release(&self, bytes: u64) {
         let mut live = self.shared.live.lock();
-        *live -= bytes;
+        live.current -= bytes;
     }
 }
 
@@ -316,5 +340,49 @@ impl<T: Clone> core::ops::DerefMut for StorageBox<T> {
         &mut triomphe::Arc::get_mut(&mut self.0)
             .expect("unique test copy")
             .value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ix_trace_rs::trace;
+
+    use super::{StorageBudget, StorageClass};
+
+    #[test]
+    #[trace("FR-418-AC-15")]
+    fn peak_live_retains_transient_growth_only_for_this_owner() {
+        let budget = StorageBudget::new(StorageClass::Workspace, 32);
+        let owner = budget.clone();
+        assert_eq!(budget.peak_live(), 0);
+        let mut retained = budget.reserve(8).expect("retained");
+        {
+            let mut scratch = owner.reserve(8).expect("scratch");
+            assert!(scratch.resize(25).is_err());
+            assert_eq!((owner.live(), owner.peak_live()), (16, 16));
+            scratch.resize(24).expect("exact fit");
+            scratch.resize(4).expect("shrink");
+        }
+        assert_eq!((budget.live(), budget.peak_live()), (8, 32));
+        let part = retained.split(3).expect("split");
+        retained.merge(part).expect("merge");
+        assert_eq!((owner.live(), owner.peak_live()), (8, 32));
+        drop(retained);
+        drop(budget);
+        assert_eq!((owner.live(), owner.peak_live()), (0, 32));
+        let fresh = StorageBudget::new(StorageClass::Workspace, 32);
+        assert_eq!((fresh.live(), fresh.peak_live()), (0, 0));
+    }
+
+    #[test]
+    #[trace("FR-418-AC-15")]
+    fn peak_live_never_adds_disjoint_lifetimes_or_denied_growth() {
+        let owner = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        drop(owner.reserve(12).expect("first"));
+        let held = owner.reserve(10).expect("second");
+        assert!(owner.reserve(u64::MAX).is_err());
+        assert_eq!((owner.live(), owner.peak_live()), (10, 12));
+        drop(held);
+        assert_eq!((owner.live(), owner.peak_live()), (0, 12));
     }
 }
