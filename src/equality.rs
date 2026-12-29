@@ -33,10 +33,13 @@ use crate::scalar_funding::Failure;
 use crate::value::{FieldValue, Value};
 #[cfg(any(test, kani))]
 use crate::value_funding::permitting;
-use crate::value_funding::Funding;
+use crate::value_funding::{Funding, Worklist};
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use ix_trace_rs::implements;
+
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 #[cfg(kani)]
 #[doc(hidden)]
@@ -63,12 +66,95 @@ fn uuid_equal(left: &crate::Uuid, right: &crate::Uuid) -> bool {
     left == right
 }
 
+#[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-9")]
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    match (left.decimal_view(), right.decimal_view(), result) {
+        (Some(left), Some(right), Ok(Some(equal))) => left.coefficient_equality_agrees(&right, equal),
+        (Some(_), Some(_), Ok(None)) => false,
+        (Some(_), Some(_), Err(_)) => true,
+        (_, _, result) => result == Ok(None),
+    }
+))]
+fn decimal_pair_equality<E>(
+    left: &Value,
+    right: &Value,
+    funding: &mut Funding<'_, E>,
+) -> Result<Option<bool>, Failure<E>> {
+    let (Some(left), Some(right)) = (left.as_decimal(), right.as_decimal()) else {
+        return Ok(None);
+    };
+    match left.numerically_equal_funded(right, funding) {
+        Ok(equal) => Ok(Some(equal)),
+        Err(error) => Err(Failure::Funding(error)),
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures result == (prefix && leaf)))]
 fn fold_equal(prefix: bool, leaf: bool) -> bool {
     prefix && leaf
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// Agreement of completed public equality for the admitted Decimal projection.
+pub closed spec fn planned_equality_agrees(left: &Value, right: &Value, result: Outcome<bool>) -> bool {
+    match (left.decimal_view(), right.decimal_view(), result) {
+        (Some(left), Some(right), Outcome::Completed(equal)) => left.coefficient_equality_agrees(&right, equal),
+        (Some(_), Some(_), Outcome::Stopped(stop)) => stop is ValueLimit || stop is Cancelled || stop is Physical,
+        _ => true,
+    }
+}
+
+/// Settle the actual successful or first failed step, including the Stop data.
+spec fn settles_decimal_decision(
+    decision: Result<bool, Failure<core::convert::Infallible>>,
+    result: Outcome<bool>,
+) -> bool {
+    match decision {
+        Ok(equal) => result == Outcome::Completed(equal),
+        Err(Failure::Semantic(stop)) => result == Outcome::Stopped(stop),
+        Err(Failure::Funding(error)) => result matches Outcome::Stopped(stop)
+            && crate::scalar_funding::funding_stop_projection(error) == Ok(stop),
+    }
+}
+
+} // verus!
+
 /// Evaluate the exact equality relation with admitted operand and traversal storage.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures planned_equality_agrees(left, right, result)))]
 pub fn planned_equality(
+    left: &Value,
+    right: &Value,
+    bounds: &Bounds,
+    storage: &crate::StorageBudget,
+) -> Outcome<bool> {
+    if let (Some(left_decimal), Some(right_decimal)) = (left.as_decimal(), right.as_decimal()) {
+        let mut funding = crate::value_funding::bounded_funding(bounds, storage);
+        let decision = planned_decimal_equality_funded(
+            left,
+            right,
+            left_decimal,
+            right_decimal,
+            bounds,
+            &mut funding,
+        );
+        #[cfg(verus_keep_ghost)]
+        proof_decl! { let ghost observed = decision; }
+        let outcome =
+            crate::scalar_funding::finish_bounded_outcome(crate::scalar_funding::finish(decision));
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(settles_decimal_decision(observed, outcome)); }
+        outcome
+    } else {
+        planned_equality_other(left, right, bounds, storage)
+    }
+}
+
+// This branch uses the general tree traversal for the other value families.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+fn planned_equality_other(
     left: &Value,
     right: &Value,
     bounds: &Bounds,
@@ -77,6 +163,36 @@ pub fn planned_equality(
     crate::value_funding::bounded(bounds, storage, |funding| {
         crate::scalar_funding::finish(planned_equality_funded(left, right, bounds, funding))
     })
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    requires left.decimal_view() == Some(*left_decimal), right.decimal_view() == Some(*right_decimal),
+    ensures result matches Ok(equal) ==> left_decimal.coefficient_equality_agrees(right_decimal, equal),
+        result matches Err(Failure::Semantic(stop)) ==> stop is Cancelled || stop is ValueLimit,
+))]
+fn planned_decimal_equality_funded<E>(
+    left: &Value,
+    right: &Value,
+    left_decimal: &crate::Decimal,
+    right_decimal: &crate::Decimal,
+    bounds: &Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<bool, Failure<E>> {
+    use crate::scalar_funding::preserve_funding;
+
+    admit_operands_funded(left, right, bounds, funding)?;
+    let mut charged =
+        charge_pair_funded(left, right, LeafRelation::Ordinary, Some(bounds), funding)?;
+    preserve_funding(funding.poll())?;
+    let _root = charged.pending.pop();
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(_root == Some(Pair::Values(left, right, LeafRelation::Ordinary)));
+        assert(charged.pending.entries_view().len() == 0);
+    }
+    preserve_funding(funding.poll())?;
+    let equal = preserve_funding(left_decimal.numerically_equal_funded(right_decimal, funding))?;
+    Ok(fold_equal(true, equal))
 }
 
 #[cfg(test)]
@@ -96,42 +212,126 @@ fn planned_equality_funded<E>(
     bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<bool, Failure<E>> {
-    funding.observe(bounds.cancel().clone());
-    bounds.poll()?;
-    let left_occ = left.occ_funded(funding)?;
-    let right_occ = right.occ_funded(funding)?;
-    admit_plan_form_funded(&left_occ, &right_occ, bounds, funding)?;
+    admit_operands_funded(left, right, bounds, funding)?;
     plan_pairs_funded(left, right, LeafRelation::Ordinary, Some(bounds), funding)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    requires left.decimal_view().is_some(), right.decimal_view().is_some(),
+    ensures result is Ok ==> (
+        bounds.check_projection(LimitKind::ValueOccurrences, crate::Needed::Exact(1)) == Ok(())
+        && final(funding).cancel_scope() == Some(bounds.cancel_scope_identity())
+    ),
+        result matches Err(Failure::Semantic(stop)) ==> stop is Cancelled || stop is ValueLimit,
+))]
+fn admit_operands_funded<E>(
+    left: &Value,
+    right: &Value,
+    bounds: &Bounds,
+    funding: &mut Funding<'_, E>,
+) -> Result<(), Failure<E>> {
+    use crate::scalar_funding::preserve_funding;
+
+    bounds.observe_cancel(funding);
+    if let Err(stop) = bounds.poll() {
+        return Err(Failure::Semantic(stop));
+    }
+    let left_occ = preserve_funding(left.occ_funded(funding))?;
+    let right_occ = preserve_funding(right.occ_funded(funding))?;
+    admit_plan_form_funded(&left_occ, &right_occ, bounds, funding)
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9")]
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    requires left_occ.inline_view() == Some(1i128), right_occ.inline_view() == Some(1i128),
+    ensures result is Ok ==> (
+        bounds.check_projection(LimitKind::ValueOccurrences, crate::Needed::Exact(1)) == Ok(())
+        && final(funding).cancel_scope() == Some(bounds.cancel_scope_identity())
+    ),
+        result matches Err(Failure::Semantic(stop)) ==> stop is Cancelled || stop is ValueLimit,
+))]
 fn admit_plan_form_funded<E>(
     left_occ: &Integer,
     right_occ: &Integer,
     bounds: &Bounds,
     funding: &mut Funding<'_, E>,
 ) -> Result<(), Failure<E>> {
-    let size = if left_occ.compare_funded(right_occ, funding)?.is_lt() {
-        right_occ
-    } else {
-        left_occ
-    };
-    let size = funding.copy_integer(size)?;
-    funding.poll()?;
-    Bounds::admit_funded(
-        bounds,
-        SizeChecks::new().exact_size(LimitKind::ValueOccurrences, size),
-        funding,
-    )?;
-    Ok(())
+    use crate::scalar_funding::preserve_funding;
+
+    let order = preserve_funding(left_occ.compare_funded(right_occ, funding))?;
+    let size = if order.is_lt() { right_occ } else { left_occ };
+    let size = preserve_funding(funding.copy_integer(size))?;
+    preserve_funding(funding.poll())?;
+    let checks = SizeChecks::new().exact_size(LimitKind::ValueOccurrences, size);
+    Bounds::admit_funded(bounds, checks, funding)
 }
 
 /// One node of the occurrence-pair tree still to be formed.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy)]
 enum Pair<'a> {
     MapKeys(&'a Value, &'a Value, LeafRelation),
     Values(&'a Value, &'a Value, LeafRelation),
     Slots(&'a FieldValue, &'a FieldValue, LeafRelation),
+}
+
+// The empty worklist starts at zero capacity for this non-ZST layout.
+const _: () = assert!(core::mem::size_of::<Pair<'static>>() > 0);
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+// Rust's constant assertion above checks this native layout on the target.
+#[verifier::external_body]
+proof fn nonzero_pair_layout<'a>()
+    ensures crate::verus_kernel_model::element_bytes::<Pair<'a>>() > 0,
+{
+}
+
+} // verus!
+
+/// Retain the pending pair and its payloads through comparison, then release
+/// the worklist, the right payload, and the left payload in that order.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+struct ChargedPair<'a> {
+    pending: Worklist<Pair<'a>>,
+    _right_payload: Option<crate::StorageLease>,
+    _left_payload: Option<crate::StorageLease>,
+}
+
+#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-22")]
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result matches Err(Failure::Semantic(stop)) ==> stop is Cancelled || stop is ValueLimit,
+    result matches Ok(charged) ==> (
+        charged.pending.entries_view() == seq![Pair::Values(left, right, relation)]
+        && charged.pending.lease_bytes().is_some() == charged._right_payload.is_some()
+        && if charged.pending.lease_bytes().is_some() {
+            charged.pending.lease_bytes().unwrap() as int
+                == 4 * crate::verus_kernel_model::element_bytes::<Pair<'a>>() as int
+        } else { true }
+    ),
+))]
+fn charge_pair_funded<'a, E>(
+    left: &'a Value,
+    right: &'a Value,
+    relation: LeafRelation,
+    bounds: Option<&Bounds>,
+    funding: &mut Funding<'_, E>,
+) -> Result<ChargedPair<'a>, Failure<E>> {
+    let (_, left_payload) = left.retained_bytes_funded(bounds, funding)?;
+    let (_, right_payload) = right.retained_bytes_funded(bounds, funding)?;
+    #[cfg(verus_keep_ghost)]
+    proof! { nonzero_pair_layout(); }
+    let mut pending = Worklist::new();
+    crate::scalar_funding::preserve_funding(
+        funding.push_pending(&mut pending, Pair::Values(left, right, relation)),
+    )?;
+    Ok(ChargedPair {
+        pending,
+        _right_payload: right_payload,
+        _left_payload: left_payload,
+    })
 }
 
 type MapEntryMatch<'a> = (&'a Value, &'a Value, &'a Value, &'a Value);
@@ -149,6 +349,7 @@ pub(crate) fn plan_pairs(left: &Value, right: &Value) -> Result<bool, Refusal> {
     plan_pairs_with_relation(left, right, LeafRelation::Ordinary)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy)]
 pub(crate) enum LeafRelation {
     Ordinary,
@@ -180,11 +381,9 @@ pub(crate) fn plan_pairs_funded<E>(
     bounds: Option<&Bounds>,
     funding: &mut Funding<'_, E>,
 ) -> Result<bool, Failure<E>> {
-    let (_, _left_payload) = left.retained_bytes_funded(bounds, funding)?;
-    let (_, _right_payload) = right.retained_bytes_funded(bounds, funding)?;
     let mut equal = true;
-    let mut pending = crate::value_funding::Worklist::new();
-    funding.push_pending(&mut pending, Pair::Values(left, right, relation))?;
+    let mut charged = charge_pair_funded(left, right, relation, bounds, funding)?;
+    let pending = &mut charged.pending;
     // Keep the root references available directly for the first dispatch.
     // Its funded worklist entry still accounts for exactly the same storage
     // and work as a descendant.
@@ -219,6 +418,10 @@ pub(crate) fn plan_pairs_funded<E>(
             }
         };
         funding.poll()?;
+        if let Some(leaf) = decimal_pair_equality(left, right, funding)? {
+            equal = fold_equal(equal, leaf);
+            continue;
+        }
         let leaf = match (left, right) {
             (Value::Float(l), Value::Float(r)) if l.width() == r.width() => match relation {
                 LeafRelation::Ordinary => l.numeric_equal(*r),
@@ -227,7 +430,6 @@ pub(crate) fn plan_pairs_funded<E>(
             (Value::Boolean(l), Value::Boolean(r)) => l == r,
             (Value::Integer(l), Value::Integer(r)) => integer_equal(l, r, funding)?,
             (Value::Rational(l), Value::Rational(r)) => l.equal_funded(r, funding)?,
-            (Value::Decimal(l), Value::Decimal(r)) => l.numerically_equal_funded(r, funding)?,
             (Value::Quantity(l), Value::Quantity(r))
                 if l.unit().equal_funded(r.unit(), funding)? =>
             {
@@ -267,7 +469,7 @@ pub(crate) fn plan_pairs_funded<E>(
                 .is_eq(),
             (Value::Option(l), Value::Option(r)) => match (l.payload(), r.payload()) {
                 (Some(l), Some(r)) => {
-                    funding.push_pending(&mut pending, Pair::Values(l, r, relation))?;
+                    funding.push_pending(pending, Pair::Values(l, r, relation))?;
                     continue;
                 }
                 (l, r) => l.is_some() == r.is_some(),
@@ -286,7 +488,7 @@ pub(crate) fn plan_pairs_funded<E>(
             (Value::Composite(l), Value::Composite(r)) if l.slots().len() == r.slots().len() => {
                 let slots = l.slots().iter().zip(r.slots()).rev();
                 for (l, r) in slots {
-                    funding.push_pending(&mut pending, Pair::Slots(l, r, relation))?;
+                    funding.push_pending(pending, Pair::Slots(l, r, relation))?;
                 }
                 continue;
             }
@@ -305,7 +507,7 @@ pub(crate) fn plan_pairs_funded<E>(
                     )));
                 } else {
                     for (l, r) in l.payload().iter().zip(r.payload()).rev() {
-                        funding.push_pending(&mut pending, Pair::Values(l, r, relation))?;
+                        funding.push_pending(pending, Pair::Values(l, r, relation))?;
                     }
                     continue;
                 }
@@ -330,7 +532,7 @@ pub(crate) fn plan_pairs_funded<E>(
                     };
                     let ranks = l.iter().zip(r).rev();
                     for (l, r) in ranks {
-                        funding.push_pending(&mut pending, Pair::Values(l, r, element_relation))?;
+                        funding.push_pending(pending, Pair::Values(l, r, element_relation))?;
                     }
                     continue;
                 }
@@ -348,11 +550,11 @@ pub(crate) fn plan_pairs_funded<E>(
                             matches.iter().copied().rev()
                         {
                             funding.push_pending(
-                                &mut pending,
+                                pending,
                                 Pair::MapKeys(left_key, right_key, relation),
                             )?;
                             funding.push_pending(
-                                &mut pending,
+                                pending,
                                 Pair::Values(left_value, right_value, relation),
                             )?;
                         }
@@ -1269,6 +1471,85 @@ mod tests {
         )
         .unwrap();
         assert!(plan);
+    }
+
+    #[trace("FR-418-AC-2", "FR-418-AC-15", "FR-418-AC-22")]
+    #[test]
+    fn decimal_root_equality_keeps_payload_and_pair_leases_through_the_leaf() {
+        use crate::{
+            Cancel, CancelCause, Decimal, Needed, PhysicalStop, StorageBudget, StorageClass,
+        };
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex, OnceLock};
+
+        let left = Value::Decimal(Decimal::new(Integer::one(), 0));
+        let right = Value::Decimal(Decimal::new(Integer::from(10_i64), 1));
+        // Inline operands retain no heap payload beyond the Value itself.
+        // A first push requests the current worklist minimum of four pairs.
+        let payload = 2 * core::mem::size_of::<Value>() as u64;
+        let total = payload + 4 * core::mem::size_of::<Pair<'_>>() as u64;
+        let owner = StorageBudget::new(StorageClass::Workspace, total);
+        let live_at_poll = Arc::new(Mutex::new(Vec::new()));
+        let cancel = Cancel::observing({
+            let owner = owner.clone();
+            let live_at_poll = Arc::clone(&live_at_poll);
+            move || live_at_poll.lock().unwrap().push(owner.live())
+        });
+        let bounds = Bounds::new(generous_limits(), cancel);
+        assert_eq!(
+            planned_equality(&left, &right, &bounds, &owner),
+            Outcome::Completed(true)
+        );
+        assert_eq!(owner.live(), 0);
+        let trace = live_at_poll.lock().unwrap();
+        assert!(trace.contains(&(payload / 2)));
+        // Four polls in the charged push, two around the pop, one in
+        // Decimal equality, and the entry and one limb of Integer comparison
+        // all retain both payloads and the root worklist.
+        let charged = trace.iter().position(|&live| live == total).unwrap();
+        assert_eq!(&trace[charged..], &[total; 9]);
+
+        let tight = StorageBudget::new(StorageClass::Workspace, total - 1);
+        assert_eq!(
+            planned_equality(&left, &right, &generous_meter(), &tight),
+            Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                class: StorageClass::Workspace,
+                bound: total - 1,
+                requested: Needed::Exact(total),
+            }))
+        );
+        assert_eq!(tight.live(), 0);
+
+        for cancel_at in [8, 9] {
+            let owner = StorageBudget::new(StorageClass::Workspace, total);
+            let handle = Arc::new(OnceLock::<Cancel>::new());
+            let cancel = Cancel::observing({
+                let owner = owner.clone();
+                let handle = Arc::downgrade(&handle);
+                let polls = AtomicUsize::new(0);
+                move || {
+                    if owner.live() == total
+                        && polls.fetch_add(1, Ordering::Relaxed) + 1 == cancel_at
+                    {
+                        handle
+                            .upgrade()
+                            .unwrap()
+                            .get()
+                            .unwrap()
+                            .cancel(CancelCause::Requested);
+                    }
+                }
+            });
+            assert!(handle.set(cancel.clone()).is_ok());
+            let bounds = Bounds::new(generous_limits(), cancel);
+            assert_eq!(
+                planned_equality(&left, &right, &bounds, &owner),
+                Outcome::Stopped(Stop::Cancelled {
+                    cause: CancelCause::Requested
+                })
+            );
+            assert_eq!(owner.live(), 0);
+        }
     }
 
     /// Structural equality uses IEEE numeric equality at float leaves: NaN is

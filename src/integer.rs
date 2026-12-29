@@ -27,6 +27,84 @@ use core::str::FromStr;
 use ix_trace_rs::implements;
 use num_bigint::{BigInt, Sign};
 use num_traits::One;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+pub(crate) mod verus_comparison;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl Integer {
+    /// The mathematical coefficient carried by the two inline representations.
+    pub closed spec fn inline_view(&self) -> Option<i128> {
+        match &self.0 {
+            IntegerRepr::Small64 { value, .. } => Some(*value as i128),
+            IntegerRepr::Small128 { value, .. } => Some(*value),
+            IntegerRepr::LargeDigits { .. } => None,
+        }
+    }
+
+    /// Exact size of the inline magnitude, including one bit for zero.
+    pub closed spec fn inline_bits(&self) -> Option<u64> {
+        match self.inline_view() {
+            Some(value) => Some(crate::native_decimal::verus_proofs::bits_of(value.unsigned_abs())),
+            None => None,
+        }
+    }
+
+    /// The exact bounded unsigned projection of an original inline value.
+    pub open spec fn inline_u64(&self) -> Option<u64> {
+        match self.inline_view() {
+            Some(value) if 0 <= value <= u64::MAX as i128 => Some(value as u64),
+            _ => None,
+        }
+    }
+
+    /// Decimal digits of the inline magnitude, including one digit for zero.
+    pub(crate) closed spec fn inline_decimal_digits(&self) -> Option<u64> {
+        match self.inline_view() {
+            Some(value) => Some(crate::native_decimal::verus_proofs::digits_of(value.unsigned_abs())),
+            None => None,
+        }
+    }
+
+    /// Relate the sealed magnitude views to one known inline coefficient.
+    pub(crate) proof fn inline_metadata(&self, coefficient: i128)
+        requires self.inline_view() == Some(coefficient),
+        ensures
+            self.inline_bits() == Some(crate::native_decimal::verus_proofs::bits_of(coefficient.unsigned_abs())),
+            self.inline_decimal_digits()
+                == Some(crate::native_decimal::verus_proofs::digits_of(coefficient.unsigned_abs())),
+    {
+    }
+}
+
+impl NonZeroInteger<'_> {
+    /// The numeric view of the original borrowed divisor.
+    pub closed spec fn inline_view(self) -> Option<i128> {
+        self.0.inline_view()
+    }
+}
+
+impl Magnitude<'_> {
+    pub(crate) closed spec fn has_valid_limb_length(&self) -> bool {
+        match self {
+            Magnitude::Inline { len, .. } => *len <= 4,
+            Magnitude::Slice(_) => true,
+        }
+    }
+
+    pub(crate) closed spec fn limb_view(&self) -> Seq<u32> {
+        match self {
+            Magnitude::Inline { limbs, len } => limbs@.take(*len as int),
+            Magnitude::Slice(limbs) => limbs@,
+        }
+    }
+}
+
+}
 
 /// An exact, arbitrary-precision mathematical integer.
 ///
@@ -42,6 +120,7 @@ use num_traits::One;
 /// concurrently, retains one, and drops every losing candidate.
 ///
 /// filament:canonical
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct Integer(IntegerRepr);
 
 /// Storage for an owned integer copy could not be reserved.
@@ -394,6 +473,7 @@ fn reserve_decimal_output<C: DecimalControl>(
     Ok(())
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 enum IntegerRepr {
     Small64 {
         value: i64,
@@ -417,21 +497,30 @@ pub(crate) mod reserved;
 
 pub use reserved::{IntegerParseError, IntegerReserveError};
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Integer {
-    fn small64(value: i64) -> Self {
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result.inline_view() == Some(value as i128)
+    ))]
+    pub(crate) fn small64(value: i64) -> Self {
         Self(IntegerRepr::Small64 {
             value,
             cache: once_cell::race::OnceBox::new(),
         })
     }
 
-    fn small128(value: i128) -> Self {
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result.inline_view() == Some(value)
+    ))]
+    pub(crate) fn small128(value: i128) -> Self {
         Self(IntegerRepr::Small128 {
             value,
             cache: once_cell::race::OnceBox::new(),
         })
     }
+}
 
+impl Integer {
     fn from_big_normalized(value: BigInt) -> Self {
         match i128::try_from(&value) {
             Ok(value) => Self::small128(value),
@@ -452,43 +541,72 @@ impl Integer {
     pub(crate) fn try_clone(&self) -> Result<Self, IntegerCopyError> {
         self.try_clone_with(&mut |_| Ok(()))
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Integer {
     /// Copy this integer after admitting its copy work and exact limb storage.
     #[implements("FR-390-AC-10")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        self.inline_view().is_some() && result is Ok
+            ==> result->Ok_0.inline_view() == self.inline_view(),
+    ))]
     pub(crate) fn try_clone_with_budget(
         &self,
-        budget: &mut (impl IntegerDecimalBudget + ?Sized),
+        budget: &mut (impl crate::Reservation + ?Sized),
     ) -> Result<Self, crate::IntegerReserveError> {
-        budget.poll()?;
-        budget.initialize_integer(0, self.magnitude().as_slice().len().max(1))?;
+        if budget.poll().is_err() {
+            return Err(IntegerReserveError::Denied);
+        }
+        let magnitude = self.magnitude();
+        let len = magnitude.as_slice().len();
+        if budget
+            .initialize_integer(0, if len == 0 { 1 } else { len })
+            .is_err()
+        {
+            return Err(IntegerReserveError::Denied);
+        }
         match &self.0 {
             IntegerRepr::Small64 { value, .. } => Ok(Self::small64(*value)),
             IntegerRepr::Small128 { value, .. } => Ok(Self::small128(*value)),
             IntegerRepr::LargeDigits { sign, limbs, .. } => {
-                let requested = limbs.len().checked_mul(core::mem::size_of::<u32>()).ok_or(
-                    crate::IntegerReserveError::Allocation {
-                        requested: usize::MAX,
-                    },
-                )?;
-                let lease = budget.reserve_block(requested)?;
-                let mut copied = Vec::new();
-                copied
-                    .try_reserve_exact(limbs.len())
-                    .map_err(|_| crate::IntegerReserveError::Allocation { requested })?;
-                for limb in limbs {
-                    budget.poll()?;
-                    copied.push(*limb);
-                }
-                Ok(Self(IntegerRepr::LargeDigits {
-                    sign: *sign,
-                    limbs: copied,
-                    _storage: lease,
-                    cache: once_cell::race::OnceBox::new(),
-                }))
+                Self::try_clone_wide_with_budget(*sign, limbs, budget)
             }
         }
     }
 
+    // The inline-copy theorem does not assert any wide limb/allocator result.
+    #[cfg_attr(verus_keep_ghost, verus_spec)]
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn try_clone_wide_with_budget(
+        sign: Sign,
+        limbs: &[u32],
+        budget: &mut (impl crate::Reservation + ?Sized),
+    ) -> Result<Self, crate::IntegerReserveError> {
+        let requested = limbs.len().checked_mul(core::mem::size_of::<u32>()).ok_or(
+            crate::IntegerReserveError::Allocation {
+                requested: usize::MAX,
+            },
+        )?;
+        let lease = budget.reserve_block(requested)?;
+        let mut copied = Vec::new();
+        copied
+            .try_reserve_exact(limbs.len())
+            .map_err(|_| crate::IntegerReserveError::Allocation { requested })?;
+        for limb in limbs {
+            budget.poll()?;
+            copied.push(*limb);
+        }
+        Ok(Self(IntegerRepr::LargeDigits {
+            sign,
+            limbs: copied,
+            _storage: lease,
+            cache: once_cell::race::OnceBox::new(),
+        }))
+    }
+}
+
+impl Integer {
     #[cfg(test)]
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     fn try_clone_with_budget_using(
@@ -532,33 +650,56 @@ impl Integer {
             bytes: reservation_bytes::<u32>(0, limbs),
         }
     }
+}
 
+// Rust's layouts are measured from the executable types on the current target.
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+fn bigint_layout_bytes() -> usize {
+    core::mem::size_of::<BigInt>()
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+fn bigint_box_layout_bytes() -> usize {
+    core::mem::size_of::<alloc::boxed::Box<BigInt>>()
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+fn cached_bigint_bytes(cache: &once_cell::race::OnceBox<BigInt>) -> usize {
+    let Some(cached) = cache.get() else {
+        return 0;
+    };
+    let limbs = cached.bits().saturating_add(31) / 32;
+    let limbs = if limbs > usize::MAX as u64 {
+        usize::MAX
+    } else {
+        limbs as usize
+    };
+    bigint_box_layout_bytes().saturating_add(
+        bigint_layout_bytes().saturating_add(limbs.saturating_mul(reserved::LIMB_BYTES)),
+    )
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Integer {
     /// Heap bytes retained by this integer, including its magnitude limbs and
     /// a materialized arbitrary-precision image when present.
     #[implements("FR-379-AC-8")]
     pub(crate) fn retained_bytes(&self) -> usize {
-        let bigint_bytes = |value: &BigInt| {
-            let limbs = usize::try_from(value.bits().saturating_add(31) / 32).unwrap_or(usize::MAX);
-            core::mem::size_of::<BigInt>()
-                .saturating_add(limbs.saturating_mul(core::mem::size_of::<u32>()))
-        };
         match &self.0 {
             IntegerRepr::Small64 { cache, .. } | IntegerRepr::Small128 { cache, .. } => {
-                cache.get().map_or(0, |cached| {
-                    core::mem::size_of::<alloc::boxed::Box<BigInt>>()
-                        .saturating_add(bigint_bytes(cached))
-                })
+                cached_bigint_bytes(cache)
             }
             IntegerRepr::LargeDigits { limbs, cache, .. } => limbs
                 .capacity()
-                .saturating_mul(core::mem::size_of::<u32>())
-                .saturating_add(cache.get().map_or(0, |cached| {
-                    core::mem::size_of::<alloc::boxed::Box<BigInt>>()
-                        .saturating_add(bigint_bytes(cached))
-                })),
+                .saturating_mul(reserved::LIMB_BYTES)
+                .saturating_add(cached_bigint_bytes(cache)),
         }
     }
+}
 
+impl Integer {
     fn try_clone_with(
         &self,
         before_reserve: &mut impl FnMut(usize) -> Result<(), IntegerCopyError>,
@@ -744,17 +885,40 @@ impl Integer {
         }
         Ok(chunks)
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Integer {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        match (self.inline_decimal_digits(), result) {
+            (Some(expected), Ok(actual)) => actual == expected,
+            _ => true,
+        }
+    ))]
     pub(crate) fn decimal_digits_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<u64, crate::OperationError<E>> {
         if let Some(inline) = self.native() {
-            funding.poll()?;
-            let digits = inline.unsigned_abs().checked_ilog10().unwrap_or(0) + 1;
-            return Ok(u64::from(digits));
+            if let Err(error) = funding.poll() {
+                return Err(error);
+            }
+            return Ok(crate::native_decimal::operations::digits_of(
+                inline.unsigned_abs(),
+            ));
         }
+        self.wide_decimal_digits_funded(funding)
+    }
+}
+
+impl Integer {
+    #[cfg_attr(verus_keep_ghost, verus_spec)]
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn wide_decimal_digits_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<u64, crate::OperationError<E>> {
         let mut control = FundedDecimal {
             funding,
             live_chunks: None,
@@ -772,10 +936,16 @@ impl Integer {
             .map_err(|error| DecimalFundingFailure::<E>::from(error).0)?;
         u64::try_from(len).map_err(|_| crate::IdentityCopyError::Capacity { requested: len })
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Integer {
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result == self.inline_view()
+    ))]
     pub(crate) fn native(&self) -> Option<i128> {
         match &self.0 {
-            IntegerRepr::Small64 { value, .. } => Some(i128::from(*value)),
+            IntegerRepr::Small64 { value, .. } => Some(*value as i128),
             IntegerRepr::Small128 { value, .. } => Some(*value),
             IntegerRepr::LargeDigits { .. } => None,
         }
@@ -848,17 +1018,28 @@ impl Ord for Integer {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Integer {
     /// Borrowed native integer order through the caller's original mechanical
     /// capability, without a semantic size admission or a synthetic Value.
 
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        match (self.inline_view(), other.inline_view(), result) {
+            (Some(left), Some(right), Ok(order)) =>
+                order == verus_comparison::signed_order(left as int, right as int),
+            (_, _, Err(crate::identity_copy::IdentityCopyError::Cancelled(_))) | (_, _, Ok(_)) => true,
+            _ => false,
+        }
+    ))]
     pub(crate) fn compare_funded<E>(
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
-        funding.poll()?;
+        if let Err(error) = funding.poll() {
+            return Err(error);
+        }
         let negative = self.is_negative();
         if negative != other.is_negative() {
             return Ok(if negative {
@@ -869,18 +1050,90 @@ impl Integer {
         }
         let (a, b) = (self.magnitude(), other.magnitude());
         let (a, b) = (a.as_slice(), b.as_slice());
-        let mut order = a.len().cmp(&b.len());
-        if order.is_eq() {
-            for (a, b) in a.iter().rev().zip(b.iter().rev()) {
-                funding.poll()?;
-                order = a.cmp(b);
-                if order.is_ne() {
-                    break;
+        let order = match compare_magnitudes_funded(a, b, funding) {
+            Ok(order) => order,
+            Err(error) => return Err(error),
+        };
+        Ok(if negative { order.reverse() } else { order })
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    match result {
+        Ok(order) => verus_comparison::canonical(a@) && verus_comparison::canonical(b@)
+            ==> order == verus_comparison::signed_order(
+                verus_comparison::limb_sum(a@), verus_comparison::limb_sum(b@)),
+        Err(crate::identity_copy::IdentityCopyError::Cancelled(_)) => true,
+        Err(_) => false,
+    }
+))]
+fn compare_magnitudes_funded<E>(
+    a: &[u32],
+    b: &[u32],
+    funding: &mut crate::value_funding::Funding<'_, E>,
+) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
+    if a.len() != b.len() {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if verus_comparison::canonical(a@) && verus_comparison::canonical(b@) {
+                verus_comparison::canonical_magnitude_range(a@);
+                verus_comparison::canonical_magnitude_range(b@);
+                if a@.len() < b@.len() {
+                    verus_comparison::radix_monotone(a@.len() as int, b@.len() as int - 1);
+                } else {
+                    verus_comparison::radix_monotone(b@.len() as int, a@.len() as int - 1);
                 }
             }
         }
-        Ok(if negative { order.reverse() } else { order })
+        return Ok(if a.len() < b.len() {
+            core::cmp::Ordering::Less
+        } else {
+            core::cmp::Ordering::Greater
+        });
     }
+
+    let mut remaining = a.len();
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            remaining <= a@.len(),
+            a@.len() == b@.len(),
+            forall|i: int| remaining <= i < a@.len() ==> #[trigger] a@[i] == b@[i],
+        decreases remaining,
+    ))]
+    while remaining != 0 {
+        let index = remaining - 1;
+        if let Err(error) = funding.poll() {
+            return Err(error);
+        }
+        let left = a[index];
+        let right = b[index];
+        if left != right {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if verus_comparison::canonical(a@) && verus_comparison::canonical(b@) {
+                    assert(forall|i: int| index < i < a@.len() ==> #[trigger] a@[i] == b@[i]);
+                    verus_comparison::differing_high_limb(a@, b@, index as int);
+                }
+            }
+            return Ok(if left < right {
+                core::cmp::Ordering::Less
+            } else {
+                core::cmp::Ordering::Greater
+            });
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i: int| index <= i < a@.len() implies #[trigger] a@[i] == b@[i] by {
+                if i > index {
+                    assert(remaining <= i);
+                }
+            }
+        }
+        remaining = index;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(a@ =~= b@); }
+    Ok(core::cmp::Ordering::Equal)
 }
 
 impl Hash for Integer {
@@ -891,12 +1144,18 @@ impl Hash for Integer {
 }
 
 /// A borrowed or inline view of an integer's magnitude limbs.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum Magnitude<'a> {
     Inline { limbs: [u32; 4], len: usize },
     Slice(&'a [u32]),
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Magnitude<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+        requires self.has_valid_limb_length(),
+        ensures result@ == self.limb_view()
+    ))]
     pub(crate) fn as_slice(&self) -> &[u32] {
         match self {
             Self::Inline { limbs, len } => &limbs[..*len],
@@ -1018,6 +1277,7 @@ impl fmt::Debug for Integer {
 /// let token = NonZeroInteger::from_proven_nonzero(&zero);
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct NonZeroInteger<'a>(&'a Integer);
 
 /// Admission of a zero integer as a divisor was requested.
@@ -1037,8 +1297,12 @@ impl<'a> TryFrom<&'a Integer> for NonZeroInteger<'a> {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<'a> NonZeroInteger<'a> {
     /// Borrow the original admitted integer without granting mutation.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result.inline_view() == self.inline_view()
+    ))]
     pub fn get(self) -> &'a Integer {
         self.0
     }
@@ -1046,92 +1310,190 @@ impl<'a> NonZeroInteger<'a> {
     /// Borrow an integer whose owning canonical path proves it nonzero.
     /// Every caller documents that mathematical premise. A violated premise
     /// is an implementation defect, rather than a substitute arithmetic value.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+        requires value.inline_view().is_some(), value.inline_view().unwrap() != 0,
+        ensures result.inline_view() == value.inline_view()
+    ))]
     pub(crate) fn from_proven_nonzero(value: &'a Integer) -> Self {
         assert!(!value.is_zero(), "canonical divisor must be nonzero");
         Self(value)
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Integer {
     /// The integer zero.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures result.inline_view() == Some(0)))]
     pub fn zero() -> Self {
         Self::small64(0)
     }
 
-    /// The integer one.
-    pub fn one() -> Self {
-        Self::small64(1)
-    }
-
     /// Whether this integer is zero.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        self.inline_view().is_some() ==> result == (self.inline_view().unwrap() == 0)
+    ))]
     pub fn is_zero(&self) -> bool {
         match &self.0 {
             IntegerRepr::Small64 { value, .. } => *value == 0,
             IntegerRepr::Small128 { value, .. } => *value == 0,
-            IntegerRepr::LargeDigits { sign, .. } => *sign == Sign::NoSign,
+            IntegerRepr::LargeDigits { sign, .. } => matches!(sign, Sign::NoSign),
         }
     }
 
     /// Whether this integer is strictly negative.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        self.inline_view().is_some() ==> result == (self.inline_view().unwrap() < 0)
+    ))]
     pub fn is_negative(&self) -> bool {
         match &self.0 {
             IntegerRepr::Small64 { value, .. } => *value < 0,
             IntegerRepr::Small128 { value, .. } => *value < 0,
-            IntegerRepr::LargeDigits { sign, .. } => *sign == Sign::Minus,
+            IntegerRepr::LargeDigits { sign, .. } => matches!(sign, Sign::Minus),
         }
     }
+}
 
+impl Integer {
+    /// The integer one.
+    pub fn one() -> Self {
+        Self::small64(1)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Integer {
     /// `bits(x)` from `bounded execution`: the magnitude bit length,
     /// where zero has length one.
+    #[cfg_attr(verus_keep_ghost, verus_spec(bits => ensures
+        self.inline_bits().is_some() ==> bits == self.inline_bits().unwrap()
+    ))]
     pub fn magnitude_bits(&self) -> u64 {
         match &self.0 {
             IntegerRepr::Small64 { value, .. } => {
-                u64::from((64 - value.unsigned_abs().leading_zeros()).max(1))
+                crate::native_decimal::operations::bits_of((*value as i128).unsigned_abs())
             }
             IntegerRepr::Small128 { value, .. } => {
-                u64::from((128 - value.unsigned_abs().leading_zeros()).max(1))
+                crate::native_decimal::operations::bits_of(value.unsigned_abs())
             }
-            IntegerRepr::LargeDigits { limbs, .. } => limbs.last().map_or(1, |top| {
-                (limbs.len() as u64 - 1) * 32 + u64::from(32 - top.leading_zeros())
-            }),
+            IntegerRepr::LargeDigits { limbs, .. } => wide_magnitude_bits(limbs),
         }
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+fn wide_magnitude_bits(limbs: &[u32]) -> u64 {
+    limbs.last().map_or(1, |top| {
+        (limbs.len() as u64 - 1) * 32 + u64::from(32 - top.leading_zeros())
+    })
+}
+
+impl Integer {
     /// `digits(x)` from `bounded execution`: the base-ten magnitude
     /// digit count, where zero has one digit.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn decimal_digits(&self) -> u64 {
         crate::value_funding::permitting(|funding| self.decimal_digits_funded(funding))
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Integer {
     /// The value as a `u64`, if it is one.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures result == self.inline_u64()))]
     pub fn to_u64(&self) -> Option<u64> {
         // LargeDigits is canonical and outside the signed i128 range, so
         // none of those values can fit u64. Do not materialize a BigInt image
         // merely to reject that bounded conversion.
-        self.native().and_then(|value| u64::try_from(value).ok())
+        match self.native() {
+            Some(value) if 0 <= value && value <= u64::MAX as i128 => Some(value as u64),
+            _ => None,
+        }
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Integer {
     /// The magnitude as a limb slice, least significant first, without high zero
     /// limbs and without allocating.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result.has_valid_limb_length(),
+        self.inline_view().is_some() ==> (
+            verus_comparison::canonical(result.limb_view())
+            && verus_comparison::limb_sum(result.limb_view())
+                == verus_comparison::unsigned_value(self.inline_view().unwrap() as int)
+        )
+    ))]
     pub(crate) fn magnitude(&self) -> Magnitude<'_> {
         let magnitude = match &self.0 {
-            IntegerRepr::Small64 { value, .. } => i128::from(*value).unsigned_abs(),
+            IntegerRepr::Small64 { value, .. } => (*value as i128).unsigned_abs(),
             IntegerRepr::Small128 { value, .. } => value.unsigned_abs(),
             IntegerRepr::LargeDigits { limbs, .. } => return Magnitude::Slice(limbs),
         };
         let mut limbs = [0_u32; 4];
         let mut len = 0;
         let mut rest = magnitude;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                len <= 4,
+                magnitude as int == verus_comparison::limb_sum(limbs@.take(len as int))
+                    + rest as int * verus_comparison::radix_power(len as int),
+                rest == 0 ==> verus_comparison::canonical(limbs@.take(len as int)),
+            decreases 4 - len,
+        ))]
         while rest != 0 {
+            #[cfg(verus_keep_ghost)]
+            let before = limbs;
+            #[cfg(verus_keep_ghost)]
+            let previous_rest = rest;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let prefix = limbs@.take(len as int);
+                verus_comparison::magnitude_range(prefix);
+                if len == 4 {
+                    let full_radix = verus_comparison::radix_power(4);
+                    assert(full_radix == u128::MAX as int + 1);
+                    assert(rest as int * full_radix >= full_radix) by (nonlinear_arith)
+                        requires rest > 0, full_radix > 0;
+                    assert(magnitude as int >= full_radix);
+                }
+                assert(len < 4);
+                verus_comparison::split_low_limb(rest);
+            }
             limbs[len] = rest as u32;
             rest >>= 32;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                verus_comparison::extend_limb_sum(before@, limbs@, len as int);
+                verus_comparison::radix_step(len as int);
+                if rest == 0 {
+                    assert(limbs@[len as int] != 0);
+                    assert(limbs@.take(len as int + 1).last() == limbs@[len as int]);
+                }
+                assert(previous_rest as int == rest as int * verus_comparison::radix_power(1)
+                    + limbs@[len as int] as int);
+                assert(magnitude as int == verus_comparison::limb_sum(limbs@.take(len as int + 1))
+                    + rest as int * verus_comparison::radix_power(len as int + 1)) by (nonlinear_arith)
+                    requires
+                        previous_rest as int == rest as int * verus_comparison::radix_power(1)
+                            + limbs@[len as int] as int,
+                        magnitude as int == verus_comparison::limb_sum(before@.take(len as int))
+                            + previous_rest as int * verus_comparison::radix_power(len as int),
+                        verus_comparison::limb_sum(limbs@.take(len as int + 1))
+                            == verus_comparison::limb_sum(before@.take(len as int))
+                                + limbs@[len as int] as int * verus_comparison::radix_power(len as int),
+                        verus_comparison::radix_power(len as int + 1)
+                            == verus_comparison::radix_power(len as int) * verus_comparison::radix_power(1),
+                    ;
+            }
             len += 1;
         }
         Magnitude::Inline { limbs, len }
     }
+}
 
+impl Integer {
     pub(crate) fn magnitude_limbs(&self) -> MagnitudeLimbs<'_> {
         let magnitude = match &self.0 {
             IntegerRepr::Small64 { value, .. } => i128::from(*value).unsigned_abs(),
@@ -1840,6 +2202,54 @@ mod tests {
     use core::str::FromStr;
 
     use ix_trace_rs::trace;
+
+    #[cfg(not(kani))]
+    #[test]
+    #[trace("FR-418-AC-1", "FR-418-AC-2")]
+    fn funded_inline_order_keeps_the_entry_and_compared_limb_polls() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let high = 1i128 << 96;
+        let cases = [
+            (-1, 1, 1),
+            (1, 1i128 << 32, 1),
+            (high, high * 2, 2),
+            (high + 1, high + 2, 5),
+            (i128::MIN, i128::MIN, 5),
+            (0, 0, 1),
+        ];
+        for (left, right, polls) in cases {
+            for deadline_at in 1..=polls + 1 {
+                let observed = Arc::new(AtomicUsize::new(0));
+                let cancel = crate::Cancel::observing({
+                    let observed = Arc::clone(&observed);
+                    move || {
+                        observed.fetch_add(1, Ordering::Relaxed);
+                    }
+                })
+                .with_deadline({
+                    let observed = Arc::clone(&observed);
+                    move || observed.load(Ordering::Relaxed) >= deadline_at
+                });
+                let mut funding = crate::value_funding::Funding::<core::convert::Infallible>::new();
+                funding.observe(cancel);
+                let result =
+                    Integer::from(left).compare_funded(&Integer::from(right), &mut funding);
+                if deadline_at <= polls {
+                    assert!(matches!(
+                        result,
+                        Err(crate::identity_copy::IdentityCopyError::Cancelled(
+                            crate::CancelCause::Deadline,
+                        )),
+                    ));
+                } else {
+                    assert_eq!(result, Ok(left.cmp(&right)));
+                }
+                assert_eq!(observed.load(Ordering::Relaxed), polls.min(deadline_at));
+            }
+        }
+    }
 
     use super::*;
 

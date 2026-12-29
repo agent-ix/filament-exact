@@ -27,10 +27,16 @@ use ix_trace_rs::implements;
 
 use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::comparison::{IllTyped, IllTypedCause};
-use crate::integer::{Integer, IntegerDecimalBudget, IntegerReserveError, NonZeroInteger};
+use crate::integer::{Integer, IntegerReserveError, NonZeroInteger};
 use crate::outcome::{InexactTarget, Outcome, Refusal, Stop, Undefined};
 use crate::rational::Rational;
 use crate::value_funding::Funding;
+
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+mod verus_equality;
 
 #[cfg(kani)]
 #[doc(hidden)]
@@ -80,6 +86,7 @@ fn fixed_range<E>(
 
 /// An authored or computed `(coefficient, scale)` pair denoting
 /// `coefficient × 10^-scale`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(any(test, kani), derive(Clone))]
 #[derive(Debug, Eq, Hash, PartialEq)]
 pub struct DecimalRepresentation {
@@ -87,54 +94,117 @@ pub struct DecimalRepresentation {
     scale: u32,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl DecimalRepresentation {
     /// The exact pair.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result.inline_pair_matches(&coefficient, scale)
+    ))]
     pub fn new(coefficient: Integer, scale: u32) -> Self {
         Self { coefficient, scale }
     }
 
     /// Signed coefficient.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        self.is_coefficient(result),
+        self.inline_pair_matches(result, self.stored_scale()),
+    ))]
     pub fn coefficient(&self) -> &Integer {
         &self.coefficient
     }
 
     /// Nonnegative scale.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures result == self.stored_scale()))]
     pub fn scale(&self) -> u32 {
         self.scale
     }
+}
 
+impl DecimalRepresentation {
     /// Remove trailing decimal zeros while `scale > 0`; zero becomes `(0, 0)`.
     #[implements("FR-418-AC-8")]
     pub(crate) fn normalized(&self) -> Self {
         crate::value_funding::permitting(|funding| self.normalized_funded(funding))
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl DecimalRepresentation {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-8")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+        requires self.inline_pair().is_some(),
+        ensures match (self.inline_pair(), result) {
+            (Some(original), Ok(value)) => match value.inline_pair() {
+                Some(normalized) => verus_equality::canonical(original, normalized),
+                None => false,
+            },
+            _ => true,
+        }
+    ))]
     fn normalized_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
         funding.poll()?;
         if self.coefficient.is_zero() {
+            #[cfg(verus_keep_ghost)]
+            proof! { verus_equality::normalize_zero(self.scale); }
             return Ok(Self::new(Integer::zero(), 0));
         }
-        let ten = Integer::from(10_i64);
+        let ten = Integer::small64(10);
         let divisor = NonZeroInteger::from_proven_nonzero(&ten);
         let mut coefficient = funding.copy_integer(&self.coefficient)?;
         let mut scale = self.scale;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if let Some(original) = self.inline_pair() {
+                verus_equality::start_stripping(original);
+            }
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                self.inline_pair().is_some(),
+                coefficient.inline_view().is_some(),
+                verus_equality::stripped_from(
+                    self.inline_pair().unwrap(),
+                    (coefficient.inline_view().unwrap(), scale),
+                ),
+                divisor.inline_view() == Some(10i128),
+            decreases scale,
+        ))]
         while scale > 0 {
             funding.poll()?;
             let (quotient, remainder) = funding.divide_floor(&coefficient, divisor)?;
             funding.poll()?;
             if !remainder.is_zero() {
-                break;
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    if let Some(original) = self.inline_pair() {
+                        let inline = coefficient.inline_view().unwrap();
+                        let quotient = quotient.inline_view().unwrap();
+                        let remainder = remainder.inline_view().unwrap();
+                        verus_equality::floor_remainder(inline, quotient, remainder);
+                        assert(verus_equality::canonical(original, (inline, scale)));
+                    }
+                }
+                return Ok(Self::new(coefficient, scale));
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if let Some(original) = self.inline_pair() {
+                    let inline = coefficient.inline_view().unwrap();
+                    let quotient = quotient.inline_view().unwrap();
+                    verus_equality::strip_one_zero(original, (inline, scale), quotient);
+                }
             }
             coefficient = quotient;
             scale -= 1;
         }
         Ok(Self::new(coefficient, scale))
     }
+}
 
+impl DecimalRepresentation {
     /// Convert the authored coefficient and scale after admitting the expansion.
     #[implements("FR-418-AC-19")]
     pub fn to_rational(
@@ -183,11 +253,148 @@ impl DecimalRepresentation {
 ///
 /// Equality uses [`Decimal::normalized`]. Ordering can compare the retained
 /// coefficients directly when the scales agree. There is no structural `PartialEq`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Debug)]
 pub struct Decimal {
     representation: DecimalRepresentation,
     normalized: DecimalRepresentation,
 }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl DecimalRepresentation {
+    closed spec fn pair_of(coefficient: Option<i128>, scale: u32) -> Option<(i128, u32)> {
+        match coefficient {
+            Some(coefficient) => Some((coefficient, scale)),
+            None => None,
+        }
+    }
+
+    /// The retained pair when its coefficient has an inline representation.
+    pub closed spec fn inline_pair(&self) -> Option<(i128, u32)> {
+        Self::pair_of(self.coefficient.inline_view(), self.scale)
+    }
+
+    /// The scale stored with this coefficient.
+    pub closed spec fn stored_scale(&self) -> u32 {
+        self.scale
+    }
+
+    /// Identify the original coefficient borrowed from this representation.
+    pub closed spec fn is_coefficient(&self, coefficient: &Integer) -> bool {
+        coefficient == &self.coefficient
+    }
+
+    /// The inline projection of the supplied coefficient and scale.
+    pub closed spec fn inline_pair_matches(&self, coefficient: &Integer, scale: u32) -> bool {
+        self.inline_pair() == Self::pair_of(coefficient.inline_view(), scale)
+    }
+
+    pub(crate) proof fn inline_coefficient(&self, coefficient: &Integer)
+        requires self.is_coefficient(coefficient),
+        ensures
+            self.inline_pair() == match coefficient.inline_view() {
+                Some(inline) => Some((inline, self.stored_scale())),
+                None => None,
+            },
+    {
+    }
+}
+
+impl Decimal {
+    /// The actual retained inline pair.
+    pub closed spec fn retained_inline(&self) -> Option<(i128, u32)> {
+        self.representation.inline_pair()
+    }
+
+    /// The actual canonical inline pair stored by this Decimal.
+    pub closed spec fn normalized_inline(&self) -> Option<(i128, u32)> {
+        self.normalized.inline_pair()
+    }
+
+    /// Identify the original retained representation borrowed from this Decimal.
+    pub closed spec fn is_retained_representation(&self, representation: &DecimalRepresentation) -> bool {
+        representation == &self.representation
+    }
+
+    /// Identify the original canonical representation borrowed from this Decimal.
+    pub closed spec fn is_normalized_representation(&self, representation: &DecimalRepresentation) -> bool {
+        representation == &self.normalized
+    }
+
+    /// The stored inline normalization is canonical for the retained pair.
+    pub closed spec fn normalized_correctly(&self) -> bool {
+        match self.retained_inline() {
+            Some(retained) => match self.normalized_inline() {
+                Some(normalized) => verus_equality::canonical(retained, normalized),
+                None => false,
+            },
+            None => true,
+        }
+    }
+
+    /// The retained inline pair and its stored normalization come from this
+    /// coefficient and scale.
+    pub closed spec fn constructed_from_coefficient(&self, coefficient: &Integer, scale: u32) -> bool {
+        self.representation.inline_pair_matches(coefficient, scale) && self.normalized_correctly()
+    }
+
+    /// A copy carries the same admitted retained and canonical inline pairs.
+    pub closed spec fn preserves_inline_copy(&self, original: &Self) -> bool {
+        self.retained_inline() == original.retained_inline()
+            && self.normalized_inline() == original.normalized_inline()
+            && self.normalized_correctly() == original.normalized_correctly()
+    }
+
+    /// Agreement for the retained common scale or a scale-zero draw and
+    /// an authenticated canonical literal. Other pairs use the full relation.
+    pub(crate) closed spec fn coefficient_equality_agrees(&self, other: &Self, equal: bool) -> bool {
+        match (self.retained_inline(), other.retained_inline(), self.normalized_inline(), other.normalized_inline()) {
+            (Some(left), Some(right), Some(lhs), Some(rhs)) => {
+                if self.normalized_correctly() && other.normalized_correctly() {
+                    if left.1 == right.1 {
+                        equal == (left.0 == right.0)
+                    } else if left.1 == 0 && rhs.1 == 0 {
+                        equal == (left.0 == rhs.0)
+                    } else if right.1 == 0 && lhs.1 == 0 {
+                        equal == (lhs.0 == right.0)
+                    } else {
+                        true
+                    }
+                } else {
+                    true
+                }
+            }
+            _ => true,
+        }
+    }
+
+    proof fn equality_coefficient_agreement(&self, other: &Self, equal: bool)
+        requires
+            match (self.normalized_inline(), other.normalized_inline()) {
+                (Some(lhs), Some(rhs)) => equal == (lhs == rhs),
+                _ => true,
+            },
+        ensures self.coefficient_equality_agrees(other, equal),
+    {
+        if let (Some(left), Some(right), Some(lhs), Some(rhs)) =
+            (self.retained_inline(), other.retained_inline(), self.normalized_inline(), other.normalized_inline())
+        {
+            if self.normalized_correctly() && other.normalized_correctly() {
+                if left.1 == right.1 {
+                    verus_equality::shared_scale_equality(left, right, lhs, rhs);
+                } else if left.1 == 0 && rhs.1 == 0 {
+                    verus_equality::scale_zero_literal_equality(left, lhs, rhs);
+                } else if right.1 == 0 && lhs.1 == 0 {
+                    verus_equality::scale_zero_literal_equality(right, rhs, lhs);
+                }
+            }
+        }
+    }
+}
+
+} // verus!
 
 impl Decimal {
     /// Copy the admitted payload under the caller's live owner and cancellation.
@@ -212,6 +419,7 @@ impl Decimal {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Decimal {
     #[implements("FR-379-AC-8")]
     pub(crate) fn retained_bytes(&self) -> usize {
@@ -220,35 +428,13 @@ impl Decimal {
             .retained_bytes()
             .saturating_add(self.normalized.coefficient.retained_bytes())
     }
+}
 
+impl Decimal {
     /// A decimal with this exact representation.
     #[implements("FR-418-AC-8")]
     pub(crate) fn new(coefficient: Integer, scale: u32) -> Self {
         Self::from_representation(DecimalRepresentation::new(coefficient, scale))
-    }
-
-    /// Construct an exact representation with checked coefficient dimensions.
-    pub fn from_coefficient(
-        coefficient: Integer,
-        scale: u32,
-        bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
-    ) -> Result<Self, crate::Stop> {
-        bounds.poll()?;
-        bounds.check(crate::LimitKind::IntegerBits, coefficient.magnitude_bits())?;
-        bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
-        crate::value_funding::bounded(bounds, storage, |funding| {
-            crate::scalar_funding::split((|| {
-                bounds.check(
-                    crate::LimitKind::DecimalDigits,
-                    coefficient.decimal_digits_funded(funding)?,
-                )?;
-                Ok(Self::from_representation_funded(
-                    DecimalRepresentation::new(coefficient, scale),
-                    funding,
-                )?)
-            })())
-        })
     }
 
     /// A decimal retaining `representation` as provenance.
@@ -258,8 +444,78 @@ impl Decimal {
             Self::from_representation_funded(representation, funding)
         })
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Decimal {
+    /// Construct an exact representation with checked coefficient dimensions.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        coefficient.inline_view().is_some() && result is Ok
+            ==> result->Ok_0.constructed_from_coefficient(&coefficient, scale),
+    ))]
+    pub fn from_coefficient(
+        coefficient: Integer,
+        scale: u32,
+        bounds: &crate::Bounds,
+        storage: &crate::StorageBudget,
+    ) -> Result<Self, crate::Stop> {
+        use crate::scalar_funding::{finish_bounded_result, split};
+
+        bounds.poll()?;
+        bounds.check(crate::LimitKind::IntegerBits, coefficient.magnitude_bits())?;
+        bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+        let mut funding = crate::value_funding::bounded_funding(bounds, storage);
+        let built = Self::from_coefficient_funded(coefficient, scale, bounds, &mut funding);
+        finish_bounded_result(split(built))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        coefficient.inline_view().is_some() && result is Ok
+            ==> result->Ok_0.constructed_from_coefficient(&coefficient, scale),
+    ))]
+    fn from_coefficient_funded<E>(
+        coefficient: Integer,
+        scale: u32,
+        bounds: &Bounds,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Self, crate::scalar_funding::Failure<E>> {
+        use crate::scalar_funding::{preserve_funding, Failure};
+
+        let digits = preserve_funding(coefficient.decimal_digits_funded(funding))?;
+        if let Err(stop) = bounds.check(LimitKind::DecimalDigits, digits) {
+            return Err(Failure::Semantic(stop));
+        }
+        let inline = coefficient.native().is_some();
+        let representation = DecimalRepresentation::new(coefficient, scale);
+        if inline {
+            preserve_funding(Self::from_representation_funded(representation, funding))
+        } else {
+            preserve_funding(Self::from_wide_representation_funded(
+                representation,
+                funding,
+            ))
+        }
+    }
+
+    // Both coefficients take the same funded constructor. Verification of
+    // the copy and division owners currently covers their inline inputs.
+    #[cfg_attr(verus_keep_ghost, verus_spec)]
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn from_wide_representation_funded<E>(
+        representation: DecimalRepresentation,
+        funding: &mut Funding<'_, E>,
+    ) -> Result<Self, crate::OperationError<E>> {
+        Self::from_representation_funded(representation, funding)
+    }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-8")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+        requires representation.inline_pair().is_some(),
+        ensures result is Ok ==> (
+            result->Ok_0.retained_inline() == representation.inline_pair()
+            && result->Ok_0.normalized_correctly()
+        ),
+    ))]
     fn from_representation_funded<E>(
         representation: DecimalRepresentation,
         funding: &mut crate::value_funding::Funding<'_, E>,
@@ -270,17 +526,26 @@ impl Decimal {
             normalized,
         })
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Decimal {
     /// Copy both retained representations through a caller budget.
     ///
     /// The authored representation and its normalized form are copied
     /// independently so the original provenance and scale remain unchanged.
     #[implements("FR-390-AC-10")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        self.retained_inline().is_some() && self.normalized_inline().is_some() && result is Ok
+            ==> result->Ok_0.preserves_inline_copy(self),
+    ))]
     pub(crate) fn try_clone_with_budget(
         &self,
-        budget: &mut (impl IntegerDecimalBudget + ?Sized),
+        budget: &mut (impl crate::Reservation + ?Sized),
     ) -> Result<Self, IntegerReserveError> {
-        budget.poll().map_err(|_| IntegerReserveError::Denied)?;
+        if budget.poll().is_err() {
+            return Err(IntegerReserveError::Denied);
+        }
         Ok(Self {
             representation: DecimalRepresentation {
                 coefficient: self
@@ -295,18 +560,31 @@ impl Decimal {
             },
         })
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Decimal {
     /// Pre-normalized provenance.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        self.is_retained_representation(result),
+        result.inline_pair() == self.retained_inline(),
+    ))]
     pub fn representation(&self) -> &DecimalRepresentation {
         &self.representation
     }
 
     /// Canonical mathematical representation.
     #[implements("FR-418-AC-8")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        self.is_normalized_representation(result),
+        result.inline_pair() == self.normalized_inline(),
+    ))]
     pub fn normalized(&self) -> &DecimalRepresentation {
         &self.normalized
     }
+}
 
+impl Decimal {
     /// Mathematical ordering. This is the unmetered scalar primitive consumed
     /// by the metered equality matrix; it is not itself an evaluator result.
     ///
@@ -359,20 +637,31 @@ impl Decimal {
         crate::value_funding::permitting(|funding| self.numerically_equal_funded(other, funding))
     }
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        match (self.normalized_inline(), other.normalized_inline(), result) {
+            (Some(left), Some(right), Ok(equal)) => equal == (left == right),
+            _ => true,
+        },
+        result is Ok ==> self.coefficient_equality_agrees(other, result->Ok_0),
+    ))]
     pub(crate) fn numerically_equal_funded<E>(
         &self,
         other: &Self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
         funding.poll()?;
-        if self.normalized.scale != other.normalized.scale {
-            return Ok(false);
-        }
-        Ok(self
-            .normalized
-            .coefficient
-            .compare_funded(&other.normalized.coefficient, funding)?
-            .is_eq())
+        let equal = if self.normalized.scale != other.normalized.scale {
+            false
+        } else {
+            let order = self
+                .normalized
+                .coefficient
+                .compare_funded(&other.normalized.coefficient, funding)?;
+            matches!(order, Ordering::Equal)
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! { self.equality_coefficient_agreement(other, equal); }
+        Ok(equal)
     }
 }
 

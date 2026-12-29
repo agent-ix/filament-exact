@@ -50,6 +50,8 @@ use core::alloc::Layout;
 use core::fmt;
 use core::sync::atomic::AtomicUsize;
 use ix_trace_rs::implements;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::collection::{CollectionType, CollectionValue, MapType, MapValue};
@@ -76,6 +78,8 @@ mod fold;
 mod measure;
 mod native;
 mod value_type;
+#[cfg(verus_keep_ghost)]
+mod verus_equality;
 pub(crate) use measure::Measure;
 pub use native::{NativeBytes, NativeString, Timestamp, Uuid};
 
@@ -1108,6 +1112,7 @@ impl ValueType {
 ///   other nested values carry types checked when they were built.
 ///
 /// filament:canonical
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub enum Value {
     /// A sequence position whose observed value is unavailable.
     ///
@@ -1158,6 +1163,23 @@ pub enum Value {
     Map(ValueArc<MapValue>),
     /// A terminal object reference.
     Reference(ObjectReference),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Value {
+    /// Borrow the retained decimal when this value carries one.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        self.decimal_view() == match result {
+            Some(decimal) => Some(*decimal),
+            None => None,
+        }
+    ))]
+    pub(crate) fn as_decimal(&self) -> Option<&Decimal> {
+        match self {
+            Self::Decimal(value) => Some(value),
+            _ => None,
+        }
+    }
 }
 
 impl Value {
@@ -1241,42 +1263,82 @@ impl Value {
             )
         })
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Value {
     /// Copy the value under the caller's bounds, returning an owned value
     /// that carries its retained allocation leases into subsequent constructors.
     /// Existing shared nodes retain their original storage owners.
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-15", "FR-418-AC-23")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result matches Ok(copy) ==> copy.preserves_inline_decimal_copy(self),
+    ))]
     pub fn checked_copy(
         &self,
         bounds: &Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, Stop> {
-        crate::value_funding::bounded(bounds, storage, |funding| {
-            crate::scalar_funding::split((|| {
-                bounds.poll()?;
-                let count = self.occ_funded(funding)?.to_u64().ok_or(Stop::ValueLimit {
-                    limit: LimitKind::ValueOccurrences,
-                    bound: bounds.limits().value_occurrences,
-                    needed: crate::Needed::Unrepresentable,
-                })?;
-                bounds.check(LimitKind::ValueOccurrences, count)?;
-                let (_, _payload) = self.retained_bytes_funded(Some(bounds), funding)?;
-                Ok(self.copy_funded(funding)?)
-            })())
-        })
+        let mut funding = crate::value_funding::bounded_funding(bounds, storage);
+        let copied = self.checked_copy_funded(bounds, &mut funding);
+        crate::scalar_funding::finish_bounded_result(crate::scalar_funding::split(copied))
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result matches Ok(copy) ==> copy.preserves_inline_decimal_copy(self),
+    ))]
+    fn checked_copy_funded<E>(
+        &self,
+        bounds: &Bounds,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::scalar_funding::Failure<E>> {
+        use crate::scalar_funding::{preserve_funding, Failure};
+
+        if let Err(stop) = bounds.poll() {
+            return Err(Failure::Semantic(stop));
+        }
+        let occurrence = preserve_funding(self.occ_funded(funding))?;
+        let Some(count) = occurrence.to_u64() else {
+            return Err(Failure::Semantic(Stop::ValueLimit {
+                limit: LimitKind::ValueOccurrences,
+                bound: bounds.limits().value_occurrences,
+                needed: crate::Needed::Unrepresentable,
+            }));
+        };
+        if let Err(stop) = bounds.check(LimitKind::ValueOccurrences, count) {
+            return Err(Failure::Semantic(stop));
+        }
+        let (_, _payload) = self.retained_bytes_funded(Some(bounds), funding)?;
+        preserve_funding(self.copy_funded(funding))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result matches Ok(copy) ==> copy.preserves_inline_decimal_copy(self),
+    ))]
     pub(crate) fn copy_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
         funding.poll()?;
+        match self {
+            Self::Decimal(value) => Ok(Self::Decimal(funding.copy_decimal(value)?)),
+            _ => self.copy_other_funded(funding),
+        }
+    }
+
+    // Only the Decimal branch has an inline-custody theorem here.
+    #[cfg_attr(verus_keep_ghost, verus_spec)]
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn copy_other_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::OperationError<E>> {
         Ok(match self {
             Self::UnavailableSequenceOccurrence => Self::UnavailableSequenceOccurrence,
             Self::Boolean(value) => Self::Boolean(*value),
             Self::Integer(value) => Self::Integer(funding.copy_integer(value)?),
             Self::Rational(value) => Self::Rational(funding.copy_rational(value)?),
-            Self::Decimal(value) => Self::Decimal(funding.copy_decimal(value)?),
+            Self::Decimal(_) => unreachable!("Decimal has its own copy arm"),
             Self::Float(value) => Self::Float(*value),
             Self::Quantity(value) => Self::Quantity(funding.copy_quantity(value)?),
             Self::Text(value) => Self::Text(value.copy_funded(funding)?),
@@ -1296,7 +1358,9 @@ impl Value {
             Self::Reference(value) => Self::Reference(value.copy_funded(funding)?),
         })
     }
+}
 
+impl Value {
     /// Construct a marker for one observed sequence position without an
     /// available value.
     #[implements("FSpec-FR-144-AC-29")]
@@ -1343,26 +1407,50 @@ impl Value {
             })())
         })
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Value {
     /// Admit this value against `bounds` and reserve the bytes it retains.
     ///
     /// An aggregate carries its measure from when it was formed, so admitting
     /// it costs one comparison however deep it nests.
     #[implements("FR-379-AC-8", "FR-418-AC-23", "FR-418-AC-24")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        match result {
+            Ok((bytes, Some(lease))) => {
+                final(funding).has_storage()
+                    && bytes >= crate::verus_kernel_model::element_bytes::<Value>()
+                    && lease.reserved_bytes() as int == bytes as int
+            },
+            Ok((bytes, None)) => {
+                !final(funding).has_storage()
+                    && bytes >= crate::verus_kernel_model::element_bytes::<Value>()
+            },
+            Err(crate::scalar_funding::Failure::Semantic(stop)) => stop is Cancelled || stop is ValueLimit,
+            Err(crate::scalar_funding::Failure::Funding(_)) => true,
+        }
+    ))]
     pub(crate) fn retained_bytes_funded<E>(
         &self,
         bounds: Option<&crate::Bounds>,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<(usize, Option<crate::StorageLease>), crate::scalar_funding::Failure<E>> {
-        let measure = self.measure_funded(funding)?;
+        use crate::scalar_funding::{preserve_funding, Failure};
+
+        let measure = preserve_funding(self.measure_funded(funding))?;
         if let Some(bounds) = bounds {
-            measure.check(bounds)?;
+            if let Err(stop) = measure.check(bounds) {
+                return Err(Failure::Semantic(stop));
+            }
         }
-        let bytes = core::mem::size_of::<Value>().saturating_add(measure.bytes());
-        let payload = funding.workspace(bytes, 1)?;
+        let bytes = measure.charged_value_bytes();
+        let payload = preserve_funding(funding.workspace(bytes, 1))?;
         Ok((bytes, payload))
     }
+}
 
+impl Value {
     /// `occ(v)` of `bounded execution`: one for the value itself plus
     /// every nested occurrence, with `absent` and `null` slots counting zero
     /// and a bag occurrence counted once per multiplicity. The unavailable
@@ -1386,19 +1474,44 @@ impl Value {
             })())
         })
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Value {
+    // Aggregate occurrence counts come from retained measures. Their copy
+    // behavior is outside the scalar occurrence contract.
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn aggregate_occ_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Integer, crate::OperationError<E>> {
+        let occurrences = match self {
+            Self::Option(option) => &option.occ,
+            Self::Composite(composite) => &composite.occ,
+            Self::Union(union) => &union.occ,
+            Self::Collection(collection) => collection.occ(),
+            Self::Map(map) => map.occ(),
+            _ => unreachable!("only aggregates have retained occurrence counts"),
+        };
+        funding.copy_integer(occurrences)
+    }
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        self.decimal_view().is_some() ==> (
+            result matches Ok(count) ==> count.inline_view() == Some(1)
+        )
+    ))]
     pub(crate) fn occ_funded<E>(
         &self,
         funding: &mut crate::value_funding::Funding<'_, E>,
     ) -> Result<Integer, crate::OperationError<E>> {
         funding.poll()?;
-        Ok(match self {
-            Self::Option(option) => funding.copy_integer(&option.occ)?,
-            Self::Composite(composite) => funding.copy_integer(&composite.occ)?,
-            Self::Union(union) => funding.copy_integer(&union.occ)?,
-            Self::Collection(collection) => funding.copy_integer(collection.occ())?,
-            Self::Map(map) => funding.copy_integer(map.occ())?,
+        match self {
+            Self::Option(_)
+            | Self::Composite(_)
+            | Self::Union(_)
+            | Self::Collection(_)
+            | Self::Map(_) => self.aggregate_occ_funded(funding),
             Self::Boolean(_)
             | Self::Integer(_)
             | Self::Rational(_)
@@ -1414,9 +1527,9 @@ impl Value {
             | Self::Timestamp(_)
             | Self::Enum(_)
             | Self::Population(_)
-            | Self::Reference(_) => funding.integer_units(1)?,
-            Self::UnavailableSequenceOccurrence => funding.integer_units(0)?,
-        })
+            | Self::Reference(_) => funding.integer_units(1),
+            Self::UnavailableSequenceOccurrence => funding.integer_units(0),
+        }
     }
 }
 

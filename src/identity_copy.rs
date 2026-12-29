@@ -4,6 +4,8 @@
 use alloc::string::String;
 use core::alloc::Layout;
 use ix_trace_rs::implements;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 /// A fallible structural identity copy failed at a caller policy or native reservation.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -26,22 +28,42 @@ pub enum IdentityCopyError<PolicyRefusal> {
     },
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result matches Ok(bytes) ==> bytes as int == count as int * crate::verus_kernel_model::element_bytes::<T>() as int,
+))]
 pub(crate) fn payload_bytes<T>(
     count: usize,
 ) -> Result<usize, IdentityCopyError<core::convert::Infallible>> {
-    count
-        .checked_mul(core::mem::size_of::<T>())
-        .ok_or(IdentityCopyError::Capacity {
+    match count.checked_mul(core::mem::size_of::<T>()) {
+        Some(bytes) => Ok(bytes),
+        None => Err(IdentityCopyError::Capacity {
             requested: usize::MAX,
-        })
+        }),
+    }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result matches Ok(bytes) ==> bytes as int == count as int * crate::verus_kernel_model::element_bytes::<T>() as int,
+))]
 pub(crate) fn array_bytes<T>(
     count: usize,
 ) -> Result<usize, IdentityCopyError<core::convert::Infallible>> {
-    let requested = payload_bytes::<T>(count)?;
-    Layout::array::<T>(count).map_err(|_| IdentityCopyError::Capacity { requested })?;
-    Ok(requested)
+    let requested = match payload_bytes::<T>(count) {
+        Ok(bytes) => bytes,
+        Err(error) => return Err(error),
+    };
+    if array_layout_admits::<T>(count) {
+        Ok(requested)
+    } else {
+        Err(IdentityCopyError::Capacity { requested })
+    }
+}
+
+// The standard library owns target alignment and native layout limits.
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+fn array_layout_admits<T>(count: usize) -> bool {
+    Layout::array::<T>(count).is_ok()
 }
 
 pub(crate) fn text_bytes(
@@ -50,16 +72,25 @@ pub(crate) fn text_bytes(
     array_bytes::<u8>(len)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec)]
 pub(crate) fn retype<E>(
     error: IdentityCopyError<core::convert::Infallible>,
 ) -> IdentityCopyError<E> {
     match error {
-        IdentityCopyError::Policy(never) => match never {},
+        IdentityCopyError::Policy(never) => eliminate_infallible(never),
         IdentityCopyError::Cancelled(cause) => IdentityCopyError::Cancelled(cause),
         IdentityCopyError::Storage(cause) => IdentityCopyError::Storage(cause),
         IdentityCopyError::Allocation { requested } => IdentityCopyError::Allocation { requested },
         IdentityCopyError::Capacity { requested } => IdentityCopyError::Capacity { requested },
     }
+}
+
+// Rust's empty match is exhaustive for Infallible. The verifier does not
+// translate a match with no arms.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures false))]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+pub(crate) fn eliminate_infallible<T>(never: core::convert::Infallible) -> T {
+    match never {}
 }
 
 pub(crate) trait CopyControl<E> {

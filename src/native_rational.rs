@@ -122,6 +122,7 @@ impl NativeRational {
     }
 
     /// Materialize the admitted native fraction under the caller's bounded owner.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external))]
     pub fn to_rational(
         &self,
         bounds: &Bounds,

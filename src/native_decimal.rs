@@ -317,6 +317,7 @@ impl NativeDecimal {
     }
 
     /// Retain the native pair as a Decimal with bounded storage and cancellation.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external))]
     pub fn to_decimal(
         &self,
         bounds: &crate::Bounds,
@@ -362,10 +363,10 @@ const POWERS_OF_TEN: [i128; 39] = {
     table
 };
 
-mod operations;
+pub(crate) mod operations;
 mod readout;
 #[cfg(verus_keep_ghost)]
-mod verus_proofs;
+pub(crate) mod verus_proofs;
 
 pub use operations::{
     AdmittedNativeDecimalOperation, NativeDecimalCapacityQuantity, NativeDecimalCapacityRefusal,

@@ -166,6 +166,114 @@ fn verus_rejects_wrong_signed_product_bodies() {
     }
 }
 
+fn decimal_equality_verifier(source: Option<&Path>, module: &str, function: &str) -> Command {
+    let mut command = script("scripts/verus.sh");
+    if let Some(source) = source {
+        command.arg(source);
+    }
+    command.args([
+        "--",
+        "--verify-only-module",
+        module,
+        "--verify-function",
+        function,
+    ]);
+    command
+}
+
+/// Check the completed-result contract on the actual public equality entry.
+#[trace("FR-418-AC-9")]
+#[test]
+#[ignore = "requires installed Verus in the bounded maintainer job"]
+fn verus_proves_public_decimal_equality() {
+    let output = decimal_equality_verifier(None, "equality", "planned_equality")
+        .output()
+        .expect("start the public Decimal equality verifier");
+    let log = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && log.contains(" verified, 0 errors"),
+        "the public Decimal equality contract did not verify:\n{log}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn copy_source_tree(source: &Path, copy: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(copy)?;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let destination = copy.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_source_tree(&entry.path(), &destination)?;
+        } else {
+            std::fs::copy(entry.path(), destination)?;
+        }
+    }
+    Ok(())
+}
+
+/// The public settlement and normalized-scale branch have verifier obligations.
+#[trace("FR-418-AC-9")]
+#[test]
+#[ignore = "requires installed Verus in the bounded maintainer job"]
+fn verus_rejects_invalid_public_decimal_equality() {
+    const SETTLEMENT: &str =
+        "crate::scalar_funding::finish_bounded_outcome(crate::scalar_funding::finish(decision))";
+    let production = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for (name, module, function, source_file, original, replacement) in [
+        (
+            "wrong-public-result",
+            "equality",
+            "planned_equality",
+            "equality.rs",
+            SETTLEMENT,
+            "match crate::scalar_funding::finish_bounded_outcome(crate::scalar_funding::finish(decision)) {
+                Outcome::Completed(equal) => Outcome::Completed(!equal),
+                Outcome::Stopped(stop) => Outcome::Stopped(stop),
+            }",
+        ),
+        (
+            "always-stopped",
+            "equality",
+            "planned_equality",
+            "equality.rs",
+            SETTLEMENT,
+            "{
+                let _ = decision;
+                Outcome::Stopped(Stop::Cancelled { cause: crate::CancelCause::Requested })
+            }",
+        ),
+        (
+            "retained-scale",
+            "decimal",
+            "numerically_equal_funded",
+            "decimal.rs",
+            "if self.normalized.scale != other.normalized.scale",
+            "if self.representation.scale != other.representation.scale",
+        ),
+    ] {
+        let source = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("decimal-equality-{name}-{}", std::process::id()));
+        copy_source_tree(&production, &source).expect("copy the production proof sources");
+        let path = source.join(source_file);
+        let code = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(code.matches(original).count(), 1, "{name} must mutate one body");
+        std::fs::write(&path, code.replacen(original, replacement, 1)).unwrap();
+        let output = decimal_equality_verifier(Some(&source), module, function)
+            .output()
+            .expect("start Verus for the mutated Decimal equality body");
+        std::fs::remove_dir_all(&source).expect("release the mutated source tree");
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.code() == Some(1)
+                && log.contains("verification results::")
+                && log.contains(source_file)
+                && (log.contains("postcondition not satisfied") || log.contains("assertion failed")),
+            "{name} must fail a proof obligation in {function}:\n{log}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
 /// Every recorded mutant fails a proof with a failed proof obligation; a run
 /// that only exhausts the solver's resource limit fails the script.
 #[trace("TC-956", "FR-408-AC-14")]
