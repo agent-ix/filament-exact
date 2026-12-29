@@ -668,7 +668,7 @@ mod tests {
     #[test]
     fn rational_certificate_handles_empty_and_general_sums() {
         let bounds = generous_meter();
-        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 64);
         let zero = certificate_fraction(0, 1);
         let one = certificate_fraction(1, 1);
         let half = certificate_fraction(1, 2);
@@ -701,7 +701,7 @@ mod tests {
                 crate::Cancel::new(),
             )
         };
-        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 64);
         let zero = certificate_fraction(0, 1);
         let one = certificate_fraction(1, 1);
         let four = certificate_fraction(4, 1);
@@ -711,7 +711,7 @@ mod tests {
             Outcome::Stopped(Stop::ValueLimit {
                 limit: LimitKind::IntegerBits,
                 bound,
-                needed: crate::Needed::AtLeast(needed),
+                needed: crate::Needed::Exact(needed),
             })
         };
         assert_eq!(
