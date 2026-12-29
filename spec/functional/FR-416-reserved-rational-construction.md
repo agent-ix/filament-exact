@@ -23,9 +23,9 @@ Admit operand magnitude and result occurrence bounds, refuse a zero denominator,
 | --- | --- | --- |
 | FR-416-AC-1 | Zero denominators, including `0/0`, return a zero-denominator error. A zero numerator and a nonzero denominator yield `0/1` without allocating. | Test |
 | FR-416-AC-2 | For all sign combinations, reduced, unreduced, coprime and large parts, and the inline minimum and adjacent boundaries, the returned parts match an independent mathematical oracle, are coprime, have a positive denominator and preserve the input fraction. The internal arithmetic route gives the same canonical values. | Test |
-| FR-416-AC-3 | Withdrawn. | Withdrawn |
 | FR-416-AC-4 | Allocation errors preserve the requested bytes and remain distinct from zero-denominator and observed cancellation errors. | Test |
-| FR-416-AC-5 | Withdrawn. | Withdrawn |
+
+FR-416-AC-3 and FR-416-AC-5 are retired.
 
 ## Dependencies
 

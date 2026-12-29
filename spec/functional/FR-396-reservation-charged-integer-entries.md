@@ -11,6 +11,8 @@ relationships:
 ---
 # FR-396: Integer arithmetic under value bounds
 
+## Description
+
 The kernel SHALL parse and compute exact signed integers under the caller’s value bounds. It SHALL check applicable operand and result size limits and return the original semantic or physical failure without a partial value. Integer arithmetic SHALL use the same implementation for inline and large operands within their respective representations. Work and temporary buffers have no per-operation byte accounting.
 
 Cancellation SHALL be observed at a coarse stride within loops whose length depends on the size of the admitted value. Inline arithmetic uses no cancellation poll.
