@@ -721,6 +721,38 @@ mod tests {
 
     #[trace("FR-418-AC-36")]
     #[test]
+    fn rational_certificate_prefix_funds_wide_unequal_addition() {
+        let (_, _, prefix) = certificate_wide_factors();
+        let one = certificate_fraction(1, 1);
+        let bounds = generous_meter();
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 4096);
+        assert_eq!(
+            evaluate_rational_product_prefix(&prefix, &one, &one, &bounds, &storage),
+            Outcome::Completed(prefix.add(&one)),
+        );
+        assert_eq!(storage.live(), 0);
+
+        // The inline product succeeds without storage. Only adding the wide
+        // prefix needs a limb block under this caller's owner.
+        let empty = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        let zero = certificate_fraction(0, 1);
+        assert_eq!(
+            evaluate_rational_product_prefix(&zero, &one, &one, &bounds, &empty),
+            Outcome::Completed(certificate_fraction(1, 1)),
+        );
+        assert!(matches!(
+            evaluate_rational_product_prefix(&prefix, &one, &one, &bounds, &empty),
+            Outcome::Stopped(Stop::Physical(crate::PhysicalStop::WorkspaceLimit {
+                class: crate::StorageClass::Workspace,
+                bound: 0,
+                requested: crate::Needed::Exact(1..),
+            }))
+        ));
+        assert_eq!(empty.live(), 0);
+    }
+
+    #[trace("FR-418-AC-36")]
+    #[test]
     fn rational_certificate_prefix_preserves_stops_and_releases_storage() {
         let zero = certificate_fraction(0, 1);
         let one = certificate_fraction(1, 1);
