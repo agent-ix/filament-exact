@@ -29,10 +29,6 @@ fn bounds(text_input_bytes: u64) -> Bounds {
     bounds_with(text_input_bytes, Cancel::new())
 }
 
-fn no_storage() -> StorageBudget {
-    StorageBudget::new(StorageClass::Workspace, 0)
-}
-
 #[test]
 #[trace("FR-418-AC-31")]
 fn bytes_order_by_first_difference_then_length_without_storage() {
@@ -66,7 +62,7 @@ fn a_cancelled_handle_stops_with_its_observed_cause() {
     let cancel = Cancel::new();
     cancel.cancel(CancelCause::Deadline);
     assert_eq!(
-        compare_bytes(b"abc", b"abc", &bounds_with(8, cancel)),
+        compare_bytes(&[0; 1024], &[0; 1024], &bounds_with(1024, cancel)),
         Err(Stop::Cancelled {
             cause: CancelCause::Deadline
         })

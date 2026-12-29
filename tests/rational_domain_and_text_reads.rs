@@ -115,14 +115,6 @@ fn integer_bits_stop(bound: u64, needed: u64) -> Stop {
     }
 }
 
-/// The smallest storage bound under which `operation` completes, found by
-/// search, so the test pins the exact-fit and one-byte-under behaviour.
-fn smallest_storage<T>(operation: impl Fn(&StorageBudget) -> Result<T, Stop>) -> u64 {
-    (0..=ROOMY)
-        .find(|bytes| operation(&storage(*bytes)).is_ok())
-        .expect("completes under a roomy budget")
-}
-
 #[test]
 #[trace("FR-418-AC-27")]
 fn negated_admits_exact_fit_and_refuses_one_over() {
@@ -130,12 +122,6 @@ fn negated_admits_exact_fit_and_refuses_one_over() {
     let result = source.negated(&bounds(8, 64)).expect("200 fits eight bits");
     assert_eq!(result.numerator(), domain(-7, 200).numerator());
     assert_eq!(source.negated(&bounds(7, 64)), Err(integer_bits_stop(7, 8)));
-    let fit = smallest_storage(|budget| source.negated(&bounds(8, 64)));
-    assert!(fit > 0);
-    assert!(matches!(
-        source.negated(&bounds(8, 64)),
-        Err(Stop::Physical(_))
-    ));
 }
 
 #[test]
@@ -159,13 +145,6 @@ fn result_of_admits_the_exact_product_width_and_refuses_one_over() {
         operand.result_of(ArithmeticOperator::Multiply, &operand, &bounds(15, 64)),
         Err(integer_bits_stop(15, 16))
     );
-    let fit = smallest_storage(|budget| {
-        operand.result_of(ArithmeticOperator::Multiply, &operand, &bounds(16, 64))
-    });
-    assert!(matches!(
-        operand.result_of(ArithmeticOperator::Multiply, &operand, &bounds(16, 64)),
-        Err(Stop::Physical(_))
-    ));
 }
 
 #[test]

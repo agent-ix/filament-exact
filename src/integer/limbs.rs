@@ -62,31 +62,6 @@ pub(crate) fn finish_arithmetic<T>(result: Result<T, IntegerError>) -> Result<T,
     })
 }
 
-#[cfg(test)]
-pub(crate) mod phase_probe {
-    use core::cell::Cell;
-    #[derive(Clone, Copy)]
-    pub(crate) enum Phase {
-        Copy,
-        Add,
-        Gcd,
-    }
-    std::thread_local! {static COUNTS:Cell<[usize;3]>=const{Cell::new([0;3])};}
-    pub(crate) fn reset() {
-        COUNTS.with(|counts| counts.set([0; 3]));
-    }
-    pub(crate) fn hit(phase: Phase) {
-        COUNTS.with(|counts| {
-            let mut value = counts.get();
-            value[phase as usize] += 1;
-            counts.set(value);
-        });
-    }
-    pub(crate) fn count(phase: Phase) -> usize {
-        COUNTS.with(|counts| counts.get()[phase as usize])
-    }
-}
-
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     requires old(target)@.len() == source@.len() <= 4,
     ensures result.is_ok() ==> final(target)@ == source@
@@ -98,8 +73,6 @@ fn copy_limbs(
 ) -> Result<(), IntegerError> {
     if target.len() == source.len() && source.len() <= 4 {
         if !source.is_empty() {
-            #[cfg(test)]
-            phase_probe::hit(phase_probe::Phase::Copy);
             copy_admitted_slice(target, source);
         }
         return Ok(());
@@ -131,8 +104,6 @@ fn copy_limb_chunks(
         .zip(source.chunks(COPY_STRIDE))
         .enumerate()
     {
-        #[cfg(test)]
-        phase_probe::hit(phase_probe::Phase::Copy);
         checkpoint(cancel, chunk.saturating_mul(COPY_STRIDE))?;
         target.copy_from_slice(source);
     }
@@ -404,8 +375,6 @@ fn add_assign(dst: &mut [u32], src: &[u32], cancel: Option<&Cancel>) -> Result<(
     let (head, tail) = dst.split_at_mut(src.len());
     let mut carry = 0_u64;
     for (at, (d, s)) in head.iter_mut().zip(src).enumerate() {
-        #[cfg(test)]
-        phase_probe::hit(phase_probe::Phase::Add);
         checkpoint(cancel, at)?;
         let sum = u64::from(*d) + u64::from(*s) + carry;
         *d = sum as u32;
@@ -1578,8 +1547,6 @@ impl Integer {
         loop {
             checkpoint(cancel, iteration)?;
             iteration = iteration.wrapping_add(1);
-            #[cfg(test)]
-            phase_probe::hit(phase_probe::Phase::Gcd);
             match compare_magnitudes_limbs(trimmed(&x, cancel)?, trimmed(&y, cancel)?, cancel)? {
                 Ordering::Equal => break,
                 Ordering::Greater => {

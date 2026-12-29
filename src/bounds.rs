@@ -403,7 +403,7 @@ impl Bounds {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bounds {
     #[cfg_attr(verus_keep_ghost, verus_spec(ensures
-        final(traversal).cancel_scope() == Some(self.cancel_scope_identity()),
+        final(traversal).cancel_scope() == old(traversal).cancel_scope(),
     ))]
     pub(crate) fn observe_cancel<E>(
         &self,
@@ -456,7 +456,6 @@ impl Bounds {
         requests: SizeChecks,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<(), crate::operation_result::Failure<E>> {
-        self.observe_cancel(traversal);
         match self.admit(requests) {
             Ok(()) => Ok(()),
             Err(stop) => Err(crate::operation_result::Failure::Semantic(stop)),

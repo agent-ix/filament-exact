@@ -1115,7 +1115,6 @@ fn form_with_traversal<E>(
     source_lease: Option<crate::StorageLease>,
     traversal: &mut Traversal<'_, E>,
 ) -> Result<Value, Failure<E>> {
-    traversal.observe(bounds.cancel().clone());
     bounds.poll()?;
     let source_lease = match source_lease {
         Some(lease) => Some(lease),
@@ -1200,7 +1199,6 @@ fn form_grouped_with_traversal<E>(
     bounds: &Bounds,
     traversal: &mut Traversal<'_, E>,
 ) -> Result<Value, Failure<E>> {
-    traversal.observe(bounds.cancel().clone());
     bounds.poll()?;
     let lease = traversal.workspace(elements.capacity(), core::mem::size_of::<Value>())?;
     for value in &elements {
@@ -1394,7 +1392,6 @@ fn member_equal_with_traversal<E>(
     bounds: &Bounds,
     traversal: &mut Traversal<'_, E>,
 ) -> Result<bool, Failure<E>> {
-    traversal.observe(bounds.cancel().clone());
     bounds.poll()?;
     let candidate_occ = candidate.occ_with_traversal(traversal)?;
     let member_occ = member.occ_with_traversal(traversal)?;

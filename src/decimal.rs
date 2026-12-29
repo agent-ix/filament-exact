@@ -1464,7 +1464,6 @@ fn admit_operands<E>(
     bounds: &Bounds,
     traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<(), crate::operation_result::Failure<E>> {
-    traversal.observe(bounds.cancel().clone());
     bounds.poll()?;
     let inputs = operands(operation);
     let mut input_bits = 0;

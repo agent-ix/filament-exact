@@ -823,7 +823,7 @@ mod tests {
         let owner = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
         let mut context = crate::value_traversal::Traversal::<core::convert::Infallible>::new();
         context.storage(&owner);
-        context.observe(bounds.cancel().clone());
+        context.observe(bounds.cancel());
         let half = crate::Rational::new(Integer::from(1_i64), Integer::from(2_i64)).unwrap();
         let thirds = crate::Rational::new(Integer::from(2_i64), Integer::from(3_i64)).unwrap();
         for (left, right, order) in [

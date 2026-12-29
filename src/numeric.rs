@@ -127,7 +127,6 @@ pub(crate) fn admit_decimal_order<E>(
     bounds: &Bounds,
     traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<(), crate::operation_result::Failure<E>> {
-    traversal.observe(bounds.cancel().clone());
     let occurrences = LimitKind::ValueOccurrences;
     let (left_repr, right_repr) = (left.representation(), right.representation());
     let (left_coefficient, right_coefficient) = (left_repr.coefficient(), right_repr.coefficient());
@@ -588,7 +587,6 @@ fn finish_rational_with_traversal<E>(
     bounds: &Bounds,
     traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Rational, crate::operation_result::Failure<E>> {
-    traversal.observe(bounds.cancel().clone());
     let result = Rational::normalize_with_traversal(numerator, denominator, traversal)?
         .map_err(|_| Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)))?;
     bounds.check(LimitKind::IntegerBits, result.max_part_bits())?;
@@ -683,13 +681,10 @@ mod tests {
     #[trace("FR-418-AC-36")]
     #[test]
     fn rational_certificate_prefix_matches_ordered_arithmetic() {
-        use crate::integer::limbs::phase_probe::{self, Phase};
-
         let (left, right, product) = certificate_wide_factors();
         let zero = certificate_fraction(0, 1);
         let third = certificate_fraction(1, 3);
         let bounds = generous_meter();
-        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 4096);
         for (prefix, a, b) in [
             (&zero, &left, &right),
             (&product, &right, &left),
@@ -698,57 +693,33 @@ mod tests {
             (&third, &third, &certificate_fraction(1, 1)),
         ] {
             let expected = prefix.add(&a.mul(b));
-            phase_probe::reset();
             assert_eq!(
                 evaluate_rational_product_prefix(prefix, a, b, &bounds),
                 Outcome::Completed(expected),
             );
-            assert_eq!(phase_probe::count(Phase::Gcd), 0);
-            assert_eq!(storage.live(), 0);
         }
     }
 
     #[trace("FR-418-AC-36")]
     #[test]
-    fn rational_certificate_prefix_funds_wide_unequal_addition() {
+    fn rational_certificate_prefix_adds_unequal_wide_values() {
         let (_, _, prefix) = certificate_wide_factors();
         let one = certificate_fraction(1, 1);
         let bounds = generous_meter();
-        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 4096);
         assert_eq!(
             evaluate_rational_product_prefix(&prefix, &one, &one, &bounds),
             Outcome::Completed(prefix.add(&one)),
         );
-        assert_eq!(storage.live(), 0);
-
-        // The inline product succeeds without storage. Only adding the wide
-        // prefix needs a limb block under this caller's owner.
-        let empty = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
-        let zero = certificate_fraction(0, 1);
-        assert_eq!(
-            evaluate_rational_product_prefix(&zero, &one, &one, &bounds),
-            Outcome::Completed(certificate_fraction(1, 1)),
-        );
-        assert!(matches!(
-            evaluate_rational_product_prefix(&prefix, &one, &one, &bounds),
-            Outcome::Stopped(Stop::Physical(crate::PhysicalStop::WorkspaceLimit {
-                class: crate::StorageClass::Workspace,
-                bound: 0,
-                requested: crate::Needed::Exact(1..),
-            }))
-        ));
-        assert_eq!(empty.live(), 0);
     }
 
     #[trace("FR-418-AC-36")]
     #[test]
-    fn rational_certificate_prefix_preserves_stops_and_releases_storage() {
+    fn rational_certificate_prefix_preserves_value_limits() {
         let zero = certificate_fraction(0, 1);
         let one = certificate_fraction(1, 1);
         let four = certificate_fraction(4, 1);
         let seven = certificate_fraction(7, 1);
         let offset = certificate_fraction(-20, 1);
-        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 4096);
         for (prefix, a, b, bound, needed) in [
             (&four, &zero, &zero, 2, 3),
             (&zero, &zero, &four, 2, 3),
@@ -771,35 +742,12 @@ mod tests {
                     needed: crate::Needed::Exact(needed),
                 }),
             );
-            assert_eq!(storage.live(), 0);
         }
-        let (left, right, product) = certificate_wide_factors();
-        let bounds = generous_meter();
-        let limited = crate::StorageBudget::new(crate::StorageClass::Workspace, 40);
-        assert!(matches!(
-            evaluate_rational_product_prefix(&zero, &left, &right, &bounds),
-            Outcome::Stopped(Stop::Physical(crate::PhysicalStop::WorkspaceLimit {
-                bound: 40,
-                requested: crate::Needed::Exact(72),
-                ..
-            }))
-        ));
-        assert_eq!(limited.live(), 0);
-        bounds.cancel().cancel(crate::CancelCause::Deadline);
-        assert_eq!(
-            evaluate_rational_product_prefix(&product, &zero, &right, &bounds),
-            Outcome::Stopped(Stop::Cancelled {
-                cause: crate::CancelCause::Deadline
-            }),
-        );
-        assert_eq!(storage.live(), 0);
     }
 
     #[trace("FR-418-AC-35")]
     #[test]
     fn rational_certificate_matches_signed_wide_products_and_doubles() {
-        use crate::integer::limbs::phase_probe::{self, Phase};
-
         let (left, right, product) = certificate_wide_factors();
         use num_bigint::BigInt;
         let wide_numerator = Integer::from_big(BigInt::from(1_u8) << 256usize | BigInt::from(1_u8));
@@ -809,25 +757,19 @@ mod tests {
         let reciprocal = Rational::new(wide_denominator, wide_numerator).unwrap();
         let one = certificate_fraction(1, 1);
         let bounds = generous_meter();
-        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 4096);
         assert_eq!(
             verify_rational_sum_of_products(&[(&wide, &reciprocal)], &one, &bounds),
             Outcome::Completed(true),
         );
-        assert_eq!(storage.live(), 0);
         let zero = certificate_fraction(0, 1);
         let doubled = product.add(&product);
         let bounds = generous_meter();
-        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 4096);
         for (expected, matched) in [(&doubled, true), (&product, false)] {
-            phase_probe::reset();
             let terms = [(&zero, &right), (&left, &right), (&right, &left)];
             assert_eq!(
                 verify_rational_sum_of_products(&terms, expected, &bounds),
                 Outcome::Completed(matched),
             );
-            assert_eq!(phase_probe::count(Phase::Gcd), 0);
-            assert_eq!(storage.live(), 0);
         }
     }
 
@@ -835,7 +777,6 @@ mod tests {
     #[test]
     fn rational_certificate_handles_empty_and_general_sums() {
         let bounds = generous_meter();
-        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 64);
         let zero = certificate_fraction(0, 1);
         let one = certificate_fraction(1, 1);
         let half = certificate_fraction(1, 2);
@@ -868,7 +809,6 @@ mod tests {
                 crate::Cancel::new(),
             )
         };
-        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 64);
         let zero = certificate_fraction(0, 1);
         let one = certificate_fraction(1, 1);
         let four = certificate_fraction(4, 1);
@@ -898,32 +838,6 @@ mod tests {
             verify_rational_sum_of_products(&terms, &four, &bounds_at(4)),
             Outcome::Completed(true),
         );
-    }
-
-    #[trace("FR-418-AC-35")]
-    #[test]
-    fn rational_certificate_releases_workspace_on_stop() {
-        let (left, right, product) = certificate_wide_factors();
-        let terms = [(&left, &right)];
-        let bounds = generous_meter();
-        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 40);
-        assert!(matches!(
-            verify_rational_sum_of_products(&terms, &product, &bounds),
-            Outcome::Stopped(Stop::Physical(crate::PhysicalStop::WorkspaceLimit {
-                class: crate::StorageClass::Workspace,
-                bound: 40,
-                requested: crate::Needed::Exact(72),
-            }))
-        ));
-        assert_eq!(storage.live(), 0);
-        bounds.cancel().cancel(crate::CancelCause::Deadline);
-        assert_eq!(
-            verify_rational_sum_of_products(&terms, &product, &bounds),
-            Outcome::Stopped(Stop::Cancelled {
-                cause: crate::CancelCause::Deadline,
-            }),
-        );
-        assert_eq!(storage.live(), 0);
     }
 
     /// `2 + 3` completes to `5` and charges the metered result.

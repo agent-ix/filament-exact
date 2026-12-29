@@ -210,7 +210,7 @@ impl<E> Workspace<E> for FundedWorkspace<'_, '_, E> {
                 crate::ValueRetention::Temporary,
                 core::mem::size_of::<NormalizedScalar>(),
             )
-            .map_err(NormalizeFailure::Traversal)?;
+            .map_err(NormalizeFailure::Access)?;
         if required > self.values.capacity() {
             let capacity = self
                 .values
@@ -226,17 +226,17 @@ impl<E> Workspace<E> for FundedWorkspace<'_, '_, E> {
             let previous = self.values.capacity() * core::mem::size_of::<NormalizedScalar>();
             self.traversal
                 .grow_workspace(&mut self.lease, bytes - previous)
-                .map_err(NormalizeFailure::Traversal)?;
+                .map_err(NormalizeFailure::Access)?;
             self.traversal
                 .reserve(&mut self.values, capacity)
-                .map_err(NormalizeFailure::Traversal)?;
+                .map_err(NormalizeFailure::Access)?;
         }
         self.values.push(NormalizedScalar { scalar, class });
         Ok(())
     }
 
     fn poll(&mut self) -> Result<(), NormalizeFailure<E>> {
-        self.traversal.poll().map_err(NormalizeFailure::Traversal)
+        self.traversal.poll().map_err(NormalizeFailure::Access)
     }
 }
 
@@ -305,7 +305,7 @@ pub(crate) fn normalize_text<const N: usize, const D: usize, const R: usize>(
             NormalizeFailure::Access(IdentityCopyError::Storage(_)) => {
                 unreachable!("fixed normalization has no storage owner")
             }
-            NormalizeFailure::Traversal(
+            NormalizeFailure::Access(
                 IdentityCopyError::Capacity { .. } | IdentityCopyError::Allocation { .. },
             ) => NormalizeRefusal::ExceedsCapacity,
         })?

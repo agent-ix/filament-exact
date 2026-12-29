@@ -135,11 +135,7 @@ fn ieee_nan_width_conversion_refuses_unrepresentable_payload() {
                 IeeeValue::binary64(exp64 | quiet64 | payload),
                 IeeeWidth::Binary32,
                 RoundingMode::NearestEven,
-                &mut m,
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30
-                )
+                &mut m
             ),
             Outcome::Stopped(filament_exact::Stop::Semantic(
                 filament_exact::SemanticStop::Refused(Refusal::IeeeNanPayloadNotRepresentable {
@@ -156,7 +152,6 @@ fn ieee_nan_width_conversion_refuses_unrepresentable_payload() {
             IeeeWidth::Binary32,
             RoundingMode::NearestEven,
             &mut m,
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
         )
         .completed()
         .unwrap();
@@ -179,14 +174,9 @@ fn ieee_signed_zero_converts_to_canonical_rational_with_loss() {
         (0_u32, None),
         (0x8000_0000, Some(IeeeExactLoss::NegativeZeroSign)),
     ] {
-        let result = ieee_to_exact(
-            IeeeValue::binary32(bits),
-            &domain,
-            &mut meter(),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
-        )
-        .completed()
-        .unwrap();
+        let result = ieee_to_exact(IeeeValue::binary32(bits), &domain, &mut meter())
+            .completed()
+            .unwrap();
         assert_eq!(
             result.value(),
             &Rational::new(Integer::zero(), Integer::one()).unwrap()

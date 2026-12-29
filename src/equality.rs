@@ -238,7 +238,6 @@ fn admit_operands_with_traversal<E>(
 ) -> Result<(), Failure<E>> {
     use crate::operation_result::preserve_access_error;
 
-    bounds.observe_cancel(traversal);
     if let Err(stop) = bounds.poll() {
         return Err(Failure::Semantic(stop));
     }

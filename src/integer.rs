@@ -2237,7 +2237,7 @@ mod tests {
                 });
                 let mut traversal =
                     crate::value_traversal::Traversal::<core::convert::Infallible>::new();
-                traversal.observe(cancel);
+                traversal.observe(&cancel);
                 let result = Integer::from(left)
                     .compare_with_traversal(&Integer::from(right), &mut traversal);
                 if deadline_at <= polls {

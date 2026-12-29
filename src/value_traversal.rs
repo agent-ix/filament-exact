@@ -26,10 +26,10 @@ pub(crate) type OperationError<E> = IdentityCopyError<E>;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Traversal<'a, E> {
-    marker: core::marker::PhantomData<&'a E>,
+    marker: core::marker::PhantomData<E>,
     #[cfg(test)]
     pub(crate) native: fn(usize) -> bool,
-    cancel: Option<crate::Cancel>,
+    cancel: Option<&'a crate::Cancel>,
     storage: Option<crate::StorageBudget>,
 }
 
@@ -233,7 +233,7 @@ impl<'a, E> Traversal<'a, E> {
     }
 
     pub(crate) fn cancel(&self) -> Option<&crate::Cancel> {
-        self.cancel.as_ref()
+        self.cancel
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
@@ -485,7 +485,7 @@ impl<'a, E> Traversal<'a, E> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl<E> Traversal<'_, E> {
+impl<'a, E> Traversal<'a, E> {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         value.retained_inline().is_some() && value.normalized_inline().is_some() && result is Ok
@@ -506,7 +506,7 @@ impl<E> Traversal<'_, E> {
     #[cfg_attr(verus_keep_ghost, verus_spec(ensures
         final(self).cancel_scope() == Some(crate::verus_kernel_model::cancel_identity(&cancel))
     ))]
-    pub(crate) fn observe(&mut self, cancel: crate::Cancel) {
+    pub(crate) fn observe(&mut self, cancel: &'a crate::Cancel) {
         self.cancel = Some(cancel);
     }
 
@@ -913,9 +913,9 @@ pub(crate) fn scalar<T: BoundedOutput>(
     finish(operation(&mut scalar_traversal(bounds)))
 }
 
-pub(crate) fn scalar_traversal(bounds: &crate::Bounds) -> Traversal<'static, Infallible> {
+pub(crate) fn scalar_traversal(bounds: &crate::Bounds) -> Traversal<'_, Infallible> {
     let mut traversal = Traversal::new();
-    bounds.observe_cancel(&mut traversal);
+    traversal.observe(bounds.cancel());
     traversal
 }
 
@@ -942,12 +942,12 @@ pub(crate) fn bounded<T: BoundedOutput>(
     result.cancel_scope() == Some(bounds.cancel_scope_identity()), result.has_storage(),
     result.storage_scope() == Some(crate::verus_kernel_model::storage_identity(storage)),
 ))]
-pub(crate) fn owned_traversal(
-    bounds: &crate::Bounds,
+pub(crate) fn owned_traversal<'a>(
+    bounds: &'a crate::Bounds,
     storage: &crate::StorageBudget,
-) -> Traversal<'static, Infallible> {
+) -> Traversal<'a, Infallible> {
     let mut traversal = Traversal::new();
-    bounds.observe_cancel(&mut traversal);
+    traversal.observe(bounds.cancel());
     traversal.storage(storage);
     traversal
 }

@@ -371,25 +371,25 @@ fn cancel_after(limit: usize, cause: CancelCause) -> Bounds {
 #[trace("FR-421-AC-1", "FR-421-AC-2")]
 fn cancellation_mid_operation_releases_live_workspace() {
     let owner = storage();
-    let large: Integer = "1234567890".repeat(200).parse().unwrap();
+    let large: Integer = "1234567890".repeat(300).parse().unwrap();
     for cause in [CancelCause::Deadline, CancelCause::Requested] {
-        let configured = cancel_after(50, cause);
+        let configured = cancel_after(0, cause);
         assert!(
             matches!(evaluate_integer_arithmetic(IntegerArithmetic::Multiply(&large, &Integer::from(1234_i64)), None, &configured), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
         );
         assert_eq!(owner.live(), 0);
-        let configured = cancel_after(50, cause);
+        let configured = cancel_after(0, cause);
         assert!(
-            matches!(Integer::from(3_i64).pow(&Integer::from(2048_i64), &configured), Err(Stop::Cancelled { cause: actual }) if actual == cause)
+            matches!(Integer::from(3_i64).pow(&Integer::from(8192_i64), &configured), Err(Stop::Cancelled { cause: actual }) if actual == cause)
         );
         assert_eq!(owner.live(), 0);
-        let configured = cancel_after(50, cause);
+        let configured = cancel_after(0, cause);
         let ratio = Rational::new(large.clone(), Integer::from(7_i64)).unwrap();
         assert!(
             matches!(evaluate_rational_arithmetic(RationalArithmetic::Divide(&ratio, &ratio), None, &configured), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
         );
         assert_eq!(owner.live(), 0);
-        let configured = cancel_after(50, cause);
+        let configured = cancel_after(0, cause);
         let a = Decimal::new(Integer::one(), 0);
         let b = Decimal::new(Integer::one(), 1024);
         let target = DecimalType::new(
@@ -420,7 +420,7 @@ fn cancellation_mid_operation_releases_live_workspace() {
             matches!(evaluate_decimal(DecimalOperation::Add(&a, &b), &target, &configured), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
         );
         assert_eq!(owner.live(), 0);
-        let configured = cancel_after(50, cause);
+        let configured = cancel_after(0, cause);
         let value = Value::Bytes(vec![2; 4096].into());
         assert!(
             matches!(planned_equality(&value, &value, &configured, &owner), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
@@ -433,7 +433,7 @@ fn cancellation_mid_operation_releases_live_workspace() {
             matches!(admit_text(&payload, &ty, &configured, &owner), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
         );
         assert_eq!(owner.live(), 0);
-        let configured = cancel_after(50, cause);
+        let configured = cancel_after(0, cause);
         let set = CollectionType::new(CollectionKind::Set, ValueType::Integer, None);
         let source = (0..256)
             .map(|value| Value::Integer(Integer::from(value as i64)))

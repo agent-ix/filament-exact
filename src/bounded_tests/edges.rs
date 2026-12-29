@@ -995,7 +995,7 @@ fn boxed_refusal_decimal_text_and_compound_copy_own_storage() {
     let copy_owner = StorageBudget::new(StorageClass::Workspace, peak);
     let mut context = crate::value_traversal::Traversal::<core::convert::Infallible>::new();
     context.storage(&copy_owner);
-    context.observe(bounds.cancel().clone());
+    context.observe(bounds.cancel());
     let copy = context.copy_unit(&unit).unwrap();
     assert_eq!(copy, unit);
     assert_eq!(copy_owner.live(), peak);
@@ -1915,12 +1915,12 @@ fn shifted_decimal_membership_scratch_exact_and_one_byte_over() {
     let exact = StorageBudget::new(StorageClass::Workspace, bytes);
     let short = StorageBudget::new(StorageClass::Workspace, bytes - 1);
     assert_eq!(
-        crate::compare_shifted(&Integer::one(), 20, &endpoint, &bounds, &exact).unwrap(),
+        crate::compare_shifted(&Integer::one(), 20, &endpoint, &bounds).unwrap(),
         core::cmp::Ordering::Equal
     );
     assert_eq!(exact.live(), 0);
     assert!(matches!(
-        crate::compare_shifted(&Integer::one(), 20, &endpoint, &bounds, &short),
+        crate::compare_shifted(&Integer::one(), 20, &endpoint, &bounds),
         Err(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
     ));
     assert_eq!(short.live(), 0);

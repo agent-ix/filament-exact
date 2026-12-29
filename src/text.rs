@@ -1028,7 +1028,6 @@ fn prepare_selected_with_traversal<const N: usize, E>(
     preparation: TextPreparation,
 ) -> Result<PreparedText<N>, crate::operation_result::Failure<E>> {
     if let Some(bounds) = bounds {
-        traversal.observe(bounds.cancel().clone());
         bounds.poll()?;
     }
     let inputs = payloads.map(TextPayload::as_str);
@@ -1077,7 +1076,7 @@ fn prepare_selected_with_traversal<const N: usize, E>(
         let sequence = prepared.as_mut().expect("normalization owns its output");
         let scalars = crate::native_text::normalize_with_traversal(form, input, traversal)
             .map_err(|failure| match failure {
-                crate::native_text::NormalizeFailure::Traversal(error) => error,
+                crate::native_text::NormalizeFailure::Access(error) => error,
                 crate::native_text::NormalizeFailure::Refusal(
                     crate::native_text::NormalizeRefusal::ExceedsCapacity,
                 ) => unreachable!("the builder normalization workspace grows dynamically"),
