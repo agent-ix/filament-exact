@@ -2,7 +2,7 @@
 //! Reduced exact rationals with a positive denominator.
 //!
 //! Public arithmetic and scale/power construction use immutable value bounds,
-//! a live workspace owner and the original cancellation handle. Crate-private
+//! the original cancellation handle. Crate-private
 //! arithmetic primitives support those operations and independent fixtures.
 
 #[cfg(kani)]
@@ -62,14 +62,14 @@ fn cancel_cross(
 #[error("zero rational denominator")]
 pub struct ZeroDenominator;
 
-/// Reserved rational construction refused its denominator or storage.
+/// Rational construction refused its denominator or stopped during arithmetic.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[implements("FR-416-AC-4")]
 pub enum RationalError {
     /// The denominator was zero, before any storage request.
     #[error(transparent)]
     ZeroDenominator(#[from] ZeroDenominator),
-    /// The caller denied storage or the allocator refused an admitted block.
+    /// Integer computation failed before the rational was reduced.
     #[error(transparent)]
     Reserve(#[from] IntegerError),
 }
@@ -160,7 +160,6 @@ impl Rational {
     #[implements(
         "FR-416-AC-1",
         "FR-416-AC-2",
-        "FR-416-AC-3",
         "FR-416-AC-4",
         "FR-418-AC-2",
         "FR-418-AC-9"

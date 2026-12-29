@@ -172,11 +172,11 @@ impl<O: Observation> Control for Legacy<'_, O> {
     }
 }
 
-struct Funded<'a, 'p, E> {
+struct KernelControl<'a, 'p, E> {
     traversal: &'a mut Traversal<'p, E>,
     lease: Option<crate::StorageLease>,
 }
-impl<'a, 'p, E> Funded<'a, 'p, E> {
+impl<'a, 'p, E> KernelControl<'a, 'p, E> {
     fn new(traversal: &'a mut Traversal<'p, E>) -> Self {
         Self {
             traversal,
@@ -184,7 +184,7 @@ impl<'a, 'p, E> Funded<'a, 'p, E> {
         }
     }
 }
-impl<E> Control for Funded<'_, '_, E> {
+impl<E> Control for KernelControl<'_, '_, E> {
     type Error = OperationError<E>;
     fn work(&mut self) -> Result<(), Self::Error> {
         self.traversal.poll()
@@ -301,7 +301,7 @@ impl DecimalType {
             coefficient,
             normalized_scale,
             Global,
-            Funded::new(traversal),
+            KernelControl::new(traversal),
         )
     }
 
@@ -311,7 +311,7 @@ impl DecimalType {
         value: &Decimal,
         traversal: &mut Traversal<'_, E>,
     ) -> Result<bool, OperationError<E>> {
-        contains_controlled(self, value, Global, Funded::new(traversal))
+        contains_controlled(self, value, Global, KernelControl::new(traversal))
     }
 }
 
@@ -326,7 +326,7 @@ pub(crate) fn compare_shifted_with_traversal<E>(
     Comparison {
         scratch: Vec::new_in(Global),
         magnitude_bits,
-        control: Funded::new(traversal),
+        control: KernelControl::new(traversal),
     }
     .compare(coefficient, shift, endpoint)
 }

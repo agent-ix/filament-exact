@@ -118,16 +118,16 @@ fn fill_limbs(target: &mut [u32], value: u32, cancel: Option<&Cancel>) -> Result
     Ok(())
 }
 
-/// A reserved integer operation could not obtain its storage.
+/// Integer computation could not produce a value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum IntegerError {
-    /// The caller's reservation refused a limb block; nothing was allocated for it.
+    /// An explicit retained-value owner refused a copy.
     #[error("integer copy storage denied")]
     Denied,
     /// Cancellation observed while traversing a large value.
     #[error("integer traversal cancelled")]
     Cancelled(CancelCause),
-    /// The allocator refused a block the reservation had admitted.
+    /// The allocator could not supply a requested limb block.
     #[error("integer limb allocation of {requested} bytes failed")]
     Allocation {
         /// Bytes of the failed block, `usize::MAX` if the size overflows `usize`.
@@ -172,7 +172,7 @@ fn copy_value_limbs(value: &Integer, cancel: Option<&Cancel>) -> Result<Integer,
     copy_magnitude_limbs(magnitude.as_slice(), value.is_negative(), cancel)
 }
 
-/// A reserved parse refused its text or its storage.
+/// Parsing refused its text or stopped during computation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum IntegerParseError {
     /// The text is not the canonical spelling `^(0|-?[1-9][0-9]*)$`.
@@ -203,7 +203,7 @@ impl core::ops::DerefMut for LimbBlock {
     }
 }
 
-/// Request one zeroed block of `len` limbs, asking `reservation` first.
+/// Allocate a zeroed block of `len` limbs.
 #[implements("FR-418-AC-2")]
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
     result matches Ok(block) ==> (
@@ -1103,15 +1103,7 @@ impl Integer {
 }
 
 impl Integer {
-    /// `self + other`, asking `reservation` for the full size of the one limb
-    /// block the sum needs before requesting it.
-    ///
-    /// Operands that both fit `i128` and a sum that fits request nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`IntegerError`] if the reservation denies the block (no value is
-    /// returned) or the allocator refuses it.
+    /// Exact sum.
     #[implements("FR-396-AC-2")]
     pub(crate) fn add_limbs(
         &self,
@@ -1121,8 +1113,7 @@ impl Integer {
         self.add_or_sub_limbs(other, false, cancel)
     }
 
-    /// `self - other`, asking the same exact result-block reservation as
-    /// [`add_limbs`](Self::add_limbs) before requesting storage.
+    /// Exact difference.
     #[implements("FR-396-AC-9")]
     pub(crate) fn sub_limbs(
         &self,
@@ -1187,8 +1178,7 @@ impl Integer {
         }
     }
 
-    /// `|self|`, reserving the copied magnitude when it cannot be represented
-    /// inline. Native values other than `i128::MIN` require no storage.
+    /// Absolute value.
     #[implements("FR-396-AC-9", "FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn abs_limbs(&self, cancel: Option<&Cancel>) -> Result<Self, IntegerError> {
         if let Some(value) = self.native() {
@@ -1202,8 +1192,7 @@ impl Integer {
         Self::from_limbs(false, out, cancel)
     }
 
-    /// `self^|exponent|` by square-and-multiply. The base copy and every
-    /// product/scratch block are admitted in operation order.
+    /// Exact power by square and multiply.
     #[implements(
         "FR-396-AC-10",
         "FR-418-AC-2",
@@ -1438,15 +1427,7 @@ impl Integer {
         Self::from_limbs(negative, out, cancel)
     }
 
-    /// The quotient rounded toward zero, asking `reservation` for the full size
-    /// of each limb block (divisor work copy, dividend work copy and quotient,
-    /// each a whole number of 64-bit digits) before requesting it. Divisibility
-    /// is not checked.
-    ///
-    /// # Errors
-    ///
-    /// [`IntegerError`] if the reservation denies a block (no value is
-    /// returned) or the allocator refuses it.
+    /// Quotient rounded toward zero. Callers establish divisibility.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn exact_div_limbs(
         &self,
@@ -1504,14 +1485,7 @@ impl Integer {
         Self::try_inline(divisor as i128)
     }
 
-    /// The non-negative greatest common divisor, asking `reservation` for the
-    /// full size of each work block (one copy of each operand) before
-    /// requesting it. The result keeps the first operand's block.
-    ///
-    /// # Errors
-    ///
-    /// [`IntegerError`] if the reservation denies a block (no value is
-    /// returned) or the allocator refuses it.
+    /// The nonnegative greatest common divisor.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn gcd_limbs(
         &self,

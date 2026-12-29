@@ -6,7 +6,7 @@ the native integer entries. Run a selector with
 substituting the selector name below. Keep unwinding assertions and covers on.
 
 These proofs concern completed results and semantic refusals under permitting
-accounting. They exclude charge amounts, order, funding failures, storage
+accounting. They exclude storage
 limits and exhaustion. Public charge construction and admission may be
 replaced by permitting operations. Native meters have maximal limits.
 The public result and the native result must agree even when the result
@@ -65,7 +65,7 @@ do not establish a concrete arithmetic witness for each abstract output.
 ## Scalar equality
 
 `integer_equality` and `boolean_equality` compare the public
-`planned_equality_with_plan_with_funding` entry with
+`planned_equality` entry with
 `evaluate_native_integer_equality` and `evaluate_native_boolean_equality`
 respectively. Both operands are already admitted scalars. Each result must
 complete, plan exactly one pair and agree with the native relation. The

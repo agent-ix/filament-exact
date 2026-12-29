@@ -268,7 +268,7 @@ fn admit_plan_form_with_traversal<E>(
     let size = preserve_access_error(traversal.copy_integer(size))?;
     preserve_access_error(traversal.poll())?;
     let checks = SizeChecks::new().exact_size(LimitKind::ValueOccurrences, size);
-    Bounds::admit(bounds, checks)
+    Bounds::admit(bounds, checks).map_err(Failure::Semantic)
 }
 
 /// One node of the occurrence-pair tree still to be formed.
