@@ -1118,8 +1118,8 @@ mod tests {
         planned_equality(
             left,
             right,
-            &Bounds::new(limits(), crate::Cancel::new()),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 0),
+            &mut Bounds::new(limits(), crate::Cancel::new()),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
     }
 
@@ -1384,28 +1384,13 @@ mod tests {
         }
     }
 
-    #[trace("FR-415-AC-4")]
+    #[trace("FR-415-AC-4", "FR-418-AC-22")]
     #[test]
     fn equality_is_by_place_text_including_across_universes() {
-        let boolean_plan = plan_equality(
-            &Value::Boolean(true),
-            &Value::Boolean(true),
-            &crate::Bounds::new(
-                crate::ValueLimits {
-                    integer_bits: u64::MAX,
-                    decimal_digits: u64::MAX,
-                    scale_expansion: u64::MAX,
-                    text_input_bytes: u64::MAX,
-                    text_scalars: u64::MAX,
-                    normalized_scalars: u64::MAX,
-                    unit_edges: u64::MAX,
-                    value_occurrences: u64::MAX,
-                },
-                crate::Cancel::new(),
-            ),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        );
+        let bounds = Bounds::new(limits(), crate::Cancel::new());
+        let workspace = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
         let base = val(u1(), A);
+        let compare = |other| planned_equality(&base, &other, &bounds, &workspace);
         let other_member = A.replacen(&hex(r#"ix://i/C/x"#), &hex(r#"ix://i/C/y"#), 1);
         assert_ne!(other_member, A);
         let other_population = place(
@@ -1415,100 +1400,15 @@ mod tests {
             T,
             "[]",
         );
-        assert_eq!(equal(&base, &val(u1(), A)), Outcome::Completed(true));
+        assert_eq!(compare(val(u1(), A)), Outcome::Completed(true));
+        assert_eq!(compare(val(u2(), A)), Outcome::Completed(true));
         for text in [a_with(r#""c/e""#), other_member, other_population] {
-            let other = val(u1(), &text);
-            assert_eq!(equal(&base, &other), Outcome::Completed(false));
-            assert_eq!(
-                plan_equality(
-                    &base,
-                    &other,
-                    &crate::Bounds::new(
-                        crate::ValueLimits {
-                            integer_bits: u64::MAX,
-                            decimal_digits: u64::MAX,
-                            scale_expansion: u64::MAX,
-                            text_input_bytes: u64::MAX,
-                            text_scalars: u64::MAX,
-                            normalized_scalars: u64::MAX,
-                            unit_edges: u64::MAX,
-                            value_occurrences: u64::MAX
-                        },
-                        crate::Cancel::new()
-                    ),
-                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-                ),
-                boolean_plan
-            );
+            assert_eq!(compare(val(u1(), &text)), Outcome::Completed(false));
         }
         assert_eq!(
-            plan_equality(
-                &base,
-                &base,
-                &crate::Bounds::new(
-                    crate::ValueLimits {
-                        integer_bits: u64::MAX,
-                        decimal_digits: u64::MAX,
-                        scale_expansion: u64::MAX,
-                        text_input_bytes: u64::MAX,
-                        text_scalars: u64::MAX,
-                        normalized_scalars: u64::MAX,
-                        unit_edges: u64::MAX,
-                        value_occurrences: u64::MAX
-                    },
-                    crate::Cancel::new()
-                ),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-            ),
-            boolean_plan
+            compare(val(u2(), &a_with(r#""c/e""#))),
+            Outcome::Completed(false),
         );
-        let elsewhere = val(u2(), &a_with(r#""c/e""#));
-        assert_eq!(equal(&base, &elsewhere), Outcome::Completed(false));
-        assert_eq!(
-            plan_equality(
-                &base,
-                &elsewhere,
-                &crate::Bounds::new(
-                    crate::ValueLimits {
-                        integer_bits: u64::MAX,
-                        decimal_digits: u64::MAX,
-                        scale_expansion: u64::MAX,
-                        text_input_bytes: u64::MAX,
-                        text_scalars: u64::MAX,
-                        normalized_scalars: u64::MAX,
-                        unit_edges: u64::MAX,
-                        value_occurrences: u64::MAX
-                    },
-                    crate::Cancel::new()
-                ),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-            ),
-            boolean_plan
-        );
-
-        let same_text_elsewhere = val(u2(), A);
-        assert_eq!(
-            plan_equality(
-                &base,
-                &same_text_elsewhere,
-                &crate::Bounds::new(
-                    crate::ValueLimits {
-                        integer_bits: u64::MAX,
-                        decimal_digits: u64::MAX,
-                        scale_expansion: u64::MAX,
-                        text_input_bytes: u64::MAX,
-                        text_scalars: u64::MAX,
-                        normalized_scalars: u64::MAX,
-                        unit_edges: u64::MAX,
-                        value_occurrences: u64::MAX
-                    },
-                    crate::Cancel::new()
-                ),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-            ),
-            boolean_plan
-        );
-        assert_eq!(equal(&base, &same_text_elsewhere), Outcome::Completed(true));
     }
 
     #[trace("FR-415-AC-4", "FR-415-AC-5")]

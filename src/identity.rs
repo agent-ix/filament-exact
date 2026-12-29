@@ -350,13 +350,12 @@ impl EffectiveId {
     ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         // Recursive owner identity reaches the null owner first: depth wins
         // before the root-to-leaf original declaration components.
-        traversal.poll()?;
         let order = self.chain.len().cmp(&other.chain.len());
         if order.is_ne() {
             return Ok(order);
         }
-        for (left, right) in self.chain.iter().zip(&other.chain) {
-            traversal.poll()?;
+        for (index, (left, right)) in self.chain.iter().zip(&other.chain).enumerate() {
+            traversal.checkpoint(index)?;
             let order = left.compare_with_traversal(right, traversal)?;
             if order.is_ne() {
                 return Ok(order);
