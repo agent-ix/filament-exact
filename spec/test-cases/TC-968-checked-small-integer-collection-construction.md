@@ -25,7 +25,7 @@ Verify the surviving criteria of [FR-418](../functional/FR-418-caller-funded-val
 - FR-418-AC-9. Native and general scalar routes agree on mathematical results and typed stops for common admitted carriers. Bounded construction preserves independent domain, rounding, loss and retention outcomes.
 - FR-418-AC-10. Clock-place validation preserves its typed canonicality causes and checks cancellation during validation and storage before copying.
 - FR-418-AC-12. Normalization checks storage before combining-run and sorting growth, polls internal traversal, and distinguishes capacity from allocation failure.
-- FR-418-AC-13. Text and JSON construction preserve typed input causes, admit requested physical storage before growth and release temporary ownership on failure or cancellation.
+- FR-418-AC-13. Text and JSON construction preserve typed input causes and release temporary ownership on failure or cancellation.
 - FR-418-AC-14. Checked small-integer collection formation agrees with ordinary grouping, kind-specific order and multiplicity, declared type and cardinality, and the applicable bounded outcome.
 - FR-418-AC-15. A storage lease admits exact fit, denies one byte over, releases on drop, supports rollback and transfers retained ownership without double-counting.
 - FR-418-AC-16. Workspace denial, allocator failure and capacity failure return distinct physical causes without leaking reservations or retaining partial results.

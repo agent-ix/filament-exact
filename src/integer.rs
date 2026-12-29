@@ -1420,7 +1420,6 @@ impl Integer {
     }
 
     /// The magnitude `|self|`.
-    #[implements("FR-396-AC-9")]
     pub(crate) fn abs(&self) -> Self {
         self.abs_unlimited()
     }
@@ -1508,7 +1507,6 @@ impl Integer {
 
     /// `self - other`. Exact; unbounded `Integer` subtraction never
     /// overflows.
-    #[implements("FR-396-AC-9")]
     pub(crate) fn sub(&self, other: &Self) -> Self {
         self.sub_unlimited(other)
     }
@@ -1543,7 +1541,6 @@ impl Integer {
     }
 
     /// Floor quotient/remainder; `divisor` is nonzero.
-    #[implements("FR-396-AC-11")]
     pub(crate) fn div_mod_floor(&self, divisor: NonZeroInteger<'_>) -> (Self, Self) {
         self.div_mod_floor_unlimited(divisor)
     }
