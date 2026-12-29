@@ -10,6 +10,7 @@ use filament_exact::{
     OrderingOperator, Outcome, PhysicalStop, Refusal, RoundingMode, Stop, StorageBudget,
     StorageClass, Value, ValueLimits,
 };
+use ix_trace_rs::trace;
 
 fn limits() -> ValueLimits {
     ValueLimits {
@@ -62,7 +63,7 @@ fn normalized_equal_decimals_keep_distinct_retained_representations() {
     );
 }
 
-/// Trace: FR-418-AC-1, FR-418-AC-9
+#[trace("FR-418-AC-1", "FR-418-AC-9")]
 #[test]
 fn planned_decimal_equality_preserves_retained_and_normalized_answers() {
     let bounds = Bounds::new(limits(), Cancel::new());
@@ -100,7 +101,7 @@ fn planned_decimal_equality_preserves_retained_and_normalized_answers() {
     assert_eq!(workspace.live(), 0);
 }
 
-/// Trace: FR-418-AC-2, FR-418-AC-22
+#[trace("FR-418-AC-2", "FR-418-AC-22")]
 #[test]
 fn planned_decimal_equality_preserves_admission_and_cancellation() {
     let value = Value::Decimal(decimal(120, 2));
