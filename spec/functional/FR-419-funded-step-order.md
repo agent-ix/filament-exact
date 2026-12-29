@@ -1,6 +1,6 @@
 ---
 id: FR-419
-title: "Storage and cancellation order"
+title: "Storage ownership"
 type: FR
 relationships:
   - target: ix://agent-ix/filament-exact/FR-418
@@ -10,18 +10,18 @@ relationships:
 
 ## Description
 
-The kernel admits storage before native growth and preserves cancellation and allocation causes.
+Collection builders, suspended sessions, retained checker data and optional caches enforce byte limits at their owning boundaries.
 
 ## Behavior
 
-Before growth, reserve its checked additional storage. An allocator failure returns a physical failure and releases the reservation. Poll cancellation during actual traversal, copying and initialization, at the stride specified by FR-421. Moving an owned payload transfers its reservation without counting the payload twice.
+Each owner accounts for its additional live bytes before accepting growth. An allocator failure returns a physical failure. Moving an owned payload transfers its reservation without counting the payload twice. Arithmetic scratch and scalar operations do not use an owner byte budget.
 
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-419-AC-1 | Reservation precedes growth, denial and failure release temporary reservations, and movement preserves the ownership of retained bytes. | Test |
+| FR-419-AC-1 | Each named owner enforces its byte boundary, releases bytes on failure and preserves ownership on movement. | Test |
 
 ## Dependencies
 
-FR-418 defines live leases and FR-421 polling.
+FR-418 defines live leases.
