@@ -219,14 +219,7 @@ fn round_float(
     if negative_zero {
         return Ok((Value::Float(negative_zero_value(target.width())), None));
     }
-    let result = exact_to_ieee(
-        value,
-        target.width(),
-        target.rounding(),
-        ctx.bounds,
-        ctx.storage,
-    )
-    .into_stop()?;
+    let result = exact_to_ieee(value, target.width(), target.rounding(), ctx.bounds).into_stop()?;
     let loss =
         (result.flags() != IeeeFlags::EMPTY).then_some(NumericTextLoss::IeeeFlags(result.flags()));
     Ok((Value::Float(result.value()), loss))

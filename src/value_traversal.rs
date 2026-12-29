@@ -25,7 +25,7 @@ pub(crate) enum ValueRetention {
 pub(crate) type OperationError<E> = IdentityCopyError<E>;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) struct Funding<'a, E> {
+pub(crate) struct Traversal<'a, E> {
     marker: core::marker::PhantomData<&'a E>,
     #[cfg(test)]
     pub(crate) native: fn(usize) -> bool,
@@ -36,7 +36,7 @@ pub(crate) struct Funding<'a, E> {
 #[cfg(verus_keep_ghost)]
 verus! {
 
-impl<E> Funding<'_, E> {
+impl<E> Traversal<'_, E> {
     pub(crate) closed spec fn cancel_scope(&self) -> Option<int> {
         match &self.cancel {
             Some(cancel) => Some(crate::verus_kernel_model::cancel_identity(cancel)),
@@ -201,7 +201,7 @@ impl core::ops::Deref for SortedIndices {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl<'a, E> Funding<'a, E> {
+impl<'a, E> Traversal<'a, E> {
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         result.cancel_scope().is_none(), !result.has_storage(), result.storage_scope().is_none(),
     ))]
@@ -224,7 +224,14 @@ impl<'a, E> Funding<'a, E> {
     }
 }
 
-impl<'a, E> Funding<'a, E> {
+impl<'a, E> Traversal<'a, E> {
+    pub(crate) fn checkpoint(&mut self, index: usize) -> Result<(), OperationError<E>> {
+        if index != 0 && index % 256 == 0 {
+            self.poll()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn cancel(&self) -> Option<&crate::Cancel> {
         self.cancel.as_ref()
     }
@@ -443,7 +450,7 @@ impl<'a, E> Funding<'a, E> {
         value: &crate::Rational,
     ) -> Result<crate::Rational, OperationError<E>> {
         let mut adapter = OwnedCopy {
-            funding: self,
+            traversal: self,
             failure: None,
         };
         let result = value.try_clone_with_budget(&mut adapter);
@@ -456,7 +463,7 @@ impl<'a, E> Funding<'a, E> {
         value: &crate::UnitId,
     ) -> Result<crate::UnitId, OperationError<E>> {
         let mut adapter = OwnedCopy {
-            funding: self,
+            traversal: self,
             failure: None,
         };
         let result = value.try_clone_with_budget(&mut adapter);
@@ -469,7 +476,7 @@ impl<'a, E> Funding<'a, E> {
         value: &crate::Quantity,
     ) -> Result<crate::Quantity, OperationError<E>> {
         let mut adapter = OwnedCopy {
-            funding: self,
+            traversal: self,
             failure: None,
         };
         let result = value.try_clone_with_budget(&mut adapter);
@@ -478,7 +485,7 @@ impl<'a, E> Funding<'a, E> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl<E> Funding<'_, E> {
+impl<E> Traversal<'_, E> {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         value.retained_inline().is_some() && value.normalized_inline().is_some() && result is Ok
@@ -489,7 +496,7 @@ impl<E> Funding<'_, E> {
         value: &crate::Decimal,
     ) -> Result<crate::Decimal, OperationError<E>> {
         let mut adapter = OwnedCopy {
-            funding: self,
+            traversal: self,
             failure: None,
         };
         let result = value.try_clone_with_budget(&mut adapter);
@@ -535,7 +542,7 @@ impl<E> Funding<'_, E> {
     }
 }
 
-impl<'a, E> Funding<'a, E> {
+impl<'a, E> Traversal<'a, E> {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn power(
         &mut self,
@@ -574,7 +581,7 @@ impl<'a, E> Funding<'a, E> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl<E> Funding<'_, E> {
+impl<E> Traversal<'_, E> {
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         match result {
             Ok(()) | Err(IdentityCopyError::Cancelled(_)) => true,
@@ -611,10 +618,9 @@ impl<E> Funding<'_, E> {
     }
 }
 
-impl<'a, E> Funding<'a, E> {
+impl<'a, E> Traversal<'a, E> {
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn block(&mut self, bytes: usize) -> Result<(), OperationError<E>> {
-        self.poll()?;
         #[cfg(test)]
         if !(self.native)(bytes) {
             return Err(IdentityCopyError::Allocation { requested: bytes });
@@ -832,7 +838,7 @@ fn reserve_native<T, E>(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl<E> Funding<'_, E> {
+impl<E> Traversal<'_, E> {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         result matches Ok(integer) ==> integer.inline_view() == Some(value as i128)
@@ -845,30 +851,29 @@ impl<E> Funding<'_, E> {
     }
 }
 
-impl<'a, E> Funding<'a, E> {
+impl<'a, E> Traversal<'a, E> {
     #[implements("FR-418-AC-2", "FR-418-AC-6", "FR-418-AC-31")]
     pub(crate) fn bytes(
         &mut self,
         left: &[u8],
         right: &[u8],
     ) -> Result<Ordering, OperationError<E>> {
-        for (a, b) in left.iter().zip(right) {
-            self.poll()?;
+        for (at, (a, b)) in left.iter().zip(right).enumerate() {
+            self.checkpoint(at)?;
             let order = a.cmp(b);
             if order.is_ne() {
                 return Ok(order);
             }
         }
-        self.poll()?;
         Ok(left.len().cmp(&right.len()))
     }
 }
 
 #[implements("FR-418-AC-1")]
 pub(crate) fn permitting<T>(
-    operation: impl FnOnce(&mut Funding<'_, Infallible>) -> Result<T, OperationError<Infallible>>,
+    operation: impl FnOnce(&mut Traversal<'_, Infallible>) -> Result<T, OperationError<Infallible>>,
 ) -> T {
-    match operation(&mut Funding::new()) {
+    match operation(&mut Traversal::new()) {
         Ok(value) => value,
         Err(IdentityCopyError::Policy(never)) => match never {},
         Err(IdentityCopyError::Cancelled(_)) => unreachable!("unbounded copy has no cancel handle"),
@@ -903,13 +908,13 @@ impl<T> BoundedOutput for Result<crate::Outcome<T>, crate::IllTyped> {
 
 pub(crate) fn scalar<T: BoundedOutput>(
     bounds: &crate::Bounds,
-    operation: impl FnOnce(&mut Funding<'_, Infallible>) -> Result<T, OperationError<Infallible>>,
+    operation: impl FnOnce(&mut Traversal<'_, Infallible>) -> Result<T, OperationError<Infallible>>,
 ) -> T {
     finish(operation(&mut scalar_traversal(bounds)))
 }
 
-pub(crate) fn scalar_traversal(bounds: &crate::Bounds) -> Funding<'static, Infallible> {
-    let mut traversal = Funding::new();
+pub(crate) fn scalar_traversal(bounds: &crate::Bounds) -> Traversal<'static, Infallible> {
+    let mut traversal = Traversal::new();
     bounds.observe_cancel(&mut traversal);
     traversal
 }
@@ -917,7 +922,7 @@ pub(crate) fn scalar_traversal(bounds: &crate::Bounds) -> Funding<'static, Infal
 fn finish<T: BoundedOutput>(result: Result<T, OperationError<Infallible>>) -> T {
     match result {
         Ok(result) => result,
-        Err(error) => match crate::scalar_funding::funding_stop(error) {
+        Err(error) => match crate::operation_result::access_stop(error) {
             Ok(stop) => T::stopped(stop),
             Err(never) => crate::identity_copy::eliminate_infallible(never),
         },
@@ -927,9 +932,9 @@ fn finish<T: BoundedOutput>(result: Result<T, OperationError<Infallible>>) -> T 
 pub(crate) fn bounded<T: BoundedOutput>(
     bounds: &crate::Bounds,
     storage: &crate::StorageBudget,
-    operation: impl FnOnce(&mut Funding<'_, Infallible>) -> Result<T, OperationError<Infallible>>,
+    operation: impl FnOnce(&mut Traversal<'_, Infallible>) -> Result<T, OperationError<Infallible>>,
 ) -> T {
-    let mut traversal = bounded_funding(bounds, storage);
+    let mut traversal = owned_traversal(bounds, storage);
     finish(operation(&mut traversal))
 }
 
@@ -937,29 +942,29 @@ pub(crate) fn bounded<T: BoundedOutput>(
     result.cancel_scope() == Some(bounds.cancel_scope_identity()), result.has_storage(),
     result.storage_scope() == Some(crate::verus_kernel_model::storage_identity(storage)),
 ))]
-pub(crate) fn bounded_funding(
+pub(crate) fn owned_traversal(
     bounds: &crate::Bounds,
     storage: &crate::StorageBudget,
-) -> Funding<'static, Infallible> {
-    let mut funding = Funding::new();
-    bounds.observe_cancel(&mut funding);
-    funding.storage(storage);
-    funding
+) -> Traversal<'static, Infallible> {
+    let mut traversal = Traversal::new();
+    bounds.observe_cancel(&mut traversal);
+    traversal.storage(storage);
+    traversal
 }
 
 pub(crate) fn integer_operation<T, E>(
-    result: Result<T, crate::IntegerReserveError>,
+    result: Result<T, crate::IntegerError>,
 ) -> Result<T, OperationError<E>> {
     result.map_err(|error| match error {
-        crate::IntegerReserveError::Cancelled(cause) => IdentityCopyError::Cancelled(cause),
-        crate::IntegerReserveError::Allocation { requested } => {
+        crate::IntegerError::Cancelled(cause) => IdentityCopyError::Cancelled(cause),
+        crate::IntegerError::Allocation { requested } => {
             if core::alloc::Layout::array::<u8>(requested).is_err() {
                 IdentityCopyError::Capacity { requested }
             } else {
                 IdentityCopyError::Allocation { requested }
             }
         }
-        crate::IntegerReserveError::Denied => unreachable!("arithmetic has no storage owner"),
+        crate::IntegerError::Denied => unreachable!("arithmetic has no storage owner"),
     })
 }
 
@@ -967,7 +972,7 @@ pub(crate) fn integer_operation<T, E>(
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(E))]
 pub(crate) struct OwnedCopy<'a, 'p, E> {
-    pub(crate) funding: &'a mut Funding<'p, E>,
+    pub(crate) traversal: &'a mut Traversal<'p, E>,
     pub(crate) failure: Option<OperationError<E>>,
 }
 
@@ -997,7 +1002,7 @@ impl<E> OwnedCopy<'_, '_, E> {
     ))]
     pub(crate) fn finish<T>(
         &mut self,
-        result: Result<T, crate::IntegerReserveError>,
+        result: Result<T, crate::IntegerError>,
     ) -> Result<T, OperationError<E>> {
         match result {
             Ok(value) => Ok(value),
@@ -1006,14 +1011,14 @@ impl<E> OwnedCopy<'_, '_, E> {
     }
 
     #[cfg_attr(verus_keep_ghost, verifier::external_body)]
-    fn finish_failure(&mut self, error: crate::IntegerReserveError) -> OperationError<E> {
+    fn finish_failure(&mut self, error: crate::IntegerError) -> OperationError<E> {
         match error {
-            crate::IntegerReserveError::Cancelled(cause) => IdentityCopyError::Cancelled(cause),
-            crate::IntegerReserveError::Denied => self
+            crate::IntegerError::Cancelled(cause) => IdentityCopyError::Cancelled(cause),
+            crate::IntegerError::Denied => self
                 .failure
                 .take()
                 .expect("denied adapter retains the caller refusal"),
-            crate::IntegerReserveError::Allocation { requested } => {
+            crate::IntegerError::Allocation { requested } => {
                 if core::alloc::Layout::array::<u8>(requested).is_err() {
                     IdentityCopyError::Capacity { requested }
                 } else {
@@ -1032,8 +1037,8 @@ impl<E> crate::Reservation for OwnedCopy<'_, '_, E> {
         bytes: usize,
     ) -> Result<Option<crate::StorageLease>, crate::ReservationDenied> {
         let result = (|| {
-            let Some(storage) = &self.funding.storage else {
-                self.funding.block(bytes)?;
+            let Some(storage) = &self.traversal.storage else {
+                self.traversal.block(bytes)?;
                 return Ok(None);
             };
             let requested = u64::try_from(bytes)
@@ -1049,7 +1054,7 @@ impl<E> crate::Reservation for OwnedCopy<'_, '_, E> {
                         unreachable!("storage budget returns only a physical stop")
                     }
                 })?;
-            self.funding.block(bytes)?;
+            self.traversal.block(bytes)?;
             Ok(lease)
         })();
         match result {
@@ -1067,7 +1072,7 @@ impl<E> crate::Reservation for OwnedCopy<'_, '_, E> {
         initialized_bytes: usize,
     ) -> Result<(), crate::ReservationDenied> {
         let result = self
-            .funding
+            .traversal
             .initialize_payload(retention, initialized_bytes);
         self.retain(result)
     }
@@ -1078,7 +1083,7 @@ impl<E> crate::Reservation for OwnedCopy<'_, '_, E> {
         initialized_limbs32: usize,
     ) -> Result<(), crate::ReservationDenied> {
         let result = self
-            .funding
+            .traversal
             .initialize_integer(previous_limbs32, initialized_limbs32);
         self.retain(result)
     }
@@ -1089,9 +1094,9 @@ impl<E> crate::Reservation for OwnedCopy<'_, '_, E> {
             // the policy, even though the integer owner's historical error
             // envelope combines native capacity and allocation failures.
             let _ = array_bytes::<u32>(bytes / 4).map_err(retype)?;
-            self.funding.poll()?;
+            self.traversal.poll()?;
             #[cfg(test)]
-            if !(self.funding.native)(bytes) {
+            if !(self.traversal.native)(bytes) {
                 return Err(IdentityCopyError::Allocation { requested: bytes });
             }
             Ok(())
@@ -1100,13 +1105,13 @@ impl<E> crate::Reservation for OwnedCopy<'_, '_, E> {
     }
     #[implements("FR-418-AC-2")]
     fn poll(&mut self) -> Result<(), crate::ReservationDenied> {
-        let result = self.funding.poll();
+        let result = self.traversal.poll();
         self.retain(result)
     }
 }
 
 /// The bytes of one new element and the doubled capacity when the vector is
-/// full, with count and layout checked before any funding event.
+/// full, with count and layout checked before any traversal event.
 #[implements("FR-419-AC-1")]
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
     result matches Ok((bytes, grown)) ==> (

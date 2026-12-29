@@ -10,7 +10,7 @@ use crate::decimal::RoundingMode;
 use crate::division::DivisionProfile;
 use crate::identity_copy::IdentityCopyError;
 use crate::ieee::{IeeeFlag, IeeeWidth};
-use crate::integer::IntegerReserveError;
+use crate::integer::IntegerError;
 use crate::numeric::OrderingOperator;
 use crate::outcome::{Outcome, Refusal, Undefined};
 use crate::storage::StorageBudget;
@@ -80,7 +80,7 @@ pub assume_specification[ <StorageBudget as Clone>::clone ](budget: &StorageBudg
 pub struct ExIdentityCopyError<E>(IdentityCopyError<E>);
 
 #[verifier::external_type_specification]
-pub struct ExIntegerReserveError(IntegerReserveError);
+pub struct ExIntegerReserveError(IntegerError);
 
 #[verifier::external_type_specification]
 #[verifier::external_body]

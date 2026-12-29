@@ -92,10 +92,6 @@ fn ieee_nan_selection_quiets_first_and_reports_later_signaling() {
                 IeeeOperation::Add(left, right),
                 RoundingMode::NearestEven,
                 &mut meter(),
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30,
-                ),
             )
             .unwrap()
             .completed()
@@ -108,7 +104,6 @@ fn ieee_nan_selection_quiets_first_and_reports_later_signaling() {
             IeeeOperation::Add(positive_quiet, other_quiet),
             RoundingMode::NearestEven,
             &mut meter(),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
         )
         .unwrap()
         .completed()
@@ -119,7 +114,6 @@ fn ieee_nan_selection_quiets_first_and_reports_later_signaling() {
             IeeeOperation::FusedMultiplyAdd(positive_quiet, value(width, one), negative_signaling),
             RoundingMode::NearestEven,
             &mut meter(),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
         )
         .unwrap()
         .completed()
@@ -236,33 +230,15 @@ fn ieee_total_order_separates_ten_classes_and_signed_zero() {
             let (left, right) = (value(width, pair[0]), value(width, pair[1]));
             assert!(left.total_order_key() < right.total_order_key());
             assert_eq!(
-                compare_ieee(
-                    IeeeComparison::TotalOrder,
-                    left,
-                    right,
-                    &mut meter(),
-                    &filament_exact::StorageBudget::new(
-                        filament_exact::StorageClass::Workspace,
-                        1 << 30
-                    )
-                )
-                .unwrap()
-                .completed(),
+                compare_ieee(IeeeComparison::TotalOrder, left, right, &mut meter())
+                    .unwrap()
+                    .completed(),
                 Some(true)
             );
             assert_eq!(
-                compare_ieee(
-                    IeeeComparison::TotalOrder,
-                    right,
-                    left,
-                    &mut meter(),
-                    &filament_exact::StorageBudget::new(
-                        filament_exact::StorageClass::Workspace,
-                        1 << 30
-                    )
-                )
-                .unwrap()
-                .completed(),
+                compare_ieee(IeeeComparison::TotalOrder, right, left, &mut meter())
+                    .unwrap()
+                    .completed(),
                 Some(false)
             );
         }
@@ -283,11 +259,7 @@ fn ieee_total_order_separates_ten_classes_and_signed_zero() {
                 IeeeComparison::NumericEqual,
                 value(width, sign),
                 value(width, 0),
-                &mut meter(),
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30
-                )
+                &mut meter()
             )
             .unwrap()
             .completed(),

@@ -38,7 +38,7 @@ pub(crate) trait Reservation {
     }
 
     /// Admit mechanical limb work before an arithmetic step. Storage-only
-    /// policies retain their existing behavior; funded value operations also
+    /// policies retain their existing behavior; builder value operations also
     /// implement this hook to use their original work and cancellation scope.
     fn poll(&mut self) -> Result<(), ReservationDenied> {
         Ok(())
@@ -139,19 +139,17 @@ impl<'a> BoundedReservation<'a> {
 
     pub(crate) fn finish<T>(
         &mut self,
-        result: Result<T, crate::IntegerReserveError>,
+        result: Result<T, crate::IntegerError>,
     ) -> Result<T, crate::Stop> {
         match result {
             Ok(value) => Ok(value),
-            Err(crate::IntegerReserveError::Cancelled(cause)) => {
-                Err(crate::Stop::Cancelled { cause })
-            }
-            Err(crate::IntegerReserveError::Denied) => Err(self
+            Err(crate::IntegerError::Cancelled(cause)) => Err(crate::Stop::Cancelled { cause }),
+            Err(crate::IntegerError::Denied) => Err(self
                 .failure
                 .take()
                 .expect("a bounded reservation preserves the first denial")),
-            Err(crate::IntegerReserveError::Allocation { requested }) => Err(
-                crate::Stop::Physical(if core::alloc::Layout::array::<u8>(requested).is_err() {
+            Err(crate::IntegerError::Allocation { requested }) => Err(crate::Stop::Physical(
+                if core::alloc::Layout::array::<u8>(requested).is_err() {
                     crate::PhysicalStop::Capacity {
                         requested: crate::Needed::from_size(requested as u128),
                     }
@@ -159,19 +157,19 @@ impl<'a> BoundedReservation<'a> {
                     crate::PhysicalStop::Allocation {
                         requested_bytes: requested,
                     }
-                }),
-            ),
+                },
+            )),
         }
     }
 
     pub(crate) fn finish_rational(
         &mut self,
-        result: Result<crate::Rational, crate::RationalReserveError>,
+        result: Result<crate::Rational, crate::RationalError>,
     ) -> Result<crate::Rational, crate::Stop> {
         match result {
             Ok(value) => Ok(value),
-            Err(crate::RationalReserveError::Reserve(error)) => self.finish(Err(error)),
-            Err(crate::RationalReserveError::ZeroDenominator(_)) => Err(crate::Stop::Semantic(
+            Err(crate::RationalError::Reserve(error)) => self.finish(Err(error)),
+            Err(crate::RationalError::ZeroDenominator(_)) => Err(crate::Stop::Semantic(
                 crate::SemanticStop::Undefined(crate::Undefined::DivisionByZero),
             )),
         }

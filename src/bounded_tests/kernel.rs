@@ -409,10 +409,6 @@ fn cancellation_mid_operation_releases_live_workspace() {
                     },
                     filament_exact::Cancel::new(),
                 ),
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 24,
-                ),
             )
             .unwrap(),
             0,
@@ -555,7 +551,6 @@ fn fixture_poll_gap_measurements() {
                 },
                 filament_exact::Cancel::new(),
             ),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
         )
         .unwrap(),
         0,
@@ -565,7 +560,7 @@ fn fixture_poll_gap_measurements() {
     .unwrap();
     measure_poll_gap("decimal-alignment", |bounds, owner| {
         assert!(
-            evaluate_decimal(DecimalOperation::Add(&left, &right), &target, bounds, owner)
+            evaluate_decimal(DecimalOperation::Add(&left, &right), &target, bounds)
                 .completed()
                 .is_some()
         );

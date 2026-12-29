@@ -49,14 +49,9 @@ fn samples() -> Vec<i128> {
 }
 
 fn completed_integer(operation: IntegerArithmetic<'_>) -> Integer {
-    evaluate_integer_arithmetic(
-        operation,
-        None,
-        &mut meter(),
-        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
-    )
-    .completed()
-    .expect("unbounded integer arithmetic completes")
+    evaluate_integer_arithmetic(operation, None, &mut meter())
+        .completed()
+        .expect("unbounded integer arithmetic completes")
 }
 
 #[trace("FR-362-AC-1", "TC-910")]

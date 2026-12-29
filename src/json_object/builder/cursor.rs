@@ -5,8 +5,8 @@ use ix_trace_rs::implements;
 
 use super::{Failure, Parser};
 use crate::json_object::{JsonEvent, JsonObjectError};
-use crate::scalar_funding::Failure as Halt;
-use crate::value_funding::{Funding, Worklist};
+use crate::operation_result::Failure as Halt;
+use crate::value_traversal::{Traversal, Worklist};
 use crate::{Bounds, LimitKind, Needed, SemanticStop, Stop};
 
 struct Frame {
@@ -27,7 +27,7 @@ impl<E> From<Failure<E>> for Halt<E> {
             Failure::Invalid => {
                 Stop::Semantic(SemanticStop::JsonObject(JsonObjectError::InvalidJson)).into()
             }
-            Failure::Funding(error) => error.into(),
+            Failure::Access(error) => error.into(),
         }
     }
 }
@@ -39,13 +39,13 @@ type Visit<'visit, 'value> =
 pub(in crate::json_object) fn walk<'a, E>(
     text: &'a str,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
     receive: &mut Visit<'_, 'a>,
 ) -> core::result::Result<(), Halt<E>> {
     bounds.poll()?;
     bounds.check(LimitKind::TextInputBytes, crate::length_amount(text.len()))?;
     let mut cursor = Cursor {
-        parser: Parser::new(text, funding),
+        parser: Parser::new(text, traversal),
         bounds,
         frames: Worklist::new(),
         occurrences: 0,
@@ -101,7 +101,7 @@ impl<'a, E> Cursor<'a, '_, '_, E> {
                 self.parser.take()?;
                 let object = first == b'{';
                 self.parser
-                    .funding
+                    .traversal
                     .push_pending(&mut self.frames, Frame { object, count: 0 })?;
                 let event = if object {
                     JsonEvent::ObjectStart

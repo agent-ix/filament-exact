@@ -12,12 +12,12 @@ use core::cmp::Ordering;
 use core::fmt;
 use ix_trace_rs::implements;
 
-use crate::integer::reserved::finish_arithmetic;
+use crate::integer::limbs::finish_arithmetic;
 use crate::integer::{
-    Integer, IntegerDecimalBudget, IntegerInterval, IntegerReserveError, NonZeroInteger,
+    Integer, IntegerDecimalBudget, IntegerError, IntegerInterval, NonZeroInteger,
 };
 use crate::numeric::ArithmeticOperator;
-use crate::value_funding::integer_operation;
+use crate::value_traversal::integer_operation;
 use crate::Cancel;
 
 /// A reduced rational: positive denominator, `gcd(numerator, denominator) = 1`,
@@ -33,7 +33,7 @@ fn cancel_cross(
     numerator: &Integer,
     denominator: &Integer,
     cancel: Option<&Cancel>,
-) -> Result<Option<(Integer, Integer)>, IntegerReserveError> {
+) -> Result<Option<(Integer, Integer)>, IntegerError> {
     fn short(value: &Integer) -> Option<core::num::NonZeroU64> {
         u64::try_from(value.native()?.unsigned_abs())
             .ok()
@@ -65,22 +65,22 @@ pub struct ZeroDenominator;
 /// Reserved rational construction refused its denominator or storage.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[implements("FR-416-AC-4")]
-pub enum RationalReserveError {
+pub enum RationalError {
     /// The denominator was zero, before any storage request.
     #[error(transparent)]
     ZeroDenominator(#[from] ZeroDenominator),
     /// The caller denied storage or the allocator refused an admitted block.
     #[error(transparent)]
-    Reserve(#[from] IntegerReserveError),
+    Reserve(#[from] IntegerError),
 }
 
 pub(crate) fn finish_reduction(
-    result: Result<Rational, RationalReserveError>,
+    result: Result<Rational, RationalError>,
 ) -> Result<Rational, crate::Stop> {
     match result {
         Ok(value) => Ok(value),
-        Err(RationalReserveError::Reserve(error)) => finish_arithmetic(Err(error)),
-        Err(RationalReserveError::ZeroDenominator(_)) => Err(crate::Stop::Semantic(
+        Err(RationalError::Reserve(error)) => finish_arithmetic(Err(error)),
+        Err(RationalError::ZeroDenominator(_)) => Err(crate::Stop::Semantic(
             crate::SemanticStop::Undefined(crate::Undefined::DivisionByZero),
         )),
     }
@@ -93,8 +93,8 @@ impl Rational {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
                 bounds.check(crate::LimitKind::IntegerBits, self.max_part_bits())?;
                 bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
@@ -106,18 +106,18 @@ impl Rational {
 
 impl Rational {
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
-    pub(crate) fn equal_funded<E>(
+    pub(crate) fn equal_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
         Ok(self
             .numerator
-            .compare_funded(&other.numerator, funding)?
+            .compare_with_traversal(&other.numerator, traversal)?
             .is_eq()
             && self
                 .denominator
-                .compare_funded(&other.denominator, funding)?
+                .compare_with_traversal(&other.denominator, traversal)?
                 .is_eq())
     }
 }
@@ -169,7 +169,7 @@ impl Rational {
         numerator: &Integer,
         denominator: &Integer,
         cancel: Option<&Cancel>,
-    ) -> Result<Self, RationalReserveError> {
+    ) -> Result<Self, RationalError> {
         if denominator.is_zero() {
             return Err(ZeroDenominator.into());
         }
@@ -193,15 +193,15 @@ impl Rational {
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub(crate) fn normalize_funded<E>(
+    pub(crate) fn normalize_with_traversal<E>(
         numerator: &Integer,
         denominator: &Integer,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Result<Self, ZeroDenominator>, crate::OperationError<E>> {
-        match Self::reduce_parts(numerator, denominator, funding.cancel()) {
+        match Self::reduce_parts(numerator, denominator, traversal.cancel()) {
             Ok(value) => Ok(Ok(value)),
-            Err(RationalReserveError::ZeroDenominator(error)) => Ok(Err(error)),
-            Err(RationalReserveError::Reserve(error)) => integer_operation(Err(error)),
+            Err(RationalError::ZeroDenominator(error)) => Ok(Err(error)),
+            Err(RationalError::Reserve(error)) => integer_operation(Err(error)),
         }
     }
 
@@ -212,8 +212,8 @@ impl Rational {
     pub(crate) fn try_clone_with_budget(
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
-    ) -> Result<Self, IntegerReserveError> {
-        budget.poll().map_err(|_| IntegerReserveError::Denied)?;
+    ) -> Result<Self, IntegerError> {
+        budget.poll().map_err(|_| IntegerError::Denied)?;
         Ok(Self {
             numerator: self.numerator.try_clone_with_budget(budget)?,
             denominator: self.denominator.try_clone_with_budget(budget)?,
@@ -223,8 +223,8 @@ impl Rational {
     /// Reduce a fraction whose denominator is known to be nonzero.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn reduce(numerator: Integer, denominator: Integer) -> Self {
-        crate::value_funding::permitting(|funding| {
-            Self::normalize_funded(&numerator, &denominator, funding)
+        crate::value_traversal::permitting(|traversal| {
+            Self::normalize_with_traversal(&numerator, &denominator, traversal)
         })
         .expect("reduce receives a proven nonzero denominator")
     }
@@ -295,39 +295,39 @@ impl Rational {
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub(crate) fn arithmetic_parts_funded<E>(
+    pub(crate) fn arithmetic_parts_with_traversal<E>(
         operation: crate::RationalArithmetic<'_>,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<(Integer, Integer), crate::OperationError<E>> {
         use crate::RationalArithmetic;
         Ok(match operation {
             RationalArithmetic::Add(left, right) => {
-                let first = funding.multiply(left.numerator(), right.denominator())?;
-                let second = funding.multiply(right.numerator(), left.denominator())?;
+                let first = traversal.multiply(left.numerator(), right.denominator())?;
+                let second = traversal.multiply(right.numerator(), left.denominator())?;
                 (
-                    funding.add(&first, &second)?,
-                    funding.multiply(left.denominator(), right.denominator())?,
+                    traversal.add(&first, &second)?,
+                    traversal.multiply(left.denominator(), right.denominator())?,
                 )
             }
             RationalArithmetic::Subtract(left, right) => {
-                let first = funding.multiply(left.numerator(), right.denominator())?;
-                let second = funding.multiply(right.numerator(), left.denominator())?;
+                let first = traversal.multiply(left.numerator(), right.denominator())?;
+                let second = traversal.multiply(right.numerator(), left.denominator())?;
                 (
-                    funding.subtract(&first, &second)?,
-                    funding.multiply(left.denominator(), right.denominator())?,
+                    traversal.subtract(&first, &second)?,
+                    traversal.multiply(left.denominator(), right.denominator())?,
                 )
             }
             RationalArithmetic::Multiply(left, right) => (
-                funding.multiply(left.numerator(), right.numerator())?,
-                funding.multiply(left.denominator(), right.denominator())?,
+                traversal.multiply(left.numerator(), right.numerator())?,
+                traversal.multiply(left.denominator(), right.denominator())?,
             ),
             RationalArithmetic::Divide(left, right) => (
-                funding.multiply(left.numerator(), right.denominator())?,
-                funding.multiply(left.denominator(), right.numerator())?,
+                traversal.multiply(left.numerator(), right.denominator())?,
+                traversal.multiply(left.denominator(), right.numerator())?,
             ),
             RationalArithmetic::Negate(operand) => (
-                funding.subtract(&Integer::zero(), operand.numerator())?,
-                funding.copy_integer(operand.denominator())?,
+                traversal.subtract(&Integer::zero(), operand.numerator())?,
+                traversal.copy_integer(operand.denominator())?,
             ),
         })
     }
@@ -335,10 +335,10 @@ impl Rational {
     /// Multiply canonical operands by cancelling the two cross factors
     /// before forming their products.
     #[implements("FR-418-AC-35", "FR-418-AC-36")]
-    pub(crate) fn certificate_product_funded<E>(
+    pub(crate) fn certificate_product_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
         if self.is_zero() || other.is_zero() {
             return Ok(Self::from_integer(Integer::zero()));
@@ -346,12 +346,12 @@ impl Rational {
         let first = integer_operation(cancel_cross(
             &self.numerator,
             &other.denominator,
-            funding.cancel(),
+            traversal.cancel(),
         ))?;
         let second = integer_operation(cancel_cross(
             &other.numerator,
             &self.denominator,
-            funding.cancel(),
+            traversal.cancel(),
         ))?;
         let (left_num, right_den) = first
             .as_ref()
@@ -363,39 +363,41 @@ impl Rational {
         // The input fractions already have coprime parts. With the two
         // cross pairs also reduced, no prime divides both products.
         Ok(Self {
-            numerator: funding.multiply(left_num, right_num)?,
-            denominator: funding.multiply(left_den, right_den)?,
+            numerator: traversal.multiply(left_num, right_num)?,
+            denominator: traversal.multiply(left_den, right_den)?,
         })
     }
 
     /// Double a canonical rational using only parity. If the denominator
     /// is even, the numerator is already odd and dividing by two suffices.
     #[implements("FR-418-AC-35", "FR-418-AC-36")]
-    pub(crate) fn certificate_double_funded<E>(
+    pub(crate) fn certificate_double_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
         if self.denominator.is_even() {
             let two = Integer::from(2_i64);
-            let denominator = integer_operation(
-                self.denominator
-                    .exact_div_limbs(NonZeroInteger::from_proven_nonzero(&two), funding.cancel()),
-            )?;
+            let denominator = integer_operation(self.denominator.exact_div_limbs(
+                NonZeroInteger::from_proven_nonzero(&two),
+                traversal.cancel(),
+            ))?;
             Ok(Self {
-                numerator: funding.copy_integer(&self.numerator)?,
+                numerator: traversal.copy_integer(&self.numerator)?,
                 denominator,
             })
         } else {
             Ok(Self {
-                numerator: funding.add(&self.numerator, &self.numerator)?,
-                denominator: funding.copy_integer(&self.denominator)?,
+                numerator: traversal.add(&self.numerator, &self.numerator)?,
+                denominator: traversal.copy_integer(&self.denominator)?,
             })
         }
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn arithmetic_unlimited(operation: crate::RationalArithmetic<'_>) -> Self {
-        crate::value_funding::permitting(|funding| Self::arithmetic_funded(operation, funding))
+        crate::value_traversal::permitting(|traversal| {
+            Self::arithmetic_with_traversal(operation, traversal)
+        })
     }
 
     /// Exact `self + other`. Unmetered; a caller charges before calling.
@@ -413,7 +415,7 @@ impl Rational {
     /// Exact `-self`.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn neg(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.neg_funded(funding))
+        crate::value_traversal::permitting(|traversal| self.neg_with_traversal(traversal))
     }
 
     /// Exact `self × other`. Unmetered; a caller charges before calling.
@@ -426,41 +428,45 @@ impl Rational {
     /// caller charges before calling.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn div(&self, other: &Self) -> Option<Self> {
-        crate::value_funding::permitting(|funding| self.div_funded(other, funding))
+        crate::value_traversal::permitting(|traversal| self.div_with_traversal(other, traversal))
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub(crate) fn div_funded<E>(
+    pub(crate) fn div_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Option<Self>, crate::OperationError<E>> {
-        funding.poll()?;
         if other.is_zero() {
             return Ok(None);
         }
-        Self::arithmetic_funded(crate::RationalArithmetic::Divide(self, other), funding).map(Some)
+        Self::arithmetic_with_traversal(crate::RationalArithmetic::Divide(self, other), traversal)
+            .map(Some)
     }
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn neg_funded<E>(
+    fn neg_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        let (numerator, denominator) =
-            Self::arithmetic_parts_funded(crate::RationalArithmetic::Negate(self), funding)?;
+        let (numerator, denominator) = Self::arithmetic_parts_with_traversal(
+            crate::RationalArithmetic::Negate(self),
+            traversal,
+        )?;
         Ok(Self {
             numerator,
             denominator,
         })
     }
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn arithmetic_funded<E>(
+    fn arithmetic_with_traversal<E>(
         operation: crate::RationalArithmetic<'_>,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        let (numerator, denominator) = Self::arithmetic_parts_funded(operation, funding)?;
-        Ok(Self::normalize_funded(&numerator, &denominator, funding)?
-            .expect("rational operation has a proven nonzero denominator"))
+        let (numerator, denominator) = Self::arithmetic_parts_with_traversal(operation, traversal)?;
+        Ok(
+            Self::normalize_with_traversal(&numerator, &denominator, traversal)?
+                .expect("rational operation has a proven nonzero denominator"),
+        )
     }
     /// Exact self^exponent, or None for zero raised to a negative power.
     /// Callers bound the result size before calling.
@@ -489,37 +495,35 @@ impl Rational {
         Ok(value)
     }
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn pow_funded<E>(
+    fn pow_with_traversal<E>(
         &self,
         exponent: &Integer,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Option<Self>, crate::OperationError<E>> {
-        let numerator = funding.power_integer(&self.numerator, exponent)?;
-        let denominator = funding.power_integer(&self.denominator, exponent)?;
-        funding.poll()?;
+        let numerator = traversal.power_integer(&self.numerator, exponent)?;
+        let denominator = traversal.power_integer(&self.denominator, exponent)?;
         if exponent.is_negative() {
-            funding.poll()?;
             if numerator.is_zero() {
                 return Ok(None);
             }
-            Self::normalize_funded(&denominator, &numerator, funding).map(Result::ok)
+            Self::normalize_with_traversal(&denominator, &numerator, traversal).map(Result::ok)
         } else {
-            Self::normalize_funded(&numerator, &denominator, funding).map(Result::ok)
+            Self::normalize_with_traversal(&numerator, &denominator, traversal).map(Result::ok)
         }
     }
 }
 
 impl Rational {
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4")]
-    pub(crate) fn compare_funded<E>(
+    pub(crate) fn compare_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Ordering, crate::OperationError<E>> {
         // Denominators are positive, so cross multiplication preserves order.
-        let left = funding.multiply(&self.numerator, &other.denominator)?;
-        let right = funding.multiply(&other.numerator, &self.denominator)?;
-        left.compare_funded(&right, funding)
+        let left = traversal.multiply(&self.numerator, &other.denominator)?;
+        let right = traversal.multiply(&other.numerator, &self.denominator)?;
+        left.compare_with_traversal(&right, traversal)
     }
 }
 
@@ -527,7 +531,9 @@ impl Rational {
 impl Ord for Rational {
     #[implements("FR-418-AC-1")]
     fn cmp(&self, other: &Self) -> Ordering {
-        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+        crate::value_traversal::permitting(|traversal| {
+            self.compare_with_traversal(other, traversal)
+        })
     }
 }
 
@@ -567,8 +573,8 @@ impl RationalDomain {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
                 for endpoint in [
                     self.numerator().lower(),
@@ -578,7 +584,7 @@ impl RationalDomain {
                 ] {
                     bounds.check(crate::LimitKind::IntegerBits, endpoint.magnitude_bits())?;
                 }
-                Ok(self.copy_funded(context)?)
+                Ok(self.copy_with_traversal(context)?)
             })())
         })
     }
@@ -587,7 +593,7 @@ impl RationalDomain {
 impl RationalDomain {
     #[implements("FR-418-AC-9")]
     pub(crate) fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        crate::value_traversal::permitting(|traversal| self.copy_with_traversal(traversal))
     }
 }
 
@@ -600,25 +606,29 @@ impl Clone for RationalDomain {
 
 impl RationalDomain {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub(crate) fn copy_funded<E>(
+    pub(crate) fn copy_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         Ok(Self {
-            numerator: self.numerator.copy_funded(funding)?,
-            denominator: self.denominator.copy_funded(funding)?,
+            numerator: self.numerator.copy_with_traversal(traversal)?,
+            denominator: self.denominator.copy_with_traversal(traversal)?,
         })
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
-    pub(crate) fn equal_funded<E>(
+    pub(crate) fn equal_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        Ok(self.numerator.equal_funded(&other.numerator, funding)?
-            && self.denominator.equal_funded(&other.denominator, funding)?)
+        Ok(self
+            .numerator
+            .equal_with_traversal(&other.numerator, traversal)?
+            && self
+                .denominator
+                .equal_with_traversal(&other.denominator, traversal)?)
     }
 }
 
@@ -645,8 +655,8 @@ impl RationalDomain {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
                 for endpoint in [
                     numerator.lower(),
@@ -658,7 +668,7 @@ impl RationalDomain {
                 }
                 if denominator
                     .lower()
-                    .compare_funded(&Integer::one(), context)?
+                    .compare_with_traversal(&Integer::one(), context)?
                     .is_lt()
                 {
                     return Err(crate::Stop::Semantic(
@@ -687,19 +697,23 @@ impl RationalDomain {
     /// Whether the reduced `value` is a member.
     #[implements("FR-418-AC-2", "FR-418-AC-7")]
     pub(crate) fn contains(&self, value: &Rational) -> bool {
-        crate::value_funding::permitting(|funding| self.contains_funded(value, funding))
+        crate::value_traversal::permitting(|traversal| {
+            self.contains_with_traversal(value, traversal)
+        })
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-7")]
-    pub(crate) fn contains_funded<E>(
+    pub(crate) fn contains_with_traversal<E>(
         &self,
         value: &Rational,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        Ok(self.numerator.contains_funded(value.numerator(), funding)?
+        Ok(self
+            .numerator
+            .contains_with_traversal(value.numerator(), traversal)?
             && self
                 .denominator
-                .contains_funded(value.denominator(), funding)?)
+                .contains_with_traversal(value.denominator(), traversal)?)
     }
 
     /// Whether every member of `other` is a member of `self`, admitting each
@@ -709,31 +723,31 @@ impl RationalDomain {
         &self,
         other: &Self,
         bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
     ) -> Result<bool, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |funding| {
-            crate::scalar_funding::split(self.contains_domain_funded(other, bounds, funding))
+        crate::value_traversal::scalar(bounds, |traversal| {
+            crate::operation_result::split(
+                self.contains_domain_with_traversal(other, bounds, traversal),
+            )
         })
     }
 
-    fn contains_domain_funded<E>(
+    fn contains_domain_with_traversal<E>(
         &self,
         other: &Self,
         bounds: &crate::Bounds,
-        funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<bool, crate::scalar_funding::Failure<E>> {
-        bounds.poll()?;
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+    ) -> Result<bool, crate::operation_result::Failure<E>> {
         self.admit_endpoints(bounds)?;
         other.admit_endpoints(bounds)?;
         let mut within = |outer: &IntegerInterval, inner: &IntegerInterval| {
-            Ok::<_, crate::scalar_funding::Failure<E>>(
+            Ok::<_, crate::operation_result::Failure<E>>(
                 outer
                     .lower()
-                    .compare_funded(inner.lower(), funding)?
+                    .compare_with_traversal(inner.lower(), traversal)?
                     .is_le()
                     && inner
                         .upper()
-                        .compare_funded(outer.upper(), funding)?
+                        .compare_with_traversal(outer.upper(), traversal)?
                         .is_le(),
             )
         };
@@ -763,27 +777,22 @@ impl RationalDomain {
     /// denominator and negates the numerator. Each materialized integer is
     /// admitted against `bounds` and `storage`.
     #[implements("FR-418-AC-27")]
-    pub fn negated(
-        &self,
-        bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
-    ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |funding| {
-            crate::scalar_funding::split(self.negated_funded(bounds, funding))
+    pub fn negated(&self, bounds: &crate::Bounds) -> Result<Self, crate::Stop> {
+        crate::value_traversal::scalar(bounds, |traversal| {
+            crate::operation_result::split(self.negated_with_traversal(bounds, traversal))
         })
     }
 
-    fn negated_funded<E>(
+    fn negated_with_traversal<E>(
         &self,
         bounds: &crate::Bounds,
-        funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::scalar_funding::Failure<E>> {
-        bounds.poll()?;
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+    ) -> Result<Self, crate::operation_result::Failure<E>> {
         self.admit_endpoints(bounds)?;
-        let numerator = negated_interval(&self.numerator, bounds, funding)?;
+        let numerator = negated_interval(&self.numerator, bounds, traversal)?;
         Ok(Self {
             numerator,
-            denominator: self.denominator.copy_funded(funding)?,
+            denominator: self.denominator.copy_with_traversal(traversal)?,
         })
     }
 
@@ -801,95 +810,95 @@ impl RationalDomain {
         operator: ArithmeticOperator,
         other: &Self,
         bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |funding| {
-            crate::scalar_funding::split(self.result_of_funded(operator, other, bounds, funding))
+        crate::value_traversal::scalar(bounds, |traversal| {
+            crate::operation_result::split(
+                self.result_of_with_traversal(operator, other, bounds, traversal),
+            )
         })
     }
 
-    fn result_of_funded<E>(
+    fn result_of_with_traversal<E>(
         &self,
         operator: ArithmeticOperator,
         other: &Self,
         bounds: &crate::Bounds,
-        funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Self, crate::scalar_funding::Failure<E>> {
-        bounds.poll()?;
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+    ) -> Result<Self, crate::operation_result::Failure<E>> {
         self.admit_endpoints(bounds)?;
         other.admit_endpoints(bounds)?;
         let (numerator, denominator) = match operator {
             ArithmeticOperator::Multiply => (
-                product(&self.numerator, &other.numerator, bounds, funding)?,
+                product(&self.numerator, &other.numerator, bounds, traversal)?,
                 multiply(
                     self.denominator.upper(),
                     other.denominator.upper(),
                     bounds,
-                    funding,
+                    traversal,
                 )?,
             ),
             ArithmeticOperator::Add | ArithmeticOperator::Subtract => {
-                let left = product(&self.numerator, &other.denominator, bounds, funding)?;
-                let right = product(&other.numerator, &self.denominator, bounds, funding)?;
+                let left = product(&self.numerator, &other.denominator, bounds, traversal)?;
+                let right = product(&other.numerator, &self.denominator, bounds, traversal)?;
                 let right = if operator == ArithmeticOperator::Add {
                     right
                 } else {
-                    negated_interval(&right, bounds, funding)?
+                    negated_interval(&right, bounds, traversal)?
                 };
                 (
                     IntegerInterval::spanning(
-                        add(left.lower(), right.lower(), bounds, funding)?,
-                        add(left.upper(), right.upper(), bounds, funding)?,
+                        add(left.lower(), right.lower(), bounds, traversal)?,
+                        add(left.upper(), right.upper(), bounds, traversal)?,
                     ),
                     multiply(
                         self.denominator.upper(),
                         other.denominator.upper(),
                         bounds,
-                        funding,
+                        traversal,
                     )?,
                 )
             }
             ArithmeticOperator::Divide => {
-                let scaled = product(&self.numerator, &other.denominator, bounds, funding)?;
+                let scaled = product(&self.numerator, &other.denominator, bounds, traversal)?;
                 let zero = Integer::zero();
                 let numerator = if other.numerator.lower() > &zero {
                     scaled
                 } else if other.numerator.upper() < &zero {
-                    negated_interval(&scaled, bounds, funding)?
+                    negated_interval(&scaled, bounds, traversal)?
                 } else {
                     let magnitude = larger(
-                        absolute(scaled.lower(), bounds, funding)?,
-                        absolute(scaled.upper(), bounds, funding)?,
+                        absolute(scaled.lower(), bounds, traversal)?,
+                        absolute(scaled.upper(), bounds, traversal)?,
                     );
-                    let low = negate(&magnitude, bounds, funding)?;
+                    let low = negate(&magnitude, bounds, traversal)?;
                     IntegerInterval::spanning(low, magnitude)
                 };
                 let divisor = larger(
-                    absolute(other.numerator.lower(), bounds, funding)?,
-                    absolute(other.numerator.upper(), bounds, funding)?,
+                    absolute(other.numerator.lower(), bounds, traversal)?,
+                    absolute(other.numerator.upper(), bounds, traversal)?,
                 );
                 (
                     numerator,
-                    multiply(self.denominator.upper(), &divisor, bounds, funding)?,
+                    multiply(self.denominator.upper(), &divisor, bounds, traversal)?,
                 )
             }
         };
         let zero = Integer::zero();
         let reduced_numerator = if numerator.lower() > &zero {
-            IntegerInterval::spanning(Integer::one(), copy(numerator.upper(), bounds, funding)?)
+            IntegerInterval::spanning(Integer::one(), copy(numerator.upper(), bounds, traversal)?)
         } else if numerator.upper() < &zero {
             IntegerInterval::spanning(
-                copy(numerator.lower(), bounds, funding)?,
-                negate(&Integer::one(), bounds, funding)?,
+                copy(numerator.lower(), bounds, traversal)?,
+                negate(&Integer::one(), bounds, traversal)?,
             )
         } else {
             let lower = if numerator.lower() < &zero {
-                copy(numerator.lower(), bounds, funding)?
+                copy(numerator.lower(), bounds, traversal)?
             } else {
                 Integer::zero()
             };
             let upper = if numerator.upper() > &zero {
-                copy(numerator.upper(), bounds, funding)?
+                copy(numerator.upper(), bounds, traversal)?
             } else {
                 zero
             };
@@ -907,61 +916,61 @@ impl RationalDomain {
     }
 }
 
-type Funding<'a, E> = crate::value_funding::Funding<'a, E>;
-type Failed<E> = crate::scalar_funding::Failure<E>;
+type Traversal<'a, E> = crate::value_traversal::Traversal<'a, E>;
+type Failed<E> = crate::operation_result::Failure<E>;
 
 fn arithmetic<E>(
     operation: crate::IntegerArithmetic<'_>,
     bounds: &crate::Bounds,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Integer, Failed<E>> {
-    crate::numeric::integer_arithmetic(operation, None, bounds, funding)
+    crate::numeric::integer_arithmetic(operation, None, bounds, traversal)
 }
 
 fn add<E>(
     a: &Integer,
     b: &Integer,
     bounds: &crate::Bounds,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Integer, Failed<E>> {
-    arithmetic(crate::IntegerArithmetic::Add(a, b), bounds, funding)
+    arithmetic(crate::IntegerArithmetic::Add(a, b), bounds, traversal)
 }
 
 fn multiply<E>(
     a: &Integer,
     b: &Integer,
     bounds: &crate::Bounds,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Integer, Failed<E>> {
-    arithmetic(crate::IntegerArithmetic::Multiply(a, b), bounds, funding)
+    arithmetic(crate::IntegerArithmetic::Multiply(a, b), bounds, traversal)
 }
 
 fn negate<E>(
     a: &Integer,
     bounds: &crate::Bounds,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Integer, Failed<E>> {
-    arithmetic(crate::IntegerArithmetic::Negate(a), bounds, funding)
+    arithmetic(crate::IntegerArithmetic::Negate(a), bounds, traversal)
 }
 
 fn copy<E>(
     a: &Integer,
     bounds: &crate::Bounds,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Integer, Failed<E>> {
     bounds.check(crate::LimitKind::IntegerBits, a.magnitude_bits())?;
-    Ok(funding.copy_integer(a)?)
+    Ok(traversal.copy_integer(a)?)
 }
 
 fn absolute<E>(
     a: &Integer,
     bounds: &crate::Bounds,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Integer, Failed<E>> {
     if a.is_negative() {
-        negate(a, bounds, funding)
+        negate(a, bounds, traversal)
     } else {
-        copy(a, bounds, funding)
+        copy(a, bounds, traversal)
     }
 }
 
@@ -977,10 +986,10 @@ fn larger(a: Integer, b: Integer) -> Integer {
 fn negated_interval<E>(
     interval: &IntegerInterval,
     bounds: &crate::Bounds,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<IntegerInterval, Failed<E>> {
-    let lower = negate(interval.upper(), bounds, funding)?;
-    let upper = negate(interval.lower(), bounds, funding)?;
+    let lower = negate(interval.upper(), bounds, traversal)?;
+    let upper = negate(interval.lower(), bounds, traversal)?;
     Ok(IntegerInterval::spanning(lower, upper))
 }
 
@@ -989,13 +998,13 @@ fn product<E>(
     left: &IntegerInterval,
     right: &IntegerInterval,
     bounds: &crate::Bounds,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<IntegerInterval, Failed<E>> {
     let mut corners = [
-        multiply(left.lower(), right.lower(), bounds, funding)?,
-        multiply(left.lower(), right.upper(), bounds, funding)?,
-        multiply(left.upper(), right.lower(), bounds, funding)?,
-        multiply(left.upper(), right.upper(), bounds, funding)?,
+        multiply(left.lower(), right.lower(), bounds, traversal)?,
+        multiply(left.lower(), right.upper(), bounds, traversal)?,
+        multiply(left.upper(), right.lower(), bounds, traversal)?,
+        multiply(left.upper(), right.upper(), bounds, traversal)?,
     ];
     corners.sort_unstable();
     let [lower, _, _, upper] = corners;
@@ -1033,7 +1042,7 @@ impl core::hash::Hash for RationalDomain {
 impl Rational {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| funding.copy_rational(self))
+        crate::value_traversal::permitting(|traversal| traversal.copy_rational(self))
     }
 }
 
@@ -1113,7 +1122,7 @@ mod tests {
             .unwrap()
         };
         let times = |left: &RationalDomain, right: &RationalDomain| {
-            left.result_of(ArithmeticOperator::Multiply, right, &bounds, &storage)
+            left.result_of(ArithmeticOperator::Multiply, right, &bounds)
                 .unwrap()
         };
 

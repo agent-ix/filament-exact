@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Canonical rational construction checked against independent BigInt arithmetic.
 
-use crate::{Integer, Rational, RationalReserveError, ZeroDenominator};
+use crate::{Integer, Rational, RationalError, ZeroDenominator};
 use ix_trace_rs::trace;
 use num_bigint::BigInt;
 use num_integer::Integer as _;
@@ -49,7 +49,7 @@ fn rational_reduction_preserves_exact_value_and_canonical_parts() {
     ] {
         assert_eq!(
             Rational::reduce_parts(&integer(&numerator), &Integer::zero(), None),
-            Err(RationalReserveError::ZeroDenominator(ZeroDenominator))
+            Err(RationalError::ZeroDenominator(ZeroDenominator))
         );
         for denominator in [
             BigInt::from(1),

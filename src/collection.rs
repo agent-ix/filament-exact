@@ -13,16 +13,16 @@ use core::cmp::Ordering;
 use ix_trace_rs::implements;
 
 use crate::bounds::{length_amount, Bounds, LimitKind, SizeChecks};
-use crate::equality::{plan_pairs_funded, LeafRelation};
+use crate::equality::{plan_pairs_with_traversal, LeafRelation};
 use crate::integer::Integer;
-use crate::key::compare_membership_keys_funded;
+use crate::key::compare_membership_keys_with_traversal;
+use crate::operation_result::Failure;
 use crate::outcome::{BoundViolation, CheckedInvariantCause, Outcome, Refusal, Stop};
-use crate::scalar_funding::Failure;
 use crate::value::{
-    enqueue_children, value_arc_funded, Component, ConstructionCause, ConstructionRefusal,
+    enqueue_children, value_arc_with_traversal, Component, ConstructionCause, ConstructionRefusal,
     Deferred, FramedValue, Value, ValueChildren, ValueType,
 };
-use crate::value_funding::{permitting, Funding};
+use crate::value_traversal::{permitting, Traversal};
 
 #[cfg(kani)]
 mod sequence_proofs;
@@ -149,11 +149,11 @@ impl CollectionType {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
 
-                Ok(self.copy_funded(context)?)
+                Ok(self.copy_with_traversal(context)?)
             })())
         })
     }
@@ -162,7 +162,7 @@ impl CollectionType {
 impl CollectionType {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        crate::value_traversal::permitting(|traversal| self.copy_with_traversal(traversal))
     }
 }
 
@@ -175,37 +175,39 @@ impl Clone for CollectionType {
 
 impl CollectionType {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn copy_funded<E>(
+    fn copy_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         Ok(Self {
             kind: self.kind,
-            element: self.element.copy_funded(funding)?,
+            element: self.element.copy_with_traversal(traversal)?,
             bound: self.bound,
             measure: self.measure,
         })
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
-    pub(crate) fn same_outer_funded<E>(
+    pub(crate) fn same_outer_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         Ok(self.kind == other.kind && self.bound == other.bound)
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
-    pub(crate) fn equal_funded<E>(
+    pub(crate) fn equal_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        Ok(self.same_outer_funded(other, funding)?
-            && self.element.equal_funded(&other.element, funding)?)
+        Ok(self.same_outer_with_traversal(other, traversal)?
+            && self
+                .element
+                .equal_with_traversal(&other.element, traversal)?)
     }
 
     /// `kind<element>[bound]`, or the unbounded `kind<element>` for `None`.
@@ -406,23 +408,23 @@ impl MapType {
 }
 impl MapType {
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
-    pub(crate) fn same_outer_funded<E>(
+    pub(crate) fn same_outer_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        funding.poll()?;
-        Ok(self.key.equal_funded(&other.key, funding)? && self.bound == other.bound)
+        traversal.poll()?;
+        Ok(self.key.equal_with_traversal(&other.key, traversal)? && self.bound == other.bound)
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
-    pub(crate) fn equal_funded<E>(
+    pub(crate) fn equal_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        Ok(self.same_outer_funded(other, funding)?
-            && self.values.equal_funded(&other.values, funding)?)
+        Ok(self.same_outer_with_traversal(other, traversal)?
+            && self.values.equal_with_traversal(&other.values, traversal)?)
     }
 
     /// `Map<key, values>[bound]`, or the unbounded `Map<key, values>` for
@@ -499,24 +501,26 @@ pub fn from_admitted_map(
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Result<Value, Stop> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::split(from_admitted_map_funded(map_type, entries, bounds, funding))
+    crate::value_traversal::bounded(bounds, storage, |traversal| {
+        crate::operation_result::split(from_admitted_map_with_traversal(
+            map_type, entries, bounds, traversal,
+        ))
     })
 }
 
 #[implements("FR-418-AC-20", "FR-421-AC-2")]
-fn from_admitted_map_funded<E>(
+fn from_admitted_map_with_traversal<E>(
     map_type: MapType,
     entries: Vec<(Value, Value)>,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Value, Failure<E>> {
     bounds.poll()?;
-    let lease = funding.workspace(entries.capacity(), core::mem::size_of::<(Value, Value)>())?;
+    let lease = traversal.workspace(entries.capacity(), core::mem::size_of::<(Value, Value)>())?;
     for (index, (key, value)) in entries.iter().enumerate() {
-        preflight_value(key, bounds, funding)?;
-        preflight_value(value, bounds, funding)?;
-        if !map_type.key().admits_funded(key, funding)? {
+        preflight_value(key, bounds, traversal)?;
+        preflight_value(value, bounds, traversal)?;
+        if !map_type.key().admits_with_traversal(key, traversal)? {
             return Err(
                 Stop::Semantic(crate::SemanticStop::Construction(ConstructionRefusal {
                     component: Component::Element(index),
@@ -527,18 +531,22 @@ fn from_admitted_map_funded<E>(
         }
     }
     let mut incomparable = false;
-    let ordered = funding.sorted_indices::<Failure<E>>(entries.len(), |left, right, funding| {
-        let order =
-            match compare_membership_keys_funded(&entries[left].0, &entries[right].0, funding)? {
+    let ordered =
+        traversal.sorted_indices::<Failure<E>>(entries.len(), |left, right, traversal| {
+            let order = match compare_membership_keys_with_traversal(
+                &entries[left].0,
+                &entries[right].0,
+                traversal,
+            )? {
                 Some(order) => order,
                 None => {
                     incomparable = true;
                     Ordering::Equal
                 }
             };
-        funding.poll()?;
-        Ok(order.then_with(|| left.cmp(&right)))
-    })?;
+            traversal.poll()?;
+            Ok(order.then_with(|| left.cmp(&right)))
+        })?;
     if incomparable {
         return Err(
             Stop::Semantic(crate::SemanticStop::Construction(ConstructionRefusal {
@@ -551,14 +559,14 @@ fn from_admitted_map_funded<E>(
     let mut duplicate_index = None;
     let mut start = 0;
     while start < ordered.len() {
-        funding.poll()?;
+        traversal.poll()?;
         let mut end = start + 1;
         while end < ordered.len() {
-            funding.poll()?;
-            if compare_membership_keys_funded(
+            traversal.poll()?;
+            if compare_membership_keys_with_traversal(
                 &entries[ordered[start]].0,
                 &entries[ordered[end]].0,
-                funding,
+                traversal,
             )? != Some(Ordering::Equal)
             {
                 break;
@@ -583,13 +591,13 @@ fn from_admitted_map_funded<E>(
         );
     }
     bounds.check(LimitKind::ValueOccurrences, length_amount(entries.len()))?;
-    let mut occ = funding.integer_units(1)?;
+    let mut occ = traversal.integer_units(1)?;
     for (key, value) in &entries {
-        funding.poll()?;
-        let key_occ = key.occ_funded(funding)?;
-        let value_occ = value.occ_funded(funding)?;
-        occ = funding.add(&occ, &key_occ)?;
-        occ = funding.add(&occ, &value_occ)?;
+        traversal.poll()?;
+        let key_occ = key.occ_with_traversal(traversal)?;
+        let value_occ = value.occ_with_traversal(traversal)?;
+        occ = traversal.add(&occ, &key_occ)?;
+        occ = traversal.add(&occ, &value_occ)?;
         bounds.check_needed(
             LimitKind::ValueOccurrences,
             occ.to_u64()
@@ -603,8 +611,8 @@ fn from_admitted_map_funded<E>(
     )?;
 
     bounds.poll()?;
-    let measure = MapValue::measure_of(&map_type, &entries, entries.capacity(), &occ, funding)?;
-    Ok(Value::Map(value_arc_funded(
+    let measure = MapValue::measure_of(&map_type, &entries, entries.capacity(), &occ, traversal)?;
+    Ok(Value::Map(value_arc_with_traversal(
         MapValue {
             map_type,
             entries,
@@ -613,7 +621,7 @@ fn from_admitted_map_funded<E>(
             _storage: lease,
             drop_frame: None,
         },
-        funding,
+        traversal,
     )?))
 }
 
@@ -697,8 +705,8 @@ impl Drop for CollectionValue {
 /// Crate-private fixture primitive for already-admitted members.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn from_admitted(collection_type: CollectionType, elements: Vec<Value>) -> Value {
-    crate::value_funding::permitting(|funding| {
-        from_admitted_funded(collection_type, elements, funding)
+    crate::value_traversal::permitting(|traversal| {
+        from_admitted_with_traversal(collection_type, elements, traversal)
     })
 }
 
@@ -718,52 +726,56 @@ pub fn from_admitted_small_ints(
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Outcome<Value> {
-    Outcome::from_stop(crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::split((|| {
-            bounds.poll()?;
-            let lease = funding.workspace(raw.len(), core::mem::size_of::<Value>())?;
-            let mut values = funding.vector(crate::ValueRetention::Temporary, raw.len())?;
-            for (index, &item) in raw.iter().enumerate() {
-                funding.poll()?;
-                let value = Value::Integer(Integer::from(item));
-                preflight_value(&value, bounds, funding)?;
-                check_element(&collection_type, &value, index, funding)?;
-                values.push(value);
-            }
-            form_admitted_funded(&collection_type, values, bounds, lease, funding)
-        })())
-    }))
+    Outcome::from_stop(crate::value_traversal::bounded(
+        bounds,
+        storage,
+        |traversal| {
+            crate::operation_result::split((|| {
+                bounds.poll()?;
+                let lease = traversal.workspace(raw.len(), core::mem::size_of::<Value>())?;
+                let mut values = traversal.vector(crate::ValueRetention::Temporary, raw.len())?;
+                for (index, &item) in raw.iter().enumerate() {
+                    traversal.poll()?;
+                    let value = Value::Integer(Integer::from(item));
+                    preflight_value(&value, bounds, traversal)?;
+                    check_element(&collection_type, &value, index, traversal)?;
+                    values.push(value);
+                }
+                form_admitted_with_traversal(&collection_type, values, bounds, lease, traversal)
+            })())
+        },
+    ))
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn elements_occ_funded<E>(
+fn elements_occ_with_traversal<E>(
     elements: &[Value],
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Integer, crate::OperationError<E>> {
-    let mut occ = funding.integer_units(1)?;
+    let mut occ = traversal.integer_units(1)?;
     for element in elements {
-        funding.poll()?;
-        let child = element.occ_funded(funding)?;
-        occ = funding.add(&occ, &child)?;
+        traversal.poll()?;
+        let child = element.occ_with_traversal(traversal)?;
+        occ = traversal.add(&occ, &child)?;
     }
     Ok(occ)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn from_admitted_funded<E>(
+fn from_admitted_with_traversal<E>(
     collection_type: CollectionType,
     elements: Vec<Value>,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Value, crate::OperationError<E>> {
-    let occ = elements_occ_funded(&elements, funding)?;
+    let occ = elements_occ_with_traversal(&elements, traversal)?;
     let measure = CollectionValue::measure_of(
         &collection_type,
         &elements,
         elements.capacity(),
         &occ,
-        funding,
+        traversal,
     )?;
-    value_arc_funded(
+    value_arc_with_traversal(
         CollectionValue {
             collection_type,
             elements,
@@ -772,7 +784,7 @@ fn from_admitted_funded<E>(
             _storage: None,
             drop_frame: None,
         },
-        funding,
+        traversal,
     )
     .map(Value::Collection)
 }
@@ -793,18 +805,19 @@ fn construct(
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Result<Value, Stop> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::split((|| {
+    crate::value_traversal::bounded(bounds, storage, |traversal| {
+        crate::operation_result::split((|| {
             bounds.poll()?;
             let _deferred_lease =
-                funding.workspace(elements.capacity(), core::mem::size_of::<Deferred<'_>>())?;
-            let source_lease = funding.workspace(elements.len(), core::mem::size_of::<Value>())?;
-            let mut occurrences = funding.vector(crate::ValueRetention::Kept, elements.len())?;
+                traversal.workspace(elements.capacity(), core::mem::size_of::<Deferred<'_>>())?;
+            let source_lease =
+                traversal.workspace(elements.len(), core::mem::size_of::<Value>())?;
+            let mut occurrences = traversal.vector(crate::ValueRetention::Kept, elements.len())?;
             for (index, element) in elements.into_iter().enumerate() {
                 bounds.poll()?;
                 let value = element(bounds).into_stop()?;
-                preflight_value(&value, bounds, funding)?;
-                if let Err(error) = check_element(collection_type, &value, index, funding) {
+                preflight_value(&value, bounds, traversal)?;
+                if let Err(error) = check_element(collection_type, &value, index, traversal) {
                     return Err(match error {
                         Failure::Semantic(Stop::Semantic(crate::SemanticStop::Construction(_))) => {
                             Stop::Semantic(crate::SemanticStop::Refused(
@@ -819,7 +832,13 @@ fn construct(
                 }
                 occurrences.push(value);
             }
-            form_admitted_funded(collection_type, occurrences, bounds, source_lease, funding)
+            form_admitted_with_traversal(
+                collection_type,
+                occurrences,
+                bounds,
+                source_lease,
+                traversal,
+            )
         })())
     })
 }
@@ -831,17 +850,22 @@ pub fn form_collection(
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Outcome<Value> {
-    Outcome::from_stop(crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::split((|| {
-            bounds.poll()?;
-            let lease = funding.workspace(occurrences.capacity(), core::mem::size_of::<Value>())?;
-            for (index, value) in occurrences.iter().enumerate() {
-                preflight_value(value, bounds, funding)?;
-                check_element(collection_type, value, index, funding)?;
-            }
-            form_admitted_funded(collection_type, occurrences, bounds, lease, funding)
-        })())
-    }))
+    Outcome::from_stop(crate::value_traversal::bounded(
+        bounds,
+        storage,
+        |traversal| {
+            crate::operation_result::split((|| {
+                bounds.poll()?;
+                let lease =
+                    traversal.workspace(occurrences.capacity(), core::mem::size_of::<Value>())?;
+                for (index, value) in occurrences.iter().enumerate() {
+                    preflight_value(value, bounds, traversal)?;
+                    check_element(collection_type, value, index, traversal)?;
+                }
+                form_admitted_with_traversal(collection_type, occurrences, bounds, lease, traversal)
+            })())
+        },
+    ))
 }
 
 fn construction(component: Component, cause: ConstructionCause) -> Stop {
@@ -855,12 +879,14 @@ fn check_element<E>(
     collection_type: &CollectionType,
     value: &Value,
     index: usize,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<(), Failure<E>> {
-    funding.poll()?;
+    traversal.poll()?;
     let admitted = match value {
         Value::UnavailableSequenceOccurrence => collection_type.kind == CollectionKind::Sequence,
-        _ => collection_type.element.admits_funded(value, funding)?,
+        _ => collection_type
+            .element
+            .admits_with_traversal(value, traversal)?,
     };
     if !admitted {
         return Err(
@@ -873,16 +899,16 @@ fn check_element<E>(
 fn preflight_value<E>(
     value: &Value,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<(), Failure<E>> {
-    funding.poll()?;
-    let occ = value.occ_funded(funding)?;
+    traversal.poll()?;
+    let occ = value.occ_with_traversal(traversal)?;
     bounds.check_needed(
         LimitKind::ValueOccurrences,
         occ.to_u64()
             .map_or(crate::Needed::Unrepresentable, crate::Needed::Exact),
     )?;
-    let (_, _payload) = value.retained_bytes_funded(Some(bounds), funding)?;
+    let (_, _payload) = value.retained_bytes_with_traversal(Some(bounds), traversal)?;
     Ok(())
 }
 
@@ -894,11 +920,11 @@ fn check_authorized_elements<E>(
     elements: &[Value],
     bounds: &Bounds,
     authority: &mut ElementAdmission<'_>,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<(), Failure<E>> {
     for (index, value) in elements.iter().enumerate() {
-        preflight_value(value, bounds, funding)?;
-        check_element(collection_type, value, index, funding)?;
+        preflight_value(value, bounds, traversal)?;
+        check_element(collection_type, value, index, traversal)?;
         if !matches!(value, Value::UnavailableSequenceOccurrence) {
             bounds.poll()?;
             authority(&collection_type.element, value)
@@ -917,20 +943,31 @@ pub fn build_typed_prestate(
     storage: &crate::StorageBudget,
     authority: Option<&mut ElementAdmission<'_>>,
 ) -> Outcome<Value> {
-    Outcome::from_stop(crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::split((|| {
-            bounds.poll()?;
-            let lease = funding.workspace(occurrences.capacity(), core::mem::size_of::<Value>())?;
-            let authority = authority.ok_or_else(|| {
-                construction(
-                    Component::Value,
-                    ConstructionCause::MissingAdmissionAuthority,
-                )
-            })?;
-            check_authorized_elements(collection_type, &occurrences, bounds, authority, funding)?;
-            form_admitted_funded(collection_type, occurrences, bounds, lease, funding)
-        })())
-    }))
+    Outcome::from_stop(crate::value_traversal::bounded(
+        bounds,
+        storage,
+        |traversal| {
+            crate::operation_result::split((|| {
+                bounds.poll()?;
+                let lease =
+                    traversal.workspace(occurrences.capacity(), core::mem::size_of::<Value>())?;
+                let authority = authority.ok_or_else(|| {
+                    construction(
+                        Component::Value,
+                        ConstructionCause::MissingAdmissionAuthority,
+                    )
+                })?;
+                check_authorized_elements(
+                    collection_type,
+                    &occurrences,
+                    bounds,
+                    authority,
+                    traversal,
+                )?;
+                form_admitted_with_traversal(collection_type, occurrences, bounds, lease, traversal)
+            })())
+        },
+    ))
 }
 
 /// Inspect a produced collection without replacing or normalizing its value.
@@ -941,35 +978,46 @@ pub fn inspect_typed_poststate<'a>(
     storage: &crate::StorageBudget,
     authority: Option<&mut ElementAdmission<'_>>,
 ) -> Outcome<&'a CollectionValue> {
-    Outcome::from_stop(crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::split((|| {
-            bounds.poll()?;
-            let Value::Collection(collection) = value else {
-                return Err(construction(Component::Value, ConstructionCause::TypeMismatch).into());
-            };
-            let elements = collection.elements();
-            let _source_lease = funding.workspace(
-                collection.elements_capacity(),
-                core::mem::size_of::<Value>(),
-            )?;
-            if !collection
-                .collection_type()
-                .equal_funded(collection_type, funding)?
-            {
-                return Err(construction(Component::Value, ConstructionCause::TypeMismatch).into());
-            }
-            let authority = authority.ok_or_else(|| {
-                construction(
-                    Component::Value,
-                    ConstructionCause::MissingAdmissionAuthority,
-                )
-            })?;
-            check_authorized_elements(collection_type, elements, bounds, authority, funding)?;
-            if collection_type.kind == CollectionKind::OrderedSet {
-                let order = funding.sorted_indices::<Failure<_>>(
-                    elements.len(),
-                    |left, right, funding| {
-                        compare_membership_keys_funded(&elements[left], &elements[right], funding)?
+    Outcome::from_stop(crate::value_traversal::bounded(
+        bounds,
+        storage,
+        |traversal| {
+            crate::operation_result::split((|| {
+                bounds.poll()?;
+                let Value::Collection(collection) = value else {
+                    return Err(
+                        construction(Component::Value, ConstructionCause::TypeMismatch).into(),
+                    );
+                };
+                let elements = collection.elements();
+                let _source_lease = traversal.workspace(
+                    collection.elements_capacity(),
+                    core::mem::size_of::<Value>(),
+                )?;
+                if !collection
+                    .collection_type()
+                    .equal_with_traversal(collection_type, traversal)?
+                {
+                    return Err(
+                        construction(Component::Value, ConstructionCause::TypeMismatch).into(),
+                    );
+                }
+                let authority = authority.ok_or_else(|| {
+                    construction(
+                        Component::Value,
+                        ConstructionCause::MissingAdmissionAuthority,
+                    )
+                })?;
+                check_authorized_elements(collection_type, elements, bounds, authority, traversal)?;
+                if collection_type.kind == CollectionKind::OrderedSet {
+                    let order = traversal.sorted_indices::<Failure<_>>(
+                        elements.len(),
+                        |left, right, traversal| {
+                            compare_membership_keys_with_traversal(
+                                &elements[left],
+                                &elements[right],
+                                traversal,
+                            )?
                             .ok_or_else(|| {
                                 Stop::Semantic(crate::SemanticStop::Refused(
                                     Refusal::CheckedInvariant {
@@ -978,48 +1026,49 @@ pub fn inspect_typed_poststate<'a>(
                                 ))
                                 .into()
                             })
-                    },
-                )?;
-                let mut duplicate = None;
-                for pair in order.windows(2) {
-                    funding.poll()?;
-                    if compare_membership_keys_funded(
-                        &elements[pair[0]],
-                        &elements[pair[1]],
-                        funding,
-                    )? == Some(Ordering::Equal)
-                    {
-                        let index = pair[0].max(pair[1]);
-                        duplicate = Some(duplicate.map_or(index, |old: usize| old.min(index)));
+                        },
+                    )?;
+                    let mut duplicate = None;
+                    for pair in order.windows(2) {
+                        traversal.poll()?;
+                        if compare_membership_keys_with_traversal(
+                            &elements[pair[0]],
+                            &elements[pair[1]],
+                            traversal,
+                        )? == Some(Ordering::Equal)
+                        {
+                            let index = pair[0].max(pair[1]);
+                            duplicate = Some(duplicate.map_or(index, |old: usize| old.min(index)));
+                        }
+                    }
+                    if let Some(index) = duplicate {
+                        return Err(construction(
+                            Component::Element(index),
+                            ConstructionCause::DuplicateMember,
+                        )
+                        .into());
                     }
                 }
-                if let Some(index) = duplicate {
-                    return Err(construction(
-                        Component::Element(index),
-                        ConstructionCause::DuplicateMember,
-                    )
-                    .into());
+                let count = length_amount(elements.len());
+                bounds.check(LimitKind::ValueOccurrences, count)?;
+                if let Some(bound) = collection_type.bound {
+                    if let Some(violation) = bound.violation(count) {
+                        return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                            Refusal::CardinalityOutOfBound {
+                                violation,
+                                kind: collection_type.kind,
+                                bound,
+                                count,
+                            },
+                        ))
+                        .into());
+                    }
                 }
-            }
-            let count = length_amount(elements.len());
-            bounds.check(LimitKind::ValueOccurrences, count)?;
-            if let Some(bound) = collection_type.bound {
-                if let Some(violation) = bound.violation(count) {
-                    return Err(Stop::Semantic(crate::SemanticStop::Refused(
-                        Refusal::CardinalityOutOfBound {
-                            violation,
-                            kind: collection_type.kind,
-                            bound,
-                            count,
-                        },
-                    ))
-                    .into());
-                }
-            }
-            preflight_value(value, bounds, funding)?;
-            Ok(&**collection)
-        })())
-    }))
+                preflight_value(value, bounds, traversal)?;
+                Ok(&**collection)
+            })())
+        },
+    ))
 }
 
 /// Group caller-typed occurrences using bounded source and workspace admission.
@@ -1047,43 +1096,49 @@ fn form_stop(
     storage: &crate::StorageBudget,
     source_lease: Option<crate::StorageLease>,
 ) -> Result<Value, Stop> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::split(form_funded(
+    crate::value_traversal::bounded(bounds, storage, |traversal| {
+        crate::operation_result::split(form_with_traversal(
             collection_type,
             occurrences,
             bounds,
             source_lease,
-            funding,
+            traversal,
         ))
     })
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-20")]
-fn form_funded<E>(
+fn form_with_traversal<E>(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
     bounds: &Bounds,
     source_lease: Option<crate::StorageLease>,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Value, Failure<E>> {
-    funding.observe(bounds.cancel().clone());
+    traversal.observe(bounds.cancel().clone());
     bounds.poll()?;
     let source_lease = match source_lease {
         Some(lease) => Some(lease),
-        None => funding.workspace(occurrences.capacity(), core::mem::size_of::<Value>())?,
+        None => traversal.workspace(occurrences.capacity(), core::mem::size_of::<Value>())?,
     };
     for value in &occurrences {
-        preflight_value(value, bounds, funding)?;
+        preflight_value(value, bounds, traversal)?;
     }
-    form_admitted_funded(collection_type, occurrences, bounds, source_lease, funding)
+    form_admitted_with_traversal(
+        collection_type,
+        occurrences,
+        bounds,
+        source_lease,
+        traversal,
+    )
 }
 
-fn form_admitted_funded<E>(
+fn form_admitted_with_traversal<E>(
     collection_type: &CollectionType,
     occurrences: Vec<Value>,
     bounds: &Bounds,
     source_lease: Option<crate::StorageLease>,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Value, Failure<E>> {
     let kind = collection_type.kind;
     let occurrence_count = length_amount(occurrences.len());
@@ -1093,7 +1148,7 @@ fn form_admitted_funded<E>(
     let (elements, lease) = if kind == CollectionKind::Sequence {
         (occurrences, source_lease)
     } else {
-        let formed = coalesce_funded(kind, occurrences, bounds, funding)?;
+        let formed = coalesce_with_traversal(kind, occurrences, bounds, traversal)?;
         drop(source_lease);
         formed
     };
@@ -1102,7 +1157,7 @@ fn form_admitted_funded<E>(
     } else {
         occurrence_count
     };
-    bound_and_retain_funded(collection_type, elements, count, lease, bounds, funding)
+    bound_and_retain_with_traversal(collection_type, elements, count, lease, bounds, traversal)
 }
 
 /// Form caller-grouped occurrences under the bounded cardinality and retention contract.
@@ -1128,49 +1183,49 @@ fn form_grouped_stop(
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Result<Value, Stop> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::split(form_grouped_funded(
+    crate::value_traversal::bounded(bounds, storage, |traversal| {
+        crate::operation_result::split(form_grouped_with_traversal(
             collection_type,
             elements,
             bounds,
-            funding,
+            traversal,
         ))
     })
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn form_grouped_funded<E>(
+fn form_grouped_with_traversal<E>(
     collection_type: &CollectionType,
     elements: Vec<Value>,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Value, Failure<E>> {
-    funding.observe(bounds.cancel().clone());
+    traversal.observe(bounds.cancel().clone());
     bounds.poll()?;
-    let lease = funding.workspace(elements.capacity(), core::mem::size_of::<Value>())?;
+    let lease = traversal.workspace(elements.capacity(), core::mem::size_of::<Value>())?;
     for value in &elements {
-        preflight_value(value, bounds, funding)?;
+        preflight_value(value, bounds, traversal)?;
     }
     let count = length_amount(elements.len());
-    bound_and_retain_funded(collection_type, elements, count, lease, bounds, funding)
+    bound_and_retain_with_traversal(collection_type, elements, count, lease, bounds, traversal)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn bound_and_retain_funded<E>(
+fn bound_and_retain_with_traversal<E>(
     collection_type: &CollectionType,
     mut elements: Vec<Value>,
     count: u64,
     lease: Option<crate::StorageLease>,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Value, Failure<E>> {
     let kind = collection_type.kind;
-    Bounds::admit_funded(
+    Bounds::admit_with_traversal(
         bounds,
         SizeChecks::new().size(LimitKind::ValueOccurrences, count),
-        funding,
+        traversal,
     )?;
-    funding.poll()?;
+    traversal.poll()?;
     if let Some(bound) = collection_type.bound {
         if let Some(violation) = bound.violation(count) {
             return Err(Stop::Semantic(crate::SemanticStop::Refused(
@@ -1185,24 +1240,24 @@ fn bound_and_retain_funded<E>(
         }
     }
     if !kind.is_ordered() {
-        sort_by_key_funded(&mut elements, funding)?;
+        sort_by_key_with_traversal(&mut elements, traversal)?;
     }
-    let occ = elements_occ_funded(&elements, funding)?;
-    let size = funding.copy_integer(&occ)?;
-    Bounds::admit_funded(
+    let occ = elements_occ_with_traversal(&elements, traversal)?;
+    let size = traversal.copy_integer(&occ)?;
+    Bounds::admit_with_traversal(
         bounds,
         SizeChecks::new().exact_size(LimitKind::ValueOccurrences, size),
-        funding,
+        traversal,
     )?;
-    let collection_type = collection_type.copy_funded(funding)?;
+    let collection_type = collection_type.copy_with_traversal(traversal)?;
     let measure = CollectionValue::measure_of(
         &collection_type,
         &elements,
         elements.capacity(),
         &occ,
-        funding,
+        traversal,
     )?;
-    Ok(Value::Collection(value_arc_funded(
+    Ok(Value::Collection(value_arc_with_traversal(
         CollectionValue {
             collection_type,
             elements,
@@ -1211,34 +1266,38 @@ fn bound_and_retain_funded<E>(
             _storage: lease,
             drop_frame: None,
         },
-        funding,
+        traversal,
     )?))
 }
 
 /// Retention-order membership and multiplicity use one shared engine.
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-20")]
-fn coalesce_funded<E>(
+fn coalesce_with_traversal<E>(
     kind: CollectionKind,
     occurrences: Vec<Value>,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<(Vec<Value>, Option<crate::StorageLease>), Failure<E>> {
     // Key equality determines contiguous candidate groups. The merge sort is
     // stable, so the first source occurrence owns each group's retained value.
     let order =
-        funding.sorted_indices::<Failure<E>>(occurrences.len(), |left, right, funding| {
-            compare_membership_keys_funded(&occurrences[left], &occurrences[right], funding)?
-                .ok_or_else(|| {
-                    Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
-                        cause: CheckedInvariantCause::CanonicalKeyUnavailable,
-                    }))
-                    .into()
-                })
+        traversal.sorted_indices::<Failure<E>>(occurrences.len(), |left, right, traversal| {
+            compare_membership_keys_with_traversal(
+                &occurrences[left],
+                &occurrences[right],
+                traversal,
+            )?
+            .ok_or_else(|| {
+                Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
+                    cause: CheckedInvariantCause::CanonicalKeyUnavailable,
+                }))
+                .into()
+            })
         })?;
-    let _groups_lease = funding.workspace(occurrences.len(), core::mem::size_of::<usize>())?;
-    let mut counts = funding.vector(crate::ValueRetention::Temporary, occurrences.len())?;
+    let _groups_lease = traversal.workspace(occurrences.len(), core::mem::size_of::<usize>())?;
+    let mut counts = traversal.vector(crate::ValueRetention::Temporary, occurrences.len())?;
     for _ in 0..occurrences.len() {
-        funding.poll()?;
+        traversal.poll()?;
         counts.push(0_usize);
     }
     let mut start = 0;
@@ -1247,12 +1306,12 @@ fn coalesce_funded<E>(
         let representative = order[start];
         let mut end = start + 1;
         while end < order.len() {
-            funding.poll()?;
-            if !member_equal_funded(
+            traversal.poll()?;
+            if !member_equal_with_traversal(
                 &occurrences[order[end]],
                 &occurrences[representative],
                 bounds,
-                funding,
+                traversal,
             )? {
                 break;
             }
@@ -1280,18 +1339,18 @@ fn coalesce_funded<E>(
             requested: usize::MAX,
         })?
     };
-    let output_lease = funding.workspace(retained, core::mem::size_of::<Value>())?;
-    let mut elements = funding.vector(crate::ValueRetention::Kept, retained)?;
+    let output_lease = traversal.workspace(retained, core::mem::size_of::<Value>())?;
+    let mut elements = traversal.vector(crate::ValueRetention::Kept, retained)?;
     for (index, member) in occurrences.into_iter().enumerate() {
-        funding.poll()?;
+        traversal.poll()?;
         let multiplicity = counts[index];
         if multiplicity == 0 {
             continue;
         }
         for _ in 1..multiplicity {
-            funding.poll()?;
+            traversal.poll()?;
             // A duplicate carries the new leaf's own lease or shares its retained node.
-            let copy = member.copy_funded(funding)?;
+            let copy = member.copy_with_traversal(traversal)?;
             elements.push(copy);
         }
         elements.push(member);
@@ -1307,8 +1366,10 @@ pub fn member_equal(
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Outcome<bool> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::finish(member_equal_funded(candidate, member, bounds, funding))
+    crate::value_traversal::bounded(bounds, storage, |traversal| {
+        crate::operation_result::finish(member_equal_with_traversal(
+            candidate, member, bounds, traversal,
+        ))
     })
 }
 
@@ -1319,73 +1380,78 @@ fn member_equal_stop(
     bounds: &Bounds,
     storage: &crate::StorageBudget,
 ) -> Result<bool, Stop> {
-    crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::split(member_equal_funded(candidate, member, bounds, funding))
+    crate::value_traversal::bounded(bounds, storage, |traversal| {
+        crate::operation_result::split(member_equal_with_traversal(
+            candidate, member, bounds, traversal,
+        ))
     })
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn member_equal_funded<E>(
+fn member_equal_with_traversal<E>(
     candidate: &Value,
     member: &Value,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<bool, Failure<E>> {
-    funding.observe(bounds.cancel().clone());
+    traversal.observe(bounds.cancel().clone());
     bounds.poll()?;
-    let candidate_occ = candidate.occ_funded(funding)?;
-    let member_occ = member.occ_funded(funding)?;
-    let maximum = if candidate_occ.compare_funded(&member_occ, funding)?.is_lt() {
+    let candidate_occ = candidate.occ_with_traversal(traversal)?;
+    let member_occ = member.occ_with_traversal(traversal)?;
+    let maximum = if candidate_occ
+        .compare_with_traversal(&member_occ, traversal)?
+        .is_lt()
+    {
         &member_occ
     } else {
         &candidate_occ
     };
-    let size = funding.copy_integer(maximum)?;
-    Bounds::admit_funded(
+    let size = traversal.copy_integer(maximum)?;
+    Bounds::admit_with_traversal(
         bounds,
         SizeChecks::new().exact_size(LimitKind::ValueOccurrences, size),
-        funding,
+        traversal,
     )?;
     // The retained member owns the required universe, as in the legacy relation.
-    let plan = plan_pairs_funded(
+    let plan = plan_pairs_with_traversal(
         member,
         candidate,
         LeafRelation::Membership,
         Some(bounds),
-        funding,
+        traversal,
     )?;
     Ok(plan)
 }
 
 /// Stable ascending canonical order; all index storage is admitted natively.
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-13")]
-fn sort_by_key_funded<E>(
+fn sort_by_key_with_traversal<E>(
     elements: &mut [Value],
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<(), Failure<E>> {
-    let order = funding.sorted_indices::<Failure<E>>(elements.len(), |left, right, funding| {
-        compare_membership_keys_funded(&elements[left], &elements[right], funding)?.ok_or_else(
-            || {
-                Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
-                    cause: CheckedInvariantCause::CanonicalKeyUnavailable,
-                }))
-                .into()
-            },
-        )
-    })?;
-    let _inverse_lease = funding.workspace(order.len(), core::mem::size_of::<usize>())?;
-    let mut inverse = funding.vector::<usize>(crate::ValueRetention::Temporary, order.len())?;
+    let order =
+        traversal.sorted_indices::<Failure<E>>(elements.len(), |left, right, traversal| {
+            compare_membership_keys_with_traversal(&elements[left], &elements[right], traversal)?
+                .ok_or_else(|| {
+                    Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
+                        cause: CheckedInvariantCause::CanonicalKeyUnavailable,
+                    }))
+                    .into()
+                })
+        })?;
+    let _inverse_lease = traversal.workspace(order.len(), core::mem::size_of::<usize>())?;
+    let mut inverse = traversal.vector::<usize>(crate::ValueRetention::Temporary, order.len())?;
     for _ in order.iter() {
-        funding.poll()?;
+        traversal.poll()?;
         inverse.push(0);
     }
     for (destination, source) in order.iter().copied().enumerate() {
-        funding.poll()?;
+        traversal.poll()?;
         inverse[source] = destination;
     }
     for index in 0..inverse.len() {
         while inverse[index] != index {
-            funding.poll()?;
+            traversal.poll()?;
             let other = inverse[index];
             elements.swap(index, other);
             inverse.swap(index, other);

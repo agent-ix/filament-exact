@@ -101,15 +101,11 @@ fn retained_decimal_uses_actual_bits_and_digits_on_both_carriers() {
         &integer(100)
     );
     assert_eq!(
-        evaluate_native_decimal(
-            native_operation,
-            &exact,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
-        )
-        .completed()
-        .unwrap()
-        .to_decimal_result(&exact, &owner)
-        .unwrap(),
+        evaluate_native_decimal(native_operation, &exact)
+            .completed()
+            .unwrap()
+            .to_decimal_result(&exact)
+            .unwrap(),
         general
     );
     for (dimension, config) in [
@@ -137,11 +133,7 @@ fn retained_decimal_uses_actual_bits_and_digits_on_both_carriers() {
     ] {
         let bounds = bounded(config);
         let general = evaluate_decimal(DecimalOperation::Negate(&operand), &target, &bounds);
-        let native = evaluate_native_decimal(
-            native_operation,
-            &bounds,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-        );
+        let native = evaluate_native_decimal(native_operation, &bounds);
         assert!(
             matches!(general, Outcome::Stopped(Stop::ValueLimit { limit, .. }) if limit == dimension)
         );
@@ -459,12 +451,12 @@ fn nested_collection_leaves_precede_schema_authority() {
 #[test]
 #[trace("TC-909", "FR-418-AC-22")]
 fn pending_growth_admits_the_old_and_new_blocks_before_allocation() {
-    use crate::value_funding::{Funding, Worklist};
+    use crate::value_traversal::{Traversal, Worklist};
     use core::convert::Infallible;
     let width = core::mem::size_of::<u64>() as u64;
     for bound in [12 * width - 1, 12 * width] {
         let owner = StorageBudget::new(StorageClass::Pending, bound);
-        let mut context = Funding::<Infallible>::new();
+        let mut context = Traversal::<Infallible>::new();
         context.storage(&owner);
         let mut pending = Worklist::new();
         for value in 0_u64..4 {
@@ -1001,7 +993,7 @@ fn boxed_refusal_decimal_text_and_compound_copy_own_storage() {
         as u64
         + core::mem::size_of::<(crate::NodeKey, Integer)>() as u64;
     let copy_owner = StorageBudget::new(StorageClass::Workspace, peak);
-    let mut context = crate::value_funding::Funding::<core::convert::Infallible>::new();
+    let mut context = crate::value_traversal::Traversal::<core::convert::Infallible>::new();
     context.storage(&copy_owner);
     context.observe(bounds.cancel().clone());
     let copy = context.copy_unit(&unit).unwrap();
@@ -1620,21 +1612,17 @@ fn quantity_arithmetic_bounds_and_polls_unit_identity_before_computing() {
     assert_eq!(
         crate::evaluate_quantity_arithmetic(
             crate::QuantityArithmetic::Add(&left, &distinct),
-            &bounds,
-            &owner
+            &bounds
         )
         .unwrap_err()
         .cause,
         crate::IllTypedCause::DistinctUnits
     );
-    let completed = crate::evaluate_quantity_arithmetic(
-        crate::QuantityArithmetic::Add(&left, &right),
-        &bounds,
-        &owner,
-    )
-    .unwrap()
-    .completed()
-    .unwrap();
+    let completed =
+        crate::evaluate_quantity_arithmetic(crate::QuantityArithmetic::Add(&left, &right), &bounds)
+            .unwrap()
+            .completed()
+            .unwrap();
     assert_eq!(completed.magnitude(), &Rational::from_integer(integer(5)));
     drop(completed);
     let workspace = storage();
@@ -1642,19 +1630,14 @@ fn quantity_arithmetic_bounds_and_polls_unit_identity_before_computing() {
     cancelled.cancel(CancelCause::Deadline);
     let pre = Bounds::new(limits(), cancelled);
     assert!(matches!(
-        crate::evaluate_quantity_arithmetic(
-            crate::QuantityArithmetic::Add(&left, &right),
-            &pre,
-            &workspace
-        )
-        .unwrap(),
+        crate::evaluate_quantity_arithmetic(crate::QuantityArithmetic::Add(&left, &right), &pre)
+            .unwrap(),
         Outcome::Stopped(Stop::Cancelled {
             cause: CancelCause::Deadline
         })
     ));
     assert!(matches!(
-        crate::compare_quantity(ComparisonOperator::Equal, &left, &right, &pre, &workspace)
-            .unwrap(),
+        crate::compare_quantity(ComparisonOperator::Equal, &left, &right, &pre).unwrap(),
         Outcome::Stopped(Stop::Cancelled {
             cause: CancelCause::Deadline
         })
@@ -1666,7 +1649,7 @@ fn quantity_arithmetic_bounds_and_polls_unit_identity_before_computing() {
     );
     let candidate = crate::Quantity::new(Rational::from_integer(integer(2)), left.unit().clone());
     assert!(matches!(
-        crate::admit_quantity_result(candidate, &target, &pre, &workspace).unwrap(),
+        crate::admit_quantity_result(candidate, &target, &pre).unwrap(),
         Outcome::Stopped(Stop::Cancelled {
             cause: CancelCause::Deadline
         })
@@ -1677,12 +1660,8 @@ fn quantity_arithmetic_bounds_and_polls_unit_identity_before_computing() {
         ..limits()
     });
     assert!(matches!(
-        crate::evaluate_quantity_arithmetic(
-            crate::QuantityArithmetic::Add(&left, &right),
-            &tight,
-            &workspace
-        )
-        .unwrap(),
+        crate::evaluate_quantity_arithmetic(crate::QuantityArithmetic::Add(&left, &right), &tight)
+            .unwrap(),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::UnitEdges,
             ..
@@ -1700,8 +1679,7 @@ fn quantity_arithmetic_bounds_and_polls_unit_identity_before_computing() {
     assert!(matches!(
         crate::evaluate_quantity_arithmetic(
             crate::QuantityArithmetic::Add(&left, &right),
-            &Bounds::new(limits(), cancel),
-            &workspace
+            &Bounds::new(limits(), cancel)
         )
         .unwrap(),
         Outcome::Stopped(Stop::Cancelled {
@@ -1728,20 +1706,13 @@ fn pre_cancelled_public_ieee_and_text_routes_return_stop() {
     let value = crate::IeeeValue::binary64(1.0f64.to_bits());
     let operation = crate::IeeeOperation::Negate(value);
     assert!(matches!(
-        crate::evaluate_ieee(operation, RoundingMode::Exact, &bounds, &owner).unwrap(),
+        crate::evaluate_ieee(operation, RoundingMode::Exact, &bounds).unwrap(),
         Outcome::Stopped(Stop::Cancelled {
             cause: CancelCause::Deadline
         })
     ));
     assert!(matches!(
-        crate::compare_ieee(
-            crate::IeeeComparison::NumericEqual,
-            value,
-            value,
-            &bounds,
-            &owner
-        )
-        .unwrap(),
+        crate::compare_ieee(crate::IeeeComparison::NumericEqual, value, value, &bounds).unwrap(),
         Outcome::Stopped(Stop::Cancelled {
             cause: CancelCause::Deadline
         })
@@ -1803,7 +1774,7 @@ fn native_refusal_targets_own_live_metadata_and_readout_is_bounded() {
     let bytes = crate::StorageBox::<DecimalType>::allocation_bytes().unwrap() as u64;
     let exact = StorageBudget::new(StorageClass::Workspace, bytes);
     let short = StorageBudget::new(StorageClass::Workspace, bytes - 1);
-    let refusal = crate::evaluate_native_decimal(operation, &bounds, &exact);
+    let refusal = crate::evaluate_native_decimal(operation, &bounds);
     assert!(matches!(
         &refusal,
         Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(
@@ -1814,7 +1785,7 @@ fn native_refusal_targets_own_live_metadata_and_readout_is_bounded() {
     drop(refusal);
     assert_eq!(exact.live(), 0);
     assert!(matches!(
-        crate::evaluate_native_decimal(operation, &bounds, &short),
+        crate::evaluate_native_decimal(operation, &bounds),
         Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
     ));
     assert_eq!(short.live(), 0);
@@ -1846,14 +1817,11 @@ fn native_refusal_targets_own_live_metadata_and_readout_is_bounded() {
     );
     let quantity = NativeQuantity::from_bindings(&carrier, QuantityBindings::Int(3)).unwrap();
     assert_eq!(
-        quantity
-            .to_quantity(&carrier, &bounds, &owner)
-            .unwrap()
-            .magnitude(),
+        quantity.to_quantity(&carrier, &bounds).unwrap().magnitude(),
         &Rational::from_integer(integer(3))
     );
     assert!(matches!(
-        quantity.to_quantity(&carrier, &tight, &owner),
+        quantity.to_quantity(&carrier, &tight),
         Err(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
             ..
@@ -1867,19 +1835,12 @@ fn native_refusal_targets_own_live_metadata_and_readout_is_bounded() {
 fn bounded_decimal_membership_enum_admission_and_timestamp_scan() {
     let owner = storage();
     let bounds = bounded(limits());
-    let target = DecimalType::from_bounds(
-        integer(0),
-        integer(100),
-        0,
-        2,
-        RoundingMode::Exact,
-        &bounds,
-        &owner,
-    )
-    .unwrap()
-    .unwrap();
+    let target =
+        DecimalType::from_bounds(integer(0), integer(100), 0, 2, RoundingMode::Exact, &bounds)
+            .unwrap()
+            .unwrap();
     let admitted = Decimal::from_coefficient(integer(100), 2, &bounds).unwrap();
-    assert!(target.try_contains(&admitted, &bounds, &owner).unwrap());
+    assert!(target.try_contains(&admitted, &bounds).unwrap());
     let variant =
         crate::VariantId::construct(crate::NodeKey::fixture(3), "red".into(), &bounds, &owner)
             .unwrap();
@@ -1895,7 +1856,7 @@ fn bounded_decimal_membership_enum_admission_and_timestamp_scan() {
     cancel.cancel(CancelCause::Deadline);
     let stopped = Bounds::new(limits(), cancel);
     assert_eq!(
-        target.try_contains(&admitted, &stopped, &owner),
+        target.try_contains(&admitted, &stopped),
         Err(Stop::Cancelled {
             cause: CancelCause::Deadline
         })

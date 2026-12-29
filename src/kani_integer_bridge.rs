@@ -8,7 +8,7 @@ impl Integer {
     fn inline_order<E>(
         &self,
         other: &Self,
-        _: &mut crate::value_funding::Funding<'_, E>,
+        _: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
         Ok(self.native().unwrap().cmp(&other.native().unwrap()))
     }
@@ -32,7 +32,7 @@ pub(crate) fn meter() -> Bounds {
 pub(crate) fn unexpected_limbs(
     _: usize,
     _: Option<&crate::Cancel>,
-) -> Result<crate::integer::reserved::LimbBlock, crate::IntegerReserveError> {
+) -> Result<crate::integer::limbs::LimbBlock, crate::IntegerError> {
     panic!("unexpected limb allocation")
 }
 
@@ -112,8 +112,8 @@ fn operand() -> (ManuallyDrop<Integer>, NativeInteger, NativeIntegerInterval) {
 macro_rules! bridge {
     ($name:ident, $body:block $(, $path:path, $replacement:ident)?) => {
         #[kani::proof]
-        #[kani::stub(crate::integer::Integer::compare_funded, crate::integer::Integer::inline_order)]
-        #[kani::stub(crate::integer::reserved::limb_block, unexpected_limbs)]
+        #[kani::stub(crate::integer::Integer::compare_with_traversal, crate::integer::Integer::inline_order)]
+        #[kani::stub(crate::integer::limbs::limb_block, unexpected_limbs)]
         #[kani::stub(crate::integer::Integer::clone_large, unexpected_large_copy)]
         $(#[kani::stub($path, $replacement)])?
         fn $name() $body
@@ -175,7 +175,9 @@ fn inline_compare() {
     let b: i128 = kani::any();
     let left = ManuallyDrop::new(inline(a));
     let right = ManuallyDrop::new(inline(b));
-    let order = crate::value_funding::permitting(|funding| left.compare_funded(&right, funding));
+    let order = crate::value_traversal::permitting(|traversal| {
+        left.compare_with_traversal(&right, traversal)
+    });
     assert!(order == a.cmp(&b));
     kani::cover!(a == i128::MIN && b == i128::MAX);
     kani::cover!(a == b);
@@ -375,16 +377,16 @@ fn unexpected_limb_comparison(
     _: &[u32],
     _: &[u32],
     _: &mut (impl crate::reservation::Reservation + ?Sized),
-) -> Result<core::cmp::Ordering, crate::IntegerReserveError> {
+) -> Result<core::cmp::Ordering, crate::IntegerError> {
     panic!("unexpected limb arithmetic")
 }
 
 macro_rules! division_bridge {
     ($name:ident, $body:block) => {
         #[kani::proof]
-        #[kani::stub(crate::integer::Integer::compare_funded, crate::integer::Integer::inline_order)]
-        #[kani::stub(crate::integer::reserved::limb_block, unexpected_limbs)]
-        #[kani::stub(crate::integer::reserved::compare_magnitudes_reserved, unexpected_limb_comparison)]
+        #[kani::stub(crate::integer::Integer::compare_with_traversal, crate::integer::Integer::inline_order)]
+        #[kani::stub(crate::integer::limbs::limb_block, unexpected_limbs)]
+        #[kani::stub(crate::integer::limbs::compare_magnitudes_reserved, unexpected_limb_comparison)]
         #[kani::stub(crate::integer::Integer::clone_large, unexpected_large_copy)]
         #[kani::stub(crate::native_integer::__fsl_truncating_pair, pair)]
         fn $name() $body
@@ -409,7 +411,7 @@ fn scalar_equality(left: Value, right: Value, native: Outcome<bool>) -> bool {
 
 #[kani::proof]
 #[kani::stub(
-    crate::integer::Integer::compare_funded,
+    crate::integer::Integer::compare_with_traversal,
     crate::integer::Integer::inline_order
 )]
 fn integer_equality() {

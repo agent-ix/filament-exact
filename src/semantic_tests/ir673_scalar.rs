@@ -69,8 +69,7 @@ fn rational_domain_refuses_denominator_outside_interval() {
         rational_op(
             RationalArithmetic::Divide(&r(1, 1), &r(3, 1)),
             Some(&target),
-            &mut m,
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
+            &mut m
         ),
         Outcome::Stopped(filament_exact::Stop::Semantic(
             filament_exact::SemanticStop::Refused(Refusal::RationalOutOfDomain {
@@ -82,8 +81,7 @@ fn rational_domain_refuses_denominator_outside_interval() {
         rational_op(
             RationalArithmetic::Divide(&r(1, 1), &r(3, 1)),
             None,
-            &mut meter(),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
+            &mut meter()
         )
         .completed(),
         Some(r(1, 3))

@@ -8,7 +8,7 @@ use core::mem::ManuallyDrop;
 
 /// Ordinary and membership equality use this same integer leaf.
 pub fn integer(left: &Integer, right: &Integer) -> bool {
-    permitting(|funding| integer_equal(left, right, funding))
+    permitting(|traversal| integer_equal(left, right, traversal))
 }
 
 /// UUIDs have exactly 16 network-order octets.
@@ -21,7 +21,7 @@ pub fn uuid(left: [u8; 16], right: [u8; 16]) -> bool {
 
 /// Both operands must already be retained text of the same profile.
 pub fn text(left: &str, right: &str) -> bool {
-    permitting(|funding| retained_text_equal(left, right, funding))
+    permitting(|traversal| retained_text_equal(left, right, traversal))
 }
 
 /// Same declaration and slot shape. Supply the already proved equality
@@ -76,13 +76,13 @@ fn field_step() {
 fn decision(left: Value, right: Value) -> bool {
     let left = ManuallyDrop::new(left);
     let right = ManuallyDrop::new(right);
-    let plan = permitting(|funding| {
-        Ok(ManuallyDrop::new(plan_pairs_funded(
+    let plan = permitting(|traversal| {
+        Ok(ManuallyDrop::new(plan_pairs_with_traversal(
             &left,
             &right,
             LeafRelation::Ordinary,
             None,
-            funding,
+            traversal,
         )))
     });
     let Ok(actual) = &*plan else {

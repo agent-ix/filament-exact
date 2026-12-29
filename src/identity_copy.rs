@@ -127,7 +127,7 @@ impl<E> CopyControl<E> for LegacyCopy<'_, E> {
     }
 }
 
-impl<E> CopyControl<E> for crate::value_funding::Funding<'_, E> {
+impl<E> CopyControl<E> for crate::value_traversal::Traversal<'_, E> {
     #[implements("FR-418-AC-13")]
     fn initialize_payload(
         &mut self,

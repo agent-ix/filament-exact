@@ -227,7 +227,6 @@ impl NativeQuantity {
         &self,
         ty: &CarriedQuantityType,
         bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
     ) -> Result<Quantity, crate::Stop> {
         ty.unit().admit_bounds(bounds)?;
         let magnitude = Rational::from_parts(

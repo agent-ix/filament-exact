@@ -2,7 +2,7 @@
 //! Complete decimal ratios rounded once by the shared binary64 owner.
 
 use super::{append, Failure, LeasedString, Parser, Result};
-use crate::value_funding::integer_operation;
+use crate::value_traversal::integer_operation;
 use crate::{Integer, IntegerParseError, OperationError};
 use ix_trace_rs::implements;
 
@@ -19,7 +19,7 @@ impl<'a, E> Parser<'a, '_, '_, E> {
     #[implements("FR-385-AC-8", "FR-385-AC-9", "FR-385-AC-10")]
     pub(super) fn number(&mut self) -> Result<LeasedString, E> {
         let decimal = self.decimal()?;
-        self.funding.poll()?;
+        self.traversal.poll()?;
         let exponent = decimal
             .exponent
             .saturating_sub(decimal.fraction_digits as i128);
@@ -29,7 +29,7 @@ impl<'a, E> Parser<'a, '_, '_, E> {
         let bits = if decimal.significant_digits == 0 || order < -324 {
             // For nonzero values of decimal order below -324, magnitude is
             // below1e-324, hence strictly below half the least subnormal2^-1075.
-            self.funding.poll()?;
+            self.traversal.poll()?;
             u64::from(decimal.negative) << 63
         } else {
             if order > 308 {
@@ -38,32 +38,32 @@ impl<'a, E> Parser<'a, '_, '_, E> {
             }
             let coefficient = self.coefficient(&decimal)?;
             let (numerator, denominator) = if exponent == 0 {
-                (coefficient, self.funding.integer_units(1)?)
+                (coefficient, self.traversal.integer_units(1)?)
             } else {
                 let power = u64::try_from(exponent.unsigned_abs()).map_err(|_| {
                     OperationError::Capacity {
                         requested: usize::MAX,
                     }
                 })?;
-                let ten = self.funding.integer_units(10)?;
-                let scale = self.funding.power(&ten, power)?;
+                let ten = self.traversal.integer_units(10)?;
+                let scale = self.traversal.power(&ten, power)?;
                 if exponent < 0 {
                     (coefficient, scale)
                 } else {
                     (
-                        self.funding.multiply(&coefficient, &scale)?,
-                        self.funding.integer_units(1)?,
+                        self.traversal.multiply(&coefficient, &scale)?,
+                        self.traversal.integer_units(1)?,
                     )
                 }
             };
-            crate::ieee::binary64_ratio_bits_funded(
+            crate::ieee::binary64_ratio_bits_with_traversal(
                 &numerator,
                 &denominator,
                 decimal.negative,
-                self.funding,
+                self.traversal,
             )?
         };
-        self.funding.poll()?;
+        self.traversal.poll()?;
         let value = f64::from_bits(bits);
         if !value.is_finite() {
             return Err(Failure::Invalid);
@@ -86,7 +86,7 @@ impl<'a, E> Parser<'a, '_, '_, E> {
         }
         let start = self.at;
         let first = self.take()?;
-        self.funding.poll()?;
+        self.traversal.poll()?;
         let mut significant_digits = match first {
             b'0' => 0,
             b'1'..=b'9' => 1,
@@ -119,7 +119,7 @@ impl<'a, E> Parser<'a, '_, '_, E> {
             }
             let mut digits = false;
             while let Some(digit @ b'0'..=b'9') = self.peek()? {
-                self.funding.poll()?;
+                self.traversal.poll()?;
                 self.at += 1;
                 digits = true;
                 // A str is bounded by isize::MAX bytes. An exponent that
@@ -132,7 +132,7 @@ impl<'a, E> Parser<'a, '_, '_, E> {
             if !digits {
                 return Err(Failure::Invalid);
             }
-            self.funding.poll()?;
+            self.traversal.poll()?;
             if negative_exponent {
                 exponent = -exponent;
             }
@@ -151,7 +151,7 @@ impl<'a, E> Parser<'a, '_, '_, E> {
     fn decimal_digits(&mut self, significant: &mut usize) -> Result<usize, E> {
         let mut count = 0;
         while let Some(digit @ b'0'..=b'9') = self.peek()? {
-            self.funding.poll()?;
+            self.traversal.poll()?;
             self.at += 1;
             count += 1;
             if *significant != 0 || digit != b'0' {
@@ -165,7 +165,7 @@ impl<'a, E> Parser<'a, '_, '_, E> {
     fn coefficient(&mut self, decimal: &Decimal) -> Result<Integer, E> {
         let mut digits = LeasedString::new();
         for at in decimal.start..decimal.end {
-            self.funding.poll()?;
+            self.traversal.poll()?;
             let byte = self.text.as_bytes()[at];
             if byte == b'.' || (digits.is_empty() && byte == b'0') {
                 continue;
@@ -173,13 +173,13 @@ impl<'a, E> Parser<'a, '_, '_, E> {
             // decimal() has already validated this ASCII digit span.
             let encoded = [byte];
             let digit = core::str::from_utf8(&encoded).expect("validated ASCII decimal digit");
-            append(&mut digits, digit, self.funding)?;
+            append(&mut digits, digit, self.traversal)?;
         }
-        match Integer::parse_limbs(&digits, self.funding.cancel()) {
+        match Integer::parse_limbs(&digits, self.traversal.cancel()) {
             Ok(value) => Ok(value),
             Err(IntegerParseError::NonCanonical(_)) => Err(Failure::Invalid),
             Err(IntegerParseError::Reserve(error)) => {
-                integer_operation(Err(error)).map_err(Failure::Funding)
+                integer_operation(Err(error)).map_err(Failure::Access)
             }
         }
     }
@@ -216,11 +216,11 @@ impl<'a, E> Parser<'a, '_, '_, E> {
             + 3 * 28 * 8
             + 3 * 64
             + (21 + 25) * 4;
-        self.funding.poll()?;
+        self.traversal.poll()?;
         let mut buffer = ryu_js::Buffer::new();
         let spelling = buffer.format_finite(value);
         let mut output = LeasedString::new();
-        append(&mut output, spelling, self.funding)?;
+        append(&mut output, spelling, self.traversal)?;
         Ok(output)
     }
 }

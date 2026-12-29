@@ -401,7 +401,6 @@ impl DecimalWire {
             u64::from(self.max_scale),
             mode,
             wire.bounds,
-            wire.storage,
         )?
         .map_err(|_| Invalid)
     }
@@ -538,7 +537,9 @@ impl UnitWire {
                     if exponent.is_zero() || decoded.last().is_some_and(|(last, _)| last >= &node) {
                         return Err(Invalid);
                     }
-                    wire.fund(|funding| Ok(funding.push_pending(&mut decoded, (node, exponent))?))?;
+                    wire.fund(|traversal| {
+                        Ok(traversal.push_pending(&mut decoded, (node, exponent))?)
+                    })?;
                 }
                 Ok(UnitId::from_wire_terms(decoded, wire.bounds, wire.storage)?)
             }

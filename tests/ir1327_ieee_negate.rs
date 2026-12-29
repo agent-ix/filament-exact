@@ -71,10 +71,6 @@ fn negate_flips_only_sign_for_qspec_patterns_under_every_mode() {
                         limits(width.bits().into(), 2),
                         filament_exact::Cancel::new(),
                     ),
-                    &filament_exact::StorageBudget::new(
-                        filament_exact::StorageClass::Workspace,
-                        1 << 30,
-                    ),
                 )
                 .unwrap()
                 .completed()
@@ -95,10 +91,6 @@ fn negate_flips_only_sign_for_qspec_patterns_under_every_mode() {
                     &mut Bounds::new(
                         limits(width.bits().into(), 2),
                         filament_exact::Cancel::new(),
-                    ),
-                    &filament_exact::StorageBudget::new(
-                        filament_exact::StorageClass::Workspace,
-                        1 << 30,
                     ),
                 )
                 .unwrap()

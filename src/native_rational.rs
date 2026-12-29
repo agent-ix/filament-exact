@@ -386,7 +386,7 @@ pub fn rational_divide_parts_i64(
 
 /// Raw negation of an admitted signed machine pair. Widen before negating
 /// so the minimum signed input is representable. The caller checks input
-/// membership and uses the same funded finish as for division.
+/// membership and uses the same builder finish as for division.
 pub fn rational_negate_parts_i64(
     (a, p): (i64, i64),
 ) -> Result<(i128, i128), NativeRationalRefusal> {

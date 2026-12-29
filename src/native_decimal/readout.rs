@@ -15,11 +15,7 @@ use crate::Bounds;
 
 impl NativeDecimalType {
     /// Materialize the declared native target under bounded admission.
-    pub fn to_decimal_type(
-        &self,
-        bounds: &Bounds,
-        storage: &crate::StorageBudget,
-    ) -> Result<DecimalType, Stop> {
+    pub fn to_decimal_type(&self, bounds: &Bounds) -> Result<DecimalType, Stop> {
         DecimalType::from_bounds(
             Integer::from(self.lower),
             Integer::from(self.upper),
@@ -27,7 +23,6 @@ impl NativeDecimalType {
             u64::from(self.max_scale),
             self.rounding,
             bounds,
-            storage,
         )?
         .map_err(|_| {
             Stop::Semantic(crate::SemanticStop::Refused(
@@ -51,14 +46,9 @@ impl NativeDecimalType {
 
 impl NativeDecimalLoss {
     /// Materialize the native factored loss after checking its retained dimensions.
-    pub fn to_decimal_loss(
-        &self,
-        bounds: &Bounds,
-        storage: &crate::StorageBudget,
-    ) -> Result<DecimalLoss, Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
-                bounds.poll()?;
+    pub fn to_decimal_loss(&self, bounds: &Bounds) -> Result<DecimalLoss, Stop> {
+        crate::value_traversal::scalar(bounds, |context| {
+            crate::operation_result::split((|| {
                 let rounded = Integer::from(self.rounded.coefficient);
                 let numerator = Integer::from(self.numerator);
                 let cofactor = Integer::from(self.cofactor);
@@ -71,7 +61,7 @@ impl NativeDecimalLoss {
                 )?;
                 bounds.check(
                     crate::LimitKind::DecimalDigits,
-                    rounded.decimal_digits_funded(context)?,
+                    rounded.decimal_digits_with_traversal(context)?,
                 )?;
                 bounds.check(crate::LimitKind::ScaleExpansion, self.twos.max(self.fives))?;
                 Ok(DecimalLoss::from_factored(
@@ -97,16 +87,12 @@ impl NativeDecimalLoss {
 
 impl NativeDecimalResult {
     /// Materialize the retained decimal and optional exact loss under one live owner.
-    pub fn to_decimal_result(
-        &self,
-        bounds: &Bounds,
-        storage: &crate::StorageBudget,
-    ) -> Result<DecimalResult, Stop> {
-        let value = self.value.to_decimal(bounds, storage)?;
+    pub fn to_decimal_result(&self, bounds: &Bounds) -> Result<DecimalResult, Stop> {
+        let value = self.value.to_decimal(bounds)?;
         let loss = self
             .loss
             .as_ref()
-            .map(|loss| loss.to_decimal_loss(bounds, storage))
+            .map(|loss| loss.to_decimal_loss(bounds))
             .transpose()?;
         Ok(DecimalResult::from_parts(value, loss))
     }
@@ -125,7 +111,6 @@ impl NativeDecimalResult {
 pub fn evaluate_native_decimal(
     operation: AdmittedNativeDecimalOperation,
     bounds: &Bounds,
-    storage: &crate::StorageBudget,
 ) -> Outcome<NativeDecimalResult> {
     let ty = operation.ty;
     match evaluate(operation, bounds) {
@@ -135,8 +120,7 @@ pub fn evaluate_native_decimal(
             crate::SemanticStop::Undefined(Undefined::DivisionByZero),
         )),
         Err(NativeStop::Inexact) => Outcome::from_stop((|| {
-            let target =
-                crate::StorageBox::admitted(ty.to_decimal_type_fixture(), bounds, storage)?;
+            let target = crate::StorageBox::try_unowned(ty.to_decimal_type_fixture())?;
             Err(Stop::Semantic(crate::SemanticStop::Refused(
                 crate::Refusal::InexactDecimal {
                     target: crate::InexactTarget::Decimal(target),
@@ -144,8 +128,7 @@ pub fn evaluate_native_decimal(
             )))
         })()),
         Err(NativeStop::OutOfDomain) => Outcome::from_stop((|| {
-            let target =
-                crate::StorageBox::admitted(ty.to_decimal_type_fixture(), bounds, storage)?;
+            let target = crate::StorageBox::try_unowned(ty.to_decimal_type_fixture())?;
             Err(Stop::Semantic(crate::SemanticStop::Refused(
                 crate::Refusal::DecimalOutOfDomain { target },
             )))

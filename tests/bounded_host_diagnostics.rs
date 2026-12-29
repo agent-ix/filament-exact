@@ -75,14 +75,7 @@ fn downstream_bounded_entry_exports_are_importable_from_production() {
     let bounds = bounds();
     let owner = StorageBudget::new(StorageClass::Workspace, 1 << 20);
     assert_eq!(
-        compare_shifted(
-            &Integer::from(2_i64),
-            2,
-            &Integer::from(300_i64),
-            &bounds,
-            &owner
-        )
-        .unwrap(),
+        compare_shifted(&Integer::from(2_i64), 2, &Integer::from(300_i64), &bounds).unwrap(),
         Ordering::Less
     );
     assert!(is_identifier("valid_name", &bounds, &owner).unwrap());

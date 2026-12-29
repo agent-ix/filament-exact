@@ -24,7 +24,7 @@ use crate::decimal::{Decimal, DecimalType};
 use crate::integer::{Integer, IntegerInterval};
 use crate::quantity::{BoundedQuantityType, CarriedQuantityType, QuantityCarrier};
 use crate::rational::RationalDomain;
-use crate::value_funding::{Funding, Worklist};
+use crate::value_traversal::{Traversal, Worklist};
 use crate::{OperationError, Stop};
 
 /// Retained bytes and the largest amount of each limited quantity in a
@@ -108,9 +108,9 @@ impl Measure {
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         result matches Ok(measure) ==> measure.has_decimal_quantities(decimal)
     ))]
-    fn decimal_funded<E>(
+    fn decimal_with_traversal<E>(
         decimal: &Decimal,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Self, OperationError<E>> {
         let representation = decimal.representation();
         let coefficient = representation.coefficient();
@@ -122,7 +122,7 @@ impl Measure {
             }
         }
         let integer_bits = coefficient.magnitude_bits();
-        let decimal_digits = coefficient.decimal_digits_funded(funding)?;
+        let decimal_digits = coefficient.decimal_digits_with_traversal(traversal)?;
         let bytes = decimal.retained_bytes();
         Ok(Self {
             bytes,
@@ -238,14 +238,14 @@ fn rational_domain_bytes(domain: &RationalDomain) -> usize {
 fn decimal<E>(
     measure: &mut Measure,
     domain: &DecimalType,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<(), OperationError<E>> {
     for endpoint in [domain.lower(), domain.upper()] {
-        funding.poll()?;
+        traversal.poll()?;
         measure.integer_bits(endpoint.magnitude_bits());
         measure.decimal_digits = measure
             .decimal_digits
-            .max(endpoint.decimal_digits_funded(funding)?);
+            .max(endpoint.decimal_digits_with_traversal(traversal)?);
     }
     Ok(())
 }
@@ -259,9 +259,9 @@ fn decimal_type_bytes(decimal: &DecimalType) -> usize {
 
 fn quantity_type_bytes<E>(
     quantity: &BoundedQuantityType,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<usize, OperationError<E>> {
-    let mut bytes = quantity.unit().retained_bytes_funded(funding)?;
+    let mut bytes = quantity.unit().retained_bytes_with_traversal(traversal)?;
     for bound in [quantity.min(), quantity.max()].into_iter().flatten() {
         bytes = bytes.saturating_add(bound.retained_bytes());
     }
@@ -270,9 +270,9 @@ fn quantity_type_bytes<E>(
 
 fn carried_quantity_bytes<E>(
     quantity: &CarriedQuantityType,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<usize, OperationError<E>> {
-    let mut bytes = quantity.unit().retained_bytes_funded(funding)?;
+    let mut bytes = quantity.unit().retained_bytes_with_traversal(traversal)?;
     match quantity.carrier() {
         QuantityCarrier::Decimal(domain) => {
             bytes = bytes.saturating_add(decimal_type_bytes(domain));
@@ -293,20 +293,20 @@ impl ValueType {
     #[implements("FR-418-AC-23")]
     pub(super) fn node_measure<E>(
         &self,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Measure, OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         let mut measure = Measure::default();
         match self {
             Self::Int(domain) => interval(&mut measure, domain),
             Self::Rational(domain) => rational(&mut measure, domain),
-            Self::Decimal(domain) => decimal(&mut measure, domain, funding)?,
+            Self::Decimal(domain) => decimal(&mut measure, domain, traversal)?,
             Self::Float(domain) => measure.integer_bits(u64::from(domain.width().bits())),
             Self::Quantity(unit) => measure.unit(unit),
             Self::CarriedQuantity(quantity) => {
                 measure.unit(quantity.unit());
                 match quantity.carrier() {
-                    QuantityCarrier::Decimal(domain) => decimal(&mut measure, domain, funding)?,
+                    QuantityCarrier::Decimal(domain) => decimal(&mut measure, domain, traversal)?,
                     QuantityCarrier::Integer { domain, .. } => interval(&mut measure, domain),
                     QuantityCarrier::Rational(domain) => rational(&mut measure, domain),
                 }
@@ -345,29 +345,31 @@ impl ValueType {
     #[implements("FR-379-AC-8", "FR-418-AC-23", "FR-418-AC-24")]
     pub(super) fn graph_measure<E>(
         &self,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Measure, OperationError<E>> {
         let mut measure = Measure::default();
         let mut pending = Worklist::new();
-        funding.push_pending(&mut pending, self)?;
+        traversal.push_pending(&mut pending, self)?;
         while let Some(node) = pending.pop() {
-            funding.poll()?;
-            measure.absorb(&node.node_measure(funding)?);
+            traversal.poll()?;
+            measure.absorb(&node.node_measure(traversal)?);
             match node {
                 Self::Int(interval) => measure.add_bytes(interval_bytes(interval)),
                 Self::Rational(domain) => measure.add_bytes(rational_domain_bytes(domain)),
                 Self::Decimal(domain) => measure.add_bytes(decimal_type_bytes(domain)),
-                Self::Quantity(unit) => measure.add_bytes(unit.retained_bytes_funded(funding)?),
+                Self::Quantity(unit) => {
+                    measure.add_bytes(unit.retained_bytes_with_traversal(traversal)?)
+                }
                 Self::CarriedQuantity(quantity) => {
                     measure.add_bytes(retained_arc_bytes::<CarriedQuantityType>());
-                    measure.add_bytes(carried_quantity_bytes(quantity, funding)?);
+                    measure.add_bytes(carried_quantity_bytes(quantity, traversal)?);
                 }
                 Self::Enum(shape) => {
                     measure.add_bytes(retained_capacity_bytes::<crate::identity::VariantId>(
                         shape.variants.capacity(),
                     ));
                     for variant in shape.variants() {
-                        funding.poll()?;
+                        traversal.poll()?;
                         measure.add_bytes(variant.retained_bytes());
                     }
                 }
@@ -375,7 +377,7 @@ impl ValueType {
                     measure.add_bytes(retained_arc_bytes::<OptionType>());
                     match link.recorded_measure() {
                         Some(held) => measure.absorb(held),
-                        None => funding.push_pending(&mut pending, link.payload())?,
+                        None => traversal.push_pending(&mut pending, link.payload())?,
                     }
                 }
                 Self::Composite(key) => measure.add_bytes(key.retained_bytes()),
@@ -383,7 +385,7 @@ impl ValueType {
                     measure.add_bytes(retained_arc_bytes::<CollectionType>());
                     match link.recorded_measure() {
                         Some(held) => measure.absorb(held),
-                        None => funding.push_pending(&mut pending, link.element())?,
+                        None => traversal.push_pending(&mut pending, link.element())?,
                     }
                 }
                 Self::Map(link) => {
@@ -391,14 +393,14 @@ impl ValueType {
                     match link.recorded_measure() {
                         Some(held) => measure.absorb(held),
                         None => {
-                            funding.push_pending(&mut pending, link.key())?;
-                            funding.push_pending(&mut pending, link.values())?;
+                            traversal.push_pending(&mut pending, link.key())?;
+                            traversal.push_pending(&mut pending, link.values())?;
                         }
                     }
                 }
                 Self::BoundedQuantity(quantity) => {
                     measure.add_bytes(retained_arc_bytes::<BoundedQuantityType>());
-                    measure.add_bytes(quantity_type_bytes(quantity, funding)?);
+                    measure.add_bytes(quantity_type_bytes(quantity, traversal)?);
                 }
                 Self::Reference(reference) => measure.add_bytes(reference.retained_bytes()),
                 Self::Boolean
@@ -469,9 +471,9 @@ impl ValueType {
     fn held_measure<E>(
         &self,
         carried: [bool; 2],
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Measure, OperationError<E>> {
-        let mut measure = self.graph_measure(funding)?;
+        let mut measure = self.graph_measure(traversal)?;
         let inner = match self {
             Self::Option(link) => [Some(link.payload()), None],
             Self::Collection(link) => [Some(link.element()), None],
@@ -480,7 +482,7 @@ impl ValueType {
         };
         for (inner, carried) in inner.into_iter().zip(carried) {
             if let (Some(inner), true) = (inner, carried) {
-                let bytes = inner.graph_measure(funding)?.bytes;
+                let bytes = inner.graph_measure(traversal)?.bytes;
                 measure.bytes = measure.bytes.saturating_sub(bytes);
             }
         }
@@ -493,10 +495,10 @@ impl MapType {
     #[implements("FR-418-AC-24")]
     pub(crate) fn link_measure<E>(
         &self,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Measure, OperationError<E>> {
-        let mut measure = self.key().graph_measure(funding)?;
-        measure.absorb(&self.values().graph_measure(funding)?);
+        let mut measure = self.key().graph_measure(traversal)?;
+        measure.absorb(&self.values().graph_measure(traversal)?);
         Ok(measure)
     }
 }
@@ -511,22 +513,22 @@ impl Value {
             result matches Ok(measure) ==> measure.has_decimal_quantities(&decimal)
         )
     ))]
-    pub(crate) fn measure_funded<E>(
+    pub(crate) fn measure_with_traversal<E>(
         &self,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Measure, OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         match self.as_decimal() {
-            Some(decimal) => Measure::decimal_funded(decimal, funding),
-            None => self.measure_other_funded(funding),
+            Some(decimal) => Measure::decimal_with_traversal(decimal, traversal),
+            None => self.measure_other_with_traversal(traversal),
         }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(requires self.decimal_view().is_none()))]
     #[cfg_attr(verus_keep_ghost, verifier::external_body)]
-    fn measure_other_funded<E>(
+    fn measure_other_with_traversal<E>(
         &self,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Measure, OperationError<E>> {
         let mut measure = Measure::default();
         match self {
@@ -551,7 +553,7 @@ impl Value {
                     quantity
                         .magnitude()
                         .retained_bytes()
-                        .saturating_add(quantity.unit().retained_bytes_funded(funding)?),
+                        .saturating_add(quantity.unit().retained_bytes_with_traversal(traversal)?),
                 );
             }
             Self::Float(value) => measure.integer_bits(u64::from(value.width().bits())),
@@ -559,12 +561,12 @@ impl Value {
                 let input = text.payload().as_str();
                 measure.text_input_bytes = crate::length_amount(input.len());
                 for _ in input.chars() {
-                    funding.poll()?;
+                    traversal.poll()?;
                     measure.text_scalars += 1;
                 }
                 if text.text_type().profile().normalization().is_some() {
                     for _ in text.retained().chars() {
-                        funding.poll()?;
+                        traversal.poll()?;
                         measure.normalized_scalars += 1;
                     }
                 }
@@ -574,7 +576,7 @@ impl Value {
                 measure.occurrence = 1;
                 measure.text_input_bytes = crate::length_amount(text.len());
                 for _ in text.chars() {
-                    funding.poll()?;
+                    traversal.poll()?;
                     measure.text_scalars += 1;
                 }
                 measure.add_bytes(text.capacity());
@@ -610,15 +612,15 @@ impl OptionValue {
         payload_type: &ValueType,
         payload: Option<&Value>,
         occ: &Integer,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Measure, OperationError<E>> {
         let mut measure = Measure::default();
         measure.add_bytes(retained_value_arc_bytes::<OptionValue>());
         measure.add_bytes(occ.retained_bytes());
         let carried = payload.map_or([false, false], |payload| carried_by(payload_type, payload));
-        measure.absorb(&payload_type.held_measure(carried, funding)?);
+        measure.absorb(&payload_type.held_measure(carried, traversal)?);
         if let Some(payload) = payload {
-            measure.absorb(&payload.measure_funded(funding)?);
+            measure.absorb(&payload.measure_with_traversal(traversal)?);
         }
         Ok(measure)
     }
@@ -631,7 +633,7 @@ impl super::CompositeValue {
         slots: &[FieldValue],
         capacity: usize,
         occ: &Integer,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Measure, OperationError<E>> {
         let mut measure = Measure::default();
         measure.add_bytes(retained_value_arc_bytes::<super::CompositeValue>());
@@ -640,7 +642,7 @@ impl super::CompositeValue {
         measure.add_bytes(occ.retained_bytes());
         for slot in slots {
             if let FieldValue::Present(value) = slot {
-                measure.absorb(&value.measure_funded(funding)?);
+                measure.absorb(&value.measure_with_traversal(traversal)?);
             }
         }
         Ok(measure)
@@ -654,7 +656,7 @@ impl UnionValue {
         payload: &[Value],
         capacity: usize,
         occ: &Integer,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Measure, OperationError<E>> {
         let mut measure = Measure::default();
         measure.add_bytes(retained_value_arc_bytes::<UnionValue>());
@@ -663,7 +665,7 @@ impl UnionValue {
         measure.add_bytes(member.variant().retained_bytes());
         measure.add_bytes(occ.retained_bytes());
         for value in payload {
-            measure.absorb(&value.measure_funded(funding)?);
+            measure.absorb(&value.measure_with_traversal(traversal)?);
         }
         Ok(measure)
     }
@@ -676,7 +678,7 @@ impl CollectionValue {
         elements: &[Value],
         capacity: usize,
         occ: &Integer,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Measure, OperationError<E>> {
         let mut measure = Measure::default();
         measure.add_bytes(retained_value_arc_bytes::<CollectionValue>());
@@ -685,11 +687,11 @@ impl CollectionValue {
         let element = collection_type.element();
         let mut carried = [false, false];
         for value in elements {
-            funding.poll()?;
+            traversal.poll()?;
             carried = either(carried, carried_by(element, value));
-            measure.absorb(&value.measure_funded(funding)?);
+            measure.absorb(&value.measure_with_traversal(traversal)?);
         }
-        measure.absorb(&element.held_measure(carried, funding)?);
+        measure.absorb(&element.held_measure(carried, traversal)?);
         Ok(measure)
     }
 }
@@ -701,7 +703,7 @@ impl MapValue {
         entries: &[(Value, Value)],
         capacity: usize,
         occ: &Integer,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Measure, OperationError<E>> {
         let mut measure = Measure::default();
         measure.add_bytes(retained_value_arc_bytes::<MapValue>());
@@ -710,14 +712,14 @@ impl MapValue {
         let mut keys = [false, false];
         let mut values = [false, false];
         for (key, value) in entries {
-            funding.poll()?;
+            traversal.poll()?;
             keys = either(keys, carried_by(map_type.key(), key));
             values = either(values, carried_by(map_type.values(), value));
-            measure.absorb(&key.measure_funded(funding)?);
-            measure.absorb(&value.measure_funded(funding)?);
+            measure.absorb(&key.measure_with_traversal(traversal)?);
+            measure.absorb(&value.measure_with_traversal(traversal)?);
         }
-        measure.absorb(&map_type.key().held_measure(keys, funding)?);
-        measure.absorb(&map_type.values().held_measure(values, funding)?);
+        measure.absorb(&map_type.key().held_measure(keys, traversal)?);
+        measure.absorb(&map_type.values().held_measure(values, traversal)?);
         Ok(measure)
     }
 }

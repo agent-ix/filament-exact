@@ -14,7 +14,7 @@
 //! use filament_exact::{Bounds, Cancel, Decimal, DecimalOperation, DecimalType, Integer, RoundingMode, StorageBudget, StorageClass, ValueLimits, evaluate_decimal};
 //! let bounds = Bounds::new(ValueLimits { integer_bits:128, decimal_digits:40, scale_expansion:40, text_input_bytes:128, text_scalars:128, normalized_scalars:128, unit_edges:128, value_occurrences:128 }, Cancel::new());
 //! let storage = StorageBudget::new(StorageClass::Workspace, 4096);
-//! let target = DecimalType::from_bounds(Integer::zero(), Integer::from(1000_i64), 0, 2, RoundingMode::Exact, &bounds, &storage).unwrap().unwrap();
+//! let target = DecimalType::from_bounds(Integer::zero(), Integer::from(1000_i64), 0, 2, RoundingMode::Exact, &bounds).unwrap().unwrap();
 //! let one = Decimal::from_coefficient(Integer::one(), 0, &bounds).unwrap();
 //! let result = evaluate_decimal(DecimalOperation::Add(&one, &one), &target, &bounds).completed().unwrap();
 //! assert_eq!(result.value().representation().coefficient(), &Integer::from(200_i64));
@@ -27,10 +27,10 @@ use ix_trace_rs::implements;
 
 use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::comparison::{IllTyped, IllTypedCause};
-use crate::integer::{Integer, IntegerReserveError, NonZeroInteger};
+use crate::integer::{Integer, IntegerError, NonZeroInteger};
 use crate::outcome::{InexactTarget, Outcome, Refusal, Stop, Undefined};
 use crate::rational::Rational;
-use crate::value_funding::Funding;
+use crate::value_traversal::Traversal;
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -47,41 +47,42 @@ pub mod kani_decimal;
 fn add_coefficients<E>(
     a: &Integer,
     b: &Integer,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Integer, crate::OperationError<E>> {
-    funding.add(a, b)
+    traversal.add(a, b)
 }
 
 fn subtract_coefficients<E>(
     a: &Integer,
     b: &Integer,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Integer, crate::OperationError<E>> {
-    funding.subtract(a, b)
+    traversal.subtract(a, b)
 }
 
 fn negate_coefficient<E>(
     a: &Integer,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Integer, crate::OperationError<E>> {
-    funding.subtract(&Integer::zero(), a)
+    traversal.subtract(&Integer::zero(), a)
 }
 
 fn coefficient_order<E>(
     a: &Integer,
     b: &Integer,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Ordering, crate::OperationError<E>> {
-    a.compare_funded(b, funding)
+    a.compare_with_traversal(b, traversal)
 }
 
 fn fixed_range<E>(
     c: &Integer,
     low: &Integer,
     high: &Integer,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<bool, crate::OperationError<E>> {
-    Ok(coefficient_order(c, low, funding)?.is_ge() && coefficient_order(c, high, funding)?.is_le())
+    Ok(coefficient_order(c, low, traversal)?.is_ge()
+        && coefficient_order(c, high, traversal)?.is_le())
 }
 
 /// An authored or computed `(coefficient, scale)` pair denoting
@@ -124,7 +125,7 @@ impl DecimalRepresentation {
     /// Remove trailing decimal zeros while `scale > 0`; zero becomes `(0, 0)`.
     #[implements("FR-418-AC-8")]
     pub(crate) fn normalized(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.normalized_funded(funding))
+        crate::value_traversal::permitting(|traversal| self.normalized_with_traversal(traversal))
     }
 }
 
@@ -141,11 +142,11 @@ impl DecimalRepresentation {
             _ => true,
         }
     ))]
-    fn normalized_funded<E>(
+    fn normalized_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         if self.coefficient.is_zero() {
             #[cfg(verus_keep_ghost)]
             proof! { verus_equality::normalize_zero(self.scale); }
@@ -153,7 +154,7 @@ impl DecimalRepresentation {
         }
         let ten = Integer::small64(10);
         let divisor = NonZeroInteger::from_proven_nonzero(&ten);
-        let mut coefficient = funding.copy_integer(&self.coefficient)?;
+        let mut coefficient = traversal.copy_integer(&self.coefficient)?;
         let mut scale = self.scale;
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -173,9 +174,9 @@ impl DecimalRepresentation {
             decreases scale,
         ))]
         while scale > 0 {
-            funding.poll()?;
-            let (quotient, remainder) = funding.divide_floor(&coefficient, divisor)?;
-            funding.poll()?;
+            traversal.poll()?;
+            let (quotient, remainder) = traversal.divide_floor(&coefficient, divisor)?;
+            traversal.poll()?;
             if !remainder.is_zero() {
                 #[cfg(verus_keep_ghost)]
                 proof! {
@@ -208,38 +209,40 @@ impl DecimalRepresentation {
     /// Convert the authored coefficient and scale after admitting the expansion.
     #[implements("FR-418-AC-19")]
     pub fn to_rational(&self, bounds: &crate::Bounds) -> Result<Rational, crate::Stop> {
-        crate::value_funding::scalar(bounds, |funding| {
-            crate::scalar_funding::split(self.to_rational_bounded_funded(bounds, funding))
+        crate::value_traversal::scalar(bounds, |traversal| {
+            crate::operation_result::split(
+                self.to_rational_bounded_with_traversal(bounds, traversal),
+            )
         })
     }
 
-    pub(crate) fn to_rational_bounded_funded<E>(
+    pub(crate) fn to_rational_bounded_with_traversal<E>(
         &self,
         bounds: &crate::Bounds,
-        funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Rational, crate::scalar_funding::Failure<E>> {
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+    ) -> Result<Rational, crate::operation_result::Failure<E>> {
         bounds.poll()?;
         bounds.check(LimitKind::IntegerBits, self.coefficient.magnitude_bits())?;
         bounds.check(LimitKind::ValueOccurrences, 1)?;
         bounds.check(LimitKind::ScaleExpansion, u64::from(self.scale))?;
         bounds.check(
             LimitKind::DecimalDigits,
-            self.coefficient.decimal_digits_funded(funding)?,
+            self.coefficient.decimal_digits_with_traversal(traversal)?,
         )?;
-        let result = self.to_rational_funded(funding)?;
+        let result = self.to_rational_with_traversal(traversal)?;
         bounds.poll()?;
         bounds.check(LimitKind::IntegerBits, result.max_part_bits())?;
         Ok(result)
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub(crate) fn to_rational_funded<E>(
+    pub(crate) fn to_rational_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Rational, crate::OperationError<E>> {
-        let denominator = funding.power(&Integer::from(10_i64), u64::from(self.scale))?;
+        let denominator = traversal.power(&Integer::from(10_i64), u64::from(self.scale))?;
         Ok(
-            Rational::normalize_funded(&self.coefficient, &denominator, funding)?
+            Rational::normalize_with_traversal(&self.coefficient, &denominator, traversal)?
                 .expect("a power of ten is nonzero"),
         )
     }
@@ -399,14 +402,14 @@ impl Decimal {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
                 let coefficient = self.representation().coefficient();
                 bounds.check(crate::LimitKind::IntegerBits, coefficient.magnitude_bits())?;
                 bounds.check(
                     crate::LimitKind::DecimalDigits,
-                    coefficient.decimal_digits_funded(context)?,
+                    coefficient.decimal_digits_with_traversal(context)?,
                 )?;
                 bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
                 Ok(context.copy_decimal(self)?)
@@ -436,8 +439,8 @@ impl Decimal {
     /// A decimal retaining `representation` as provenance.
     #[implements("FR-418-AC-8")]
     pub(crate) fn from_representation(representation: DecimalRepresentation) -> Self {
-        crate::value_funding::permitting(|funding| {
-            Self::from_representation_funded(representation, funding)
+        crate::value_traversal::permitting(|traversal| {
+            Self::from_representation_with_traversal(representation, traversal)
         })
     }
 }
@@ -454,12 +457,13 @@ impl Decimal {
         scale: u32,
         bounds: &crate::Bounds,
     ) -> Result<Self, crate::Stop> {
-        use crate::scalar_funding::{finish_bounded_result, split};
+        use crate::operation_result::{finish_bounded_result, split};
 
         bounds.check(crate::LimitKind::IntegerBits, coefficient.magnitude_bits())?;
         bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
-        let mut funding = crate::value_funding::scalar_traversal(bounds);
-        let built = Self::from_coefficient_funded(coefficient, scale, bounds, &mut funding);
+        let mut traversal = crate::value_traversal::scalar_traversal(bounds);
+        let built =
+            Self::from_coefficient_with_traversal(coefficient, scale, bounds, &mut traversal);
         finish_bounded_result(split(built))
     }
 
@@ -467,39 +471,42 @@ impl Decimal {
         coefficient.inline_view().is_some() && result is Ok
             ==> result->Ok_0.constructed_from_coefficient(&coefficient, scale),
     ))]
-    fn from_coefficient_funded<E>(
+    fn from_coefficient_with_traversal<E>(
         coefficient: Integer,
         scale: u32,
         bounds: &Bounds,
-        funding: &mut Funding<'_, E>,
-    ) -> Result<Self, crate::scalar_funding::Failure<E>> {
-        use crate::scalar_funding::{preserve_funding, Failure};
+        traversal: &mut Traversal<'_, E>,
+    ) -> Result<Self, crate::operation_result::Failure<E>> {
+        use crate::operation_result::{preserve_access_error, Failure};
 
-        let digits = preserve_funding(coefficient.decimal_digits_funded(funding))?;
+        let digits = preserve_access_error(coefficient.decimal_digits_with_traversal(traversal))?;
         if let Err(stop) = bounds.check(LimitKind::DecimalDigits, digits) {
             return Err(Failure::Semantic(stop));
         }
         let inline = coefficient.native().is_some();
         let representation = DecimalRepresentation::new(coefficient, scale);
         if inline {
-            preserve_funding(Self::from_representation_funded(representation, funding))
-        } else {
-            preserve_funding(Self::from_wide_representation_funded(
+            preserve_access_error(Self::from_representation_with_traversal(
                 representation,
-                funding,
+                traversal,
+            ))
+        } else {
+            preserve_access_error(Self::from_wide_representation_with_traversal(
+                representation,
+                traversal,
             ))
         }
     }
 
-    // Both coefficients take the same funded constructor. Verification of
+    // Both coefficients take the same builder constructor. Verification of
     // the copy and division owners currently covers their inline inputs.
     #[cfg_attr(verus_keep_ghost, verus_spec)]
     #[cfg_attr(verus_keep_ghost, verifier::external_body)]
-    fn from_wide_representation_funded<E>(
+    fn from_wide_representation_with_traversal<E>(
         representation: DecimalRepresentation,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        Self::from_representation_funded(representation, funding)
+        Self::from_representation_with_traversal(representation, traversal)
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-8")]
@@ -510,11 +517,11 @@ impl Decimal {
             && result->Ok_0.normalized_correctly()
         ),
     ))]
-    fn from_representation_funded<E>(
+    fn from_representation_with_traversal<E>(
         representation: DecimalRepresentation,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        let normalized = representation.normalized_funded(funding)?;
+        let normalized = representation.normalized_with_traversal(traversal)?;
         Ok(Self {
             representation,
             normalized,
@@ -536,9 +543,9 @@ impl Decimal {
     pub(crate) fn try_clone_with_budget(
         &self,
         budget: &mut (impl crate::Reservation + ?Sized),
-    ) -> Result<Self, IntegerReserveError> {
+    ) -> Result<Self, IntegerError> {
         if budget.poll().is_err() {
-            return Err(IntegerReserveError::Denied);
+            return Err(IntegerError::Denied);
         }
         Ok(Self {
             representation: DecimalRepresentation {
@@ -587,40 +594,42 @@ impl Decimal {
     /// power of ten larger than the operands.
     #[implements("FR-418-AC-1")]
     pub(crate) fn compare(&self, other: &Self) -> Ordering {
-        crate::value_funding::permitting(|funding| self.compare_funded(other, funding))
+        crate::value_traversal::permitting(|traversal| {
+            self.compare_with_traversal(other, traversal)
+        })
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
-    pub(crate) fn compare_funded<E>(
+    pub(crate) fn compare_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Ordering, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         if self.representation.scale == other.representation.scale {
             return coefficient_order(
                 self.representation.coefficient(),
                 other.representation.coefficient(),
-                funding,
+                traversal,
             );
         }
         let (left, right) = (&self.normalized, &other.normalized);
         let (left_scale, right_scale) = (u64::from(left.scale), u64::from(right.scale));
         // `l / 10^ls` against `r / 10^rs`, both sides multiplied by `10^max(ls, rs)`.
         if left_scale >= right_scale {
-            crate::decimal_membership::compare_shifted_funded(
+            crate::decimal_membership::compare_shifted_with_traversal(
                 &right.coefficient,
                 left_scale - right_scale,
                 &left.coefficient,
-                funding,
+                traversal,
             )
             .map(core::cmp::Ordering::reverse)
         } else {
-            crate::decimal_membership::compare_shifted_funded(
+            crate::decimal_membership::compare_shifted_with_traversal(
                 &left.coefficient,
                 right_scale - left_scale,
                 &right.coefficient,
-                funding,
+                traversal,
             )
         }
     }
@@ -628,7 +637,9 @@ impl Decimal {
     /// Mathematical equality over normalized values.
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     pub(crate) fn numerically_equal(&self, other: &Self) -> bool {
-        crate::value_funding::permitting(|funding| self.numerically_equal_funded(other, funding))
+        crate::value_traversal::permitting(|traversal| {
+            self.numerically_equal_with_traversal(other, traversal)
+        })
     }
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
@@ -638,19 +649,18 @@ impl Decimal {
         },
         result is Ok ==> self.coefficient_equality_agrees(other, result->Ok_0),
     ))]
-    pub(crate) fn numerically_equal_funded<E>(
+    pub(crate) fn numerically_equal_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        funding.poll()?;
         let equal = if self.normalized.scale != other.normalized.scale {
             false
         } else {
             let order = self
                 .normalized
                 .coefficient
-                .compare_funded(&other.normalized.coefficient, funding)?;
+                .compare_with_traversal(&other.normalized.coefficient, traversal)?;
             matches!(order, Ordering::Equal)
         };
         #[cfg(verus_keep_ghost)]
@@ -734,12 +744,12 @@ struct ExactLossValue {
 
 impl ExactLossValue {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn scaled_funded<E>(
+    fn scaled_with_traversal<E>(
         value: &Rational,
         ten_exponent: u64,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         if value.is_zero() {
             return Ok(Self {
                 numerator: Integer::zero(),
@@ -751,15 +761,15 @@ impl ExactLossValue {
         let (numerator, cancelled_twos) =
             value
                 .numerator()
-                .split_factor_prime_funded(2, ten_exponent, funding)?;
+                .split_factor_prime_with_traversal(2, ten_exponent, traversal)?;
         let (numerator, cancelled_fives) =
-            numerator.split_factor_prime_funded(5, ten_exponent, funding)?;
+            numerator.split_factor_prime_with_traversal(5, ten_exponent, traversal)?;
         let (cofactor, denominator_twos) =
             value
                 .denominator()
-                .split_factor_prime_funded(2, u64::MAX, funding)?;
+                .split_factor_prime_with_traversal(2, u64::MAX, traversal)?;
         let (cofactor, denominator_fives) =
-            cofactor.split_factor_prime_funded(5, u64::MAX, funding)?;
+            cofactor.split_factor_prime_with_traversal(5, u64::MAX, traversal)?;
         let twos = denominator_twos
             .checked_add(ten_exponent - cancelled_twos)
             .ok_or(crate::IdentityCopyError::Capacity {
@@ -811,8 +821,8 @@ impl DecimalLoss {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |funding| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |traversal| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
                 for integer in [
                     &self.exact.numerator,
@@ -821,9 +831,9 @@ impl DecimalLoss {
                 ] {
                     bounds.check(LimitKind::IntegerBits, integer.magnitude_bits())?;
                 }
-                let numerator = funding.copy_integer(&self.exact.numerator)?;
-                let cofactor = funding.copy_integer(&self.exact.cofactor)?;
-                let coefficient = funding.copy_integer(self.rounded.coefficient())?;
+                let numerator = traversal.copy_integer(&self.exact.numerator)?;
+                let cofactor = traversal.copy_integer(&self.exact.cofactor)?;
+                let coefficient = traversal.copy_integer(self.rounded.coefficient())?;
                 Ok(Self {
                     exact: ExactLossValue {
                         numerator,
@@ -870,9 +880,9 @@ impl DecimalLoss {
             return Ok(None);
         }
         let divisible_by_five = |integer: &Integer| {
-            crate::value_funding::bounded(bounds, storage, |funding| {
-                crate::scalar_funding::split((|| {
-                    let (_, count) = integer.split_factor_prime_funded(5, 1, funding)?;
+            crate::value_traversal::bounded(bounds, storage, |traversal| {
+                crate::operation_result::split((|| {
+                    let (_, count) = integer.split_factor_prime_with_traversal(5, 1, traversal)?;
                     Ok(count != 0)
                 })())
             })
@@ -920,9 +930,9 @@ impl DecimalLoss {
             Integer::from(2_i64).pow(&Integer::from(self.exact.twos), bounds)?
         };
         let part = self.exact.cofactor.mul_limbs(&fives, Some(bounds.cancel()));
-        let part = crate::integer::reserved::finish_arithmetic(part)?;
+        let part = crate::integer::limbs::finish_arithmetic(part)?;
         let denominator = part.mul_limbs(&twos, Some(bounds.cancel()));
-        let denominator = crate::integer::reserved::finish_arithmetic(denominator)?;
+        let denominator = crate::integer::limbs::finish_arithmetic(denominator)?;
         bounds.check(LimitKind::IntegerBits, denominator.magnitude_bits())?;
         Ok(denominator)
     }
@@ -974,17 +984,17 @@ impl DecimalType {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
                 for endpoint in [self.lower(), self.upper()] {
                     bounds.check(crate::LimitKind::IntegerBits, endpoint.magnitude_bits())?;
                     bounds.check(
                         crate::LimitKind::DecimalDigits,
-                        endpoint.decimal_digits_funded(context)?,
+                        endpoint.decimal_digits_with_traversal(context)?,
                     )?;
                 }
-                Ok(self.copy_funded(context)?)
+                Ok(self.copy_with_traversal(context)?)
             })())
         })
     }
@@ -993,7 +1003,7 @@ impl DecimalType {
 impl DecimalType {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        crate::value_traversal::permitting(|traversal| self.copy_with_traversal(traversal))
     }
 }
 
@@ -1006,14 +1016,14 @@ impl Clone for DecimalType {
 
 impl DecimalType {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub(crate) fn copy_funded<E>(
+    pub(crate) fn copy_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         Ok(Self {
-            lower: funding.copy_integer(&self.lower)?,
-            upper: funding.copy_integer(&self.upper)?,
+            lower: traversal.copy_integer(&self.lower)?,
+            upper: traversal.copy_integer(&self.upper)?,
             min_scale: self.min_scale,
             max_scale: self.max_scale,
             rounding: self.rounding,
@@ -1021,13 +1031,19 @@ impl DecimalType {
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
-    pub(crate) fn equal_funded<E>(
+    pub(crate) fn equal_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        Ok(self.lower.compare_funded(&other.lower, funding)?.is_eq()
-            && self.upper.compare_funded(&other.upper, funding)?.is_eq()
+        Ok(self
+            .lower
+            .compare_with_traversal(&other.lower, traversal)?
+            .is_eq()
+            && self
+                .upper
+                .compare_with_traversal(&other.upper, traversal)?
+                .is_eq()
             && self.min_scale == other.min_scale
             && self.max_scale == other.max_scale
             && self.rounding == other.rounding)
@@ -1045,8 +1061,8 @@ impl DecimalType {
         max_scale: u64,
         rounding: RoundingMode,
     ) -> Result<Self, IllTyped> {
-        crate::value_funding::permitting(|funding| {
-            Self::new_funded(lower, upper, min_scale, max_scale, rounding, funding)
+        crate::value_traversal::permitting(|traversal| {
+            Self::new_with_traversal(lower, upper, min_scale, max_scale, rounding, traversal)
         })
     }
 
@@ -1075,45 +1091,43 @@ impl DecimalType {
         max_scale: u64,
         rounding: RoundingMode,
         bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
     ) -> Result<Result<Self, IllTyped>, crate::Stop> {
-        bounds.poll()?;
         bounds.check(
             crate::LimitKind::IntegerBits,
             lower.magnitude_bits().max(upper.magnitude_bits()),
         )?;
-        crate::value_funding::bounded(bounds, storage, |funding| {
-            crate::scalar_funding::split(
-                Self::new_funded(lower, upper, min_scale, max_scale, rounding, funding)
+        crate::value_traversal::scalar(bounds, |traversal| {
+            crate::operation_result::split(
+                Self::new_with_traversal(lower, upper, min_scale, max_scale, rounding, traversal)
                     .map_err(Into::into),
             )
         })
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn new_funded<E>(
+    fn new_with_traversal<E>(
         lower: Integer,
         upper: Integer,
         min_scale: u64,
         max_scale: u64,
         rounding: RoundingMode,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Result<Self, IllTyped>, crate::OperationError<E>> {
         let malformed = IllTyped {
             cause: IllTypedCause::MalformedDecimalType,
         };
-        funding.poll()?;
+        traversal.poll()?;
         let Ok(max_scale) = u32::try_from(max_scale) else {
             return Ok(Err(malformed));
         };
-        funding.poll()?;
+        traversal.poll()?;
         let Ok(min_scale) = u32::try_from(min_scale) else {
             return Ok(Err(malformed));
         };
-        if lower.compare_funded(&upper, funding)?.is_gt() {
+        if lower.compare_with_traversal(&upper, traversal)?.is_gt() {
             return Ok(Err(malformed));
         }
-        funding.poll()?;
+        traversal.poll()?;
         if min_scale > max_scale {
             return Ok(Err(malformed));
         }
@@ -1157,7 +1171,9 @@ impl DecimalType {
     /// materialized and no admission is made.
     #[implements("FR-418-AC-1")]
     pub(crate) fn contains(&self, value: &Decimal) -> bool {
-        crate::value_funding::permitting(|funding| self.contains_funded(value, funding))
+        crate::value_traversal::permitting(|traversal| {
+            self.contains_with_traversal(value, traversal)
+        })
     }
 }
 
@@ -1167,18 +1183,18 @@ pub fn compare_shifted(
     shift: u64,
     bound: &Integer,
     bounds: &Bounds,
-    storage: &crate::StorageBudget,
 ) -> Result<Ordering, Stop> {
-    bounds.poll()?;
     bounds.check(
         LimitKind::IntegerBits,
         value.magnitude_bits().max(bound.magnitude_bits()),
     )?;
     bounds.check(LimitKind::ScaleExpansion, shift)?;
-    crate::value_funding::bounded(bounds, storage, |funding| {
-        crate::scalar_funding::split(
-            crate::decimal_membership::compare_shifted_funded(value, shift, bound, funding)
-                .map_err(Into::into),
+    crate::value_traversal::scalar(bounds, |traversal| {
+        crate::operation_result::split(
+            crate::decimal_membership::compare_shifted_with_traversal(
+                value, shift, bound, traversal,
+            )
+            .map_err(Into::into),
         )
     })
 }
@@ -1248,8 +1264,8 @@ pub fn evaluate_decimal(
     target: &DecimalType,
     bounds: &Bounds,
 ) -> Outcome<DecimalResult> {
-    crate::value_funding::scalar(bounds, |funding| {
-        crate::scalar_funding::finish(evaluate(operation, target, bounds, funding))
+    crate::value_traversal::scalar(bounds, |traversal| {
+        crate::operation_result::finish(evaluate(operation, target, bounds, traversal))
     })
 }
 
@@ -1322,11 +1338,11 @@ impl<'a> Plan<'a> {
 impl Plan<'_> {
     /// The exact intermediate, formed after `decimal.arithmetic` is granted.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn intermediate_funded<E>(
+    fn intermediate_with_traversal<E>(
         self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<Intermediate, crate::scalar_funding::Failure<E>> {
-        funding.poll()?;
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+    ) -> Result<Intermediate, crate::operation_result::Failure<E>> {
+        traversal.poll()?;
         Ok(match self {
             Self::Combine {
                 combine,
@@ -1334,12 +1350,12 @@ impl Plan<'_> {
                 right,
                 scale,
             } => {
-                let a = expand_one_funded(left, funding)?;
-                let b = expand_one_funded(right, funding)?;
+                let a = expand_one_with_traversal(left, traversal)?;
+                let b = expand_one_with_traversal(right, traversal)?;
                 let value = match combine {
-                    Combine::Add => add_coefficients(&a, &b, funding)?,
-                    Combine::Subtract => subtract_coefficients(&a, &b, funding)?,
-                    Combine::Multiply => funding.multiply(&a, &b)?,
+                    Combine::Add => add_coefficients(&a, &b, traversal)?,
+                    Combine::Subtract => subtract_coefficients(&a, &b, traversal)?,
+                    Combine::Multiply => traversal.multiply(&a, &b)?,
                 };
                 Intermediate::Scaled { value, scale }
             }
@@ -1358,24 +1374,24 @@ impl Plan<'_> {
                     .filter(|_| down == 0 && divisor.magnitude_bits() == 1 && !divisor.is_zero());
                 if let Some(scale) = factored {
                     let value = if divisor.is_negative() {
-                        negate_coefficient(dividend, funding)?
+                        negate_coefficient(dividend, traversal)?
                     } else {
-                        funding.copy_integer(dividend)?
+                        traversal.copy_integer(dividend)?
                     };
                     Intermediate::Scaled {
                         value,
                         scale: u64::from(scale),
                     }
                 } else {
-                    let n = expand_one_funded((dividend, up), funding)?;
-                    let d = expand_one_funded((divisor, down), funding)?;
-                    Intermediate::Quotient(Rational::normalize_funded(&n, &d, funding)?.map_err(
-                        |_| {
+                    let n = expand_one_with_traversal((dividend, up), traversal)?;
+                    let d = expand_one_with_traversal((divisor, down), traversal)?;
+                    Intermediate::Quotient(
+                        Rational::normalize_with_traversal(&n, &d, traversal)?.map_err(|_| {
                             Stop::Semantic(crate::SemanticStop::Undefined(
                                 Undefined::DivisionByZero,
                             ))
-                        },
-                    )?)
+                        })?,
+                    )
                 }
             }
             Self::Unary {
@@ -1384,9 +1400,9 @@ impl Plan<'_> {
                 scale,
             } => {
                 let value = if negate {
-                    negate_coefficient(operand, funding)?
+                    negate_coefficient(operand, traversal)?
                 } else {
-                    funding.copy_integer(operand)?
+                    traversal.copy_integer(operand)?
                 };
                 Intermediate::Scaled { value, scale }
             }
@@ -1446,29 +1462,31 @@ fn plan(operation: DecimalOperation<'_>, target_scale: u32) -> Plan<'_> {
 fn admit_operands<E>(
     operation: DecimalOperation<'_>,
     bounds: &Bounds,
-    funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<(), crate::scalar_funding::Failure<E>> {
-    funding.observe(bounds.cancel().clone());
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
+) -> Result<(), crate::operation_result::Failure<E>> {
+    traversal.observe(bounds.cancel().clone());
     bounds.poll()?;
     let inputs = operands(operation);
     let mut input_bits = 0;
     let mut input_digits = 0;
     for value in inputs {
-        funding.poll()?;
+        traversal.poll()?;
         let bits = value.coefficient().magnitude_bits();
         bounds.check(LimitKind::IntegerBits, bits)?;
         input_bits = input_bits.max(bits);
-        let digits = value.coefficient().decimal_digits_funded(funding)?;
+        let digits = value
+            .coefficient()
+            .decimal_digits_with_traversal(traversal)?;
         bounds.check(LimitKind::DecimalDigits, digits)?;
         input_digits = input_digits.max(digits);
     }
-    Bounds::admit_funded(
+    Bounds::admit_with_traversal(
         bounds,
         SizeChecks::new()
             .size(LimitKind::IntegerBits, input_bits)
             .size(LimitKind::DecimalDigits, input_digits)
             .size(LimitKind::ValueOccurrences, 1),
-        funding,
+        traversal,
     )?;
     Ok(())
 }
@@ -1494,8 +1512,8 @@ fn admit_retention<E>(
     placed: &Coefficient,
     target: &DecimalType,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
-) -> Result<(), crate::scalar_funding::Failure<E>> {
+    traversal: &mut Traversal<'_, E>,
+) -> Result<(), crate::operation_result::Failure<E>> {
     let lift = placed.lift(target);
     bounds.check(LimitKind::ScaleExpansion, lift)?;
     if placed.coefficient.is_zero() {
@@ -1518,12 +1536,12 @@ fn admit_retention<E>(
         } else if u128::from(bits) + 4 * u128::from(lift) > bound {
             // `2^3 < 10 < 2^4`: between these two the size is not yet known.
             // Size `c × 10^k` exactly without forming the power.
-            let shift = funding.integer_units(lift)?;
-            let exact = Integer::power_product_bits_funded(
+            let shift = traversal.integer_units(lift)?;
+            let exact = Integer::power_product_bits_with_traversal(
                 &placed.coefficient,
                 &Integer::from(10_i64),
                 &shift,
-                funding,
+                traversal,
             )?;
             bounds.check_needed(
                 LimitKind::IntegerBits,
@@ -1532,8 +1550,11 @@ fn admit_retention<E>(
                     .map_or(crate::Needed::Unrepresentable, crate::Needed::Exact),
             )?;
         }
-        let digits =
-            u128::from(placed.coefficient.decimal_digits_funded(funding)?) + u128::from(lift);
+        let digits = u128::from(
+            placed
+                .coefficient
+                .decimal_digits_with_traversal(traversal)?,
+        ) + u128::from(lift);
         bounds.check_needed(LimitKind::DecimalDigits, crate::Needed::from_size(digits))?;
     }
     Ok(())
@@ -1544,24 +1565,25 @@ fn evaluate<E>(
     operation: DecimalOperation<'_>,
     target: &DecimalType,
     bounds: &Bounds,
-    funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<DecimalResult, crate::scalar_funding::Failure<E>> {
-    admit_operands(operation, bounds, funding)?;
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
+) -> Result<DecimalResult, crate::operation_result::Failure<E>> {
+    admit_operands(operation, bounds, traversal)?;
     reject_zero_divisor(operation)?;
     let plan = plan(operation, target.max_scale());
     admit_plan(&plan, target, bounds)?;
-    let intermediate = plan.intermediate_funded(funding)?;
-    let placed = match in_target_units_funded(&intermediate, target.max_scale(), funding)? {
+    let intermediate = plan.intermediate_with_traversal(traversal)?;
+    let placed = match in_target_units_with_traversal(&intermediate, target.max_scale(), traversal)?
+    {
         TargetUnits::Exact { coefficient, scale } => Coefficient::exact(coefficient, scale),
-        TargetUnits::RoundingStep(units) => place_rounded(units, &intermediate, target, funding)?,
+        TargetUnits::RoundingStep(units) => place_rounded(units, &intermediate, target, traversal)?,
     };
     bounds.check(LimitKind::ScaleExpansion, placed.lift(target))?;
-    if let Err(refusal) = placed.check_membership_funded(target, funding)? {
+    if let Err(refusal) = placed.check_membership_with_traversal(target, traversal)? {
         return Err(Stop::Semantic(crate::SemanticStop::Refused(refusal)).into());
     }
-    admit_retention(&placed, target, bounds, funding)?;
-    let result = placed.retain_funded(target, funding)?;
-    check_result(&result, bounds, funding)?;
+    admit_retention(&placed, target, bounds, traversal)?;
+    let result = placed.retain_with_traversal(target, traversal)?;
+    check_result(&result, bounds, traversal)?;
     Ok(result)
 }
 
@@ -1570,14 +1592,14 @@ fn evaluate<E>(
 fn check_result<E>(
     result: &DecimalResult,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
-) -> Result<(), crate::scalar_funding::Failure<E>> {
+    traversal: &mut Traversal<'_, E>,
+) -> Result<(), crate::operation_result::Failure<E>> {
     let coefficient = result.value().representation().coefficient();
     bounds.poll()?;
     bounds.check(LimitKind::IntegerBits, coefficient.magnitude_bits())?;
     bounds.check(
         LimitKind::DecimalDigits,
-        coefficient.decimal_digits_funded(funding)?,
+        coefficient.decimal_digits_with_traversal(traversal)?,
     )?;
     bounds.check(LimitKind::ValueOccurrences, 1)?;
     Ok(())
@@ -1588,23 +1610,23 @@ fn place_rounded<E>(
     units: Rational,
     intermediate: &Intermediate,
     target: &DecimalType,
-    funding: &mut Funding<'_, E>,
-) -> Result<Coefficient, crate::scalar_funding::Failure<E>> {
+    traversal: &mut Traversal<'_, E>,
+) -> Result<Coefficient, crate::operation_result::Failure<E>> {
     let mode = target.rounding();
     if mode == RoundingMode::Exact {
         return Err(Stop::Semantic(crate::SemanticStop::Refused(
-            target.inexact_funded(funding)?,
+            target.inexact_with_traversal(traversal)?,
         ))
         .into());
     }
-    let Some(rounded) = round_funded(&units, mode, funding)? else {
+    let Some(rounded) = round_with_traversal(&units, mode, traversal)? else {
         return Err(Stop::Semantic(crate::SemanticStop::Refused(
-            target.inexact_funded(funding)?,
+            target.inexact_with_traversal(traversal)?,
         ))
         .into());
     };
-    let exact = intermediate.exact_loss_value_funded(target.max_scale(), funding)?;
-    let rounded_copy = funding.copy_integer(&rounded)?;
+    let exact = intermediate.exact_loss_value_with_traversal(target.max_scale(), traversal)?;
+    let rounded_copy = traversal.copy_integer(&rounded)?;
     Ok(Coefficient {
         loss: Some(DecimalLoss {
             exact,
@@ -1630,34 +1652,34 @@ impl DecimalType {
     /// The strict-`exact` refusal for this declared target.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn inexact(&self) -> Refusal {
-        crate::value_funding::permitting(|funding| self.inexact_funded(funding))
+        crate::value_traversal::permitting(|traversal| self.inexact_with_traversal(traversal))
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn inexact_funded<E>(
+    fn inexact_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Refusal, crate::OperationError<E>> {
-        let target = self.copy_funded(funding)?;
+        let target = self.copy_with_traversal(traversal)?;
         Ok(Refusal::InexactDecimal {
-            target: InexactTarget::Decimal(funding.boxed(target)?),
+            target: InexactTarget::Decimal(traversal.boxed(target)?),
         })
     }
 
     /// The refusal for a value outside this target's membership.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn out_of_domain(&self) -> Refusal {
-        crate::value_funding::permitting(|funding| self.out_of_domain_funded(funding))
+        crate::value_traversal::permitting(|traversal| self.out_of_domain_with_traversal(traversal))
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn out_of_domain_funded<E>(
+    fn out_of_domain_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Refusal, crate::OperationError<E>> {
-        let target = self.copy_funded(funding)?;
+        let target = self.copy_with_traversal(traversal)?;
         Ok(Refusal::DecimalOutOfDomain {
-            target: funding.boxed(target)?,
+            target: traversal.boxed(target)?,
         })
     }
 
@@ -1672,8 +1694,8 @@ impl DecimalType {
     /// placed value outside this type is refused `DecimalOutOfDomain`.
     #[implements("FR-418-AC-30")]
     pub fn place(&self, value: &Rational, bounds: &Bounds) -> Result<DecimalResult, Stop> {
-        crate::value_funding::scalar(bounds, |funding| {
-            crate::scalar_funding::split(place(value, self, bounds, funding))
+        crate::value_traversal::scalar(bounds, |traversal| {
+            crate::operation_result::split(place(value, self, bounds, traversal))
         })
     }
 
@@ -1683,23 +1705,23 @@ impl DecimalType {
     /// placement carries this type, so every later step reads the one
     /// target it was placed for.
     #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9")]
-    fn placement_funded<E>(
+    fn placement_with_traversal<E>(
         &self,
         value: &Rational,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Result<Placement, Refusal>, crate::OperationError<E>> {
-        let exact = exact_coefficient_funded(value, self.max_scale, funding)?;
+        let exact = exact_coefficient_with_traversal(value, self.max_scale, traversal)?;
         let placing = if let Some(coefficient) = exact {
             Placing::Placed(coefficient)
         } else {
-            funding.poll()?;
+            traversal.poll()?;
             if self.rounding == RoundingMode::Exact {
-                return Ok(Err(self.inexact_funded(funding)?));
+                return Ok(Err(self.inexact_with_traversal(traversal)?));
             }
-            Placing::Deferred(funding.copy_rational(value)?)
+            Placing::Deferred(traversal.copy_rational(value)?)
         };
         Ok(Ok(Placement {
-            target: self.copy_funded(funding)?,
+            target: self.copy_with_traversal(traversal)?,
             placing,
         }))
     }
@@ -1707,27 +1729,27 @@ impl DecimalType {
     /// Round `value × 10^T` to an integer coefficient at `T`, recording the
     /// loss. The caller has charged or bounded its size.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn round_at_target_funded<E>(
+    fn round_at_target_with_traversal<E>(
         &self,
         value: &Rational,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Result<Coefficient, Refusal>, crate::OperationError<E>> {
         let (numerator, denominator) = (value.numerator(), value.denominator());
-        let power = funding.power(&Integer::from(10_i64), u64::from(self.max_scale))?;
-        let numerator = funding.multiply(numerator, &power)?;
-        let denominator = funding.copy_integer(denominator)?;
+        let power = traversal.power(&Integer::from(10_i64), u64::from(self.max_scale))?;
+        let numerator = traversal.multiply(numerator, &power)?;
+        let denominator = traversal.copy_integer(denominator)?;
         // A reduced denominator is positive, so the division exists.
         let numerator = Rational::from_integer(numerator);
         let denominator = Rational::from_integer(denominator);
-        let units = numerator.div_funded(&denominator, funding)?;
+        let units = numerator.div_with_traversal(&denominator, traversal)?;
         let Some(units) = units else {
-            return Ok(Err(self.inexact_funded(funding)?));
+            return Ok(Err(self.inexact_with_traversal(traversal)?));
         };
-        let Some(rounded) = round_funded(&units, self.rounding, funding)? else {
-            return Ok(Err(self.inexact_funded(funding)?));
+        let Some(rounded) = round_with_traversal(&units, self.rounding, traversal)? else {
+            return Ok(Err(self.inexact_with_traversal(traversal)?));
         };
-        let exact = ExactLossValue::scaled_funded(value, 0, funding)?;
-        let rounded_copy = funding.copy_integer(&rounded)?;
+        let exact = ExactLossValue::scaled_with_traversal(value, 0, traversal)?;
+        let rounded_copy = traversal.copy_integer(&rounded)?;
         Ok(Ok(Coefficient {
             loss: Some(DecimalLoss {
                 exact,
@@ -1747,24 +1769,28 @@ fn place<E>(
     value: &Rational,
     target: &DecimalType,
     bounds: &Bounds,
-    funding: &mut Funding<'_, E>,
-) -> Result<DecimalResult, crate::scalar_funding::Failure<E>> {
+    traversal: &mut Traversal<'_, E>,
+) -> Result<DecimalResult, crate::operation_result::Failure<E>> {
     bounds.poll()?;
-    Bounds::admit_funded(
+    Bounds::admit_with_traversal(
         bounds,
         SizeChecks::new()
             .size(LimitKind::IntegerBits, value.max_part_bits())
             .size(LimitKind::ValueOccurrences, 1),
-        funding,
+        traversal,
     )?;
     bounds.check(LimitKind::ScaleExpansion, u64::from(target.max_scale()))?;
     let refused = |refusal| Stop::Semantic(crate::SemanticStop::Refused(refusal));
-    let placement = target.placement_funded(value, funding)?.map_err(refused)?;
-    let placed = placement.materialize_funded(funding)?.map_err(refused)?;
-    let admitted = placed.admit_funded(funding)?.map_err(refused)?;
-    admit_retention(&admitted.0.value, target, bounds, funding)?;
-    let result = admitted.retain_funded(funding)?;
-    check_result(&result, bounds, funding)?;
+    let placement = target
+        .placement_with_traversal(value, traversal)?
+        .map_err(refused)?;
+    let placed = placement
+        .materialize_with_traversal(traversal)?
+        .map_err(refused)?;
+    let admitted = placed.admit_with_traversal(traversal)?.map_err(refused)?;
+    admit_retention(&admitted.0.value, target, bounds, traversal)?;
+    let result = admitted.retain_with_traversal(traversal)?;
+    check_result(&result, bounds, traversal)?;
     Ok(result)
 }
 
@@ -1787,15 +1813,18 @@ enum Placing {
 impl Placement {
     /// Materialize the placed coefficient after its sizes were admitted.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn materialize_funded<E>(
+    fn materialize_with_traversal<E>(
         self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Result<Placed, Refusal>, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         let value = match self.placing {
             Placing::Placed(value) => value,
             Placing::Deferred(value) => {
-                match self.target.round_at_target_funded(&value, funding)? {
+                match self
+                    .target
+                    .round_at_target_with_traversal(&value, traversal)?
+                {
                     Ok(value) => value,
                     Err(refusal) => return Ok(Err(refusal)),
                 }
@@ -1820,11 +1849,14 @@ impl Placed {
     /// Admit the placed value by its own target's QSpec-FR-140 membership, or
     /// refuse it `DecimalOutOfDomain`.
     #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9")]
-    fn admit_funded<E>(
+    fn admit_with_traversal<E>(
         self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Result<Admitted, Refusal>, crate::OperationError<E>> {
-        match self.value.check_membership_funded(&self.target, funding)? {
+        match self
+            .value
+            .check_membership_with_traversal(&self.target, traversal)?
+        {
             Ok(()) => Ok(Ok(Admitted(self))),
             Err(refusal) => Ok(Err(refusal)),
         }
@@ -1839,12 +1871,12 @@ struct Admitted(Placed);
 impl Admitted {
     /// The completed result retaining `(v × 10^T, T)`.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn retain_funded<E>(
+    fn retain_with_traversal<E>(
         self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<DecimalResult, crate::OperationError<E>> {
         let Placed { target, value } = self.0;
-        value.retain_funded(&target, funding)
+        value.retain_with_traversal(&target, traversal)
     }
 }
 
@@ -1852,21 +1884,21 @@ impl Admitted {
 /// membership and legacy placement. A reduced positive denominator containing
 /// any prime other than two/five cannot be represented on a decimal grid.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
-fn exact_coefficient_funded<E>(
+fn exact_coefficient_with_traversal<E>(
     value: &Rational,
     max_scale: u32,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Option<Coefficient>, crate::OperationError<E>> {
-    let mut remaining = funding.copy_integer(value.denominator())?;
+    let mut remaining = traversal.copy_integer(value.denominator())?;
     let mut counts = [0_u64; 2];
     for (count, prime) in counts.iter_mut().zip([2_i64, 5]) {
-        funding.poll()?;
+        traversal.poll()?;
         let prime = Integer::from(prime);
         let divisor = NonZeroInteger::from_proven_nonzero(&prime);
         loop {
-            funding.poll()?;
-            let (quotient, remainder) = funding.divide_floor(&remaining, divisor)?;
-            funding.poll()?;
+            traversal.poll()?;
+            let (quotient, remainder) = traversal.divide_floor(&remaining, divisor)?;
+            traversal.poll()?;
             if !remainder.is_zero() {
                 break;
             }
@@ -1878,10 +1910,13 @@ fn exact_coefficient_funded<E>(
                 })?;
         }
     }
-    if remaining.compare_funded(&Integer::one(), funding)?.is_ne() {
+    if remaining
+        .compare_with_traversal(&Integer::one(), traversal)?
+        .is_ne()
+    {
         return Ok(None);
     }
-    funding.poll()?;
+    traversal.poll()?;
     let scale = counts[0].max(counts[1]);
     let Ok(scale) = u32::try_from(scale) else {
         return Ok(None);
@@ -1891,10 +1926,10 @@ fn exact_coefficient_funded<E>(
     }
     // n/d = n * 2^(k-a) * 5^(k-b) * 10^-k. This avoids an
     // independently materialized 10^k and a general division by d.
-    let two = funding.power(&Integer::from(2_i64), u64::from(scale) - counts[0])?;
-    let five = funding.power(&Integer::from(5_i64), u64::from(scale) - counts[1])?;
-    let factor = funding.multiply(&two, &five)?;
-    let coefficient = funding.multiply(value.numerator(), &factor)?;
+    let two = traversal.power(&Integer::from(2_i64), u64::from(scale) - counts[0])?;
+    let five = traversal.power(&Integer::from(5_i64), u64::from(scale) - counts[1])?;
+    let factor = traversal.multiply(&two, &five)?;
+    let coefficient = traversal.multiply(value.numerator(), &factor)?;
     Ok(Some(Coefficient {
         coefficient,
         scale,
@@ -1923,58 +1958,59 @@ impl Coefficient {
     /// `c × 10^k` exists.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn check_membership_funded<E>(
+    fn check_membership_with_traversal<E>(
         &self,
         target: &DecimalType,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Result<(), Refusal>, crate::OperationError<E>> {
         // Normalizing trailing zeros and lifting back to this fixed scale
         // restores the original coefficient. A scale interval can instead
         // admit a shorter representation, so it still needs normalization.
-        funding.poll()?;
+        traversal.poll()?;
         if self.scale == target.max_scale && target.min_scale == target.max_scale {
-            return if fixed_range(&self.coefficient, target.lower(), target.upper(), funding)? {
+            return if fixed_range(&self.coefficient, target.lower(), target.upper(), traversal)? {
                 Ok(Ok(()))
             } else {
-                Ok(Err(target.out_of_domain_funded(funding)?))
+                Ok(Err(target.out_of_domain_with_traversal(traversal)?))
             };
         }
-        let coefficient = funding.copy_integer(&self.coefficient)?;
-        let value = Decimal::from_representation_funded(
+        let coefficient = traversal.copy_integer(&self.coefficient)?;
+        let value = Decimal::from_representation_with_traversal(
             DecimalRepresentation::new(coefficient, self.scale),
-            funding,
+            traversal,
         )?;
-        if target.contains_funded(&value, funding)? {
+        if target.contains_with_traversal(&value, traversal)? {
             Ok(Ok(()))
         } else {
-            Ok(Err(target.out_of_domain_funded(funding)?))
+            Ok(Err(target.out_of_domain_with_traversal(traversal)?))
         }
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn retain_funded<E>(
+    fn retain_with_traversal<E>(
         self,
         target: &DecimalType,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<DecimalResult, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         let representation = if self.scale == target.max_scale {
-            self.unshifted_representation(funding)?
+            self.unshifted_representation(traversal)?
         } else {
-            let coefficient = expand_one_funded((&self.coefficient, self.lift(target)), funding)?;
+            let coefficient =
+                expand_one_with_traversal((&self.coefficient, self.lift(target)), traversal)?;
             DecimalRepresentation::new(coefficient, target.max_scale)
         };
         Ok(DecimalResult {
-            value: Decimal::from_representation_funded(representation, funding)?,
+            value: Decimal::from_representation_with_traversal(representation, traversal)?,
             loss: self.loss,
         })
     }
 
     fn unshifted_representation<E>(
         &self,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<DecimalRepresentation, crate::OperationError<E>> {
-        let coefficient = expand_one_funded((&self.coefficient, 0), funding)?;
+        let coefficient = expand_one_with_traversal((&self.coefficient, 0), traversal)?;
         Ok(DecimalRepresentation::new(coefficient, self.scale))
     }
 }
@@ -2002,18 +2038,18 @@ impl Intermediate {
     /// The loss record's exact value, keeping the working-scale power of ten
     /// factored.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn exact_loss_value_funded<E>(
+    fn exact_loss_value_with_traversal<E>(
         &self,
         target_scale: u32,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<ExactLossValue, crate::OperationError<E>> {
         match self {
             Self::Scaled { value, scale } => {
-                let value = Rational::from_integer(funding.copy_integer(value)?);
-                ExactLossValue::scaled_funded(&value, *scale, funding)
+                let value = Rational::from_integer(traversal.copy_integer(value)?);
+                ExactLossValue::scaled_with_traversal(&value, *scale, traversal)
             }
             Self::Quotient(value) => {
-                ExactLossValue::scaled_funded(value, u64::from(target_scale), funding)
+                ExactLossValue::scaled_with_traversal(value, u64::from(target_scale), traversal)
             }
         }
     }
@@ -2037,62 +2073,67 @@ enum TargetUnits {
 /// `(-1/10, 1/10)`; `sign(v) / 10` lies in the same interval on the same side
 /// of zero, and every rounding mode rounds both to the same integer.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn in_target_units_funded<E>(
+fn in_target_units_with_traversal<E>(
     intermediate: &Intermediate,
     target_scale: u32,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<TargetUnits, crate::OperationError<E>> {
-    funding.poll()?;
+    traversal.poll()?;
     let (value, scale) = match intermediate {
         Intermediate::Quotient(quotient) if quotient.is_integer() => {
             return Ok(TargetUnits::Exact {
-                coefficient: funding.copy_integer(quotient.numerator())?,
+                coefficient: traversal.copy_integer(quotient.numerator())?,
                 scale: target_scale,
             })
         }
         Intermediate::Quotient(quotient) => {
-            return Ok(TargetUnits::RoundingStep(funding.copy_rational(quotient)?))
+            return Ok(TargetUnits::RoundingStep(
+                traversal.copy_rational(quotient)?,
+            ))
         }
         Intermediate::Scaled { value, scale } => (value, *scale),
     };
     let excess = match u32::try_from(scale) {
         Ok(scale) if scale <= target_scale => {
             return Ok(TargetUnits::Exact {
-                coefficient: funding.copy_integer(value)?,
+                coefficient: traversal.copy_integer(value)?,
                 scale,
             })
         }
         _ => scale - u64::from(target_scale),
     };
-    reduce_scale_funded(value, excess, target_scale, funding)
+    reduce_scale_with_traversal(value, excess, target_scale, traversal)
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn reduce_scale_funded<E>(
+fn reduce_scale_with_traversal<E>(
     value: &Integer,
     excess: u64,
     target_scale: u32,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<TargetUnits, crate::OperationError<E>> {
-    funding.poll()?;
+    traversal.poll()?;
     if value.is_zero() {
         return Ok(TargetUnits::Exact {
             coefficient: Integer::zero(),
             scale: target_scale,
         });
     }
-    if excess > value.decimal_digits_funded(funding)? {
+    if excess > value.decimal_digits_with_traversal(traversal)? {
         let sign = if value.is_negative() { -1_i64 } else { 1 };
-        let proxy =
-            Rational::normalize_funded(&Integer::from(sign), &Integer::from(10_i64), funding)?
-                .expect("ten is nonzero");
+        let proxy = Rational::normalize_with_traversal(
+            &Integer::from(sign),
+            &Integer::from(10_i64),
+            traversal,
+        )?
+        .expect("ten is nonzero");
         return Ok(TargetUnits::RoundingStep(proxy));
     }
-    let power = funding.power(&Integer::from(10_i64), excess)?;
+    let power = traversal.power(&Integer::from(10_i64), excess)?;
     let divisor = NonZeroInteger::from_proven_nonzero(&power);
-    let (quotient, remainder) =
-        crate::division::DivisionProfile::Truncating.apply_funded(value, divisor, funding)?;
-    funding.poll()?;
+    let (quotient, remainder) = crate::division::DivisionProfile::Truncating
+        .apply_with_traversal(value, divisor, traversal)?;
+    traversal.poll()?;
     if remainder.is_zero() {
         Ok(TargetUnits::Exact {
             coefficient: quotient,
@@ -2100,38 +2141,46 @@ fn reduce_scale_funded<E>(
         })
     } else {
         Ok(TargetUnits::RoundingStep(
-            Rational::normalize_funded(value, &power, funding)?.expect("a power of ten is nonzero"),
+            Rational::normalize_with_traversal(value, &power, traversal)?
+                .expect("a power of ten is nonzero"),
         ))
     }
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-33")]
-fn expand_one_funded<E>(
+fn expand_one_with_traversal<E>(
     (coefficient, shift): Shifted<'_>,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Integer, crate::OperationError<E>> {
-    funding.poll()?;
+    traversal.poll()?;
     if shift == 0 || coefficient.is_zero() {
-        funding.copy_integer(coefficient)
+        traversal.copy_integer(coefficient)
     } else {
-        let power = funding.power(&Integer::from(10_i64), shift)?;
-        funding.multiply(coefficient, &power)
+        let power = traversal.power(&Integer::from(10_i64), shift)?;
+        traversal.multiply(coefficient, &power)
     }
 }
 
 /// `bits(10^k)`, derived without allocating the power of ten.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn power_of_ten_bits(shift: u64) -> Integer {
-    crate::value_funding::permitting(|funding| power_of_ten_bits_funded(shift, funding))
+    crate::value_traversal::permitting(|traversal| {
+        power_of_ten_bits_with_traversal(shift, traversal)
+    })
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn power_of_ten_bits_funded<E>(
+fn power_of_ten_bits_with_traversal<E>(
     shift: u64,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Integer, crate::OperationError<E>> {
-    let shift = funding.integer_units(shift)?;
-    Integer::power_product_bits_funded(&Integer::one(), &Integer::from(10_i64), &shift, funding)
+    let shift = traversal.integer_units(shift)?;
+    Integer::power_product_bits_with_traversal(
+        &Integer::one(),
+        &Integer::from(10_i64),
+        &shift,
+        traversal,
+    )
 }
 
 /// `sbits(c,k)` from `bounded execution`: `bits(c)` when `k = 0` and
@@ -2139,22 +2188,24 @@ fn power_of_ten_bits_funded<E>(
 /// shifted-coefficient `integer_bits` amount routes through this function.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn sbits(coefficient: &Integer, shift: u64) -> Integer {
-    crate::value_funding::permitting(|funding| sbits_funded(coefficient, shift, funding))
+    crate::value_traversal::permitting(|traversal| {
+        sbits_with_traversal(coefficient, shift, traversal)
+    })
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub(crate) fn sbits_funded<E>(
+pub(crate) fn sbits_with_traversal<E>(
     coefficient: &Integer,
     shift: u64,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Integer, crate::OperationError<E>> {
-    funding.poll()?;
-    let bits = funding.integer_units(coefficient.magnitude_bits())?;
+    traversal.poll()?;
+    let bits = traversal.integer_units(coefficient.magnitude_bits())?;
     if shift == 0 {
         Ok(bits)
     } else {
-        let power = power_of_ten_bits_funded(shift, funding)?;
-        funding.add(&bits, &power)
+        let power = power_of_ten_bits_with_traversal(shift, traversal)?;
+        traversal.add(&bits, &power)
     }
 }
 
@@ -2162,19 +2213,21 @@ pub(crate) fn sbits_funded<E>(
 /// shifted-coefficient `decimal_digits` amount routes through this function.
 #[implements("FR-418-AC-9")]
 pub(crate) fn sdigits(coefficient: &Integer, shift: u64) -> Integer {
-    crate::value_funding::permitting(|funding| sdigits_funded(coefficient, shift, funding))
+    crate::value_traversal::permitting(|traversal| {
+        sdigits_with_traversal(coefficient, shift, traversal)
+    })
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-pub(crate) fn sdigits_funded<E>(
+pub(crate) fn sdigits_with_traversal<E>(
     coefficient: &Integer,
     shift: u64,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Integer, crate::OperationError<E>> {
-    let digits = coefficient.decimal_digits_funded(funding)?;
-    let digits = funding.integer_units(digits)?;
-    let shift = funding.integer_units(shift)?;
-    funding.add(&digits, &shift)
+    let digits = coefficient.decimal_digits_with_traversal(traversal)?;
+    let digits = traversal.integer_units(digits)?;
+    let shift = traversal.integer_units(shift)?;
+    traversal.add(&digits, &shift)
 }
 
 /// `digits(c × 10^shift)` of a membership comparison, which zero keeps at one.
@@ -2187,15 +2240,15 @@ fn shifted_digits(value: &Integer, shift: u64) -> u64 {
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn round_funded<E>(
+fn round_with_traversal<E>(
     value: &Rational,
     mode: RoundingMode,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Option<Integer>, crate::OperationError<E>> {
     let divisor = NonZeroInteger::from_proven_nonzero(value.denominator());
-    let (floor, remainder) = funding.divide_floor(value.numerator(), divisor)?;
-    let ceiling = funding.add(&floor, &Integer::one())?;
-    funding.poll()?;
+    let (floor, remainder) = traversal.divide_floor(value.numerator(), divisor)?;
+    let ceiling = traversal.add(&floor, &Integer::one())?;
+    traversal.poll()?;
     let negative = value.numerator().is_negative();
     match mode {
         RoundingMode::Exact => Ok(None),
@@ -2203,13 +2256,13 @@ fn round_funded<E>(
         RoundingMode::TowardPositive => Ok(Some(ceiling)),
         RoundingMode::TowardNegative => Ok(Some(floor)),
         RoundingMode::NearestEven | RoundingMode::NearestAway => {
-            let twice = funding.add(&remainder, &remainder)?;
-            let order = twice.compare_funded(value.denominator(), funding)?;
+            let twice = traversal.add(&remainder, &remainder)?;
+            let order = twice.compare_with_traversal(value.denominator(), traversal)?;
             let down = match order {
                 Ordering::Less => true,
                 Ordering::Greater => false,
                 Ordering::Equal => {
-                    funding.poll()?;
+                    traversal.poll()?;
                     if mode == RoundingMode::NearestEven {
                         floor.is_even()
                     } else {
@@ -2262,7 +2315,7 @@ impl core::hash::Hash for DecimalType {
 impl Decimal {
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| funding.copy_decimal(self))
+        crate::value_traversal::permitting(|traversal| traversal.copy_decimal(self))
     }
 }
 

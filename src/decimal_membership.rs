@@ -7,7 +7,7 @@
 //! Copy, division and comparison each poll the original handle before every
 //! limb step. Allocator calls themselves have no elapsed-time bound.
 
-use crate::value_funding::Funding;
+use crate::value_traversal::Traversal;
 use crate::{IdentityCopyError, OperationError};
 use core::alloc::Layout;
 use core::cmp::Ordering;
@@ -52,11 +52,9 @@ impl DecimalType {
         &self,
         value: &Decimal,
         bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
     ) -> Result<bool, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
-                bounds.poll()?;
+        crate::value_traversal::scalar(bounds, |context| {
+            crate::operation_result::split((|| {
                 let authored = value.representation().coefficient();
                 let normalized = value.normalized();
                 for coefficient in [
@@ -71,7 +69,7 @@ impl DecimalType {
                     crate::LimitKind::ScaleExpansion,
                     u64::from(self.min_scale().saturating_sub(normalized.scale())),
                 )?;
-                Ok(self.contains_funded(value, context)?)
+                Ok(self.contains_with_traversal(value, context)?)
             })())
         })
     }
@@ -175,13 +173,13 @@ impl<O: Observation> Control for Legacy<'_, O> {
 }
 
 struct Funded<'a, 'p, E> {
-    funding: &'a mut Funding<'p, E>,
+    traversal: &'a mut Traversal<'p, E>,
     lease: Option<crate::StorageLease>,
 }
 impl<'a, 'p, E> Funded<'a, 'p, E> {
-    fn new(funding: &'a mut Funding<'p, E>) -> Self {
+    fn new(traversal: &'a mut Traversal<'p, E>) -> Self {
         Self {
-            funding,
+            traversal,
             lease: None,
         }
     }
@@ -189,17 +187,17 @@ impl<'a, 'p, E> Funded<'a, 'p, E> {
 impl<E> Control for Funded<'_, '_, E> {
     type Error = OperationError<E>;
     fn work(&mut self) -> Result<(), Self::Error> {
-        self.funding.poll()
+        self.traversal.poll()
     }
     fn before_reserve(&mut self, bytes: usize) -> Result<(), Self::Error> {
-        let lease = self.funding.workspace(bytes, 1)?;
-        self.funding.block(bytes)?;
+        let lease = self.traversal.workspace(bytes, 1)?;
+        self.traversal.block(bytes)?;
         self.lease = lease;
         Ok(())
     }
     #[implements("FR-418-AC-2")]
     fn initialize_integer(&mut self, limbs: usize) -> Result<(), Self::Error> {
-        self.funding.initialize_integer(0, limbs)
+        self.traversal.initialize_integer(0, limbs)
     }
     fn error(&self, failure: DecimalMembershipFailure) -> Self::Error {
         match failure {
@@ -215,7 +213,7 @@ impl<E> Control for Funded<'_, '_, E> {
                 }
             }
             DecimalMembershipFailure::Cancelled(_) => {
-                unreachable!("funded control returns the original caller cancellation")
+                unreachable!("builder control returns the original caller cancellation")
             }
         }
     }
@@ -292,44 +290,44 @@ fn contains_parts_controlled<A: Allocator, C: Control>(
 
 impl DecimalType {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
-    pub(crate) fn contains_parts_funded<E>(
+    pub(crate) fn contains_parts_with_traversal<E>(
         &self,
         coefficient: &Integer,
         normalized_scale: u32,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<bool, OperationError<E>> {
         contains_parts_controlled(
             self,
             coefficient,
             normalized_scale,
             Global,
-            Funded::new(funding),
+            Funded::new(traversal),
         )
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-7")]
-    pub(crate) fn contains_funded<E>(
+    pub(crate) fn contains_with_traversal<E>(
         &self,
         value: &Decimal,
-        funding: &mut Funding<'_, E>,
+        traversal: &mut Traversal<'_, E>,
     ) -> Result<bool, OperationError<E>> {
-        contains_controlled(self, value, Global, Funded::new(funding))
+        contains_controlled(self, value, Global, Funded::new(traversal))
     }
 }
 
 #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-4")]
-pub(crate) fn compare_shifted_funded<E>(
+pub(crate) fn compare_shifted_with_traversal<E>(
     coefficient: &Integer,
     shift: u64,
     endpoint: &Integer,
-    funding: &mut Funding<'_, E>,
+    traversal: &mut Traversal<'_, E>,
 ) -> Result<Ordering, OperationError<E>> {
-    funding.poll()?;
+    traversal.poll()?;
     let magnitude_bits = coefficient.magnitude_bits().max(endpoint.magnitude_bits());
     Comparison {
         scratch: Vec::new_in(Global),
         magnitude_bits,
-        control: Funded::new(funding),
+        control: Funded::new(traversal),
     }
     .compare(coefficient, shift, endpoint)
 }

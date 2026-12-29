@@ -224,9 +224,9 @@ fn poll_gap_on_new_routes_at_explicit_fixture_limits() {
 #[test]
 #[trace("TC-969", "FR-421-AC-1", "FR-421-AC-2")]
 fn cancellation_inside_limb_copy_add_gcd_and_sort() {
-    use crate::integer::reserved::phase_probe::{self, Phase};
+    use crate::integer::limbs::phase_probe::{self, Phase};
     use crate::reservation::BoundedReservation;
-    use crate::value_funding::Funding;
+    use crate::value_traversal::Traversal;
     use core::convert::Infallible;
     let large: Integer = "12345678901234567891".repeat(400).parse().unwrap();
     let other: Integer = "98765432109876543213".repeat(400).parse().unwrap();
@@ -240,10 +240,10 @@ fn cancellation_inside_limb_copy_add_gcd_and_sort() {
                 Phase::Add => large.add_limbs(&other, Some(&cancel)),
                 Phase::Gcd => large.gcd_limbs(&other, Some(&cancel)),
             };
-            assert_eq!(result, Err(crate::IntegerReserveError::Cancelled(cause)));
+            assert_eq!(result, Err(crate::IntegerError::Cancelled(cause)));
         }
         let cancel = Cancel::new();
-        let mut context = Funding::<Infallible>::new();
+        let mut context = Traversal::<Infallible>::new();
         context.observe(cancel.clone());
         context.storage(&owner);
         let mut compares = 0;
@@ -293,7 +293,7 @@ fn cancellation_during_duplicate_bag_bytes_copy_releases_storage() {
 #[trace("FR-418-AC-12", "FR-418-AC-16", "FR-421-AC-1")]
 fn normalization_workspace_exact_fit_one_over_and_internal_cancel() {
     use crate::native_text::NormalizeFailure;
-    use crate::value_funding::Funding;
+    use crate::value_traversal::Traversal;
     use crate::{NormalizationForm, NormalizeRefusal, OperationError, PhysicalStop};
     use core::convert::Infallible;
     use std::sync::atomic::AtomicU64;
@@ -305,12 +305,13 @@ fn normalization_workspace_exact_fit_one_over_and_internal_cancel() {
     let cancel = Cancel::observing(move || {
         max_observed.fetch_max(observed.live(), Ordering::Relaxed);
     });
-    let mut context = Funding::<Infallible>::new();
+    let mut context = Traversal::<Infallible>::new();
     context.storage(&owner);
     context.observe(cancel);
-    let output = crate::native_text::normalize_funded(NormalizationForm::Nfd, &input, &mut context)
-        .ok()
-        .unwrap();
+    let output =
+        crate::native_text::normalize_with_traversal(NormalizationForm::Nfd, &input, &mut context)
+            .ok()
+            .unwrap();
     assert_eq!(output.len(), 257);
     drop(output);
     let peak = max.load(Ordering::Relaxed);
@@ -319,16 +320,17 @@ fn normalization_workspace_exact_fit_one_over_and_internal_cancel() {
     let exact = StorageBudget::new(StorageClass::Workspace, peak);
     context.storage(&exact);
     context.observe(Cancel::new());
-    let output = crate::native_text::normalize_funded(NormalizationForm::Nfd, &input, &mut context)
-        .ok()
-        .unwrap();
+    let output =
+        crate::native_text::normalize_with_traversal(NormalizationForm::Nfd, &input, &mut context)
+            .ok()
+            .unwrap();
     drop(output);
     assert_eq!(exact.live(), 0);
     let over = StorageBudget::new(StorageClass::Workspace, peak - 1);
     context.storage(&over);
     assert!(matches!(
-        crate::native_text::normalize_funded(NormalizationForm::Nfd, &input, &mut context),
-        Err(NormalizeFailure::Funding(OperationError::Storage(
+        crate::native_text::normalize_with_traversal(NormalizationForm::Nfd, &input, &mut context),
+        Err(NormalizeFailure::Access(OperationError::Storage(
             PhysicalStop::WorkspaceLimit { .. }
         )))
     ));
@@ -338,8 +340,8 @@ fn normalization_workspace_exact_fit_one_over_and_internal_cancel() {
     context.storage(&owner);
     context.observe(bounds.cancel().clone());
     assert!(matches!(
-        crate::native_text::normalize_funded(NormalizationForm::Nfd, &input, &mut context),
-        Err(NormalizeFailure::Funding(OperationError::Cancelled(
+        crate::native_text::normalize_with_traversal(NormalizationForm::Nfd, &input, &mut context),
+        Err(NormalizeFailure::Access(OperationError::Cancelled(
             CancelCause::Deadline
         )))
     ));
@@ -348,8 +350,8 @@ fn normalization_workspace_exact_fit_one_over_and_internal_cancel() {
     context.observe(Cancel::new());
     context.native = |_| false;
     assert!(matches!(
-        crate::native_text::normalize_funded(NormalizationForm::Nfd, &input, &mut context),
-        Err(NormalizeFailure::Funding(OperationError::Allocation { .. }))
+        crate::native_text::normalize_with_traversal(NormalizationForm::Nfd, &input, &mut context),
+        Err(NormalizeFailure::Access(OperationError::Allocation { .. }))
     ));
     assert_eq!(owner.live(), 0);
 
@@ -372,7 +374,7 @@ fn cancellation_inside_the_byte_loop_stops_compare_bytes() {
     let right = left.clone();
     let (bounds, _slot) = cancelling(16, CancelCause::Deadline);
     assert_eq!(
-        filament_exact::compare_bytes(&left, &right, &bounds, &storage()),
+        filament_exact::compare_bytes(&left, &right, &bounds),
         Err(Stop::Cancelled {
             cause: CancelCause::Deadline
         })

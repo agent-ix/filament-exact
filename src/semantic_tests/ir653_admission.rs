@@ -123,7 +123,6 @@ fn huge_decimal_target_denies_retain_before_power_allocation() {
             DecimalOperation::Multiply(&left, &right),
             &target,
             &mut meter,
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
         )
     });
     let Outcome::Stopped(stop) = outcome else {

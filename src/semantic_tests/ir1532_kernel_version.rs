@@ -98,11 +98,7 @@ mod golden {
         let ty =
             NativeDecimalType::new(-1000, 1000, 0, max_scale, RoundingMode::NearestEven).unwrap();
         case(name, limits(u64::MAX), |m| {
-            evaluate_native_decimal(
-                ty.admit(operation).unwrap(),
-                m,
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-            )
+            evaluate_native_decimal(ty.admit(operation).unwrap(), m)
         })
     }
 
@@ -195,18 +191,7 @@ mod golden {
             grid.push(case(
                 &format!("compare.{operator:?}"),
                 limits(u64::MAX),
-                |m| {
-                    compare_quantity(
-                        operator,
-                        &half,
-                        &third,
-                        m,
-                        &filament_exact::StorageBudget::new(
-                            filament_exact::StorageClass::Workspace,
-                            1 << 30,
-                        ),
-                    )
-                },
+                |m| compare_quantity(operator, &half, &third, m),
             ));
         }
         grid.push(case("quantity.unit-mismatch", limits(u64::MAX), |m| {
@@ -215,10 +200,6 @@ mod golden {
                 &half,
                 &Quantity::new(ratio(1, 3), unit("s")),
                 m,
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30,
-                ),
             )
         }));
         grid.push(case("ordering.integers", limits(u64::MAX), |m| {
@@ -237,28 +218,12 @@ mod golden {
             Decimal::new(n(25), 1),
         );
         grid.push(case("decimal.multiply", limits(u64::MAX), |m| {
-            evaluate_decimal(
-                DecimalOperation::Multiply(&x, &y),
-                &decimal_type,
-                m,
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30,
-                ),
-            )
+            evaluate_decimal(DecimalOperation::Multiply(&x, &y), &decimal_type, m)
         }));
         let to_integer =
             DecimalType::new(n(-1000), n(1000), 0, 0, RoundingMode::NearestEven).unwrap();
         grid.push(case("decimal.round-at-tie", limits(u64::MAX), |m| {
-            evaluate_decimal(
-                DecimalOperation::Round(&tie),
-                &to_integer,
-                m,
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30,
-                ),
-            )
+            evaluate_decimal(DecimalOperation::Round(&tie), &to_integer, m)
         }));
 
         grid.push(native_integer_case(
@@ -309,15 +274,7 @@ mod golden {
 
         grid.push(case("ieee.add.inexact-overflow", limits(u64::MAX), |m| {
             let max = IeeeValue::binary32(0x7f7f_ffff);
-            evaluate_ieee(
-                IeeeOperation::Add(max, max),
-                RoundingMode::NearestEven,
-                m,
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30,
-                ),
-            )
+            evaluate_ieee(IeeeOperation::Add(max, max), RoundingMode::NearestEven, m)
         }));
         grid.push(case("ieee.add.tie-to-even", limits(u64::MAX), |m| {
             // 1.0 + 2^-24 lies exactly between two binary32 values.
@@ -327,10 +284,6 @@ mod golden {
                 IeeeOperation::Add(one, half_ulp),
                 RoundingMode::NearestEven,
                 m,
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30,
-                ),
             )
         }));
 

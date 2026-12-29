@@ -174,21 +174,14 @@ fn native_on(t: Ty, op: Op, meter: &mut Bounds) -> Result<Res, NativeDecimalCapa
     }
     let admitted = native.admit(native_op(op).unwrap())?;
     Ok(Res::Arith(read_out(evaluate_native_decimal(
-        admitted,
-        meter,
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+        admitted, meter,
     ))))
 }
 
 fn owner_on(t: Ty, op: Op, meter: &mut Bounds) -> Res {
     let target = owner_ty(t);
     let arith = |operation: DecimalOperation<'_>, meter: &mut Bounds| {
-        Res::Arith(evaluate_decimal(
-            operation,
-            &target,
-            meter,
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
-        ))
+        Res::Arith(evaluate_decimal(operation, &target, meter))
     };
     match op {
         Op::Add(a, b) => arith(DecimalOperation::Add(&owner_d(a), &owner_d(b)), meter),
@@ -431,13 +424,9 @@ fn loss_of(t: Ty, op: Op) -> (i128, i128, u64, u64, (i128, u32), M) {
     let native = native_ty(t);
     let admitted = native.admit(native_op(op).unwrap()).unwrap();
     let mut meter = Bounds::new(limits_of(u64::MAX), filament_exact::Cancel::new());
-    let result = evaluate_native_decimal(
-        admitted,
-        &mut meter,
-        &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
-    )
-    .completed()
-    .unwrap();
+    let result = evaluate_native_decimal(admitted, &mut meter)
+        .completed()
+        .unwrap();
     let loss = result.loss().expect("a rounding step");
     (
         loss.numerator(),
@@ -627,7 +616,6 @@ fn pow10(exponent: u64) -> Integer {
             },
             filament_exact::Cancel::new(),
         ),
-        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
     )
     .unwrap()
 }

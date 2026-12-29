@@ -76,8 +76,8 @@ pub fn order_numbers(
     operands: OrderedOperands<'_>,
     bounds: &Bounds,
 ) -> Outcome<bool> {
-    crate::value_funding::scalar(bounds, |funding| {
-        crate::scalar_funding::finish(order(operator, operands, bounds, funding))
+    crate::value_traversal::scalar(bounds, |traversal| {
+        crate::operation_result::finish(order(operator, operands, bounds, traversal))
     })
 }
 
@@ -86,35 +86,35 @@ fn order<E>(
     operator: OrderingOperator,
     operands: OrderedOperands<'_>,
     bounds: &Bounds,
-    funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<bool, crate::scalar_funding::Failure<E>> {
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
+) -> Result<bool, crate::operation_result::Failure<E>> {
     let occurrences = LimitKind::ValueOccurrences;
     let ordering = match operands {
         OrderedOperands::Integers(left, right) => {
             let bits = left.magnitude_bits().max(right.magnitude_bits());
-            Bounds::admit_funded(
+            Bounds::admit_with_traversal(
                 bounds,
                 SizeChecks::new()
                     .size(LimitKind::IntegerBits, bits)
                     .size(occurrences, 1),
-                funding,
+                traversal,
             )?;
-            left.compare_funded(right, funding)?
+            left.compare_with_traversal(right, traversal)?
         }
         OrderedOperands::Rationals(left, right) => {
             let bits = left.max_part_bits().max(right.max_part_bits());
-            Bounds::admit_funded(
+            Bounds::admit_with_traversal(
                 bounds,
                 SizeChecks::new()
                     .size(LimitKind::IntegerBits, bits)
                     .size(occurrences, 1),
-                funding,
+                traversal,
             )?;
-            left.compare_funded(right, funding)?
+            left.compare_with_traversal(right, traversal)?
         }
         OrderedOperands::Decimals(left, right) => {
-            admit_decimal_order(left, right, bounds, funding)?;
-            left.compare_funded(right, funding)?
+            admit_decimal_order(left, right, bounds, traversal)?;
+            left.compare_with_traversal(right, traversal)?
         }
     };
     Ok(operator.holds(ordering))
@@ -125,9 +125,9 @@ pub(crate) fn admit_decimal_order<E>(
     left: &Decimal,
     right: &Decimal,
     bounds: &Bounds,
-    funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<(), crate::scalar_funding::Failure<E>> {
-    funding.observe(bounds.cancel().clone());
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
+) -> Result<(), crate::operation_result::Failure<E>> {
+    traversal.observe(bounds.cancel().clone());
     let occurrences = LimitKind::ValueOccurrences;
     let (left_repr, right_repr) = (left.representation(), right.representation());
     let (left_coefficient, right_coefficient) = (left_repr.coefficient(), right_repr.coefficient());
@@ -137,7 +137,7 @@ pub(crate) fn admit_decimal_order<E>(
             .magnitude_bits()
             .max(right_coefficient.magnitude_bits()),
     )?;
-    Bounds::admit_funded(
+    Bounds::admit_with_traversal(
         bounds,
         SizeChecks::new()
             .size(
@@ -149,11 +149,11 @@ pub(crate) fn admit_decimal_order<E>(
             .size(
                 LimitKind::DecimalDigits,
                 left_coefficient
-                    .decimal_digits_funded(funding)?
-                    .max(right_coefficient.decimal_digits_funded(funding)?),
+                    .decimal_digits_with_traversal(traversal)?
+                    .max(right_coefficient.decimal_digits_with_traversal(traversal)?),
             )
             .size(occurrences, 1),
-        funding,
+        traversal,
     )?;
     let (left_scale, right_scale) = (u64::from(left_repr.scale()), u64::from(right_repr.scale()));
     let aligned = left_scale.max(right_scale);
@@ -167,21 +167,21 @@ pub(crate) fn admit_decimal_order<E>(
 
 /// `bits(n)` as a newly initialized exact amount.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn bits_funded<E>(
+fn bits_with_traversal<E>(
     value: &Integer,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Integer, crate::OperationError<E>> {
-    funding.integer_units(value.magnitude_bits())
+    traversal.integer_units(value.magnitude_bits())
 }
 
 /// Move the larger sizing amount, retaining the native max tie choice.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn max_size_funded<E>(
+fn max_size_with_traversal<E>(
     left: Integer,
     right: Integer,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Integer, crate::OperationError<E>> {
-    Ok(if left.compare_funded(&right, funding)?.is_gt() {
+    Ok(if left.compare_with_traversal(&right, traversal)?.is_gt() {
         left
     } else {
         right
@@ -190,26 +190,26 @@ fn max_size_funded<E>(
 
 /// The shared native `max(bits(a)+bits(d), bits(c)+bits(b))` owner.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-pub(crate) fn rational_ordering_bits_funded<E>(
+pub(crate) fn rational_ordering_bits_with_traversal<E>(
     left: &Rational,
     right: &Rational,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Integer, crate::OperationError<E>> {
-    let first = cross_bits_funded(left, right, funding)?;
-    let second = cross_bits_funded(right, left, funding)?;
-    max_size_funded(first, second, funding)
+    let first = cross_bits_with_traversal(left, right, traversal)?;
+    let second = cross_bits_with_traversal(right, left, traversal)?;
+    max_size_with_traversal(first, second, traversal)
 }
 
 /// `bits(a)+bits(d)` for `a/b` and `c/d`.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn cross_bits_funded<E>(
+fn cross_bits_with_traversal<E>(
     left: &Rational,
     right: &Rational,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Integer, crate::OperationError<E>> {
-    let numerator = bits_funded(left.numerator(), funding)?;
-    let denominator = bits_funded(right.denominator(), funding)?;
-    funding.add(&numerator, &denominator)
+    let numerator = bits_with_traversal(left.numerator(), traversal)?;
+    let denominator = bits_with_traversal(right.denominator(), traversal)?;
+    traversal.add(&numerator, &denominator)
 }
 
 /// The `integer_bits` amount of `rational-arithmetic.arithmetic` for `a/b`
@@ -218,42 +218,44 @@ fn cross_bits_funded<E>(
 /// `unit.rational-arithmetic` admission can reuse it, sized before the event.
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 pub(crate) fn rational_arithmetic_bits(operation: RationalArithmetic<'_>) -> Integer {
-    crate::value_funding::permitting(|funding| rational_arithmetic_bits_funded(operation, funding))
+    crate::value_traversal::permitting(|traversal| {
+        rational_arithmetic_bits_with_traversal(operation, traversal)
+    })
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
-fn rational_arithmetic_bits_funded<E>(
+fn rational_arithmetic_bits_with_traversal<E>(
     operation: RationalArithmetic<'_>,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Integer, crate::OperationError<E>> {
     let (numerator, denominator) = match operation {
         RationalArithmetic::Multiply(left, right) => {
-            let a = bits_funded(left.numerator(), funding)?;
-            let c = bits_funded(right.numerator(), funding)?;
-            let numerator = funding.add(&a, &c)?;
-            let b = bits_funded(left.denominator(), funding)?;
-            let d = bits_funded(right.denominator(), funding)?;
-            (numerator, funding.add(&b, &d)?)
+            let a = bits_with_traversal(left.numerator(), traversal)?;
+            let c = bits_with_traversal(right.numerator(), traversal)?;
+            let numerator = traversal.add(&a, &c)?;
+            let b = bits_with_traversal(left.denominator(), traversal)?;
+            let d = bits_with_traversal(right.denominator(), traversal)?;
+            (numerator, traversal.add(&b, &d)?)
         }
         RationalArithmetic::Divide(left, right) => {
-            let numerator = cross_bits_funded(left, right, funding)?;
-            let b = bits_funded(left.denominator(), funding)?;
-            let c = bits_funded(right.numerator(), funding)?;
-            (numerator, funding.add(&b, &c)?)
+            let numerator = cross_bits_with_traversal(left, right, traversal)?;
+            let b = bits_with_traversal(left.denominator(), traversal)?;
+            let c = bits_with_traversal(right.numerator(), traversal)?;
+            (numerator, traversal.add(&b, &c)?)
         }
         RationalArithmetic::Add(left, right) | RationalArithmetic::Subtract(left, right) => {
-            let cross = rational_ordering_bits_funded(left, right, funding)?;
-            let numerator = funding.add(&cross, &Integer::one())?;
-            let b = bits_funded(left.denominator(), funding)?;
-            let d = bits_funded(right.denominator(), funding)?;
-            (numerator, funding.add(&b, &d)?)
+            let cross = rational_ordering_bits_with_traversal(left, right, traversal)?;
+            let numerator = traversal.add(&cross, &Integer::one())?;
+            let b = bits_with_traversal(left.denominator(), traversal)?;
+            let d = bits_with_traversal(right.denominator(), traversal)?;
+            (numerator, traversal.add(&b, &d)?)
         }
         RationalArithmetic::Negate(operand) => (
-            bits_funded(operand.numerator(), funding)?,
-            bits_funded(operand.denominator(), funding)?,
+            bits_with_traversal(operand.numerator(), traversal)?,
+            bits_with_traversal(operand.denominator(), traversal)?,
         ),
     };
-    max_size_funded(numerator, denominator, funding)
+    max_size_with_traversal(numerator, denominator, traversal)
 }
 
 /// One `Integer` or `Int[..]` arithmetic operation.
@@ -290,9 +292,9 @@ pub(crate) fn evaluate_integer_arithmetic_with(
     bounds: &Bounds,
     multiply: impl FnOnce(i64, i64) -> i128,
 ) -> Outcome<Integer> {
-    crate::value_funding::scalar(bounds, |funding| {
-        crate::scalar_funding::finish(integer_arithmetic_with(
-            operation, bound, bounds, funding, multiply,
+    crate::value_traversal::scalar(bounds, |traversal| {
+        crate::operation_result::finish(integer_arithmetic_with(
+            operation, bound, bounds, traversal, multiply,
         ))
     })
 }
@@ -302,13 +304,13 @@ pub(crate) fn integer_arithmetic<E>(
     operation: IntegerArithmetic<'_>,
     bound: Option<&IntegerInterval>,
     bounds: &Bounds,
-    funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Integer, crate::scalar_funding::Failure<E>> {
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
+) -> Result<Integer, crate::operation_result::Failure<E>> {
     integer_arithmetic_with(
         operation,
         bound,
         bounds,
-        funding,
+        traversal,
         crate::native_integer::widened_i64_product,
     )
 }
@@ -318,9 +320,9 @@ pub(crate) fn integer_arithmetic_with<E>(
     operation: IntegerArithmetic<'_>,
     bound: Option<&IntegerInterval>,
     bounds: &Bounds,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
     multiply: impl FnOnce(i64, i64) -> i128,
-) -> Result<Integer, crate::scalar_funding::Failure<E>> {
+) -> Result<Integer, crate::operation_result::Failure<E>> {
     let bits = match operation {
         IntegerArithmetic::Add(left, right)
         | IntegerArithmetic::Subtract(left, right)
@@ -329,12 +331,12 @@ pub(crate) fn integer_arithmetic_with<E>(
         }
         IntegerArithmetic::Negate(operand) => operand.magnitude_bits(),
     };
-    Bounds::admit_funded(
+    Bounds::admit_with_traversal(
         bounds,
         SizeChecks::new()
             .size(LimitKind::IntegerBits, bits)
             .size(LimitKind::ValueOccurrences, 1),
-        funding,
+        traversal,
     )?;
     if let IntegerArithmetic::Multiply(left, right) = operation {
         if !left.is_zero() && !right.is_zero() {
@@ -346,10 +348,12 @@ pub(crate) fn integer_arithmetic_with<E>(
         }
     }
     let result = match operation {
-        IntegerArithmetic::Add(left, right) => funding.add(left, right)?,
-        IntegerArithmetic::Subtract(left, right) => funding.subtract(left, right)?,
-        IntegerArithmetic::Negate(operand) => funding.subtract(&Integer::zero(), operand)?,
-        IntegerArithmetic::Multiply(left, right) => funding.multiply_with(left, right, multiply)?,
+        IntegerArithmetic::Add(left, right) => traversal.add(left, right)?,
+        IntegerArithmetic::Subtract(left, right) => traversal.subtract(left, right)?,
+        IntegerArithmetic::Negate(operand) => traversal.subtract(&Integer::zero(), operand)?,
+        IntegerArithmetic::Multiply(left, right) => {
+            traversal.multiply_with(left, right, multiply)?
+        }
     };
     bounds.check(LimitKind::IntegerBits, result.magnitude_bits())?;
     if let Some(bound) = bound {
@@ -362,14 +366,14 @@ pub(crate) fn integer_arithmetic_with<E>(
                 (Some(value), Some(lower), Some(upper)) => {
                     crate::native_integer::i128_interval_contains(value, lower, upper)
                 }
-                _ => bound.contains_funded(&result, funding)?,
+                _ => bound.contains_with_traversal(&result, traversal)?,
             }
         } else {
-            bound.contains_funded(&result, funding)?
+            bound.contains_with_traversal(&result, traversal)?
         };
         if !inside {
-            let target = bound.copy_funded(funding)?;
-            let target = funding.boxed(target)?;
+            let target = bound.copy_with_traversal(traversal)?;
+            let target = traversal.boxed(target)?;
             return Err(Stop::Semantic(crate::SemanticStop::Refused(
                 Refusal::IntegerOutOfDomain { target },
             ))
@@ -402,8 +406,8 @@ pub fn evaluate_rational_arithmetic(
     domain: Option<&RationalDomain>,
     bounds: &Bounds,
 ) -> Outcome<Rational> {
-    crate::value_funding::scalar(bounds, |funding| {
-        crate::scalar_funding::finish(rational_arithmetic(operation, domain, bounds, funding))
+    crate::value_traversal::scalar(bounds, |traversal| {
+        crate::operation_result::finish(rational_arithmetic(operation, domain, bounds, traversal))
     })
 }
 
@@ -418,34 +422,34 @@ pub fn evaluate_rational_product_prefix(
     right: &Rational,
     bounds: &Bounds,
 ) -> Outcome<Rational> {
-    crate::value_funding::scalar(bounds, |funding| {
-        crate::scalar_funding::finish((|| {
+    crate::value_traversal::scalar(bounds, |traversal| {
+        crate::operation_result::finish((|| {
             for bits in [
                 prefix.max_part_bits(),
                 left.max_part_bits().max(right.max_part_bits()),
             ] {
-                Bounds::admit_funded(
+                Bounds::admit_with_traversal(
                     bounds,
                     SizeChecks::new()
                         .size(LimitKind::IntegerBits, bits)
                         .size(LimitKind::ValueOccurrences, 1),
-                    funding,
+                    traversal,
                 )?;
             }
-            let product = left.certificate_product_funded(right, funding)?;
+            let product = left.certificate_product_with_traversal(right, traversal)?;
             bounds.check(LimitKind::IntegerBits, product.max_part_bits())?;
             let sum = if prefix.is_zero() {
                 product
             } else if product.is_zero() {
-                funding.copy_rational(prefix)?
-            } else if prefix.equal_funded(&product, funding)? {
-                prefix.certificate_double_funded(funding)?
+                traversal.copy_rational(prefix)?
+            } else if prefix.equal_with_traversal(&product, traversal)? {
+                prefix.certificate_double_with_traversal(traversal)?
             } else {
                 rational_arithmetic(
                     RationalArithmetic::Add(prefix, &product),
                     None,
                     bounds,
-                    funding,
+                    traversal,
                 )?
             };
             bounds.check(LimitKind::IntegerBits, sum.max_part_bits())?;
@@ -465,21 +469,21 @@ pub fn verify_rational_sum_of_products(
     expected: &Rational,
     bounds: &Bounds,
 ) -> Outcome<bool> {
-    crate::value_funding::scalar(bounds, |funding| {
-        crate::scalar_funding::finish((|| {
-            Bounds::admit_funded(
+    crate::value_traversal::scalar(bounds, |traversal| {
+        crate::operation_result::finish((|| {
+            Bounds::admit_with_traversal(
                 bounds,
                 SizeChecks::new()
                     .size(LimitKind::IntegerBits, expected.max_part_bits())
                     .size(LimitKind::ValueOccurrences, 1),
-                funding,
+                traversal,
             )?;
             let mut sum: Option<Rational> = None;
             for (index, &(left, right)) in terms.iter().enumerate() {
                 if index != 0 && index % 256 == 0 {
-                    funding.poll()?;
+                    traversal.poll()?;
                 }
-                Bounds::admit_funded(
+                Bounds::admit_with_traversal(
                     bounds,
                     SizeChecks::new()
                         .size(
@@ -487,9 +491,9 @@ pub fn verify_rational_sum_of_products(
                             left.max_part_bits().max(right.max_part_bits()),
                         )
                         .size(LimitKind::ValueOccurrences, 1),
-                    funding,
+                    traversal,
                 )?;
-                let product = left.certificate_product_funded(right, funding)?;
+                let product = left.certificate_product_with_traversal(right, traversal)?;
                 bounds.check(LimitKind::IntegerBits, product.max_part_bits())?;
                 if product.is_zero() {
                     continue;
@@ -498,14 +502,14 @@ pub fn verify_rational_sum_of_products(
                     None => product,
                     Some(previous) if previous.is_zero() => product,
                     Some(previous) => {
-                        if previous.equal_funded(&product, funding)? {
-                            previous.certificate_double_funded(funding)?
+                        if previous.equal_with_traversal(&product, traversal)? {
+                            previous.certificate_double_with_traversal(traversal)?
                         } else {
                             rational_arithmetic(
                                 RationalArithmetic::Add(&previous, &product),
                                 None,
                                 bounds,
-                                funding,
+                                traversal,
                             )?
                         }
                     }
@@ -516,7 +520,7 @@ pub fn verify_rational_sum_of_products(
             }
             let equal = match sum {
                 None => expected.is_zero(),
-                Some(sum) => sum.equal_funded(expected, funding)?,
+                Some(sum) => sum.equal_with_traversal(expected, traversal)?,
             };
             Ok(equal)
         })())
@@ -528,8 +532,8 @@ fn rational_arithmetic<E>(
     operation: RationalArithmetic<'_>,
     domain: Option<&RationalDomain>,
     bounds: &Bounds,
-    funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Rational, crate::scalar_funding::Failure<E>> {
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
+) -> Result<Rational, crate::operation_result::Failure<E>> {
     let bits = match operation {
         RationalArithmetic::Add(left, right)
         | RationalArithmetic::Subtract(left, right)
@@ -539,12 +543,12 @@ fn rational_arithmetic<E>(
         }
         RationalArithmetic::Negate(operand) => operand.max_part_bits(),
     };
-    Bounds::admit_funded(
+    Bounds::admit_with_traversal(
         bounds,
         SizeChecks::new()
             .size(LimitKind::IntegerBits, bits)
             .size(LimitKind::ValueOccurrences, 1),
-        funding,
+        traversal,
     )?;
     if let RationalArithmetic::Divide(_, divisor) = operation {
         if divisor.is_zero() {
@@ -553,8 +557,8 @@ fn rational_arithmetic<E>(
             );
         }
     }
-    let (numerator, denominator) = Rational::arithmetic_parts_funded(operation, funding)?;
-    finish_rational_funded(&numerator, &denominator, domain, bounds, funding)
+    let (numerator, denominator) = Rational::arithmetic_parts_with_traversal(operation, traversal)?;
+    finish_rational_with_traversal(&numerator, &denominator, domain, bounds, traversal)
 }
 
 /// Reduce admitted machine parts under the supplied bounds and workspace; check the canonical result and declared target before publication.
@@ -565,33 +569,33 @@ pub fn finish_rational_arithmetic(
     domain: Option<&RationalDomain>,
     bounds: &Bounds,
 ) -> Outcome<Rational> {
-    crate::value_funding::scalar(bounds, |funding| {
-        crate::scalar_funding::finish(finish_rational_funded(
+    crate::value_traversal::scalar(bounds, |traversal| {
+        crate::operation_result::finish(finish_rational_with_traversal(
             &Integer::from(numerator),
             &Integer::from(denominator),
             domain,
             bounds,
-            funding,
+            traversal,
         ))
     })
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-fn finish_rational_funded<E>(
+fn finish_rational_with_traversal<E>(
     numerator: &Integer,
     denominator: &Integer,
     domain: Option<&RationalDomain>,
     bounds: &Bounds,
-    funding: &mut crate::value_funding::Funding<'_, E>,
-) -> Result<Rational, crate::scalar_funding::Failure<E>> {
-    funding.observe(bounds.cancel().clone());
-    let result = Rational::normalize_funded(numerator, denominator, funding)?
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
+) -> Result<Rational, crate::operation_result::Failure<E>> {
+    traversal.observe(bounds.cancel().clone());
+    let result = Rational::normalize_with_traversal(numerator, denominator, traversal)?
         .map_err(|_| Stop::Semantic(crate::SemanticStop::Undefined(Undefined::DivisionByZero)))?;
     bounds.check(LimitKind::IntegerBits, result.max_part_bits())?;
     if let Some(domain) = domain {
-        if !domain.contains_funded(&result, funding)? {
-            let target = domain.copy_funded(funding)?;
-            let target = funding.boxed(target)?;
+        if !domain.contains_with_traversal(&result, traversal)? {
+            let target = domain.copy_with_traversal(traversal)?;
+            let target = traversal.boxed(target)?;
             return Err(Stop::Semantic(crate::SemanticStop::Refused(
                 Refusal::RationalOutOfDomain { target },
             ))
@@ -679,7 +683,7 @@ mod tests {
     #[trace("FR-418-AC-36")]
     #[test]
     fn rational_certificate_prefix_matches_ordered_arithmetic() {
-        use crate::integer::reserved::phase_probe::{self, Phase};
+        use crate::integer::limbs::phase_probe::{self, Phase};
 
         let (left, right, product) = certificate_wide_factors();
         let zero = certificate_fraction(0, 1);
@@ -794,7 +798,7 @@ mod tests {
     #[trace("FR-418-AC-35")]
     #[test]
     fn rational_certificate_matches_signed_wide_products_and_doubles() {
-        use crate::integer::reserved::phase_probe::{self, Phase};
+        use crate::integer::limbs::phase_probe::{self, Phase};
 
         let (left, right, product) = certificate_wide_factors();
         use num_bigint::BigInt;

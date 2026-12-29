@@ -238,13 +238,13 @@ trait DecimalControl {
     }
 }
 
-struct FundedDecimal<'a, 'p, E> {
-    funding: &'a mut crate::value_funding::Funding<'p, E>,
+struct DecimalTraversal<'a, 'p, E> {
+    traversal: &'a mut crate::value_traversal::Traversal<'p, E>,
     live_chunks: Option<crate::StorageLease>,
     incoming_chunks: Option<crate::StorageLease>,
 }
-struct DecimalFundingFailure<E>(crate::OperationError<E>);
-impl<E> From<IntegerDecimalError> for DecimalFundingFailure<E> {
+struct DecimalTraversalError<E>(crate::OperationError<E>);
+impl<E> From<IntegerDecimalError> for DecimalTraversalError<E> {
     #[implements("FR-418-AC-4", "FR-418-AC-9")]
     fn from(error: IntegerDecimalError) -> Self {
         Self(match error {
@@ -264,13 +264,13 @@ impl<E> From<IntegerDecimalError> for DecimalFundingFailure<E> {
         })
     }
 }
-impl<E> DecimalControl for FundedDecimal<'_, '_, E> {
-    type Error = DecimalFundingFailure<E>;
+impl<E> DecimalControl for DecimalTraversal<'_, '_, E> {
+    type Error = DecimalTraversalError<E>;
 
     fn initialize_integer(&mut self, previous: usize, limbs: usize) -> Result<(), Self::Error> {
-        self.funding
+        self.traversal
             .initialize_integer(previous, limbs)
-            .map_err(DecimalFundingFailure)
+            .map_err(DecimalTraversalError)
     }
 
     fn initialize_payload(
@@ -278,27 +278,29 @@ impl<E> DecimalControl for FundedDecimal<'_, '_, E> {
         retention: crate::ValueRetention,
         bytes: usize,
     ) -> Result<(), Self::Error> {
-        self.funding
+        self.traversal
             .initialize_payload(retention, bytes)
-            .map_err(DecimalFundingFailure)
+            .map_err(DecimalTraversalError)
     }
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn poll(&mut self) -> Result<(), Self::Error> {
-        self.funding.poll().map_err(DecimalFundingFailure)
+        self.traversal.poll().map_err(DecimalTraversalError)
     }
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-34")]
     fn reserve(&mut self, _: usize, capacity: usize) -> Result<(), Self::Error> {
         core::alloc::Layout::array::<u8>(capacity).map_err(|_| {
-            DecimalFundingFailure(crate::IdentityCopyError::Capacity {
+            DecimalTraversalError(crate::IdentityCopyError::Capacity {
                 requested: capacity,
             })
         })?;
-        self.funding.poll().map_err(DecimalFundingFailure)?;
+        self.traversal.poll().map_err(DecimalTraversalError)?;
         self.incoming_chunks = self
-            .funding
+            .traversal
             .workspace(capacity, 1)
-            .map_err(DecimalFundingFailure)?;
-        self.funding.block(capacity).map_err(DecimalFundingFailure)
+            .map_err(DecimalTraversalError)?;
+        self.traversal
+            .block(capacity)
+            .map_err(DecimalTraversalError)
     }
 
     fn chunk_growth_completed(&mut self) {
@@ -307,7 +309,7 @@ impl<E> DecimalControl for FundedDecimal<'_, '_, E> {
     }
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     fn allocation_failure(&self, _: usize, capacity: usize) -> Self::Error {
-        DecimalFundingFailure(crate::IdentityCopyError::Allocation {
+        DecimalTraversalError(crate::IdentityCopyError::Allocation {
             requested: capacity,
         })
     }
@@ -493,9 +495,9 @@ enum IntegerRepr {
     },
 }
 
-pub(crate) mod reserved;
+pub(crate) mod limbs;
 
-pub use reserved::{IntegerParseError, IntegerReserveError};
+pub use limbs::{IntegerError, IntegerParseError};
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Integer {
@@ -554,9 +556,9 @@ impl Integer {
     pub(crate) fn try_clone_with_budget(
         &self,
         budget: &mut (impl crate::Reservation + ?Sized),
-    ) -> Result<Self, crate::IntegerReserveError> {
+    ) -> Result<Self, crate::IntegerError> {
         if budget.poll().is_err() {
-            return Err(IntegerReserveError::Denied);
+            return Err(IntegerError::Denied);
         }
         let magnitude = self.magnitude();
         let len = magnitude.as_slice().len();
@@ -564,7 +566,7 @@ impl Integer {
             .initialize_integer(0, if len == 0 { 1 } else { len })
             .is_err()
         {
-            return Err(IntegerReserveError::Denied);
+            return Err(IntegerError::Denied);
         }
         match &self.0 {
             IntegerRepr::Small64 { value, .. } => Ok(Self::small64(*value)),
@@ -582,21 +584,21 @@ impl Integer {
         sign: Sign,
         limbs: &[u32],
         budget: &mut (impl crate::Reservation + ?Sized),
-    ) -> Result<Self, crate::IntegerReserveError> {
+    ) -> Result<Self, crate::IntegerError> {
         let requested = limbs.len().checked_mul(core::mem::size_of::<u32>()).ok_or(
-            crate::IntegerReserveError::Allocation {
+            crate::IntegerError::Allocation {
                 requested: usize::MAX,
             },
         )?;
         let lease = budget
             .reserve_block(requested)
-            .map_err(|_| IntegerReserveError::Denied)?;
+            .map_err(|_| IntegerError::Denied)?;
         let mut copied = Vec::new();
         copied
             .try_reserve_exact(limbs.len())
-            .map_err(|_| crate::IntegerReserveError::Allocation { requested })?;
+            .map_err(|_| crate::IntegerError::Allocation { requested })?;
         for limb in limbs {
-            budget.poll().map_err(|_| IntegerReserveError::Denied)?;
+            budget.poll().map_err(|_| IntegerError::Denied)?;
             copied.push(*limb);
         }
         Ok(Self(IntegerRepr::LargeDigits {
@@ -615,25 +617,23 @@ impl Integer {
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
         copy: impl FnOnce(&Self) -> Result<Self, IntegerCopyError>,
-    ) -> Result<Self, crate::IntegerReserveError> {
-        budget
-            .poll()
-            .map_err(|_| crate::IntegerReserveError::Denied)?;
+    ) -> Result<Self, crate::IntegerError> {
+        budget.poll().map_err(|_| crate::IntegerError::Denied)?;
         let requested = self.copy_footprint().bytes;
         if requested == usize::MAX {
-            return Err(crate::IntegerReserveError::Allocation { requested });
+            return Err(crate::IntegerError::Allocation { requested });
         }
         budget
             .initialize_integer(0, self.magnitude().as_slice().len().max(1))
-            .map_err(|_| crate::IntegerReserveError::Denied)?;
+            .map_err(|_| crate::IntegerError::Denied)?;
         if requested > 0 {
             budget
                 .reserve(requested)
-                .map_err(|_| crate::IntegerReserveError::Denied)?;
+                .map_err(|_| crate::IntegerError::Denied)?;
         }
         copy(self).map_err(|error| match error {
             IntegerCopyError::Allocation { requested } => {
-                crate::IntegerReserveError::Allocation { requested }
+                crate::IntegerError::Allocation { requested }
             }
         })
     }
@@ -679,7 +679,7 @@ fn cached_bigint_bytes(cache: &once_cell::race::OnceBox<BigInt>) -> usize {
         limbs as usize
     };
     bigint_box_layout_bytes().saturating_add(
-        bigint_layout_bytes().saturating_add(limbs.saturating_mul(reserved::LIMB_BYTES)),
+        bigint_layout_bytes().saturating_add(limbs.saturating_mul(limbs::LIMB_BYTES)),
     )
 }
 
@@ -695,7 +695,7 @@ impl Integer {
             }
             IntegerRepr::LargeDigits { limbs, cache, .. } => limbs
                 .capacity()
-                .saturating_mul(reserved::LIMB_BYTES)
+                .saturating_mul(limbs::LIMB_BYTES)
                 .saturating_add(cached_bigint_bytes(cache)),
         }
     }
@@ -765,12 +765,10 @@ impl Integer {
                     _storage: lease,
                 })
             }
-            Err(IntegerDecimalBudgetError::Denied) => {
-                budget.finish(Err(IntegerReserveError::Denied))
-            }
+            Err(IntegerDecimalBudgetError::Denied) => budget.finish(Err(IntegerError::Denied)),
             Err(IntegerDecimalBudgetError::Decimal(IntegerDecimalError::Allocation {
                 requested,
-            })) => budget.finish(Err(IntegerReserveError::Allocation { requested })),
+            })) => budget.finish(Err(IntegerError::Allocation { requested })),
             Err(IntegerDecimalBudgetError::Decimal(IntegerDecimalError::ByteLimit {
                 required,
                 ..
@@ -898,36 +896,33 @@ impl Integer {
             _ => true,
         }
     ))]
-    pub(crate) fn decimal_digits_funded<E>(
+    pub(crate) fn decimal_digits_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<u64, crate::OperationError<E>> {
         if let Some(inline) = self.native() {
-            if let Err(error) = funding.poll() {
-                return Err(error);
-            }
             return Ok(crate::native_decimal::operations::digits_of(
                 inline.unsigned_abs(),
             ));
         }
-        self.wide_decimal_digits_funded(funding)
+        self.wide_decimal_digits_with_traversal(traversal)
     }
 }
 
 impl Integer {
     #[cfg_attr(verus_keep_ghost, verus_spec)]
     #[cfg_attr(verus_keep_ghost, verifier::external_body)]
-    fn wide_decimal_digits_funded<E>(
+    fn wide_decimal_digits_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<u64, crate::OperationError<E>> {
-        let mut control = FundedDecimal {
-            funding,
+        let mut control = DecimalTraversal {
+            traversal,
             live_chunks: None,
             incoming_chunks: None,
         };
         let chunks = self.decimal_chunks(&mut control).map_err(|error| error.0)?;
-        control.funding.poll()?;
+        control.traversal.poll()?;
         let highest = chunks.last().copied().unwrap_or(0);
         let highest_digits = if highest == 0 {
             1
@@ -935,7 +930,7 @@ impl Integer {
             highest.ilog10() as usize + 1
         };
         let len = decimal_length(chunks.len().max(1), highest_digits, false, usize::MAX)
-            .map_err(|error| DecimalFundingFailure::<E>::from(error).0)?;
+            .map_err(|error| DecimalTraversalError::<E>::from(error).0)?;
         u64::try_from(len).map_err(|_| crate::IdentityCopyError::Capacity { requested: len })
     }
 }
@@ -1034,14 +1029,11 @@ impl Integer {
             _ => false,
         }
     ))]
-    pub(crate) fn compare_funded<E>(
+    pub(crate) fn compare_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
-        if let Err(error) = funding.poll() {
-            return Err(error);
-        }
         let negative = self.is_negative();
         if negative != other.is_negative() {
             return Ok(if negative {
@@ -1052,7 +1044,7 @@ impl Integer {
         }
         let (a, b) = (self.magnitude(), other.magnitude());
         let (a, b) = (a.as_slice(), b.as_slice());
-        let order = match compare_magnitudes_funded(a, b, funding) {
+        let order = match compare_magnitudes_with_traversal(a, b, traversal) {
             Ok(order) => order,
             Err(error) => return Err(error),
         };
@@ -1069,10 +1061,10 @@ impl Integer {
         Err(_) => false,
     }
 ))]
-fn compare_magnitudes_funded<E>(
+fn compare_magnitudes_with_traversal<E>(
     a: &[u32],
     b: &[u32],
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
     if a.len() != b.len() {
         #[cfg(verus_keep_ghost)]
@@ -1104,7 +1096,7 @@ fn compare_magnitudes_funded<E>(
     ))]
     while remaining != 0 {
         let index = remaining - 1;
-        if let Err(error) = funding.poll() {
+        if let Err(error) = traversal.checkpoint(a.len() - remaining) {
             return Err(error);
         }
         let left = a[index];
@@ -1395,7 +1387,9 @@ impl Integer {
     /// digit count, where zero has one digit.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn decimal_digits(&self) -> u64 {
-        crate::value_funding::permitting(|funding| self.decimal_digits_funded(funding))
+        crate::value_traversal::permitting(|traversal| {
+            self.decimal_digits_with_traversal(traversal)
+        })
     }
 }
 
@@ -1522,8 +1516,8 @@ impl Integer {
     /// Zero has no greatest such `k` and is returned with `k = 0`.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn split_factor_two(&self, limit: u64) -> (Self, u64) {
-        crate::value_funding::permitting(|funding| {
-            self.split_factor_prime_funded(2, limit, funding)
+        crate::value_traversal::permitting(|traversal| {
+            self.split_factor_prime_with_traversal(2, limit, traversal)
         })
     }
 
@@ -1532,29 +1526,29 @@ impl Integer {
     // existing factorization takes logarithmically many whole divisions, and
     // each division/ladder block is admitted by its actual shared owner.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub(crate) fn split_factor_prime_funded<E>(
+    pub(crate) fn split_factor_prime_with_traversal<E>(
         &self,
         prime: u32,
         limit: u64,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<(Self, u64), crate::OperationError<E>> {
-        funding.poll()?;
-        let mut remaining = funding.copy_integer(self)?;
+        traversal.poll()?;
+        let mut remaining = traversal.copy_integer(self)?;
         if remaining.is_zero() {
             return Ok((remaining, 0));
         }
         let mut count = 0_u64;
-        let mut powers = crate::value_funding::Worklist::new();
-        funding.push_pending(&mut powers, (Self::from(i64::from(prime)), 1_u64))?;
+        let mut powers = crate::value_traversal::Worklist::new();
+        traversal.push_pending(&mut powers, (Self::from(i64::from(prime)), 1_u64))?;
         loop {
-            funding.poll()?;
+            traversal.poll()?;
             let (power, width) = powers.last().expect("the ladder starts with its prime");
             if *width > limit - count {
                 break;
             }
             let divisor = NonZeroInteger::from_proven_nonzero(power);
-            let (quotient, remainder) = funding.divide_floor(&remaining, divisor)?;
-            funding.poll()?;
+            let (quotient, remainder) = traversal.divide_floor(&remaining, divisor)?;
+            traversal.poll()?;
             if !remainder.is_zero() {
                 break;
             }
@@ -1565,17 +1559,17 @@ impl Integer {
                 .ok_or(crate::IdentityCopyError::Capacity {
                     requested: usize::MAX,
                 })?;
-            let next = (funding.multiply(power, power)?, next_width);
-            funding.push_pending(&mut powers, next)?;
+            let next = (traversal.multiply(power, power)?, next_width);
+            traversal.push_pending(&mut powers, next)?;
         }
         for (power, width) in powers.iter().rev() {
-            funding.poll()?;
+            traversal.poll()?;
             if *width > limit - count {
                 continue;
             }
             let divisor = NonZeroInteger::from_proven_nonzero(power);
-            let (quotient, remainder) = funding.divide_floor(&remaining, divisor)?;
-            funding.poll()?;
+            let (quotient, remainder) = traversal.divide_floor(&remaining, divisor)?;
+            traversal.poll()?;
             if remainder.is_zero() {
                 remaining = quotient;
                 count += width;
@@ -1587,7 +1581,7 @@ impl Integer {
     /// `self × 2^shift`. Callers bound the result size before calling.
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn shifted_left(&self, shift: u64) -> Self {
-        crate::value_funding::permitting(|funding| funding.shift_left(self, shift))
+        crate::value_traversal::permitting(|traversal| traversal.shift_left(self, shift))
     }
 
     /// Whether this integer is even.
@@ -1679,36 +1673,40 @@ impl Integer {
                 .max(exponent.magnitude_bits()),
         )?;
         bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
-        crate::value_funding::scalar(bounds, |funding| {
-            crate::scalar_funding::split(
-                Self::power_product_bits_funded(factor, base, exponent, funding)
+        crate::value_traversal::scalar(bounds, |traversal| {
+            crate::operation_result::split(
+                Self::power_product_bits_with_traversal(factor, base, exponent, traversal)
                     .map_err(Into::into),
             )
         })
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub(crate) fn power_product_bits_funded<E>(
+    pub(crate) fn power_product_bits_with_traversal<E>(
         factor: &Self,
         base: &Self,
         exponent: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        let factor = funding.absolute(factor)?;
-        let base = funding.absolute(base)?;
-        let exponent = funding.absolute(exponent)?;
-        funding.poll()?;
+        let factor = traversal.absolute(factor)?;
+        let base = traversal.absolute(base)?;
+        let exponent = traversal.absolute(exponent)?;
+        traversal.poll()?;
         if factor.is_zero() || base.is_zero() && !exponent.is_zero() {
-            return funding.integer_units(1);
+            return traversal.integer_units(1);
         }
-        if exponent.is_zero() || base.compare_funded(&Self::one(), funding)?.is_eq() {
-            return funding.integer_units(factor.magnitude_bits());
+        if exponent.is_zero()
+            || base
+                .compare_with_traversal(&Self::one(), traversal)?
+                .is_eq()
+        {
+            return traversal.integer_units(factor.magnitude_bits());
         }
         let magnitude = base.magnitude();
         let mut power_shift = None;
         let mut power_of_two = true;
         for (at, limb) in magnitude.as_slice().iter().enumerate() {
-            funding.poll()?;
+            traversal.poll()?;
             if *limb == 0 {
                 continue;
             }
@@ -1729,10 +1727,10 @@ impl Integer {
         }
         if power_of_two {
             if let Some(shift) = power_shift {
-                let shift = funding.integer_units(shift)?;
-                let shift = funding.multiply(&shift, &exponent)?;
-                let bits = funding.integer_units(factor.magnitude_bits())?;
-                return funding.add(&bits, &shift);
+                let shift = traversal.integer_units(shift)?;
+                let shift = traversal.multiply(&shift, &exponent)?;
+                let bits = traversal.integer_units(factor.magnitude_bits())?;
+                return traversal.add(&bits, &shift);
             }
         }
         // Use a finite precision ceiling derived from input widths and the
@@ -1745,9 +1743,9 @@ impl Integer {
             .max(64);
         let mut precision = 64_u64.min(ceiling);
         loop {
-            funding.poll()?;
-            let (low, high) = bracket_bits(&factor, &base, &exponent, precision, funding)?;
-            if low.compare_funded(&high, funding)?.is_eq() {
+            traversal.poll()?;
+            let (low, high) = bracket_bits(&factor, &base, &exponent, precision, traversal)?;
+            if low.compare_with_traversal(&high, traversal)?.is_eq() {
                 return Ok(low);
             }
             if precision == ceiling {
@@ -1773,10 +1771,10 @@ fn bracket_bits<E>(
     base: &Integer,
     exponent: &Integer,
     precision: u64,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<(Integer, Integer), crate::OperationError<E>> {
-    let (low, high, shift) = bracket(factor, base, exponent, precision, funding)?;
-    funding.poll()?;
+    let (low, high, shift) = bracket(factor, base, exponent, precision, traversal)?;
+    traversal.poll()?;
     let low_bits = if low.is_zero() {
         0
     } else {
@@ -1787,15 +1785,15 @@ fn bracket_bits<E>(
     } else {
         high.magnitude_bits()
     };
-    let low_bits = funding.integer_units(low_bits)?;
-    let high_bits = funding.integer_units(high_bits)?;
+    let low_bits = traversal.integer_units(low_bits)?;
+    let high_bits = traversal.integer_units(high_bits)?;
     Ok((
-        funding.add(&low_bits, &shift)?,
-        funding.add(&high_bits, &shift)?,
+        traversal.add(&low_bits, &shift)?,
+        traversal.add(&high_bits, &shift)?,
     ))
 }
 
-/// The original bounded-mantissa interval power, sharing funded Integer
+/// The original bounded-mantissa interval power, sharing builder Integer
 /// arithmetic instead of privately allocating BigUint operations.
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
 fn bracket<E>(
@@ -1803,47 +1801,47 @@ fn bracket<E>(
     base: &Integer,
     exponent: &Integer,
     precision: u64,
-    funding: &mut crate::value_funding::Funding<'_, E>,
+    traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<(Integer, Integer, Integer), crate::OperationError<E>> {
-    let mut low = funding.integer_units(1)?;
-    let mut high = funding.integer_units(1)?;
-    let mut shift = funding.integer_units(0)?;
+    let mut low = traversal.integer_units(1)?;
+    let mut high = traversal.integer_units(1)?;
+    let mut shift = traversal.integer_units(0)?;
     let truncate = |low: &mut Integer,
                     high: &mut Integer,
                     shift: &mut Integer,
-                    funding: &mut crate::value_funding::Funding<'_, E>|
+                    traversal: &mut crate::value_traversal::Traversal<'_, E>|
      -> Result<(), crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         let excess = high.magnitude_bits().saturating_sub(precision);
         if excess > 0 {
-            *low = funding.shift_right(low, excess)?;
-            let power = funding.shift_left(&Integer::one(), excess)?;
-            let mask = funding.subtract(&power, &Integer::one())?;
-            let rounded = funding.add(high, &mask)?;
-            *high = funding.shift_right(&rounded, excess)?;
-            let excess = funding.integer_units(excess)?;
-            *shift = funding.add(shift, &excess)?;
+            *low = traversal.shift_right(low, excess)?;
+            let power = traversal.shift_left(&Integer::one(), excess)?;
+            let mask = traversal.subtract(&power, &Integer::one())?;
+            let rounded = traversal.add(high, &mask)?;
+            *high = traversal.shift_right(&rounded, excess)?;
+            let excess = traversal.integer_units(excess)?;
+            *shift = traversal.add(shift, &excess)?;
         }
         Ok(())
     };
     let limbs = exponent.magnitude();
     for bit in (0..exponent.magnitude_bits()).rev() {
-        funding.poll()?;
-        low = funding.multiply(&low, &low)?;
-        high = funding.multiply(&high, &high)?;
-        shift = funding.add(&shift, &shift)?;
-        truncate(&mut low, &mut high, &mut shift, funding)?;
+        traversal.poll()?;
+        low = traversal.multiply(&low, &low)?;
+        high = traversal.multiply(&high, &high)?;
+        shift = traversal.add(&shift, &shift)?;
+        truncate(&mut low, &mut high, &mut shift, traversal)?;
         let at = usize::try_from(bit / 32).map_err(|_| crate::IdentityCopyError::Capacity {
             requested: usize::MAX,
         })?;
         if limbs.as_slice()[at] & (1_u32 << (bit % 32)) != 0 {
-            low = funding.multiply(&low, base)?;
-            high = funding.multiply(&high, base)?;
-            truncate(&mut low, &mut high, &mut shift, funding)?;
+            low = traversal.multiply(&low, base)?;
+            high = traversal.multiply(&high, base)?;
+            truncate(&mut low, &mut high, &mut shift, traversal)?;
         }
     }
-    low = funding.multiply(&low, factor)?;
-    high = funding.multiply(&high, factor)?;
+    low = traversal.multiply(&low, factor)?;
+    high = traversal.multiply(&high, factor)?;
     Ok((low, high, shift))
 }
 
@@ -1925,13 +1923,13 @@ impl IntegerInterval {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
                 for endpoint in [self.lower(), self.upper()] {
                     bounds.check(crate::LimitKind::IntegerBits, endpoint.magnitude_bits())?;
                 }
-                Ok(self.copy_funded(context)?)
+                Ok(self.copy_with_traversal(context)?)
             })())
         })
     }
@@ -1940,7 +1938,7 @@ impl IntegerInterval {
 impl IntegerInterval {
     #[implements("FR-418-AC-9")]
     pub(crate) fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        crate::value_traversal::permitting(|traversal| self.copy_with_traversal(traversal))
     }
 }
 
@@ -1957,25 +1955,31 @@ impl IntegerInterval {
     /// no endpoint validation is repeated.
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
-    pub(crate) fn copy_funded<E>(
+    pub(crate) fn copy_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         Ok(Self {
-            lower: funding.copy_integer(&self.lower)?,
-            upper: funding.copy_integer(&self.upper)?,
+            lower: traversal.copy_integer(&self.lower)?,
+            upper: traversal.copy_integer(&self.upper)?,
         })
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
-    pub(crate) fn equal_funded<E>(
+    pub(crate) fn equal_with_traversal<E>(
         &self,
         other: &Self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        Ok(self.lower.compare_funded(&other.lower, funding)?.is_eq()
-            && self.upper.compare_funded(&other.upper, funding)?.is_eq())
+        Ok(self
+            .lower
+            .compare_with_traversal(&other.lower, traversal)?
+            .is_eq()
+            && self
+                .upper
+                .compare_with_traversal(&other.upper, traversal)?
+                .is_eq())
     }
 }
 
@@ -1995,14 +1999,14 @@ impl IntegerInterval {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
                 bounds.check(
                     crate::LimitKind::IntegerBits,
                     lower.magnitude_bits().max(upper.magnitude_bits()),
                 )?;
-                if lower.compare_funded(&upper, context)?.is_gt() {
+                if lower.compare_with_traversal(&upper, context)?.is_gt() {
                     return Err(
                         crate::Stop::Semantic(crate::SemanticStop::EmptyIntegerInterval).into(),
                     );
@@ -2054,35 +2058,39 @@ impl IntegerInterval {
     /// Whether `value` is a member.
     #[implements("FR-418-AC-2", "FR-418-AC-7")]
     pub(crate) fn contains(&self, value: &Integer) -> bool {
-        crate::value_funding::permitting(|funding| self.contains_funded(value, funding))
+        crate::value_traversal::permitting(|traversal| {
+            self.contains_with_traversal(value, traversal)
+        })
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-7")]
-    pub(crate) fn contains_funded<E>(
+    pub(crate) fn contains_with_traversal<E>(
         &self,
         value: &Integer,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        Ok(self.lower.compare_funded(value, funding)?.is_le()
-            && value.compare_funded(&self.upper, funding)?.is_le())
+        Ok(self.lower.compare_with_traversal(value, traversal)?.is_le()
+            && value
+                .compare_with_traversal(&self.upper, traversal)?
+                .is_le())
     }
 
     /// Admit `value` into this domain without narrowing or saturation.
     #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9")]
     pub(crate) fn admit(&self, value: Integer) -> Result<BoundedInteger, OutOfDomain> {
-        crate::value_funding::permitting(|funding| self.admit_funded(value, funding))
+        crate::value_traversal::permitting(|traversal| self.admit_with_traversal(value, traversal))
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-7", "FR-418-AC-9")]
-    fn admit_funded<E>(
+    fn admit_with_traversal<E>(
         &self,
         value: Integer,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Result<BoundedInteger, OutOfDomain>, crate::OperationError<E>> {
-        if self.contains_funded(&value, funding)? {
+        if self.contains_with_traversal(&value, traversal)? {
             Ok(Ok(BoundedInteger {
                 value,
-                domain: self.copy_funded(funding)?,
+                domain: self.copy_with_traversal(traversal)?,
             }))
         } else {
             Ok(Err(OutOfDomain))
@@ -2129,19 +2137,21 @@ impl IntegerDomain {
     /// Whether `value` belongs to this domain.
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn contains(&self, value: &Integer) -> bool {
-        crate::value_funding::permitting(|funding| self.contains_funded(value, funding))
+        crate::value_traversal::permitting(|traversal| {
+            self.contains_with_traversal(value, traversal)
+        })
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub(crate) fn contains_funded<E>(
+    pub(crate) fn contains_with_traversal<E>(
         &self,
         value: &Integer,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        funding.poll()?;
+        traversal.poll()?;
         match self {
             Self::Mathematical => Ok(true),
-            Self::Bounded(interval) => interval.contains_funded(value, funding),
+            Self::Bounded(interval) => interval.contains_with_traversal(value, traversal),
         }
     }
 }
@@ -2225,10 +2235,11 @@ mod tests {
                     let observed = Arc::clone(&observed);
                     move || observed.load(Ordering::Relaxed) >= deadline_at
                 });
-                let mut funding = crate::value_funding::Funding::<core::convert::Infallible>::new();
-                funding.observe(cancel);
-                let result =
-                    Integer::from(left).compare_funded(&Integer::from(right), &mut funding);
+                let mut traversal =
+                    crate::value_traversal::Traversal::<core::convert::Infallible>::new();
+                traversal.observe(cancel);
+                let result = Integer::from(left)
+                    .compare_with_traversal(&Integer::from(right), &mut traversal);
                 if deadline_at <= polls {
                     assert!(matches!(
                         result,
@@ -2315,7 +2326,7 @@ mod tests {
         let actual = allocation_counter::measure(|| {
             assert_eq!(
                 source.try_clone_with_budget(&mut denied),
-                Err(crate::IntegerReserveError::Denied)
+                Err(crate::IntegerError::Denied)
             );
         });
         assert_eq!(denied.physical, 0);
@@ -3091,10 +3102,7 @@ mod tests {
             Err(IntegerCopyError::Allocation { requested })
         });
 
-        assert_eq!(
-            result,
-            Err(crate::IntegerReserveError::Allocation { requested })
-        );
+        assert_eq!(result, Err(crate::IntegerError::Allocation { requested }));
         assert_eq!(budget.requests, [requested]);
         assert_eq!(
             budget.work, 1,

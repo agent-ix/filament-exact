@@ -41,7 +41,7 @@
 //! # use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass, ValueLimits};
 //! # let bounds = Bounds::new(ValueLimits { integer_bits:128, decimal_digits:40, scale_expansion:40, text_input_bytes:128, text_scalars:128, normalized_scalars:128, unit_edges:128, value_occurrences:128 }, Cancel::new());
 //! # let storage = StorageBudget::new(StorageClass::Workspace,4096);
-//! let owner = DecimalType::from_bounds(Integer::zero(), Integer::from(100_i64),0,2,RoundingMode::Exact,&bounds,&storage).unwrap().unwrap();
+//! let owner = DecimalType::from_bounds(Integer::zero(), Integer::from(100_i64),0,2,RoundingMode::Exact,&bounds).unwrap().unwrap();
 //! let _ = NativeDecimal::from_bindings(&owner, 5000, 2);
 //! ```
 //!
@@ -318,11 +318,7 @@ impl NativeDecimal {
 
     /// Retain the native pair as a Decimal with bounded storage and cancellation.
     #[cfg_attr(verus_keep_ghost, verus_verify(external))]
-    pub fn to_decimal(
-        &self,
-        bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
-    ) -> Result<Decimal, crate::Stop> {
+    pub fn to_decimal(&self, bounds: &crate::Bounds) -> Result<Decimal, crate::Stop> {
         Decimal::from_coefficient(Integer::from(self.coefficient), self.scale, bounds)
     }
 

@@ -218,11 +218,7 @@ fn a_zero_coefficient_is_placed_at_the_largest_scale_without_expansion() {
             .completed()
             .unwrap(),
         target
-            .place(
-                &Rational::from_integer(Integer::zero()),
-                &bounds,
-                &storage(SMALL),
-            )
+            .place(&Rational::from_integer(Integer::zero()), &bounds)
             .unwrap(),
     ];
     for result in results {

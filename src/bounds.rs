@@ -403,10 +403,13 @@ impl Bounds {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bounds {
     #[cfg_attr(verus_keep_ghost, verus_spec(ensures
-        final(funding).cancel_scope() == Some(self.cancel_scope_identity()),
+        final(traversal).cancel_scope() == Some(self.cancel_scope_identity()),
     ))]
-    pub(crate) fn observe_cancel<E>(&self, funding: &mut crate::value_funding::Funding<'_, E>) {
-        funding.observe(self.cancel.clone());
+    pub(crate) fn observe_cancel<E>(
+        &self,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+    ) {
+        traversal.observe(self.cancel.clone());
     }
 
     /// Apply the value dimensions that are simultaneously known at a boundary.
@@ -439,24 +442,24 @@ impl Bounds {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-        final(funding).cancel_scope() == Some(self.cancel_scope_identity()),
+        final(traversal).cancel_scope() == Some(self.cancel_scope_identity()),
         result is Ok ==> requests.check_at(self, 7) == Ok(()),
         match result {
             Ok(()) => requests.admission_result(self, Ok(())),
-            Err(crate::scalar_funding::Failure::Semantic(stop)) => requests.admission_result(self, Err(stop))
+            Err(crate::operation_result::Failure::Semantic(stop)) => requests.admission_result(self, Err(stop))
                 && (stop is Cancelled || stop is ValueLimit),
-            Err(crate::scalar_funding::Failure::Funding(_)) => false,
+            Err(crate::operation_result::Failure::Access(_)) => false,
         },
     ))]
-    pub(crate) fn admit_funded<E>(
+    pub(crate) fn admit_with_traversal<E>(
         &self,
         requests: SizeChecks,
-        funding: &mut crate::value_funding::Funding<'_, E>,
-    ) -> Result<(), crate::scalar_funding::Failure<E>> {
-        self.observe_cancel(funding);
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+    ) -> Result<(), crate::operation_result::Failure<E>> {
+        self.observe_cancel(traversal);
         match self.admit(requests) {
             Ok(()) => Ok(()),
-            Err(stop) => Err(crate::scalar_funding::Failure::Semantic(stop)),
+            Err(stop) => Err(crate::operation_result::Failure::Semantic(stop)),
         }
     }
 }

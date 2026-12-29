@@ -158,10 +158,6 @@ fn decimal_half_ties_follow_all_six_rounding_modes() {
                 DecimalOperation::Round(&decimal(input, 1)),
                 &target,
                 &mut meter,
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30,
-                ),
             );
             match expected {
                 Some(coefficient) => {
@@ -194,7 +190,7 @@ fn default_decimal_rounding_is_strict_exact() {
     assert_eq!(target.rounding(), RoundingMode::Exact);
     let mut meter = Bounds::new(limits(), filament_exact::Cancel::new());
     assert!(
-        matches!(evaluate_decimal(DecimalOperation::Round(&decimal(1, 1)), &target, &mut meter, &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)),
+        matches!(evaluate_decimal(DecimalOperation::Round(&decimal(1, 1)), &target, &mut meter),
         Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::InexactDecimal {
             target: InexactTarget::Decimal(actual)
         }))) if *actual == target)

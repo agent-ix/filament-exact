@@ -71,15 +71,15 @@ impl ClockPlaceReference {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
                 bounds.check(
                     crate::LimitKind::TextInputBytes,
                     crate::length_amount(self.text().len()),
                 )?;
                 bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
-                Ok(self.copy_funded(context)?)
+                Ok(self.copy_with_traversal(context)?)
             })())
         })
     }
@@ -88,7 +88,7 @@ impl ClockPlaceReference {
 impl ClockPlaceReference {
     #[implements("FR-418-AC-2", "FR-418-AC-10")]
     pub(crate) fn clone(&self) -> Self {
-        crate::value_funding::permitting(|funding| self.copy_funded(funding))
+        crate::value_traversal::permitting(|traversal| self.copy_with_traversal(traversal))
     }
 }
 
@@ -100,15 +100,15 @@ impl Clone for ClockPlaceReference {
 }
 impl ClockPlaceReference {
     #[implements("FR-418-AC-2", "FR-418-AC-10")]
-    pub(crate) fn copy_funded<E>(
+    pub(crate) fn copy_with_traversal<E>(
         &self,
-        funding: &mut crate::value_funding::Funding<'_, E>,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        let universe = self.universe.copy_funded(funding)?;
-        let lease = funding.workspace(self.text.len(), 1)?;
+        let universe = self.universe.copy_with_traversal(traversal)?;
+        let lease = traversal.workspace(self.text.len(), 1)?;
         let text = crate::identity_copy::copy_text_controlled(
             &self.text,
-            funding,
+            traversal,
             crate::ValueRetention::Kept,
         )?;
         Ok(Self {
@@ -173,8 +173,8 @@ impl ClockPlaceReference {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_funding::bounded(bounds, storage, |context| {
-            crate::scalar_funding::split((|| {
+        crate::value_traversal::bounded(bounds, storage, |context| {
+            crate::operation_result::split((|| {
                 bounds.poll()?;
                 bounds.check(
                     crate::LimitKind::TextInputBytes,
@@ -183,7 +183,7 @@ impl ClockPlaceReference {
                 bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
                 let valid = {
                     let scan = FundedScan {
-                        funding: core::cell::RefCell::new(&mut *context),
+                        traversal: core::cell::RefCell::new(&mut *context),
                         failure: core::cell::RefCell::new(None),
                     };
                     let valid = is_canonical_place_id_controlled(text, &scan);
@@ -308,7 +308,7 @@ impl Scan for PermittingScan {
 
 #[cfg(feature = "json-object")]
 struct FundedScan<'a, 'p, E> {
-    funding: core::cell::RefCell<&'a mut crate::value_funding::Funding<'p, E>>,
+    traversal: core::cell::RefCell<&'a mut crate::value_traversal::Traversal<'p, E>>,
     failure: core::cell::RefCell<Option<crate::OperationError<E>>>,
 }
 #[cfg(feature = "json-object")]
@@ -318,7 +318,7 @@ impl<E> Scan for FundedScan<'_, '_, E> {
         if self.failure.borrow().is_some() {
             return false;
         }
-        match self.funding.borrow_mut().poll() {
+        match self.traversal.borrow_mut().poll() {
             Ok(()) => true,
             Err(error) => {
                 *self.failure.borrow_mut() = Some(error);
