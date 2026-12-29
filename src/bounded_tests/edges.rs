@@ -298,7 +298,7 @@ fn division_and_ordering_preserve_wide_exact_values() {
             &Bounds::new(limits(), handle)
         ),
         Outcome::Stopped(Stop::Semantic(SemanticStop::Undefined(
-            Undefined::DivisionByZero
+            crate::Undefined::DivisionByZero
         )))
     );
 }
@@ -739,7 +739,7 @@ fn remaining_scalar_criteria_use_actual_bounds_and_independent_expected_values()
             &ample
         ),
         Outcome::Stopped(Stop::Semantic(SemanticStop::Undefined(
-            Undefined::DivisionByZero
+            crate::Undefined::DivisionByZero
         )))
     );
     let bit_limit = bounded(ValueLimits {
