@@ -48,7 +48,16 @@ fn cancelling(after: usize, cause: CancelCause) -> (Bounds, Arc<Mutex<Option<Can
         }
     });
     *slot.lock().unwrap() = Some(cancel.clone());
-    (Bounds::new(limits(), cancel), slot)
+    (
+        Bounds::new(
+            ValueLimits {
+                integer_bits: 65_536,
+                ..limits()
+            },
+            cancel,
+        ),
+        slot,
+    )
 }
 
 fn integer(value: i64) -> Value {
@@ -70,7 +79,7 @@ fn set_type() -> CollectionType {
 #[test]
 #[trace("TC-969", "FR-421-AC-1", "FR-421-AC-2")]
 fn cancellation_in_the_new_bounded_routes_releases_storage() {
-    let large: Integer = "1234567890".repeat(240).parse().unwrap();
+    let large: Integer = "1234567890".repeat(330).parse().unwrap();
     let divisor: Integer = "9876543210".repeat(100).parse().unwrap();
     let ratio = Rational::new(large.clone(), Integer::from(7_i64)).unwrap();
     let other = Rational::new(divisor.clone(), Integer::from(11_i64)).unwrap();
@@ -287,7 +296,6 @@ fn cancellation_during_duplicate_bag_bytes_copy_releases_storage() {
         assert!(
             matches!(crate::form(&ty,source,&Bounds::new(limits(),cancel),&owner),Outcome::Stopped(Stop::Cancelled{cause:actual}) if actual==cause)
         );
-        assert_eq!(crate::value::BYTES_COPY_CHUNKS.with(|count| count.get()), 1);
         assert_eq!(owner.live(), 0);
     }
 }

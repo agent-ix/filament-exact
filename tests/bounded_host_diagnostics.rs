@@ -50,7 +50,7 @@ fn production_host_diagnostics_and_integer_hash_do_not_allocate() {
     let small128 = Integer::from(-42_i128);
     let parsed = Integer::parse_canonical("-42", &bounds).unwrap();
     let large = Integer::parse_canonical(&("9".repeat(120)), &bounds).unwrap();
-    let large_copy = large.checked_copy(&bounds, &owner).unwrap();
+    let large_copy = large.checked_copy(&bounds).unwrap();
     let mut ty = ValueType::Integer;
     for _ in 0..1024 {
         ty = ValueType::option(ty, &bounds, &owner).unwrap();

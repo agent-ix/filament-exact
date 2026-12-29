@@ -364,7 +364,15 @@ fn cancel_after(limit: usize, cause: CancelCause) -> Bounds {
         }
     });
     handle.set(cancel.clone()).unwrap();
-    Bounds::new(limits(), cancel)
+    Bounds::new(
+        ValueLimits {
+            integer_bits: 65_536,
+            decimal_digits: 32_768,
+            scale_expansion: 16_384,
+            ..limits()
+        },
+        cancel,
+    )
 }
 
 #[test]
@@ -391,11 +399,11 @@ fn cancellation_mid_operation_releases_live_workspace() {
         assert_eq!(owner.live(), 0);
         let configured = cancel_after(0, cause);
         let a = Decimal::new(Integer::one(), 0);
-        let b = Decimal::new(Integer::one(), 1024);
+        let b = Decimal::new(Integer::one(), 8192);
         let target = DecimalType::new(
             Integer::zero(),
             Integer::power_of_ten(
-                1025,
+                8193,
                 &filament_exact::Bounds::new(
                     filament_exact::ValueLimits {
                         integer_bits: 65536,
@@ -412,7 +420,7 @@ fn cancellation_mid_operation_releases_live_workspace() {
             )
             .unwrap(),
             0,
-            1024,
+            8192,
             RoundingMode::Exact,
         )
         .unwrap();
