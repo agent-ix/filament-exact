@@ -1479,13 +1479,12 @@ fn admit_operands<E>(
         bounds.check(LimitKind::DecimalDigits, digits)?;
         input_digits = input_digits.max(digits);
     }
-    Bounds::admit_with_traversal(
+    Bounds::admit(
         bounds,
         SizeChecks::new()
             .size(LimitKind::IntegerBits, input_bits)
             .size(LimitKind::DecimalDigits, input_digits)
             .size(LimitKind::ValueOccurrences, 1),
-        traversal,
     )?;
     Ok(())
 }
@@ -1771,12 +1770,11 @@ fn place<E>(
     traversal: &mut Traversal<'_, E>,
 ) -> Result<DecimalResult, crate::operation_result::Failure<E>> {
     bounds.poll()?;
-    Bounds::admit_with_traversal(
+    Bounds::admit(
         bounds,
         SizeChecks::new()
             .size(LimitKind::IntegerBits, value.max_part_bits())
             .size(LimitKind::ValueOccurrences, 1),
-        traversal,
     )?;
     bounds.check(LimitKind::ScaleExpansion, u64::from(target.max_scale()))?;
     let refused = |refusal| Stop::Semantic(crate::SemanticStop::Refused(refusal));

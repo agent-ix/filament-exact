@@ -449,6 +449,13 @@ impl<'a, E> Traversal<'a, E> {
         &mut self,
         value: &crate::Rational,
     ) -> Result<crate::Rational, OperationError<E>> {
+        integer_operation(value.copy_parts(self.cancel()))
+    }
+
+    pub(crate) fn copy_rational_for_owner(
+        &mut self,
+        value: &crate::Rational,
+    ) -> Result<crate::Rational, OperationError<E>> {
         let mut adapter = OwnedCopy {
             traversal: self,
             failure: None,
@@ -520,6 +527,18 @@ impl<'a, E> Traversal<'a, E> {
         value: &crate::Integer,
     ) -> Result<crate::Integer, OperationError<E>> {
         integer_operation(value.copy_value_limbs(self.cancel()))
+    }
+
+    pub(crate) fn copy_integer_for_owner(
+        &mut self,
+        value: &crate::Integer,
+    ) -> Result<crate::Integer, OperationError<E>> {
+        let mut owner = OwnedCopy {
+            traversal: self,
+            failure: None,
+        };
+        let result = value.try_clone_with_budget(&mut owner);
+        owner.finish(result)
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]

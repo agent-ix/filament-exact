@@ -98,7 +98,7 @@ impl Rational {
                 bounds.poll()?;
                 bounds.check(crate::LimitKind::IntegerBits, self.max_part_bits())?;
                 bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
-                Ok(context.copy_rational(self)?)
+                Ok(context.copy_rational_for_owner(self)?)
             })())
         })
     }
@@ -203,6 +203,13 @@ impl Rational {
             Err(RationalError::ZeroDenominator(error)) => Ok(Err(error)),
             Err(RationalError::Reserve(error)) => integer_operation(Err(error)),
         }
+    }
+
+    pub(crate) fn copy_parts(&self, cancel: Option<&Cancel>) -> Result<Self, IntegerError> {
+        Ok(Self {
+            numerator: self.numerator.copy_value_limbs(cancel)?,
+            denominator: self.denominator.copy_value_limbs(cancel)?,
+        })
     }
 
     /// Copy the original numerator and denominator through a caller budget.

@@ -540,16 +540,15 @@ fn order_rationals_with_traversal<E>(
     traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<core::cmp::Ordering, crate::operation_result::Failure<E>> {
     let bits = left.max_part_bits().max(right.max_part_bits());
-    Bounds::admit_with_traversal(
+    Bounds::admit(
         bounds,
         SizeChecks::new()
             .size(LimitKind::IntegerBits, bits)
             .size(LimitKind::ValueOccurrences, 1),
-        traversal,
     )?;
 
     let ordering = left.compare_with_traversal(right, traversal)?;
-    Bounds::admit_with_traversal(bounds, SizeChecks::new(), traversal)?;
+    Bounds::admit(bounds, SizeChecks::new())?;
     Ok(ordering)
 }
 

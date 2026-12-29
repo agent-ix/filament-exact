@@ -1343,8 +1343,8 @@ impl Value {
         Ok(match self {
             Self::UnavailableSequenceOccurrence => Self::UnavailableSequenceOccurrence,
             Self::Boolean(value) => Self::Boolean(*value),
-            Self::Integer(value) => Self::Integer(traversal.copy_integer(value)?),
-            Self::Rational(value) => Self::Rational(traversal.copy_rational(value)?),
+            Self::Integer(value) => Self::Integer(traversal.copy_integer_for_owner(value)?),
+            Self::Rational(value) => Self::Rational(traversal.copy_rational_for_owner(value)?),
             Self::Decimal(_) => unreachable!("Decimal has its own copy arm"),
             Self::Float(value) => Self::Float(*value),
             Self::Quantity(value) => Self::Quantity(traversal.copy_quantity(value)?),
@@ -2782,10 +2782,9 @@ fn retain_composite_with_traversal<E>(
 ) -> Result<Value, crate::operation_result::Failure<E>> {
     let occ = value.occ_with_traversal(traversal)?;
     let size = traversal.copy_integer(&occ)?;
-    Bounds::admit_with_traversal(
+    Bounds::admit(
         bounds,
         SizeChecks::new().exact_size(LimitKind::ValueOccurrences, size),
-        traversal,
     )?;
     Ok(value)
 }

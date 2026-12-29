@@ -1148,13 +1148,12 @@ fn admit_operand_bits<E>(
     _arity: u64,
     traversal: &mut Traversal<'_, E>,
 ) -> Result<(), crate::operation_result::Failure<E>> {
-    Bounds::admit_with_traversal(
+    Bounds::admit(
         bounds,
         SizeChecks::two(
             (LimitKind::IntegerBits, integer_bits),
             (LimitKind::ValueOccurrences, 1),
         ),
-        traversal,
     )?;
     Ok(())
 }
@@ -1165,10 +1164,9 @@ fn admit_width<E>(
     width: IeeeWidth,
     traversal: &mut Traversal<'_, E>,
 ) -> Result<(), crate::operation_result::Failure<E>> {
-    Bounds::admit_with_traversal(
+    Bounds::admit(
         bounds,
         SizeChecks::new().size(LimitKind::IntegerBits, width_bits(width)),
-        traversal,
     )?;
     Ok(())
 }
@@ -1179,10 +1177,9 @@ fn admit_exact_result<E>(
     max_part_bits: u64,
     traversal: &mut Traversal<'_, E>,
 ) -> Result<(), crate::operation_result::Failure<E>> {
-    Bounds::admit_with_traversal(
+    Bounds::admit(
         bounds,
         SizeChecks::new().size(LimitKind::IntegerBits, max_part_bits),
-        traversal,
     )?;
     Ok(())
 }

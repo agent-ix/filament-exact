@@ -1218,10 +1218,9 @@ fn bound_and_retain_with_traversal<E>(
     traversal: &mut Traversal<'_, E>,
 ) -> Result<Value, Failure<E>> {
     let kind = collection_type.kind;
-    Bounds::admit_with_traversal(
+    Bounds::admit(
         bounds,
         SizeChecks::new().size(LimitKind::ValueOccurrences, count),
-        traversal,
     )?;
     traversal.poll()?;
     if let Some(bound) = collection_type.bound {
@@ -1242,10 +1241,9 @@ fn bound_and_retain_with_traversal<E>(
     }
     let occ = elements_occ_with_traversal(&elements, traversal)?;
     let size = traversal.copy_integer(&occ)?;
-    Bounds::admit_with_traversal(
+    Bounds::admit(
         bounds,
         SizeChecks::new().exact_size(LimitKind::ValueOccurrences, size),
-        traversal,
     )?;
     let collection_type = collection_type.copy_with_traversal(traversal)?;
     let measure = CollectionValue::measure_of(
@@ -1404,10 +1402,9 @@ fn member_equal_with_traversal<E>(
         &candidate_occ
     };
     let size = traversal.copy_integer(maximum)?;
-    Bounds::admit_with_traversal(
+    Bounds::admit(
         bounds,
         SizeChecks::new().exact_size(LimitKind::ValueOccurrences, size),
-        traversal,
     )?;
     // The retained member owns the required universe, as in the legacy relation.
     let plan = plan_pairs_with_traversal(

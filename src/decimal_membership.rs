@@ -322,7 +322,6 @@ pub(crate) fn compare_shifted_with_traversal<E>(
     endpoint: &Integer,
     traversal: &mut Traversal<'_, E>,
 ) -> Result<Ordering, OperationError<E>> {
-    traversal.poll()?;
     let magnitude_bits = coefficient.magnitude_bits().max(endpoint.magnitude_bits());
     Comparison {
         scratch: Vec::new_in(Global),

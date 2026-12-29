@@ -402,16 +402,6 @@ impl Bounds {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bounds {
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures
-        final(traversal).cancel_scope() == old(traversal).cancel_scope(),
-    ))]
-    pub(crate) fn observe_cancel<E>(
-        &self,
-        traversal: &mut crate::value_traversal::Traversal<'_, E>,
-    ) {
-        traversal.observe(self.cancel.clone());
-    }
-
     /// Apply the value dimensions that are simultaneously known at a boundary.
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures requests.admission_result(self, result)))]
     pub(crate) fn admit(&self, requests: SizeChecks) -> Result<(), Stop> {

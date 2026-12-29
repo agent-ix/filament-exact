@@ -92,23 +92,21 @@ fn order<E>(
     let ordering = match operands {
         OrderedOperands::Integers(left, right) => {
             let bits = left.magnitude_bits().max(right.magnitude_bits());
-            Bounds::admit_with_traversal(
+            Bounds::admit(
                 bounds,
                 SizeChecks::new()
                     .size(LimitKind::IntegerBits, bits)
                     .size(occurrences, 1),
-                traversal,
             )?;
             left.compare_with_traversal(right, traversal)?
         }
         OrderedOperands::Rationals(left, right) => {
             let bits = left.max_part_bits().max(right.max_part_bits());
-            Bounds::admit_with_traversal(
+            Bounds::admit(
                 bounds,
                 SizeChecks::new()
                     .size(LimitKind::IntegerBits, bits)
                     .size(occurrences, 1),
-                traversal,
             )?;
             left.compare_with_traversal(right, traversal)?
         }
@@ -136,7 +134,7 @@ pub(crate) fn admit_decimal_order<E>(
             .magnitude_bits()
             .max(right_coefficient.magnitude_bits()),
     )?;
-    Bounds::admit_with_traversal(
+    Bounds::admit(
         bounds,
         SizeChecks::new()
             .size(
@@ -152,7 +150,6 @@ pub(crate) fn admit_decimal_order<E>(
                     .max(right_coefficient.decimal_digits_with_traversal(traversal)?),
             )
             .size(occurrences, 1),
-        traversal,
     )?;
     let (left_scale, right_scale) = (u64::from(left_repr.scale()), u64::from(right_repr.scale()));
     let aligned = left_scale.max(right_scale);
@@ -330,12 +327,11 @@ pub(crate) fn integer_arithmetic_with<E>(
         }
         IntegerArithmetic::Negate(operand) => operand.magnitude_bits(),
     };
-    Bounds::admit_with_traversal(
+    Bounds::admit(
         bounds,
         SizeChecks::new()
             .size(LimitKind::IntegerBits, bits)
             .size(LimitKind::ValueOccurrences, 1),
-        traversal,
     )?;
     if let IntegerArithmetic::Multiply(left, right) = operation {
         if !left.is_zero() && !right.is_zero() {
@@ -427,12 +423,11 @@ pub fn evaluate_rational_product_prefix(
                 prefix.max_part_bits(),
                 left.max_part_bits().max(right.max_part_bits()),
             ] {
-                Bounds::admit_with_traversal(
+                Bounds::admit(
                     bounds,
                     SizeChecks::new()
                         .size(LimitKind::IntegerBits, bits)
                         .size(LimitKind::ValueOccurrences, 1),
-                    traversal,
                 )?;
             }
             let product = left.certificate_product_with_traversal(right, traversal)?;
@@ -470,19 +465,18 @@ pub fn verify_rational_sum_of_products(
 ) -> Outcome<bool> {
     crate::value_traversal::scalar(bounds, |traversal| {
         crate::operation_result::finish((|| {
-            Bounds::admit_with_traversal(
+            Bounds::admit(
                 bounds,
                 SizeChecks::new()
                     .size(LimitKind::IntegerBits, expected.max_part_bits())
                     .size(LimitKind::ValueOccurrences, 1),
-                traversal,
             )?;
             let mut sum: Option<Rational> = None;
             for (index, &(left, right)) in terms.iter().enumerate() {
                 if index != 0 && index % 256 == 0 {
                     traversal.poll()?;
                 }
-                Bounds::admit_with_traversal(
+                Bounds::admit(
                     bounds,
                     SizeChecks::new()
                         .size(
@@ -490,7 +484,6 @@ pub fn verify_rational_sum_of_products(
                             left.max_part_bits().max(right.max_part_bits()),
                         )
                         .size(LimitKind::ValueOccurrences, 1),
-                    traversal,
                 )?;
                 let product = left.certificate_product_with_traversal(right, traversal)?;
                 bounds.check(LimitKind::IntegerBits, product.max_part_bits())?;
@@ -542,12 +535,11 @@ fn rational_arithmetic<E>(
         }
         RationalArithmetic::Negate(operand) => operand.max_part_bits(),
     };
-    Bounds::admit_with_traversal(
+    Bounds::admit(
         bounds,
         SizeChecks::new()
             .size(LimitKind::IntegerBits, bits)
             .size(LimitKind::ValueOccurrences, 1),
-        traversal,
     )?;
     if let RationalArithmetic::Divide(_, divisor) = operation {
         if divisor.is_zero() {
