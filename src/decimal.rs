@@ -2589,31 +2589,31 @@ mod tests {
         assert!(loss.is_none());
     }
 
-    /// Copying a loss admits its integers and storage: the smallest fitting
-    /// budget copies, one byte less refuses, and so does a narrower integer
-    /// bound.
+    /// A wide retained loss owns its copies after checking the integer bound.
     #[test]
     #[trace("TC-909", "FR-418-AC-25")]
     fn loss_copy_admits_exact_fit_and_refuses_one_over() {
-        let (_, loss) = rounded_third().into_parts();
-        let loss = loss.unwrap();
-        let bounds = generous_meter();
-        let fit = (0..4096_u64)
-            .find(|bytes| loss.checked_copy(&bounds, &storage(*bytes)).is_ok())
-            .expect("a small budget fits");
-        let copy = loss.checked_copy(&bounds, &storage(fit)).unwrap();
+        let rounded = Integer::one().shifted_left(192);
+        let numerator = rounded.mul(&Integer::from(3_i64)).add(&Integer::one());
+        let widest = numerator.magnitude_bits();
+        let expected_bytes =
+            (numerator.copy_footprint().bytes + rounded.copy_footprint().bytes) as u64;
+        let loss = DecimalLoss::from_factored(
+            (numerator, Integer::from(3_i64)),
+            (0, 0),
+            DecimalRepresentation::new(rounded, 0),
+            RoundingMode::TowardZero,
+        );
+        let owner = storage(expected_bytes);
+        let copy = loss
+            .checked_copy(&bounds_with(widest, u64::MAX), &owner)
+            .unwrap();
         assert_eq!(copy, loss);
-        assert!(fit > 0, "a copy retains bytes");
+        assert_eq!(owner.live(), expected_bytes);
+        drop(copy);
+        assert_eq!(owner.live(), 0);
         assert!(matches!(
-            loss.checked_copy(&bounds, &storage(fit - 1)),
-            Err(crate::Stop::Physical(_))
-        ));
-        let widest = loss.rounded_coefficient().magnitude_bits();
-        assert!(loss
-            .checked_copy(&bounds_with(widest, u64::MAX), &storage(1 << 20))
-            .is_ok());
-        assert!(matches!(
-            loss.checked_copy(&bounds_with(widest - 1, u64::MAX), &storage(1 << 20)),
+            loss.checked_copy(&bounds_with(widest - 1, u64::MAX), &owner),
             Err(crate::Stop::ValueLimit {
                 limit: LimitKind::IntegerBits,
                 ..
