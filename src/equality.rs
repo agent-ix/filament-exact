@@ -66,6 +66,135 @@ fn uuid_equal(left: &crate::Uuid, right: &crate::Uuid) -> bool {
     left == right
 }
 
+fn admit_borrowed_operand<E>(
+    value: &Value,
+    bounds: &Bounds,
+    traversal: &mut Traversal<'_, E>,
+) -> Result<(), Failure<E>> {
+    let (bytes, source, normalized) = match value {
+        Value::Text(text) => {
+            let source = text.payload().as_str();
+            let normalized = text
+                .text_type()
+                .profile()
+                .normalization()
+                .map(|_| text.retained());
+            (source.len(), Some(source), normalized)
+        }
+        Value::String(text) => (text.len(), Some(text.as_str()), None),
+        Value::Bytes(bytes) => (bytes.len(), None, None),
+        Value::JsonObject(json) => (json.canonical_text().len(), None, None),
+        Value::ClockReference(reference) => (reference.text().len(), None, None),
+        _ => return Ok(()),
+    };
+    bounds.check(LimitKind::TextInputBytes, crate::length_amount(bytes))?;
+    for (kind, text) in [
+        (LimitKind::TextScalars, source),
+        (LimitKind::NormalizedScalars, normalized),
+    ] {
+        if let Some(text) = text {
+            let mut count = 0;
+            for (index, _) in text.chars().enumerate() {
+                traversal.checkpoint(index)?;
+                count += 1;
+            }
+            bounds.check(kind, count)?;
+        }
+    }
+    Ok(())
+}
+
+/// Compare borrowed leaf payloads. An enclosing traversal already checked the
+/// operand measures, so only a root comparison supplies bounds here.
+#[implements("FR-418-AC-1", "FR-418-AC-9", "FR-418-AC-22")]
+fn borrowed_leaf_equality<E>(
+    left: &Value,
+    right: &Value,
+    bounds: Option<&Bounds>,
+    traversal: &mut Traversal<'_, E>,
+) -> Result<Option<bool>, Failure<E>> {
+    let admit = |traversal: &mut Traversal<'_, E>| -> Result<(), Failure<E>> {
+        if let Some(bounds) = bounds {
+            bounds.check(LimitKind::ValueOccurrences, 1)?;
+            admit_borrowed_operand(left, bounds, traversal)?;
+            admit_borrowed_operand(right, bounds, traversal)?;
+        }
+        Ok(())
+    };
+    let equal = match (left, right) {
+        (Value::Text(left), Value::Text(right)) => {
+            admit(traversal)?;
+            if left.text_type().profile() != right.text_type().profile() {
+                return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                    Refusal::CheckedInvariant {
+                        cause: CheckedInvariantCause::ValueKindMismatch,
+                    },
+                ))
+                .into());
+            }
+            retained_text_equal(left.retained(), right.retained(), traversal)?
+        }
+        (Value::String(left), Value::String(right)) => {
+            admit(traversal)?;
+            retained_text_equal(left.as_str(), right.as_str(), traversal)?
+        }
+        (Value::Bytes(left), Value::Bytes(right)) => {
+            admit(traversal)?;
+            traversal.bytes(left, right)?.is_eq()
+        }
+        (Value::JsonObject(left), Value::JsonObject(right)) => {
+            admit(traversal)?;
+            retained_text_equal(left.canonical_text(), right.canonical_text(), traversal)?
+        }
+        (Value::ClockReference(left), Value::ClockReference(right)) => {
+            admit(traversal)?;
+            retained_text_equal(left.text(), right.text(), traversal)?
+        }
+        (Value::Enum(left), Value::Enum(right)) => {
+            admit(traversal)?;
+            // The variant identity determines equality independently of rank.
+            left.variant()
+                .equal_with_traversal(right.variant(), traversal)?
+        }
+        (Value::Reference(left), Value::Reference(right)) => {
+            admit(traversal)?;
+            if !left
+                .universe()
+                .compare_with_traversal(right.universe(), traversal)?
+                .is_eq()
+            {
+                let copy_universe =
+                    |universe: &crate::UniverseId, traversal: &mut Traversal<'_, E>| {
+                        if bounds.is_some() {
+                            Ok(universe.clone())
+                        } else {
+                            universe.copy_with_traversal(traversal)
+                        }
+                    };
+                return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                    Refusal::ForeignReference {
+                        required: copy_universe(left.universe(), traversal)?,
+                        supplied: copy_universe(right.universe(), traversal)?,
+                    },
+                ))
+                .into());
+            }
+            left.compare_with_traversal(right, traversal)?.is_eq()
+        }
+        (Value::Population(_), Value::Population(_)) => {
+            admit(traversal)?;
+            return Err(
+                Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
+                    cause: CheckedInvariantCause::PopulationPair,
+                }))
+                .into(),
+            );
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(equal))
+}
+
 #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-9")]
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
     match (left.decimal_view(), right.decimal_view(), result) {
@@ -262,7 +391,11 @@ fn scalar_equality(left: &Value, right: &Value, bounds: &Bounds) -> Option<Outco
             admitted()?;
             Ok(left == right)
         })(),
-        _ => return None,
+        _ => match borrowed_leaf_equality(left, right, Some(bounds), &mut traversal) {
+            Ok(Some(equal)) => Ok(equal),
+            Ok(None) => return None,
+            Err(failure) => Err(failure),
+        },
     };
     Some(crate::operation_result::finish_bounded_outcome(
         crate::operation_result::finish(result),
@@ -496,6 +629,10 @@ pub(crate) fn plan_pairs_with_traversal<E>(
             equal = fold_equal(equal, leaf);
             continue;
         }
+        if let Some(leaf) = borrowed_leaf_equality(left, right, None, traversal)? {
+            equal = fold_equal(equal, leaf);
+            continue;
+        }
         let leaf = match (left, right) {
             (Value::Float(l), Value::Float(r)) if l.width() == r.width() => match relation {
                 LeafRelation::Ordinary => l.numeric_equal(*r),
@@ -510,44 +647,8 @@ pub(crate) fn plan_pairs_with_traversal<E>(
                 l.magnitude()
                     .equal_with_traversal(r.magnitude(), traversal)?
             }
-            (Value::Text(l), Value::Text(r))
-                if l.text_type().profile() == r.text_type().profile() =>
-            {
-                retained_text_equal(l.retained(), r.retained(), traversal)?
-            }
-            (Value::String(l), Value::String(r)) => {
-                traversal.bytes(l.as_bytes(), r.as_bytes())?.is_eq()
-            }
-            (Value::Bytes(l), Value::Bytes(r)) => traversal.bytes(l, r)?.is_eq(),
-            (Value::JsonObject(l), Value::JsonObject(r)) => traversal
-                .bytes(l.canonical_text().as_bytes(), r.canonical_text().as_bytes())?
-                .is_eq(),
             (Value::Uuid(l), Value::Uuid(r)) => uuid_equal(l, r),
             (Value::Timestamp(l), Value::Timestamp(r)) => l == r,
-            // Identity and equality use the `VariantId` only
-            // -- the paired rank is ignored here, exactly as it is
-            // absent from `ValueType::Enum`'s own admission-checked identity.
-            (Value::Enum(l), Value::Enum(r)) => {
-                l.variant().equal_with_traversal(r.variant(), traversal)?
-            }
-            (Value::Reference(l), Value::Reference(r)) => {
-                if !l
-                    .universe()
-                    .compare_with_traversal(r.universe(), traversal)?
-                    .is_eq()
-                {
-                    return Err(Failure::Semantic(Stop::Semantic(
-                        crate::SemanticStop::Refused(Refusal::ForeignReference {
-                            required: l.universe().copy_with_traversal(traversal)?,
-                            supplied: r.universe().copy_with_traversal(traversal)?,
-                        }),
-                    )));
-                }
-                l.compare_with_traversal(r, traversal)?.is_eq()
-            }
-            (Value::ClockReference(l), Value::ClockReference(r)) => traversal
-                .bytes(l.text().as_bytes(), r.text().as_bytes())?
-                .is_eq(),
             (Value::Option(l), Value::Option(r)) => match (l.payload(), r.payload()) {
                 (Some(l), Some(r)) => {
                     traversal.push_pending(pending, Pair::Values(l, r, relation))?;
@@ -648,13 +749,6 @@ pub(crate) fn plan_pairs_with_traversal<E>(
                         false
                     }
                 }
-            }
-            (Value::Population(_), Value::Population(_)) => {
-                return Err(Failure::Semantic(Stop::Semantic(
-                    crate::SemanticStop::Refused(Refusal::CheckedInvariant {
-                        cause: CheckedInvariantCause::PopulationPair,
-                    }),
-                )));
             }
             (
                 Value::Boolean(_)
@@ -1767,12 +1861,13 @@ mod tests {
         let decomposed = Value::String("e\u{301}".to_owned().into());
         let equal_copy = Value::String("e\u{301}".to_owned().into());
         let compare = |left: &Value, right: &Value| {
-            let mut meter = generous_meter();
+            let cancel = crate::Cancel::observing(|| panic!("short text equality polled"));
+            cancel.cancel(crate::CancelCause::Requested);
             planned_equality(
                 left,
                 right,
-                &mut meter,
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+                &Bounds::new(generous_limits(), cancel),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 0),
             )
             .completed()
             .expect("same native String type compares")
@@ -1908,12 +2003,13 @@ mod tests {
         let empty = json("{}");
         let empty_copy = json("{}");
         let compare = |left: &Value, right: &Value| {
-            let mut meter = generous_meter();
+            let cancel = crate::Cancel::observing(|| panic!("short JSON equality polled"));
+            cancel.cancel(crate::CancelCause::Requested);
             planned_equality(
                 left,
                 right,
-                &mut meter,
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+                &Bounds::new(generous_limits(), cancel),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 0),
             )
             .completed()
             .expect("admitted same-kind values compare")
@@ -2211,12 +2307,45 @@ mod tests {
         let Err(refusal) = plan_pairs(&left, &right) else {
             panic!("expected ForeignReference");
         };
+        let expected = Refusal::ForeignReference {
+            required: left_universe,
+            supplied: right_universe,
+        };
+        assert_eq!(refusal, expected);
+        let cancel = crate::Cancel::observing(|| panic!("short reference equality polled"));
+        cancel.cancel(crate::CancelCause::Requested);
+        let bounds = Bounds::new(generous_limits(), cancel);
+        let workspace = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
         assert_eq!(
-            refusal,
-            Refusal::ForeignReference {
-                required: left_universe,
-                supplied: right_universe,
-            }
+            planned_equality(&left, &left, &bounds, &workspace),
+            Outcome::Completed(true),
+        );
+        assert_eq!(
+            planned_equality(&left, &right, &bounds, &workspace),
+            Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(expected))),
+        );
+    }
+
+    #[test]
+    #[trace("FR-418-AC-22")]
+    fn enum_root_equality_compares_variants_without_workspace_or_entry_polls() {
+        use crate::value::EnumMember;
+
+        let first = crate::VariantId::fixture(1);
+        let left = Value::Enum(EnumMember::new(first.clone(), 0));
+        let same_variant = Value::Enum(EnumMember::new(first, 1));
+        let different_variant = Value::Enum(EnumMember::new(crate::VariantId::fixture(2), 0));
+        let cancel = crate::Cancel::observing(|| panic!("short enum equality polled"));
+        cancel.cancel(crate::CancelCause::Requested);
+        let bounds = Bounds::new(generous_limits(), cancel);
+        let workspace = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        assert_eq!(
+            planned_equality(&left, &same_variant, &bounds, &workspace),
+            Outcome::Completed(true),
+        );
+        assert_eq!(
+            planned_equality(&left, &different_variant, &bounds, &workspace),
+            Outcome::Completed(false),
         );
     }
 }

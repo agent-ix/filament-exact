@@ -333,12 +333,20 @@ fn text_checks_each_operand_and_normalized_retention() {
 
 #[test]
 #[trace("TC-909", "FR-418-AC-22")]
-fn equality_admits_payload_and_pending_storage() {
+fn aggregate_equality_admits_payload_and_pending_storage() {
     let configured = bounds(ValueLimits {
-        value_occurrences: 1,
+        value_occurrences: 2,
         ..limits()
     });
-    let value = Value::Bytes(vec![9; 1024].into());
+    let ty = CollectionType::new(CollectionKind::Sequence, ValueType::Bytes, None);
+    let value = form(
+        &ty,
+        vec![Value::Bytes(vec![9; 1024].into())],
+        &configured,
+        &storage(),
+    )
+    .completed()
+    .unwrap();
     let ample = storage();
     assert_eq!(
         planned_equality(&value, &value, &configured, &ample),
@@ -351,6 +359,128 @@ fn equality_admits_payload_and_pending_storage() {
         Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
     ));
     assert_eq!(insufficient.live(), 0);
+}
+
+#[test]
+#[trace("TC-909", "FR-418-AC-22")]
+fn borrowed_payload_equality_checks_value_limits_without_workspace() {
+    let actual = bounds(limits());
+    let text_type = TextType::new(0, 8, TextProfile::Nfc).unwrap();
+    let text = Value::Text(
+        admit_text(
+            &TextPayload::from_utf8_unbounded("e\u{301}x".as_bytes()).unwrap(),
+            &text_type,
+            &actual,
+            &storage(),
+        )
+        .completed()
+        .unwrap(),
+    );
+    let string = Value::String("e\u{301}x".to_string().into());
+    let bytes = Value::Bytes(vec![1; 4].into());
+    let workspace = StorageBudget::new(StorageClass::Workspace, 0);
+    let cancel = Cancel::observing(|| panic!("a short borrowed leaf polled"));
+    cancel.cancel(CancelCause::Requested);
+    let configured = ValueLimits {
+        text_input_bytes: 4,
+        text_scalars: 3,
+        normalized_scalars: 2,
+        value_occurrences: 1,
+        ..limits()
+    };
+    for value in [&text, &string, &bytes] {
+        assert_eq!(
+            planned_equality(
+                value,
+                value,
+                &Bounds::new(configured, cancel.clone()),
+                &workspace,
+            ),
+            Outcome::Completed(true),
+        );
+    }
+    for (value, kind, bound, needed, tight) in [
+        (
+            &bytes,
+            LimitKind::TextInputBytes,
+            3,
+            4,
+            ValueLimits {
+                text_input_bytes: 3,
+                ..configured
+            },
+        ),
+        (
+            &string,
+            LimitKind::TextScalars,
+            2,
+            3,
+            ValueLimits {
+                text_scalars: 2,
+                ..configured
+            },
+        ),
+        (
+            &text,
+            LimitKind::NormalizedScalars,
+            1,
+            2,
+            ValueLimits {
+                normalized_scalars: 1,
+                ..configured
+            },
+        ),
+        (
+            &text,
+            LimitKind::ValueOccurrences,
+            0,
+            1,
+            ValueLimits {
+                value_occurrences: 0,
+                ..configured
+            },
+        ),
+    ] {
+        assert_eq!(
+            planned_equality(
+                value,
+                value,
+                &Bounds::new(tight, cancel.clone()),
+                &workspace,
+            ),
+            Outcome::Stopped(Stop::ValueLimit {
+                limit: kind,
+                bound,
+                needed: Needed::Exact(needed),
+            }),
+        );
+    }
+}
+
+#[test]
+#[trace("TC-909", "FR-418-AC-22", "FR-421-AC-1")]
+fn borrowed_payload_equality_observes_cancellation_during_long_traversal() {
+    let workspace = StorageBudget::new(StorageClass::Workspace, 0);
+    for value in [
+        Value::Bytes(vec![9; 1024].into()),
+        Value::String("é".repeat(1024).into()),
+    ] {
+        assert_eq!(
+            planned_equality(&value, &value, &bounds(limits()), &workspace),
+            Outcome::Completed(true),
+        );
+        assert_eq!(
+            planned_equality(
+                &value,
+                &value,
+                &cancel_after(0, CancelCause::Deadline),
+                &workspace,
+            ),
+            Outcome::Stopped(Stop::Cancelled {
+                cause: CancelCause::Deadline
+            }),
+        );
+    }
 }
 
 fn cancel_after(limit: usize, cause: CancelCause) -> Bounds {

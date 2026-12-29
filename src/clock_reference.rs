@@ -1118,8 +1118,8 @@ mod tests {
         planned_equality(
             left,
             right,
-            &mut Bounds::new(limits(), crate::Cancel::new()),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+            &Bounds::new(limits(), crate::Cancel::new()),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 0),
         )
     }
 
