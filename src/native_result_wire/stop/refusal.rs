@@ -537,7 +537,7 @@ impl UnitWire {
                     if exponent.is_zero() || decoded.last().is_some_and(|(last, _)| last >= &node) {
                         return Err(Invalid);
                     }
-                    wire.fund(|traversal| {
+                    wire.with_owner(|traversal| {
                         Ok(traversal.push_pending(&mut decoded, (node, exponent))?)
                     })?;
                 }
