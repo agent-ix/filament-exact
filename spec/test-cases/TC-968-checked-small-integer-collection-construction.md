@@ -22,10 +22,10 @@ Verify the surviving criteria of [FR-418](../functional/FR-418-caller-funded-val
 - FR-418-AC-6. Independently constructed identity, canonical byte, unit, integer and rational keys preserve their mathematical and structural comparison relations.
 - FR-418-AC-7. Funded numeric interval membership preserves boundary, interior, outside and first-refusal answers independently of production rounding.
 - FR-418-AC-8. Fresh Decimal construction preserves authored and normalized pairs for zero, signed, trailing-zero and multi-limb coefficients, through the shared bounded owner.
-- FR-418-AC-9. Native and general scalar routes agree on mathematical results and semantic refusals for common admitted carriers. Bounded construction preserves independent domain, rounding, loss and retention outcomes; physical refusal may vary with actual storage needs.
+- FR-418-AC-9. Native and general scalar routes agree on mathematical results, semantic refusals and value-size refusals for common admitted carriers. Bounded construction preserves independent domain, rounding, loss and retention outcomes; physical refusal may vary with actual storage needs.
 - FR-418-AC-10. Clock-place validation preserves its typed canonicality causes and checks cancellation during validation and storage before copying.
 - FR-418-AC-12. Normalization bounds combining-run and sorting workspace, remains responsive to cancellation, and distinguishes capacity from allocation failure.
-- FR-418-AC-13. Text and JSON construction preserve typed input causes and release temporary ownership on failure or cancellation.
+- FR-418-AC-13. Text and JSON construction preserve typed input causes, check value-size limits and checked capacity before growth, and release temporary owned storage on failure or cancellation.
 - FR-418-AC-14. Checked small-integer collection formation agrees with ordinary grouping, kind-specific order and multiplicity, declared type and cardinality, and the applicable bounded outcome.
 - FR-418-AC-15. A storage lease admits exact fit, denies one byte over, releases on drop, supports rollback and transfers retained ownership without double-counting.
 - FR-418-AC-16. Workspace denial, allocator failure and capacity failure return distinct physical causes without leaking reservations or retaining partial results.

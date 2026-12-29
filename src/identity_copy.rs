@@ -75,13 +75,11 @@ pub(crate) fn text_bytes(
 pub(crate) fn try_storage_box<T, E>(
     value: T,
 ) -> Result<crate::StorageBox<T>, IdentityCopyError<E>> {
-    let requested = crate::StorageBox::<T>::allocation_bytes().map_err(|_| {
-        IdentityCopyError::Capacity {
+    let requested =
+        crate::StorageBox::<T>::allocation_bytes().map_err(|_| IdentityCopyError::Capacity {
             requested: usize::MAX,
-        }
-    })?;
-    crate::StorageBox::try_new(value, None)
-        .map_err(|_| IdentityCopyError::Allocation { requested })
+        })?;
+    crate::StorageBox::try_new(value, None).map_err(|_| IdentityCopyError::Allocation { requested })
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec)]
@@ -108,14 +106,6 @@ pub(crate) fn eliminate_infallible<T>(never: core::convert::Infallible) -> T {
 pub(crate) trait CopyControl<E> {
     fn poll(&mut self) -> Result<(), IdentityCopyError<E>>;
     fn block(&mut self, bytes: usize) -> Result<(), IdentityCopyError<E>>;
-    #[implements("FR-418-AC-13")]
-    fn initialize_payload(
-        &mut self,
-        _retention: crate::ValueRetention,
-        _bytes: usize,
-    ) -> Result<(), IdentityCopyError<E>> {
-        Ok(())
-    }
 }
 
 pub(crate) struct NativeCopy<'a> {
@@ -141,14 +131,6 @@ impl CopyControl<core::convert::Infallible> for NativeCopy<'_> {
 }
 
 impl<E> CopyControl<E> for crate::value_traversal::Traversal<'_, E> {
-    #[implements("FR-418-AC-13")]
-    fn initialize_payload(
-        &mut self,
-        retention: crate::ValueRetention,
-        bytes: usize,
-    ) -> Result<(), IdentityCopyError<E>> {
-        self.initialize_payload(retention, bytes)
-    }
     #[implements("FR-418-AC-2", "FR-418-AC-6")]
     fn poll(&mut self) -> Result<(), IdentityCopyError<E>> {
         self.poll()
@@ -176,17 +158,18 @@ pub(crate) fn copy_text(
 pub(crate) fn copy_text_controlled<E>(
     text: &str,
     control: &mut impl CopyControl<E>,
-    retention: crate::ValueRetention,
+    _retention: crate::ValueRetention,
 ) -> Result<String, IdentityCopyError<E>> {
     let mut copy = String::new();
     if !text.is_empty() {
         let requested = text_bytes(text.len()).map_err(retype)?;
-        control.initialize_payload(retention, text.len())?;
         control.block(requested)?;
         copy.try_reserve_exact(text.len())
             .map_err(|_| IdentityCopyError::Allocation { requested })?;
-        for scalar in text.chars() {
-            control.poll()?;
+        for (index, scalar) in text.chars().enumerate() {
+            if index != 0 && index % 256 == 0 {
+                control.poll()?;
+            }
             copy.push(scalar);
         }
     }

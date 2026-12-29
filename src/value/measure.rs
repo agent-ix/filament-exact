@@ -68,13 +68,6 @@ impl Measure {
         }
     }
 
-    /// The value header plus the bytes observed for the actual payload.
-    pub(super) closed spec fn value_charge(&self) -> usize {
-        let header = crate::verus_kernel_model::element_bytes::<Value>();
-        let total = header as int + self.bytes as int;
-        if total <= usize::MAX as int { total as usize } else { usize::MAX }
-    }
-
     /// All checked dimensions of the measured payload fit these caller limits.
     pub(crate) closed spec fn fits(&self, bounds: &Bounds) -> bool {
         &&& bounds.check_projection(LimitKind::IntegerBits, crate::Needed::Exact(self.integer_bits)).is_ok()
@@ -95,14 +88,6 @@ impl Measure {
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures result == self.payload_bytes()))]
     pub(crate) fn bytes(&self) -> usize {
         self.bytes
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-        result == self.value_charge(),
-        result >= crate::verus_kernel_model::element_bytes::<Value>(),
-    ))]
-    pub(super) fn charged_value_bytes(&self) -> usize {
-        core::mem::size_of::<Value>().saturating_add(self.bytes())
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures

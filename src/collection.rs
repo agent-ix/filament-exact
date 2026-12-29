@@ -1290,7 +1290,6 @@ fn coalesce_with_traversal<E>(
                 .into()
             })
         })?;
-    let _groups_lease = traversal.workspace(occurrences.len(), core::mem::size_of::<usize>())?;
     let mut counts = traversal.vector(crate::ValueRetention::Temporary, occurrences.len())?;
     for _ in 0..occurrences.len() {
         traversal.poll()?;

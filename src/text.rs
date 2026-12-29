@@ -420,7 +420,7 @@ impl TextPayload {
     pub fn from_utf8(
         bytes: &[u8],
         bounds: &Bounds,
-        storage: &crate::StorageBudget,
+        _storage: &crate::StorageBudget,
     ) -> Result<crate::StorageBox<Self>, TextInputError> {
         bounds.poll().map_err(TextInputError::Stopped)?;
         bounds
@@ -442,35 +442,24 @@ impl TextPayload {
             .check(LimitKind::TextScalars, scalars)
             .map_err(TextInputError::Stopped)?;
 
-        crate::value_traversal::bounded(bounds, storage, |context| {
-            crate::operation_result::split((|| {
-                let lease = context.workspace(bytes.len(), 1)?;
-                let mut text = String::new();
-                if !bytes.is_empty() {
-                    context.initialize_payload(crate::ValueRetention::Kept, bytes.len())?;
-                    context.block(crate::identity_copy::text_bytes(bytes.len())?)?;
-                    text.try_reserve_exact(bytes.len()).map_err(|_| {
-                        crate::OperationError::Allocation {
-                            requested: bytes.len(),
-                        }
-                    })?;
-                    let mut remaining = bytes;
-                    while !remaining.is_empty() {
-                        context.poll()?;
-                        let chunk =
-                            utf8_chunk(remaining).expect("the immutable bytes were validated");
-                        text.push_str(chunk);
-                        remaining = &remaining[chunk.len()..];
-                    }
-                }
-                Ok(context.boxed_with_storage(
-                    Self {
-                        text,
-                        provenance: TextProvenance::Runtime,
-                    },
-                    lease,
-                )?)
-            })())
+        let mut text = String::new();
+        if !bytes.is_empty() {
+            text.try_reserve_exact(bytes.len()).map_err(|_| {
+                TextInputError::Stopped(Stop::Physical(crate::PhysicalStop::Allocation {
+                    requested_bytes: bytes.len(),
+                }))
+            })?;
+            let mut remaining = bytes;
+            while !remaining.is_empty() {
+                bounds.poll().map_err(TextInputError::Stopped)?;
+                let chunk = utf8_chunk(remaining).expect("the immutable bytes were validated");
+                text.push_str(chunk);
+                remaining = &remaining[chunk.len()..];
+            }
+        }
+        crate::StorageBox::try_unowned(Self {
+            text,
+            provenance: TextProvenance::Runtime,
         })
         .map_err(TextInputError::Stopped)
     }
@@ -802,7 +791,6 @@ fn copy_text_for_owner(
                 requested: text.len(),
             }
         })?;
-        reservation.initialize_payload(crate::ValueRetention::Kept, text.len())?;
         reservation.reserve(text.len())?;
         copy.try_reserve_exact(text.len())
             .map_err(|_| TextReservationError::Allocation {
@@ -986,7 +974,6 @@ fn prepare_selected_with_traversal<const N: usize, E>(
         }
         if let TextPreparation::Copy = preparation {
             for (input, sequence) in inputs.iter().zip(sequences.iter_mut()) {
-                traversal.grow_workspace(&mut lease, input.len())?;
                 *sequence = Some(crate::identity_copy::copy_text_controlled(
                     input,
                     traversal,
@@ -1030,8 +1017,9 @@ fn prepare_selected_with_traversal<const N: usize, E>(
                         requested: usize::MAX,
                     })?;
         }
-        traversal.grow_workspace(&mut lease, bytes)?;
-        traversal.initialize_payload(crate::ValueRetention::Kept, bytes)?;
+        if matches!(preparation, TextPreparation::BorrowNonnormal) {
+            traversal.grow_workspace(&mut lease, bytes)?;
+        }
         traversal.block(bytes)?;
         sequence
             .try_reserve_exact(bytes)
@@ -1093,7 +1081,6 @@ impl TextProvenance {
         &self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        traversal.poll()?;
         Ok(match self {
             Self::Runtime => Self::Runtime,
             Self::SourceLiteral(spelling) => {
@@ -1191,7 +1178,6 @@ impl Text {
         &self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        traversal.poll()?;
         let text_type = self.text_type;
         let lease = traversal.workspace(self.retained_bytes(), 1)?;
         let payload = self.payload.copy_with_traversal(traversal)?;
@@ -1298,28 +1284,18 @@ mod tests {
 
     #[test]
     #[trace("FR-417-AC-1")]
-    fn bounded_utf8_payload_preserves_typed_input_and_storage_failures() {
+    fn bounded_utf8_payload_preserves_typed_input_without_per_value_storage_charge() {
         let meter = generous_meter();
-        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 4096);
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
         let payload = TextPayload::from_utf8("café".as_bytes(), &meter, &storage).unwrap();
         assert_eq!(payload.as_str(), "café");
         assert_eq!(payload.provenance(), &TextProvenance::Runtime);
+        assert_eq!(storage.live(), 0);
 
-        let invalid_storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 4096);
         assert!(matches!(
-            TextPayload::from_utf8(&[0xff], &meter, &invalid_storage),
+            TextPayload::from_utf8(&[0xff], &meter, &storage),
             Err(TextInputError::InvalidUtf8(_))
         ));
-        assert_eq!(invalid_storage.live(), 0);
-
-        let denied_storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
-        assert!(matches!(
-            TextPayload::from_utf8("é".as_bytes(), &meter, &denied_storage),
-            Err(TextInputError::Stopped(crate::Stop::Physical(
-                crate::PhysicalStop::WorkspaceLimit { .. }
-            )))
-        ));
-        assert_eq!(denied_storage.live(), 0);
     }
 
     /// a payload longer than the declared maximum is refused with

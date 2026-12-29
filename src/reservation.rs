@@ -5,7 +5,6 @@ use ix_trace_rs::implements;
 use vstd::prelude::*;
 
 use crate::StorageLease;
-use crate::ValueRetention;
 /// Admission at a retained-buffer owner.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) trait Reservation {
@@ -29,22 +28,6 @@ pub(crate) trait Reservation {
     fn poll(&mut self) -> Result<(), ReservationDenied> {
         Ok(())
     }
-
-    /// Admit newly initialized nonnumeric buffer bytes as temporary workspace
-    /// or kept result storage. This logical length notification is distinct
-    /// from physical capacity permission. Reallocation does not initialize the
-    /// old prefix again, and moving an owned payload does not copy it.
-    ///
-    /// Storage-only policies retain their behavior: the default permits
-    /// without a counter, debit or cancellation poll.
-    #[implements("FR-418-AC-13")]
-    fn initialize_payload(
-        &mut self,
-        _retention: ValueRetention,
-        _initialized_bytes: usize,
-    ) -> Result<(), ReservationDenied> {
-        Ok(())
-    }
 }
 
 /// A [`Reservation`] refused a request.
@@ -61,15 +44,6 @@ impl<R: Reservation + ?Sized> Reservation for &mut R {
     }
     fn poll(&mut self) -> Result<(), ReservationDenied> {
         (**self).poll()
-    }
-
-    #[implements("FR-418-AC-13")]
-    fn initialize_payload(
-        &mut self,
-        retention: ValueRetention,
-        initialized_bytes: usize,
-    ) -> Result<(), ReservationDenied> {
-        (**self).initialize_payload(retention, initialized_bytes)
     }
 }
 

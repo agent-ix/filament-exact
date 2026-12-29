@@ -11,7 +11,7 @@ use core::fmt;
 use ix_trace_rs::implements;
 
 use crate::identity_copy::{
-    CopyControl, IdentityCopyError, NativeCopy, array_bytes, copy_text_controlled, retype,
+    array_bytes, copy_text_controlled, retype, CopyControl, IdentityCopyError, NativeCopy,
 };
 use crate::identity_render::{Plain, Render, RenderSink};
 use crate::integer::{Integer, IntegerDecimalBudget, IntegerError};
@@ -547,28 +547,15 @@ impl EffectiveId {
         &self,
         control: &mut impl CopyControl<E>,
     ) -> Result<Self, IdentityCopyError<E>> {
-        control.poll()?;
         let requested = array_bytes::<OriginalDeclarationKey>(self.chain.len()).map_err(retype)?;
-        // The first initialized element precedes this allocation; later
-        // elements use the admitted capacity without rebilling its prefix.
-        if !self.chain.is_empty() {
-            control.initialize_payload(
-                crate::ValueRetention::Kept,
-                core::mem::size_of::<OriginalDeclarationKey>(),
-            )?;
-        }
         control.block(requested)?;
         let mut chain = Vec::new();
         chain
             .try_reserve_exact(self.chain.len())
             .map_err(|_| IdentityCopyError::Allocation { requested })?;
         for (index, original) in self.chain.iter().enumerate() {
-            control.poll()?;
-            if index != 0 {
-                control.initialize_payload(
-                    crate::ValueRetention::Kept,
-                    core::mem::size_of::<OriginalDeclarationKey>(),
-                )?;
+            if index != 0 && index % 256 == 0 {
+                control.poll()?;
             }
             chain.push(OriginalDeclarationKey {
                 package: crate::identity_copy::try_storage_box(copy_text_controlled(
@@ -869,9 +856,6 @@ impl UnitId {
                 if requested == usize::MAX {
                     return Err(IntegerError::Allocation { requested });
                 }
-                budget
-                    .initialize_payload(crate::ValueRetention::Kept, requested)
-                    .map_err(|_| IntegerError::Denied)?;
                 let mut lease = budget
                     .reserve_block(requested)
                     .map_err(|_| IntegerError::Denied)?;

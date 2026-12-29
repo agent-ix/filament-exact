@@ -205,12 +205,6 @@ impl<E> Workspace<E> for FundedWorkspace<'_, '_, E> {
                 requested: usize::MAX,
             })
         })?;
-        self.traversal
-            .initialize_payload(
-                crate::ValueRetention::Temporary,
-                core::mem::size_of::<NormalizedScalar>(),
-            )
-            .map_err(NormalizeFailure::Access)?;
         if required > self.values.capacity() {
             let capacity = self
                 .values

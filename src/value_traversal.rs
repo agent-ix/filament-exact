@@ -355,20 +355,6 @@ impl<'a, E> Traversal<'a, E> {
         self.push(&mut pending.entries, value)
     }
 
-    #[implements("FR-418-AC-13")]
-    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-        final(self).has_storage() == old(self).has_storage(),
-        final(self).cancel_scope() == old(self).cancel_scope(),
-        final(self).storage_scope() == old(self).storage_scope(),
-    ))]
-    pub(crate) fn initialize_payload(
-        &mut self,
-        retention: ValueRetention,
-        initialized_bytes: usize,
-    ) -> Result<(), OperationError<E>> {
-        self.poll()
-    }
-
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn absolute(
         &mut self,
@@ -655,14 +641,6 @@ impl<'a, E> Traversal<'a, E> {
             Ok(bytes) => bytes,
             Err(error) => return Err(retype(error)),
         };
-        // A native reallocation may copy every initialized element once.
-        // Admit that finite copy bound before asking for the new block.
-        if let Err(error) = self.poll() {
-            return Err(error);
-        }
-        if let Err(error) = self.poll() {
-            return Err(error);
-        }
         #[cfg(test)]
         if !(self.native)(bytes) {
             return Err(IdentityCopyError::Allocation { requested: bytes });
@@ -696,23 +674,21 @@ impl<'a, E> Traversal<'a, E> {
             .map_err(|_| IdentityCopyError::Allocation { requested: bytes })?;
         let previous = core::mem::take(values);
         for value in previous {
-            self.poll()?;
             replacement.push(value);
         }
         *values = replacement;
         Ok(())
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-13")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn vector<T>(
         &mut self,
-        retention: ValueRetention,
+        _retention: ValueRetention,
         initialized_len: usize,
     ) -> Result<Vec<T>, OperationError<E>> {
-        let bytes = array_bytes::<T>(initialized_len).map_err(retype)?;
+        array_bytes::<T>(initialized_len).map_err(retype)?;
         let mut values = Vec::new();
         if initialized_len != 0 {
-            self.initialize_payload(retention, bytes)?;
             self.reserve(&mut values, initialized_len)?;
         }
         Ok(values)
@@ -805,16 +781,10 @@ impl<'a, E> Traversal<'a, E> {
     ))]
     pub(crate) fn prepare_push<T>(&mut self, values: &mut Vec<T>) -> Result<(), OperationError<E>> {
         // Count and layout come before any event of the step (FR-419-4).
-        let (bytes, grown) = match push_plan::<T>(values.len(), values.capacity()) {
+        let (_, grown) = match push_plan::<T>(values.len(), values.capacity()) {
             Ok(plan) => plan,
             Err(error) => return Err(retype(error)),
         };
-        if let Err(error) = self.poll() {
-            return Err(error);
-        }
-        if let Err(error) = self.initialize_payload(ValueRetention::Temporary, bytes) {
-            return Err(error);
-        }
         if let Some(capacity) = grown {
             return self.reserve(values, capacity);
         }
@@ -1074,17 +1044,6 @@ impl<E> crate::Reservation for OwnedCopy<'_, '_, E> {
         }
     }
 
-    fn initialize_payload(
-        &mut self,
-        retention: ValueRetention,
-        initialized_bytes: usize,
-    ) -> Result<(), crate::ReservationDenied> {
-        let result = self
-            .traversal
-            .initialize_payload(retention, initialized_bytes);
-        self.retain(result)
-    }
-
     #[implements("FR-418-AC-2", "FR-418-AC-4")]
     fn reserve(&mut self, bytes: usize) -> Result<(), crate::ReservationDenied> {
         let result = (|| {
@@ -1092,7 +1051,6 @@ impl<E> crate::Reservation for OwnedCopy<'_, '_, E> {
             // the policy, even though the integer owner's historical error
             // envelope combines native capacity and allocation failures.
             let _ = array_bytes::<u32>(bytes / 4).map_err(retype)?;
-            self.traversal.poll()?;
             #[cfg(test)]
             if !(self.traversal.native)(bytes) {
                 return Err(IdentityCopyError::Allocation { requested: bytes });

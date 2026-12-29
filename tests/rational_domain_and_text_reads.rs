@@ -40,7 +40,7 @@ fn storage(bytes: u64) -> StorageBudget {
 const ROOMY: u64 = 1 << 20;
 
 #[test]
-fn public_text_byte_input_validates_before_reserving_storage() {
+fn public_text_byte_input_validates_without_per_value_storage_charges() {
     let bounds = bounds(64, 8);
     let refused = storage(0);
     assert!(matches!(
@@ -48,15 +48,13 @@ fn public_text_byte_input_validates_before_reserving_storage() {
         Err(TextInputError::InvalidUtf8(InvalidUtf8 { valid_up_to: 1 }))
     ));
     assert_eq!(refused.live(), 0);
-    assert!(matches!(
-        TextPayload::from_utf8(b"e", &bounds, &refused),
-        Err(TextInputError::Stopped(Stop::Physical(_)))
-    ));
+    let payload = TextPayload::from_utf8(b"e", &bounds, &refused).unwrap();
+    assert_eq!(payload.as_str(), "e");
     assert_eq!(refused.live(), 0);
     let admitted = storage(ROOMY);
     let payload = TextPayload::from_utf8("e\u{301}".as_bytes(), &bounds, &admitted).unwrap();
     assert!(matches!(payload.provenance(), TextProvenance::Runtime));
-    assert!(admitted.live() > 0);
+    assert_eq!(admitted.live(), 0);
     drop(payload);
     assert_eq!(admitted.live(), 0);
 }
