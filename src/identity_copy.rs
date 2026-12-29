@@ -149,7 +149,7 @@ impl<E> CopyControl<E> for crate::value_traversal::Traversal<'_, E> {
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
-pub(crate) fn copy_text<E>(
+pub(crate) fn copy_text(
     text: &str,
     native_reserve: &mut impl FnMut(usize) -> bool,
 ) -> Result<String, IdentityCopyError<core::convert::Infallible>> {
