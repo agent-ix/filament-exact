@@ -816,78 +816,6 @@ fn copy_text_for_owner(
     Ok(copy)
 }
 
-#[cfg(test)]
-#[implements("FR-417-AC-4", "FR-418-AC-2")]
-fn push_text_for_owner(
-    buffer: &mut String,
-    scalar: char,
-    reservation: &mut (impl Reservation + ?Sized),
-) -> Result<(), TextReservationError> {
-    push_text_with_growth(
-        buffer,
-        scalar,
-        reservation,
-        TextGrowth::Exact,
-        crate::ValueRetention::Kept,
-    )
-}
-
-#[cfg(test)]
-enum TextGrowth {
-    Exact,
-    Geometric,
-}
-
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-13")]
-#[cfg(test)]
-fn push_text_with_growth(
-    buffer: &mut String,
-    scalar: char,
-    reservation: &mut (impl Reservation + ?Sized),
-    growth: TextGrowth,
-    retention: crate::ValueRetention,
-) -> Result<(), TextReservationError> {
-    let additional = scalar.len_utf8();
-    let required =
-        buffer
-            .len()
-            .checked_add(additional)
-            .ok_or(TextReservationError::Allocation {
-                requested: usize::MAX,
-            })?;
-    let _ = core::alloc::Layout::array::<u8>(required).map_err(|_| {
-        TextReservationError::Allocation {
-            requested: required,
-        }
-    })?;
-    reservation.initialize_payload(retention, additional)?;
-    if required > buffer.capacity() {
-        let desired = match growth {
-            TextGrowth::Exact => required,
-            TextGrowth::Geometric => buffer
-                .capacity()
-                .checked_mul(2)
-                .unwrap_or(required)
-                .max(8)
-                .max(required),
-        };
-        let desired = if core::alloc::Layout::array::<u8>(desired).is_ok() {
-            desired
-        } else {
-            required
-        };
-        // A native reallocation can copy the existing initialized prefix once.
-        reservation.poll()?;
-        reservation.reserve(desired)?;
-        buffer
-            .try_reserve_exact(desired - buffer.len())
-            .map_err(|_| TextReservationError::Allocation { requested: desired })?;
-    }
-    reservation.poll()?;
-    buffer.push(scalar);
-    Ok(())
-}
-
 /// Compare two text values. Operands of different profiles are ill-typed and
 /// consume nothing.
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-12")]
@@ -1368,6 +1296,32 @@ mod tests {
         assert_eq!(text.retained(), "café");
     }
 
+    #[test]
+    #[trace("FR-417-AC-1")]
+    fn bounded_utf8_payload_preserves_typed_input_and_storage_failures() {
+        let meter = generous_meter();
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 4096);
+        let payload = TextPayload::from_utf8("café".as_bytes(), &meter, &storage).unwrap();
+        assert_eq!(payload.as_str(), "café");
+        assert_eq!(payload.provenance(), &TextProvenance::Runtime);
+
+        let invalid_storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 4096);
+        assert!(matches!(
+            TextPayload::from_utf8(&[0xff], &meter, &invalid_storage),
+            Err(TextInputError::InvalidUtf8(_))
+        ));
+        assert_eq!(invalid_storage.live(), 0);
+
+        let denied_storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        assert!(matches!(
+            TextPayload::from_utf8("é".as_bytes(), &meter, &denied_storage),
+            Err(TextInputError::Stopped(crate::Stop::Physical(
+                crate::PhysicalStop::WorkspaceLimit { .. }
+            )))
+        ));
+        assert_eq!(denied_storage.live(), 0);
+    }
+
     /// a payload longer than the declared maximum is refused with
     /// `TextLengthOutOfDomain`, never silently truncated.
     #[test]
@@ -1414,52 +1368,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[trace("FR-418-AC-2")]
-    #[test]
-    fn initialized_text_lengths_include_spare_capacity_and_deny_before_append() {
-        struct Logical {
-            lengths: Vec<usize>,
-            reserves: usize,
-            deny: bool,
-        }
-        impl Reservation for Logical {
-            fn reserve(&mut self, _: usize) -> Result<(), ReservationDenied> {
-                self.reserves += 1;
-                Ok(())
-            }
-            fn initialize_payload(
-                &mut self,
-                _retention: crate::ValueRetention,
-                bytes: usize,
-            ) -> Result<(), ReservationDenied> {
-                self.lengths.push(bytes);
-                if self.deny {
-                    Err(ReservationDenied)
-                } else {
-                    Ok(())
-                }
-            }
-        }
-        let mut owner = Logical {
-            lengths: Vec::new(),
-            reserves: 0,
-            deny: false,
-        };
-        let mut text = String::with_capacity(32);
-        text.push_str("prefix");
-        push_text_for_owner(&mut text, 'é', &mut owner).unwrap();
-        assert_eq!(owner.lengths, [2]);
-        assert_eq!(owner.reserves, 0);
-        owner.deny = true;
-        assert_eq!(
-            push_text_for_owner(&mut text, 'x', &mut owner),
-            Err(TextReservationError::Denied)
-        );
-        assert_eq!(text, "prefixé");
-        assert_eq!(owner.lengths, [2, 1]);
-        assert_eq!(owner.reserves, 0);
     }
 
     #[test]

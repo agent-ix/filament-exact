@@ -571,21 +571,21 @@ impl EffectiveId {
                 )?;
             }
             chain.push(OriginalDeclarationKey {
-                package: crate::StorageBox::new(copy_text_controlled(
+                package: crate::identity_copy::try_storage_box(copy_text_controlled(
                     &original.package,
                     control,
                     crate::ValueRetention::Kept,
-                )?),
-                node: crate::StorageBox::new(copy_text_controlled(
+                )?)?,
+                node: crate::identity_copy::try_storage_box(copy_text_controlled(
                     &original.node,
                     control,
                     crate::ValueRetention::Kept,
-                )?),
+                )?)?,
             });
         }
         let retained_bytes = effective_chain_bytes(&chain);
         Ok(Self {
-            chain: crate::StorageBox::new(chain),
+            chain: crate::identity_copy::try_storage_box(chain)?,
             retained_bytes,
         })
     }

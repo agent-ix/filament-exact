@@ -40,7 +40,7 @@ fn bounds(limits: ValueLimits) -> Bounds {
 }
 
 #[test]
-#[trace("TC-909", "FR-418-AC-15", "FR-418-AC-16")]
+#[trace("TC-909", "FR-418-AC-15", "FR-418-AC-16", "FR-419-AC-1")]
 fn live_reservations_reclaim_and_transfer() {
     let owner = StorageBudget::new(StorageClass::Builder, 8);
     let mut first = owner.reserve(8).unwrap();

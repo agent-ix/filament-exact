@@ -72,6 +72,18 @@ pub(crate) fn text_bytes(
     array_bytes::<u8>(len)
 }
 
+pub(crate) fn try_storage_box<T, E>(
+    value: T,
+) -> Result<crate::StorageBox<T>, IdentityCopyError<E>> {
+    let requested = crate::StorageBox::<T>::allocation_bytes().map_err(|_| {
+        IdentityCopyError::Capacity {
+            requested: usize::MAX,
+        }
+    })?;
+    crate::StorageBox::try_new(value, None)
+        .map_err(|_| IdentityCopyError::Allocation { requested })
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec)]
 pub(crate) fn retype<E>(
     error: IdentityCopyError<core::convert::Infallible>,

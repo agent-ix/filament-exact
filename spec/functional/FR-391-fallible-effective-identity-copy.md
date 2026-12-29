@@ -21,11 +21,11 @@ When a caller needs a separate owned copy of an admitted structural `EffectiveId
 ## Outputs
 
 - A separately owned, structurally equal identity on success.
-- `EffectiveId::copy_controlled` reports a typed internal copy error that the bounded public consumer projects to `Stop::Physical(Allocation { requested_bytes })` or `Stop::Physical(Capacity { requested })`. The no-policy `NodeKey::try_clone` retains its existing `InvalidNodeKey::Allocation { requested }` mapping for both native refusal and impossible capacity. No partial identity is returned. `requested` is the minimum additional payload-byte amount, or `usize::MAX` when that amount cannot be represented.
+- The public `EffectiveId::checked_copy` copies under the caller's existing value bounds and storage owner and returns typed physical allocation or capacity stops. Its internal checked traversal preserves those causes. The no-policy `EffectiveId::try_clone` and `NodeKey::try_clone` remain crate-internal fallible copies; `NodeKey::try_clone` retains its existing `InvalidNodeKey::Allocation { requested }` mapping for native refusal and impossible capacity. No partial identity is returned. `requested` is the minimum additional payload-byte amount, or `usize::MAX` when that amount cannot be represented.
 
 ## Behavior
 
-1. **Structural declaration copy.** `EffectiveId::try_clone(&self)` SHALL copy the flat chain and each key's package and node strings through fallible allocation.
+1. **Structural declaration copy.** `EffectiveId::checked_copy(&self, bounds, storage)` SHALL copy the flat chain and each key's package and node strings through fallible, caller-bounded allocation. Its crate-internal no-policy copy path SHALL also report native allocation and capacity failures without panicking.
    The resulting identity SHALL preserve root-first chain order, original UTF-8 bytes, equality, hash, and componentwise ordering against every other `EffectiveId`.
    The copy SHALL use bounded call-stack depth independent of owner depth.
    The existing `Clone` trait and construction signatures remain available.
