@@ -648,6 +648,19 @@ mod tests {
         use crate::integer::reserved::phase_probe::{self, Phase};
 
         let (left, right, product) = certificate_wide_factors();
+        use num_bigint::BigInt;
+        let wide_numerator = Integer::from_big(BigInt::from(1_u8) << 256usize | BigInt::from(1_u8));
+        let wide_denominator = Integer::from_big(BigInt::from(1_u8) << 257usize | BigInt::from(1_u8));
+        let wide = Rational::new(wide_numerator.clone(), wide_denominator.clone()).unwrap();
+        let reciprocal = Rational::new(wide_denominator, wide_numerator).unwrap();
+        let one = certificate_fraction(1, 1);
+        let bounds = generous_meter();
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 4096);
+        assert_eq!(
+            verify_rational_sum_of_products(&[(&wide, &reciprocal)], &one, &bounds, &storage),
+            Outcome::Completed(true),
+        );
+        assert_eq!(storage.live(), 0);
         let zero = certificate_fraction(0, 1);
         let doubled = product.add(&product);
         let bounds = generous_meter();
@@ -739,13 +752,13 @@ mod tests {
         let (left, right, product) = certificate_wide_factors();
         let terms = [(&left, &right)];
         let bounds = generous_meter();
-        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 32);
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 40);
         assert!(matches!(
             verify_rational_sum_of_products(&terms, &product, &bounds, &storage),
             Outcome::Stopped(Stop::Physical(crate::PhysicalStop::WorkspaceLimit {
                 class: crate::StorageClass::Workspace,
-                bound: 32,
-                ..
+                bound: 40,
+                requested: crate::Needed::Exact(72),
             }))
         ));
         assert_eq!(storage.live(), 0);
