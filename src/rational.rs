@@ -26,6 +26,35 @@ pub struct Rational {
     denominator: Integer,
 }
 
+/// Return owned reduced parts only when a cross pair has a common factor.
+fn cancel_cross(
+    numerator: &Integer,
+    denominator: &Integer,
+    reservation: &mut impl Reservation,
+) -> Result<Option<(Integer, Integer)>, IntegerReserveError> {
+    fn short(value: &Integer) -> Option<core::num::NonZeroU64> {
+        u64::try_from(value.native()?.unsigned_abs())
+            .ok()
+            .and_then(core::num::NonZeroU64::new)
+    }
+
+    let divisor = match (short(numerator), short(denominator)) {
+        (Some(n), _) if n.get() == 1 => return Ok(None),
+        (_, Some(d)) if d.get() == 1 => return Ok(None),
+        (Some(n), _) => denominator.gcd_short_reserved(n, reservation)?,
+        (_, Some(d)) => numerator.gcd_short_reserved(d, reservation)?,
+        (None, None) => numerator.gcd_reserved(denominator, reservation)?,
+    };
+    if divisor == Integer::one() {
+        return Ok(None);
+    }
+    let divisor = NonZeroInteger::from_proven_nonzero(&divisor);
+    Ok(Some((
+        numerator.exact_div_reserved(divisor, reservation)?,
+        denominator.exact_div_reserved(divisor, reservation)?,
+    )))
+}
+
 /// A rational with a zero denominator was requested.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("zero rational denominator")]
@@ -349,6 +378,69 @@ impl Rational {
                 funding.copy_integer(operand.denominator())?,
             ),
         })
+    }
+
+    /// Multiply canonical operands by cancelling the two cross factors
+    /// before forming their products.
+    #[implements("FR-418-AC-35")]
+    pub(crate) fn certificate_product_funded<E>(
+        &self,
+        other: &Self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::OperationError<E>> {
+        if self.is_zero() || other.is_zero() {
+            return Self::from_integer_funded(Integer::zero(), funding);
+        }
+        let mut reservation = crate::value_funding::NumericReservation {
+            funding,
+            failure: None,
+        };
+        let first = cancel_cross(&self.numerator, &other.denominator, &mut reservation);
+        let first = reservation.finish(first)?;
+        let second = cancel_cross(&other.numerator, &self.denominator, &mut reservation);
+        let second = reservation.finish(second)?;
+        let (left_num, right_den) = first
+            .as_ref()
+            .map_or((&self.numerator, &other.denominator), |(n, d)| (n, d));
+        let (right_num, left_den) = second
+            .as_ref()
+            .map_or((&other.numerator, &self.denominator), |(n, d)| (n, d));
+
+        // The input fractions already have coprime parts. With the two
+        // cross pairs also reduced, no prime divides both products.
+        Ok(Self {
+            numerator: funding.multiply(left_num, right_num)?,
+            denominator: funding.multiply(left_den, right_den)?,
+        })
+    }
+
+    /// Double a canonical rational using only parity. If the denominator
+    /// is even, the numerator is already odd and dividing by two suffices.
+    #[implements("FR-418-AC-35")]
+    pub(crate) fn certificate_double_funded<E>(
+        &self,
+        funding: &mut crate::value_funding::Funding<'_, E>,
+    ) -> Result<Self, crate::OperationError<E>> {
+        if self.denominator.is_even() {
+            let two = Integer::from(2_i64);
+            let mut reservation = crate::value_funding::NumericReservation {
+                funding,
+                failure: None,
+            };
+            let denominator = self
+                .denominator
+                .exact_div_reserved(NonZeroInteger::from_proven_nonzero(&two), &mut reservation);
+            let denominator = reservation.finish(denominator)?;
+            Ok(Self {
+                numerator: funding.copy_integer(&self.numerator)?,
+                denominator,
+            })
+        } else {
+            Ok(Self {
+                numerator: funding.add(&self.numerator, &self.numerator)?,
+                denominator: funding.copy_integer(&self.denominator)?,
+            })
+        }
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
