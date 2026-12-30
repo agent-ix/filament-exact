@@ -93,6 +93,7 @@ pub(crate) fn is_identifier_fixture(text: &str) -> bool {
 }
 
 /// Test the exact lexical identifier class under the caller's bounds and cancellation.
+#[implements("FR-421-AC-2")]
 pub fn is_identifier(
     text: &str,
     bounds: &crate::Bounds,
@@ -3938,6 +3939,7 @@ mod tests {
     }
 
     #[test]
+    #[trace("FR-421-AC-2")]
     fn identifier_scan_checks_cancellation_coarsely() {
         let cancel = crate::Cancel::new();
         cancel.cancel(crate::CancelCause::Requested);
