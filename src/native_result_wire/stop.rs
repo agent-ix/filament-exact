@@ -501,17 +501,16 @@ impl ComponentWire {
                 let owner = match owner {
                     MemberOwnerWire::Node { node } => MemberOwner::Node(wire.read_node(&node)?),
                     MemberOwnerWire::Effective { chain } => {
-                        let (chain, _chain_lease) = chain.into_parts();
-                        let keys = chain
-                            .into_iter()
-                            .map(|key| -> Result<OriginalDeclarationKey> {
+                        let keys = chain.into_vec().into_iter().map(
+                            |key| -> Result<OriginalDeclarationKey> {
                                 Ok(OriginalDeclarationKey::from_wire_parts(
                                     key.package,
                                     key.node,
                                     wire.bounds,
                                     wire.storage,
                                 )?)
-                            });
+                            },
+                        );
                         MemberOwner::Effective(
                             EffectiveId::from_chain(keys, wire.bounds, wire.storage)?
                                 .ok_or(Invalid)?,

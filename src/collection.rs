@@ -3,7 +3,7 @@
 //!
 //! Collection cardinality is the declared bound, independent of per-value
 //! limits and live storage admission. Each source is admitted before grouping;
-//! canonical grouping uses admitted index and sorting workspace. Sets and bags
+//! canonical grouping uses fallible index and sorting buffers. Sets and bags
 //! retain canonical-key order, while sequences and ordered sets retain their
 //! specified supply order. The original cancellation handle reaches nested
 //! membership and construction loops.
@@ -508,7 +508,7 @@ fn from_admitted_map_with_traversal<E>(
     bounds: &Bounds,
     traversal: &mut Traversal<'_, E>,
 ) -> Result<Value, Failure<E>> {
-    let lease = retained_collection_storage::<(Value, Value), E>(traversal, entries.capacity())?;
+    let lease = collection_storage_lease::<(Value, Value), E>(traversal, entries.capacity())?;
     for (index, (key, value)) in entries.iter().enumerate() {
         traversal.checkpoint(index)?;
         preflight_value(key, bounds, traversal)?;
@@ -649,6 +649,7 @@ impl CollectionValue {
     }
 
     #[implements("FR-379-AC-8")]
+    #[cfg(kani)]
     pub(crate) fn elements_capacity(&self) -> usize {
         self.elements.capacity()
     }
@@ -726,7 +727,7 @@ pub fn from_admitted_small_ints(
         |traversal| {
             crate::operation_result::split((|| {
                 let mut lease = collection_storage_lease::<Value, _>(traversal, raw.len())?;
-                let mut values = traversal.vector(crate::ValueRetention::Temporary, raw.len())?;
+                let mut values = traversal.vector(crate::ValueRetention::Kept, raw.len())?;
                 ensure_collection_capacity::<Value, _>(traversal, &mut lease, values.capacity())?;
                 for (index, &item) in raw.iter().enumerate() {
                     traversal.checkpoint(index)?;
@@ -802,7 +803,7 @@ fn construct(
     crate::value_traversal::bounded(bounds, storage, |traversal| {
         crate::operation_result::split((|| {
             let _deferred_lease =
-                retained_collection_storage::<Deferred<'_>, _>(traversal, elements.capacity())?;
+                collection_storage_lease::<Deferred<'_>, _>(traversal, elements.capacity())?;
             let mut source_lease = collection_storage_lease::<Value, _>(traversal, elements.len())?;
             let mut occurrences = traversal.vector(crate::ValueRetention::Kept, elements.len())?;
             ensure_collection_capacity::<Value, _>(
@@ -853,7 +854,7 @@ pub fn form_collection(
         |traversal| {
             crate::operation_result::split((|| {
                 let lease =
-                    retained_collection_storage::<Value, _>(traversal, occurrences.capacity())?;
+                    collection_storage_lease::<Value, _>(traversal, occurrences.capacity())?;
                 for (index, value) in occurrences.iter().enumerate() {
                     traversal.checkpoint(index)?;
                     preflight_value(value, bounds, traversal)?;
@@ -894,29 +895,6 @@ fn check_element<E>(
 
 const UNMETERED_COLLECTION_ENTRIES: usize = 8;
 
-enum CollectionIndices {
-    Small(Vec<usize>),
-    Large(crate::value_traversal::SortedIndices),
-}
-
-impl core::ops::Deref for CollectionIndices {
-    type Target = [usize];
-
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Small(indices) => indices,
-            Self::Large(indices) => indices,
-        }
-    }
-}
-
-fn retained_collection_storage<T, E>(
-    traversal: &crate::value_traversal::Traversal<'_, E>,
-    capacity: usize,
-) -> Result<Option<crate::StorageLease>, crate::OperationError<E>> {
-    collection_storage_lease::<T, E>(traversal, capacity)
-}
-
 fn collection_storage_lease<T, E>(
     traversal: &crate::value_traversal::Traversal<'_, E>,
     capacity: usize,
@@ -924,7 +902,7 @@ fn collection_storage_lease<T, E>(
     if capacity <= UNMETERED_COLLECTION_ENTRIES {
         return Ok(None);
     }
-    traversal.workspace(capacity, core::mem::size_of::<T>())
+    traversal.reserve_owned(capacity, core::mem::size_of::<T>())
 }
 
 fn ensure_collection_capacity<T, E>(
@@ -943,43 +921,29 @@ fn ensure_collection_capacity<T, E>(
     if let Some(current_lease) = lease.as_ref() {
         let current = usize::try_from(current_lease.bytes()).unwrap_or(usize::MAX);
         if requested > current {
-            traversal.grow_workspace(lease, requested - current)?;
+            traversal.grow_owned(lease, requested - current)?;
         }
     } else {
-        *lease = traversal.workspace(capacity, core::mem::size_of::<T>())?;
+        *lease = traversal.reserve_owned(capacity, core::mem::size_of::<T>())?;
     }
     Ok(())
 }
 
 /// Collections of at most eight entries use a local stable insertion sort so
-/// their temporary index buffers do not acquire storage leases. Larger sorts
-/// use the shared traversal sorter, which admits both index buffers and
-/// checkpoints work.
+/// they need only one index buffer. Larger sorts use the shared merge sorter.
 fn sorted_collection_indices<F, E>(
     count: usize,
     traversal: &mut Traversal<'_, E>,
     mut compare: impl FnMut(usize, usize, &mut Traversal<'_, E>) -> Result<Ordering, F>,
-) -> Result<CollectionIndices, F>
+) -> Result<Vec<usize>, F>
 where
     F: From<crate::OperationError<E>>,
 {
     if count > UNMETERED_COLLECTION_ENTRIES {
-        return traversal
-            .sorted_indices(count, compare)
-            .map(CollectionIndices::Large);
+        return traversal.sorted_indices(count, compare);
     }
 
-    let bytes = count
-        .checked_mul(core::mem::size_of::<usize>())
-        .filter(|bytes| *bytes <= isize::MAX as usize)
-        .ok_or_else(|| crate::IdentityCopyError::Capacity {
-            requested: usize::MAX,
-        })?;
-    traversal.block(bytes).map_err(F::from)?;
-    let mut indices = Vec::new();
-    indices
-        .try_reserve_exact(count)
-        .map_err(|_| crate::IdentityCopyError::Allocation { requested: bytes })?;
+    let mut indices = traversal.vector(crate::ValueRetention::Temporary, count)?;
     for index in 0..count {
         indices.push(index);
     }
@@ -997,7 +961,7 @@ where
             at -= 1;
         }
     }
-    Ok(CollectionIndices::Small(indices))
+    Ok(indices)
 }
 
 fn preflight_value<E>(
@@ -1011,7 +975,7 @@ fn preflight_value<E>(
         occ.to_u64()
             .map_or(crate::Needed::Unrepresentable, crate::Needed::Exact),
     )?;
-    let (_, _payload) = value.retained_bytes_with_traversal(Some(bounds), traversal)?;
+    value.retained_bytes_with_traversal(Some(bounds), traversal)?;
     Ok(())
 }
 
@@ -1051,7 +1015,7 @@ pub fn build_typed_prestate(
         |traversal| {
             crate::operation_result::split((|| {
                 let lease =
-                    retained_collection_storage::<Value, _>(traversal, occurrences.capacity())?;
+                    collection_storage_lease::<Value, _>(traversal, occurrences.capacity())?;
                 let authority = authority.ok_or_else(|| {
                     construction(
                         Component::Value,
@@ -1076,100 +1040,95 @@ pub fn inspect_typed_poststate<'a>(
     collection_type: &CollectionType,
     value: &'a Value,
     bounds: &Bounds,
-    storage: &crate::StorageBudget,
+    _storage: &crate::StorageBudget,
     authority: Option<&mut ElementAdmission<'_>>,
 ) -> Outcome<&'a CollectionValue> {
-    Outcome::from_stop(crate::value_traversal::bounded(
-        bounds,
-        storage,
-        |traversal| {
-            crate::operation_result::split((|| {
-                let Value::Collection(collection) = value else {
-                    return Err(
-                        construction(Component::Value, ConstructionCause::TypeMismatch).into(),
-                    );
-                };
-                let elements = collection.elements();
-                let _source_lease =
-                    retained_collection_storage::<Value, _>(traversal, collection.elements_capacity())?;
-                if !collection
-                    .collection_type()
-                    .equal_with_traversal(collection_type, traversal)?
-                {
-                    return Err(
-                        construction(Component::Value, ConstructionCause::TypeMismatch).into(),
-                    );
-                }
-                let authority = authority.ok_or_else(|| {
-                    construction(
-                        Component::Value,
-                        ConstructionCause::MissingAdmissionAuthority,
-                    )
-                })?;
-                check_authorized_elements(collection_type, elements, bounds, authority, traversal)?;
-                if collection_type.kind == CollectionKind::OrderedSet {
-                    let order = traversal.sorted_indices::<Failure<_>>(
-                        elements.len(),
-                        |left, right, traversal| {
-                            compare_membership_keys_with_traversal(
-                                &elements[left],
-                                &elements[right],
-                                traversal,
-                            )?
-                            .ok_or_else(|| {
-                                Stop::Semantic(crate::SemanticStop::Refused(
-                                    Refusal::CheckedInvariant {
-                                        cause: CheckedInvariantCause::CanonicalKeyUnavailable,
-                                    },
-                                ))
-                                .into()
-                            })
-                        },
-                    )?;
-                    let mut duplicate = None;
-                    for (index, pair) in order.windows(2).enumerate() {
-                        traversal.checkpoint(index)?;
-                        if compare_membership_keys_with_traversal(
-                            &elements[pair[0]],
-                            &elements[pair[1]],
+    Outcome::from_stop(crate::value_traversal::scalar(bounds, |traversal| {
+        crate::operation_result::split((|| {
+            let Value::Collection(collection) = value else {
+                return Err(
+                    construction(Component::Value, ConstructionCause::TypeMismatch).into(),
+                );
+            };
+            let elements = collection.elements();
+            if !collection
+                .collection_type()
+                .equal_with_traversal(collection_type, traversal)?
+            {
+                return Err(
+                    construction(Component::Value, ConstructionCause::TypeMismatch).into(),
+                );
+            }
+            let authority = authority.ok_or_else(|| {
+                construction(
+                    Component::Value,
+                    ConstructionCause::MissingAdmissionAuthority,
+                )
+            })?;
+            check_authorized_elements(collection_type, elements, bounds, authority, traversal)?;
+            if collection_type.kind == CollectionKind::OrderedSet {
+                let order = sorted_collection_indices::<Failure<_>, _>(
+                    elements.len(),
+                    traversal,
+                    |left, right, traversal| {
+                        compare_membership_keys_with_traversal(
+                            &elements[left],
+                            &elements[right],
                             traversal,
-                        )? == Some(Ordering::Equal)
-                        {
-                            let index = pair[0].max(pair[1]);
-                            duplicate = Some(duplicate.map_or(index, |old: usize| old.min(index)));
-                        }
-                    }
-                    if let Some(index) = duplicate {
-                        return Err(construction(
-                            Component::Element(index),
-                            ConstructionCause::DuplicateMember,
-                        )
-                        .into());
-                    }
-                }
-                let count = length_amount(elements.len());
-                bounds.check(LimitKind::ValueOccurrences, count)?;
-                if let Some(bound) = collection_type.bound {
-                    if let Some(violation) = bound.violation(count) {
-                        return Err(Stop::Semantic(crate::SemanticStop::Refused(
-                            Refusal::CardinalityOutOfBound {
-                                violation,
-                                kind: collection_type.kind,
-                                bound,
-                                count,
-                            },
-                        ))
-                        .into());
+                        )?
+                        .ok_or_else(|| {
+                            Stop::Semantic(crate::SemanticStop::Refused(
+                                Refusal::CheckedInvariant {
+                                    cause: CheckedInvariantCause::CanonicalKeyUnavailable,
+                                },
+                            ))
+                            .into()
+                        })
+                    },
+                )?;
+                let mut duplicate = None;
+                for (index, pair) in order.windows(2).enumerate() {
+                    traversal.checkpoint(index)?;
+                    if compare_membership_keys_with_traversal(
+                        &elements[pair[0]],
+                        &elements[pair[1]],
+                        traversal,
+                    )? == Some(Ordering::Equal)
+                    {
+                        let index = pair[0].max(pair[1]);
+                        duplicate = Some(duplicate.map_or(index, |old: usize| old.min(index)));
                     }
                 }
-                preflight_value(value, bounds, traversal)?;
-                Ok(&**collection)
-            })())
-        },
-    ))
+                if let Some(index) = duplicate {
+                    return Err(construction(
+                        Component::Element(index),
+                        ConstructionCause::DuplicateMember,
+                    )
+                    .into());
+                }
+            }
+            let count = length_amount(elements.len());
+            bounds.check(LimitKind::ValueOccurrences, count)?;
+            if let Some(bound) = collection_type.bound {
+                if let Some(violation) = bound.violation(count) {
+                    return Err(Stop::Semantic(crate::SemanticStop::Refused(
+                        Refusal::CardinalityOutOfBound {
+                            violation,
+                            kind: collection_type.kind,
+                            bound,
+                            count,
+                        },
+                    ))
+                    .into());
+                }
+            }
+            preflight_value(value, bounds, traversal)?;
+            Ok(&**collection)
+        })())
+    }))
 }
 
-/// Group caller-typed occurrences using bounded source and workspace admission.
+/// Group caller-typed occurrences under the caller's value and collection limits.
 #[implements("FR-418-AC-9")]
 pub fn form(
     collection_type: &CollectionType,
@@ -1215,7 +1174,7 @@ fn form_with_traversal<E>(
 ) -> Result<Value, Failure<E>> {
     let source_lease = match source_lease {
         Some(lease) => Some(lease),
-        None => retained_collection_storage::<Value, _>(traversal, occurrences.capacity())?,
+        None => collection_storage_lease::<Value, _>(traversal, occurrences.capacity())?,
     };
     for (index, value) in occurrences.iter().enumerate() {
         traversal.checkpoint(index)?;
@@ -1297,7 +1256,7 @@ fn form_grouped_with_traversal<E>(
     bounds: &Bounds,
     traversal: &mut Traversal<'_, E>,
 ) -> Result<Value, Failure<E>> {
-    let lease = retained_collection_storage::<Value, _>(traversal, elements.capacity())?;
+    let lease = collection_storage_lease::<Value, _>(traversal, elements.capacity())?;
     for (index, value) in elements.iter().enumerate() {
         traversal.checkpoint(index)?;
         preflight_value(value, bounds, traversal)?;
@@ -1390,9 +1349,7 @@ fn coalesce_with_traversal<E>(
             })
         },
     )?;
-    let mut counts_lease = collection_storage_lease::<usize, E>(traversal, occurrences.len())?;
     let mut counts = traversal.vector(crate::ValueRetention::Temporary, occurrences.len())?;
-    ensure_collection_capacity::<usize, E>(traversal, &mut counts_lease, counts.capacity())?;
     for index in 0..occurrences.len() {
         traversal.checkpoint(index)?;
         counts.push(0_usize);
@@ -1400,6 +1357,7 @@ fn coalesce_with_traversal<E>(
     let mut start = 0;
     let mut distinct = 0_u64;
     while start < order.len() {
+        traversal.checkpoint(start)?;
         let representative = order[start];
         let mut end = start + 1;
         while end < order.len() {
@@ -1462,9 +1420,9 @@ pub fn member_equal(
     candidate: &Value,
     member: &Value,
     bounds: &Bounds,
-    storage: &crate::StorageBudget,
+    _storage: &crate::StorageBudget,
 ) -> Outcome<bool> {
-    crate::value_traversal::bounded(bounds, storage, |traversal| {
+    crate::value_traversal::scalar(bounds, |traversal| {
         crate::operation_result::finish(member_equal_with_traversal(
             candidate, member, bounds, traversal,
         ))
@@ -1476,9 +1434,9 @@ fn member_equal_stop(
     candidate: &Value,
     member: &Value,
     bounds: &Bounds,
-    storage: &crate::StorageBudget,
+    _storage: &crate::StorageBudget,
 ) -> Result<bool, Stop> {
-    crate::value_traversal::bounded(bounds, storage, |traversal| {
+    crate::value_traversal::scalar(bounds, |traversal| {
         crate::operation_result::split(member_equal_with_traversal(
             candidate, member, bounds, traversal,
         ))
@@ -1537,9 +1495,7 @@ fn sort_by_key_with_traversal<E>(
                 })
         },
     )?;
-    let mut inverse_lease = collection_storage_lease::<usize, E>(traversal, order.len())?;
     let mut inverse = traversal.vector::<usize>(crate::ValueRetention::Temporary, order.len())?;
-    ensure_collection_capacity::<usize, E>(traversal, &mut inverse_lease, inverse.capacity())?;
     for index in 0..order.len() {
         traversal.checkpoint(index)?;
         inverse.push(0);

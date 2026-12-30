@@ -250,13 +250,13 @@ spec fn settles_decimal_decision(
 
 } // verus!
 
-/// Evaluate exact equality with admitted operands and storage for owned traversal.
+/// Evaluate exact equality under the caller's value bounds and cancellation.
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures planned_equality_agrees(left, right, result)))]
 pub fn planned_equality(
     left: &Value,
     right: &Value,
     bounds: &Bounds,
-    storage: &crate::StorageBudget,
+    _storage: &crate::StorageBudget,
 ) -> Outcome<bool> {
     if let (Some(left_decimal), Some(right_decimal)) = (left.as_decimal(), right.as_decimal()) {
         let mut traversal = crate::value_traversal::scalar_traversal(bounds);
@@ -275,7 +275,7 @@ pub fn planned_equality(
         proof! { assert(settles_decimal_decision(observed, outcome)); }
         outcome
     } else {
-        planned_equality_other(left, right, bounds, storage)
+        planned_equality_other(left, right, bounds)
     }
 }
 
@@ -286,12 +286,11 @@ fn planned_equality_other(
     left: &Value,
     right: &Value,
     bounds: &Bounds,
-    storage: &crate::StorageBudget,
 ) -> Outcome<bool> {
     if let Some(outcome) = scalar_equality(left, right, bounds) {
         return outcome;
     }
-    crate::value_traversal::bounded(bounds, storage, |traversal| {
+    crate::value_traversal::scalar(bounds, |traversal| {
         crate::operation_result::finish(planned_equality_with_traversal(
             left, right, bounds, traversal,
         ))
@@ -478,52 +477,6 @@ enum Pair<'a> {
     Slots(&'a FieldValue, &'a FieldValue, LeafRelation),
 }
 
-// The empty worklist starts at zero capacity for this non-ZST layout.
-const _: () = assert!(core::mem::size_of::<Pair<'static>>() > 0);
-
-#[cfg(verus_keep_ghost)]
-verus! {
-
-// Rust's constant assertion above checks this native layout on the target.
-#[verifier::external_body]
-proof fn nonzero_pair_layout<'a>()
-    ensures crate::verus_kernel_model::element_bytes::<Pair<'a>>() > 0,
-{
-}
-
-} // verus!
-
-/// Retain one pending pair while preserving value-size checks on both operands.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-struct ChargedPair<'a> {
-    pending: Worklist<Pair<'a>>,
-}
-
-#[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-22")]
-#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-    result matches Err(Failure::Semantic(stop)) ==> stop is Cancelled || stop is ValueLimit,
-    result matches Ok(charged) ==> (
-        charged.pending.entries_view() == seq![Pair::Values(left, right, relation)]
-    ),
-))]
-fn charge_pair_with_traversal<'a, E>(
-    left: &'a Value,
-    right: &'a Value,
-    relation: LeafRelation,
-    bounds: Option<&Bounds>,
-    traversal: &mut Traversal<'_, E>,
-) -> Result<ChargedPair<'a>, Failure<E>> {
-    left.retained_bytes_with_traversal(bounds, traversal)?;
-    right.retained_bytes_with_traversal(bounds, traversal)?;
-    #[cfg(verus_keep_ghost)]
-    proof! { nonzero_pair_layout(); }
-    let mut pending = Worklist::new();
-    crate::operation_result::preserve_access_error(
-        traversal.push_pending(&mut pending, Pair::Values(left, right, relation)),
-    )?;
-    Ok(ChargedPair { pending })
-}
-
 type MapEntryMatch<'a> = (&'a Value, &'a Value, &'a Value, &'a Value);
 
 /// Walk the occurrence-pair tree of two values of one static type. Two
@@ -573,41 +526,26 @@ pub(crate) fn plan_pairs_with_traversal<E>(
     traversal: &mut Traversal<'_, E>,
 ) -> Result<bool, Failure<E>> {
     let mut equal = true;
-    let mut charged = charge_pair_with_traversal(left, right, relation, bounds, traversal)?;
-    let pending = &mut charged.pending;
-    // Keep the root references available directly for the first dispatch.
-    // Its builder worklist entry still accounts for exactly the same storage
-    // and work as a descendant.
-    let mut root = Some((left, right, relation));
+    left.retained_bytes_with_traversal(bounds, traversal)?;
+    right.retained_bytes_with_traversal(bounds, traversal)?;
+    let mut pending = Worklist::new();
+    traversal.push_pending(&mut pending, Pair::Values(left, right, relation))?;
     let mut visited = 0_usize;
-    while !pending.is_empty() {
+    while let Some(pair) = pending.pop() {
         traversal.checkpoint(visited)?;
         visited = visited.saturating_add(1);
-        let Some(pair) = pending.pop() else {
-            break;
-        };
-        let (left, right, relation) = if let Some(root) = root.take() {
-            root
-        } else {
-            match pair {
-                Pair::Slots(FieldValue::Present(left), FieldValue::Present(right), relation) => {
-                    (left, right, relation)
-                }
-                Pair::Slots(FieldValue::Absent, FieldValue::Absent, _)
-                | Pair::Slots(FieldValue::Null, FieldValue::Null, _) => {
-                    continue;
-                }
-                Pair::Slots(
-                    FieldValue::Present(_) | FieldValue::Absent | FieldValue::Null,
-                    _,
-                    _,
-                ) => {
-                    equal = false;
-                    continue;
-                }
-                Pair::Values(left, right, relation) | Pair::MapKeys(left, right, relation) => {
-                    (left, right, relation)
-                }
+        let (left, right, relation) = match pair {
+            Pair::Slots(FieldValue::Present(left), FieldValue::Present(right), relation) => {
+                (left, right, relation)
+            }
+            Pair::Slots(FieldValue::Absent, FieldValue::Absent, _)
+            | Pair::Slots(FieldValue::Null, FieldValue::Null, _) => continue,
+            Pair::Slots(FieldValue::Present(_) | FieldValue::Absent | FieldValue::Null, _, _) => {
+                equal = false;
+                continue;
+            }
+            Pair::Values(left, right, relation) | Pair::MapKeys(left, right, relation) => {
+                (left, right, relation)
             }
         };
         if let Some(leaf) = decimal_pair_equality(left, right, traversal)? {
@@ -636,7 +574,7 @@ pub(crate) fn plan_pairs_with_traversal<E>(
             (Value::Timestamp(l), Value::Timestamp(r)) => l == r,
             (Value::Option(l), Value::Option(r)) => match (l.payload(), r.payload()) {
                 (Some(l), Some(r)) => {
-                    traversal.push_pending(pending, Pair::Values(l, r, relation))?;
+                    traversal.push_pending(&mut pending, Pair::Values(l, r, relation))?;
                     continue;
                 }
                 (l, r) => l.is_some() == r.is_some(),
@@ -654,8 +592,9 @@ pub(crate) fn plan_pairs_with_traversal<E>(
             }
             (Value::Composite(l), Value::Composite(r)) if l.slots().len() == r.slots().len() => {
                 let slots = l.slots().iter().zip(r.slots()).rev();
-                for (l, r) in slots {
-                    traversal.push_pending(pending, Pair::Slots(l, r, relation))?;
+                for (index, (l, r)) in slots.enumerate() {
+                    traversal.checkpoint(index)?;
+                    traversal.push_pending(&mut pending, Pair::Slots(l, r, relation))?;
                 }
                 continue;
             }
@@ -673,8 +612,9 @@ pub(crate) fn plan_pairs_with_traversal<E>(
                         }),
                     )));
                 } else {
-                    for (l, r) in l.payload().iter().zip(r.payload()).rev() {
-                        traversal.push_pending(pending, Pair::Values(l, r, relation))?;
+                    for (index, (l, r)) in l.payload().iter().zip(r.payload()).rev().enumerate() {
+                        traversal.checkpoint(index)?;
+                        traversal.push_pending(&mut pending, Pair::Values(l, r, relation))?;
                     }
                     continue;
                 }
@@ -698,8 +638,10 @@ pub(crate) fn plan_pairs_with_traversal<E>(
                         LeafRelation::Membership
                     };
                     let ranks = l.iter().zip(r).rev();
-                    for (l, r) in ranks {
-                        traversal.push_pending(pending, Pair::Values(l, r, element_relation))?;
+                    for (index, (l, r)) in ranks.enumerate() {
+                        traversal.checkpoint(index)?;
+                        traversal
+                            .push_pending(&mut pending, Pair::Values(l, r, element_relation))?;
                     }
                     continue;
                 }
@@ -717,15 +659,16 @@ pub(crate) fn plan_pairs_with_traversal<E>(
                         traversal,
                     )?;
                     if let Some(matches) = matches {
-                        for (left_key, left_value, right_key, right_value) in
-                            matches.iter().copied().rev()
+                        for (index, (left_key, left_value, right_key, right_value)) in
+                            matches.iter().copied().rev().enumerate()
                         {
+                            traversal.checkpoint(index)?;
                             traversal.push_pending(
-                                pending,
+                                &mut pending,
                                 Pair::MapKeys(left_key, right_key, relation),
                             )?;
                             traversal.push_pending(
-                                pending,
+                                &mut pending,
                                 Pair::Values(left_value, right_value, relation),
                             )?;
                         }

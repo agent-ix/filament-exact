@@ -24,11 +24,6 @@ pub(crate) enum ValueRetention {
 /// Original caller refusal, impossible capacity, or admitted allocator failure.
 pub(crate) type OperationError<E> = IdentityCopyError<E>;
 
-/// Temporary traversal stacks up to this entry count are fallibly allocated
-/// without taking a per-operation storage lease. Larger workspaces are still
-/// admitted by their actual peak capacity.
-const UNMETERED_TRAVERSAL_ENTRIES: usize = 8;
-
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Traversal<'a, E> {
     marker: core::marker::PhantomData<E>,
@@ -69,42 +64,20 @@ impl<T> Worklist<T> {
     pub(crate) closed spec fn capacity_view(&self) -> usize {
         crate::verus_kernel_model::vec_capacity(&self.entries)
     }
-
-    pub(crate) closed spec fn lease_bytes(&self) -> Option<u64> {
-        match &self.lease {
-            Some(lease) => Some(lease.reserved_bytes()),
-            None => None,
-        }
-    }
-
-    pub(crate) closed spec fn lease_scope(&self) -> Option<int> {
-        match &self.lease {
-            Some(lease) => Some(lease.owner_scope()),
-            None => None,
-        }
-    }
 }
 
 }
 
-pub(crate) struct SortedIndices {
-    indices: Vec<usize>,
-    _lease: Option<crate::StorageLease>,
-}
-
-/// Iterative traversal storage with a lease covering the allocated capacity.
+/// Fallibly allocated stack for an iterative traversal.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Worklist<T> {
     entries: Vec<T>,
-    lease: Option<crate::StorageLease>,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<T> Worklist<T> {
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         result.entries_view().len() == 0,
-        result.lease_bytes().is_none(),
-        result.lease_scope().is_none(),
         result.capacity_view() == if crate::verus_kernel_model::element_bytes::<T>() == 0 {
             usize::MAX
         } else { 0 },
@@ -112,7 +85,6 @@ impl<T> Worklist<T> {
     pub(crate) fn new() -> Self {
         Self {
             entries: empty_worklist_entries(),
-            lease: None,
         }
     }
 
@@ -125,8 +97,6 @@ impl<T> Worklist<T> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         final(self).capacity_view() == old(self).capacity_view(),
-        final(self).lease_bytes() == old(self).lease_bytes(),
-        final(self).lease_scope() == old(self).lease_scope(),
         if old(self).entries_view().len() == 0 {
             result.is_none() && final(self).entries_view() == old(self).entries_view()
         } else {
@@ -141,8 +111,8 @@ impl<T> Worklist<T> {
 
 impl<T> Worklist<T> {
     #[cfg(feature = "json-object")]
-    pub(crate) fn into_parts(self) -> (Vec<T>, Option<crate::StorageLease>) {
-        (self.entries, self.lease)
+    pub(crate) fn into_vec(self) -> Vec<T> {
+        self.entries
     }
 }
 
@@ -197,14 +167,6 @@ impl<T> core::ops::DerefMut for Worklist<T> {
     }
 }
 
-impl core::ops::Deref for SortedIndices {
-    type Target = [usize];
-
-    fn deref(&self) -> &Self::Target {
-        &self.indices
-    }
-}
-
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<'a, E> Traversal<'a, E> {
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
@@ -251,7 +213,7 @@ impl<'a, E> Traversal<'a, E> {
             Err(_) => false,
         },
     ))]
-    pub(crate) fn workspace(
+    pub(crate) fn reserve_owned(
         &self,
         count: usize,
         bytes_per_item: usize,
@@ -283,17 +245,7 @@ impl<'a, E> Traversal<'a, E> {
         }
     }
 
-    fn traversal_workspace<T>(
-        &self,
-        entries: usize,
-    ) -> Result<Option<crate::StorageLease>, OperationError<E>> {
-        if entries <= UNMETERED_TRAVERSAL_ENTRIES {
-            return Ok(None);
-        }
-        self.workspace(entries, core::mem::size_of::<T>())
-    }
-
-    pub(crate) fn grow_workspace(
+    pub(crate) fn grow_owned(
         &self,
         lease: &mut Option<crate::StorageLease>,
         additional: usize,
@@ -321,24 +273,22 @@ impl<'a, E> Traversal<'a, E> {
                 })
             }
             None => {
-                *lease = self.workspace(additional, 1)?;
+                *lease = self.reserve_owned(additional, 1)?;
                 Ok(())
             }
         }
     }
 
+    #[implements("FR-418-AC-4", "FR-418-AC-5", "FR-418-AC-22")]
     #[cfg_attr(verus_keep_ghost, verus_spec(result =>
         requires old(pending).entries_view().len() == 0,
             old(pending).capacity_view() == 0,
-            old(pending).lease_bytes().is_none(),
         ensures result matches Ok(()) ==> (
             final(pending).entries_view() == old(pending).entries_view().push(value)
             && final(pending).capacity_view() >= 4
-            && final(pending).lease_scope().is_none()
             && final(self).has_storage() == old(self).has_storage()
             && final(self).cancel_scope() == old(self).cancel_scope()
             && final(self).storage_scope() == old(self).storage_scope()
-            && final(pending).lease_bytes().is_none()
         ),
     ))]
     pub(crate) fn push_pending<T>(
@@ -346,67 +296,11 @@ impl<'a, E> Traversal<'a, E> {
         pending: &mut Worklist<T>,
         value: T,
     ) -> Result<(), OperationError<E>> {
-        self.checkpoint(pending.entries.len())?;
-        let (_, growth) = match push_plan::<T>(pending.entries.len(), pending.entries.capacity()) {
-            Ok(plan) => plan,
-            Err(error) => return Err(retype(error)),
-        };
-        if let Some(capacity) = growth {
-            if pending.entries.is_empty() && pending.entries.capacity() == 0 {
-                self.reserve(&mut pending.entries, capacity)?;
-                append_worklist_entry(&mut pending.entries, value);
-                return Ok(());
-            }
-            // The old allocation remains live during the pollable move.
-            let peak_capacity = match if pending.lease.is_none() {
-                capacity.checked_add(pending.entries.capacity())
-            } else {
-                Some(capacity)
-            } {
-                Some(peak_capacity) => peak_capacity,
-                None => {
-                    return Err(IdentityCopyError::Capacity {
-                        requested: usize::MAX,
-                    })
-                }
-            };
-            let mut lease = if capacity <= UNMETERED_TRAVERSAL_ENTRIES {
-                None
-            } else {
-                match self.workspace(peak_capacity, core::mem::size_of::<T>()) {
-                    Ok(lease) => lease,
-                    Err(error) => return Err(error),
-                }
-            };
-            if let Err(error) = self.prepare_push(&mut pending.entries) {
-                return Err(error);
-            }
-            if let Some(lease) = &mut lease {
-                let retained_bytes = capacity
-                    .checked_mul(core::mem::size_of::<T>())
-                    .ok_or(IdentityCopyError::Capacity {
-                        requested: usize::MAX,
-                    })?;
-                lease
-                    .resize(u64::try_from(retained_bytes).map_err(|_| {
-                        IdentityCopyError::Capacity {
-                            requested: usize::MAX,
-                        }
-                    })?)
-                    .map_err(|stop| match stop {
-                        crate::Stop::Physical(cause) => IdentityCopyError::Storage(cause),
-                        crate::Stop::ValueLimit { .. }
-                        | crate::Stop::Cancelled { .. }
-                        | crate::Stop::Semantic(_) => {
-                            unreachable!("shrinking a storage lease cannot produce a semantic stop")
-                        }
-                    })?;
-            }
-            pending.lease = lease;
-            append_worklist_entry(&mut pending.entries, value);
-            return Ok(());
+        if let Err(error) = self.prepare_push(&mut pending.entries) {
+            return Err(error);
         }
-        self.push(&mut pending.entries, value)
+        append_worklist_entry(&mut pending.entries, value);
+        Ok(())
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
@@ -460,7 +354,7 @@ impl<'a, E> Traversal<'a, E> {
                 requested: usize::MAX,
             }
         })?;
-        self.grow_workspace(&mut lease, bytes)?;
+        self.grow_owned(&mut lease, bytes)?;
         self.block(bytes)?;
         crate::StorageBox::try_new(value, lease)
             .map_err(|_| IdentityCopyError::Allocation { requested: bytes })
@@ -629,10 +523,10 @@ impl<E> Traversal<'_, E> {
 
 impl<'a, E> Traversal<'a, E> {
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
-    pub(crate) fn block(&mut self, bytes: usize) -> Result<(), OperationError<E>> {
+    pub(crate) fn block(&mut self, _bytes: usize) -> Result<(), OperationError<E>> {
         #[cfg(test)]
-        if !(self.native)(bytes) {
-            return Err(IdentityCopyError::Allocation { requested: bytes });
+        if !(self.native)(_bytes) {
+            return Err(IdentityCopyError::Allocation { requested: _bytes });
         }
         Ok(())
     }
@@ -663,39 +557,8 @@ impl<'a, E> Traversal<'a, E> {
         if !(self.native)(bytes) {
             return Err(IdentityCopyError::Allocation { requested: bytes });
         }
-        if self.storage.is_none() || values.is_empty() {
-            let additional = capacity - values.len();
-            return reserve_native(values, additional, bytes);
-        }
-        self.move_to_reserved(values, capacity, bytes)
-    }
-
-    // The verified root has no existing entries to move. Descendants use
-    // the ordinary path, with one poll for each moved value.
-    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-        final(self).has_storage() == old(self).has_storage(),
-        final(self).cancel_scope() == old(self).cancel_scope(),
-        final(self).storage_scope() == old(self).storage_scope(),
-    ))]
-    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
-    fn move_to_reserved<T>(
-        &mut self,
-        values: &mut Vec<T>,
-        capacity: usize,
-        bytes: usize,
-    ) -> Result<(), OperationError<E>> {
-        // Allocate before taking the old vector. Moving one element per poll
-        // avoids an allocator's opaque bulk reallocation of initialized values.
-        let mut replacement = Vec::new();
-        replacement
-            .try_reserve_exact(capacity)
-            .map_err(|_| IdentityCopyError::Allocation { requested: bytes })?;
-        let previous = core::mem::take(values);
-        for value in previous {
-            replacement.push(value);
-        }
-        *values = replacement;
-        Ok(())
+        let additional = capacity - values.len();
+        reserve_native(values, additional, bytes)
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -716,9 +579,8 @@ impl<'a, E> Traversal<'a, E> {
         &mut self,
         count: usize,
     ) -> Result<Worklist<T>, OperationError<E>> {
-        let lease = self.traversal_workspace::<T>(count)?;
         let entries = self.vector(ValueRetention::Temporary, count)?;
-        Ok(Worklist { entries, lease })
+        Ok(Worklist { entries })
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -726,17 +588,16 @@ impl<'a, E> Traversal<'a, E> {
         &mut self,
         count: usize,
         mut compare: impl FnMut(usize, usize, &mut Self) -> Result<Ordering, F>,
-    ) -> Result<SortedIndices, F>
+    ) -> Result<Vec<usize>, F>
     where
         F: From<OperationError<E>>,
     {
-        let source_lease = self.traversal_workspace::<usize>(count)?;
-        let _output_lease = self.traversal_workspace::<usize>(count)?;
         let mut source = self.vector(ValueRetention::Temporary, count)?;
         let mut output = self.vector(ValueRetention::Temporary, count)?;
         for index in 0..count {
-            self.push(&mut source, index)?;
-            self.push(&mut output, 0)?;
+            self.checkpoint(index)?;
+            source.push(index);
+            output.push(0);
         }
         let mut width = 1_usize;
         let mut visited = 0_usize;
@@ -767,10 +628,7 @@ impl<'a, E> Traversal<'a, E> {
             core::mem::swap(&mut source, &mut output);
             width = width.saturating_mul(2);
         }
-        Ok(SortedIndices {
-            indices: source,
-            _lease: source_lease,
-        })
+        Ok(source)
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2")]
@@ -787,7 +645,7 @@ impl<'a, E> Traversal<'a, E> {
         Ok(())
     }
 
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-419-AC-1")]
+    #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         final(self).has_storage() == old(self).has_storage(),
         final(self).cancel_scope() == old(self).cancel_scope(),
@@ -800,7 +658,7 @@ impl<'a, E> Traversal<'a, E> {
             ),
     ))]
     pub(crate) fn prepare_push<T>(&mut self, values: &mut Vec<T>) -> Result<(), OperationError<E>> {
-        // Count and layout come before any event of the step (FR-419-4).
+        // Check count and native layout before attempting to grow the vector.
         let (_, grown) = match push_plan::<T>(values.len(), values.capacity()) {
             Ok(plan) => plan,
             Err(error) => return Err(retype(error)),

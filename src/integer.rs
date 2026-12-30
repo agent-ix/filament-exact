@@ -840,7 +840,11 @@ impl Ord for Integer {
                 .len()
                 .cmp(&right.len())
                 .then_with(|| left.iter().rev().cmp(right.iter().rev()));
-            if negative { order.reverse() } else { order }
+            if negative {
+                order.reverse()
+            } else {
+                order
+            }
         }
     }
 }
@@ -1148,10 +1152,48 @@ impl<'a> NonZeroInteger<'a> {
 impl Integer {
     /// Return the exact signed native value when this integer is stored inline.
     ///
-    /// Large integers return `None` without materializing a `BigInt` image or
-    /// copying their limb storage.
+    /// This conversion does not allocate. Large integers return `None` without
+    /// materializing a `BigInt` image or copying their limb storage.
     pub fn to_i128(&self) -> Option<i128> {
         self.native()
+    }
+
+    /// Return the exact non-negative difference from `lower` when it fits in
+    /// `u64`, without allocating or materializing a `BigInt` image.
+    ///
+    /// Values with opposite signs can only be represented here when both fit
+    /// in the inline representation, which is handled by the checked native
+    /// subtraction fast path.
+    #[implements("FR-418-AC-37")]
+    pub fn difference_u64(&self, lower: &Integer) -> Option<u64> {
+        if let (Some(upper), Some(lower)) = (self.to_i128(), lower.to_i128()) {
+            return u64::try_from(upper.checked_sub(lower)?).ok();
+        }
+        if self < lower || self.is_negative() != lower.is_negative() {
+            return None;
+        }
+
+        let (minuend, subtrahend) = if self.is_negative() {
+            (lower.magnitude(), self.magnitude())
+        } else {
+            (self.magnitude(), lower.magnitude())
+        };
+        let (minuend, subtrahend) = (minuend.as_slice(), subtrahend.as_slice());
+        let mut result = 0_u64;
+        let mut borrow = false;
+        for index in 0..minuend.len().max(subtrahend.len()) {
+            let left = minuend.get(index).copied().unwrap_or(0);
+            let right = subtrahend.get(index).copied().unwrap_or(0);
+            let (difference, first_borrow) = left.overflowing_sub(right);
+            let (difference, second_borrow) = difference.overflowing_sub(u32::from(borrow));
+            borrow = first_borrow || second_borrow;
+            if index < 2 {
+                result |= u64::from(difference) << (index * 32);
+            } else if difference != 0 {
+                return None;
+            }
+        }
+        (!borrow).then_some(result)
     }
 
     /// The integer zero.
@@ -2032,11 +2074,156 @@ mod tests {
 
     #[test]
     fn public_i128_conversion_preserves_inline_extremes_and_rejects_large_values() {
-        assert_eq!(Integer::from(i128::MIN).to_i128(), Some(i128::MIN));
+        let min = Integer::from(i128::MIN);
+        let mut min_result = None;
+        let min_allocation = allocation_counter::measure(|| {
+            min_result = min.to_i128();
+        });
+        assert_eq!(min_result, Some(i128::MIN));
+        assert_eq!(min_allocation.count_total, 0);
+        assert_eq!(min_allocation.bytes_total, 0);
         assert_eq!(Integer::from(i128::MAX).to_i128(), Some(i128::MAX));
         assert_eq!(Integer::from(-7_i64).to_i128(), Some(-7));
         let large: Integer = "170141183460469231731687303715884105728".parse().unwrap();
-        assert_eq!(large.to_i128(), None);
+        assert!(matches!(
+            &large.0,
+            IntegerRepr::LargeDigits { cache, .. } if cache.get().is_none()
+        ));
+        let mut large_result = Some(i128::MIN);
+        let large_allocation = allocation_counter::measure(|| {
+            large_result = large.to_i128();
+        });
+        assert_eq!(large_result, None);
+        assert_eq!(large_allocation.count_total, 0);
+        assert_eq!(large_allocation.bytes_total, 0);
+        assert!(matches!(
+            &large.0,
+            IntegerRepr::LargeDigits { cache, .. } if cache.get().is_none()
+        ));
+    }
+
+    #[test]
+    #[trace("FR-418-AC-37")]
+    fn checked_u64_difference_is_allocation_free_and_sign_correct() {
+        assert_eq!(
+            Integer::from(9_i64).difference_u64(&Integer::from(4_i64)),
+            Some(5)
+        );
+        assert_eq!(
+            Integer::from(4_i64).difference_u64(&Integer::from(9_i64)),
+            None
+        );
+        assert_eq!(
+            Integer::from(0_i64).difference_u64(&Integer::from(-1_i64)),
+            Some(1)
+        );
+        assert_eq!(
+            Integer::from(-1_i64).difference_u64(&Integer::from(0_i64)),
+            None
+        );
+
+        let high: Integer = "340282366920938463463374607431768211466".parse().unwrap();
+        let low: Integer = "340282366920938463463374607431768211456".parse().unwrap();
+        assert_eq!(high.difference_u64(&low), Some(10));
+        assert_eq!(low.difference_u64(&high), None);
+
+        let negative_high: Integer = "-340282366920938463463374607431768211456".parse().unwrap();
+        let negative_low: Integer = "-340282366920938463463374607431768211466".parse().unwrap();
+        assert_eq!(negative_high.difference_u64(&negative_low), Some(10));
+        assert_eq!(negative_low.difference_u64(&negative_high), None);
+
+        let too_wide: Integer = "18446744073709551616".parse().unwrap();
+        assert_eq!(too_wide.difference_u64(&Integer::zero()), None);
+    }
+
+    #[test]
+    #[trace("FR-418-AC-37")]
+    fn checked_u64_difference_borrows_across_limbs_without_allocating() {
+        let unsigned_span = i128::from(u64::MAX);
+        let wide: BigInt = BigInt::from(1_u8) << 224_u32;
+        let below_wide = &wide - 1_u8;
+        let wide_exact_fit = &wide - u64::MAX;
+        let wide_overflow = &wide - (BigInt::from(u64::MAX) + 1_u8);
+
+        for (upper, lower, expected) in [
+            (Integer::from(9_i64), Integer::from(4_i64), Some(5)),
+            (
+                Integer::from(i128::MAX),
+                Integer::from(i128::MAX - unsigned_span),
+                Some(u64::MAX),
+            ),
+            (
+                Integer::from(i128::MIN + unsigned_span + 1),
+                Integer::from(i128::MIN),
+                None,
+            ),
+            (Integer::from(i128::MAX), Integer::from(i128::MIN), None),
+            (
+                Integer::from_big(BigInt::from(i128::MAX) + 1_u8),
+                Integer::from(i128::MAX),
+                Some(1),
+            ),
+            (
+                Integer::from(i128::MIN),
+                Integer::from_big(BigInt::from(i128::MIN) - 1_u8),
+                Some(1),
+            ),
+            (
+                Integer::from_big(wide.clone()),
+                Integer::from_big(wide.clone()),
+                Some(0),
+            ),
+            (
+                Integer::from_big(wide.clone()),
+                Integer::from_big(below_wide.clone()),
+                Some(1),
+            ),
+            (
+                Integer::from_big(wide.clone()),
+                Integer::from_big(wide_exact_fit.clone()),
+                Some(u64::MAX),
+            ),
+            (
+                Integer::from_big(wide.clone()),
+                Integer::from_big(wide_overflow),
+                None,
+            ),
+            (
+                Integer::from_big(-wide_exact_fit),
+                Integer::from_big(-&wide),
+                Some(u64::MAX),
+            ),
+            (
+                Integer::from_big(-below_wide),
+                Integer::from_big(-&wide),
+                Some(1),
+            ),
+            (
+                Integer::from_big(wide.clone()),
+                Integer::from_big(-wide),
+                None,
+            ),
+        ] {
+            let original_upper = upper.clone();
+            let original_lower = lower.clone();
+            let mut actual = None;
+            let allocation = allocation_counter::measure(|| {
+                actual = upper.difference_u64(&lower);
+            });
+            assert_eq!(actual, expected);
+            assert_eq!(allocation.count_total, 0);
+            assert_eq!(allocation.bytes_total, 0);
+            for value in [&upper, &lower] {
+                let cache = match &value.0 {
+                    IntegerRepr::Small64 { cache, .. }
+                    | IntegerRepr::Small128 { cache, .. }
+                    | IntegerRepr::LargeDigits { cache, .. } => cache,
+                };
+                assert!(cache.get().is_none());
+            }
+            assert_eq!(upper, original_upper);
+            assert_eq!(lower, original_lower);
+        }
     }
 
     fn assert_small128(value: &Integer) {
@@ -2534,11 +2721,9 @@ mod tests {
                 CANDIDATES
             );
             let retained_address = observations[0].0;
-            assert!(
-                observations
-                    .iter()
-                    .all(|(address, _)| *address == retained_address)
-            );
+            assert!(observations
+                .iter()
+                .all(|(address, _)| *address == retained_address));
 
             let workers_with_retained_allocations = observations
                 .iter()

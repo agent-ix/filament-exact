@@ -69,7 +69,7 @@ pub(crate) fn append<E>(
     };
     traversal.poll()?;
     if let Some(capacity) = growth {
-        let next = traversal.workspace(capacity, 1)?;
+        let next = traversal.reserve_owned(capacity, 1)?;
         traversal.block(capacity)?;
         let mut replacement = String::new();
         replacement

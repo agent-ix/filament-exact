@@ -47,7 +47,7 @@ impl NativeString {
         traversal: &mut Traversal<'_, E>,
     ) -> Result<Self, OperationError<E>> {
         let lease = if text.len() > 256 {
-            traversal.workspace(text.len(), 1)?
+            traversal.reserve_owned(text.len(), 1)?
         } else {
             None
         };
@@ -139,7 +139,7 @@ impl NativeBytes {
         traversal: &mut Traversal<'_, E>,
     ) -> Result<Self, OperationError<E>> {
         let lease = if length > 256 {
-            traversal.workspace(length, 1)?
+            traversal.reserve_owned(length, 1)?
         } else {
             None
         };

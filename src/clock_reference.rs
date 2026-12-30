@@ -103,7 +103,7 @@ impl ClockPlaceReference {
     ) -> Result<Self, crate::OperationError<E>> {
         let universe = self.universe.copy_with_traversal(traversal)?;
         let storage = if self.text.len() > 256 {
-            traversal.workspace(self.text.len(), 1)?
+            traversal.reserve_owned(self.text.len(), 1)?
         } else {
             None
         };
@@ -200,7 +200,7 @@ impl ClockPlaceReference {
                     .into());
                 }
                 let lease = if text.len() > 256 {
-                    context.workspace(text.len(), 1)?
+                    context.reserve_owned(text.len(), 1)?
                 } else {
                     None
                 };
