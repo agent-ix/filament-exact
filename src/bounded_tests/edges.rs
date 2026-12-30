@@ -1303,7 +1303,13 @@ fn bounded_node_constructor_owns_inputs_checks_shape_and_polls_copy() {
 }
 
 #[test]
-#[trace("FR-378-AC-4", "FR-418-AC-2", "FR-418-AC-38", "FR-410-AC-7")]
+#[trace(
+    "FR-378-AC-4",
+    "FR-418-AC-2",
+    "FR-418-AC-9",
+    "FR-418-AC-38",
+    "FR-410-AC-7"
+)]
 fn evaluator_occurrence_key_and_slots_public_routes() {
     use core::cmp::Ordering;
     let bounds = bounded(limits());
@@ -1325,7 +1331,11 @@ fn evaluator_occurrence_key_and_slots_public_routes() {
     )
     .completed()
     .unwrap();
-    assert_eq!(left.occ(&bounds, &owner).unwrap(), integer(2));
+    assert_eq!(left.occ(&bounds).unwrap(), integer(2));
+    let cancel = Cancel::new();
+    cancel.cancel(CancelCause::Requested);
+    let cancelled_bounds = Bounds::new(limits(), cancel);
+    assert_eq!(Value::Boolean(true).occ(&cancelled_bounds), Ok(Integer::one()));
     assert_eq!(
         crate::compare_keys_bounded(&left, &right, &bounds).unwrap(),
         Some(Ordering::Less)
@@ -1335,7 +1345,7 @@ fn evaluator_occurrence_key_and_slots_public_routes() {
         ..limits()
     });
     assert!(matches!(
-        left.occ(&tight, &owner),
+        left.occ(&tight),
         Err(Stop::ValueLimit {
             limit: LimitKind::ValueOccurrences,
             ..
@@ -1749,7 +1759,7 @@ fn native_refusal_targets_and_readout_are_bounded() {
 }
 
 #[test]
-#[trace("FR-418-AC-1", "FR-418-AC-2", "FR-372-AC-1")]
+#[trace("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-9", "FR-372-AC-1")]
 fn bounded_decimal_membership_enum_admission_and_timestamp_scan() {
     let owner = storage();
     let bounds = bounded(limits());
@@ -1763,7 +1773,7 @@ fn bounded_decimal_membership_enum_admission_and_timestamp_scan() {
         crate::VariantId::construct(crate::NodeKey::fixture(3), "red".into(), &bounds, &owner)
             .unwrap();
     let shape = crate::EnumShape::construct(true, vec![variant.clone()], &bounds, &owner).unwrap();
-    let member = crate::EnumMember::construct(variant, 0, &bounds).unwrap();
+    let member = crate::EnumMember::construct(variant, 0);
     assert_eq!(
         crate::NativeEnum::from_member(1, &shape, &member, &bounds, &owner)
             .unwrap()

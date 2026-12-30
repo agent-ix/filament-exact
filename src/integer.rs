@@ -613,7 +613,7 @@ impl Integer {
     /// Append this integer's canonical decimal spelling to `output` under the
     /// caller's value bounds. The appended spelling is admitted before the
     /// output buffer is changed.
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-38")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-39")]
     pub fn write_canonical_decimal(
         &self,
         output: &mut Vec<u8>,
@@ -646,24 +646,9 @@ impl Integer {
                 });
             }
         };
-        let requested = output
-            .len()
-            .checked_add(text.len())
-            .ok_or(crate::Stop::Physical(crate::PhysicalStop::Capacity {
-                requested: crate::Needed::Unrepresentable,
-            }))?;
-        core::alloc::Layout::array::<u8>(requested).map_err(|_| {
-            crate::Stop::Physical(crate::PhysicalStop::Capacity {
-                requested: crate::Needed::Unrepresentable,
-            })
-        })?;
-        output.try_reserve_exact(text.len()).map_err(|_| {
-            crate::Stop::Physical(crate::PhysicalStop::Allocation {
-                requested_bytes: requested,
-            })
-        })?;
-        output.extend_from_slice(text.as_bytes());
-        Ok(())
+        append_decimal_output(output, text.as_bytes(), |output, additional| {
+            output.try_reserve_exact(additional)
+        })
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -734,6 +719,31 @@ impl Integer {
         }
         Ok(chunks)
     }
+}
+
+fn append_decimal_output<E>(
+    output: &mut Vec<u8>,
+    bytes: &[u8],
+    reserve: impl FnOnce(&mut Vec<u8>, usize) -> Result<(), E>,
+) -> Result<(), crate::Stop> {
+    let requested = output
+        .len()
+        .checked_add(bytes.len())
+        .ok_or(crate::Stop::Physical(crate::PhysicalStop::Capacity {
+            requested: crate::Needed::Unrepresentable,
+        }))?;
+    core::alloc::Layout::array::<u8>(requested).map_err(|_| {
+        crate::Stop::Physical(crate::PhysicalStop::Capacity {
+            requested: crate::Needed::Unrepresentable,
+        })
+    })?;
+    reserve(output, bytes.len()).map_err(|_| {
+        crate::Stop::Physical(crate::PhysicalStop::Allocation {
+            requested_bytes: requested,
+        })
+    })?;
+    output.extend_from_slice(bytes);
+    Ok(())
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -2845,7 +2855,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-418-AC-9", "FR-418-AC-38")]
+    #[trace("FR-418-AC-9", "FR-418-AC-39")]
     fn canonical_decimal_writer_appends_and_preserves_output_on_refusal() {
         let limits = |text_input_bytes| crate::ValueLimits {
             integer_bits: 128,
@@ -2891,6 +2901,19 @@ mod tests {
             })
         ));
         assert_eq!(unchanged, b"prefix:");
+    }
+
+    #[test]
+    #[trace("FR-390-AC-8", "FR-418-AC-39")]
+    fn decimal_writer_allocation_refusal_preserves_existing_output() {
+        let mut output = b"prefix:".to_vec();
+        assert_eq!(
+            append_decimal_output(&mut output, b"-123", |_, _| Err(())),
+            Err(crate::Stop::Physical(crate::PhysicalStop::Allocation {
+                requested_bytes: 11,
+            }))
+        );
+        assert_eq!(output, b"prefix:");
     }
 
     /// Trace: FR-390-AC-3, FR-390-AC-4

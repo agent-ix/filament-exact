@@ -584,14 +584,10 @@ impl EnumMember {
     }
 
     /// The variant identity: the only component identity and equality use.
-    /// Carry an already-admitted variant and rank under the caller's cancellation handle.
-    pub fn construct(
-        variant: VariantId,
-        rank: u32,
-        bounds: &Bounds,
-    ) -> Result<Self, Stop> {
-        bounds.poll()?;
-        Ok(Self { variant, rank })
+    /// Pair an already-admitted variant with its claimed canonical rank.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub fn construct(variant: VariantId, rank: u32) -> Self {
+        Self { variant, rank }
     }
 
     pub fn variant(&self) -> &VariantId {
@@ -1371,7 +1367,7 @@ impl Value {
 impl Value {
     /// Construct a marker for one observed sequence position without an
     /// available value.
-    #[implements("FSpec-FR-144-AC-29")]
+    #[implements("FSpec-FR-144-AC-29", "FR-418-AC-2", "FR-418-AC-9")]
     pub const fn unavailable_sequence_occurrence() -> Self {
         Self::UnavailableSequenceOccurrence
     }
@@ -1465,11 +1461,11 @@ impl Value {
         crate::value_traversal::permitting(|traversal| self.occ_with_traversal(traversal))
     }
 
-    /// Return the occurrence count under the caller's occurrence and storage limits.
-    pub fn occ(&self, bounds: &Bounds, storage: &crate::StorageBudget) -> Result<Integer, Stop> {
-        crate::value_traversal::bounded(bounds, storage, |traversal| {
+    /// Return the occurrence count under the caller's value-size limits.
+    #[implements("FSpec-FR-144-AC-29", "FR-418-AC-2", "FR-418-AC-9")]
+    pub fn occ(&self, bounds: &Bounds) -> Result<Integer, Stop> {
+        crate::value_traversal::scalar(bounds, |traversal| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 let count = self.occ_with_traversal(traversal)?;
                 let needed = count
                     .to_u64()
@@ -4392,7 +4388,7 @@ mod tests {
             for _ in 1..DEEP {
                 value = record_over(value, &bounds, &storage);
             }
-            let count = value.occ(&bounds, &storage).unwrap();
+            let count = value.occ(&bounds).unwrap();
             assert_eq!(count, Integer::from(DEEP as u64));
             let bytes = value.checked_retained_bytes(&bounds).unwrap();
             assert!(bytes > DEEP);
@@ -4426,7 +4422,7 @@ mod tests {
             .completed()
             .expect("the deep option is admitted");
         assert_eq!(
-            value.occ(&bounds, &storage).unwrap(),
+            value.occ(&bounds).unwrap(),
             Integer::from(10_002_u64)
         );
     }
@@ -4462,7 +4458,7 @@ mod tests {
                 .completed()
                 .expect("the deep list is admitted");
         assert_eq!(
-            value.occ(&bounds, &storage).unwrap(),
+            value.occ(&bounds).unwrap(),
             Integer::from(10_002_u64)
         );
     }
