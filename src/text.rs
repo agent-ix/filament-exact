@@ -26,17 +26,17 @@
 //! so `unicode_normalization`'s own `Recompositions`/`Decompositions` types
 //! never appear in this crate's public API.
 
-use alloc::{alloc::Layout, boxed::Box, string::String};
+use alloc::{boxed::Box, string::String};
 use core::cmp::Ordering;
 use core::str::Chars;
 use ix_trace_rs::implements;
 
 use unicode_normalization::{Decompositions, Recompositions, UnicodeNormalization};
 
-use crate::bounds::{length_amount, Bounds, LimitKind, SizeChecks};
+use crate::bounds::{Bounds, LimitKind, SizeChecks, length_amount};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::outcome::{Outcome, Refusal, Stop};
-use crate::reservation::{Reservation, ReservationDenied, Unlimited};
+use crate::reservation::ReservationDenied;
 
 /// A caller reservation denied text storage or the allocator refused an
 /// admitted String buffer.
@@ -559,42 +559,9 @@ fn copy_small_text(text: &str) -> Result<String, Stop> {
 impl TextPayload {
     /// Read runtime payload bytes; invalid UTF-8 refuses before any profile.
     pub(crate) fn from_utf8_unbounded(bytes: &[u8]) -> Result<Self, InvalidUtf8> {
-        match Self::from_utf8_for_owner(bytes, &mut Unlimited) {
-            Ok(payload) => Ok(payload),
-            Err(TextPayloadError::InvalidUtf8(error)) => Err(error),
-            Err(TextPayloadError::Reservation(TextReservationError::Denied)) => {
-                unreachable!("the unlimited text reservation never denies")
-            }
-            Err(TextPayloadError::Reservation(TextReservationError::Allocation { requested })) => {
-                alloc::alloc::handle_alloc_error(
-                    Layout::from_size_align(requested, 1).unwrap_or(Layout::new::<u8>()),
-                )
-            }
-        }
-    }
-
-    /// Read runtime payload bytes, reserving the full owned String capacity
-    /// before copying valid UTF-8.
-    pub(crate) fn from_utf8_for_owner(
-        bytes: &[u8],
-        reservation: &mut (impl Reservation + ?Sized),
-    ) -> Result<Self, TextPayloadError> {
         let text = parse_utf8(bytes)?;
-        Self::from_str_for_owner(text, reservation)
-    }
-
-    /// Copy already validated Rust UTF-8 through the original reservation.
-    /// The general byte constructor still owns its InvalidUtf8 decision;
-    /// this typed route performs no redundant byte validation. It retains
-    /// the same TextPayloadError family and Runtime provenance.
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub(crate) fn from_str_for_owner(
-        text: &str,
-        reservation: &mut (impl Reservation + ?Sized),
-    ) -> Result<Self, TextPayloadError> {
-        let text = copy_text_for_owner(text, reservation)?;
         Ok(Self {
-            text,
+            text: String::from(text),
             provenance: TextProvenance::Runtime,
         })
     }
@@ -808,32 +775,6 @@ fn construct_text_with_traversal<E>(
         retained,
         _storage: payload_lease,
     })
-}
-
-#[implements("FR-418-AC-2")]
-fn copy_text_for_owner(
-    text: &str,
-    reservation: &mut (impl Reservation + ?Sized),
-) -> Result<String, TextReservationError> {
-    let mut copy = String::new();
-    if !text.is_empty() {
-        let _ = core::alloc::Layout::array::<u8>(text.len()).map_err(|_| {
-            TextReservationError::Allocation {
-                requested: text.len(),
-            }
-        })?;
-        copy.try_reserve_exact(text.len())
-            .map_err(|_| TextReservationError::Allocation {
-                requested: text.len(),
-            })?;
-        for (index, scalar) in text.chars().enumerate() {
-            if index != 0 && index % 256 == 0 {
-                reservation.poll()?;
-            }
-            copy.push(scalar);
-        }
-    }
-    Ok(copy)
 }
 
 /// Compare two text values. Operands of different profiles are ill-typed and
@@ -1230,50 +1171,9 @@ mod tests {
     use alloc::borrow::ToOwned;
 
     use super::*;
-    use crate::reservation::ReservationDenied;
     use crate::ValueLimits;
     use alloc::vec::Vec;
     use ix_trace_rs::trace;
-
-    #[derive(Default)]
-    struct Recorder {
-        requests: Vec<usize>,
-        deny_at: Option<usize>,
-        remaining: Option<usize>,
-    }
-
-    impl Recorder {
-        fn new() -> Self {
-            Self {
-                requests: Vec::with_capacity(16),
-                deny_at: None,
-                remaining: None,
-            }
-        }
-
-        fn limited(bytes: usize) -> Self {
-            Self {
-                requests: Vec::with_capacity(16),
-                deny_at: None,
-                remaining: Some(bytes),
-            }
-        }
-    }
-
-    impl Reservation for Recorder {
-        fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
-            if self.deny_at == Some(self.requests.len())
-                || self.remaining.is_some_and(|remaining| bytes > remaining)
-            {
-                return Err(ReservationDenied);
-            }
-            if let Some(remaining) = &mut self.remaining {
-                *remaining -= bytes;
-            }
-            self.requests.push(bytes);
-            Ok(())
-        }
-    }
 
     fn generous_meter() -> Bounds {
         Bounds::new(

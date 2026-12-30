@@ -11,10 +11,10 @@ use core::fmt;
 use ix_trace_rs::implements;
 
 use crate::identity_copy::{
-    array_bytes, copy_text_controlled, retype, CopyControl, IdentityCopyError, NativeCopy,
+    CopyControl, IdentityCopyError, NativeCopy, array_bytes, copy_text_controlled, retype,
 };
 use crate::identity_render::{Plain, Render, RenderSink};
-use crate::integer::{Integer, IntegerDecimalBudget, IntegerError};
+use crate::integer::Integer;
 use crate::node::NodeKey;
 
 /// The original declaration key retained by model intake.
@@ -859,62 +859,6 @@ impl UnitId {
         })
     }
 
-    /// Copy this unit identity through a caller budget without changing its
-    /// declared node or the order and contents of its compound terms.
-    #[implements("FR-390-AC-10")]
-    pub(crate) fn try_clone_with_budget(
-        &self,
-        budget: &mut (impl IntegerDecimalBudget + ?Sized),
-    ) -> Result<Self, IntegerError> {
-        match self {
-            Self::Declared(node) => {
-                budget.poll().map_err(|_| IntegerError::Denied)?;
-                Ok(Self::Declared(node.clone()))
-            }
-            Self::Compound(terms) => {
-                budget.poll().map_err(|_| IntegerError::Denied)?;
-                let requested = terms
-                    .len()
-                    .saturating_mul(core::mem::size_of::<(NodeKey, Integer)>());
-                if requested == usize::MAX {
-                    return Err(IntegerError::Allocation { requested });
-                }
-                let mut lease = budget
-                    .reserve_block(requested)
-                    .map_err(|_| IntegerError::Denied)?;
-                let mut copied = Vec::new();
-                copied
-                    .try_reserve_exact(terms.len())
-                    .map_err(|_| IntegerError::Allocation { requested })?;
-                for (node, exponent) in terms.iter() {
-                    budget.poll().map_err(|_| IntegerError::Denied)?;
-                    copied.push((node.clone(), exponent.try_clone_with_budget(budget)?));
-                }
-                let metadata = crate::StorageBox::<Vec<(NodeKey, Integer)>>::allocation_bytes()
-                    .map_err(|_| IntegerError::Allocation {
-                        requested: usize::MAX,
-                    })?;
-                let metadata_lease = budget
-                    .reserve_block(metadata)
-                    .map_err(|_| IntegerError::Denied)?;
-                if let Some(metadata_lease) = metadata_lease {
-                    if let Some(existing) = &mut lease {
-                        existing
-                            .merge(metadata_lease)
-                            .expect("same unit storage owner");
-                    } else {
-                        lease = Some(metadata_lease);
-                    }
-                }
-                crate::StorageBox::try_new(copied, lease)
-                    .map(Self::Compound)
-                    .map_err(|_| IntegerError::Allocation {
-                        requested: metadata,
-                    })
-            }
-        }
-    }
-
     /// The identity domain.
     pub fn domain(&self) -> UnitDomain {
         match self {
@@ -1645,7 +1589,7 @@ mod tests {
     use alloc::string::ToString;
     use core::cmp::Ordering;
     use ix_trace_rs::trace;
-    use std::collections::{hash_map::DefaultHasher, HashSet};
+    use std::collections::{HashSet, hash_map::DefaultHasher};
     use std::hash::{Hash, Hasher};
 
     #[test]
@@ -1982,10 +1926,12 @@ mod tests {
             UnitId::compound(vec![(NodeKey::fixture(1), Integer::from(2_i64))])
                 < UnitId::compound(vec![(NodeKey::fixture(1), Integer::from(10_i64))])
         );
-        assert!(UnitId::compound(vec![])
-            .compound_terms()
-            .unwrap()
-            .is_empty());
+        assert!(
+            UnitId::compound(vec![])
+                .compound_terms()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

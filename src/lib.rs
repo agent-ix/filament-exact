@@ -330,8 +330,6 @@ extern crate self as filament_exact;
 #[cfg(test)]
 mod semantic_tests;
 
-pub(crate) use integer::IntegerDecimalBudget;
-
 #[cfg(test)]
 pub(crate) use value::{
     evaluate_record_fixture, evaluate_tuple_fixture, evaluate_union_fixture,

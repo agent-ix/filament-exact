@@ -27,7 +27,7 @@ use ix_trace_rs::implements;
 
 use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::comparison::{IllTyped, IllTypedCause};
-use crate::integer::{Integer, IntegerError, NonZeroInteger};
+use crate::integer::{Integer, NonZeroInteger};
 use crate::outcome::{InexactTarget, Outcome, Refusal, Stop, Undefined};
 use crate::rational::Rational;
 use crate::value_traversal::Traversal;
@@ -472,7 +472,7 @@ impl Decimal {
         bounds: &Bounds,
         traversal: &mut Traversal<'_, E>,
     ) -> Result<Self, crate::operation_result::Failure<E>> {
-        use crate::operation_result::{preserve_access_error, Failure};
+        use crate::operation_result::{Failure, preserve_access_error};
 
         let digits = preserve_access_error(coefficient.decimal_digits_with_traversal(traversal))?;
         if let Err(stop) = bounds.check(LimitKind::DecimalDigits, digits) {
@@ -526,34 +526,6 @@ impl Decimal {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Decimal {
-    /// Copy both retained representations through a caller budget.
-    ///
-    /// The authored representation and its normalized form are copied
-    /// independently so the original provenance and scale remain unchanged.
-    #[implements("FR-390-AC-10")]
-    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-        self.retained_inline().is_some() && self.normalized_inline().is_some() && result is Ok
-            ==> result->Ok_0.preserves_inline_copy(self),
-    ))]
-    pub(crate) fn try_clone_with_budget(
-        &self,
-        budget: &mut (impl crate::Reservation + ?Sized),
-    ) -> Result<Self, IntegerError> {
-        Ok(Self {
-            representation: DecimalRepresentation {
-                coefficient: self
-                    .representation
-                    .coefficient
-                    .try_clone_with_budget(budget)?,
-                scale: self.representation.scale,
-            },
-            normalized: DecimalRepresentation {
-                coefficient: self.normalized.coefficient.try_clone_with_budget(budget)?,
-                scale: self.normalized.scale,
-            },
-        })
-    }
-
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn copy_with_traversal<E>(
         &self,
@@ -2066,12 +2038,12 @@ fn in_target_units_with_traversal<E>(
             return Ok(TargetUnits::Exact {
                 coefficient: traversal.copy_integer(quotient.numerator())?,
                 scale: target_scale,
-            })
+            });
         }
         Intermediate::Quotient(quotient) => {
             return Ok(TargetUnits::RoundingStep(
                 traversal.copy_rational(quotient)?,
-            ))
+            ));
         }
         Intermediate::Scaled { value, scale } => (value, *scale),
     };
@@ -2080,7 +2052,7 @@ fn in_target_units_with_traversal<E>(
             return Ok(TargetUnits::Exact {
                 coefficient: traversal.copy_integer(value)?,
                 scale,
-            })
+            });
         }
         _ => scale - u64::from(target_scale),
     };
@@ -2446,9 +2418,11 @@ mod tests {
         let two = Decimal::new(Integer::from(200_u64), 2);
         let outcome = evaluate_decimal(DecimalOperation::Add(&one, &two), &target, &mut meter);
         let result = outcome.completed().expect("within the generous target");
-        assert!(result
-            .value()
-            .numerically_equal(&Decimal::new(Integer::from(300_u64), 2)));
+        assert!(
+            result
+                .value()
+                .numerically_equal(&Decimal::new(Integer::from(300_u64), 2))
+        );
     }
 
     /// a value's normalized coefficient outside the declared bound

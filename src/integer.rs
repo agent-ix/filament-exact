@@ -123,7 +123,7 @@ impl Magnitude<'_> {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct Integer(IntegerRepr);
 
-/// Storage for an owned integer copy could not be reserved.
+/// Fallible allocation for an owned integer copy failed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum IntegerCopyError {
     /// Minimum additional payload bytes of the failed reservation.
@@ -187,9 +187,6 @@ pub enum IntegerDecimalError {
     #[error("integer decimal output length overflows usize")]
     OutputSizeOverflow,
 }
-
-/// Allocation policy for an explicit retained copy.
-pub(crate) trait IntegerDecimalBudget: crate::Reservation {}
 
 trait DecimalControl {
     type Error: From<IntegerDecimalError>;
@@ -479,99 +476,23 @@ impl Integer {
         }
     }
 
-    /// Copy this integer into separately owned storage, refusing a failed reservation.
+    /// Copy this integer into separately owned storage with fallible allocation.
     pub(crate) fn try_clone(&self) -> Result<Self, IntegerCopyError> {
-        self.try_clone_with(&mut |_| Ok(()))
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Integer {
-    /// Copy this integer after admitting its copy work and exact limb storage.
-    #[implements("FR-390-AC-10")]
-    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-        self.inline_view().is_some() && result is Ok
-            ==> result->Ok_0.inline_view() == self.inline_view(),
-    ))]
-    pub(crate) fn try_clone_with_budget(
-        &self,
-        budget: &mut (impl crate::Reservation + ?Sized),
-    ) -> Result<Self, crate::IntegerError> {
-        match &self.0 {
-            IntegerRepr::Small64 { value, .. } => Ok(Self::small64(*value)),
-            IntegerRepr::Small128 { value, .. } => Ok(Self::small128(*value)),
-            IntegerRepr::LargeDigits { sign, limbs, .. } => {
-                if budget.poll().is_err() {
-                    return Err(IntegerError::Denied);
-                }
-                Self::try_clone_wide_with_budget(*sign, limbs, budget)
+        match self.copy_value_limbs(None) {
+            Ok(copy) => Ok(copy),
+            Err(IntegerError::Allocation { requested }) => {
+                Err(IntegerCopyError::Allocation { requested })
+            }
+            Err(IntegerError::Cancelled(_) | IntegerError::Denied) => {
+                unreachable!("unowned integer copies do not poll or request a budget")
             }
         }
-    }
-
-    // The inline-copy theorem does not assert any wide limb/allocator result.
-    #[cfg_attr(verus_keep_ghost, verus_spec)]
-    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
-    fn try_clone_wide_with_budget(
-        sign: Sign,
-        limbs: &[u32],
-        budget: &mut (impl crate::Reservation + ?Sized),
-    ) -> Result<Self, crate::IntegerError> {
-        let requested = limbs.len().checked_mul(core::mem::size_of::<u32>()).ok_or(
-            crate::IntegerError::Allocation {
-                requested: usize::MAX,
-            },
-        )?;
-        let lease = budget
-            .reserve_block(requested)
-            .map_err(|_| IntegerError::Denied)?;
-        let mut copied = Vec::new();
-        copied
-            .try_reserve_exact(limbs.len())
-            .map_err(|_| crate::IntegerError::Allocation { requested })?;
-        for (index, chunk) in limbs.chunks(256).enumerate() {
-            if index != 0 {
-                budget.poll().map_err(|_| IntegerError::Denied)?;
-            }
-            copied.extend_from_slice(chunk);
-        }
-        Ok(Self(IntegerRepr::LargeDigits {
-            sign,
-            limbs: copied,
-            _storage: lease,
-            cache: once_cell::race::OnceBox::new(),
-        }))
     }
 }
 
 impl Integer {
-    #[cfg(test)]
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn try_clone_with_budget_using(
-        &self,
-        budget: &mut (impl IntegerDecimalBudget + ?Sized),
-        copy: impl FnOnce(&Self) -> Result<Self, IntegerCopyError>,
-    ) -> Result<Self, crate::IntegerError> {
-        budget.poll().map_err(|_| crate::IntegerError::Denied)?;
-        let requested = self.copy_footprint().bytes;
-        if requested == usize::MAX {
-            return Err(crate::IntegerError::Allocation { requested });
-        }
-        if requested > 0 {
-            budget
-                .reserve(requested)
-                .map_err(|_| crate::IntegerError::Denied)?;
-        }
-        copy(self).map_err(|error| match error {
-            IntegerCopyError::Allocation { requested } => {
-                crate::IntegerError::Allocation { requested }
-            }
-        })
-    }
-
-    /// The storage [`try_clone`](Self::try_clone) or [`Clone::clone`] reserves,
-    /// without allocating or materializing a lazy `BigInt` image. Both copy paths
-    /// retain the same exact-capacity base-2^32 payload, including for cold values.
+    /// The exact-capacity base-2^32 payload needed for an owned copy, without
+    /// allocating or materializing a lazy `BigInt` image.
     #[must_use]
     pub fn copy_footprint(&self) -> IntegerCopyFootprint {
         let limbs = match &self.0 {
@@ -709,7 +630,7 @@ impl Integer {
                         Ok(stop) => stop,
                         Err(never) => match never {},
                     },
-                )
+                );
             }
         };
         let lease = control
@@ -919,11 +840,7 @@ impl Ord for Integer {
                 .len()
                 .cmp(&right.len())
                 .then_with(|| left.iter().rev().cmp(right.iter().rev()));
-            if negative {
-                order.reverse()
-            } else {
-                order
-            }
+            if negative { order.reverse() } else { order }
         }
     }
 }
@@ -1229,6 +1146,14 @@ impl<'a> NonZeroInteger<'a> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Integer {
+    /// Return the exact signed native value when this integer is stored inline.
+    ///
+    /// Large integers return `None` without materializing a `BigInt` image or
+    /// copying their limb storage.
+    pub fn to_i128(&self) -> Option<i128> {
+        self.native()
+    }
+
     /// The integer zero.
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures result.inline_view() == Some(0)))]
     pub fn zero() -> Self {
@@ -2105,6 +2030,15 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn public_i128_conversion_preserves_inline_extremes_and_rejects_large_values() {
+        assert_eq!(Integer::from(i128::MIN).to_i128(), Some(i128::MIN));
+        assert_eq!(Integer::from(i128::MAX).to_i128(), Some(i128::MAX));
+        assert_eq!(Integer::from(-7_i64).to_i128(), Some(-7));
+        let large: Integer = "170141183460469231731687303715884105728".parse().unwrap();
+        assert_eq!(large.to_i128(), None);
+    }
+
     fn assert_small128(value: &Integer) {
         assert!(matches!(&value.0, IntegerRepr::Small128 { .. }));
     }
@@ -2123,36 +2057,6 @@ mod tests {
                 panic!("expected an inline value")
             }
         }
-    }
-
-    #[trace("FR-418-AC-2")]
-    #[test]
-    fn owned_integer_copy_reserves_the_retained_limb_capacity() {
-        struct Owner {
-            bytes: usize,
-            limit: usize,
-        }
-        impl crate::Reservation for Owner {
-            fn reserve(&mut self, bytes: usize) -> Result<(), crate::ReservationDenied> {
-                if bytes > self.limit {
-                    return Err(crate::ReservationDenied);
-                }
-                self.bytes += bytes;
-                Ok(())
-            }
-        }
-        let source: Integer = "340282366920938463463374607431768211456".parse().unwrap();
-        let mut owner = Owner {
-            bytes: 0,
-            limit: source.copy_footprint().bytes,
-        };
-        assert_eq!(source.try_clone_with_budget(&mut owner).unwrap(), source);
-        assert_eq!(owner.bytes, source.copy_footprint().bytes);
-        owner.limit = 0;
-        assert_eq!(
-            source.try_clone_with_budget(&mut owner),
-            Err(IntegerError::Denied)
-        );
     }
 
     #[test]
@@ -2630,9 +2534,11 @@ mod tests {
                 CANDIDATES
             );
             let retained_address = observations[0].0;
-            assert!(observations
-                .iter()
-                .all(|(address, _)| *address == retained_address));
+            assert!(
+                observations
+                    .iter()
+                    .all(|(address, _)| *address == retained_address)
+            );
 
             let workers_with_retained_allocations = observations
                 .iter()
@@ -2789,9 +2695,11 @@ mod tests {
                 })
                 .unwrap();
             assert!(!decimal_requests.is_empty());
-            assert!(decimal_requests[..decimal_requests.len() - 1]
-                .iter()
-                .all(|requested| *requested == core::mem::size_of::<u32>()));
+            assert!(
+                decimal_requests[..decimal_requests.len() - 1]
+                    .iter()
+                    .all(|requested| *requested == core::mem::size_of::<u32>())
+            );
             assert_eq!(decimal_requests.last(), Some(&spelling.len()));
             for (denied_index, expected_request) in decimal_requests.iter().enumerate() {
                 let mut seen = 0;

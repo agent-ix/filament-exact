@@ -12,13 +12,11 @@ use core::cmp::Ordering;
 use core::fmt;
 use ix_trace_rs::implements;
 
+use crate::Cancel;
 use crate::integer::limbs::finish_arithmetic;
-use crate::integer::{
-    Integer, IntegerDecimalBudget, IntegerError, IntegerInterval, NonZeroInteger,
-};
+use crate::integer::{Integer, IntegerError, IntegerInterval, NonZeroInteger};
 use crate::numeric::ArithmeticOperator;
 use crate::value_traversal::integer_operation;
-use crate::Cancel;
 
 /// A reduced rational: positive denominator, `gcd(numerator, denominator) = 1`,
 /// and zero is exactly `0/1`. Construction is the only way to obtain one.
@@ -208,20 +206,6 @@ impl Rational {
         Ok(Self {
             numerator: self.numerator.copy_value_limbs(cancel)?,
             denominator: self.denominator.copy_value_limbs(cancel)?,
-        })
-    }
-
-    /// Copy the original numerator and denominator through a caller budget.
-    /// The stored fraction is preserved as-is; this does not reduce or
-    /// otherwise reconstruct it.
-    #[implements("FR-390-AC-10")]
-    pub(crate) fn try_clone_with_budget(
-        &self,
-        budget: &mut (impl IntegerDecimalBudget + ?Sized),
-    ) -> Result<Self, IntegerError> {
-        Ok(Self {
-            numerator: self.numerator.try_clone_with_budget(budget)?,
-            denominator: self.denominator.try_clone_with_budget(budget)?,
         })
     }
 
@@ -976,11 +960,7 @@ fn absolute<E>(
 }
 
 fn larger(a: Integer, b: Integer) -> Integer {
-    if a >= b {
-        a
-    } else {
-        b
-    }
+    if a >= b { a } else { b }
 }
 
 /// The interval of every `-x` for a member `x` of `interval`.

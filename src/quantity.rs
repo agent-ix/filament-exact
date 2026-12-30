@@ -17,9 +17,9 @@ use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::decimal::{DecimalType, RoundingMode};
 use crate::identity::UnitId;
-use crate::integer::{IntegerDecimalBudget, IntegerError, IntegerInterval};
+use crate::integer::IntegerInterval;
 use crate::numeric::{
-    evaluate_rational_arithmetic, rational_ordering_bits_with_traversal, RationalArithmetic,
+    RationalArithmetic, evaluate_rational_arithmetic, rational_ordering_bits_with_traversal,
 };
 use crate::outcome::{Outcome, Refusal, Stop};
 use crate::rational::{Rational, RationalDomain};
@@ -294,18 +294,6 @@ impl Quantity {
         })
     }
 
-    /// Copy the original magnitude and unit identity through a caller budget.
-    #[implements("FR-390-AC-10")]
-    pub(crate) fn try_clone_with_budget(
-        &self,
-        budget: &mut (impl IntegerDecimalBudget + ?Sized),
-    ) -> Result<Self, IntegerError> {
-        Ok(Self {
-            magnitude: self.magnitude.try_clone_with_budget(budget)?,
-            unit: self.unit.try_clone_with_budget(budget)?,
-        })
-    }
-
     /// The magnitude.
     pub fn magnitude(&self) -> &Rational {
         &self.magnitude
@@ -479,7 +467,7 @@ pub fn evaluate_quantity_arithmetic(
         Ok(false) => {
             return Err(IllTyped {
                 cause: IllTypedCause::DistinctUnits,
-            })
+            });
         }
         Err(stop) => return Ok(Outcome::Stopped(stop)),
     }
@@ -691,8 +679,8 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
-    use crate::integer::Integer;
     use crate::ValueLimits;
+    use crate::integer::Integer;
 
     fn generous_meter() -> Bounds {
         Bounds::new(
