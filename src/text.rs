@@ -98,7 +98,7 @@ fn scalar_count_with_traversal<E>(
     let mut count = 0;
     loop {
         // One UTF8 scalar decode consumes at most four bytes.
-        traversal.poll()?;
+        traversal.checkpoint(count)?;
         if scalars.next().is_none() {
             return Ok(count);
         }
@@ -202,7 +202,6 @@ impl TextProfile {
         retained: &str,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<u64, crate::OperationError<E>> {
-        traversal.poll()?;
         let count = match self {
             Self::BinaryUtf8 => retained.len(),
             Self::UnicodeScalars | Self::Nfc | Self::Nfd | Self::Nfkc | Self::Nfkd => {
@@ -229,13 +228,13 @@ impl TextProfile {
         right: &str,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Ordering, crate::OperationError<E>> {
-        traversal.poll()?;
         match self {
             Self::BinaryUtf8 => traversal.bytes(left.as_bytes(), right.as_bytes()),
             Self::UnicodeScalars | Self::Nfc | Self::Nfd | Self::Nfkc | Self::Nfkd => {
                 let (mut left, mut right) = (left.chars(), right.chars());
+                let mut index = 0usize;
                 loop {
-                    traversal.poll()?;
+                    traversal.checkpoint(index)?;
                     let order = left.next().cmp(&right.next());
                     if order.is_ne() {
                         return Ok(order);
@@ -243,6 +242,7 @@ impl TextProfile {
                     if left.as_str().is_empty() && right.as_str().is_empty() {
                         return Ok(Ordering::Equal);
                     }
+                    index = index.saturating_add(1);
                 }
             }
         }
@@ -371,7 +371,6 @@ impl TextType {
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
         let length = self.profile.length_with_traversal(retained, traversal)?;
-        traversal.poll()?;
         Ok((self.min..=self.max).contains(&length))
     }
 }
@@ -795,7 +794,6 @@ fn construct_text_with_traversal<E>(
         traversal,
         TextPreparation::BorrowNonnormal,
     )?;
-    traversal.poll()?;
     if let Some(lease) = lease {
         if let Some(payload) = &mut payload_lease {
             payload
@@ -978,9 +976,6 @@ fn prepare_selected_with_traversal<const N: usize, E>(
     traversal: &mut crate::value_traversal::Traversal<'_, E>,
     preparation: TextPreparation,
 ) -> Result<PreparedText<N>, crate::operation_result::Failure<E>> {
-    if let Some(bounds) = bounds {
-        bounds.poll()?;
-    }
     let inputs = payloads.map(TextPayload::as_str);
     for input in inputs {
         if let Some(bounds) = bounds {
@@ -990,8 +985,8 @@ fn prepare_selected_with_traversal<const N: usize, E>(
     }
     for input in inputs {
         let mut count = 0_u64;
-        for _ in input.chars() {
-            traversal.poll()?;
+        for (index, _) in input.chars().enumerate() {
+            traversal.checkpoint(index)?;
             count += 1;
             if let Some(bounds) = bounds {
                 bounds.check(LimitKind::TextScalars, count)?;
@@ -1018,9 +1013,6 @@ fn prepare_selected_with_traversal<const N: usize, E>(
         }
         return Ok(PreparedText { sequences, lease });
     };
-    if let Some(bounds) = bounds {
-        traversal.poll()?;
-    }
     for (input, prepared) in inputs.iter().zip(sequences.iter_mut()) {
         *prepared = Some(String::new());
         let sequence = prepared.as_mut().expect("normalization owns its output");
@@ -1041,8 +1033,8 @@ fn prepare_selected_with_traversal<const N: usize, E>(
             bounds.check(LimitKind::NormalizedScalars, length_amount(scalars.len()))?;
         }
         let mut bytes = 0_usize;
-        for normalized in scalars.iter() {
-            traversal.poll()?;
+        for (index, normalized) in scalars.iter().enumerate() {
+            traversal.checkpoint(index)?;
             let scalar = char::from_u32(normalized.scalar)
                 .expect("the Exact normalization tables contain valid Unicode scalars");
             bytes =
@@ -1059,8 +1051,8 @@ fn prepare_selected_with_traversal<const N: usize, E>(
         sequence
             .try_reserve_exact(bytes)
             .map_err(|_| crate::IdentityCopyError::Allocation { requested: bytes })?;
-        for normalized in scalars.iter() {
-            traversal.poll()?;
+        for (index, normalized) in scalars.iter().enumerate() {
+            traversal.checkpoint(index)?;
             let scalar = char::from_u32(normalized.scalar)
                 .expect("the Exact normalization tables contain valid Unicode scalars");
             sequence.push(scalar);
@@ -1085,7 +1077,6 @@ fn check_length_with_traversal<E>(
 ) -> Result<(), crate::operation_result::Failure<E>> {
     if let Some(text_type) = bound {
         for sequence in sequences {
-            traversal.poll()?;
             if !text_type.admits_with_traversal(sequence, traversal)? {
                 return Err(Stop::Semantic(crate::SemanticStop::Refused(
                     Refusal::TextLengthOutOfDomain { target: *text_type },

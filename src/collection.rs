@@ -407,7 +407,6 @@ impl MapType {
         other: &Self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        traversal.poll()?;
         Ok(self.key.equal_with_traversal(&other.key, traversal)? && self.bound == other.bound)
     }
 
@@ -725,17 +724,15 @@ pub fn from_admitted_small_ints(
         storage,
         |traversal| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
-                let lease = traversal.workspace(raw.len(), core::mem::size_of::<Value>())?;
                 let mut values = traversal.vector(crate::ValueRetention::Temporary, raw.len())?;
                 for (index, &item) in raw.iter().enumerate() {
-                    traversal.poll()?;
+                    traversal.checkpoint(index)?;
                     let value = Value::Integer(Integer::from(item));
                     preflight_value(&value, bounds, traversal)?;
                     check_element(&collection_type, &value, index, traversal)?;
                     values.push(value);
                 }
-                form_admitted_with_traversal(&collection_type, values, bounds, lease, traversal)
+                form_admitted_with_traversal(&collection_type, values, bounds, None, traversal)
             })())
         },
     ))
@@ -849,10 +846,13 @@ pub fn form_collection(
         storage,
         |traversal| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
-                let lease =
-                    traversal.workspace(occurrences.capacity(), core::mem::size_of::<Value>())?;
+                let lease = if occurrences.len() > 256 {
+                    traversal.workspace(occurrences.capacity(), core::mem::size_of::<Value>())?
+                } else {
+                    None
+                };
                 for (index, value) in occurrences.iter().enumerate() {
+                    traversal.checkpoint(index)?;
                     preflight_value(value, bounds, traversal)?;
                     check_element(collection_type, value, index, traversal)?;
                 }
@@ -875,7 +875,6 @@ fn check_element<E>(
     index: usize,
     traversal: &mut Traversal<'_, E>,
 ) -> Result<(), Failure<E>> {
-    traversal.poll()?;
     let admitted = match value {
         Value::UnavailableSequenceOccurrence => collection_type.kind == CollectionKind::Sequence,
         _ => collection_type
@@ -895,7 +894,6 @@ fn preflight_value<E>(
     bounds: &Bounds,
     traversal: &mut Traversal<'_, E>,
 ) -> Result<(), Failure<E>> {
-    traversal.poll()?;
     let occ = value.occ_with_traversal(traversal)?;
     bounds.check_needed(
         LimitKind::ValueOccurrences,
@@ -917,13 +915,12 @@ fn check_authorized_elements<E>(
     traversal: &mut Traversal<'_, E>,
 ) -> Result<(), Failure<E>> {
     for (index, value) in elements.iter().enumerate() {
+        traversal.checkpoint(index)?;
         preflight_value(value, bounds, traversal)?;
         check_element(collection_type, value, index, traversal)?;
         if !matches!(value, Value::UnavailableSequenceOccurrence) {
-            bounds.poll()?;
             authority(&collection_type.element, value)
                 .map_err(|cause| construction(Component::Element(index), cause))?;
-            bounds.poll()?;
         }
     }
     Ok(())
@@ -942,9 +939,11 @@ pub fn build_typed_prestate(
         storage,
         |traversal| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
-                let lease =
-                    traversal.workspace(occurrences.capacity(), core::mem::size_of::<Value>())?;
+                let lease = if occurrences.len() > 256 {
+                    traversal.workspace(occurrences.capacity(), core::mem::size_of::<Value>())?
+                } else {
+                    None
+                };
                 let authority = authority.ok_or_else(|| {
                     construction(
                         Component::Value,
@@ -1216,7 +1215,6 @@ fn bound_and_retain_with_traversal<E>(
         bounds,
         SizeChecks::new().size(LimitKind::ValueOccurrences, count),
     )?;
-    traversal.poll()?;
     if let Some(bound) = collection_type.bound {
         if let Some(violation) = bound.violation(count) {
             return Err(Stop::Semantic(crate::SemanticStop::Refused(
@@ -1285,8 +1283,8 @@ fn coalesce_with_traversal<E>(
             })
         })?;
     let mut counts = traversal.vector(crate::ValueRetention::Temporary, occurrences.len())?;
-    for _ in 0..occurrences.len() {
-        traversal.poll()?;
+    for index in 0..occurrences.len() {
+        traversal.checkpoint(index)?;
         counts.push(0_usize);
     }
     let mut start = 0;
@@ -1295,7 +1293,7 @@ fn coalesce_with_traversal<E>(
         let representative = order[start];
         let mut end = start + 1;
         while end < order.len() {
-            traversal.poll()?;
+            traversal.checkpoint(end - start)?;
             if !member_equal_with_traversal(
                 &occurrences[order[end]],
                 &occurrences[representative],
@@ -1328,16 +1326,20 @@ fn coalesce_with_traversal<E>(
             requested: usize::MAX,
         })?
     };
-    let output_lease = traversal.workspace(retained, core::mem::size_of::<Value>())?;
+    let output_lease = if retained > 256 {
+        traversal.workspace(retained, core::mem::size_of::<Value>())?
+    } else {
+        None
+    };
     let mut elements = traversal.vector(crate::ValueRetention::Kept, retained)?;
     for (index, member) in occurrences.into_iter().enumerate() {
-        traversal.poll()?;
+        traversal.checkpoint(index)?;
         let multiplicity = counts[index];
         if multiplicity == 0 {
             continue;
         }
-        for _ in 1..multiplicity {
-            traversal.poll()?;
+        for duplicate in 1..multiplicity {
+            traversal.checkpoint(duplicate)?;
             // A duplicate carries the new leaf's own lease or shares its retained node.
             let copy = member.copy_with_traversal(traversal)?;
             elements.push(copy);

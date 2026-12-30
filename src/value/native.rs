@@ -29,11 +29,12 @@ impl NativeString {
 
     #[implements("FR-418-AC-23")]
     pub(super) fn admit(text: &str, bounds: &Bounds) -> Result<(), Stop> {
-        bounds.poll()?;
         bounds.check(LimitKind::TextInputBytes, crate::length_amount(text.len()))?;
         let mut scalars = 0;
-        for _ in text.chars() {
-            bounds.poll()?;
+        for (index, _) in text.chars().enumerate() {
+            if index != 0 && index % 256 == 0 {
+                bounds.poll()?;
+            }
             scalars += 1;
             bounds.check(LimitKind::TextScalars, scalars)?;
         }
@@ -45,8 +46,11 @@ impl NativeString {
         text: &str,
         traversal: &mut Traversal<'_, E>,
     ) -> Result<Self, OperationError<E>> {
-        traversal.poll()?;
-        let lease = traversal.workspace(text.len(), 1)?;
+        let lease = if text.len() > 256 {
+            traversal.workspace(text.len(), 1)?
+        } else {
+            None
+        };
         let text =
             crate::identity_copy::copy_text_controlled(text, traversal, ValueRetention::Kept)?;
         Ok(Self {
@@ -117,7 +121,6 @@ impl NativeBytes {
 
     #[implements("FR-418-AC-23")]
     pub(super) fn admit(length: usize, bounds: &Bounds) -> Result<(), Stop> {
-        bounds.poll()?;
         bounds.check(LimitKind::TextInputBytes, crate::length_amount(length))?;
         bounds.check(LimitKind::ValueOccurrences, 1)
     }
@@ -135,11 +138,14 @@ impl NativeBytes {
         length: usize,
         traversal: &mut Traversal<'_, E>,
     ) -> Result<Self, OperationError<E>> {
-        traversal.poll()?;
-        let lease = traversal.workspace(length, 1)?;
+        let lease = if length > 256 {
+            traversal.workspace(length, 1)?
+        } else {
+            None
+        };
         let mut copied = traversal.vector(ValueRetention::Kept, length)?;
-        for chunk in parts.iter().flat_map(|part| part.chunks(256)) {
-            traversal.poll()?;
+        for (index, chunk) in parts.iter().flat_map(|part| part.chunks(256)).enumerate() {
+            traversal.checkpoint(index.saturating_mul(256))?;
             copied.extend_from_slice(chunk);
             #[cfg(test)]
             super::BYTES_COPY_CHUNKS.with(|count| count.set(count.get() + 1));

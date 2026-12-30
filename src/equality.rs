@@ -886,6 +886,10 @@ mod tests {
             alloc::vec![Value::Integer(crate::Integer::from(7_i64))],
         );
         assert_eq!(plan_equality(&left, &right, &bounds, &storage), Ok(true));
+        let boolean_type = CollectionType::new(CollectionKind::Sequence, ValueType::Boolean, None);
+        let left = from_admitted(boolean_type.clone(), alloc::vec![Value::Boolean(true)]);
+        let right = from_admitted(boolean_type, alloc::vec![Value::Boolean(true)]);
+        assert_eq!(plan_equality(&left, &right, &bounds, &storage), Ok(true));
         assert_eq!(storage.live(), 0);
     }
     use crate::collection::{

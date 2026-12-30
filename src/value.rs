@@ -1522,7 +1522,6 @@ impl Value {
         &self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Integer, crate::OperationError<E>> {
-        traversal.poll()?;
         match self {
             Self::Option(_)
             | Self::Composite(_)
