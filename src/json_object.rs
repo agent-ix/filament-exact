@@ -5,6 +5,8 @@ use alloc::string::String;
 use core::fmt;
 use ix_trace_rs::implements;
 
+const UNLEASED_JSON_COPY_BYTES: usize = 8;
+
 /// Why JSON text could not become an admitted canonical JSON value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum JsonObjectError {
@@ -73,22 +75,26 @@ impl JsonObject {
     }
 
     /// Copy the admitted payload under the caller's value limits and cancellation.
-    #[implements("FR-385-AC-11", "FR-418-AC-23")]
+    /// Copies over eight bytes retain a lease from the supplied owner.
+    #[implements("FR-385-AC-11", "FR-418-AC-15", "FR-418-AC-23")]
     pub fn checked_copy(
         &self,
         bounds: &crate::Bounds,
-        _storage: &crate::StorageBudget,
+        storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_traversal::scalar(bounds, |context| {
-            crate::operation_result::split((|| {
-                bounds.check(
-                    crate::LimitKind::TextInputBytes,
-                    crate::length_amount(self.canonical_text().len()),
-                )?;
-                bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
-                Ok(self.copy_with_traversal(context)?)
-            })())
-        })
+        bounds.check(
+            crate::LimitKind::TextInputBytes,
+            crate::length_amount(self.0.len()),
+        )?;
+        bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
+        let mut traversal = if self.0.len() <= UNLEASED_JSON_COPY_BYTES {
+            crate::value_traversal::scalar_traversal(bounds)
+        } else {
+            crate::value_traversal::owned_traversal(bounds, storage)
+        };
+        crate::operation_result::finish_bounded_result(
+            self.copy_with_traversal(&mut traversal).map(Ok),
+        )
     }
 }
 
@@ -106,13 +112,26 @@ impl Clone for JsonObject {
     }
 }
 impl JsonObject {
-    #[implements("FR-385-AC-11", "FR-418-AC-4", "FR-418-AC-9")]
+    #[implements("FR-385-AC-11", "FR-418-AC-4", "FR-418-AC-9", "FR-418-AC-15")]
     pub(crate) fn copy_with_traversal<E>(
         &self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        crate::identity_copy::copy_text_controlled(&self.0, traversal, crate::ValueRetention::Kept)
-            .map(|text| Self(text, None))
+        let bytes = self.0.len();
+        let mut lease = if bytes > UNLEASED_JSON_COPY_BYTES {
+            traversal.reserve_owned(bytes, 1)?
+        } else {
+            None
+        };
+        let text = crate::identity_copy::copy_text_controlled(
+            &self.0,
+            traversal,
+            crate::ValueRetention::Kept,
+        )?;
+        if lease.is_some() && text.capacity() > bytes {
+            traversal.grow_owned(&mut lease, text.capacity() - bytes)?;
+        }
+        Ok(Self(text, lease))
     }
 
     /// Parse and canonicalize one JSON value.

@@ -44,7 +44,7 @@ fn small_json_checked_copy_uses_value_limits_without_polling_or_leasing() {
     });
     cancellation.set(cancel.clone()).unwrap();
 
-    for source in ["{}", "[]", r#"{"n":1}"#] {
+    for source in ["{}", "[]", r#"{"n":1}"#, "[123456]"] {
         let object = JsonObject::from_json_text(source, &construction_bounds, &owner).unwrap();
         let bytes = source.len() as u64;
         let exact = ValueLimits {
@@ -89,6 +89,39 @@ fn small_json_checked_copy_uses_value_limits_without_polling_or_leasing() {
         }
     }
     assert_eq!(cancel.cause(), None);
+}
+
+#[test]
+#[trace("FR-385-AC-11", "FR-418-AC-15")]
+fn large_json_checked_copy_enforces_and_releases_builder_capacity() {
+    let bounds = bounds(1);
+    let source_owner = StorageBudget::new(StorageClass::Builder, 1 << 20);
+    let object = JsonObject::from_json_text("[1234567]", &bounds, &source_owner).unwrap();
+    let bytes = object.canonical_text().len() as u64;
+
+    for bound in [0, bytes - 1] {
+        let owner = StorageBudget::new(StorageClass::Builder, bound);
+        assert_eq!(
+            object.checked_copy(&bounds, &owner),
+            Err(Stop::Physical(crate::PhysicalStop::WorkspaceLimit {
+                class: StorageClass::Builder,
+                bound,
+                requested: Needed::Exact(bytes),
+            }))
+        );
+        assert_eq!(owner.live(), 0);
+    }
+
+    let owner = StorageBudget::new(StorageClass::Builder, bytes);
+    let copy = object.checked_copy(&bounds, &owner).unwrap();
+    assert_eq!(copy.canonical_text(), object.canonical_text());
+    assert_eq!(owner.live(), copy.retained_bytes() as u64);
+    assert_eq!(owner.live(), bytes);
+    drop(object);
+    assert_eq!(source_owner.live(), 0);
+    assert_eq!(owner.live(), bytes);
+    drop(copy);
+    assert_eq!(owner.live(), 0);
 }
 
 #[test]
