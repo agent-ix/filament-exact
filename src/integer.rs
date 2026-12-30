@@ -1152,8 +1152,8 @@ impl<'a> NonZeroInteger<'a> {
 impl Integer {
     /// Return the exact signed native value when this integer is stored inline.
     ///
-    /// Large integers return `None` without materializing a `BigInt` image or
-    /// copying their limb storage.
+    /// This conversion does not allocate. Large integers return `None` without
+    /// materializing a `BigInt` image or copying their limb storage.
     pub fn to_i128(&self) -> Option<i128> {
         self.native()
     }
