@@ -431,7 +431,9 @@ impl TextPayload {
             let chunk = utf8_chunk(&bytes[offset..]).map_err(|error| InvalidUtf8 {
                 valid_up_to: offset + error.valid_up_to,
             });
-            bounds.poll().map_err(TextInputError::Stopped)?;
+            if offset != 0 {
+                bounds.poll().map_err(TextInputError::Stopped)?;
+            }
             let chunk = chunk?;
             scalars += length_amount(chunk.chars().count());
             offset += chunk.len();
@@ -448,11 +450,15 @@ impl TextPayload {
                 }))
             })?;
             let mut remaining = bytes;
+            let mut copied = 0_usize;
             while !remaining.is_empty() {
-                bounds.poll().map_err(TextInputError::Stopped)?;
+                if copied != 0 {
+                    bounds.poll().map_err(TextInputError::Stopped)?;
+                }
                 let chunk = utf8_chunk(remaining).expect("the immutable bytes were validated");
                 text.push_str(chunk);
                 remaining = &remaining[chunk.len()..];
+                copied += 1;
             }
         }
         crate::StorageBox::try_unowned(Self {

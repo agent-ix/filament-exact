@@ -1653,6 +1653,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn checked_effective_copy_reports_public_storage_refusal() {
+        let id = EffectiveId::new(None, OriginalDeclarationKey::new("package", "node"));
+        let bounds = crate::Bounds::new(
+            crate::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            crate::Cancel::new(),
+        );
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        assert!(matches!(
+            id.checked_copy(&bounds, &storage),
+            Err(crate::Stop::Physical(crate::PhysicalStop::WorkspaceLimit { .. }))
+        ));
+    }
+
     /// Trace: FR-391-AC-1, TC-940.
     #[trace("FR-391-AC-1", "TC-940")]
     #[test]

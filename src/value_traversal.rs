@@ -319,15 +319,11 @@ impl<'a, E> Traversal<'a, E> {
         ensures result matches Ok(()) ==> (
             final(pending).entries_view() == old(pending).entries_view().push(value)
             && final(pending).capacity_view() >= 4
-            && final(pending).lease_scope() == old(self).storage_scope()
+            && final(pending).lease_scope().is_none()
             && final(self).has_storage() == old(self).has_storage()
             && final(self).cancel_scope() == old(self).cancel_scope()
             && final(self).storage_scope() == old(self).storage_scope()
-            && if old(self).has_storage() {
-                final(pending).lease_bytes().is_some()
-                && final(pending).lease_bytes().unwrap() as int
-                    == 4 * crate::verus_kernel_model::element_bytes::<T>() as int
-            } else { final(pending).lease_bytes().is_none() }
+            && final(pending).lease_bytes().is_none()
         ),
     ))]
     pub(crate) fn push_pending<T>(
