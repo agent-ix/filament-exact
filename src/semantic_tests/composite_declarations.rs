@@ -112,7 +112,6 @@ fn pairs(left: &Value, right: &Value) -> Result<bool, Refusal> {
         left,
         right,
         &meter(),
-        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
     )
     .map_err(|stop| match stop {
         filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(refusal)) => refusal,
@@ -210,7 +209,6 @@ fn skipped_slots_never_report_a_foreign_reference() {
                 },
                 filament_exact::Cancel::new()
             ),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
         ),
         Err(filament_exact::Stop::Semantic(
             filament_exact::SemanticStop::Refused(expected.clone())
@@ -221,7 +219,6 @@ fn skipped_slots_never_report_a_foreign_reference() {
             &p_ref,
             &p_ref2,
             &mut meter(),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
         )),
         expected
     );
@@ -288,10 +285,6 @@ fn faults_that_remain_still_refuse() {
                         },
                         filament_exact::Cancel::new()
                     ),
-                    &filament_exact::StorageBudget::new(
-                        filament_exact::StorageClass::Workspace,
-                        1 << 30
-                    )
                 ),
                 Err(filament_exact::Stop::Semantic(
                     filament_exact::SemanticStop::Refused(mismatch())
@@ -302,10 +295,6 @@ fn faults_that_remain_still_refuse() {
                     a,
                     b,
                     &mut meter(),
-                    &filament_exact::StorageBudget::new(
-                        filament_exact::StorageClass::Workspace,
-                        1 << 30
-                    )
                 )),
                 mismatch()
             );
@@ -329,7 +318,6 @@ fn faults_that_remain_still_refuse() {
                 },
                 filament_exact::Cancel::new()
             ),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
         ),
         Err(filament_exact::Stop::Semantic(
             filament_exact::SemanticStop::Refused(mismatch())
@@ -340,7 +328,6 @@ fn faults_that_remain_still_refuse() {
             &p100(),
             &bad,
             &mut meter(),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
         )),
         mismatch()
     );
@@ -365,7 +352,6 @@ fn faults_that_remain_still_refuse() {
                 },
                 filament_exact::Cancel::new()
             ),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
         ),
         Err(filament_exact::Stop::Semantic(
             filament_exact::SemanticStop::Refused(population_pair.clone())
@@ -376,7 +362,6 @@ fn faults_that_remain_still_refuse() {
             &left,
             &right,
             &mut meter(),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
         )),
         population_pair
     );
@@ -545,10 +530,6 @@ fn equal_keys_exactly_when_values_are_equal() {
                     },
                     filament_exact::Cancel::new()
                 ),
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30
-                )
             ),
             Err(filament_exact::Stop::Semantic(
                 filament_exact::SemanticStop::Refused(mismatch())

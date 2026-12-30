@@ -2,7 +2,6 @@
 //! Admitted native integer operations. Capacity is checked at ingress; the
 //! successful retained values and plans contain only native integers.
 
-use alloc::boxed::Box;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::{int, SpecNeg};
 

@@ -96,11 +96,8 @@ impl Origin {
     pub fn construct(
         role: Role,
         ordinal: u64,
-        bounds: &crate::Bounds,
-        _storage: &crate::StorageBudget,
-    ) -> Result<Self, crate::Stop> {
-        bounds.poll()?;
-        Ok(Self::new(role, ordinal))
+    ) -> Self {
+        Self::new(role, ordinal)
     }
 
     /// The occurrence's role.
@@ -136,11 +133,8 @@ impl Location {
     pub fn construct(
         node: NodeKey,
         occurrence: Origin,
-        bounds: &crate::Bounds,
-        _storage: &crate::StorageBudget,
-    ) -> Result<Self, crate::Stop> {
-        bounds.poll()?;
-        Ok(Self::new(node, occurrence))
+    ) -> Self {
+        Self::new(node, occurrence)
     }
 
     /// The located node.

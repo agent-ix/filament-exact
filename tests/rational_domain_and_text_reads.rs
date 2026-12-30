@@ -40,23 +40,16 @@ fn storage(bytes: u64) -> StorageBudget {
 const ROOMY: u64 = 1 << 20;
 
 #[test]
-fn public_text_byte_input_validates_without_per_value_storage_charges() {
+fn public_text_byte_input_validates_without_storage_parameter() {
     let bounds = bounds(64, 8);
-    let refused = storage(0);
     assert!(matches!(
-        TextPayload::from_utf8(&[b'e', 0xff], &bounds, &refused),
+        TextPayload::from_utf8(&[b'e', 0xff], &bounds),
         Err(TextInputError::InvalidUtf8(InvalidUtf8 { valid_up_to: 1 }))
     ));
-    assert_eq!(refused.live(), 0);
-    let payload = TextPayload::from_utf8(b"e", &bounds, &refused).unwrap();
+    let payload = TextPayload::from_utf8(b"e", &bounds).unwrap();
     assert_eq!(payload.as_str(), "e");
-    assert_eq!(refused.live(), 0);
-    let admitted = storage(ROOMY);
-    let payload = TextPayload::from_utf8("e\u{301}".as_bytes(), &bounds, &admitted).unwrap();
+    let payload = TextPayload::from_utf8("e\u{301}".as_bytes(), &bounds).unwrap();
     assert!(matches!(payload.provenance(), TextProvenance::Runtime));
-    assert_eq!(admitted.live(), 0);
-    drop(payload);
-    assert_eq!(admitted.live(), 0);
 }
 
 #[test]
@@ -64,20 +57,18 @@ fn public_text_byte_input_keeps_utf8_scalars_across_poll_boundaries() {
     let mut limits = *bounds(64, 1024).limits();
     limits.text_scalars = 512;
     let bounds = Bounds::new(limits, Cancel::new());
-    let storage = storage(ROOMY);
     let mut input = "e".repeat(255).into_bytes();
     input.extend_from_slice("😀é".as_bytes());
-    let payload = TextPayload::from_utf8(&input, &bounds, &storage).unwrap();
+    let payload = TextPayload::from_utf8(&input, &bounds).unwrap();
     assert_eq!(payload.as_str().as_bytes(), input);
     drop(payload);
     input.push(0xff);
     assert!(matches!(
-        TextPayload::from_utf8(&input, &bounds, &storage),
+        TextPayload::from_utf8(&input, &bounds),
         Err(TextInputError::InvalidUtf8(InvalidUtf8 {
             valid_up_to: 261
         }))
     ));
-    assert_eq!(storage.live(), 0);
 }
 
 fn domain(lower: i64, upper: i64) -> RationalDomain {
@@ -91,7 +82,6 @@ fn domain_over(
     denominator_upper: i64,
 ) -> RationalDomain {
     let big = bounds(64, 64);
-    let roomy = storage(ROOMY);
     let interval = |lower: i64, upper: i64| {
         IntegerInterval::construct(Integer::from(lower), Integer::from(upper), &big).unwrap()
     };

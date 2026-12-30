@@ -183,7 +183,6 @@ impl JsonObject {
     pub fn walk_canonical<'a>(
         &'a self,
         bounds: &crate::Bounds,
-        _storage: &crate::StorageBudget,
         mut receive: impl FnMut(JsonEvent<'a>) -> Result<(), crate::Stop>,
     ) -> Result<(), crate::Stop> {
         crate::value_traversal::scalar(bounds, |traversal| {

@@ -78,7 +78,7 @@ fn set_type() -> CollectionType {
 
 #[test]
 #[trace("TC-969", "FR-421-AC-1", "FR-421-AC-2")]
-fn cancellation_in_the_new_bounded_routes_releases_storage() {
+fn cancellation_in_bounded_owned_operations_releases_storage() {
     let large: Integer = "1234567890".repeat(330).parse().unwrap();
     let divisor: Integer = "9876543210".repeat(100).parse().unwrap();
     let ratio = Rational::new(large.clone(), Integer::from(7_i64)).unwrap();
@@ -130,10 +130,9 @@ fn cancellation_in_the_new_bounded_routes_releases_storage() {
         assert_eq!(owner.live(), 0);
         let (bounds, _handle) = cancelling(0, cause);
         assert_eq!(
-            planned_equality(&value, &value, &bounds, &owner),
+            planned_equality(&value, &value, &bounds),
             Outcome::Stopped(Stop::Cancelled { cause })
         );
-        assert_eq!(owner.live(), 0);
     }
 }
 
@@ -224,7 +223,7 @@ fn poll_gap_on_new_routes_at_explicit_fixture_limits() {
     .unwrap();
     measure("equality prewalk", |bounds, owner| {
         assert_eq!(
-            planned_equality(&value, &value, bounds, owner),
+            planned_equality(&value, &value, bounds),
             Outcome::Completed(true)
         );
     });

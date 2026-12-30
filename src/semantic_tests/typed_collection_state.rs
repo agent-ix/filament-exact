@@ -78,7 +78,6 @@ fn public_builder_and_inspector_preserve_the_single_typed_representation() {
             &declared,
             &value,
             &mut meter(),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
             Some(&mut admitted),
         ) {
             Outcome::Completed(view) => view,

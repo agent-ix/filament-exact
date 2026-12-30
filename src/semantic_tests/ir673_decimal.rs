@@ -7,8 +7,7 @@ use std::prelude::v1::*;
 use filament_exact::{
     evaluate_decimal, order_numbers, planned_equality, Bounds, Cancel, CancelCause, Decimal,
     DecimalOperation, DecimalType, InexactTarget, Integer, LimitKind, Needed, OrderedOperands,
-    OrderingOperator, Outcome, Refusal, RoundingMode, Stop, StorageBudget, StorageClass, Value,
-    ValueLimits,
+    OrderingOperator, Outcome, Refusal, RoundingMode, Stop, Value, ValueLimits,
 };
 use ix_trace_rs::trace;
 
@@ -67,13 +66,11 @@ fn normalized_equal_decimals_keep_distinct_retained_representations() {
 #[test]
 fn planned_decimal_equality_preserves_retained_and_normalized_answers() {
     let bounds = Bounds::new(limits(), Cancel::new());
-    let workspace = StorageBudget::new(StorageClass::Workspace, 1 << 30);
     let compare = |(left, ls), (right, rs)| {
         planned_equality(
             &Value::Decimal(Decimal::new(left, ls)),
             &Value::Decimal(Decimal::new(right, rs)),
             &bounds,
-            &workspace,
         )
         .completed()
     };
@@ -98,14 +95,12 @@ fn planned_decimal_equality_preserves_retained_and_normalized_answers() {
     assert_eq!(compare((wide(), 1), (wide(), 1)), Some(true));
     assert_eq!(compare((wide(), 1), (reduced(), 0)), Some(true));
     assert_eq!(compare((wide(), 2), (reduced(), 0)), Some(false));
-    assert_eq!(workspace.live(), 0);
 }
 
 #[trace("FR-418-AC-2", "FR-418-AC-22")]
 #[test]
-fn planned_decimal_equality_checks_occurrences_without_traversal_storage() {
+fn planned_decimal_equality_checks_occurrences_before_traversal() {
     let value = Value::Decimal(decimal(120, 2));
-    let workspace = StorageBudget::new(StorageClass::Workspace, 0);
     let cancel = Cancel::observing(|| panic!("inline decimal equality polled"));
     cancel.cancel(CancelCause::Requested);
     let short = Bounds::new(
@@ -116,7 +111,7 @@ fn planned_decimal_equality_checks_occurrences_without_traversal_storage() {
         cancel.clone(),
     );
     assert!(matches!(
-        planned_equality(&value, &value, &short, &workspace),
+        planned_equality(&value, &value, &short),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::ValueOccurrences,
             bound: 0,
@@ -125,16 +120,14 @@ fn planned_decimal_equality_checks_occurrences_without_traversal_storage() {
     ));
     let cancelled = Bounds::new(limits(), cancel);
     assert_eq!(
-        planned_equality(&value, &value, &cancelled, &workspace),
+        planned_equality(&value, &value, &cancelled),
         Outcome::Completed(true),
     );
-    assert_eq!(workspace.live(), 0);
 }
 
 #[trace("TC-909", "FR-418-AC-9", "FR-421-AC-1")]
 #[test]
 fn planned_decimal_equality_checks_both_bit_widths_before_digit_conversion() {
-    let workspace = StorageBudget::new(StorageClass::Workspace, 0);
     let left = Value::Decimal(Decimal::new(Integer::one().shifted_left(8192), 0));
     let right = Value::Decimal(Decimal::new(Integer::one().shifted_left(16384), 0));
     let cancel =
@@ -149,7 +142,7 @@ fn planned_decimal_equality_checks_both_bit_widths_before_digit_conversion() {
     );
     for (left, right) in [(&left, &right), (&right, &left)] {
         assert_eq!(
-            planned_equality(left, right, &tight, &workspace),
+            planned_equality(left, right, &tight),
             Outcome::Stopped(Stop::ValueLimit {
                 limit: LimitKind::IntegerBits,
                 bound: 8193,
@@ -162,13 +155,12 @@ fn planned_decimal_equality_checks_both_bit_widths_before_digit_conversion() {
 #[trace("FR-421-AC-1")]
 #[test]
 fn planned_decimal_equality_observes_cancellation_during_wide_conversion() {
-    let workspace = StorageBudget::new(StorageClass::Workspace, 0);
     let wide = Value::Decimal(Decimal::new(Integer::one().shifted_left(8192), 0));
     let cancel = Cancel::new();
     cancel.cancel(CancelCause::Requested);
     let bounds = Bounds::new(limits(), cancel);
     assert_eq!(
-        planned_equality(&wide, &wide, &bounds, &workspace),
+        planned_equality(&wide, &wide, &bounds),
         Outcome::Stopped(Stop::Cancelled {
             cause: CancelCause::Requested,
         })

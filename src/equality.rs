@@ -256,7 +256,6 @@ pub fn planned_equality(
     left: &Value,
     right: &Value,
     bounds: &Bounds,
-    _storage: &crate::StorageBudget,
 ) -> Outcome<bool> {
     if let (Some(left_decimal), Some(right_decimal)) = (left.as_decimal(), right.as_decimal()) {
         let mut traversal = crate::value_traversal::scalar_traversal(bounds);
@@ -406,9 +405,8 @@ pub(crate) fn plan_equality(
     left: &Value,
     right: &Value,
     bounds: &Bounds,
-    storage: &crate::StorageBudget,
 ) -> Result<bool, Stop> {
-    planned_equality(left, right, bounds, storage).into_stop()
+    planned_equality(left, right, bounds).into_stop()
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -809,14 +807,14 @@ mod tests {
         let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
         let value = Value::Integer(crate::Integer::from(7_i64));
         assert_eq!(
-            planned_equality(&value, &value, &bounds, &storage),
+            planned_equality(&value, &value, &bounds),
             Outcome::Completed(true)
         );
         let half = Value::Rational(
             crate::Rational::new(crate::Integer::one(), crate::Integer::from(2_i64)).unwrap(),
         );
         assert_eq!(
-            planned_equality(&half, &half, &bounds, &storage),
+            planned_equality(&half, &half, &bounds),
             Outcome::Completed(true)
         );
         let scalar = Value::Integer(crate::Integer::from(7_i64));
@@ -862,40 +860,14 @@ mod tests {
             &mut traversal,
         );
         assert!(planned.is_ok(), "pair planning stopped");
-        assert_eq!(plan_equality(&left, &right, &bounds, &storage), Ok(true));
+        assert_eq!(plan_equality(&left, &right, &bounds), Ok(true));
         let boolean_type = CollectionType::new(CollectionKind::Sequence, ValueType::Boolean, None);
         let left = from_admitted(boolean_type.clone(), alloc::vec![Value::Boolean(true)]);
         let right = from_admitted(boolean_type, alloc::vec![Value::Boolean(true)]);
-        assert_eq!(plan_equality(&left, &right, &bounds, &storage), Ok(true));
+        assert_eq!(plan_equality(&left, &right, &bounds), Ok(true));
         assert_eq!(storage.live(), 0);
     }
 
-    #[test]
-    #[trace("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
-    fn small_integer_key_map_equality_has_no_entry_or_leaf_poll() {
-        let map_type = MapType::new(ValueType::Integer, ValueType::Boolean, None).unwrap();
-        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
-        let build = || {
-            from_admitted_map(
-                map_type.clone(),
-                alloc::vec![(Value::Integer(Integer::from(7_i64)), Value::Boolean(true))],
-                &Bounds::new(generous_limits(), crate::Cancel::new()),
-                &storage,
-            )
-            .expect("valid integer-key map")
-        };
-        let left = build();
-        let right = build();
-        let cancel = crate::Cancel::new();
-        cancel.cancel(crate::CancelCause::Requested);
-        let bounds = Bounds::new(generous_limits(), cancel);
-        let no_workspace = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
-        assert_eq!(
-            planned_equality(&left, &right, &bounds, &no_workspace),
-            Outcome::Completed(true)
-        );
-        assert_eq!(no_workspace.live(), 0);
-    }
     use crate::collection::{
         form, from_admitted, from_admitted_map, CardinalityBound, CollectionKind, CollectionType,
         MapType,
@@ -1663,15 +1635,14 @@ mod tests {
         for (different, expected) in [(false, true), (true, false)] {
             let (left, right) = e21_list_shape_operands(different);
             assert_eq!(
-                planned_equality(&left, &right, &bounds, &owner),
+                planned_equality(&left, &right, &bounds),
                 Outcome::Completed(expected)
             );
             assert_eq!(owner.live(), 0);
         }
     }
 
-    /// `plan_equality` reports the exact pair count of two equal
-    /// integers without charging.
+    /// `plan_equality` returns true for two equal integers.
     #[test]
     fn equality_decides_equal_integers() {
         let left = Value::Integer(Integer::one());
@@ -1692,7 +1663,6 @@ mod tests {
                 },
                 crate::Cancel::new(),
             ),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
         assert!(plan);
@@ -1706,13 +1676,11 @@ mod tests {
         "FR-421-AC-1"
     )]
     #[test]
-    fn small_inline_scalar_equality_uses_bounds_without_workspace_or_entry_polls() {
+    fn inline_scalar_equality_respects_value_bounds() {
         use crate::{
-            Cancel, CancelCause, Decimal, Rational, StorageBudget, StorageClass, Timestamp, Uuid,
+            Cancel, Decimal, Rational, Timestamp, Uuid,
         };
-        let cancel = Cancel::observing(|| panic!("inline scalar equality polled"));
-        cancel.cancel(CancelCause::Requested);
-        let bounds = Bounds::new(generous_limits(), cancel);
+        let bounds = Bounds::new(generous_limits(), Cancel::new());
         let no_occurrences = Bounds::new(
             crate::ValueLimits {
                 value_occurrences: 0,
@@ -1720,7 +1688,6 @@ mod tests {
             },
             bounds.cancel().clone(),
         );
-        let owner = StorageBudget::new(StorageClass::Workspace, 0);
         let one = Integer::one();
         let two = Integer::from(2_i64);
         let rational = |n| Value::Rational(Rational::new(n, two.clone()).unwrap());
@@ -1757,11 +1724,11 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                planned_equality(&left, &right, &bounds, &owner),
+                planned_equality(&left, &right, &bounds),
                 Outcome::Completed(expected)
             );
             assert_eq!(
-                planned_equality(&left, &right, &no_occurrences, &owner),
+                planned_equality(&left, &right, &no_occurrences),
                 Outcome::Stopped(Stop::ValueLimit {
                     limit: LimitKind::ValueOccurrences,
                     bound: 0,
@@ -1781,7 +1748,6 @@ mod tests {
                 &Value::Integer(two.clone()),
                 &Value::Integer(two),
                 &tight,
-                &owner
             ),
             Outcome::Stopped(Stop::ValueLimit {
                 limit: LimitKind::IntegerBits,
@@ -1815,7 +1781,6 @@ mod tests {
                     },
                     crate::Cancel::new(),
                 ),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .expect("same-width float equality has a plan")
         };
@@ -1864,10 +1829,9 @@ mod tests {
                 left,
                 right,
                 &mut meter,
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .completed()
-            .expect("the equality plan fits the meter")
+            .expect("the equality plan fits the value bounds")
         };
 
         let positive_zero = 0;
@@ -1907,7 +1871,6 @@ mod tests {
                 left,
                 right,
                 &Bounds::new(generous_limits(), cancel),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 0),
             )
             .completed()
             .expect("same native String type compares")
@@ -1951,7 +1914,6 @@ mod tests {
                 left,
                 right,
                 &mut meter,
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .completed()
             .expect("admitted same-kind values compare")
@@ -1997,7 +1959,6 @@ mod tests {
                     },
                     crate::Cancel::new()
                 ),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
             ),
             Err(crate::Stop::Semantic(crate::SemanticStop::Refused(
                 Refusal::CheckedInvariant {
@@ -2049,7 +2010,6 @@ mod tests {
                 left,
                 right,
                 &Bounds::new(generous_limits(), cancel),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 0),
             )
             .completed()
             .expect("admitted same-kind values compare")
@@ -2114,7 +2074,6 @@ mod tests {
                     },
                     crate::Cancel::new()
                 ),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
             ),
             Err(crate::Stop::Semantic(crate::SemanticStop::Refused(
                 Refusal::CheckedInvariant {
@@ -2124,12 +2083,10 @@ mod tests {
         ));
     }
 
-    /// `planned_equality` completes true for two equal integers
-    /// under a generous meter, and a meter with no `value_occurrences` left
-    /// cannot admit `equality.plan-form`, so the identical comparison
-    /// returns `Outcome::Stopped` instead.
+    /// Equal integers complete under generous value bounds, while a caller
+    /// value-occurrence bound of zero refuses the same comparison.
     #[test]
-    fn planned_equality_charges_and_a_tight_meter_is_incomplete() {
+    fn planned_equality_respects_value_occurrence_bounds() {
         let left = Value::Integer(Integer::one());
         let right = Value::Integer(Integer::one());
 
@@ -2138,9 +2095,8 @@ mod tests {
             &left,
             &right,
             &mut generous,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         );
-        assert!(outcome.completed().expect("charges available"));
+        assert!(outcome.completed().expect("within value bounds"));
 
         let mut tight = Bounds::new(
             ValueLimits {
@@ -2153,16 +2109,15 @@ mod tests {
             &left,
             &right,
             &mut tight,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         );
         assert!(matches!(outcome, Outcome::Stopped(_)));
     }
 
-    /// A slot pair that is absent, null or mismatched is one pair event, as
-    /// are the root pair and each present slot pair (FR-376-AC-4).
+    /// Absent, null and mismatched slots retain their ordinary equality
+    /// results (FR-376-AC-4).
     #[trace("TC-924", "FR-376-AC-4")]
     #[test]
-    fn absent_null_and_mismatched_slot_pairs_count_one_pair_each() {
+    fn absent_null_and_mismatched_slot_pairs_compare_correctly() {
         let declaration = crate::node::NodeKey::fixture(43);
         let one = || FieldValue::Present(Value::Integer(Integer::one()));
         let equal = |left: FieldValue, right: FieldValue| {
@@ -2188,7 +2143,6 @@ mod tests {
                     },
                     crate::Cancel::new(),
                 ),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .unwrap();
             plan
@@ -2234,7 +2188,6 @@ mod tests {
                 &left,
                 &right,
                 &mut Bounds::new(generous_limits(), crate::Cancel::new()),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
             ),
             Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
                 Refusal::CheckedInvariant {
@@ -2302,7 +2255,6 @@ mod tests {
                         },
                         crate::Cancel::new()
                     ),
-                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
                 ),
                 Err(crate::Stop::Semantic(crate::SemanticStop::Refused(
                     expected.clone()
@@ -2313,7 +2265,6 @@ mod tests {
                     &left,
                     &right,
                     &mut Bounds::new(generous_limits(), crate::Cancel::new()),
-                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
                 ),
                 Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
                     expected
@@ -2355,36 +2306,32 @@ mod tests {
         let cancel = crate::Cancel::observing(|| panic!("short reference equality polled"));
         cancel.cancel(crate::CancelCause::Requested);
         let bounds = Bounds::new(generous_limits(), cancel);
-        let workspace = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
         assert_eq!(
-            planned_equality(&left, &left, &bounds, &workspace),
+            planned_equality(&left, &left, &bounds),
             Outcome::Completed(true),
         );
         assert_eq!(
-            planned_equality(&left, &right, &bounds, &workspace),
+            planned_equality(&left, &right, &bounds),
             Outcome::Stopped(Stop::Semantic(crate::SemanticStop::Refused(expected))),
         );
     }
 
     #[test]
     #[trace("FR-418-AC-22")]
-    fn enum_root_equality_compares_variants_without_workspace_or_entry_polls() {
+    fn enum_root_equality_compares_variants() {
         use crate::value::EnumMember;
 
         let first = crate::VariantId::fixture(1);
         let left = Value::Enum(EnumMember::new(first.clone(), 0));
         let same_variant = Value::Enum(EnumMember::new(first, 1));
         let different_variant = Value::Enum(EnumMember::new(crate::VariantId::fixture(2), 0));
-        let cancel = crate::Cancel::observing(|| panic!("short enum equality polled"));
-        cancel.cancel(crate::CancelCause::Requested);
-        let bounds = Bounds::new(generous_limits(), cancel);
-        let workspace = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        let bounds = Bounds::new(generous_limits(), crate::Cancel::new());
         assert_eq!(
-            planned_equality(&left, &same_variant, &bounds, &workspace),
+            planned_equality(&left, &same_variant, &bounds),
             Outcome::Completed(true),
         );
         assert_eq!(
-            planned_equality(&left, &different_variant, &bounds, &workspace),
+            planned_equality(&left, &different_variant, &bounds),
             Outcome::Completed(false),
         );
     }

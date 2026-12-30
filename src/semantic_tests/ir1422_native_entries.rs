@@ -313,10 +313,6 @@ fn equality_matches_planned_equality_over_integer_values() {
                         &va,
                         &vb,
                         m,
-                        &filament_exact::StorageBudget::new(
-                            filament_exact::StorageClass::Workspace,
-                            1 << 30,
-                        ),
                     )
                 },
             );

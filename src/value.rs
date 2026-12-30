@@ -584,15 +584,10 @@ impl EnumMember {
     }
 
     /// The variant identity: the only component identity and equality use.
-    /// Carry an already-admitted variant and rank under the caller's cancellation handle.
-    pub fn construct(
-        variant: VariantId,
-        rank: u32,
-        bounds: &Bounds,
-        _storage: &crate::StorageBudget,
-    ) -> Result<Self, Stop> {
-        bounds.poll()?;
-        Ok(Self { variant, rank })
+    /// Pair an already-admitted variant with its claimed canonical rank.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub fn construct(variant: VariantId, rank: u32) -> Self {
+        Self { variant, rank }
     }
 
     pub fn variant(&self) -> &VariantId {
@@ -862,7 +857,6 @@ impl ValueType {
         &self,
         value: &Value,
         bounds: &Bounds,
-        _storage: &crate::StorageBudget,
     ) -> Result<bool, Stop> {
         crate::value_traversal::scalar(bounds, |context| {
             crate::operation_result::split((|| {
@@ -1280,7 +1274,6 @@ impl Value {
     pub fn checked_copy(
         &self,
         bounds: &Bounds,
-        _storage: &crate::StorageBudget,
     ) -> Result<Self, Stop> {
         let mut traversal = crate::value_traversal::scalar_traversal(bounds);
         let copied = self.checked_copy_with_traversal(bounds, &mut traversal);
@@ -1374,7 +1367,7 @@ impl Value {
 impl Value {
     /// Construct a marker for one observed sequence position without an
     /// available value.
-    #[implements("FSpec-FR-144-AC-29")]
+    #[implements("FSpec-FR-144-AC-29", "FR-418-AC-2", "FR-418-AC-9")]
     pub const fn unavailable_sequence_occurrence() -> Self {
         Self::UnavailableSequenceOccurrence
     }
@@ -1402,7 +1395,6 @@ impl Value {
     pub fn checked_retained_bytes(
         &self,
         bounds: &crate::Bounds,
-        _storage: &crate::StorageBudget,
     ) -> Result<usize, crate::Stop> {
         crate::value_traversal::scalar(bounds, |traversal| {
             crate::operation_result::split((|| {
@@ -1469,11 +1461,11 @@ impl Value {
         crate::value_traversal::permitting(|traversal| self.occ_with_traversal(traversal))
     }
 
-    /// Return the occurrence count under the caller's occurrence and storage limits.
-    pub fn occ(&self, bounds: &Bounds, storage: &crate::StorageBudget) -> Result<Integer, Stop> {
-        crate::value_traversal::bounded(bounds, storage, |traversal| {
+    /// Return the occurrence count under the caller's value-size limits.
+    #[implements("FSpec-FR-144-AC-29", "FR-418-AC-2", "FR-418-AC-9")]
+    pub fn occ(&self, bounds: &Bounds) -> Result<Integer, Stop> {
+        crate::value_traversal::scalar(bounds, |traversal| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 let count = self.occ_with_traversal(traversal)?;
                 let needed = count
                     .to_u64()
@@ -3497,7 +3489,6 @@ mod tests {
                                 },
                                 crate::Cancel::new()
                             ),
-                            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
                         ),
                         Err(crate::Stop::Semantic(crate::SemanticStop::Refused(
                             Refusal::CheckedInvariant {
@@ -3540,7 +3531,6 @@ mod tests {
                     },
                     crate::Cancel::new(),
                 ),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .expect("same kind");
             assert!(!plan);
@@ -3548,21 +3538,19 @@ mod tests {
             assert!(!crate::equality::planned_equality(
                 &left,
                 &right,
-                &mut meter,
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                &meter
             )
             .completed()
-            .expect("charged comparison"));
+            .expect("bounded comparison"));
         }
         let mut boolean_meter = generous_meter();
         assert!(crate::equality::planned_equality(
             &Value::Boolean(true),
             &Value::Boolean(true),
-            &mut boolean_meter,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+            &boolean_meter
         )
         .completed()
-        .expect("charged Boolean control"));
+        .expect("Boolean control"));
         for value in [uuid("00000000-0000-0000-0000-000000000000"), timestamp("0")] {
             let plan = crate::equality::plan_equality(
                 &value,
@@ -3580,7 +3568,6 @@ mod tests {
                     },
                     crate::Cancel::new(),
                 ),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .expect("same kind");
             assert!(plan);
@@ -3588,11 +3575,10 @@ mod tests {
             assert!(crate::equality::planned_equality(
                 &value,
                 &value,
-                &mut meter,
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                &meter
             )
             .completed()
-            .expect("charged comparison"));
+            .expect("bounded comparison"));
         }
     }
 
@@ -3737,11 +3723,10 @@ mod tests {
             assert!(crate::equality::planned_equality(
                 &value,
                 &value,
-                &mut meter,
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                &meter
             )
             .completed()
-            .expect("charged comparison"));
+            .expect("bounded comparison"));
         }
     }
 
@@ -4403,9 +4388,9 @@ mod tests {
             for _ in 1..DEEP {
                 value = record_over(value, &bounds, &storage);
             }
-            let count = value.occ(&bounds, &storage).unwrap();
+            let count = value.occ(&bounds).unwrap();
             assert_eq!(count, Integer::from(DEEP as u64));
-            let bytes = value.checked_retained_bytes(&bounds, &storage).unwrap();
+            let bytes = value.checked_retained_bytes(&bounds).unwrap();
             assert!(bytes > DEEP);
         });
     }
@@ -4437,7 +4422,7 @@ mod tests {
             .completed()
             .expect("the deep option is admitted");
         assert_eq!(
-            value.occ(&bounds, &storage).unwrap(),
+            value.occ(&bounds).unwrap(),
             Integer::from(10_002_u64)
         );
     }
@@ -4473,7 +4458,7 @@ mod tests {
                 .completed()
                 .expect("the deep list is admitted");
         assert_eq!(
-            value.occ(&bounds, &storage).unwrap(),
+            value.occ(&bounds).unwrap(),
             Integer::from(10_002_u64)
         );
     }
@@ -4611,14 +4596,12 @@ mod tests {
                     },
                     crate::Cancel::new()
                 ),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
             )
             .is_ok());
             let outcome = crate::equality::planned_equality(
                 &left,
                 &right,
-                &mut generous_meter(),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+                &generous_meter(),
             );
             assert_eq!(outcome.completed(), Some(true));
         });

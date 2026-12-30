@@ -78,10 +78,10 @@ fn downstream_bounded_entry_exports_are_importable_from_production() {
         compare_shifted(&Integer::from(2_i64), 2, &Integer::from(300_i64), &bounds).unwrap(),
         Ordering::Less
     );
-    assert!(is_identifier("valid_name", &bounds, &owner).unwrap());
-    assert!(!is_identifier("1invalid", &bounds, &owner).unwrap());
+    assert!(is_identifier("valid_name", &bounds).unwrap());
+    assert!(!is_identifier("1invalid", &bounds).unwrap());
     assert!(ValueType::Integer
-        .admits(&Value::Integer(Integer::one()), &bounds, &owner)
+        .admits(&Value::Integer(Integer::one()), &bounds)
         .unwrap());
     assert_eq!(owner.live(), 0);
 }

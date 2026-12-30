@@ -6,7 +6,7 @@
 //! deriving model identities. The caller validates joins to declarations,
 //! model selections and population bindings before constructing values.
 
-use alloc::{boxed::Box, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use core::fmt;
 use ix_trace_rs::implements;
 
@@ -1273,11 +1273,8 @@ impl PopulationId {
     /// Carry an already admitted population declaration node.
     pub fn construct(
         node: NodeKey,
-        bounds: &crate::Bounds,
-        _storage: &crate::StorageBudget,
-    ) -> Result<Self, crate::Stop> {
-        bounds.poll()?;
-        Ok(Self(node))
+    ) -> Self {
+        Self(node)
     }
 
     /// The population declaration node.

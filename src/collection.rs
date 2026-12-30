@@ -22,7 +22,7 @@ use crate::value::{
     enqueue_children, value_arc_with_traversal, Component, ConstructionCause, ConstructionRefusal,
     Deferred, FramedValue, Value, ValueChildren, ValueType,
 };
-use crate::value_traversal::{permitting, Traversal};
+use crate::value_traversal::Traversal;
 
 #[cfg(kani)]
 mod sequence_proofs;
@@ -1040,7 +1040,6 @@ pub fn inspect_typed_poststate<'a>(
     collection_type: &CollectionType,
     value: &'a Value,
     bounds: &Bounds,
-    _storage: &crate::StorageBudget,
     authority: Option<&mut ElementAdmission<'_>>,
 ) -> Outcome<&'a CollectionValue> {
     Outcome::from_stop(crate::value_traversal::scalar(bounds, |traversal| {
@@ -1420,7 +1419,6 @@ pub fn member_equal(
     candidate: &Value,
     member: &Value,
     bounds: &Bounds,
-    _storage: &crate::StorageBudget,
 ) -> Outcome<bool> {
     crate::value_traversal::scalar(bounds, |traversal| {
         crate::operation_result::finish(member_equal_with_traversal(
@@ -1434,7 +1432,6 @@ fn member_equal_stop(
     candidate: &Value,
     member: &Value,
     bounds: &Bounds,
-    _storage: &crate::StorageBudget,
 ) -> Result<bool, Stop> {
     crate::value_traversal::scalar(bounds, |traversal| {
         crate::operation_result::split(member_equal_with_traversal(
@@ -2234,8 +2231,7 @@ mod float_membership_tests {
                 member_equal(
                     &Value::Float(same),
                     &Value::Float(same),
-                    &mut meter(),
-                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                    &meter(),
                 ),
                 Outcome::Completed(true)
             ));
@@ -2243,8 +2239,7 @@ mod float_membership_tests {
                 member_equal(
                     &Value::Float(same),
                     &Value::Float(different),
-                    &mut meter(),
-                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                    &meter(),
                 ),
                 Outcome::Completed(false)
             ));
@@ -2363,13 +2358,11 @@ mod float_membership_tests {
     fn membership_keeps_typed_malformed_refusals_and_float_equality_is_available() {
         let left = Value::Float(IeeeValue::binary32(0));
         for right in [Value::Float(IeeeValue::binary64(0)), Value::Boolean(false)] {
-            let mut observed = meter();
             assert!(matches!(
                 member_equal(
                     &left,
                     &right,
-                    &mut observed,
-                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                    &meter(),
                 ),
                 Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
                     Refusal::CheckedInvariant {
@@ -2394,7 +2387,6 @@ mod float_membership_tests {
                 },
                 crate::Cancel::new()
             ),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
         )
         .is_ok());
         let nested = OptionValue::present(
@@ -2418,7 +2410,6 @@ mod float_membership_tests {
                 },
                 crate::Cancel::new()
             ),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
         )
         .is_ok());
     }

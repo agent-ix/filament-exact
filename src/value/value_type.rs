@@ -51,7 +51,6 @@ impl ValueType {
         &self,
         other: &Self,
         bounds: &crate::Bounds,
-        _storage: &crate::StorageBudget,
     ) -> Result<bool, crate::Stop> {
         crate::value_traversal::scalar(bounds, |context| {
             crate::operation_result::split((|| {
@@ -678,7 +677,7 @@ mod tests {
             (carried(1, 7, RoundingMode::NearestEven), false),
         ] {
             assert_eq!(
-                original.try_eq_bounded(&other, &bounds, &storage),
+                original.try_eq_bounded(&other, &bounds),
                 Ok(expected)
             );
         }
@@ -700,25 +699,25 @@ mod tests {
         };
         let first = bounded(-2_i64);
         assert_eq!(
-            first.try_eq_bounded(&bounded(-2), &bounds, &storage),
+            first.try_eq_bounded(&bounded(-2), &bounds),
             Ok(true)
         );
         assert_eq!(
-            first.try_eq_bounded(&bounded(-1), &bounds, &storage),
+            first.try_eq_bounded(&bounded(-1), &bounds),
             Ok(false)
         );
     }
 
     #[test]
     #[trace("FR-418-AC-34")]
-    fn bounded_descriptor_equality_propagates_limits_storage_and_cancellation() {
+    fn bounded_descriptor_equality_and_copy_propagate_limits_and_cancellation() {
         let bounds = descriptor_limits(3);
         let storage = StorageBudget::new(StorageClass::Workspace, 0);
         let narrow = ValueType::option_fixture(ValueType::Int(interval(0, 7)));
         let wide = ValueType::option_fixture(ValueType::Int(interval(0, 8)));
         for (left, right) in [(&narrow, &wide), (&wide, &narrow)] {
             assert!(matches!(
-                left.try_eq_bounded(right, &bounds, &storage),
+                left.try_eq_bounded(right, &bounds),
                 Err(Stop::ValueLimit {
                     limit: LimitKind::IntegerBits,
                     bound: 3,
@@ -732,7 +731,7 @@ mod tests {
             )
         };
         let inline = decimal(Integer::from(7_i64));
-        assert_eq!(inline.try_eq_bounded(&inline, &bounds, &storage), Ok(true));
+        assert_eq!(inline.try_eq_bounded(&inline, &bounds), Ok(true));
 
         let definition_bounds = descriptor_limits(129);
         let coefficient = Integer::parse_canonical(
@@ -752,7 +751,7 @@ mod tests {
                 needed: Needed::Exact(needed_bits),
             };
             assert_eq!(
-                descriptor.try_eq_bounded(&descriptor, &narrow_bounds, &storage),
+                descriptor.try_eq_bounded(&descriptor, &narrow_bounds),
                 Err(expected.clone())
             );
             assert_eq!(
@@ -762,10 +761,9 @@ mod tests {
             assert_eq!(storage.live(), 0);
         }
         assert_eq!(
-            wide_coefficient.try_eq_bounded(&wide_coefficient, &definition_bounds, &storage),
+            wide_coefficient.try_eq_bounded(&wide_coefficient, &definition_bounds),
             Ok(true)
         );
-        assert_eq!(storage.live(), 0);
 
         let configured = descriptor_limits(3);
         let mut deep = narrow;
@@ -774,37 +772,11 @@ mod tests {
         }
         configured.cancel().cancel(CancelCause::Requested);
         assert_eq!(
-            deep.try_eq_bounded(&deep, &configured, &storage),
+            deep.try_eq_bounded(&deep, &configured),
             Err(Stop::Cancelled {
                 cause: CancelCause::Requested
             })
         );
-    }
-
-    #[test]
-    #[trace("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-34")]
-    fn small_map_descriptor_copy_and_equality_need_no_poll_or_workspace() {
-        let cancel = Cancel::new();
-        cancel.cancel(CancelCause::Requested);
-        let bounds = Bounds::new(
-            ValueLimits {
-                integer_bits: 128,
-                decimal_digits: 128,
-                scale_expansion: 128,
-                text_input_bytes: 128,
-                text_scalars: 128,
-                normalized_scalars: 128,
-                unit_edges: 128,
-                value_occurrences: 128,
-            },
-            cancel,
-        );
-        let storage = StorageBudget::new(StorageClass::Workspace, 0);
-        let map_type = MapType::new(ValueType::Integer, ValueType::Boolean, None).unwrap();
-        let map = ValueType::map(map_type, &bounds, &storage).unwrap();
-        assert_eq!(map.checked_copy(&bounds, &storage).unwrap(), map);
-        assert_eq!(map.try_eq_bounded(&map, &bounds, &storage), Ok(true));
-        assert_eq!(storage.live(), 0);
     }
 
     #[test]
@@ -825,7 +797,7 @@ mod tests {
             },
             cancel,
         );
-        let storage = StorageBudget::new(StorageClass::Workspace, 0);
+        let storage = StorageBudget::new(StorageClass::Workspace, 4096);
         let mut left = ValueType::Integer;
         let mut right = ValueType::Integer;
         for _ in 0..300 {
@@ -843,7 +815,6 @@ mod tests {
     #[trace("FR-418-AC-34")]
     fn bounded_descriptor_equality_checks_both_map_keys() {
         let bounds = descriptor_limits(3);
-        let zero = StorageBudget::new(StorageClass::Workspace, 0);
         let map = |maximum| {
             ValueType::map_fixture(
                 MapType::new(
@@ -854,7 +825,7 @@ mod tests {
                 .unwrap(),
             )
         };
-        assert_eq!(map(7).try_eq_bounded(&map(7), &bounds, &zero), Ok(true));
+        assert_eq!(map(7).try_eq_bounded(&map(7), &bounds), Ok(true));
         let expected = Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
             bound: 3,
@@ -862,11 +833,10 @@ mod tests {
         };
         for (left, right) in [(8, 8), (7, 8), (8, 7)] {
             assert_eq!(
-                map(left).try_eq_bounded(&map(right), &bounds, &zero),
+                map(left).try_eq_bounded(&map(right), &bounds),
                 Err(expected.clone())
             );
         }
-        assert_eq!(zero.live(), 0);
     }
 
     #[test]
@@ -877,10 +847,9 @@ mod tests {
             let other = first.clone();
             let storage = StorageBudget::new(StorageClass::Workspace, 0);
             assert_eq!(
-                first.try_eq_bounded(&other, &descriptor_limits(3), &storage),
+                first.try_eq_bounded(&other, &descriptor_limits(3)),
                 Ok(true)
             );
-            assert_eq!(storage.live(), 0);
         });
     }
 

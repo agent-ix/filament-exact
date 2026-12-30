@@ -72,7 +72,6 @@ fn equal(left: &Value, right: &Value) -> bool {
         left,
         right,
         &mut meter(),
-        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
     )
     .completed()
     .expect("valid equality operands")
@@ -183,10 +182,6 @@ fn foreign_union_enum_and_composite_kinds_remain_distinct() {
                     },
                     filament_exact::Cancel::new()
                 ),
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30
-                )
             ),
             Err(filament_exact::Stop::Semantic(
                 filament_exact::SemanticStop::Refused(Refusal::CheckedInvariant {
@@ -215,7 +210,6 @@ fn foreign_union_enum_and_composite_kinds_remain_distinct() {
                 },
                 filament_exact::Cancel::new()
             ),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
         ),
         Err(filament_exact::Stop::Semantic(
             filament_exact::SemanticStop::Refused(Refusal::CheckedInvariant {

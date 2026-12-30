@@ -75,11 +75,8 @@ impl ObjectReference {
         universe: UniverseId,
         object_type: EffectiveId,
         object: ObjectId,
-        bounds: &crate::Bounds,
-        _storage: &crate::StorageBudget,
-    ) -> Result<Self, crate::Stop> {
-        bounds.poll()?;
-        Ok(Self::new(universe, object_type, object))
+    ) -> Self {
+        Self::new(universe, object_type, object)
     }
 
     /// The universe identity.

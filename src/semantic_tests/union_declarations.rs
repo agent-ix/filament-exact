@@ -81,7 +81,6 @@ fn equal(left: &Value, right: &Value) -> bool {
         left,
         right,
         &mut meter(),
-        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30),
     )
     .completed()
     .expect("equality completes")
@@ -115,7 +114,6 @@ fn skipped_payload_slots_of_other_declarations_never_report_a_foreign_reference(
             &left,
             &control,
             &mut meter(),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
         ),
         Outcome::Stopped(filament_exact::Stop::Semantic(
             filament_exact::SemanticStop::Refused(Refusal::ForeignReference { .. })
@@ -165,7 +163,6 @@ fn unlike_union_pairings_stay_checked_invariant_faults() {
             &held,
             &bare,
             &mut meter(),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
         )),
         CheckedInvariantCause::ValueKindMismatch
     );
@@ -175,7 +172,6 @@ fn unlike_union_pairings_stay_checked_invariant_faults() {
             &held,
             &two,
             &mut meter(),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
         )),
         CheckedInvariantCause::ValueKindMismatch
     );
@@ -188,7 +184,6 @@ fn unlike_union_pairings_stay_checked_invariant_faults() {
             &held,
             &other_declaration,
             &mut meter(),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
         )),
         CheckedInvariantCause::ValueKindMismatch
     );
@@ -254,7 +249,6 @@ fn unlike_unions_have_no_key_and_refuse_equality() {
                 },
                 filament_exact::Cancel::new()
             ),
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30)
         ),
         Err(filament_exact::Stop::Semantic(
             filament_exact::SemanticStop::Refused(Refusal::CheckedInvariant {

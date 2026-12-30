@@ -319,9 +319,8 @@ fn equality_preflights_scalar_payload_and_nested_occurrences() {
         value_occurrences: 3,
         ..limits()
     });
-    let preflight = storage();
     assert_eq!(
-        planned_equality(&sequence, &sequence, &exact, &preflight),
+        planned_equality(&sequence, &sequence, &exact),
         Outcome::Completed(true)
     );
     let over = bounded(ValueLimits {
@@ -329,7 +328,7 @@ fn equality_preflights_scalar_payload_and_nested_occurrences() {
         ..*exact.limits()
     });
     assert!(matches!(
-        planned_equality(&sequence, &sequence, &over, &preflight),
+        planned_equality(&sequence, &sequence, &over),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::ValueOccurrences,
             ..
@@ -340,13 +339,12 @@ fn equality_preflights_scalar_payload_and_nested_occurrences() {
         ..*exact.limits()
     });
     assert!(matches!(
-        planned_equality(&sequence, &sequence, &over, &preflight),
+        planned_equality(&sequence, &sequence, &over),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
             ..
         })
     ));
-    assert_eq!(preflight.live(), 0);
 }
 
 #[test]
@@ -480,7 +478,7 @@ fn temporary_worklist_grows_with_zero_storage_and_preserves_allocation_failure()
 
 #[test]
 #[trace("TC-909", "FR-418-AC-22", "FR-418-AC-5", "FR-418-AC-34")]
-fn deep_type_graph_and_wide_value_compare_with_zero_storage() {
+fn deep_type_graph_and_wide_value_compare() {
     let mut payload = ValueType::Integer;
     for _ in 0..512 {
         payload = ValueType::option_fixture(payload);
@@ -490,14 +488,12 @@ fn deep_type_graph_and_wide_value_compare_with_zero_storage() {
         ..limits()
     };
     let bounds = bounded(configured);
-    let owner = StorageBudget::new(StorageClass::Workspace, 0);
-    assert_eq!(payload.try_eq_bounded(&payload, &bounds, &owner), Ok(true));
+    assert_eq!(payload.try_eq_bounded(&payload, &bounds), Ok(true));
     let value = crate::OptionValue::none(payload);
     assert_eq!(
-        planned_equality(&value, &value, &bounds, &owner),
+        planned_equality(&value, &value, &bounds),
         Outcome::Completed(true)
     );
-    assert_eq!(owner.live(), 0);
 
     let bounds = bounded(limits());
     let sequence = crate::form_collection(
@@ -511,10 +507,9 @@ fn deep_type_graph_and_wide_value_compare_with_zero_storage() {
     .completed()
     .unwrap();
     assert_eq!(
-        planned_equality(&sequence, &sequence, &bounds, &owner),
+        planned_equality(&sequence, &sequence, &bounds),
         Outcome::Completed(true)
     );
-    assert_eq!(owner.live(), 0);
 }
 
 #[test]
@@ -932,7 +927,7 @@ fn native_equality_applies_the_same_operand_bit_admission() {
             expected
         );
         assert_eq!(
-            planned_equality(&value(8), &value(3), bounds, &owner),
+            planned_equality(&value(8), &value(3), bounds),
             expected
         );
     }
@@ -1020,8 +1015,8 @@ fn caller_admitted_descendant_construction_keeps_distinct_semantics() {
     let p = composite(parent.clone());
     let c = composite(child.clone());
     let ty = ValueType::Composite(parent.clone());
-    assert!(!ty.admits(&c, &bounds, &owner).unwrap());
-    assert!(ty.admits(&p, &bounds, &owner).unwrap());
+    assert!(!ty.admits(&c, &bounds).unwrap());
+    assert!(ty.admits(&p, &bounds).unwrap());
     assert!(matches!(
         crate::OptionValue::construct(ty.clone(), Some(c.clone()), &bounds, &owner),
         Outcome::Stopped(Stop::Semantic(SemanticStop::Construction(_)))
@@ -1103,11 +1098,11 @@ fn caller_admitted_descendant_construction_keeps_distinct_semantics() {
         &owner,
     )
     .unwrap();
-    assert!(parent_type.admits(&stored, &bounds, &owner).unwrap());
-    assert!(!child_type.admits(&stored, &bounds, &owner).unwrap());
-    let copied = stored.checked_copy(&bounds, &owner).unwrap();
+    assert!(parent_type.admits(&stored, &bounds).unwrap());
+    assert!(!child_type.admits(&stored, &bounds).unwrap());
+    let copied = stored.checked_copy(&bounds).unwrap();
     assert_eq!(
-        planned_equality(&stored, &copied, &bounds, &owner),
+        planned_equality(&stored, &copied, &bounds),
         Outcome::Completed(true)
     );
     drop((
@@ -1205,12 +1200,10 @@ fn wide_deep_single_occurrence_identity_admission() {
     };
     let left = make();
     let right = make();
-    let owner = StorageBudget::new(StorageClass::Workspace, 0);
     assert_eq!(
-        planned_equality(&left, &right, &bounds, &owner),
+        planned_equality(&left, &right, &bounds),
         Outcome::Completed(true)
     );
-    assert_eq!(owner.live(), 0);
     let slot = Arc::new(OnceLock::<Cancel>::new());
     let observed = slot.clone();
     let cancel = Cancel::observing(move || {
@@ -1218,12 +1211,11 @@ fn wide_deep_single_occurrence_identity_admission() {
     });
     slot.set(cancel.clone()).unwrap();
     assert_eq!(
-        planned_equality(&left, &make(), &Bounds::new(values, cancel), &owner),
+        planned_equality(&left, &make(), &Bounds::new(values, cancel)),
         Outcome::Stopped(Stop::Cancelled {
             cause: CancelCause::Requested
         })
     );
-    assert_eq!(owner.live(), 0);
     drop((left, right));
     assert_eq!(identities.live(), 0);
 }
@@ -1311,7 +1303,13 @@ fn bounded_node_constructor_owns_inputs_checks_shape_and_polls_copy() {
 }
 
 #[test]
-#[trace("FR-378-AC-4", "FR-418-AC-2", "FR-410-AC-7")]
+#[trace(
+    "FR-378-AC-4",
+    "FR-418-AC-2",
+    "FR-418-AC-9",
+    "FR-418-AC-38",
+    "FR-410-AC-7"
+)]
 fn evaluator_occurrence_key_and_slots_public_routes() {
     use core::cmp::Ordering;
     let bounds = bounded(limits());
@@ -1333,9 +1331,13 @@ fn evaluator_occurrence_key_and_slots_public_routes() {
     )
     .completed()
     .unwrap();
-    assert_eq!(left.occ(&bounds, &owner).unwrap(), integer(2));
+    assert_eq!(left.occ(&bounds).unwrap(), integer(2));
+    let cancel = Cancel::new();
+    cancel.cancel(CancelCause::Requested);
+    let cancelled_bounds = Bounds::new(limits(), cancel);
+    assert_eq!(Value::Boolean(true).occ(&cancelled_bounds), Ok(Integer::one()));
     assert_eq!(
-        crate::compare_keys(&left, &right, &bounds, &owner).unwrap(),
+        crate::compare_keys_bounded(&left, &right, &bounds).unwrap(),
         Some(Ordering::Less)
     );
     let tight = bounded(ValueLimits {
@@ -1343,14 +1345,14 @@ fn evaluator_occurrence_key_and_slots_public_routes() {
         ..limits()
     });
     assert!(matches!(
-        left.occ(&tight, &owner),
+        left.occ(&tight),
         Err(Stop::ValueLimit {
             limit: LimitKind::ValueOccurrences,
             ..
         })
     ));
     assert!(matches!(
-        crate::compare_keys(&left, &right, &tight, &owner),
+        crate::compare_keys_bounded(&left, &right, &tight),
         Err(Stop::ValueLimit {
             limit: LimitKind::ValueOccurrences,
             ..
@@ -1757,7 +1759,7 @@ fn native_refusal_targets_and_readout_are_bounded() {
 }
 
 #[test]
-#[trace("FR-418-AC-1", "FR-418-AC-2", "FR-372-AC-1")]
+#[trace("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-9", "FR-372-AC-1")]
 fn bounded_decimal_membership_enum_admission_and_timestamp_scan() {
     let owner = storage();
     let bounds = bounded(limits());
@@ -1771,7 +1773,7 @@ fn bounded_decimal_membership_enum_admission_and_timestamp_scan() {
         crate::VariantId::construct(crate::NodeKey::fixture(3), "red".into(), &bounds, &owner)
             .unwrap();
     let shape = crate::EnumShape::construct(true, vec![variant.clone()], &bounds, &owner).unwrap();
-    let member = crate::EnumMember::construct(variant, 0, &bounds, &owner).unwrap();
+    let member = crate::EnumMember::construct(variant, 0);
     assert_eq!(
         crate::NativeEnum::from_member(1, &shape, &member, &bounds, &owner)
             .unwrap()
@@ -1791,15 +1793,14 @@ fn bounded_decimal_membership_enum_admission_and_timestamp_scan() {
     assert_eq!(
         crate::Timestamp::from_canonical_text(
             "-170141183460469231731687303715884105728",
-            &bounds,
-            &owner
+            &bounds
         )
         .unwrap()
         .nanoseconds(),
         i128::MIN
     );
     assert!(matches!(
-        crate::Timestamp::from_canonical_text(&"9".repeat(128), &bounds, &owner),
+        crate::Timestamp::from_canonical_text(&"9".repeat(128), &bounds),
         Err(Stop::Semantic(SemanticStop::Construction(
             crate::ConstructionRefusal {
                 cause: ConstructionCause::TimestampOutOfDomain,
@@ -1808,7 +1809,7 @@ fn bounded_decimal_membership_enum_admission_and_timestamp_scan() {
         )))
     ));
     assert!(matches!(
-        crate::Timestamp::from_canonical_text(&("9".repeat(128) + "x"), &bounds, &owner),
+        crate::Timestamp::from_canonical_text(&("9".repeat(128) + "x"), &bounds),
         Err(Stop::Semantic(SemanticStop::Construction(
             crate::ConstructionRefusal {
                 cause: ConstructionCause::TimestampNoncanonical,
@@ -1817,7 +1818,13 @@ fn bounded_decimal_membership_enum_admission_and_timestamp_scan() {
         )))
     ));
     assert_eq!(
-        crate::Timestamp::from_canonical_text("12", &stopped, &owner),
+        crate::Timestamp::from_canonical_text("12", &stopped)
+            .unwrap()
+            .nanoseconds(),
+        12
+    );
+    assert_eq!(
+        crate::Timestamp::from_canonical_text(&"1".repeat(1024), &stopped),
         Err(Stop::Cancelled {
             cause: CancelCause::Deadline
         })
