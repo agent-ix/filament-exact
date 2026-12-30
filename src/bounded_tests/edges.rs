@@ -1335,7 +1335,7 @@ fn evaluator_occurrence_key_and_slots_public_routes() {
     .unwrap();
     assert_eq!(left.occ(&bounds, &owner).unwrap(), integer(2));
     assert_eq!(
-        crate::compare_keys(&left, &right, &bounds, &owner).unwrap(),
+        crate::compare_keys_bounded(&left, &right, &bounds).unwrap(),
         Some(Ordering::Less)
     );
     let tight = bounded(ValueLimits {
@@ -1350,7 +1350,7 @@ fn evaluator_occurrence_key_and_slots_public_routes() {
         })
     ));
     assert!(matches!(
-        crate::compare_keys(&left, &right, &tight, &owner),
+        crate::compare_keys_bounded(&left, &right, &tight),
         Err(Stop::ValueLimit {
             limit: LimitKind::ValueOccurrences,
             ..

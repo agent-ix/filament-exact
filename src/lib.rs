@@ -219,7 +219,7 @@ pub use integer::{
 #[cfg(feature = "json-object")]
 pub use json_object::JsonEvent;
 pub use json_object::{JsonObject, JsonObjectError};
-pub use key::compare_keys;
+pub use key::compare_keys_bounded;
 pub(crate) use key::compare_keys_fixture;
 pub use location::{Location, Origin, Role};
 pub use native_decimal::{

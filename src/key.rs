@@ -199,13 +199,13 @@ pub(crate) fn compare_keys_fixture(left: &Value, right: &Value) -> Option<Orderi
     })
 }
 
-/// Compare admitted canonical value keys under the shared bounds and storage.
+/// Compare admitted canonical value keys under the caller's value bounds.
 /// An absent ordering denotes a pair that has no ordinary-equality key.
-pub fn compare_keys(
+#[implements("FR-410-AC-7", "FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
+pub fn compare_keys_bounded(
     left: &Value,
     right: &Value,
     bounds: &crate::Bounds,
-    _storage: &crate::StorageBudget,
 ) -> Result<Option<Ordering>, crate::Stop> {
     crate::value_traversal::scalar(bounds, |traversal| {
         crate::operation_result::split((|| {

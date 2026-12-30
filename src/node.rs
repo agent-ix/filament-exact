@@ -96,7 +96,6 @@ pub(crate) fn is_identifier_fixture(text: &str) -> bool {
 pub fn is_identifier(
     text: &str,
     bounds: &crate::Bounds,
-    _storage: &crate::StorageBudget,
 ) -> Result<bool, crate::Stop> {
     bounds.poll()?;
     bounds.check(

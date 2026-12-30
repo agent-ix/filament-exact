@@ -256,7 +256,6 @@ pub fn planned_equality(
     left: &Value,
     right: &Value,
     bounds: &Bounds,
-    _storage: &crate::StorageBudget,
 ) -> Outcome<bool> {
     if let (Some(left_decimal), Some(right_decimal)) = (left.as_decimal(), right.as_decimal()) {
         let mut traversal = crate::value_traversal::scalar_traversal(bounds);

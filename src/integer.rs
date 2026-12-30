@@ -289,25 +289,29 @@ impl<E> DecimalControl for DecimalTraversal<'_, '_, E> {
     }
 }
 
-struct LegacyDecimal<'a, F>(&'a mut F);
+struct UnfundedDecimal;
 
-impl<F: FnMut(usize) -> Result<(), IntegerDecimalError>> DecimalControl for LegacyDecimal<'_, F> {
+impl DecimalControl for UnfundedDecimal {
     type Error = IntegerDecimalError;
 
     fn checkpoint(&mut self, _: usize) -> Result<(), Self::Error> {
         Ok(())
     }
 
-    fn reserve(&mut self, additional: usize, _capacity: usize) -> Result<(), Self::Error> {
-        self.0(additional)
+    fn reserve(&mut self, _: usize, capacity: usize) -> Result<(), Self::Error> {
+        core::alloc::Layout::array::<u8>(capacity)
+            .map(|_| ())
+            .map_err(|_| IntegerDecimalError::Allocation {
+                requested: capacity,
+            })
     }
 }
 
-/// The storage an [`Integer::try_clone`] or [`Clone::clone`] reserves, computed
+/// The storage an [`Integer::try_clone`] or [`Clone::clone`] allocates, computed
 /// without allocating.
 ///
-/// A copy of an inline value reserves nothing. A copy of any value outside
-/// the `i128` range reserves one exact-capacity vector of base-2^32 limbs.
+/// A copy of an inline value allocates nothing. A copy of any value outside
+/// the `i128` range allocates one exact-capacity vector of base-2^32 limbs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IntegerCopyFootprint {
     /// Number of 32-bit magnitude limbs the copy reserves; zero for an inline value.
@@ -554,48 +558,12 @@ impl Integer {
 }
 
 impl Integer {
-    fn try_clone_with(
-        &self,
-        before_reserve: &mut impl FnMut(usize) -> Result<(), IntegerCopyError>,
-    ) -> Result<Self, IntegerCopyError> {
-        match &self.0 {
-            IntegerRepr::Small64 { value, .. } => Ok(Self::small64(*value)),
-            IntegerRepr::Small128 { value, .. } => Ok(Self::small128(*value)),
-            IntegerRepr::LargeDigits { sign, limbs, .. } => {
-                Self::clone_large(*sign, limbs, before_reserve)
-            }
-        }
-    }
-
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    fn clone_large(
-        sign: Sign,
-        limbs: &[u32],
-        before_reserve: &mut impl FnMut(usize) -> Result<(), IntegerCopyError>,
-    ) -> Result<Self, IntegerCopyError> {
-        let requested = reservation_bytes::<u32>(0, limbs.len());
-        if requested == usize::MAX {
-            return Err(IntegerCopyError::Allocation { requested });
-        }
-        let mut copy = Vec::new();
-        before_reserve(requested)?;
-        copy.try_reserve_exact(limbs.len())
-            .map_err(|_| IntegerCopyError::Allocation { requested })?;
-        copy.extend_from_slice(limbs);
-        Ok(Self(IntegerRepr::LargeDigits {
-            sign,
-            limbs: copy,
-            _storage: None,
-            cache: once_cell::race::OnceBox::new(),
-        }))
-    }
-
     /// Render canonical decimal spelling within an explicit output byte bound.
     pub(crate) fn try_to_decimal_string(
         &self,
         max_bytes: usize,
     ) -> Result<String, IntegerDecimalError> {
-        self.try_to_decimal_string_with(max_bytes, &mut |_| Ok(()))
+        self.decimal_string(max_bytes, &mut UnfundedDecimal)
     }
 
     /// Render the canonical decimal spelling with bounded source and output.
@@ -642,12 +610,60 @@ impl Integer {
         })
     }
 
-    fn try_to_decimal_string_with(
+    /// Append this integer's canonical decimal spelling to `output` under the
+    /// caller's value bounds. The appended spelling is admitted before the
+    /// output buffer is changed.
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub fn write_canonical_decimal(
         &self,
-        max_bytes: usize,
-        before_reserve: &mut impl FnMut(usize) -> Result<(), IntegerDecimalError>,
-    ) -> Result<String, IntegerDecimalError> {
-        self.decimal_string(max_bytes, &mut LegacyDecimal(before_reserve))
+        output: &mut Vec<u8>,
+        bounds: &crate::Bounds,
+    ) -> Result<(), crate::Stop> {
+        bounds.check(crate::LimitKind::IntegerBits, self.magnitude_bits())?;
+        let mut traversal = crate::value_traversal::scalar_traversal(bounds);
+        let mut control = DecimalTraversal {
+            traversal: &mut traversal,
+            output_owner: None,
+            output: None,
+        };
+        let max = usize::try_from(bounds.limits().text_input_bytes).unwrap_or(usize::MAX);
+        let text = match self.decimal_string(max, &mut control) {
+            Ok(text) => text,
+            Err(DecimalTraversalError::Decimal(IntegerDecimalError::ByteLimit {
+                required,
+                ..
+            })) => {
+                bounds.check_needed(
+                    crate::LimitKind::TextInputBytes,
+                    crate::Needed::from_size(required as u128),
+                )?;
+                unreachable!("decimal output exceeded its checked byte bound");
+            }
+            Err(error) => {
+                return Err(match crate::operation_result::access_stop(error.access_error()) {
+                    Ok(stop) => stop,
+                    Err(never) => match never {},
+                });
+            }
+        };
+        let requested = output
+            .len()
+            .checked_add(text.len())
+            .ok_or(crate::Stop::Physical(crate::PhysicalStop::Capacity {
+                requested: crate::Needed::Unrepresentable,
+            }))?;
+        core::alloc::Layout::array::<u8>(requested).map_err(|_| {
+            crate::Stop::Physical(crate::PhysicalStop::Capacity {
+                requested: crate::Needed::Unrepresentable,
+            })
+        })?;
+        output.try_reserve_exact(text.len()).map_err(|_| {
+            crate::Stop::Physical(crate::PhysicalStop::Allocation {
+                requested_bytes: requested,
+            })
+        })?;
+        output.extend_from_slice(text.as_bytes());
+        Ok(())
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-9")]
@@ -2828,89 +2844,59 @@ mod tests {
         assert_eq!(small, Integer::from(77_i64));
     }
 
-    /// Trace: FR-390-AC-1, FR-390-AC-4
     #[test]
-    #[trace("FR-390-AC-1", "FR-390-AC-4")]
-    fn every_integer_reservation_reports_its_actual_additional_bytes() {
-        let source = Integer::from_str("-98765432109876543210987654321098765432109876543210987654321098765432109876543210987654321098765432109876543210").unwrap();
-        let expected = source.to_string();
-        let mut copy_requests = Vec::new();
-        source
-            .try_clone_with(&mut |requested| {
-                copy_requests.push(requested);
-                Ok(())
-            })
+    #[trace("FR-418-AC-9")]
+    fn canonical_decimal_writer_appends_and_preserves_output_on_refusal() {
+        let limits = |text_input_bytes| crate::ValueLimits {
+            integer_bits: 128,
+            decimal_digits: 80,
+            scale_expansion: 80,
+            text_input_bytes,
+            text_scalars: 80,
+            normalized_scalars: 80,
+            unit_edges: 16,
+            value_occurrences: 16,
+        };
+        let value = Integer::from_str("-12345678901234567890").unwrap();
+        let bounds = crate::Bounds::new(limits(32), crate::Cancel::new());
+        let mut output = b"prefix:".to_vec();
+        value
+            .write_canonical_decimal(&mut output, &bounds)
             .unwrap();
-        assert_eq!(copy_requests, [source.magnitude_limbs().count() * 4]);
-        assert_eq!(
-            source.try_clone_with(&mut |requested| {
-                Err(IntegerCopyError::Allocation { requested })
-            }),
-            Err(IntegerCopyError::Allocation {
-                requested: copy_requests[0]
-            })
-        );
-        let retained_limbs = source.try_clone().unwrap();
-        assert_eq!(
-            retained_limbs.try_clone_with(&mut |requested| {
-                Err(IntegerCopyError::Allocation { requested })
-            }),
-            Err(IntegerCopyError::Allocation {
-                requested: copy_requests[0]
-            })
-        );
-        assert_eq!(retained_limbs, source);
-        Integer::from(3_i64)
-            .try_clone_with(&mut |_| panic!("inline copy must not reserve"))
-            .unwrap();
+        assert_eq!(output, b"prefix:-12345678901234567890");
 
-        for spelling in [
-            "0",
-            "1",
-            "-1",
-            "12345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890",
-            expected.as_str(),
-        ] {
-            let value = Integer::from_str(spelling).unwrap();
-            let mut decimal_requests = Vec::new();
-            value
-                .try_to_decimal_string_with(spelling.len(), &mut |requested| {
-                    decimal_requests.push(requested);
-                    Ok(())
-                })
-                .unwrap();
-            assert!(!decimal_requests.is_empty());
-            assert!(
-                decimal_requests[..decimal_requests.len() - 1]
-                    .iter()
-                    .all(|requested| *requested == core::mem::size_of::<u32>())
-            );
-            assert_eq!(decimal_requests.last(), Some(&spelling.len()));
-            for (denied_index, expected_request) in decimal_requests.iter().enumerate() {
-                let mut seen = 0;
-                assert_eq!(
-                    value.try_to_decimal_string_with(spelling.len(), &mut |requested| {
-                        let index = seen;
-                        seen += 1;
-                        if index == denied_index {
-                            Err(IntegerDecimalError::Allocation { requested })
-                        } else {
-                            Ok(())
-                        }
-                    }),
-                    Err(IntegerDecimalError::Allocation {
-                        requested: *expected_request
-                    })
-                );
-                assert_eq!(value.to_string(), spelling);
-            }
-        }
+        let tight_text = crate::Bounds::new(limits(3), crate::Cancel::new());
+        let mut unchanged = b"prefix:".to_vec();
+        assert!(matches!(
+            value.write_canonical_decimal(&mut unchanged, &tight_text),
+            Err(crate::Stop::ValueLimit {
+                limit: crate::LimitKind::TextInputBytes,
+                ..
+            })
+        ));
+        assert_eq!(unchanged, b"prefix:");
+
+        let tight_integer = crate::Bounds::new(
+            crate::ValueLimits {
+                integer_bits: 6,
+                ..limits(32)
+            },
+            crate::Cancel::new(),
+        );
+        assert!(matches!(
+            value.write_canonical_decimal(&mut unchanged, &tight_integer),
+            Err(crate::Stop::ValueLimit {
+                limit: crate::LimitKind::IntegerBits,
+                ..
+            })
+        ));
+        assert_eq!(unchanged, b"prefix:");
     }
 
     /// Trace: FR-390-AC-3, FR-390-AC-4
     #[test]
     #[trace("FR-390-AC-3", "FR-390-AC-4")]
-    fn checked_integer_reservation_and_output_length_overflow() {
+    fn checked_integer_copy_size_and_output_length_overflow() {
         assert_eq!(reservation_bytes::<u32>(0, usize::MAX / 4), usize::MAX - 3);
         assert_eq!(reservation_bytes::<u32>(0, usize::MAX / 4 + 1), usize::MAX);
         assert_eq!(reservation_bytes::<u32>(usize::MAX, 1), usize::MAX);

@@ -589,7 +589,6 @@ impl EnumMember {
         variant: VariantId,
         rank: u32,
         bounds: &Bounds,
-        _storage: &crate::StorageBudget,
     ) -> Result<Self, Stop> {
         bounds.poll()?;
         Ok(Self { variant, rank })
@@ -862,7 +861,6 @@ impl ValueType {
         &self,
         value: &Value,
         bounds: &Bounds,
-        _storage: &crate::StorageBudget,
     ) -> Result<bool, Stop> {
         crate::value_traversal::scalar(bounds, |context| {
             crate::operation_result::split((|| {
@@ -1280,7 +1278,6 @@ impl Value {
     pub fn checked_copy(
         &self,
         bounds: &Bounds,
-        _storage: &crate::StorageBudget,
     ) -> Result<Self, Stop> {
         let mut traversal = crate::value_traversal::scalar_traversal(bounds);
         let copied = self.checked_copy_with_traversal(bounds, &mut traversal);
@@ -1402,7 +1399,6 @@ impl Value {
     pub fn checked_retained_bytes(
         &self,
         bounds: &crate::Bounds,
-        _storage: &crate::StorageBudget,
     ) -> Result<usize, crate::Stop> {
         crate::value_traversal::scalar(bounds, |traversal| {
             crate::operation_result::split((|| {

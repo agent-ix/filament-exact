@@ -97,7 +97,6 @@ impl Origin {
         role: Role,
         ordinal: u64,
         bounds: &crate::Bounds,
-        _storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
         bounds.poll()?;
         Ok(Self::new(role, ordinal))
@@ -137,7 +136,6 @@ impl Location {
         node: NodeKey,
         occurrence: Origin,
         bounds: &crate::Bounds,
-        _storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
         bounds.poll()?;
         Ok(Self::new(node, occurrence))

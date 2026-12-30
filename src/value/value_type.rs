@@ -51,7 +51,6 @@ impl ValueType {
         &self,
         other: &Self,
         bounds: &crate::Bounds,
-        _storage: &crate::StorageBudget,
     ) -> Result<bool, crate::Stop> {
         crate::value_traversal::scalar(bounds, |context| {
             crate::operation_result::split((|| {

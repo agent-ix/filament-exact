@@ -1040,7 +1040,6 @@ pub fn inspect_typed_poststate<'a>(
     collection_type: &CollectionType,
     value: &'a Value,
     bounds: &Bounds,
-    _storage: &crate::StorageBudget,
     authority: Option<&mut ElementAdmission<'_>>,
 ) -> Outcome<&'a CollectionValue> {
     Outcome::from_stop(crate::value_traversal::scalar(bounds, |traversal| {
@@ -1420,7 +1419,6 @@ pub fn member_equal(
     candidate: &Value,
     member: &Value,
     bounds: &Bounds,
-    _storage: &crate::StorageBudget,
 ) -> Outcome<bool> {
     crate::value_traversal::scalar(bounds, |traversal| {
         crate::operation_result::finish(member_equal_with_traversal(
@@ -1434,7 +1432,6 @@ fn member_equal_stop(
     candidate: &Value,
     member: &Value,
     bounds: &Bounds,
-    _storage: &crate::StorageBudget,
 ) -> Result<bool, Stop> {
     crate::value_traversal::scalar(bounds, |traversal| {
         crate::operation_result::split(member_equal_with_traversal(

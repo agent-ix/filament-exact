@@ -301,7 +301,6 @@ impl Timestamp {
     pub fn from_canonical_text(
         text: &str,
         bounds: &crate::Bounds,
-        _storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
         use crate::{LimitKind, SemanticStop, Stop};
         bounds.poll()?;

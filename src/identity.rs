@@ -1274,7 +1274,6 @@ impl PopulationId {
     pub fn construct(
         node: NodeKey,
         bounds: &crate::Bounds,
-        _storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
         bounds.poll()?;
         Ok(Self(node))

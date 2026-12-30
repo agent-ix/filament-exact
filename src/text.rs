@@ -418,7 +418,6 @@ impl TextPayload {
     pub fn from_utf8(
         bytes: &[u8],
         bounds: &Bounds,
-        _storage: &crate::StorageBudget,
     ) -> Result<crate::StorageBox<Self>, TextInputError> {
         bounds
             .check(LimitKind::TextInputBytes, length_amount(bytes.len()))
