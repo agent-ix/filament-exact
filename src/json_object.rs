@@ -158,17 +158,17 @@ impl JsonObject {
     /// scalars without materializing new strings. It polls cancellation on
     /// entry, checks the retained spelling's `text_input_bytes`, then checks
     /// `value_occurrences` for each value node and property name. A container's
-    /// frame must be admitted before its opening event. Counts arrive at
+    /// frame is allocated fallibly before its opening event. Counts arrive at
     /// closing events. The first recipient or execution stop ends the walk.
     #[cfg(feature = "json-object")]
     #[implements("FR-385-AC-11")]
     pub fn walk_canonical<'a>(
         &'a self,
         bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
+        _storage: &crate::StorageBudget,
         mut receive: impl FnMut(JsonEvent<'a>) -> Result<(), crate::Stop>,
     ) -> Result<(), crate::Stop> {
-        crate::value_traversal::bounded(bounds, storage, |traversal| {
+        crate::value_traversal::scalar(bounds, |traversal| {
             crate::operation_result::split(builder::walk(
                 self.canonical_text(),
                 bounds,

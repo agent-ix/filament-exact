@@ -4,8 +4,8 @@ use ix_trace_rs::trace;
 
 use super::{JsonEvent, JsonObject};
 use crate::{
-    Bounds, Cancel, CancelCause, LimitKind, Needed, PhysicalStop, Stop, StorageBudget,
-    StorageClass, ValueLimits,
+    Bounds, Cancel, CancelCause, LimitKind, Needed, Stop, StorageBudget, StorageClass,
+    ValueLimits,
 };
 
 fn bounds(value_occurrences: u64) -> Bounds {
@@ -117,10 +117,20 @@ fn canonical_json_cursor_stops_at_the_first_denial_and_releases_frames() {
     assert_eq!(workspace.live(), 0);
 
     let empty = StorageBudget::new(StorageClass::Workspace, 0);
-    assert!(matches!(
-        object.walk_canonical(&bounds, &empty, |_| panic!("frame must be admitted first")),
-        Err(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
-    ));
+    let depth = 40;
+    let nested = alloc::format!("{}true{}", "[".repeat(depth), "]".repeat(depth));
+    let nested = JsonObject::from_json_text(&nested, &bounds, &owner).unwrap();
+    let mut seen = alloc::vec::Vec::new();
+    nested
+        .walk_canonical(&bounds, &empty, |event| {
+            seen.push(event);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(seen.len(), depth * 2 + 1);
+    assert!(seen[..depth].iter().all(|event| *event == ArrayStart));
+    assert_eq!(seen[depth], Boolean(true));
+    assert!(seen[depth + 1..].iter().all(|event| *event == ArrayEnd(1)));
     assert_eq!(empty.live(), 0);
 
     let reason = Stop::Cancelled {

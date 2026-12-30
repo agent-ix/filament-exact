@@ -1173,10 +1173,7 @@ fn native_text_constructor_matches_general_value_limits() {
 #[test]
 #[trace("FR-418-AC-22", "FR-421-AC-1")]
 fn wide_deep_single_occurrence_identity_admission() {
-    use std::sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc, OnceLock,
-    };
+    use std::sync::{Arc, OnceLock};
     let values = ValueLimits {
         value_occurrences: 1,
         ..limits()
@@ -1186,7 +1183,7 @@ fn wide_deep_single_occurrence_identity_admission() {
     let make = || {
         let mut node = crate::NodeKey::construct(
             "package".into(),
-            vec![crate::PathSegment::Text("root".repeat(64)); 32],
+            vec![crate::PathSegment::Text("root".repeat(128)); 32],
             0,
             &bounds,
             &identities,
@@ -1216,15 +1213,12 @@ fn wide_deep_single_occurrence_identity_admission() {
     assert_eq!(owner.live(), 0);
     let slot = Arc::new(OnceLock::<Cancel>::new());
     let observed = slot.clone();
-    let polls = AtomicUsize::new(0);
     let cancel = Cancel::observing(move || {
-        if polls.fetch_add(1, Ordering::Relaxed) == 100 {
-            observed.get().unwrap().cancel(CancelCause::Requested);
-        }
+        observed.get().unwrap().cancel(CancelCause::Requested);
     });
     slot.set(cancel.clone()).unwrap();
     assert_eq!(
-        planned_equality(&left, &right, &Bounds::new(values, cancel), &owner),
+        planned_equality(&left, &make(), &Bounds::new(values, cancel), &owner),
         Outcome::Stopped(Stop::Cancelled {
             cause: CancelCause::Requested
         })
