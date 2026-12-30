@@ -20,7 +20,7 @@ use arrayvec::ArrayVec;
 use ix_trace_rs::implements;
 use triomphe::Arc;
 
-use crate::identity_copy::{array_bytes, copy_text, retype, IdentityCopyError};
+use crate::identity_copy::{IdentityCopyError, array_bytes, copy_text, retype};
 use crate::identity_render::{Plain, Render, RenderSink};
 use crate::node_rank::{RankedNode, RankedSegment};
 
@@ -179,33 +179,18 @@ pub enum PathSegment {
 impl PathSegment {
     /// Copy this segment, refusing if any storage reservation fails.
     pub(crate) fn try_clone(&self) -> Result<Self, InvalidNodeKey> {
-        self.try_clone_legacy_with(&mut |_| Ok(()))
-    }
-
-    fn try_clone_legacy_with(
-        &self,
-        before_reserve: &mut impl FnMut(usize) -> Result<(), InvalidNodeKey>,
-    ) -> Result<Self, InvalidNodeKey> {
         match self {
-            Self::Text(text) => Ok(Self::Text(copy_text_with(text, before_reserve)?)),
-            Self::Node(node) => Ok(Self::Node(node.try_clone_legacy_with(before_reserve)?)),
+            Self::Text(text) => {
+                let requested = text.len();
+                let mut copy = String::new();
+                copy.try_reserve_exact(requested)
+                    .map_err(|_| InvalidNodeKey::Allocation { requested })?;
+                copy.push_str(text);
+                Ok(Self::Text(copy))
+            }
+            Self::Node(node) => Ok(Self::Node(node.try_clone()?)),
         }
     }
-}
-
-fn copy_text_with(
-    text: &str,
-    before_reserve: &mut impl FnMut(usize) -> Result<(), InvalidNodeKey>,
-) -> Result<String, InvalidNodeKey> {
-    let mut copy = String::new();
-    if !text.is_empty() {
-        let requested = text.len();
-        before_reserve(requested)?;
-        copy.try_reserve_exact(text.len())
-            .map_err(|_| InvalidNodeKey::Allocation { requested })?;
-        copy.push_str(text);
-    }
-    Ok(copy)
 }
 
 /// A malformed structural node identity.
@@ -1724,39 +1709,40 @@ impl NodeKey {
         NodeKeyView { key: self }
     }
 
-    /// Copy this identity with a fallible reservation for every owned string
-    /// and flat path token; nested identity depth does not grow the call stack.
+    /// Copy this identity with fallible allocation and checked sizing; nested
+    /// identity depth does not grow the call stack.
     pub(crate) fn try_clone(&self) -> Result<Self, InvalidNodeKey> {
-        self.try_clone_legacy_with(&mut |_| Ok(()))
-    }
-
-    /// Copy this structural key, presenting each actual additional payload-byte
-    /// request to `before_reserve` before attempting its native reservation.
-    /// The caller's refusal is returned unchanged inside [`IdentityCopyError::Policy`].
-    /// Count and layout incapacity remain distinct from allocator denial.
-    pub(crate) fn try_clone_with<E>(
-        &self,
-        before_reserve: &mut impl FnMut(usize) -> Result<(), E>,
-    ) -> Result<Self, IdentityCopyError<E>> {
-        self.try_clone_with_native_hook(before_reserve, &mut |_| true)
+        self.try_clone_with_native_hook(&mut |_| true)
+            .map_err(|error| match error {
+                IdentityCopyError::Policy(never) => match never {},
+                IdentityCopyError::Cancelled(_) => {
+                    unreachable!("node reconstruction has no cancellation handle")
+                }
+                IdentityCopyError::Storage(_) => {
+                    unreachable!("node reconstruction has no storage owner")
+                }
+                IdentityCopyError::Allocation { requested } => {
+                    InvalidNodeKey::Allocation { requested }
+                }
+                IdentityCopyError::Capacity { .. } => InvalidNodeKey::Allocation {
+                    requested: usize::MAX,
+                },
+            })
     }
 
     #[implements("FR-418-AC-4", "FR-418-AC-5", "FR-389-AC-1", "FR-389-AC-7")]
-    fn try_clone_with_native_hook<E>(
+    fn try_clone_with_native_hook(
         &self,
-        before_reserve: &mut impl FnMut(usize) -> Result<(), E>,
         native_reserve: &mut impl FnMut(usize) -> bool,
-    ) -> Result<Self, IdentityCopyError<E>> {
-        fn make_frame<'a, E>(
+    ) -> Result<Self, IdentityCopyError<core::convert::Infallible>> {
+        fn make_frame<'a>(
             source: &'a NodeKey,
-            before_reserve: &mut impl FnMut(usize) -> Result<(), E>,
             native_reserve: &mut impl FnMut(usize) -> bool,
-        ) -> Result<CopyFrame<'a>, IdentityCopyError<E>> {
+        ) -> Result<CopyFrame<'a>, IdentityCopyError<core::convert::Infallible>> {
             #[cfg(test)]
             construction_probe::descendant_copy();
-            let package = copy_text(&source.inner.package, before_reserve, native_reserve)?;
+            let package = copy_text(&source.inner.package, native_reserve)?;
             let requested = array_bytes::<FlatSegment>(source.inner.path.len()).map_err(retype)?;
-            before_reserve(requested).map_err(IdentityCopyError::Policy)?;
             if !native_reserve(requested) {
                 return Err(IdentityCopyError::Allocation { requested });
             }
@@ -1772,13 +1758,12 @@ impl NodeKey {
         }
 
         let mut stack = Vec::new();
-        let first = make_frame(self, before_reserve, native_reserve)?;
+        let first = make_frame(self, native_reserve)?;
         let mut pending = Some(first);
         loop {
             if let Some(frame) = pending.take() {
                 if stack.len() == stack.capacity() {
                     let requested = array_bytes::<CopyFrame<'_>>(1).map_err(retype)?;
-                    before_reserve(requested).map_err(IdentityCopyError::Policy)?;
                     if !native_reserve(requested) {
                         return Err(IdentityCopyError::Allocation { requested });
                     }
@@ -1795,21 +1780,18 @@ impl NodeKey {
                 frame.next += 1;
                 match segment {
                     FlatSegment::Text(text) => {
-                        frame.path.push(FlatSegment::Text(copy_text(
-                            text,
-                            before_reserve,
-                            native_reserve,
-                        )?));
+                        frame
+                            .path
+                            .push(FlatSegment::Text(copy_text(text, native_reserve)?));
                     }
                     FlatSegment::Node(child) => {
-                        pending = Some(make_frame(child, before_reserve, native_reserve)?);
+                        pending = Some(make_frame(child, native_reserve)?);
                     }
                 }
                 continue;
             }
             let frame = stack.pop().expect("copy frame exists");
             let frame_request = core::mem::size_of::<DropFrame>();
-            before_reserve(frame_request).map_err(IdentityCopyError::Policy)?;
             if !native_reserve(frame_request) {
                 return Err(IdentityCopyError::Allocation {
                     requested: frame_request,
@@ -1826,7 +1808,6 @@ impl NodeKey {
             let arc_request = node_arc_bytes().map_err(|_| IdentityCopyError::Capacity {
                 requested: usize::MAX,
             })?;
-            before_reserve(arc_request).map_err(IdentityCopyError::Policy)?;
             if !native_reserve(arc_request) {
                 return Err(IdentityCopyError::Allocation {
                     requested: arc_request,
@@ -1861,28 +1842,6 @@ impl NodeKey {
                 return Ok(copied);
             }
         }
-    }
-
-    fn try_clone_legacy_with(
-        &self,
-        before_reserve: &mut impl FnMut(usize) -> Result<(), InvalidNodeKey>,
-    ) -> Result<Self, InvalidNodeKey> {
-        self.try_clone_with_native_hook(before_reserve, &mut |_| true)
-            .map_err(|error| match error {
-                IdentityCopyError::Policy(error) => error,
-                IdentityCopyError::Cancelled(_) => {
-                    unreachable!("node reconstruction has no cancellation handle")
-                }
-                IdentityCopyError::Storage(_) => {
-                    unreachable!("node reconstruction has no storage owner")
-                }
-                IdentityCopyError::Allocation { requested } => {
-                    InvalidNodeKey::Allocation { requested }
-                }
-                IdentityCopyError::Capacity { .. } => InvalidNodeKey::Allocation {
-                    requested: usize::MAX,
-                },
-            })
     }
 
     #[cfg(test)]
@@ -2138,10 +2097,10 @@ mod tests {
         );
     }
 
-    /// Trace: FR-391-AC-3, FR-391-AC-5, TC-940.
-    #[trace("FR-391-AC-3", "FR-391-AC-5", "TC-940")]
+    /// Trace: FR-391-AC-3, TC-940.
+    #[trace("FR-391-AC-3", "TC-940")]
     #[test]
-    fn policy_node_copy_checks_counts_and_retains_legacy_overflow() {
+    fn node_copy_checks_counts_and_retains_legacy_overflow() {
         let token_size = core::mem::size_of::<FlatSegment>();
         let max_tokens = usize::MAX / token_size;
         assert_eq!(
@@ -2164,40 +2123,17 @@ mod tests {
         );
     }
 
-    /// Trace: FR-391-AC-5, TC-940.
-    #[trace("FR-391-AC-5", "TC-940")]
+    /// Trace: FR-391-AC-2, TC-940.
+    #[trace("FR-391-AC-2", "TC-940")]
     #[test]
-    fn policy_node_copy_reports_each_real_request_and_preserves_source() {
+    fn node_copy_native_refusal_is_typed_and_atomic() {
         let nested = key("nested", vec![PathSegment::Text("inner".into())], 2);
         let source = key(
             "outer",
             vec![PathSegment::Text("first".into()), PathSegment::Node(nested)],
             1,
         );
-        let token_bytes = core::mem::size_of::<FlatSegment>();
-        let frame_bytes = core::mem::size_of::<CopyFrame<'_>>();
-        let drop_bytes = core::mem::size_of::<DropFrame>();
-        let arc_bytes = node_arc_bytes().unwrap();
-        let requests = [
-            5,
-            2 * token_bytes,
-            frame_bytes,
-            5,
-            6,
-            token_bytes,
-            frame_bytes,
-            5,
-            drop_bytes,
-            arc_bytes,
-            drop_bytes,
-            arc_bytes,
-        ];
-        let copied = source
-            .try_clone_with(&mut |requested| {
-                assert!(requested > 0);
-                Ok::<_, ()>(())
-            })
-            .unwrap();
+        let copied = source.try_clone().unwrap();
         assert_eq!(copied, source);
         let mut original_hash = DefaultHasher::new();
         source.hash(&mut original_hash);
@@ -2205,52 +2141,17 @@ mod tests {
         copied.hash(&mut copied_hash);
         assert_eq!(original_hash.finish(), copied_hash.finish());
         assert_eq!(source.try_clone().unwrap(), source);
-        for denied_at in 0..requests.len() {
-            let mut seen = 0;
-            let result = source.try_clone_with(&mut |requested| {
-                assert_eq!(requested, requests[seen]);
-                let deny = seen == denied_at;
-                seen += 1;
-                if deny {
-                    Err("policy denied")
-                } else {
-                    Ok(())
-                }
-            });
-            assert_eq!(result, Err(IdentityCopyError::Policy("policy denied")));
-            assert_eq!(seen, denied_at + 1);
-            let mut native_seen = 0;
-            let result =
-                source.try_clone_with_native_hook(&mut |_| Ok::<_, ()>(()), &mut |requested| {
-                    assert_eq!(requested, requests[native_seen]);
-                    let permit = native_seen != denied_at;
-                    native_seen += 1;
-                    permit
-                });
-            assert_eq!(
-                result,
-                Err(IdentityCopyError::Allocation {
-                    requested: requests[denied_at]
-                })
-            );
-            assert_eq!(native_seen, denied_at + 1);
-            assert_eq!(source, copied);
-        }
-        let empty_text = key("p", vec![PathSegment::Text(String::new())], 0);
-        let mut requests_seen = Vec::new();
-        assert_eq!(
-            empty_text
-                .try_clone_with(&mut |requested| {
-                    requests_seen.push(requested);
-                    Ok::<_, ()>(())
-                })
-                .unwrap(),
-            empty_text
-        );
-        assert_eq!(
-            requests_seen,
-            [1, token_bytes, frame_bytes, drop_bytes, arc_bytes]
-        );
+        let mut refused = false;
+        let result = source.try_clone_with_native_hook(&mut |requested| {
+            refused = requested > 0;
+            false
+        });
+        assert!(matches!(
+            result,
+            Err(IdentityCopyError::Allocation { requested }) if requested > 0
+        ));
+        assert!(refused);
+        assert_eq!(source, copied);
     }
 
     /// Trace: FR-389-AC-1, TC-938.
@@ -3499,7 +3400,6 @@ mod tests {
         );
         let original = source.clone();
         let token_bytes = core::mem::size_of::<FlatSegment>();
-        let frame_bytes = core::mem::size_of::<CopyFrame<'_>>();
         let drop_bytes = core::mem::size_of::<DropFrame>();
         let arc_bytes = node_arc_bytes().unwrap();
         let new_requests = [2 * token_bytes, drop_bytes, arc_bytes];
@@ -3533,76 +3433,15 @@ mod tests {
             );
             assert_eq!(call, fail_at + 1);
         }
-        let clone_requests = [
-            5,
-            2 * token_bytes,
-            frame_bytes,
-            5,
-            token_bytes,
-            frame_bytes,
-            4,
-            drop_bytes,
-            arc_bytes,
-            drop_bytes,
-            arc_bytes,
-        ];
-        for fail_at in 0..clone_requests.len() {
-            let mut call = 0;
-            let result = source.try_clone_legacy_with(&mut |requested| {
-                assert_eq!(requested, clone_requests[call]);
-                let reject = call == fail_at;
-                call += 1;
-                if reject {
-                    Err(InvalidNodeKey::Allocation { requested })
-                } else {
-                    Ok(())
-                }
-            });
-            assert_eq!(
-                result,
-                Err(InvalidNodeKey::Allocation {
-                    requested: clone_requests[fail_at]
-                })
-            );
-            assert_eq!(call, fail_at + 1);
-            assert_eq!(source, original);
-        }
         let segment = PathSegment::Node(source.clone());
-        for fail_at in 0..clone_requests.len() {
-            let mut call = 0;
-            let result = segment.try_clone_legacy_with(&mut |requested| {
-                assert_eq!(requested, clone_requests[call]);
-                let reject = call == fail_at;
-                call += 1;
-                if reject {
-                    Err(InvalidNodeKey::Allocation { requested })
-                } else {
-                    Ok(())
-                }
-            });
-            assert_eq!(
-                result,
-                Err(InvalidNodeKey::Allocation {
-                    requested: clone_requests[fail_at]
-                })
-            );
-            assert_eq!(call, fail_at + 1);
-            assert_eq!(segment, PathSegment::Node(original.clone()));
-        }
+        assert_eq!(
+            segment.try_clone().unwrap(),
+            PathSegment::Node(original.clone())
+        );
         let text = PathSegment::Text("text".into());
-        assert_eq!(
-            text.try_clone_legacy_with(&mut |requested| {
-                assert_eq!(requested, 4);
-                Err(InvalidNodeKey::Allocation { requested })
-            }),
-            Err(InvalidNodeKey::Allocation { requested: 4 })
-        );
-        assert_eq!(text, PathSegment::Text("text".into()));
+        assert_eq!(text.try_clone().unwrap(), text);
         let empty = PathSegment::Text(String::new());
-        assert_eq!(
-            empty.try_clone_legacy_with(&mut |_| panic!("empty text never reserves")),
-            Ok(empty)
-        );
+        assert_eq!(empty.try_clone().unwrap(), empty);
         let max_tokens = usize::MAX / token_bytes;
         assert_eq!(
             flat_reservation_bytes(max_tokens),

@@ -497,13 +497,10 @@ proof fn nonzero_pair_layout<'a>()
 
 } // verus!
 
-/// Retain the pending pair and its payloads through comparison, then release
-/// the worklist, the right payload, and the left payload in that order.
+/// Retain one pending pair while preserving value-size checks on both operands.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 struct ChargedPair<'a> {
     pending: Worklist<Pair<'a>>,
-    _right_payload: Option<crate::StorageLease>,
-    _left_payload: Option<crate::StorageLease>,
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-22")]
@@ -511,11 +508,6 @@ struct ChargedPair<'a> {
     result matches Err(Failure::Semantic(stop)) ==> stop is Cancelled || stop is ValueLimit,
     result matches Ok(charged) ==> (
         charged.pending.entries_view() == seq![Pair::Values(left, right, relation)]
-        && charged.pending.lease_bytes().is_some() == charged._right_payload.is_some()
-        && if charged.pending.lease_bytes().is_some() {
-            charged.pending.lease_bytes().unwrap() as int
-                == 4 * crate::verus_kernel_model::element_bytes::<Pair<'a>>() as int
-        } else { true }
     ),
 ))]
 fn charge_pair_with_traversal<'a, E>(
@@ -525,19 +517,15 @@ fn charge_pair_with_traversal<'a, E>(
     bounds: Option<&Bounds>,
     traversal: &mut Traversal<'_, E>,
 ) -> Result<ChargedPair<'a>, Failure<E>> {
-    let (_, left_payload) = left.retained_bytes_with_traversal(bounds, traversal)?;
-    let (_, right_payload) = right.retained_bytes_with_traversal(bounds, traversal)?;
+    left.retained_bytes_with_traversal(bounds, traversal)?;
+    right.retained_bytes_with_traversal(bounds, traversal)?;
     #[cfg(verus_keep_ghost)]
     proof! { nonzero_pair_layout(); }
     let mut pending = Worklist::new();
     crate::operation_result::preserve_access_error(
         traversal.push_pending(&mut pending, Pair::Values(left, right, relation)),
     )?;
-    Ok(ChargedPair {
-        pending,
-        _right_payload: right_payload,
-        _left_payload: left_payload,
-    })
+    Ok(ChargedPair { pending })
 }
 
 type MapEntryMatch<'a> = (&'a Value, &'a Value, &'a Value, &'a Value);
@@ -595,8 +583,10 @@ pub(crate) fn plan_pairs_with_traversal<E>(
     // Its builder worklist entry still accounts for exactly the same storage
     // and work as a descendant.
     let mut root = Some((left, right, relation));
+    let mut visited = 0_usize;
     while !pending.is_empty() {
-        traversal.poll()?;
+        traversal.checkpoint(visited)?;
+        visited = visited.saturating_add(1);
         let Some(pair) = pending.pop() else {
             break;
         };
@@ -624,7 +614,6 @@ pub(crate) fn plan_pairs_with_traversal<E>(
                 }
             }
         };
-        traversal.poll()?;
         if let Some(leaf) = decimal_pair_equality(left, right, traversal)? {
             equal = fold_equal(equal, leaf);
             continue;

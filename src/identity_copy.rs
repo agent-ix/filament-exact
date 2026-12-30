@@ -72,6 +72,16 @@ pub(crate) fn text_bytes(
     array_bytes::<u8>(len)
 }
 
+pub(crate) fn try_storage_box<T, E>(
+    value: T,
+) -> Result<crate::StorageBox<T>, IdentityCopyError<E>> {
+    let requested =
+        crate::StorageBox::<T>::allocation_bytes().map_err(|_| IdentityCopyError::Capacity {
+            requested: usize::MAX,
+        })?;
+    crate::StorageBox::try_new(value, None).map_err(|_| IdentityCopyError::Allocation { requested })
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec)]
 pub(crate) fn retype<E>(
     error: IdentityCopyError<core::convert::Infallible>,
@@ -96,30 +106,23 @@ pub(crate) fn eliminate_infallible<T>(never: core::convert::Infallible) -> T {
 pub(crate) trait CopyControl<E> {
     fn poll(&mut self) -> Result<(), IdentityCopyError<E>>;
     fn block(&mut self, bytes: usize) -> Result<(), IdentityCopyError<E>>;
-    #[implements("FR-418-AC-13")]
-    fn initialize_payload(
-        &mut self,
-        _retention: crate::ValueRetention,
-        _bytes: usize,
-    ) -> Result<(), IdentityCopyError<E>> {
-        Ok(())
-    }
 }
 
-pub(crate) struct LegacyCopy<'a, E> {
-    pub(crate) before_reserve: &'a mut dyn FnMut(usize) -> Result<(), E>,
+pub(crate) struct NativeCopy<'a> {
     pub(crate) native_reserve: &'a mut dyn FnMut(usize) -> bool,
 }
 
-impl<E> CopyControl<E> for LegacyCopy<'_, E> {
+impl CopyControl<core::convert::Infallible> for NativeCopy<'_> {
     #[implements("FR-418-AC-2", "FR-418-AC-6")]
-    fn poll(&mut self) -> Result<(), IdentityCopyError<E>> {
+    fn poll(&mut self) -> Result<(), IdentityCopyError<core::convert::Infallible>> {
         Ok(())
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
-    fn block(&mut self, requested: usize) -> Result<(), IdentityCopyError<E>> {
-        (self.before_reserve)(requested).map_err(IdentityCopyError::Policy)?;
+    fn block(
+        &mut self,
+        requested: usize,
+    ) -> Result<(), IdentityCopyError<core::convert::Infallible>> {
         if !(self.native_reserve)(requested) {
             return Err(IdentityCopyError::Allocation { requested });
         }
@@ -128,14 +131,6 @@ impl<E> CopyControl<E> for LegacyCopy<'_, E> {
 }
 
 impl<E> CopyControl<E> for crate::value_traversal::Traversal<'_, E> {
-    #[implements("FR-418-AC-13")]
-    fn initialize_payload(
-        &mut self,
-        retention: crate::ValueRetention,
-        bytes: usize,
-    ) -> Result<(), IdentityCopyError<E>> {
-        self.initialize_payload(retention, bytes)
-    }
     #[implements("FR-418-AC-2", "FR-418-AC-6")]
     fn poll(&mut self) -> Result<(), IdentityCopyError<E>> {
         self.poll()
@@ -148,17 +143,13 @@ impl<E> CopyControl<E> for crate::value_traversal::Traversal<'_, E> {
 }
 
 #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
-pub(crate) fn copy_text<E>(
+pub(crate) fn copy_text(
     text: &str,
-    before_reserve: &mut impl FnMut(usize) -> Result<(), E>,
     native_reserve: &mut impl FnMut(usize) -> bool,
-) -> Result<String, IdentityCopyError<E>> {
+) -> Result<String, IdentityCopyError<core::convert::Infallible>> {
     copy_text_controlled(
         text,
-        &mut LegacyCopy {
-            before_reserve,
-            native_reserve,
-        },
+        &mut NativeCopy { native_reserve },
         crate::ValueRetention::Kept,
     )
 }
@@ -167,17 +158,18 @@ pub(crate) fn copy_text<E>(
 pub(crate) fn copy_text_controlled<E>(
     text: &str,
     control: &mut impl CopyControl<E>,
-    retention: crate::ValueRetention,
+    _retention: crate::ValueRetention,
 ) -> Result<String, IdentityCopyError<E>> {
     let mut copy = String::new();
     if !text.is_empty() {
         let requested = text_bytes(text.len()).map_err(retype)?;
-        control.initialize_payload(retention, text.len())?;
         control.block(requested)?;
         copy.try_reserve_exact(text.len())
             .map_err(|_| IdentityCopyError::Allocation { requested })?;
-        for scalar in text.chars() {
-            control.poll()?;
+        for (index, scalar) in text.chars().enumerate() {
+            if index != 0 && index % 256 == 0 {
+                control.poll()?;
+            }
             copy.push(scalar);
         }
     }

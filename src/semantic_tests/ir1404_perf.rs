@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Timing of the unmetered `Integer` entries against `num-bigint` (FR-396).
+//! Timing of exact `Integer` entries against `num-bigint`.
 //!
 //! Ignored by default; run
 //! `cargo test --release --test ir1404_perf -- --ignored --nocapture`.

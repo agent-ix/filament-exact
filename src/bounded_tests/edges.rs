@@ -458,7 +458,7 @@ fn pending_growth_admits_the_old_and_new_blocks_before_allocation() {
         for value in 0_u64..4 {
             context.push_pending(&mut pending, value).unwrap();
         }
-        assert_eq!(owner.live(), 4 * width);
+        assert_eq!(owner.live(), 0);
         let result = context.push_pending(&mut pending, 4);
         if bound == 12 * width {
             assert!(result.is_ok());
@@ -469,8 +469,40 @@ fn pending_growth_admits_the_old_and_new_blocks_before_allocation() {
                 class: StorageClass::Pending, requested: Needed::Exact(needed), ..
             })) if needed == 12 * width)
             );
-            assert_eq!(owner.live(), 4 * width);
+            assert_eq!(owner.live(), 0);
             assert_eq!(pending.len(), 4);
+        }
+        drop(pending);
+        assert_eq!(owner.live(), 0);
+    }
+}
+
+#[test]
+#[trace("TC-909", "FR-418-AC-22", "FR-418-AC-5")]
+fn later_pending_growth_keeps_old_lease_and_charges_new_capacity() {
+    use crate::value_traversal::{Traversal, Worklist};
+    use core::convert::Infallible;
+    let width = core::mem::size_of::<u64>() as u64;
+    for bound in [24 * width - 1, 24 * width] {
+        let owner = StorageBudget::new(StorageClass::Pending, bound);
+        let mut context = Traversal::<Infallible>::new();
+        context.storage(&owner);
+        let mut pending = Worklist::new();
+        for value in 0_u64..8 {
+            context.push_pending(&mut pending, value).unwrap();
+        }
+        assert_eq!(owner.live(), 8 * width);
+        let result = context.push_pending(&mut pending, 8);
+        if bound == 24 * width {
+            assert!(result.is_ok());
+            assert_eq!(owner.live(), 16 * width);
+            assert_eq!(pending.len(), 9);
+        } else {
+            assert!(matches!(result, Err(crate::OperationError::Storage(PhysicalStop::WorkspaceLimit {
+                class: StorageClass::Pending, requested: Needed::Exact(needed), ..
+            })) if needed == 24 * width));
+            assert_eq!(owner.live(), 8 * width);
+            assert_eq!(pending.len(), 8);
         }
         drop(pending);
         assert_eq!(owner.live(), 0);

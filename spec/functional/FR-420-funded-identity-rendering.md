@@ -6,8 +6,6 @@ org: agent-ix
 relationships:
   - target: ix://agent-ix/filament-exact/FR-418
     type: depends_on
-  - target: ix://agent-ix/filament-exact/FR-419
-    type: depends_on
   - target: ix://agent-ix/filament-exact/FR-413
     type: references
 ---
@@ -20,7 +18,7 @@ Bounded NodeKey and EffectiveId rendering SHALL preserve canonical spelling with
 ## Behavior
 
 1. Existing identity renderers preserve punctuation, escaping, owner order and wrappers.
-2. Bounded rendering uses one iterative traversal, polls cancellation and reserves each replacement block before growth.
+2. Bounded rendering uses one iterative traversal, polls cancellation and keeps temporary storage bounded.
 3. Former caller-policy admission notifications and event-sequence requirements are retired.
 
 ## Acceptance Criteria
@@ -31,7 +29,7 @@ Bounded NodeKey and EffectiveId rendering SHALL preserve canonical spelling with
 | FR-420-AC-2 | ⛔ RETIRED (QSL-4936). Callback event refusal is removed. | Withdrawn |
 | FR-420-AC-3 | ⛔ RETIRED (QSL-4936). Cumulative grant and notification prefix are removed. | Withdrawn |
 | FR-420-AC-4 | ⛔ RETIRED (QSL-4936). The former callback renderer is removed; typed storage failure is owned by FR-418. | Withdrawn |
-| FR-420-AC-5 | The bounded renderer preserves the canonical spelling of the structural identity, retains live output bytes, succeeds at the exact live peak, returns a workspace denial one byte below it and observes cancellation without retaining partial output. Deep identities render using iterative storage. | Test |
+| FR-420-AC-5 | The bounded renderer preserves the canonical spelling of the structural identity, retains output ownership, returns typed storage and cancellation stops without retaining partial output. Deep identities render using iterative storage. | Test |
 
 ## Dependencies
 

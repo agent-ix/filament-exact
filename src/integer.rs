@@ -497,13 +497,13 @@ impl Integer {
         &self,
         budget: &mut (impl crate::Reservation + ?Sized),
     ) -> Result<Self, crate::IntegerError> {
-        if budget.poll().is_err() {
-            return Err(IntegerError::Denied);
-        }
         match &self.0 {
             IntegerRepr::Small64 { value, .. } => Ok(Self::small64(*value)),
             IntegerRepr::Small128 { value, .. } => Ok(Self::small128(*value)),
             IntegerRepr::LargeDigits { sign, limbs, .. } => {
+                if budget.poll().is_err() {
+                    return Err(IntegerError::Denied);
+                }
                 Self::try_clone_wide_with_budget(*sign, limbs, budget)
             }
         }
@@ -1420,7 +1420,6 @@ impl Integer {
     }
 
     /// The magnitude `|self|`.
-    #[implements("FR-396-AC-9")]
     pub(crate) fn abs(&self) -> Self {
         self.abs_unlimited()
     }
@@ -1508,7 +1507,6 @@ impl Integer {
 
     /// `self - other`. Exact; unbounded `Integer` subtraction never
     /// overflows.
-    #[implements("FR-396-AC-9")]
     pub(crate) fn sub(&self, other: &Self) -> Self {
         self.sub_unlimited(other)
     }
@@ -1543,7 +1541,6 @@ impl Integer {
     }
 
     /// Floor quotient/remainder; `divisor` is nonzero.
-    #[implements("FR-396-AC-11")]
     pub(crate) fn div_mod_floor(&self, divisor: NonZeroInteger<'_>) -> (Self, Self) {
         self.div_mod_floor_unlimited(divisor)
     }

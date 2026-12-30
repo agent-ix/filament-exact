@@ -11,7 +11,7 @@ use core::fmt;
 use ix_trace_rs::implements;
 
 use crate::identity_copy::{
-    array_bytes, copy_text_controlled, retype, CopyControl, IdentityCopyError, LegacyCopy,
+    array_bytes, copy_text_controlled, retype, CopyControl, IdentityCopyError, NativeCopy,
 };
 use crate::identity_render::{Plain, Render, RenderSink};
 use crate::integer::{Integer, IntegerDecimalBudget, IntegerError};
@@ -239,15 +239,12 @@ impl EffectiveId {
     ) -> Result<Self, crate::Stop> {
         crate::value_traversal::bounded(bounds, storage, |context| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
-                let lease = context.workspace(
-                    self.chain.len(),
-                    core::mem::size_of::<OriginalDeclarationKey>(),
-                )?;
                 let mut chain = context.vector(crate::ValueRetention::Kept, self.chain.len())?;
-                for part in self.chain.iter() {
-                    bounds.poll()?;
+                for (index, part) in self.chain.iter().enumerate() {
+                    if index != 0 && index % 256 == 0 {
+                        bounds.poll()?;
+                    }
                     chain.push(OriginalDeclarationKey {
                         package: checked_copy_identity_text(&part.package, bounds, context)?,
                         node: checked_copy_identity_text(&part.node, bounds, context)?,
@@ -255,7 +252,7 @@ impl EffectiveId {
                 }
                 let retained_bytes = effective_chain_bytes(&chain);
                 Ok(Self {
-                    chain: context.boxed_with_storage(chain, lease)?,
+                    chain: crate::StorageBox::try_unowned(chain)?,
                     retained_bytes,
                 })
             })())
@@ -293,12 +290,10 @@ fn checked_copy_identity_text<E>(
     bounds: &crate::Bounds,
     context: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<crate::StorageBox<String>, crate::operation_result::Failure<E>> {
-    bounds.poll()?;
     bounds.check(
         crate::LimitKind::TextInputBytes,
         crate::length_amount(text.len()),
     )?;
-    let lease = context.workspace(text.len(), 1)?;
     let mut copy = String::new();
     if !text.is_empty() {
         context.block(text.len())?;
@@ -306,12 +301,14 @@ fn checked_copy_identity_text<E>(
             .map_err(|_| crate::IdentityCopyError::Allocation {
                 requested: text.len(),
             })?;
-        for scalar in text.chars() {
-            bounds.poll()?;
+        for (index, scalar) in text.chars().enumerate() {
+            if index != 0 && index % 256 == 0 {
+                bounds.poll()?;
+            }
             copy.push(scalar);
         }
     }
-    Ok(context.boxed_with_storage(copy, lease)?)
+    Ok(crate::StorageBox::try_unowned(copy)?)
 }
 
 struct DebugId<'a>(&'a EffectiveId);
@@ -524,9 +521,9 @@ impl EffectiveId {
         })
     }
 
-    /// Copy every owned component through fallible reservations, without a caller policy.
+    /// Copy every owned component with fallible allocation and no caller policy.
     pub(crate) fn try_clone(&self) -> Result<Self, IdentityCopyError<core::convert::Infallible>> {
-        self.try_clone_with(&mut |_| Ok(()))
+        self.try_clone_with_native_hook(&mut |_| true)
     }
 
     #[implements("FR-379-AC-8")]
@@ -534,26 +531,12 @@ impl EffectiveId {
         self.retained_bytes
     }
 
-    /// Copy this identity, presenting each actual additional payload-byte request
-    /// to `before_reserve` before attempting its native reservation.
-    /// A caller refusal remains its original type inside [`IdentityCopyError::Policy`].
-    pub(crate) fn try_clone_with<E>(
-        &self,
-        before_reserve: &mut impl FnMut(usize) -> Result<(), E>,
-    ) -> Result<Self, IdentityCopyError<E>> {
-        self.try_clone_with_native_hook(before_reserve, &mut |_| true)
-    }
-
     #[implements("FR-418-AC-6")]
-    fn try_clone_with_native_hook<E>(
+    fn try_clone_with_native_hook(
         &self,
-        before_reserve: &mut impl FnMut(usize) -> Result<(), E>,
         native_reserve: &mut impl FnMut(usize) -> bool,
-    ) -> Result<Self, IdentityCopyError<E>> {
-        self.copy_controlled(&mut LegacyCopy {
-            before_reserve,
-            native_reserve,
-        })
+    ) -> Result<Self, IdentityCopyError<core::convert::Infallible>> {
+        self.copy_controlled(&mut NativeCopy { native_reserve })
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
@@ -561,45 +544,32 @@ impl EffectiveId {
         &self,
         control: &mut impl CopyControl<E>,
     ) -> Result<Self, IdentityCopyError<E>> {
-        control.poll()?;
         let requested = array_bytes::<OriginalDeclarationKey>(self.chain.len()).map_err(retype)?;
-        // The first initialized element precedes this allocation; later
-        // elements use the admitted capacity without rebilling its prefix.
-        if !self.chain.is_empty() {
-            control.initialize_payload(
-                crate::ValueRetention::Kept,
-                core::mem::size_of::<OriginalDeclarationKey>(),
-            )?;
-        }
         control.block(requested)?;
         let mut chain = Vec::new();
         chain
             .try_reserve_exact(self.chain.len())
             .map_err(|_| IdentityCopyError::Allocation { requested })?;
         for (index, original) in self.chain.iter().enumerate() {
-            control.poll()?;
-            if index != 0 {
-                control.initialize_payload(
-                    crate::ValueRetention::Kept,
-                    core::mem::size_of::<OriginalDeclarationKey>(),
-                )?;
+            if index != 0 && index % 256 == 0 {
+                control.poll()?;
             }
             chain.push(OriginalDeclarationKey {
-                package: crate::StorageBox::new(copy_text_controlled(
+                package: crate::identity_copy::try_storage_box(copy_text_controlled(
                     &original.package,
                     control,
                     crate::ValueRetention::Kept,
-                )?),
-                node: crate::StorageBox::new(copy_text_controlled(
+                )?)?,
+                node: crate::identity_copy::try_storage_box(copy_text_controlled(
                     &original.node,
                     control,
                     crate::ValueRetention::Kept,
-                )?),
+                )?)?,
             });
         }
         let retained_bytes = effective_chain_bytes(&chain);
         Ok(Self {
-            chain: crate::StorageBox::new(chain),
+            chain: crate::identity_copy::try_storage_box(chain)?,
             retained_bytes,
         })
     }
@@ -883,9 +853,6 @@ impl UnitId {
                 if requested == usize::MAX {
                     return Err(IntegerError::Allocation { requested });
                 }
-                budget
-                    .initialize_payload(crate::ValueRetention::Kept, requested)
-                    .map_err(|_| IntegerError::Denied)?;
                 let mut lease = budget
                     .reserve_block(requested)
                     .map_err(|_| IntegerError::Denied)?;
@@ -1683,6 +1650,48 @@ mod tests {
         );
     }
 
+    #[test]
+    #[trace("FR-391-AC-4", "TC-940")]
+    fn checked_effective_copy_succeeds_without_small_storage_lease() {
+        let id = EffectiveId::new(None, OriginalDeclarationKey::new("package", "node"));
+        let bounds = crate::Bounds::new(
+            crate::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            crate::Cancel::new(),
+        );
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        assert_eq!(id.checked_copy(&bounds, &storage).unwrap(), id);
+    }
+
+    #[test]
+    #[trace("FR-391-AC-4", "TC-940")]
+    fn effective_copy_projects_allocation_and_capacity_publicly() {
+        assert_eq!(
+            crate::operation_result::access_stop::<core::convert::Infallible>(
+                IdentityCopyError::Allocation { requested: 17 }
+            ),
+            Ok(crate::Stop::Physical(crate::PhysicalStop::Allocation {
+                requested_bytes: 17,
+            }))
+        );
+        assert_eq!(
+            crate::operation_result::access_stop::<core::convert::Infallible>(
+                IdentityCopyError::Capacity { requested: 23 }
+            ),
+            Ok(crate::Stop::Physical(crate::PhysicalStop::Capacity {
+                requested: crate::Needed::Exact(23),
+            }))
+        );
+    }
+
     /// Trace: FR-391-AC-1, TC-940.
     #[trace("FR-391-AC-1", "TC-940")]
     #[test]
@@ -1691,7 +1700,21 @@ mod tests {
             .stack_size(512 * 1024)
             .spawn(|| {
                 let root = EffectiveId::new(None, OriginalDeclarationKey::new("root", "start"));
-                assert_eq!(root.try_clone().unwrap(), root);
+                let bounds = crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX,
+                    },
+                    crate::Cancel::new(),
+                );
+                let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30);
+                assert_eq!(root.checked_copy(&bounds, &storage).unwrap(), root);
                 let mut id = root;
                 for depth in 0..10_000 {
                     id = EffectiveId::new(
@@ -1699,7 +1722,7 @@ mod tests {
                         OriginalDeclarationKey::new("member", alloc::format!("node{depth}")),
                     );
                 }
-                let copy = id.try_clone().unwrap();
+                let copy = id.checked_copy(&bounds, &storage).unwrap();
                 assert_eq!(copy, id);
                 assert_eq!(copy.owner_chain(), id.owner_chain());
                 let hash = |value: &EffectiveId| {
@@ -1722,72 +1745,22 @@ mod tests {
             .unwrap();
     }
 
-    /// Trace: FR-391-AC-2, FR-391-AC-5, TC-940.
-    #[trace("FR-391-AC-2", "FR-391-AC-5", "TC-940")]
+    /// Trace: FR-391-AC-2, TC-940.
+    #[trace("FR-391-AC-2", "TC-940")]
     #[test]
-    fn effective_copy_preserves_policy_and_native_refusals() {
+    fn effective_copy_native_refusal_is_typed_and_atomic() {
         let source = EffectiveId::new(None, OriginalDeclarationKey::new("pkg", "node"));
-        let requests = [core::mem::size_of::<OriginalDeclarationKey>(), 3, 4];
-        for denied_at in 0..requests.len() {
-            let mut seen = 0;
-            let result = source.try_clone_with(&mut |requested| {
-                assert_eq!(requested, requests[seen]);
-                let deny = seen == denied_at;
-                seen += 1;
-                if deny {
-                    Err("policy denied")
-                } else {
-                    Ok(())
-                }
-            });
-            assert_eq!(result, Err(IdentityCopyError::Policy("policy denied")));
-            assert_eq!(seen, denied_at + 1);
-
-            let mut policy_seen = 0;
-            let mut native_seen = 0;
-            let result = source.try_clone_with_native_hook(
-                &mut |requested| {
-                    assert_eq!(requested, requests[policy_seen]);
-                    policy_seen += 1;
-                    Ok::<_, ()>(())
-                },
-                &mut |requested| {
-                    assert_eq!(requested, requests[native_seen]);
-                    let permit = native_seen != denied_at;
-                    native_seen += 1;
-                    permit
-                },
-            );
-            assert_eq!(
-                result,
-                Err(IdentityCopyError::Allocation {
-                    requested: requests[denied_at]
-                })
-            );
-            assert_eq!(policy_seen, denied_at + 1);
-            assert_eq!(native_seen, denied_at + 1);
-            assert_eq!(source.owner_chain()[0].node(), "node");
-        }
-        let empty = EffectiveId::new(None, OriginalDeclarationKey::new("", ""));
-        let mut seen = Vec::new();
-        assert_eq!(
-            empty
-                .try_clone_with(&mut |requested| {
-                    seen.push(requested);
-                    Ok::<_, ()>(())
-                })
-                .unwrap(),
-            empty
-        );
-        assert_eq!(seen, [core::mem::size_of::<OriginalDeclarationKey>()]);
-        let mut native_seen = 0;
-        let copied = empty.try_clone_with_native_hook(&mut |_| Ok::<_, ()>(()), &mut |_| {
-            native_seen += 1;
-            true
+        let mut source_unchanged = false;
+        let result = source.try_clone_with_native_hook(&mut |_| {
+            source_unchanged = source.owner_chain()[0].node() == "node";
+            false
         });
-        assert_eq!(copied, Ok(empty.clone()));
-        assert_eq!(native_seen, 1);
-        assert_eq!(empty.try_clone().unwrap(), empty);
+        assert!(matches!(
+            result,
+            Err(IdentityCopyError::Allocation { requested }) if requested > 0
+        ));
+        assert!(source_unchanged);
+        assert_eq!(source.try_clone().unwrap(), source);
     }
 
     #[trace("TC-938", "FR-389-AC-3", "FR-389-AC-7")]

@@ -403,12 +403,11 @@ impl Clone for EnumShape {
 }
 
 impl EnumShape {
-    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-13")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
     pub(crate) fn copy_with_traversal<E>(
         &self,
-        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+        _traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        traversal.poll()?;
         Ok(self.clone())
     }
 
@@ -1284,9 +1283,9 @@ impl Value {
     pub fn checked_copy(
         &self,
         bounds: &Bounds,
-        storage: &crate::StorageBudget,
+        _storage: &crate::StorageBudget,
     ) -> Result<Self, Stop> {
-        let mut traversal = crate::value_traversal::owned_traversal(bounds, storage);
+        let mut traversal = crate::value_traversal::scalar_traversal(bounds);
         let copied = self.checked_copy_with_traversal(bounds, &mut traversal);
         crate::operation_result::finish_bounded_result(crate::operation_result::split(copied))
     }
@@ -1301,11 +1300,16 @@ impl Value {
     ) -> Result<Self, crate::operation_result::Failure<E>> {
         use crate::operation_result::{preserve_access_error, Failure};
 
-        if let Err(stop) = bounds.poll() {
-            return Err(Failure::Semantic(stop));
-        }
-        let occurrence = preserve_access_error(self.occ_with_traversal(traversal))?;
-        let Some(count) = occurrence.to_u64() else {
+        let count = match self {
+            Self::Option(option) => option.occ.to_u64(),
+            Self::Composite(composite) => composite.occ.to_u64(),
+            Self::Union(union) => union.occ.to_u64(),
+            Self::Collection(collection) => collection.occ().to_u64(),
+            Self::Map(map) => map.occ().to_u64(),
+            Self::UnavailableSequenceOccurrence => Some(0),
+            _ => Some(1),
+        };
+        let Some(count) = count else {
             return Err(Failure::Semantic(Stop::ValueLimit {
                 limit: LimitKind::ValueOccurrences,
                 bound: bounds.limits().value_occurrences,
@@ -1326,7 +1330,6 @@ impl Value {
         &self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        traversal.poll()?;
         match self {
             Self::Decimal(value) => Ok(Self::Decimal(traversal.copy_decimal(value)?)),
             _ => self.copy_other_with_traversal(traversal),
@@ -1427,17 +1430,14 @@ impl Value {
     /// Admit this value against `bounds` and reserve the bytes it retains.
     ///
     /// An aggregate carries its measure from when it was formed, so admitting
-    /// it costs one comparison however deep it nests.
+    /// it costs one comparison however deep it nests. Its measured size is a
+    /// value-size check; the caller does not create a new operand lease.
     #[implements("FR-379-AC-8", "FR-418-AC-23", "FR-418-AC-24")]
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        final(traversal).has_storage() == old(traversal).has_storage(),
         match result {
-            Ok((bytes, Some(lease))) => {
-                final(traversal).has_storage()
-                    && bytes >= crate::verus_kernel_model::element_bytes::<Value>()
-                    && lease.reserved_bytes() as int == bytes as int
-            },
-            Ok((bytes, None)) => {
-                !final(traversal).has_storage()
+            Ok((bytes, lease)) => {
+                lease.is_none()
                     && bytes >= crate::verus_kernel_model::element_bytes::<Value>()
             },
             Err(crate::operation_result::Failure::Semantic(stop)) => stop is Cancelled || stop is ValueLimit,
@@ -1457,9 +1457,14 @@ impl Value {
                 return Err(Failure::Semantic(stop));
             }
         }
-        let bytes = measure.charged_value_bytes();
-        let payload = preserve_access_error(traversal.workspace(bytes, 1))?;
-        Ok((bytes, payload))
+        let bytes = core::mem::size_of::<Value>()
+            .checked_add(measure.bytes())
+            .ok_or_else(|| {
+                Failure::Access(crate::IdentityCopyError::Capacity {
+                    requested: usize::MAX,
+                })
+            })?;
+        Ok((bytes, None))
     }
 }
 
@@ -1632,13 +1637,8 @@ pub(crate) fn value_arc_with_traversal<T: FramedValue, E>(
     let layout = value_arc_layout::<T>().map_err(|_| crate::IdentityCopyError::Capacity {
         requested: usize::MAX,
     })?;
-    traversal.poll()?;
     // This newly created metadata frame owns no input payload. Moving the node
     // and its existing fields into the shared block does not initialize them again.
-    traversal.initialize_payload(
-        crate::ValueRetention::Kept,
-        core::mem::size_of::<crate::drop_queue::DropFrame<ValueChildren>>(),
-    )?;
     let frame_lease = traversal.workspace(
         1,
         core::mem::size_of::<crate::drop_queue::DropFrame<ValueChildren>>(),
@@ -1654,7 +1654,6 @@ pub(crate) fn value_arc_with_traversal<T: FramedValue, E>(
         requested: frame_bytes,
     })?;
     *value.frame() = Some(frame);
-    traversal.poll()?;
     let arc_lease = traversal.workspace(1, layout.size())?;
     if let Some(arc_lease) = arc_lease {
         let frame_storage = &mut value.frame().as_mut().expect("frame allocated").storage;
@@ -2145,8 +2144,7 @@ impl OptionValue {
                         LimitKind::ValueOccurrences,
                         crate::Needed::from_size(u128::from(count) + 1),
                     )?;
-                    let (_, _payload_lease) =
-                        value.retained_bytes_with_traversal(Some(bounds), context)?;
+                    value.retained_bytes_with_traversal(Some(bounds), context)?;
                     if !payload_type.admits_with_traversal(value, context)? {
                         return Err(Stop::Semantic(crate::SemanticStop::Construction(
                             ConstructionRefusal {
@@ -2541,8 +2539,6 @@ pub fn evaluate_union(
             bounds.poll()?;
             check_union_arity(shape, payload.len())
                 .map_err(|error| Stop::Semantic(crate::SemanticStop::Construction(error)))?;
-            let _source =
-                context.workspace(payload.capacity(), core::mem::size_of::<Deferred<'_>>())?;
             let lease = context.workspace(shape.len(), core::mem::size_of::<Value>())?;
             let mut values = context.vector(crate::ValueRetention::Kept, shape.len())?;
             let mut occurrences = 1_u128;
@@ -2570,14 +2566,6 @@ pub fn evaluate_record(
         crate::operation_result::finish((|| {
             bounds.poll()?;
             bounds.check(LimitKind::ValueOccurrences, 1)?;
-            let _source = context.workspace(
-                fields.capacity(),
-                core::mem::size_of::<(MemberId, FieldExpression<'_>)>(),
-            )?;
-            let _index = context.workspace(
-                shape.len(),
-                core::mem::size_of::<Option<FieldExpression<'_>>>(),
-            )?;
             let mut supplied = match_members_with_traversal(shape, fields, context)?
                 .map_err(|error| Stop::Semantic(crate::SemanticStop::Construction(error)))?;
             for (field, expression) in shape.iter().zip(&supplied) {
@@ -2649,8 +2637,6 @@ pub fn evaluate_tuple(
                 ))
                 .into());
             }
-            let _source =
-                context.workspace(positions.capacity(), core::mem::size_of::<Deferred<'_>>())?;
             let lease = context.workspace(shape.len(), core::mem::size_of::<FieldValue>())?;
             let mut slots = context.vector(crate::ValueRetention::Kept, shape.len())?;
             let mut occurrences = 1_u128;

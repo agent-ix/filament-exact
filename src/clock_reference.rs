@@ -271,15 +271,6 @@ impl<R: Reservation + ?Sized> crate::identity_copy::CopyControl<ReservationDenie
     for ClockCopy<'_, R>
 {
     #[implements("FR-418-AC-2", "FR-418-AC-10")]
-    fn initialize_payload(
-        &mut self,
-        retention: crate::ValueRetention,
-        bytes: usize,
-    ) -> Result<(), crate::IdentityCopyError<ReservationDenied>> {
-        self.0
-            .initialize_payload(retention, bytes)
-            .map_err(crate::IdentityCopyError::Policy)
-    }
     #[implements("FR-418-AC-2", "FR-418-AC-10")]
     fn poll(&mut self) -> Result<(), crate::IdentityCopyError<ReservationDenied>> {
         Ok(())
