@@ -876,6 +876,16 @@ mod tests {
             planned_equality(&half, &half, &bounds, &storage),
             Outcome::Completed(true)
         );
+        let scalar = Value::Integer(crate::Integer::from(7_i64));
+        let mut scalar_traversal = crate::value_traversal::owned_traversal(&bounds, &storage);
+        let scalar_plan = plan_pairs_with_traversal(
+            &scalar,
+            &scalar,
+            LeafRelation::Ordinary,
+            Some(&bounds),
+            &mut scalar_traversal,
+        );
+        assert!(scalar_plan.is_ok(), "scalar pair planning stopped");
         let sequence_type = CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None);
         let left = from_admitted(
             sequence_type.clone(),
