@@ -12,8 +12,8 @@
 //! [`discard_node_json`] rather than by `drop` when its depth is untrusted.
 
 use crate::{
-    IntegerDecimalBudget, InvalidNodeKey, NodeKey, NodeKeyConstructionError, NodeKeyView,
-    NodePathIter, PathSegment, PathSegmentView, Reservation, ReservationDenied,
+    InvalidNodeKey, NodeKey, NodeKeyConstructionError, NodeKeyView, NodePathIter, PathSegment,
+    PathSegmentView,
 };
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -932,8 +932,8 @@ mod tests {
     #[test]
     fn bounded_wire_roundtrip_owns_the_returned_storage_and_observes_cancel() {
         use std::sync::{
-            atomic::{AtomicU64, AtomicUsize, Ordering},
             Arc, OnceLock,
+            atomic::{AtomicU64, AtomicUsize, Ordering},
         };
         let key = NodeKey::new("owner", vec![PathSegment::Text("node".into())], 7).unwrap();
         let owner = fixture_owner();
@@ -999,8 +999,8 @@ mod tests {
     )]
     fn bounded_borrowed_dom_and_writer_owners() {
         use std::sync::{
-            atomic::{AtomicU64, AtomicUsize, Ordering},
             Arc, OnceLock,
+            atomic::{AtomicU64, AtomicUsize, Ordering},
         };
         let key = NodeKey::new("package", vec![PathSegment::Text("a".repeat(1024))], 2).unwrap();
         let dom = node_key_to_json(&key).unwrap();

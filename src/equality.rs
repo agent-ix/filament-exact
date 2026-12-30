@@ -440,9 +440,6 @@ fn admit_operands_with_traversal<E>(
 ) -> Result<(), Failure<E>> {
     use crate::operation_result::preserve_access_error;
 
-    if let Err(stop) = bounds.poll() {
-        return Err(Failure::Semantic(stop));
-    }
     let left_occ = preserve_access_error(left.occ_with_traversal(traversal))?;
     let right_occ = preserve_access_error(right.occ_with_traversal(traversal))?;
     admit_plan_form_with_traversal(&left_occ, &right_occ, bounds, traversal)
@@ -468,7 +465,6 @@ fn admit_plan_form_with_traversal<E>(
     let order = preserve_access_error(left_occ.compare_with_traversal(right_occ, traversal))?;
     let size = if order.is_lt() { right_occ } else { left_occ };
     let size = preserve_access_error(traversal.copy_integer(size))?;
-    preserve_access_error(traversal.poll())?;
     let checks = SizeChecks::new().exact_size(LimitKind::ValueOccurrences, size);
     Bounds::admit(bounds, checks).map_err(Failure::Semantic)
 }
@@ -803,15 +799,19 @@ fn map_entry_matches_with_traversal<'a, E>(
     let left_order = sort(left, traversal)?;
     let right_order = sort(right, traversal)?;
     let mut matches = traversal.worklist_with_capacity(left.len())?;
-    for (l, r) in left_order.iter().copied().zip(right_order.iter().copied()) {
-        traversal.poll()?;
+    for (index, (l, r)) in left_order
+        .iter()
+        .copied()
+        .zip(right_order.iter().copied())
+        .enumerate()
+    {
+        traversal.checkpoint(index)?;
         let left_entry = &left[l];
         let right_entry = &right[r];
         let order = match (&left_entry.0, &right_entry.0, relation) {
             (Value::Float(l), Value::Float(r), LeafRelation::Ordinary)
                 if l.width() == r.width() =>
             {
-                traversal.poll()?;
                 Some(if l.numeric_equal(*r) {
                     Ordering::Equal
                 } else {
@@ -845,6 +845,114 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
+
+    #[test]
+    fn small_integer_equality_does_not_poll_on_entry() {
+        let cancel = crate::Cancel::new();
+        cancel.cancel(crate::CancelCause::Requested);
+        let bounds = Bounds::new(
+            ValueLimits {
+                integer_bits: 128,
+                decimal_digits: 128,
+                scale_expansion: 128,
+                text_input_bytes: 128,
+                text_scalars: 128,
+                normalized_scalars: 128,
+                unit_edges: 128,
+                value_occurrences: 128,
+            },
+            cancel,
+        );
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        let value = Value::Integer(crate::Integer::from(7_i64));
+        assert_eq!(
+            planned_equality(&value, &value, &bounds, &storage),
+            Outcome::Completed(true)
+        );
+        let half = Value::Rational(
+            crate::Rational::new(crate::Integer::one(), crate::Integer::from(2_i64)).unwrap(),
+        );
+        assert_eq!(
+            planned_equality(&half, &half, &bounds, &storage),
+            Outcome::Completed(true)
+        );
+        let scalar = Value::Integer(crate::Integer::from(7_i64));
+        let mut scalar_traversal = crate::value_traversal::owned_traversal(&bounds, &storage);
+        let scalar_plan = plan_pairs_with_traversal(
+            &scalar,
+            &scalar,
+            LeafRelation::Ordinary,
+            Some(&bounds),
+            &mut scalar_traversal,
+        );
+        if let Err(error) = scalar_plan {
+            match error {
+                crate::operation_result::Failure::Semantic(stop) => {
+                    panic!("scalar pair planning stopped semantically: {stop:?}")
+                }
+                crate::operation_result::Failure::Access(error) => {
+                    panic!("scalar pair planning stopped on access: {error:?}")
+                }
+            }
+        }
+        let sequence_type = CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None);
+        let left = from_admitted(
+            sequence_type.clone(),
+            alloc::vec![Value::Integer(crate::Integer::from(7_i64))],
+        );
+        let right = from_admitted(
+            sequence_type,
+            alloc::vec![Value::Integer(crate::Integer::from(7_i64))],
+        );
+        let mut traversal = crate::value_traversal::owned_traversal(&bounds, &storage);
+        let left_occ = left.occ_with_traversal(&mut traversal);
+        assert!(left_occ.is_ok(), "left occurrence measurement: {left_occ:?}");
+        let right_occ = right.occ_with_traversal(&mut traversal);
+        assert!(right_occ.is_ok(), "right occurrence measurement: {right_occ:?}");
+        let admitted = admit_operands_with_traversal(&left, &right, &bounds, &mut traversal);
+        assert!(admitted.is_ok(), "operand admission stopped");
+        let planned = plan_pairs_with_traversal(
+            &left,
+            &right,
+            LeafRelation::Ordinary,
+            Some(&bounds),
+            &mut traversal,
+        );
+        assert!(planned.is_ok(), "pair planning stopped");
+        assert_eq!(plan_equality(&left, &right, &bounds, &storage), Ok(true));
+        let boolean_type = CollectionType::new(CollectionKind::Sequence, ValueType::Boolean, None);
+        let left = from_admitted(boolean_type.clone(), alloc::vec![Value::Boolean(true)]);
+        let right = from_admitted(boolean_type, alloc::vec![Value::Boolean(true)]);
+        assert_eq!(plan_equality(&left, &right, &bounds, &storage), Ok(true));
+        assert_eq!(storage.live(), 0);
+    }
+
+    #[test]
+    #[trace("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
+    fn small_integer_key_map_equality_has_no_entry_or_leaf_poll() {
+        let map_type = MapType::new(ValueType::Integer, ValueType::Boolean, None).unwrap();
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
+        let build = || {
+            from_admitted_map(
+                map_type.clone(),
+                alloc::vec![(Value::Integer(Integer::from(7_i64)), Value::Boolean(true))],
+                &Bounds::new(generous_limits(), crate::Cancel::new()),
+                &storage,
+            )
+            .expect("valid integer-key map")
+        };
+        let left = build();
+        let right = build();
+        let cancel = crate::Cancel::new();
+        cancel.cancel(crate::CancelCause::Requested);
+        let bounds = Bounds::new(generous_limits(), cancel);
+        let no_workspace = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        assert_eq!(
+            planned_equality(&left, &right, &bounds, &no_workspace),
+            Outcome::Completed(true)
+        );
+        assert_eq!(no_workspace.live(), 0);
+    }
     use crate::collection::{
         form, from_admitted, from_admitted_map, CardinalityBound, CollectionKind, CollectionType,
         MapType,
@@ -1655,7 +1763,7 @@ mod tests {
         "FR-421-AC-1"
     )]
     #[test]
-    fn inline_scalar_equality_uses_bounds_without_workspace_or_entry_polls() {
+    fn small_inline_scalar_equality_uses_bounds_without_workspace_or_entry_polls() {
         use crate::{
             Cancel, CancelCause, Decimal, Rational, StorageBudget, StorageClass, Timestamp, Uuid,
         };

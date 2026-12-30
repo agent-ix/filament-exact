@@ -17,9 +17,9 @@ use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::decimal::{DecimalType, RoundingMode};
 use crate::identity::UnitId;
-use crate::integer::{IntegerDecimalBudget, IntegerError, IntegerInterval};
+use crate::integer::IntegerInterval;
 use crate::numeric::{
-    evaluate_rational_arithmetic, rational_ordering_bits_with_traversal, RationalArithmetic,
+    RationalArithmetic, evaluate_rational_arithmetic, rational_ordering_bits_with_traversal,
 };
 use crate::outcome::{Outcome, Refusal, Stop};
 use crate::rational::{Rational, RationalDomain};
@@ -53,7 +53,6 @@ impl QuantityResultInterval {
     ) -> Result<Self, crate::Stop> {
         crate::value_traversal::bounded(bounds, storage, |context| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 bounds.check(
                     crate::LimitKind::IntegerBits,
                     self.min().max_part_bits().max(self.max().max_part_bits()),
@@ -61,8 +60,8 @@ impl QuantityResultInterval {
                 self.unit().admit_bounds(bounds)?;
                 Ok(Self {
                     unit: context.copy_unit(&self.unit)?,
-                    min: context.copy_rational_for_owner(&self.min)?,
-                    max: context.copy_rational_for_owner(&self.max)?,
+                    min: context.copy_rational(&self.min)?,
+                    max: context.copy_rational(&self.max)?,
                 })
             })())
         })
@@ -90,7 +89,7 @@ impl QuantityResultInterval {
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
         Ok(Self {
-            unit: self.unit.clone(),
+            unit: traversal.copy_unit(&self.unit)?,
             min: traversal.copy_rational(&self.min)?,
             max: traversal.copy_rational(&self.max)?,
         })
@@ -245,7 +244,6 @@ impl Quantity {
     ) -> Result<Self, crate::Stop> {
         crate::value_traversal::bounded(bounds, storage, |context| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 bounds.check(
                     crate::LimitKind::IntegerBits,
                     self.magnitude().max_part_bits(),
@@ -285,16 +283,14 @@ impl Quantity {
         Self { magnitude, unit }
     }
 
-    /// Copy the original magnitude and unit identity through a caller budget.
-    #[implements("FR-390-AC-10")]
-    pub(crate) fn try_clone_with_budget(
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn copy_with_traversal<E>(
         &self,
-        budget: &mut (impl IntegerDecimalBudget + ?Sized),
-    ) -> Result<Self, IntegerError> {
-        budget.poll().map_err(|_| IntegerError::Denied)?;
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+    ) -> Result<Self, crate::OperationError<E>> {
         Ok(Self {
-            magnitude: self.magnitude.try_clone_with_budget(budget)?,
-            unit: self.unit.try_clone_with_budget(budget)?,
+            magnitude: traversal.copy_rational(&self.magnitude)?,
+            unit: traversal.copy_unit(&self.unit)?,
         })
     }
 
@@ -336,7 +332,6 @@ impl BoundedQuantityType {
             return Ok(false);
         }
         for (left, right) in [(&self.min, &other.min), (&self.max, &other.max)] {
-            traversal.poll()?;
             match (left, right) {
                 (Some(left), Some(right)) => {
                     if !left.equal_with_traversal(right, traversal)? {
@@ -472,7 +467,7 @@ pub fn evaluate_quantity_arithmetic(
         Ok(false) => {
             return Err(IllTyped {
                 cause: IllTypedCause::DistinctUnits,
-            })
+            });
         }
         Err(stop) => return Ok(Outcome::Stopped(stop)),
     }
@@ -563,7 +558,6 @@ impl QuantityCarrier {
         other: &Self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        traversal.poll()?;
         match (self, other) {
             (Self::Decimal(left), Self::Decimal(right)) => {
                 left.equal_with_traversal(right, traversal)
@@ -685,8 +679,8 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
-    use crate::integer::Integer;
     use crate::ValueLimits;
+    use crate::integer::Integer;
 
     fn generous_meter() -> Bounds {
         Bounds::new(

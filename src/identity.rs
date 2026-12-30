@@ -11,10 +11,10 @@ use core::fmt;
 use ix_trace_rs::implements;
 
 use crate::identity_copy::{
-    array_bytes, copy_text_controlled, retype, CopyControl, IdentityCopyError, NativeCopy,
+    CopyControl, IdentityCopyError, NativeCopy, array_bytes, copy_text_controlled, retype,
 };
 use crate::identity_render::{Plain, Render, RenderSink};
-use crate::integer::{Integer, IntegerDecimalBudget, IntegerError};
+use crate::integer::Integer;
 use crate::node::NodeKey;
 
 /// The original declaration key retained by model intake.
@@ -110,13 +110,17 @@ pub(crate) fn retain_identity_text<E>(
     bounds: &crate::Bounds,
     context: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<crate::StorageBox<String>, crate::operation_result::Failure<E>> {
-    bounds.poll()?;
     bounds.check(
         crate::LimitKind::TextInputBytes,
         crate::length_amount(text.len()),
     )?;
-    let lease = context.workspace(text.capacity(), 1)?;
-    Ok(context.boxed_with_storage(text, lease)?)
+    if text.capacity() <= 256 {
+        context.block(text.capacity())?;
+        Ok(crate::StorageBox::try_unowned(text)?)
+    } else {
+        let lease = context.workspace(text.capacity(), 1)?;
+        Ok(context.boxed_with_storage(text, lease)?)
+    }
 }
 
 #[cfg(feature = "json-object")]
@@ -619,11 +623,17 @@ impl UniverseId {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
     pub(crate) fn copy_with_traversal<E>(
         &self,
-        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+        _traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        traversal.poll()?;
         let root = self.root_type().clone();
-        traversal.boxed(root).map(Self)
+        crate::StorageBox::try_unowned(root)
+            .map(Self)
+            .map_err(|stop| match stop {
+                crate::Stop::Physical(cause) => crate::IdentityCopyError::Storage(cause),
+                crate::Stop::Cancelled { .. }
+                | crate::Stop::ValueLimit { .. }
+                | crate::Stop::Semantic(_) => unreachable!("unowned identity allocation is physical"),
+            })
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
@@ -744,6 +754,32 @@ impl UnitId {
 }
 
 impl UnitId {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn copy_with_traversal<E>(
+        &self,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+    ) -> Result<Self, crate::OperationError<E>> {
+        match self {
+            Self::Declared(node) => Ok(Self::Declared(node.clone())),
+            Self::Compound(terms) => {
+                let mut copied = traversal.vector(crate::ValueRetention::Kept, terms.len())?;
+                for (index, (node, exponent)) in terms.iter().enumerate() {
+                    traversal.checkpoint(index)?;
+                    copied.push((node.clone(), traversal.copy_integer(exponent)?));
+                }
+                let terms = crate::StorageBox::try_unowned(copied).map_err(|stop| match stop {
+                    crate::Stop::Physical(cause) => crate::IdentityCopyError::Storage(cause),
+                    crate::Stop::ValueLimit { .. }
+                    | crate::Stop::Cancelled { .. }
+                    | crate::Stop::Semantic(_) => {
+                        unreachable!("unowned UnitId allocation has no semantic stop")
+                    }
+                })?;
+                Ok(Self::Compound(terms))
+            }
+        }
+    }
+
     /// Carry the admitted node identity of one declared unit.
     pub(crate) fn declared(key: NodeKey) -> Self {
         Self::Declared(key)
@@ -831,62 +867,6 @@ impl UnitId {
                 Ok(Self::Compound(context.boxed_with_storage(terms, lease)?))
             })())
         })
-    }
-
-    /// Copy this unit identity through a caller budget without changing its
-    /// declared node or the order and contents of its compound terms.
-    #[implements("FR-390-AC-10")]
-    pub(crate) fn try_clone_with_budget(
-        &self,
-        budget: &mut (impl IntegerDecimalBudget + ?Sized),
-    ) -> Result<Self, IntegerError> {
-        match self {
-            Self::Declared(node) => {
-                budget.poll().map_err(|_| IntegerError::Denied)?;
-                Ok(Self::Declared(node.clone()))
-            }
-            Self::Compound(terms) => {
-                budget.poll().map_err(|_| IntegerError::Denied)?;
-                let requested = terms
-                    .len()
-                    .saturating_mul(core::mem::size_of::<(NodeKey, Integer)>());
-                if requested == usize::MAX {
-                    return Err(IntegerError::Allocation { requested });
-                }
-                let mut lease = budget
-                    .reserve_block(requested)
-                    .map_err(|_| IntegerError::Denied)?;
-                let mut copied = Vec::new();
-                copied
-                    .try_reserve_exact(terms.len())
-                    .map_err(|_| IntegerError::Allocation { requested })?;
-                for (node, exponent) in terms.iter() {
-                    budget.poll().map_err(|_| IntegerError::Denied)?;
-                    copied.push((node.clone(), exponent.try_clone_with_budget(budget)?));
-                }
-                let metadata = crate::StorageBox::<Vec<(NodeKey, Integer)>>::allocation_bytes()
-                    .map_err(|_| IntegerError::Allocation {
-                        requested: usize::MAX,
-                    })?;
-                let metadata_lease = budget
-                    .reserve_block(metadata)
-                    .map_err(|_| IntegerError::Denied)?;
-                if let Some(metadata_lease) = metadata_lease {
-                    if let Some(existing) = &mut lease {
-                        existing
-                            .merge(metadata_lease)
-                            .expect("same unit storage owner");
-                    } else {
-                        lease = Some(metadata_lease);
-                    }
-                }
-                crate::StorageBox::try_new(copied, lease)
-                    .map(Self::Compound)
-                    .map_err(|_| IntegerError::Allocation {
-                        requested: metadata,
-                    })
-            }
-        }
     }
 
     /// The identity domain.
@@ -993,9 +973,8 @@ impl VariantId {
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6")]
     pub(crate) fn copy_with_traversal<E>(
         &self,
-        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+        _traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        traversal.poll()?;
         Ok(self.clone())
     }
 
@@ -1141,7 +1120,6 @@ impl MemberOwner {
         other: &Self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        traversal.poll()?;
         match (self, other) {
             (Self::Node(left), Self::Node(right)) => left
                 .compare_with_traversal(right, traversal)
@@ -1182,9 +1160,8 @@ impl MemberOwner {
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6")]
     fn copy_with_traversal<E>(
         &self,
-        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+        _traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        traversal.poll()?;
         Ok(match self {
             Self::Node(node) => Self::Node(node.clone()),
             Self::Effective(identity) => Self::Effective(identity.clone()),
@@ -1339,9 +1316,8 @@ impl ObjectId {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
     pub(crate) fn copy_with_traversal<E>(
         &self,
-        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+        _traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        traversal.poll()?;
         Ok(Self(self.0.clone()))
     }
 
@@ -1619,7 +1595,7 @@ mod tests {
     use alloc::string::ToString;
     use core::cmp::Ordering;
     use ix_trace_rs::trace;
-    use std::collections::{hash_map::DefaultHasher, HashSet};
+    use std::collections::{HashSet, hash_map::DefaultHasher};
     use std::hash::{Hash, Hasher};
 
     #[test]
@@ -1956,10 +1932,12 @@ mod tests {
             UnitId::compound(vec![(NodeKey::fixture(1), Integer::from(2_i64))])
                 < UnitId::compound(vec![(NodeKey::fixture(1), Integer::from(10_i64))])
         );
-        assert!(UnitId::compound(vec![])
-            .compound_terms()
-            .unwrap()
-            .is_empty());
+        assert!(
+            UnitId::compound(vec![])
+                .compound_terms()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

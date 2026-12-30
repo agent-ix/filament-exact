@@ -58,7 +58,6 @@ impl ValueType {
                 self.admit_descriptor(bounds, context)?;
                 other.admit_descriptor(bounds, context)?;
                 let equal = self.equal_with_traversal(other, context)?;
-                bounds.poll()?;
                 Ok(equal)
             })())
         })
@@ -71,7 +70,10 @@ impl ValueType {
     ) -> Result<(), crate::operation_result::Failure<E>> {
         // Only a map has two children, and its key is necessarily a leaf.
         let mut next = Some(self);
+        let mut visited = 0_usize;
         while let Some(node) = next {
+            traversal.checkpoint(visited)?;
+            visited = visited.saturating_add(1);
             node.admit_node(bounds, traversal)?;
             if let Self::Map(map) = node {
                 map.key().admit_node(bounds, traversal)?;
@@ -88,7 +90,6 @@ impl ValueType {
         bounds: &crate::Bounds,
         traversal: &mut Traversal<'_, E>,
     ) -> Result<(), crate::operation_result::Failure<E>> {
-        bounds.poll()?;
         // The bit width is known before decimal digit sizing uses scratch.
         let coefficient_bits = |domain: &crate::DecimalType| {
             domain
@@ -196,7 +197,6 @@ impl ValueType {
         other: &Self,
         traversal: &mut Traversal<'_, E>,
     ) -> Result<bool, OperationError<E>> {
-        traversal.poll()?;
         Ok(match (self, other) {
             (Self::Boolean, Self::Boolean)
             | (Self::Integer, Self::Integer)
@@ -329,7 +329,6 @@ impl ValueType {
         &self,
         traversal: &mut Traversal<'_, E>,
     ) -> Result<Self, OperationError<E>> {
-        traversal.poll()?;
         Ok(match self {
             Self::Boolean => Self::Boolean,
             Self::Integer => Self::Integer,
@@ -339,9 +338,9 @@ impl ValueType {
             Self::Bytes => Self::Bytes,
             Self::JsonObject => Self::JsonObject,
             Self::ClockReference => Self::ClockReference,
-            Self::Int(interval) => Self::Int(interval.copy_for_owner(traversal)?),
-            Self::Rational(domain) => Self::Rational(domain.copy_for_owner(traversal)?),
-            Self::Decimal(declared) => Self::Decimal(declared.copy_for_owner(traversal)?),
+            Self::Int(interval) => Self::Int(interval.copy_with_traversal(traversal)?),
+            Self::Rational(domain) => Self::Rational(domain.copy_with_traversal(traversal)?),
+            Self::Decimal(declared) => Self::Decimal(declared.copy_with_traversal(traversal)?),
             Self::Float(declared) => Self::Float(*declared),
             Self::Quantity(unit) => Self::Quantity(traversal.copy_unit(unit)?),
             Self::CarriedQuantity(carried) => Self::CarriedQuantity(carried.clone()),
@@ -372,7 +371,10 @@ impl ValueType {
         traversal: &mut Traversal<'_, E>,
     ) -> Result<bool, OperationError<E>> {
         let (mut left, mut right) = (self, other);
+        let mut visited = 0_usize;
         loop {
+            traversal.checkpoint(visited)?;
+            visited = visited.saturating_add(1);
             if !left.shallow_eq(right, traversal)? {
                 return Ok(false);
             }
@@ -796,6 +798,64 @@ mod tests {
                 cause: CancelCause::Requested
             })
         );
+    }
+
+    #[test]
+    #[trace("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-34")]
+    fn small_map_descriptor_copy_and_equality_need_no_poll_or_workspace() {
+        let cancel = Cancel::new();
+        cancel.cancel(CancelCause::Requested);
+        let bounds = Bounds::new(
+            ValueLimits {
+                integer_bits: 128,
+                decimal_digits: 128,
+                scale_expansion: 128,
+                text_input_bytes: 128,
+                text_scalars: 128,
+                normalized_scalars: 128,
+                unit_edges: 128,
+                value_occurrences: 128,
+            },
+            cancel,
+        );
+        let storage = StorageBudget::new(StorageClass::Workspace, 0);
+        let map_type = MapType::new(ValueType::Integer, ValueType::Boolean, None).unwrap();
+        let map = ValueType::map(map_type, &bounds, &storage).unwrap();
+        assert_eq!(map.checked_copy(&bounds, &storage).unwrap(), map);
+        assert_eq!(map.try_eq_bounded(&map, &bounds, &storage), Ok(true));
+        assert_eq!(storage.live(), 0);
+    }
+
+    #[test]
+    #[trace("FR-418-AC-1", "FR-418-AC-5")]
+    fn deep_descriptor_equality_keeps_coarse_cancellation_checkpoints() {
+        let cancel = Cancel::new();
+        cancel.cancel(CancelCause::Requested);
+        let bounds = Bounds::new(
+            ValueLimits {
+                integer_bits: 128,
+                decimal_digits: 128,
+                scale_expansion: 128,
+                text_input_bytes: 128,
+                text_scalars: 128,
+                normalized_scalars: 128,
+                unit_edges: 128,
+                value_occurrences: 128,
+            },
+            cancel,
+        );
+        let storage = StorageBudget::new(StorageClass::Workspace, 0);
+        let mut left = ValueType::Integer;
+        let mut right = ValueType::Integer;
+        for _ in 0..300 {
+            left = ValueType::option_fixture(left);
+            right = ValueType::option_fixture(right);
+        }
+        let mut traversal = crate::value_traversal::owned_traversal(&bounds, &storage);
+        assert!(matches!(
+            left.equal_with_traversal(&right, &mut traversal),
+            Err(crate::IdentityCopyError::Cancelled(crate::CancelCause::Requested))
+        ));
     }
 
     #[test]

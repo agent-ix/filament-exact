@@ -26,17 +26,17 @@
 //! so `unicode_normalization`'s own `Recompositions`/`Decompositions` types
 //! never appear in this crate's public API.
 
-use alloc::{alloc::Layout, boxed::Box, string::String};
+use alloc::{boxed::Box, string::String};
 use core::cmp::Ordering;
 use core::str::Chars;
 use ix_trace_rs::implements;
 
 use unicode_normalization::{Decompositions, Recompositions, UnicodeNormalization};
 
-use crate::bounds::{length_amount, Bounds, LimitKind, SizeChecks};
+use crate::bounds::{Bounds, LimitKind, SizeChecks, length_amount};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::outcome::{Outcome, Refusal, Stop};
-use crate::reservation::{Reservation, ReservationDenied, Unlimited};
+use crate::reservation::ReservationDenied;
 
 /// A caller reservation denied text storage or the allocator refused an
 /// admitted String buffer.
@@ -83,7 +83,6 @@ const _: () = assert!(
 
 /// A valid UTF-8 scalar has exactly one byte that is not a continuation byte.
 /// Callers pass `&str`, so every byte sequence counted here is validated UTF-8.
-#[cfg(test)]
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn scalar_count(text: &str) -> usize {
     crate::value_traversal::permitting(|traversal| scalar_count_with_traversal(text, traversal))
@@ -98,7 +97,7 @@ fn scalar_count_with_traversal<E>(
     let mut count = 0;
     loop {
         // One UTF8 scalar decode consumes at most four bytes.
-        traversal.poll()?;
+        traversal.checkpoint(count)?;
         if scalars.next().is_none() {
             return Ok(count);
         }
@@ -202,7 +201,6 @@ impl TextProfile {
         retained: &str,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<u64, crate::OperationError<E>> {
-        traversal.poll()?;
         let count = match self {
             Self::BinaryUtf8 => retained.len(),
             Self::UnicodeScalars | Self::Nfc | Self::Nfd | Self::Nfkc | Self::Nfkd => {
@@ -229,13 +227,13 @@ impl TextProfile {
         right: &str,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Ordering, crate::OperationError<E>> {
-        traversal.poll()?;
         match self {
             Self::BinaryUtf8 => traversal.bytes(left.as_bytes(), right.as_bytes()),
             Self::UnicodeScalars | Self::Nfc | Self::Nfd | Self::Nfkc | Self::Nfkd => {
                 let (mut left, mut right) = (left.chars(), right.chars());
+                let mut index = 0usize;
                 loop {
-                    traversal.poll()?;
+                    traversal.checkpoint(index)?;
                     let order = left.next().cmp(&right.next());
                     if order.is_ne() {
                         return Ok(order);
@@ -243,6 +241,7 @@ impl TextProfile {
                     if left.as_str().is_empty() && right.as_str().is_empty() {
                         return Ok(Ordering::Equal);
                     }
+                    index = index.saturating_add(1);
                 }
             }
         }
@@ -371,7 +370,6 @@ impl TextType {
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
         let length = self.profile.length_with_traversal(retained, traversal)?;
-        traversal.poll()?;
         Ok((self.min..=self.max).contains(&length))
     }
 }
@@ -492,7 +490,11 @@ impl TextPayload {
                     .ok_or(crate::OperationError::Capacity {
                         requested: usize::MAX,
                     })?;
-                let lease = context.workspace(size, 1)?;
+                let lease = if size > 256 {
+                    context.workspace(size, 1)?
+                } else {
+                    None
+                };
                 let text = crate::identity_copy::copy_text_controlled(
                     text,
                     context,
@@ -510,7 +512,12 @@ impl TextPayload {
                 } else {
                     TextProvenance::Runtime
                 };
-                Ok(context.boxed_with_storage(Self { text, provenance }, lease)?)
+                let payload = Self { text, provenance };
+                if size > 256 {
+                    Ok(context.boxed_with_storage(payload, lease)?)
+                } else {
+                    Ok(crate::StorageBox::try_unowned(payload)?)
+                }
             })())
         })
     }
@@ -521,6 +528,24 @@ impl TextPayload {
         bounds: &Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<crate::StorageBox<Self>, Stop> {
+        if self.text.len() <= 256 {
+            bounds.check(LimitKind::TextInputBytes, length_amount(self.text.len()))?;
+            bounds.check(
+                LimitKind::TextScalars,
+                length_amount(scalar_count(&self.text)),
+            )?;
+            let text = copy_small_text(&self.text)?;
+            let provenance = match &self.provenance {
+                TextProvenance::Runtime => TextProvenance::Runtime,
+                TextProvenance::SourceLiteral(spelling) if spelling.len() <= 256 => {
+                    TextProvenance::SourceLiteral(copy_small_text(spelling)?.into_boxed_str())
+                }
+                TextProvenance::SourceLiteral(spelling) => {
+                    return Self::construct(&self.text, Some(spelling), bounds, storage);
+                }
+            };
+            return crate::StorageBox::try_unowned(Self { text, provenance });
+        }
         let source = match &self.provenance {
             TextProvenance::Runtime => None,
             TextProvenance::SourceLiteral(spelling) => Some(spelling.as_ref()),
@@ -529,45 +554,23 @@ impl TextPayload {
     }
 }
 
+fn copy_small_text(text: &str) -> Result<String, Stop> {
+    let mut copy = String::new();
+    copy.try_reserve_exact(text.len()).map_err(|_| {
+        Stop::Physical(crate::PhysicalStop::Allocation {
+            requested_bytes: text.len(),
+        })
+    })?;
+    copy.push_str(text);
+    Ok(copy)
+}
+
 impl TextPayload {
     /// Read runtime payload bytes; invalid UTF-8 refuses before any profile.
     pub(crate) fn from_utf8_unbounded(bytes: &[u8]) -> Result<Self, InvalidUtf8> {
-        match Self::from_utf8_for_owner(bytes, &mut Unlimited) {
-            Ok(payload) => Ok(payload),
-            Err(TextPayloadError::InvalidUtf8(error)) => Err(error),
-            Err(TextPayloadError::Reservation(TextReservationError::Denied)) => {
-                unreachable!("the unlimited text reservation never denies")
-            }
-            Err(TextPayloadError::Reservation(TextReservationError::Allocation { requested })) => {
-                alloc::alloc::handle_alloc_error(
-                    Layout::from_size_align(requested, 1).unwrap_or(Layout::new::<u8>()),
-                )
-            }
-        }
-    }
-
-    /// Read runtime payload bytes, reserving the full owned String capacity
-    /// before copying valid UTF-8.
-    pub(crate) fn from_utf8_for_owner(
-        bytes: &[u8],
-        reservation: &mut (impl Reservation + ?Sized),
-    ) -> Result<Self, TextPayloadError> {
         let text = parse_utf8(bytes)?;
-        Self::from_str_for_owner(text, reservation)
-    }
-
-    /// Copy already validated Rust UTF-8 through the original reservation.
-    /// The general byte constructor still owns its InvalidUtf8 decision;
-    /// this typed route performs no redundant byte validation. It retains
-    /// the same TextPayloadError family and Runtime provenance.
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
-    pub(crate) fn from_str_for_owner(
-        text: &str,
-        reservation: &mut (impl Reservation + ?Sized),
-    ) -> Result<Self, TextPayloadError> {
-        let text = copy_text_for_owner(text, reservation)?;
         Ok(Self {
-            text,
+            text: String::from(text),
             provenance: TextProvenance::Runtime,
         })
     }
@@ -744,9 +747,12 @@ fn construct_text_with_traversal<E>(
     bounds: &Bounds,
     traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Text, crate::operation_result::Failure<E>> {
-    bounds.poll()?;
     bounds.check(LimitKind::TextInputBytes, length_amount(text.len()))?;
-    let mut payload_lease = traversal.workspace(text.len(), 1)?;
+    let mut payload_lease = if text.len() > 256 {
+        traversal.workspace(text.len(), 1)?
+    } else {
+        None
+    };
     let payload = TextPayload {
         text: crate::identity_copy::copy_text_controlled(
             text,
@@ -766,7 +772,6 @@ fn construct_text_with_traversal<E>(
         traversal,
         TextPreparation::BorrowNonnormal,
     )?;
-    traversal.poll()?;
     if let Some(lease) = lease {
         if let Some(payload) = &mut payload_lease {
             payload
@@ -782,31 +787,6 @@ fn construct_text_with_traversal<E>(
         retained,
         _storage: payload_lease,
     })
-}
-
-#[implements("FR-418-AC-2")]
-fn copy_text_for_owner(
-    text: &str,
-    reservation: &mut (impl Reservation + ?Sized),
-) -> Result<String, TextReservationError> {
-    let mut copy = String::new();
-    if !text.is_empty() {
-        let _ = core::alloc::Layout::array::<u8>(text.len()).map_err(|_| {
-            TextReservationError::Allocation {
-                requested: text.len(),
-            }
-        })?;
-        reservation.reserve(text.len())?;
-        copy.try_reserve_exact(text.len())
-            .map_err(|_| TextReservationError::Allocation {
-                requested: text.len(),
-            })?;
-        for scalar in text.chars() {
-            reservation.poll()?;
-            copy.push(scalar);
-        }
-    }
-    Ok(copy)
 }
 
 /// Compare two text values. Operands of different profiles are ill-typed and
@@ -839,7 +819,6 @@ fn compare_text_with_traversal<E>(
         }));
     }
     crate::operation_result::finish((|| {
-        traversal.poll()?;
         compare(
             operator,
             profile,
@@ -864,9 +843,10 @@ fn admit<E>(
         bounds,
         traversal,
     )?;
-    traversal.grow_workspace(&mut lease, payload.retained_bytes())?;
+    if payload.retained_bytes() > 256 {
+        traversal.grow_workspace(&mut lease, payload.retained_bytes())?;
+    }
     let payload = payload.copy_with_traversal(traversal)?;
-    bounds.poll()?;
     Ok(Text {
         text_type: *text_type,
         payload,
@@ -885,7 +865,6 @@ fn compare<E>(
     let ([left, right], _lease) =
         prepare_with_traversal(profile, payloads, None, bounds, traversal)?;
     let ordering = profile.order_with_traversal(&left, &right, traversal)?;
-    traversal.poll()?;
     Ok(operator.holds(ordering))
 }
 
@@ -948,9 +927,6 @@ fn prepare_selected_with_traversal<const N: usize, E>(
     traversal: &mut crate::value_traversal::Traversal<'_, E>,
     preparation: TextPreparation,
 ) -> Result<PreparedText<N>, crate::operation_result::Failure<E>> {
-    if let Some(bounds) = bounds {
-        bounds.poll()?;
-    }
     let inputs = payloads.map(TextPayload::as_str);
     for input in inputs {
         if let Some(bounds) = bounds {
@@ -960,8 +936,8 @@ fn prepare_selected_with_traversal<const N: usize, E>(
     }
     for input in inputs {
         let mut count = 0_u64;
-        for _ in input.chars() {
-            traversal.poll()?;
+        for (index, _) in input.chars().enumerate() {
+            traversal.checkpoint(index)?;
             count += 1;
             if let Some(bounds) = bounds {
                 bounds.check(LimitKind::TextScalars, count)?;
@@ -988,9 +964,6 @@ fn prepare_selected_with_traversal<const N: usize, E>(
         }
         return Ok(PreparedText { sequences, lease });
     };
-    if let Some(bounds) = bounds {
-        traversal.poll()?;
-    }
     for (input, prepared) in inputs.iter().zip(sequences.iter_mut()) {
         *prepared = Some(String::new());
         let sequence = prepared.as_mut().expect("normalization owns its output");
@@ -1011,8 +984,8 @@ fn prepare_selected_with_traversal<const N: usize, E>(
             bounds.check(LimitKind::NormalizedScalars, length_amount(scalars.len()))?;
         }
         let mut bytes = 0_usize;
-        for normalized in scalars.iter() {
-            traversal.poll()?;
+        for (index, normalized) in scalars.iter().enumerate() {
+            traversal.checkpoint(index)?;
             let scalar = char::from_u32(normalized.scalar)
                 .expect("the Exact normalization tables contain valid Unicode scalars");
             bytes =
@@ -1022,15 +995,15 @@ fn prepare_selected_with_traversal<const N: usize, E>(
                         requested: usize::MAX,
                     })?;
         }
-        if matches!(preparation, TextPreparation::BorrowNonnormal) {
+        if bytes > 256 && matches!(preparation, TextPreparation::BorrowNonnormal) {
             traversal.grow_workspace(&mut lease, bytes)?;
         }
         traversal.block(bytes)?;
         sequence
             .try_reserve_exact(bytes)
             .map_err(|_| crate::IdentityCopyError::Allocation { requested: bytes })?;
-        for normalized in scalars.iter() {
-            traversal.poll()?;
+        for (index, normalized) in scalars.iter().enumerate() {
+            traversal.checkpoint(index)?;
             let scalar = char::from_u32(normalized.scalar)
                 .expect("the Exact normalization tables contain valid Unicode scalars");
             sequence.push(scalar);
@@ -1055,7 +1028,6 @@ fn check_length_with_traversal<E>(
 ) -> Result<(), crate::operation_result::Failure<E>> {
     if let Some(text_type) = bound {
         for sequence in sequences {
-            traversal.poll()?;
             if !text_type.admits_with_traversal(sequence, traversal)? {
                 return Err(Stop::Semantic(crate::SemanticStop::Refused(
                     Refusal::TextLengthOutOfDomain { target: *text_type },
@@ -1187,7 +1159,6 @@ impl Text {
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
         let text_type = self.text_type;
-        let lease = traversal.workspace(self.retained_bytes(), 1)?;
         let payload = self.payload.copy_with_traversal(traversal)?;
         let retained = match &self.retained {
             Some(text) => Some(crate::identity_copy::copy_text_controlled(
@@ -1201,7 +1172,7 @@ impl Text {
             text_type,
             payload,
             retained,
-            _storage: lease,
+            _storage: None,
         })
     }
 }
@@ -1211,50 +1182,9 @@ mod tests {
     use alloc::borrow::ToOwned;
 
     use super::*;
-    use crate::reservation::ReservationDenied;
     use crate::ValueLimits;
     use alloc::vec::Vec;
     use ix_trace_rs::trace;
-
-    #[derive(Default)]
-    struct Recorder {
-        requests: Vec<usize>,
-        deny_at: Option<usize>,
-        remaining: Option<usize>,
-    }
-
-    impl Recorder {
-        fn new() -> Self {
-            Self {
-                requests: Vec::with_capacity(16),
-                deny_at: None,
-                remaining: None,
-            }
-        }
-
-        fn limited(bytes: usize) -> Self {
-            Self {
-                requests: Vec::with_capacity(16),
-                deny_at: None,
-                remaining: Some(bytes),
-            }
-        }
-    }
-
-    impl Reservation for Recorder {
-        fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
-            if self.deny_at == Some(self.requests.len())
-                || self.remaining.is_some_and(|remaining| bytes > remaining)
-            {
-                return Err(ReservationDenied);
-            }
-            if let Some(remaining) = &mut self.remaining {
-                *remaining -= bytes;
-            }
-            self.requests.push(bytes);
-            Ok(())
-        }
-    }
 
     fn generous_meter() -> Bounds {
         Bounds::new(
@@ -1270,6 +1200,163 @@ mod tests {
             },
             crate::Cancel::new(),
         )
+    }
+
+    #[test]
+    fn checked_copy_of_small_text_uses_no_storage_lease_or_entry_poll() {
+        let payload = TextPayload::from_utf8_unbounded("short".as_bytes()).unwrap();
+        let cancel = crate::Cancel::new();
+        cancel.cancel(crate::CancelCause::Requested);
+        let bounds = Bounds::new(
+            ValueLimits {
+                integer_bits: 128,
+                decimal_digits: 128,
+                scale_expansion: 128,
+                text_input_bytes: 5,
+                text_scalars: 128,
+                normalized_scalars: 128,
+                unit_edges: 128,
+                value_occurrences: 128,
+            },
+            cancel,
+        );
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        let copy = payload.checked_copy(&bounds, &storage).unwrap();
+        assert_eq!(copy.as_str(), "short");
+        assert_eq!(storage.live(), 0);
+    }
+
+    #[test]
+    #[trace("FR-417-AC-5", "FR-418-AC-13")]
+    fn small_text_construction_uses_no_workspace_or_entry_poll() {
+        let cancel = crate::Cancel::new();
+        cancel.cancel(crate::CancelCause::Requested);
+        let bounds = Bounds::new(
+            ValueLimits {
+                integer_bits: 128,
+                decimal_digits: 128,
+                scale_expansion: 128,
+                text_input_bytes: 8,
+                text_scalars: 8,
+                normalized_scalars: 8,
+                unit_edges: 8,
+                value_occurrences: 8,
+            },
+            cancel,
+        );
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        let text_type = TextType::new(1, 1, TextProfile::UnicodeScalars).unwrap();
+        let value = text_from_str("x", &text_type, &bounds, &storage)
+            .completed()
+            .expect("small text construction needs no workspace");
+        assert_eq!(value.retained(), "x");
+        let source = TextPayload::construct("x", Some("\\u0078"), &bounds, &storage)
+            .expect("small source payload construction needs no workspace");
+        assert_eq!(source.as_str(), "x");
+        assert_eq!(storage.live(), 0);
+    }
+
+    #[test]
+    fn small_normalized_text_uses_no_workspace_for_any_profile() {
+        let cases = [
+            (TextProfile::Nfc, "é", "é"),
+            (TextProfile::Nfd, "é", "e\u{301}"),
+            (TextProfile::Nfkc, "ﬁ", "fi"),
+            (TextProfile::Nfkd, "ﬁ", "fi"),
+        ];
+        for (profile, input, expected) in cases {
+            let cancel = crate::Cancel::new();
+            cancel.cancel(crate::CancelCause::Requested);
+            let bounds = Bounds::new(
+                ValueLimits {
+                    integer_bits: 128,
+                    decimal_digits: 128,
+                    scale_expansion: 128,
+                    text_input_bytes: 8,
+                    text_scalars: 8,
+                    normalized_scalars: 8,
+                    unit_edges: 8,
+                    value_occurrences: 8,
+                },
+                cancel,
+            );
+            let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+            let text_type = TextType::new(1, 8, profile).unwrap();
+            let value = text_from_str(input, &text_type, &bounds, &storage)
+                .completed()
+                .unwrap_or_else(|| panic!("small {profile:?} normalization should complete"));
+            assert_eq!(value.retained(), expected, "{profile:?}");
+            assert_eq!(storage.live(), 0, "{profile:?}");
+        }
+    }
+
+    #[test]
+    fn small_normalized_text_keeps_normalized_scalar_bounds_without_workspace() {
+        let bounds = Bounds::new(
+            ValueLimits {
+                integer_bits: 128,
+                decimal_digits: 128,
+                scale_expansion: 128,
+                text_input_bytes: 8,
+                text_scalars: 8,
+                normalized_scalars: 1,
+                unit_edges: 8,
+                value_occurrences: 8,
+            },
+            crate::Cancel::new(),
+        );
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        let text_type = TextType::new(1, 8, TextProfile::Nfd).unwrap();
+        assert!(matches!(
+            text_from_str("é", &text_type, &bounds, &storage),
+            Outcome::Stopped(crate::Stop::ValueLimit {
+                limit: LimitKind::NormalizedScalars,
+                bound: 1,
+                needed: crate::Needed::Exact(2),
+            })
+        ));
+        assert_eq!(storage.live(), 0);
+    }
+
+    #[test]
+    #[trace("FR-417-AC-5", "FR-418-AC-13")]
+    fn large_text_payload_construction_keeps_workspace_admission() {
+        let bounds = generous_meter();
+        let text = "x".repeat(300);
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        assert!(matches!(
+            TextPayload::construct(&text, None, &bounds, &storage),
+            Err(Stop::Physical(crate::PhysicalStop::WorkspaceLimit { .. }))
+        ));
+        assert_eq!(storage.live(), 0);
+    }
+
+    #[test]
+    fn checked_copy_of_small_text_preserves_scalar_bounds() {
+        let payload = TextPayload::from_utf8_unbounded("é".as_bytes()).unwrap();
+        let cancel = crate::Cancel::new();
+        cancel.cancel(crate::CancelCause::Requested);
+        let bounds = Bounds::new(
+            ValueLimits {
+                integer_bits: 128,
+                decimal_digits: 128,
+                scale_expansion: 128,
+                text_input_bytes: 2,
+                text_scalars: 0,
+                normalized_scalars: 128,
+                unit_edges: 128,
+                value_occurrences: 128,
+            },
+            cancel,
+        );
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        assert!(matches!(
+            payload.checked_copy(&bounds, &storage),
+            Err(Stop::ValueLimit {
+                limit: LimitKind::TextScalars,
+                ..
+            })
+        ));
     }
 
     /// a runtime UTF-8 payload within its declared length bounds is

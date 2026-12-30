@@ -145,7 +145,7 @@ fn retained_decimal_uses_actual_bits_and_digits_on_both_carriers() {
 
 #[test]
 #[trace("TC-909", "FR-418-AC-20", "FR-418-AC-16")]
-fn maps_admit_source_workspace_before_key_grouping_and_retain_the_lease() {
+fn maps_admit_source_before_key_grouping_and_reject_duplicates_without_workspace() {
     let ty = || MapType::new(ValueType::Integer, ValueType::Integer, None).unwrap();
     let entries = || vec![(value(3), value(7)), (value(1), value(9))];
     let exact = bounded(ValueLimits {
@@ -158,7 +158,7 @@ fn maps_admit_source_workspace_before_key_grouping_and_retain_the_lease() {
         panic!("expected map")
     };
     assert_eq!(map_value.entries().len(), 2);
-    assert!(owner.live() > 0);
+    assert_eq!(owner.live(), 0);
     drop(map);
     assert_eq!(owner.live(), 0);
     let over = bounded(ValueLimits {
@@ -177,7 +177,8 @@ fn maps_admit_source_workspace_before_key_grouping_and_retain_the_lease() {
     let zero = StorageBudget::new(StorageClass::Builder, 0);
     assert!(matches!(
         from_admitted_map(ty(), duplicate(), &exact, &zero),
-        Err(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+        Err(Stop::Semantic(SemanticStop::Construction(refusal)))
+            if refusal.cause == ConstructionCause::DuplicateMember
     ));
     assert_eq!(zero.live(), 0);
     assert!(
@@ -200,7 +201,7 @@ fn small_integer_sets_share_the_bounded_grouping_route() {
         .completed()
         .unwrap();
     assert!(matches!(&result, Value::Collection(collection) if collection.elements().len() == 1));
-    assert!(owner.live() > 0);
+    assert_eq!(owner.live(), 0);
     drop(result);
     assert_eq!(owner.live(), 0);
     let over = bounded(ValueLimits {
@@ -1446,7 +1447,6 @@ fn evaluator_occurrence_key_and_slots_public_routes() {
 )]
 fn bounded_host_copy_and_type_owner_routes() {
     let bounds = bounded(limits());
-    let source = storage();
     let integer = Integer::parse_canonical(&"9".repeat(120), &bounds).unwrap();
     let owner = storage();
     let copied = integer.checked_copy(&bounds).unwrap();
@@ -1455,24 +1455,22 @@ fn bounded_host_copy_and_type_owner_routes() {
     let ratio = Rational::from_parts(&integer, &Integer::one(), &bounds).unwrap();
     let copied = ratio.checked_copy(&bounds, &owner).unwrap();
     assert_eq!(copied, ratio);
-    assert!(owner.live() > 0);
+    assert_eq!(owner.live(), 0);
     drop(copied);
     assert_eq!(owner.live(), 0);
     let ty = ValueType::option(ValueType::Integer, &bounds, &owner).unwrap();
     let bytes = owner.live();
-    assert!(bytes > 0);
+    assert_eq!(bytes, 0);
     let shared = ty.checked_copy(&bounds, &owner).unwrap();
     assert_eq!(owner.live(), bytes);
     drop(ty);
     assert_eq!(owner.live(), bytes);
     drop(shared);
     assert_eq!(owner.live(), 0);
-    let short = StorageBudget::new(StorageClass::Workspace, bytes - 1);
-    assert!(matches!(
-        ValueType::option(ValueType::Integer, &bounds, &short),
-        Err(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
-    ));
-    assert_eq!(short.live(), 0);
+    let no_workspace = StorageBudget::new(StorageClass::Workspace, 0);
+    let small_type = ValueType::option(ValueType::Integer, &bounds, &no_workspace).unwrap();
+    assert_eq!(no_workspace.live(), 0);
+    drop(small_type);
     let payload = crate::TextPayload::construct("é", Some("\\u00e9"), &bounds, &owner).unwrap();
     let text = crate::admit_text(
         &payload,

@@ -155,7 +155,10 @@ struct FundedWorkspace<'a, 'p, E> {
     values: Vec<NormalizedScalar>,
     lease: Option<crate::StorageLease>,
     traversal: &'a mut Traversal<'p, E>,
+    poll_steps: usize,
 }
+
+const UNMETERED_NORMALIZED_SCALARS: usize = 256;
 
 pub(crate) struct NormalizedScalars {
     values: Vec<NormalizedScalar>,
@@ -218,9 +221,16 @@ impl<E> Workspace<E> for FundedWorkspace<'_, '_, E> {
                     requested: usize::MAX,
                 }))?;
             let previous = self.values.capacity() * core::mem::size_of::<NormalizedScalar>();
-            self.traversal
-                .grow_workspace(&mut self.lease, bytes - previous)
-                .map_err(NormalizeFailure::Access)?;
+            if capacity > UNMETERED_NORMALIZED_SCALARS {
+                let additional = if self.lease.is_some() {
+                    bytes - previous
+                } else {
+                    bytes
+                };
+                self.traversal
+                    .grow_workspace(&mut self.lease, additional)
+                    .map_err(NormalizeFailure::Access)?;
+            }
             self.traversal
                 .reserve(&mut self.values, capacity)
                 .map_err(NormalizeFailure::Access)?;
@@ -230,7 +240,11 @@ impl<E> Workspace<E> for FundedWorkspace<'_, '_, E> {
     }
 
     fn poll(&mut self) -> Result<(), NormalizeFailure<E>> {
-        self.traversal.poll().map_err(NormalizeFailure::Access)
+        self.poll_steps = self.poll_steps.wrapping_add(1);
+        if self.poll_steps % UNMETERED_NORMALIZED_SCALARS == 0 {
+            self.traversal.poll().map_err(NormalizeFailure::Access)?;
+        }
+        Ok(())
     }
 }
 
@@ -325,6 +339,7 @@ pub(crate) fn normalize_with_traversal<E>(
         values: Vec::new(),
         lease: None,
         traversal,
+        poll_steps: 0,
     };
     normalize_core(
         compatibility,

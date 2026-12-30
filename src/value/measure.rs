@@ -159,7 +159,6 @@ impl Measure {
         result matches Err(stop) ==> (stop is Cancelled || stop is ValueLimit),
     ))]
     pub(crate) fn check(&self, bounds: &Bounds) -> Result<(), Stop> {
-        bounds.poll()?;
         bounds.check(LimitKind::IntegerBits, self.integer_bits)?;
         bounds.check(LimitKind::DecimalDigits, self.decimal_digits)?;
         bounds.check(LimitKind::TextInputBytes, self.text_input_bytes)?;
@@ -225,8 +224,8 @@ fn decimal<E>(
     domain: &DecimalType,
     traversal: &mut Traversal<'_, E>,
 ) -> Result<(), OperationError<E>> {
-    for endpoint in [domain.lower(), domain.upper()] {
-        traversal.poll()?;
+    for (index, endpoint) in [domain.lower(), domain.upper()].into_iter().enumerate() {
+        traversal.checkpoint(index)?;
         measure.integer_bits(endpoint.magnitude_bits());
         measure.decimal_digits = measure
             .decimal_digits
@@ -280,7 +279,6 @@ impl ValueType {
         &self,
         traversal: &mut Traversal<'_, E>,
     ) -> Result<Measure, OperationError<E>> {
-        traversal.poll()?;
         let mut measure = Measure::default();
         match self {
             Self::Int(domain) => interval(&mut measure, domain),
@@ -335,8 +333,10 @@ impl ValueType {
         let mut measure = Measure::default();
         let mut pending = Worklist::new();
         traversal.push_pending(&mut pending, self)?;
+        let mut visited = 0usize;
         while let Some(node) = pending.pop() {
-            traversal.poll()?;
+            traversal.checkpoint(visited)?;
+            visited = visited.saturating_add(1);
             measure.absorb(&node.node_measure(traversal)?);
             match node {
                 Self::Int(interval) => measure.add_bytes(interval_bytes(interval)),
@@ -353,8 +353,8 @@ impl ValueType {
                     measure.add_bytes(retained_capacity_bytes::<crate::identity::VariantId>(
                         shape.variants.capacity(),
                     ));
-                    for variant in shape.variants() {
-                        traversal.poll()?;
+                    for (index, variant) in shape.variants().enumerate() {
+                        traversal.checkpoint(index)?;
                         measure.add_bytes(variant.retained_bytes());
                     }
                 }
@@ -544,13 +544,13 @@ impl Value {
             Self::Text(text) => {
                 let input = text.payload().as_str();
                 measure.text_input_bytes = crate::length_amount(input.len());
-                for _ in input.chars() {
-                    traversal.poll()?;
+                for (index, _) in input.chars().enumerate() {
+                    traversal.checkpoint(index)?;
                     measure.text_scalars += 1;
                 }
                 if text.text_type().profile().normalization().is_some() {
-                    for _ in text.retained().chars() {
-                        traversal.poll()?;
+                    for (index, _) in text.retained().chars().enumerate() {
+                        traversal.checkpoint(index)?;
                         measure.normalized_scalars += 1;
                     }
                 }
@@ -559,8 +559,8 @@ impl Value {
             Self::String(text) => {
                 measure.occurrence = 1;
                 measure.text_input_bytes = crate::length_amount(text.len());
-                for _ in text.chars() {
-                    traversal.poll()?;
+                for (index, _) in text.chars().enumerate() {
+                    traversal.checkpoint(index)?;
                     measure.text_scalars += 1;
                 }
                 measure.add_bytes(text.capacity());
@@ -670,8 +670,8 @@ impl CollectionValue {
         measure.add_bytes(occ.retained_bytes());
         let element = collection_type.element();
         let mut carried = [false, false];
-        for value in elements {
-            traversal.poll()?;
+        for (index, value) in elements.iter().enumerate() {
+            traversal.checkpoint(index)?;
             carried = either(carried, carried_by(element, value));
             measure.absorb(&value.measure_with_traversal(traversal)?);
         }
@@ -695,8 +695,8 @@ impl MapValue {
         measure.add_bytes(occ.retained_bytes());
         let mut keys = [false, false];
         let mut values = [false, false];
-        for (key, value) in entries {
-            traversal.poll()?;
+        for (index, (key, value)) in entries.iter().enumerate() {
+            traversal.checkpoint(index)?;
             keys = either(keys, carried_by(map_type.key(), key));
             values = either(values, carried_by(map_type.values(), value));
             measure.absorb(&key.measure_with_traversal(traversal)?);

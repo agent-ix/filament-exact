@@ -12,13 +12,11 @@ use core::cmp::Ordering;
 use core::fmt;
 use ix_trace_rs::implements;
 
+use crate::Cancel;
 use crate::integer::limbs::finish_arithmetic;
-use crate::integer::{
-    Integer, IntegerDecimalBudget, IntegerError, IntegerInterval, NonZeroInteger,
-};
+use crate::integer::{Integer, IntegerError, IntegerInterval, NonZeroInteger};
 use crate::numeric::ArithmeticOperator;
 use crate::value_traversal::integer_operation;
-use crate::Cancel;
 
 /// A reduced rational: positive denominator, `gcd(numerator, denominator) = 1`,
 /// and zero is exactly `0/1`. Construction is the only way to obtain one.
@@ -96,10 +94,9 @@ impl Rational {
     ) -> Result<Self, crate::Stop> {
         crate::value_traversal::bounded(bounds, storage, |context| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 bounds.check(crate::LimitKind::IntegerBits, self.max_part_bits())?;
                 bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
-                Ok(context.copy_rational_for_owner(self)?)
+                Ok(context.copy_rational(self)?)
             })())
         })
     }
@@ -205,25 +202,13 @@ impl Rational {
         }
     }
 
-    pub(crate) fn copy_parts(&self, cancel: Option<&Cancel>) -> Result<Self, IntegerError> {
-        Ok(Self {
-            numerator: self.numerator.copy_value_limbs(cancel)?,
-            denominator: self.denominator.copy_value_limbs(cancel)?,
-        })
-    }
-
-    /// Copy the original numerator and denominator through a caller budget.
-    /// The stored fraction is preserved as-is; this does not reduce or
-    /// otherwise reconstruct it.
-    #[implements("FR-390-AC-10")]
-    pub(crate) fn try_clone_with_budget(
+    pub(crate) fn copy_with_traversal<E>(
         &self,
-        budget: &mut (impl IntegerDecimalBudget + ?Sized),
-    ) -> Result<Self, IntegerError> {
-        budget.poll().map_err(|_| IntegerError::Denied)?;
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+    ) -> Result<Self, crate::OperationError<E>> {
         Ok(Self {
-            numerator: self.numerator.try_clone_with_budget(budget)?,
-            denominator: self.denominator.try_clone_with_budget(budget)?,
+            numerator: traversal.copy_integer(&self.numerator)?,
+            denominator: traversal.copy_integer(&self.denominator)?,
         })
     }
 
@@ -582,7 +567,6 @@ impl RationalDomain {
     ) -> Result<Self, crate::Stop> {
         crate::value_traversal::bounded(bounds, storage, |context| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 for endpoint in [
                     self.numerator().lower(),
                     self.numerator().upper(),
@@ -591,7 +575,7 @@ impl RationalDomain {
                 ] {
                     bounds.check(crate::LimitKind::IntegerBits, endpoint.magnitude_bits())?;
                 }
-                Ok(self.copy_for_owner(context)?)
+                Ok(self.copy_with_traversal(context)?)
             })())
         })
     }
@@ -620,16 +604,6 @@ impl RationalDomain {
         Ok(Self {
             numerator: self.numerator.copy_with_traversal(traversal)?,
             denominator: self.denominator.copy_with_traversal(traversal)?,
-        })
-    }
-
-    pub(crate) fn copy_for_owner<E>(
-        &self,
-        traversal: &mut crate::value_traversal::Traversal<'_, E>,
-    ) -> Result<Self, crate::OperationError<E>> {
-        Ok(Self {
-            numerator: self.numerator.copy_for_owner(traversal)?,
-            denominator: self.denominator.copy_for_owner(traversal)?,
         })
     }
 
@@ -989,11 +963,7 @@ fn absolute<E>(
 }
 
 fn larger(a: Integer, b: Integer) -> Integer {
-    if a >= b {
-        a
-    } else {
-        b
-    }
+    if a >= b { a } else { b }
 }
 
 /// The interval of every `-x` for a member `x` of `interval`.
@@ -1071,6 +1041,35 @@ impl Clone for Rational {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn small_inline_rational_checked_copy_does_not_poll_or_reserve() {
+        use crate::{Bounds, Cancel, CancelCause, StorageBudget, StorageClass, ValueLimits};
+        let cancel = Cancel::new();
+        cancel.cancel(CancelCause::Requested);
+        let bounds = Bounds::new(
+            ValueLimits {
+                integer_bits: 128,
+                decimal_digits: 128,
+                scale_expansion: 128,
+                text_input_bytes: 128,
+                text_scalars: 128,
+                normalized_scalars: 128,
+                unit_edges: 128,
+                value_occurrences: 128,
+            },
+            cancel,
+        );
+        let storage = StorageBudget::new(StorageClass::Workspace, 0);
+        let half = Rational::new(Integer::one(), Integer::from(2_u64)).unwrap();
+        let limb_blocks_before = crate::integer::limbs::limb_block_calls();
+        let copied = half.checked_copy(&bounds, &storage).unwrap();
+        assert_eq!(copied, half);
+        assert_eq!(copied.numerator().native(), Some(1));
+        assert_eq!(copied.denominator().native(), Some(2));
+        assert_eq!(crate::integer::limbs::limb_block_calls(), limb_blocks_before);
+        assert_eq!(storage.live(), 0);
+    }
 
     /// `Rational::new` reduces to lowest terms and normalizes the
     /// sign onto the numerator, so `2/4` and `-1/-2` both construct the same

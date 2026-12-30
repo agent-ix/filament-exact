@@ -27,7 +27,7 @@ use ix_trace_rs::implements;
 
 use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::comparison::{IllTyped, IllTypedCause};
-use crate::integer::{Integer, IntegerError, NonZeroInteger};
+use crate::integer::{Integer, NonZeroInteger};
 use crate::outcome::{InexactTarget, Outcome, Refusal, Stop, Undefined};
 use crate::rational::Rational;
 use crate::value_traversal::Traversal;
@@ -400,7 +400,6 @@ impl Decimal {
     ) -> Result<Self, crate::Stop> {
         crate::value_traversal::bounded(bounds, storage, |context| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 let coefficient = self.representation().coefficient();
                 bounds.check(crate::LimitKind::IntegerBits, coefficient.magnitude_bits())?;
                 bounds.check(
@@ -473,7 +472,7 @@ impl Decimal {
         bounds: &Bounds,
         traversal: &mut Traversal<'_, E>,
     ) -> Result<Self, crate::operation_result::Failure<E>> {
-        use crate::operation_result::{preserve_access_error, Failure};
+        use crate::operation_result::{Failure, preserve_access_error};
 
         let digits = preserve_access_error(coefficient.decimal_digits_with_traversal(traversal))?;
         if let Err(stop) = bounds.check(LimitKind::DecimalDigits, digits) {
@@ -527,34 +526,20 @@ impl Decimal {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Decimal {
-    /// Copy both retained representations through a caller budget.
-    ///
-    /// The authored representation and its normalized form are copied
-    /// independently so the original provenance and scale remain unchanged.
-    #[implements("FR-390-AC-10")]
-    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-        self.retained_inline().is_some() && self.normalized_inline().is_some() && result is Ok
-            ==> result->Ok_0.preserves_inline_copy(self),
-    ))]
-    pub(crate) fn try_clone_with_budget(
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn copy_with_traversal<E>(
         &self,
-        budget: &mut (impl crate::Reservation + ?Sized),
-    ) -> Result<Self, IntegerError> {
-        if budget.poll().is_err() {
-            return Err(IntegerError::Denied);
-        }
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+    ) -> Result<Self, crate::OperationError<E>> {
         Ok(Self {
-            representation: DecimalRepresentation {
-                coefficient: self
-                    .representation
-                    .coefficient
-                    .try_clone_with_budget(budget)?,
-                scale: self.representation.scale,
-            },
-            normalized: DecimalRepresentation {
-                coefficient: self.normalized.coefficient.try_clone_with_budget(budget)?,
-                scale: self.normalized.scale,
-            },
+            representation: DecimalRepresentation::new(
+                traversal.copy_integer(&self.representation.coefficient)?,
+                self.representation.scale,
+            ),
+            normalized: DecimalRepresentation::new(
+                traversal.copy_integer(&self.normalized.coefficient)?,
+                self.normalized.scale,
+            ),
         })
     }
 }
@@ -817,7 +802,6 @@ impl DecimalLoss {
     ) -> Result<Self, crate::Stop> {
         crate::value_traversal::bounded(bounds, storage, |traversal| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 for integer in [
                     &self.exact.numerator,
                     &self.exact.cofactor,
@@ -825,9 +809,9 @@ impl DecimalLoss {
                 ] {
                     bounds.check(LimitKind::IntegerBits, integer.magnitude_bits())?;
                 }
-                let numerator = traversal.copy_integer_for_owner(&self.exact.numerator)?;
-                let cofactor = traversal.copy_integer_for_owner(&self.exact.cofactor)?;
-                let coefficient = traversal.copy_integer_for_owner(self.rounded.coefficient())?;
+                let numerator = traversal.copy_integer(&self.exact.numerator)?;
+                let cofactor = traversal.copy_integer(&self.exact.cofactor)?;
+                let coefficient = traversal.copy_integer(self.rounded.coefficient())?;
                 Ok(Self {
                     exact: ExactLossValue {
                         numerator,
@@ -977,7 +961,6 @@ impl DecimalType {
     ) -> Result<Self, crate::Stop> {
         crate::value_traversal::bounded(bounds, storage, |context| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 for endpoint in [self.lower(), self.upper()] {
                     bounds.check(crate::LimitKind::IntegerBits, endpoint.magnitude_bits())?;
                     bounds.check(
@@ -985,7 +968,7 @@ impl DecimalType {
                         endpoint.decimal_digits_with_traversal(context)?,
                     )?;
                 }
-                Ok(self.copy_for_owner(context)?)
+                Ok(self.copy_with_traversal(context)?)
             })())
         })
     }
@@ -1014,19 +997,6 @@ impl DecimalType {
         Ok(Self {
             lower: traversal.copy_integer(&self.lower)?,
             upper: traversal.copy_integer(&self.upper)?,
-            min_scale: self.min_scale,
-            max_scale: self.max_scale,
-            rounding: self.rounding,
-        })
-    }
-
-    pub(crate) fn copy_for_owner<E>(
-        &self,
-        traversal: &mut crate::value_traversal::Traversal<'_, E>,
-    ) -> Result<Self, crate::OperationError<E>> {
-        Ok(Self {
-            lower: traversal.copy_integer_for_owner(&self.lower)?,
-            upper: traversal.copy_integer_for_owner(&self.upper)?,
             min_scale: self.min_scale,
             max_scale: self.max_scale,
             rounding: self.rounding,
@@ -2068,12 +2038,12 @@ fn in_target_units_with_traversal<E>(
             return Ok(TargetUnits::Exact {
                 coefficient: traversal.copy_integer(quotient.numerator())?,
                 scale: target_scale,
-            })
+            });
         }
         Intermediate::Quotient(quotient) => {
             return Ok(TargetUnits::RoundingStep(
                 traversal.copy_rational(quotient)?,
-            ))
+            ));
         }
         Intermediate::Scaled { value, scale } => (value, *scale),
     };
@@ -2082,7 +2052,7 @@ fn in_target_units_with_traversal<E>(
             return Ok(TargetUnits::Exact {
                 coefficient: traversal.copy_integer(value)?,
                 scale,
-            })
+            });
         }
         _ => scale - u64::from(target_scale),
     };
@@ -2448,9 +2418,11 @@ mod tests {
         let two = Decimal::new(Integer::from(200_u64), 2);
         let outcome = evaluate_decimal(DecimalOperation::Add(&one, &two), &target, &mut meter);
         let result = outcome.completed().expect("within the generous target");
-        assert!(result
-            .value()
-            .numerically_equal(&Decimal::new(Integer::from(300_u64), 2)));
+        assert!(
+            result
+                .value()
+                .numerically_equal(&Decimal::new(Integer::from(300_u64), 2))
+        );
     }
 
     /// a value's normalized coefficient outside the declared bound

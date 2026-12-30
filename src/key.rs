@@ -75,6 +75,7 @@ struct Sort<'a> {
     right: usize,
     end: usize,
     waiting: bool,
+    steps: usize,
 }
 
 impl<'a> Sort<'a> {
@@ -98,6 +99,7 @@ impl<'a> Sort<'a> {
             right: 0,
             end: 0,
             waiting: false,
+            steps: 0,
         })
     }
 
@@ -112,7 +114,6 @@ impl<'a> Sort<'a> {
         let target = self.left + (self.right - self.middle);
         let entry = self.source[source];
         if let Some(slot) = self.output.get_mut(target) {
-            traversal.poll()?;
             *slot = entry;
             Ok(())
         } else {
@@ -145,7 +146,8 @@ impl<'a> Sort<'a> {
             self.waiting = false;
         }
         loop {
-            traversal.poll()?;
+            traversal.checkpoint(self.steps)?;
+            self.steps = self.steps.saturating_add(1);
             if self.width >= self.source.len() {
                 *sorted = Some(self.source);
                 return Ok(Some(Ordering::Equal));
@@ -253,8 +255,10 @@ fn compare_keys_with_relation<'a, E>(
     traversal.push_pending(&mut tasks, Task::Values(left, right, relation))?;
     let mut result = Some(Ordering::Equal);
     let mut sorted = None;
+    let mut visited = 0_usize;
     while !tasks.is_empty() {
-        traversal.poll()?;
+        traversal.checkpoint(visited)?;
+        visited = visited.saturating_add(1);
         let Some(task) = tasks.pop() else {
             break;
         };
@@ -299,7 +303,6 @@ impl<'a> Children<'a> {
         tasks: &mut Worklist<Task<'a>>,
         traversal: &mut Traversal<'_, E>,
     ) -> Result<Option<Ordering>, OperationError<E>> {
-        traversal.poll()?;
         match self {
             Self::Values(left, right, at, relation, length) => {
                 if let (Some(a), Some(b)) = (left.get(at), right.get(at)) {
@@ -376,7 +379,6 @@ fn leaf<'a, E>(
     tasks: &mut Worklist<Task<'a>>,
     traversal: &mut Traversal<'_, E>,
 ) -> Result<Option<Ordering>, OperationError<E>> {
-    traversal.poll()?;
     let order = match (left, right) {
         (Value::Float(a), Value::Float(b))
             if matches!(relation, KeyRelation::Membership) && a.width() == b.width() =>
@@ -804,6 +806,22 @@ mod tests {
         ));
         assert_eq!(compare_keys_fixture(&left, &right), None);
     }
+
+    #[test]
+    #[trace("FR-418-AC-1", "FR-418-AC-2")]
+    fn small_integer_key_comparison_has_no_entry_or_leaf_poll() {
+        let cancel = crate::Cancel::new();
+        cancel.cancel(crate::CancelCause::Requested);
+        let mut traversal =
+            crate::value_traversal::Traversal::<core::convert::Infallible>::new();
+        traversal.observe(&cancel);
+        let value = Value::Integer(Integer::from(7_i64));
+        assert_eq!(
+            compare_keys_with_relation(&value, &value, KeyRelation::Equality, &mut traversal),
+            Ok(Some(Ordering::Equal))
+        );
+    }
+
     #[test]
     #[trace("FR-418-AC-1", "FR-418-AC-6")]
     fn bounded_key_membership_and_type_decisions_match_independent_examples() {

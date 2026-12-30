@@ -17,6 +17,16 @@ use crate::{Cancel, CancelCause};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg(test)]
+std::thread_local! {
+    static LIMB_BLOCK_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn limb_block_calls() -> usize {
+    LIMB_BLOCK_CALLS.with(core::cell::Cell::get)
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec)]
 pub(super) const LIMB_BYTES: usize = 4;
 #[cfg(not(verus_keep_ghost))]
@@ -168,6 +178,9 @@ fn copy_magnitude_limbs(
     ensures result matches Ok(copy) ==> copy.inline_view() == value.inline_view()
 ))]
 fn copy_value_limbs(value: &Integer, cancel: Option<&Cancel>) -> Result<Integer, IntegerError> {
+    if let Some(inline) = value.native() {
+        return Ok(Integer::small128(inline));
+    }
     let magnitude = value.magnitude();
     copy_magnitude_limbs(magnitude.as_slice(), value.is_negative(), cancel)
 }
@@ -215,6 +228,8 @@ fn limb_block(len: usize, cancel: Option<&Cancel>) -> Result<LimbBlock, IntegerE
     if len == 0 {
         return Ok(LimbBlock { limbs: Vec::new() });
     }
+    #[cfg(test)]
+    LIMB_BLOCK_CALLS.with(|calls| calls.set(calls.get().saturating_add(1)));
     let Some(bytes) = len.checked_mul(LIMB_BYTES) else {
         return Err(IntegerError::Allocation {
             requested: usize::MAX,
