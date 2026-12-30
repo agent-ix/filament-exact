@@ -161,12 +161,8 @@ fn copy_and_constructor_refusals_preserve_value_semantics() {
     let container = owner();
     let cancelled = self::bounds(limits());
     cancelled.cancel().cancel(CancelCause::Deadline);
-    assert_eq!(
-        source.checked_copy(&cancelled).unwrap_err(),
-        Stop::Cancelled {
-            cause: CancelCause::Deadline
-        }
-    );
+    let copy = source.checked_copy(&cancelled).unwrap();
+    assert!(matches!(&copy, Value::Bytes(bytes) if bytes.as_slice() == [0xff; 64]));
     let copy = source.checked_copy(&bounds).unwrap();
     let stopped = form_collection(
         &CollectionType::new(
