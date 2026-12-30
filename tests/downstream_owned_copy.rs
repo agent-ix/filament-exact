@@ -346,28 +346,31 @@ fn direct_and_nested_descriptor_copies_enforce_current_bounds() {
     let bits = endpoint.magnitude_bits();
     let descriptor =
         ValueType::Int(IntegerInterval::construct(Integer::zero(), endpoint, &wide).unwrap());
-    let owned = descriptor.checked_copy(&wide).unwrap();
+    let copies = owner();
+    let owned = descriptor.checked_copy(&wide, &copies).unwrap();
     assert_eq!(owned, descriptor);
+    assert!(copies.live() > 0);
     drop(owned);
+    assert_eq!(copies.live(), 0);
     let expected = Stop::ValueLimit {
         limit: LimitKind::IntegerBits,
         bound: 128,
         needed: Needed::Exact(bits),
     };
     assert_eq!(
-        descriptor.checked_copy(&narrow).unwrap_err(),
+        descriptor.checked_copy(&narrow, &copies).unwrap_err(),
         expected
     );
     let nested = ValueType::option(
-        descriptor.checked_copy(&wide).unwrap(),
+        descriptor.checked_copy(&wide, &copies).unwrap(),
         &wide,
         &source,
     )
     .unwrap();
-    assert_eq!(nested.checked_copy(&narrow).unwrap_err(), expected);
+    assert_eq!(nested.checked_copy(&narrow, &copies).unwrap_err(), expected);
     let map_key = ValueType::map(
         MapType::new(
-            descriptor.checked_copy(&wide).unwrap(),
+            descriptor.checked_copy(&wide, &copies).unwrap(),
             ValueType::Boolean,
             None,
         )
@@ -377,7 +380,7 @@ fn direct_and_nested_descriptor_copies_enforce_current_bounds() {
     )
     .unwrap();
     assert_eq!(
-        map_key.checked_copy(&narrow).unwrap_err(),
+        map_key.checked_copy(&narrow, &copies).unwrap_err(),
         expected
     );
     let map_child = ValueType::map(
@@ -387,7 +390,7 @@ fn direct_and_nested_descriptor_copies_enforce_current_bounds() {
     )
     .unwrap();
     assert_eq!(
-        map_child.checked_copy(&narrow).unwrap_err(),
+        map_child.checked_copy(&narrow, &copies).unwrap_err(),
         expected
     );
     drop((descriptor, map_key, map_child));
