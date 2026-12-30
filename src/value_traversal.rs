@@ -343,7 +343,11 @@ impl<'a, E> Traversal<'a, E> {
                 return Ok(());
             }
             // The old allocation remains live during the pollable move.
-            let peak_capacity = match capacity.checked_add(pending.entries.capacity()) {
+            let peak_capacity = match if pending.lease.is_none() {
+                capacity.checked_add(pending.entries.capacity())
+            } else {
+                Some(capacity)
+            } {
                 Some(peak_capacity) => peak_capacity,
                 None => {
                     return Err(IdentityCopyError::Capacity {
@@ -370,7 +374,14 @@ impl<'a, E> Traversal<'a, E> {
                             requested: usize::MAX,
                         }
                     })?)
-                    .map_err(IdentityCopyError::Storage)?;
+                    .map_err(|stop| match stop {
+                        crate::Stop::Physical(cause) => IdentityCopyError::Storage(cause),
+                        crate::Stop::ValueLimit { .. }
+                        | crate::Stop::Cancelled { .. }
+                        | crate::Stop::Semantic(_) => {
+                            unreachable!("shrinking a storage lease cannot produce a semantic stop")
+                        }
+                    })?;
             }
             pending.lease = lease;
             append_worklist_entry(&mut pending.entries, value);

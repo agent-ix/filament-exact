@@ -239,7 +239,6 @@ impl EffectiveId {
     ) -> Result<Self, crate::Stop> {
         crate::value_traversal::bounded(bounds, storage, |context| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
                 let mut chain = context.vector(crate::ValueRetention::Kept, self.chain.len())?;
                 for (index, part) in self.chain.iter().enumerate() {
@@ -291,7 +290,6 @@ fn checked_copy_identity_text<E>(
     bounds: &crate::Bounds,
     context: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<crate::StorageBox<String>, crate::operation_result::Failure<E>> {
-    bounds.poll()?;
     bounds.check(
         crate::LimitKind::TextInputBytes,
         crate::length_amount(text.len()),

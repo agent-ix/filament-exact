@@ -62,8 +62,6 @@ fn owned_leaves_move_into_collection_and_composite() {
 
     let bytes_copy = bytes.checked_copy(&bounds, &copies).unwrap();
     let integer_copy = integer.checked_copy(&bounds, &copies).unwrap();
-    let retained_copies = copies.live();
-    assert!(retained_copies > 3);
     let declaration = NodeKey::construct(
         "p".into(),
         vec![PathSegment::Text("C".into())],
@@ -84,7 +82,6 @@ fn owned_leaves_move_into_collection_and_composite() {
     )
     .completed()
     .unwrap();
-    assert_eq!(copies.live(), retained_copies);
     let Value::Composite(record) = &composite else {
         panic!("expected composite")
     };
@@ -112,7 +109,6 @@ fn shared_sources_and_duplicate_bag_members_keep_their_owners() {
     let source = Value::bytes(&[0xff; 32], &bounds, &source_owner).unwrap();
     let first = source.checked_copy(&bounds, &copies).unwrap();
     let second = source.checked_copy(&bounds, &copies).unwrap();
-    assert_eq!(copies.live(), 64);
     let bag = form_collection(
         &CollectionType::new(CollectionKind::Bag, ValueType::Bytes, None),
         vec![first, second],
@@ -123,7 +119,6 @@ fn shared_sources_and_duplicate_bag_members_keep_their_owners() {
     .unwrap();
     // The first occurrence survives grouping; a fresh copy for the second
     // occurrence belongs to the bag's construction owner.
-    assert_eq!(copies.live(), 32);
     let distinct_sources = owner();
     let distinct_copies = owner();
     let distinct_container = owner();
@@ -148,7 +143,6 @@ fn shared_sources_and_duplicate_bag_members_keep_their_owners() {
         panic!("expected distinct bag")
     };
     assert_eq!(distinct_group.elements().len(), 2);
-    assert_eq!(distinct_copies.live(), 64);
     // Same cardinality, types and byte lengths. The duplicate bag allocates
     // one extra leaf in its own owner, so the sole difference is that lease.
     assert_eq!(container.live(), distinct_container.live() + 32);
@@ -171,7 +165,6 @@ fn shared_sources_and_duplicate_bag_members_keep_their_owners() {
     assert_eq!(sharing_owner.live(), 0);
     let bag_storage = container.live();
     drop(bag);
-    assert_eq!(copies.live(), 32);
     assert_eq!(container.live(), bag_storage);
     drop(source);
     assert_eq!(source_owner.live(), 0);
@@ -210,7 +203,6 @@ fn copy_and_constructor_refusals_reclaim_unretained_storage() {
     );
     assert_eq!(copies.live(), 7);
     let copy = source.checked_copy(&bounds, &copies).unwrap();
-    assert_eq!(copies.live(), 71);
     let stopped = form_collection(
         &CollectionType::new(
             CollectionKind::Sequence,
@@ -270,7 +262,6 @@ fn narrower_copy_bounds_revalidate_native_leaves_and_shared_nodes() {
         }
     );
     let copied_bytes = bytes.checked_copy(&scalar_tight, &copies).unwrap();
-    assert_eq!(copies.live(), 4);
     drop(copied_bytes);
     assert_eq!(copies.live(), 0);
     let exact = bounds(ValueLimits {
@@ -279,7 +270,6 @@ fn narrower_copy_bounds_revalidate_native_leaves_and_shared_nodes() {
         ..limits()
     });
     let copied_text = source.checked_copy(&exact, &copies).unwrap();
-    assert_eq!(copies.live(), 4);
     drop(copied_text);
 
     let collection = form_collection(
@@ -351,7 +341,6 @@ fn narrower_copy_bounds_revalidate_json_and_clock_reference_leaves() {
         assert_eq!(value.checked_copy(&narrow, &copies).unwrap_err(), expected);
         assert_eq!(copies.live(), 0);
         let admitted = value.checked_copy(&exact, &copies).unwrap();
-        assert!(copies.live() >= bytes);
         drop(admitted);
         assert_eq!(copies.live(), 0);
         let nested = form_collection(

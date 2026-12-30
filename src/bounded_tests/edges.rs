@@ -479,6 +479,25 @@ fn pending_growth_admits_the_old_and_new_blocks_before_allocation() {
 
 #[test]
 #[trace("TC-909", "FR-418-AC-22", "FR-418-AC-5")]
+fn later_pending_growth_keeps_old_lease_and_charges_new_capacity() {
+    use crate::value_traversal::{Traversal, Worklist};
+    use core::convert::Infallible;
+    let width = core::mem::size_of::<u64>() as u64;
+    let owner = StorageBudget::new(StorageClass::Pending, 24 * width);
+    let mut context = Traversal::<Infallible>::new();
+    context.storage(&owner);
+    let mut pending = Worklist::new();
+    for value in 0_u64..9 {
+        context.push_pending(&mut pending, value).unwrap();
+    }
+    assert_eq!(pending.len(), 9);
+    assert_eq!(owner.live(), 16 * width);
+    drop(pending);
+    assert_eq!(owner.live(), 0);
+}
+
+#[test]
+#[trace("TC-909", "FR-418-AC-22", "FR-418-AC-5")]
 fn one_occurrence_type_graph_admits_exact_live_peak() {
     use std::sync::{
         atomic::{AtomicU64, Ordering},
