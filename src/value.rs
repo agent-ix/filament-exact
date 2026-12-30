@@ -4394,7 +4394,7 @@ mod tests {
             }
             let count = value.occ(&bounds, &storage).unwrap();
             assert_eq!(count, Integer::from(DEEP as u64));
-            let bytes = value.checked_retained_bytes(&bounds, &storage).unwrap();
+            let bytes = value.checked_retained_bytes(&bounds).unwrap();
             assert!(bytes > DEEP);
         });
     }

@@ -2231,7 +2231,7 @@ mod float_membership_tests {
                 member_equal(
                     &Value::Float(same),
                     &Value::Float(same),
-                    &generous_meter(),
+                    &meter(),
                 ),
                 Outcome::Completed(true)
             ));
@@ -2239,7 +2239,7 @@ mod float_membership_tests {
                 member_equal(
                     &Value::Float(same),
                     &Value::Float(different),
-                    &generous_meter(),
+                    &meter(),
                 ),
                 Outcome::Completed(false)
             ));
@@ -2362,7 +2362,7 @@ mod float_membership_tests {
                 member_equal(
                     &left,
                     &right,
-                    &generous_meter(),
+                    &meter(),
                 ),
                 Outcome::Stopped(crate::Stop::Semantic(crate::SemanticStop::Refused(
                     Refusal::CheckedInvariant {

@@ -857,8 +857,8 @@ mod tests {
                 Ordering::Less,
             ),
         ] {
-            assert!(left.checked_retained_bytes(&bounds, &owner).is_ok());
-            assert!(right.checked_retained_bytes(&bounds, &owner).is_ok());
+            assert!(left.checked_retained_bytes(&bounds).is_ok());
+            assert!(right.checked_retained_bytes(&bounds).is_ok());
             assert_eq!(
                 compare_keys_with_relation(&left, &right, KeyRelation::Equality, &mut context)
                     .unwrap(),

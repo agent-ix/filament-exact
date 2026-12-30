@@ -930,6 +930,7 @@ mod tests {
                 },
                 crate::Cancel::new(),
             ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .expect("empty map");
         let reordered = make_map(&[("a", 1), ("b", 2)]);
@@ -971,6 +972,7 @@ mod tests {
                 },
                 crate::Cancel::new(),
             ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
         assert!(!plan_pairs(&first, &bounded).unwrap());
@@ -1025,6 +1027,7 @@ mod tests {
                 },
                 crate::Cancel::new(),
             ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .expect_err("duplicate map key must be rejected");
         let crate::Stop::Semantic(crate::SemanticStop::Construction(refusal)) = refusal else {
@@ -1060,6 +1063,7 @@ mod tests {
                 },
                 crate::Cancel::new(),
             ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .expect_err("report the smallest source index with an earlier equal key");
         let crate::Stop::Semantic(crate::SemanticStop::Construction(refusal)) = refusal else {
@@ -1094,6 +1098,7 @@ mod tests {
                 },
                 crate::Cancel::new(),
             ),
+            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .expect("signed zeros are distinct membership keys");
         assert!(matches!(&zeros, Value::Map(map) if map.entries().len() == 2));
@@ -1429,6 +1434,7 @@ mod tests {
                     },
                     crate::Cancel::new(),
                 ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .unwrap()
         };
@@ -1548,6 +1554,7 @@ mod tests {
                     },
                     crate::Cancel::new(),
                 ),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .unwrap()
         };
@@ -1635,8 +1642,7 @@ mod tests {
         }
     }
 
-    /// `plan_equality` reports the exact pair count of two equal
-    /// integers without charging.
+    /// `plan_equality` returns true for two equal integers.
     #[test]
     fn equality_decides_equal_integers() {
         let left = Value::Integer(Integer::one());
@@ -1657,7 +1663,6 @@ mod tests {
                 },
                 crate::Cancel::new(),
             ),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
         .unwrap();
         assert!(plan);

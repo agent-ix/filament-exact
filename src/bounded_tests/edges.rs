@@ -1015,8 +1015,8 @@ fn caller_admitted_descendant_construction_keeps_distinct_semantics() {
     let p = composite(parent.clone());
     let c = composite(child.clone());
     let ty = ValueType::Composite(parent.clone());
-    assert!(!ty.admits(&c, &bounds, &owner).unwrap());
-    assert!(ty.admits(&p, &bounds, &owner).unwrap());
+    assert!(!ty.admits(&c, &bounds).unwrap());
+    assert!(ty.admits(&p, &bounds).unwrap());
     assert!(matches!(
         crate::OptionValue::construct(ty.clone(), Some(c.clone()), &bounds, &owner),
         Outcome::Stopped(Stop::Semantic(SemanticStop::Construction(_)))
@@ -1098,9 +1098,9 @@ fn caller_admitted_descendant_construction_keeps_distinct_semantics() {
         &owner,
     )
     .unwrap();
-    assert!(parent_type.admits(&stored, &bounds, &owner).unwrap());
-    assert!(!child_type.admits(&stored, &bounds, &owner).unwrap());
-    let copied = stored.checked_copy(&bounds, &owner).unwrap();
+    assert!(parent_type.admits(&stored, &bounds).unwrap());
+    assert!(!child_type.admits(&stored, &bounds).unwrap());
+    let copied = stored.checked_copy(&bounds).unwrap();
     assert_eq!(
         planned_equality(&stored, &copied, &bounds),
         Outcome::Completed(true)
@@ -1763,7 +1763,7 @@ fn bounded_decimal_membership_enum_admission_and_timestamp_scan() {
         crate::VariantId::construct(crate::NodeKey::fixture(3), "red".into(), &bounds, &owner)
             .unwrap();
     let shape = crate::EnumShape::construct(true, vec![variant.clone()], &bounds, &owner).unwrap();
-    let member = crate::EnumMember::construct(variant, 0, &bounds, &owner).unwrap();
+    let member = crate::EnumMember::construct(variant, 0, &bounds).unwrap();
     assert_eq!(
         crate::NativeEnum::from_member(1, &shape, &member, &bounds, &owner)
             .unwrap()
@@ -1783,15 +1783,14 @@ fn bounded_decimal_membership_enum_admission_and_timestamp_scan() {
     assert_eq!(
         crate::Timestamp::from_canonical_text(
             "-170141183460469231731687303715884105728",
-            &bounds,
-            &owner
+            &bounds
         )
         .unwrap()
         .nanoseconds(),
         i128::MIN
     );
     assert!(matches!(
-        crate::Timestamp::from_canonical_text(&"9".repeat(128), &bounds, &owner),
+        crate::Timestamp::from_canonical_text(&"9".repeat(128), &bounds),
         Err(Stop::Semantic(SemanticStop::Construction(
             crate::ConstructionRefusal {
                 cause: ConstructionCause::TimestampOutOfDomain,
@@ -1800,7 +1799,7 @@ fn bounded_decimal_membership_enum_admission_and_timestamp_scan() {
         )))
     ));
     assert!(matches!(
-        crate::Timestamp::from_canonical_text(&("9".repeat(128) + "x"), &bounds, &owner),
+        crate::Timestamp::from_canonical_text(&("9".repeat(128) + "x"), &bounds),
         Err(Stop::Semantic(SemanticStop::Construction(
             crate::ConstructionRefusal {
                 cause: ConstructionCause::TimestampNoncanonical,
@@ -1809,7 +1808,7 @@ fn bounded_decimal_membership_enum_admission_and_timestamp_scan() {
         )))
     ));
     assert_eq!(
-        crate::Timestamp::from_canonical_text("12", &stopped, &owner),
+        crate::Timestamp::from_canonical_text("12", &stopped),
         Err(Stop::Cancelled {
             cause: CancelCause::Deadline
         })
