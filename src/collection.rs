@@ -187,7 +187,7 @@ impl CollectionType {
     pub(crate) fn same_outer_with_traversal<E>(
         &self,
         other: &Self,
-        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+        _traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
         Ok(self.kind == other.kind && self.bound == other.bound)
     }
@@ -508,9 +508,9 @@ fn from_admitted_map_with_traversal<E>(
     bounds: &Bounds,
     traversal: &mut Traversal<'_, E>,
 ) -> Result<Value, Failure<E>> {
-    bounds.poll()?;
-    let lease = traversal.workspace(entries.capacity(), core::mem::size_of::<(Value, Value)>())?;
+    let lease = retained_collection_storage::<(Value, Value), E>(traversal, entries.capacity())?;
     for (index, (key, value)) in entries.iter().enumerate() {
+        traversal.checkpoint(index)?;
         preflight_value(key, bounds, traversal)?;
         preflight_value(value, bounds, traversal)?;
         if !map_type.key().admits_with_traversal(key, traversal)? {
@@ -524,8 +524,10 @@ fn from_admitted_map_with_traversal<E>(
         }
     }
     let mut incomparable = false;
-    let ordered =
-        traversal.sorted_indices::<Failure<E>>(entries.len(), |left, right, traversal| {
+    let ordered = sorted_collection_indices::<Failure<E>, E>(
+        entries.len(),
+        traversal,
+        |left, right, traversal| {
             let order = match compare_membership_keys_with_traversal(
                 &entries[left].0,
                 &entries[right].0,
@@ -537,9 +539,9 @@ fn from_admitted_map_with_traversal<E>(
                     Ordering::Equal
                 }
             };
-            traversal.poll()?;
             Ok(order.then_with(|| left.cmp(&right)))
-        })?;
+        },
+    )?;
     if incomparable {
         return Err(
             Stop::Semantic(crate::SemanticStop::Construction(ConstructionRefusal {
@@ -552,10 +554,10 @@ fn from_admitted_map_with_traversal<E>(
     let mut duplicate_index = None;
     let mut start = 0;
     while start < ordered.len() {
-        traversal.poll()?;
+        traversal.checkpoint(start)?;
         let mut end = start + 1;
         while end < ordered.len() {
-            traversal.poll()?;
+            traversal.checkpoint(end - start)?;
             if compare_membership_keys_with_traversal(
                 &entries[ordered[start]].0,
                 &entries[ordered[end]].0,
@@ -585,8 +587,8 @@ fn from_admitted_map_with_traversal<E>(
     }
     bounds.check(LimitKind::ValueOccurrences, length_amount(entries.len()))?;
     let mut occ = traversal.integer_units(1)?;
-    for (key, value) in &entries {
-        traversal.poll()?;
+    for (index, (key, value)) in entries.iter().enumerate() {
+        traversal.checkpoint(index)?;
         let key_occ = key.occ_with_traversal(traversal)?;
         let value_occ = value.occ_with_traversal(traversal)?;
         occ = traversal.add(&occ, &key_occ)?;
@@ -603,7 +605,6 @@ fn from_admitted_map_with_traversal<E>(
             .map_or(crate::Needed::Unrepresentable, crate::Needed::Exact),
     )?;
 
-    bounds.poll()?;
     let measure = MapValue::measure_of(&map_type, &entries, entries.capacity(), &occ, traversal)?;
     Ok(Value::Map(value_arc_with_traversal(
         MapValue {
@@ -724,7 +725,9 @@ pub fn from_admitted_small_ints(
         storage,
         |traversal| {
             crate::operation_result::split((|| {
+                let mut lease = collection_storage_lease::<Value, _>(traversal, raw.len())?;
                 let mut values = traversal.vector(crate::ValueRetention::Temporary, raw.len())?;
+                ensure_collection_capacity::<Value, _>(traversal, &mut lease, values.capacity())?;
                 for (index, &item) in raw.iter().enumerate() {
                     traversal.checkpoint(index)?;
                     let value = Value::Integer(Integer::from(item));
@@ -732,7 +735,7 @@ pub fn from_admitted_small_ints(
                     check_element(&collection_type, &value, index, traversal)?;
                     values.push(value);
                 }
-                form_admitted_with_traversal(&collection_type, values, bounds, None, traversal)
+                form_admitted_with_traversal(&collection_type, values, bounds, lease, traversal)
             })())
         },
     ))
@@ -744,8 +747,8 @@ fn elements_occ_with_traversal<E>(
     traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Integer, crate::OperationError<E>> {
     let mut occ = traversal.integer_units(1)?;
-    for element in elements {
-        traversal.poll()?;
+    for (index, element) in elements.iter().enumerate() {
+        traversal.checkpoint(index)?;
         let child = element.occ_with_traversal(traversal)?;
         occ = traversal.add(&occ, &child)?;
     }
@@ -798,14 +801,17 @@ fn construct(
 ) -> Result<Value, Stop> {
     crate::value_traversal::bounded(bounds, storage, |traversal| {
         crate::operation_result::split((|| {
-            bounds.poll()?;
             let _deferred_lease =
-                traversal.workspace(elements.capacity(), core::mem::size_of::<Deferred<'_>>())?;
-            let source_lease =
-                traversal.workspace(elements.len(), core::mem::size_of::<Value>())?;
+                retained_collection_storage::<Deferred<'_>, _>(traversal, elements.capacity())?;
+            let mut source_lease = collection_storage_lease::<Value, _>(traversal, elements.len())?;
             let mut occurrences = traversal.vector(crate::ValueRetention::Kept, elements.len())?;
+            ensure_collection_capacity::<Value, _>(
+                traversal,
+                &mut source_lease,
+                occurrences.capacity(),
+            )?;
             for (index, element) in elements.into_iter().enumerate() {
-                bounds.poll()?;
+                traversal.checkpoint(index)?;
                 let value = element(bounds).into_stop()?;
                 preflight_value(&value, bounds, traversal)?;
                 if let Err(error) = check_element(collection_type, &value, index, traversal) {
@@ -846,11 +852,8 @@ pub fn form_collection(
         storage,
         |traversal| {
             crate::operation_result::split((|| {
-                let lease = if occurrences.len() > 256 {
-                    traversal.workspace(occurrences.capacity(), core::mem::size_of::<Value>())?
-                } else {
-                    None
-                };
+                let lease =
+                    retained_collection_storage::<Value, _>(traversal, occurrences.capacity())?;
                 for (index, value) in occurrences.iter().enumerate() {
                     traversal.checkpoint(index)?;
                     preflight_value(value, bounds, traversal)?;
@@ -887,6 +890,114 @@ fn check_element<E>(
         );
     }
     Ok(())
+}
+
+const UNMETERED_COLLECTION_ENTRIES: usize = 8;
+
+enum CollectionIndices {
+    Small(Vec<usize>),
+    Large(crate::value_traversal::SortedIndices),
+}
+
+impl core::ops::Deref for CollectionIndices {
+    type Target = [usize];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Small(indices) => indices,
+            Self::Large(indices) => indices,
+        }
+    }
+}
+
+fn retained_collection_storage<T, E>(
+    traversal: &crate::value_traversal::Traversal<'_, E>,
+    capacity: usize,
+) -> Result<Option<crate::StorageLease>, crate::OperationError<E>> {
+    collection_storage_lease::<T, E>(traversal, capacity)
+}
+
+fn collection_storage_lease<T, E>(
+    traversal: &crate::value_traversal::Traversal<'_, E>,
+    capacity: usize,
+) -> Result<Option<crate::StorageLease>, crate::OperationError<E>> {
+    if capacity <= UNMETERED_COLLECTION_ENTRIES {
+        return Ok(None);
+    }
+    traversal.workspace(capacity, core::mem::size_of::<T>())
+}
+
+fn ensure_collection_capacity<T, E>(
+    traversal: &crate::value_traversal::Traversal<'_, E>,
+    lease: &mut Option<crate::StorageLease>,
+    capacity: usize,
+) -> Result<(), crate::OperationError<E>> {
+    if capacity <= UNMETERED_COLLECTION_ENTRIES {
+        return Ok(());
+    }
+    let requested = capacity
+        .checked_mul(core::mem::size_of::<T>())
+        .ok_or(crate::IdentityCopyError::Capacity {
+            requested: usize::MAX,
+        })?;
+    if let Some(current_lease) = lease.as_ref() {
+        let current = usize::try_from(current_lease.bytes()).unwrap_or(usize::MAX);
+        if requested > current {
+            traversal.grow_workspace(lease, requested - current)?;
+        }
+    } else {
+        *lease = traversal.workspace(capacity, core::mem::size_of::<T>())?;
+    }
+    Ok(())
+}
+
+/// Collections of at most eight entries use a local stable insertion sort so
+/// their temporary index buffers do not acquire storage leases. Larger sorts
+/// use the shared traversal sorter, which admits both index buffers and
+/// checkpoints work.
+fn sorted_collection_indices<F, E>(
+    count: usize,
+    traversal: &mut Traversal<'_, E>,
+    mut compare: impl FnMut(usize, usize, &mut Traversal<'_, E>) -> Result<Ordering, F>,
+) -> Result<CollectionIndices, F>
+where
+    F: From<crate::OperationError<E>>,
+{
+    if count > UNMETERED_COLLECTION_ENTRIES {
+        return traversal
+            .sorted_indices(count, compare)
+            .map(CollectionIndices::Large);
+    }
+
+    let bytes = count
+        .checked_mul(core::mem::size_of::<usize>())
+        .filter(|bytes| *bytes <= isize::MAX as usize)
+        .ok_or_else(|| crate::IdentityCopyError::Capacity {
+            requested: usize::MAX,
+        })?;
+    traversal.block(bytes).map_err(F::from)?;
+    let mut indices = Vec::new();
+    indices
+        .try_reserve_exact(count)
+        .map_err(|_| crate::IdentityCopyError::Allocation { requested: bytes })?;
+    for index in 0..count {
+        indices.push(index);
+    }
+
+    let mut visited = 0_usize;
+    for index in 1..indices.len() {
+        let mut at = index;
+        while at > 0 {
+            traversal.checkpoint(visited).map_err(F::from)?;
+            visited = visited.saturating_add(1);
+            if compare(indices[at - 1], indices[at], traversal)? != Ordering::Greater {
+                break;
+            }
+            indices.swap(at - 1, at);
+            at -= 1;
+        }
+    }
+    Ok(CollectionIndices::Small(indices))
 }
 
 fn preflight_value<E>(
@@ -939,11 +1050,8 @@ pub fn build_typed_prestate(
         storage,
         |traversal| {
             crate::operation_result::split((|| {
-                let lease = if occurrences.len() > 256 {
-                    traversal.workspace(occurrences.capacity(), core::mem::size_of::<Value>())?
-                } else {
-                    None
-                };
+                let lease =
+                    retained_collection_storage::<Value, _>(traversal, occurrences.capacity())?;
                 let authority = authority.ok_or_else(|| {
                     construction(
                         Component::Value,
@@ -976,17 +1084,14 @@ pub fn inspect_typed_poststate<'a>(
         storage,
         |traversal| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 let Value::Collection(collection) = value else {
                     return Err(
                         construction(Component::Value, ConstructionCause::TypeMismatch).into(),
                     );
                 };
                 let elements = collection.elements();
-                let _source_lease = traversal.workspace(
-                    collection.elements_capacity(),
-                    core::mem::size_of::<Value>(),
-                )?;
+                let _source_lease =
+                    retained_collection_storage::<Value, _>(traversal, collection.elements_capacity())?;
                 if !collection
                     .collection_type()
                     .equal_with_traversal(collection_type, traversal)?
@@ -1022,8 +1127,8 @@ pub fn inspect_typed_poststate<'a>(
                         },
                     )?;
                     let mut duplicate = None;
-                    for pair in order.windows(2) {
-                        traversal.poll()?;
+                    for (index, pair) in order.windows(2).enumerate() {
+                        traversal.checkpoint(index)?;
                         if compare_membership_keys_with_traversal(
                             &elements[pair[0]],
                             &elements[pair[1]],
@@ -1108,12 +1213,12 @@ fn form_with_traversal<E>(
     source_lease: Option<crate::StorageLease>,
     traversal: &mut Traversal<'_, E>,
 ) -> Result<Value, Failure<E>> {
-    bounds.poll()?;
     let source_lease = match source_lease {
         Some(lease) => Some(lease),
-        None => traversal.workspace(occurrences.capacity(), core::mem::size_of::<Value>())?,
+        None => retained_collection_storage::<Value, _>(traversal, occurrences.capacity())?,
     };
-    for value in &occurrences {
+    for (index, value) in occurrences.iter().enumerate() {
+        traversal.checkpoint(index)?;
         preflight_value(value, bounds, traversal)?;
     }
     form_admitted_with_traversal(
@@ -1192,9 +1297,9 @@ fn form_grouped_with_traversal<E>(
     bounds: &Bounds,
     traversal: &mut Traversal<'_, E>,
 ) -> Result<Value, Failure<E>> {
-    bounds.poll()?;
-    let lease = traversal.workspace(elements.capacity(), core::mem::size_of::<Value>())?;
-    for value in &elements {
+    let lease = retained_collection_storage::<Value, _>(traversal, elements.capacity())?;
+    for (index, value) in elements.iter().enumerate() {
+        traversal.checkpoint(index)?;
         preflight_value(value, bounds, traversal)?;
     }
     let count = length_amount(elements.len());
@@ -1268,8 +1373,10 @@ fn coalesce_with_traversal<E>(
 ) -> Result<(Vec<Value>, Option<crate::StorageLease>), Failure<E>> {
     // Key equality determines contiguous candidate groups. The merge sort is
     // stable, so the first source occurrence owns each group's retained value.
-    let order =
-        traversal.sorted_indices::<Failure<E>>(occurrences.len(), |left, right, traversal| {
+    let order = sorted_collection_indices::<Failure<E>, E>(
+        occurrences.len(),
+        traversal,
+        |left, right, traversal| {
             compare_membership_keys_with_traversal(
                 &occurrences[left],
                 &occurrences[right],
@@ -1281,8 +1388,11 @@ fn coalesce_with_traversal<E>(
                 }))
                 .into()
             })
-        })?;
+        },
+    )?;
+    let mut counts_lease = collection_storage_lease::<usize, E>(traversal, occurrences.len())?;
     let mut counts = traversal.vector(crate::ValueRetention::Temporary, occurrences.len())?;
+    ensure_collection_capacity::<usize, E>(traversal, &mut counts_lease, counts.capacity())?;
     for index in 0..occurrences.len() {
         traversal.checkpoint(index)?;
         counts.push(0_usize);
@@ -1326,12 +1436,9 @@ fn coalesce_with_traversal<E>(
             requested: usize::MAX,
         })?
     };
-    let output_lease = if retained > 256 {
-        traversal.workspace(retained, core::mem::size_of::<Value>())?
-    } else {
-        None
-    };
+    let mut output_lease = collection_storage_lease::<Value, E>(traversal, retained)?;
     let mut elements = traversal.vector(crate::ValueRetention::Kept, retained)?;
+    ensure_collection_capacity::<Value, E>(traversal, &mut output_lease, elements.capacity())?;
     for (index, member) in occurrences.into_iter().enumerate() {
         traversal.checkpoint(index)?;
         let multiplicity = counts[index];
@@ -1417,8 +1524,10 @@ fn sort_by_key_with_traversal<E>(
     elements: &mut [Value],
     traversal: &mut Traversal<'_, E>,
 ) -> Result<(), Failure<E>> {
-    let order =
-        traversal.sorted_indices::<Failure<E>>(elements.len(), |left, right, traversal| {
+    let order = sorted_collection_indices::<Failure<E>, E>(
+        elements.len(),
+        traversal,
+        |left, right, traversal| {
             compare_membership_keys_with_traversal(&elements[left], &elements[right], traversal)?
                 .ok_or_else(|| {
                     Stop::Semantic(crate::SemanticStop::Refused(Refusal::CheckedInvariant {
@@ -1426,20 +1535,24 @@ fn sort_by_key_with_traversal<E>(
                     }))
                     .into()
                 })
-        })?;
-    let _inverse_lease = traversal.workspace(order.len(), core::mem::size_of::<usize>())?;
+        },
+    )?;
+    let mut inverse_lease = collection_storage_lease::<usize, E>(traversal, order.len())?;
     let mut inverse = traversal.vector::<usize>(crate::ValueRetention::Temporary, order.len())?;
-    for _ in order.iter() {
-        traversal.poll()?;
+    ensure_collection_capacity::<usize, E>(traversal, &mut inverse_lease, inverse.capacity())?;
+    for index in 0..order.len() {
+        traversal.checkpoint(index)?;
         inverse.push(0);
     }
     for (destination, source) in order.iter().copied().enumerate() {
-        traversal.poll()?;
+        traversal.checkpoint(destination)?;
         inverse[source] = destination;
     }
+    let mut visited = 0_usize;
     for index in 0..inverse.len() {
         while inverse[index] != index {
-            traversal.poll()?;
+            traversal.checkpoint(visited)?;
+            visited = visited.saturating_add(1);
             let other = inverse[index];
             elements.swap(index, other);
             inverse.swap(index, other);
@@ -1880,6 +1993,179 @@ mod tests {
                 .collect();
             assert_eq!(actual, expected_elements, "kind={kind:?}");
         }
+    }
+
+    #[test]
+    fn small_collection_and_map_formation_do_not_reserve_workspace_or_poll_per_member() {
+        use alloc::sync::Arc;
+        use core::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        let polls = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&polls);
+        let cancel = crate::Cancel::observing(move || {
+            observed.fetch_add(1, AtomicOrdering::Relaxed);
+        });
+        let bounds = Bounds::new(
+            ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            cancel,
+        );
+        let no_storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        let collection_type =
+            CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None);
+        let collection = form_collection(
+            &collection_type,
+            (0..8)
+                .map(|value| Value::Integer(Integer::from(value as i64)))
+                .collect(),
+            &bounds,
+            &no_storage,
+        )
+        .completed()
+        .expect("small sequence formation needs no workspace lease");
+        assert!(matches!(collection, Value::Collection(_)));
+        let sequence_polls = polls.load(AtomicOrdering::Relaxed);
+
+        let map_type = MapType::new(ValueType::Integer, ValueType::Integer, None).unwrap();
+        let map = from_admitted_map(
+            map_type,
+            vec![
+                (
+                    Value::Integer(Integer::from(2_i64)),
+                    Value::Integer(Integer::one()),
+                ),
+                (
+                    Value::Integer(Integer::one()),
+                    Value::Integer(Integer::from(2_i64)),
+                ),
+            ],
+            &bounds,
+            &no_storage,
+        )
+        .expect("small map formation needs no workspace lease");
+        assert!(matches!(map, Value::Map(_)));
+        let total_polls = polls.load(AtomicOrdering::Relaxed);
+        assert_eq!(sequence_polls, 0, "small sequence construction polled");
+        assert_eq!(
+            total_polls - sequence_polls,
+            0,
+            "small map construction polled"
+        );
+    }
+
+    #[test]
+    fn collection_admission_uses_actual_capacity_for_large_retained_buffers() {
+        let sequence_type = CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None);
+        let mut oversized = Vec::with_capacity(257);
+        oversized.push(Value::Integer(Integer::one()));
+        let no_storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        assert!(matches!(
+            form_collection(
+                &sequence_type,
+                oversized,
+                &mut generous_meter(),
+                &no_storage,
+            ),
+            Outcome::Stopped(crate::Stop::Physical(
+                crate::PhysicalStop::WorkspaceLimit { .. }
+            ))
+        ));
+        assert_eq!(no_storage.live(), 0);
+
+        let no_storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        assert!(matches!(
+            from_admitted_small_ints(
+                sequence_type,
+                &[1; 257],
+                &mut generous_meter(),
+                &no_storage,
+            ),
+            Outcome::Stopped(crate::Stop::Physical(
+                crate::PhysicalStop::WorkspaceLimit { .. }
+            ))
+        ));
+        assert_eq!(no_storage.live(), 0);
+
+        let map_type = MapType::new(ValueType::Integer, ValueType::Integer, None).unwrap();
+        let mut oversized_entries = Vec::with_capacity(257);
+        oversized_entries.push((
+            Value::Integer(Integer::one()),
+            Value::Integer(Integer::one()),
+        ));
+        assert!(matches!(
+            from_admitted_map(
+                map_type,
+                oversized_entries,
+                &mut generous_meter(),
+                &crate::StorageBudget::new(crate::StorageClass::Workspace, 0),
+            ),
+            Err(crate::Stop::Physical(_))
+        ));
+    }
+
+    #[test]
+    fn large_deferred_collection_admission_precedes_destination_and_producers() {
+        use alloc::sync::Arc;
+        use core::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        let collection_type =
+            CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None);
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let mut elements: Vec<Deferred<'_>> = Vec::with_capacity(257);
+        for _ in 0..257 {
+            let invocations = Arc::clone(&invocations);
+            elements.push(Box::new(move |_| {
+                invocations.fetch_add(1, AtomicOrdering::Relaxed);
+                Outcome::Completed(Value::Integer(Integer::one()))
+            }));
+        }
+
+        let zero = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        assert!(matches!(
+            construct_collection(&collection_type, elements, &mut generous_meter(), &zero),
+            Outcome::Stopped(crate::Stop::Physical(
+                crate::PhysicalStop::WorkspaceLimit { .. }
+            ))
+        ));
+        assert_eq!(invocations.load(AtomicOrdering::Relaxed), 0);
+        assert_eq!(zero.live(), 0);
+
+        let deferred_bytes = 257 * core::mem::size_of::<Deferred<'_>>();
+        let destination_bytes = 257 * core::mem::size_of::<Value>();
+        assert!(destination_bytes > deferred_bytes);
+        let source_only = crate::StorageBudget::new(
+            crate::StorageClass::Workspace,
+            deferred_bytes as u64,
+        );
+        let mut elements: Vec<Deferred<'_>> = Vec::with_capacity(257);
+        for _ in 0..257 {
+            let invocations = Arc::clone(&invocations);
+            elements.push(Box::new(move |_| {
+                invocations.fetch_add(1, AtomicOrdering::Relaxed);
+                Outcome::Completed(Value::Integer(Integer::one()))
+            }));
+        }
+        assert!(matches!(
+            construct_collection(
+                &collection_type,
+                elements,
+                &mut generous_meter(),
+                &source_only,
+            ),
+            Outcome::Stopped(crate::Stop::Physical(
+                crate::PhysicalStop::WorkspaceLimit { .. }
+            ))
+        ));
+        assert_eq!(invocations.load(AtomicOrdering::Relaxed), 0);
+        assert_eq!(source_only.live(), 0);
     }
 
     /// TC-441: an unbounded

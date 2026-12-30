@@ -117,13 +117,13 @@ fn cancellation_in_the_new_bounded_routes_releases_storage() {
             Outcome::Stopped(Stop::Cancelled { cause })
         );
         assert_eq!(owner.live(), 0);
-        let (bounds, _handle) = cancelling(16000, cause);
+        let (bounds, _handle) = cancelling(0, cause);
         assert_eq!(
             from_admitted_map(map_type(), map_entries(), &bounds, &owner).unwrap_err(),
             Stop::Cancelled { cause }
         );
         assert_eq!(owner.live(), 0);
-        let (bounds, _handle) = cancelling(16000, cause);
+        let (bounds, _handle) = cancelling(0, cause);
         assert!(
             matches!(from_admitted_small_ints(set_type(), &input, &bounds, &owner), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
         );

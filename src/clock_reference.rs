@@ -102,6 +102,11 @@ impl ClockPlaceReference {
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
         let universe = self.universe.copy_with_traversal(traversal)?;
+        let storage = if self.text.len() > 256 {
+            traversal.workspace(self.text.len(), 1)?
+        } else {
+            None
+        };
         let text = crate::identity_copy::copy_text_controlled(
             &self.text,
             traversal,
@@ -110,7 +115,7 @@ impl ClockPlaceReference {
         Ok(Self {
             universe,
             text,
-            _storage: None,
+            _storage: storage,
         })
     }
 }
@@ -901,6 +906,11 @@ mod tests {
         let result = ClockPlaceReference::new(u1(), A, &bounds, &owner).unwrap();
         assert_eq!(result.text(), A);
         assert_eq!(owner.live(), 0);
+        let checked_cancel = crate::Cancel::new();
+        checked_cancel.cancel(crate::CancelCause::Requested);
+        let checked_bounds = Bounds::new(limits(), checked_cancel);
+        assert_eq!(result.checked_copy(&checked_bounds, &owner).unwrap().text(), A);
+        assert_eq!(owner.live(), 0);
         drop(result);
         assert_eq!(owner.live(), 0);
 
@@ -931,6 +941,14 @@ mod tests {
         let long_json = format!("[{}]", vec!["\"x\""; 80].join(","));
         let long = place(P, r#""c/d""#, S, T, &long_json);
         let long_storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
+        assert!(long.len() > 256);
+        let tight_long_storage =
+            crate::StorageBudget::new(crate::StorageClass::Workspace, 1);
+        assert!(matches!(
+            ClockPlaceReference::new(u1(), &long, &bounds, &tight_long_storage),
+            Err(crate::Stop::Physical(crate::PhysicalStop::WorkspaceLimit { .. }))
+        ));
+        assert_eq!(tight_long_storage.live(), 0);
         assert_eq!(
             ClockPlaceReference::new(u1(), &long, &Bounds::new(limits(), cancel), &long_storage,)
                 .unwrap_err(),

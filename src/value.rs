@@ -750,7 +750,7 @@ impl Clone for OptionType {
 }
 
 impl ValueType {
-    /// Construct a collection type with its shared descriptor storage.
+    /// Construct a collection type under caller bounds.
     pub fn collection(
         collection_type: CollectionType,
         bounds: &Bounds,
@@ -759,46 +759,43 @@ impl ValueType {
         crate::value_traversal::bounded(bounds, storage, |context| {
             crate::operation_result::split((|| {
                 let measure = collection_type.element().graph_measure(context)?;
-                Ok(context
-                    .boxed(collection_type.with_measure(measure))
+                Ok(crate::StorageBox::try_unowned(collection_type.with_measure(measure))
                     .map(Self::Collection)?)
             })())
         })
     }
 
-    /// Construct a bounded quantity descriptor with its shared storage.
+    /// Construct a bounded quantity descriptor under caller bounds.
     pub fn bounded_quantity(
         bounded: BoundedQuantityType,
         bounds: &Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, Stop> {
-        crate::value_traversal::bounded(bounds, storage, |context| {
+        crate::value_traversal::bounded(bounds, storage, |_| {
             crate::operation_result::split(
-                context
-                    .boxed(bounded)
+                crate::StorageBox::try_unowned(bounded)
                     .map(Self::BoundedQuantity)
                     .map_err(Into::into),
             )
         })
     }
 
-    /// Construct a carried quantity descriptor with its shared storage.
+    /// Construct a carried quantity descriptor under caller bounds.
     pub fn carried_quantity(
         carried: CarriedQuantityType,
         bounds: &Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, Stop> {
-        crate::value_traversal::bounded(bounds, storage, |context| {
+        crate::value_traversal::bounded(bounds, storage, |_| {
             crate::operation_result::split(
-                context
-                    .boxed(carried)
+                crate::StorageBox::try_unowned(carried)
                     .map(Self::CarriedQuantity)
                     .map_err(Into::into),
             )
         })
     }
 
-    /// Construct a map descriptor with its shared storage.
+    /// Construct a map descriptor under caller bounds.
     pub fn map(
         map_type: MapType,
         bounds: &Bounds,
@@ -807,14 +804,13 @@ impl ValueType {
         crate::value_traversal::bounded(bounds, storage, |context| {
             crate::operation_result::split((|| {
                 let measure = map_type.link_measure(context)?;
-                Ok(context
-                    .boxed(map_type.with_measure(measure))
+                Ok(crate::StorageBox::try_unowned(map_type.with_measure(measure))
                     .map(Self::Map)?)
             })())
         })
     }
 
-    /// Construct an option descriptor with its shared storage.
+    /// Construct an option descriptor under caller bounds.
     pub fn option(
         payload: Self,
         bounds: &Bounds,
@@ -827,7 +823,7 @@ impl ValueType {
                     payload,
                     measure: Some(measure),
                 };
-                Ok(context.boxed(link).map(Self::Option)?)
+                Ok(crate::StorageBox::try_unowned(link).map(Self::Option)?)
             })())
         })
     }
@@ -908,8 +904,10 @@ impl ValueType {
         }
         let mut tasks = crate::value_traversal::Worklist::new();
         traversal.push_pending(&mut tasks, Task::Value(self, value))?;
+        let mut visited = 0_usize;
         while !tasks.is_empty() {
-            traversal.poll()?;
+            traversal.checkpoint(visited)?;
+            visited = visited.saturating_add(1);
             match tasks.pop() {
                 Some(Task::Value(declared, value)) => {
                     if let (Self::Map(declared), Value::Map(map)) = (declared, value) {
@@ -968,7 +966,6 @@ impl ValueType {
         value: &Value,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        traversal.poll()?;
         Ok(match (self, value) {
             (Self::Boolean, Value::Boolean(_)) | (Self::Integer, Value::Integer(_)) => true,
             (Self::Int(interval), Value::Integer(integer)) => {
@@ -995,7 +992,7 @@ impl ValueType {
             (Self::Enum(shape), Value::Enum(member)) => {
                 let mut rank = None;
                 for (at, variant) in shape.variants().enumerate() {
-                    traversal.poll()?;
+                    traversal.checkpoint(at)?;
                     if variant.equal_with_traversal(member.variant(), traversal)? {
                         rank = Some(
                             u32::try_from(at)
@@ -1027,8 +1024,8 @@ impl ValueType {
                     true
                 } else {
                     let mut valid = true;
-                    for element in collection.elements() {
-                        traversal.poll()?;
+                    for (index, element) in collection.elements().iter().enumerate() {
+                        traversal.checkpoint(index)?;
                         if matches!(element, Value::UnavailableSequenceOccurrence) {
                             valid = false;
                             break;
@@ -1637,29 +1634,17 @@ pub(crate) fn value_arc_with_traversal<T: FramedValue, E>(
     })?;
     // This newly created metadata frame owns no input payload. Moving the node
     // and its existing fields into the shared block does not initialize them again.
-    let frame_lease = traversal.workspace(
-        1,
-        core::mem::size_of::<crate::drop_queue::DropFrame<ValueChildren>>(),
-    )?;
     let frame_bytes = core::mem::size_of::<crate::drop_queue::DropFrame<ValueChildren>>();
     traversal.block(frame_bytes)?;
     let frame = trybox::or_drop(crate::drop_queue::DropFrame {
         pending: ValueChildren::Empty,
         next: None,
-        storage: frame_lease,
+        storage: None,
     })
     .map_err(|_| crate::IdentityCopyError::Allocation {
         requested: frame_bytes,
     })?;
     *value.frame() = Some(frame);
-    let arc_lease = traversal.workspace(1, layout.size())?;
-    if let Some(arc_lease) = arc_lease {
-        let frame_storage = &mut value.frame().as_mut().expect("frame allocated").storage;
-        match frame_storage {
-            Some(lease) => lease.merge(arc_lease).expect("same storage owner"),
-            None => *frame_storage = Some(arc_lease),
-        }
-    }
     traversal.block(layout.size())?;
     ValueArc::try_new(value).map_err(|_| crate::IdentityCopyError::Allocation {
         requested: layout.size(),

@@ -490,7 +490,11 @@ impl TextPayload {
                     .ok_or(crate::OperationError::Capacity {
                         requested: usize::MAX,
                     })?;
-                let lease = context.workspace(size, 1)?;
+                let lease = if size > 256 {
+                    context.workspace(size, 1)?
+                } else {
+                    None
+                };
                 let text = crate::identity_copy::copy_text_controlled(
                     text,
                     context,
@@ -508,7 +512,12 @@ impl TextPayload {
                 } else {
                     TextProvenance::Runtime
                 };
-                Ok(context.boxed_with_storage(Self { text, provenance }, lease)?)
+                let payload = Self { text, provenance };
+                if size > 256 {
+                    Ok(context.boxed_with_storage(payload, lease)?)
+                } else {
+                    Ok(crate::StorageBox::try_unowned(payload)?)
+                }
             })())
         })
     }
@@ -738,9 +747,12 @@ fn construct_text_with_traversal<E>(
     bounds: &Bounds,
     traversal: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<Text, crate::operation_result::Failure<E>> {
-    bounds.poll()?;
     bounds.check(LimitKind::TextInputBytes, length_amount(text.len()))?;
-    let mut payload_lease = traversal.workspace(text.len(), 1)?;
+    let mut payload_lease = if text.len() > 256 {
+        traversal.workspace(text.len(), 1)?
+    } else {
+        None
+    };
     let payload = TextPayload {
         text: crate::identity_copy::copy_text_controlled(
             text,
@@ -807,7 +819,6 @@ fn compare_text_with_traversal<E>(
         }));
     }
     crate::operation_result::finish((|| {
-        traversal.poll()?;
         compare(
             operator,
             profile,
@@ -832,9 +843,10 @@ fn admit<E>(
         bounds,
         traversal,
     )?;
-    traversal.grow_workspace(&mut lease, payload.retained_bytes())?;
+    if payload.retained_bytes() > 256 {
+        traversal.grow_workspace(&mut lease, payload.retained_bytes())?;
+    }
     let payload = payload.copy_with_traversal(traversal)?;
-    bounds.poll()?;
     Ok(Text {
         text_type: *text_type,
         payload,
@@ -853,7 +865,6 @@ fn compare<E>(
     let ([left, right], _lease) =
         prepare_with_traversal(profile, payloads, None, bounds, traversal)?;
     let ordering = profile.order_with_traversal(&left, &right, traversal)?;
-    traversal.poll()?;
     Ok(operator.holds(ordering))
 }
 
@@ -984,7 +995,7 @@ fn prepare_selected_with_traversal<const N: usize, E>(
                         requested: usize::MAX,
                     })?;
         }
-        if matches!(preparation, TextPreparation::BorrowNonnormal) {
+        if bytes > 256 && matches!(preparation, TextPreparation::BorrowNonnormal) {
             traversal.grow_workspace(&mut lease, bytes)?;
         }
         traversal.block(bytes)?;
@@ -1212,6 +1223,111 @@ mod tests {
         let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
         let copy = payload.checked_copy(&bounds, &storage).unwrap();
         assert_eq!(copy.as_str(), "short");
+        assert_eq!(storage.live(), 0);
+    }
+
+    #[test]
+    #[trace("FR-417-AC-5", "FR-418-AC-13")]
+    fn small_text_construction_uses_no_workspace_or_entry_poll() {
+        let cancel = crate::Cancel::new();
+        cancel.cancel(crate::CancelCause::Requested);
+        let bounds = Bounds::new(
+            ValueLimits {
+                integer_bits: 128,
+                decimal_digits: 128,
+                scale_expansion: 128,
+                text_input_bytes: 8,
+                text_scalars: 8,
+                normalized_scalars: 8,
+                unit_edges: 8,
+                value_occurrences: 8,
+            },
+            cancel,
+        );
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        let text_type = TextType::new(1, 1, TextProfile::UnicodeScalars).unwrap();
+        let value = text_from_str("x", &text_type, &bounds, &storage)
+            .completed()
+            .expect("small text construction needs no workspace");
+        assert_eq!(value.retained(), "x");
+        let source = TextPayload::construct("x", Some("\\u0078"), &bounds, &storage)
+            .expect("small source payload construction needs no workspace");
+        assert_eq!(source.as_str(), "x");
+        assert_eq!(storage.live(), 0);
+    }
+
+    #[test]
+    fn small_normalized_text_uses_no_workspace_for_any_profile() {
+        let cases = [
+            (TextProfile::Nfc, "é", "é"),
+            (TextProfile::Nfd, "é", "e\u{301}"),
+            (TextProfile::Nfkc, "ﬁ", "fi"),
+            (TextProfile::Nfkd, "ﬁ", "fi"),
+        ];
+        for (profile, input, expected) in cases {
+            let cancel = crate::Cancel::new();
+            cancel.cancel(crate::CancelCause::Requested);
+            let bounds = Bounds::new(
+                ValueLimits {
+                    integer_bits: 128,
+                    decimal_digits: 128,
+                    scale_expansion: 128,
+                    text_input_bytes: 8,
+                    text_scalars: 8,
+                    normalized_scalars: 8,
+                    unit_edges: 8,
+                    value_occurrences: 8,
+                },
+                cancel,
+            );
+            let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+            let text_type = TextType::new(1, 8, profile).unwrap();
+            let value = text_from_str(input, &text_type, &bounds, &storage)
+                .completed()
+                .unwrap_or_else(|| panic!("small {profile:?} normalization should complete"));
+            assert_eq!(value.retained(), expected, "{profile:?}");
+            assert_eq!(storage.live(), 0, "{profile:?}");
+        }
+    }
+
+    #[test]
+    fn small_normalized_text_keeps_normalized_scalar_bounds_without_workspace() {
+        let bounds = Bounds::new(
+            ValueLimits {
+                integer_bits: 128,
+                decimal_digits: 128,
+                scale_expansion: 128,
+                text_input_bytes: 8,
+                text_scalars: 8,
+                normalized_scalars: 1,
+                unit_edges: 8,
+                value_occurrences: 8,
+            },
+            crate::Cancel::new(),
+        );
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        let text_type = TextType::new(1, 8, TextProfile::Nfd).unwrap();
+        assert!(matches!(
+            text_from_str("é", &text_type, &bounds, &storage),
+            Outcome::Stopped(crate::Stop::ValueLimit {
+                limit: LimitKind::NormalizedScalars,
+                bound: 1,
+                needed: crate::Needed::Exact(2),
+            })
+        ));
+        assert_eq!(storage.live(), 0);
+    }
+
+    #[test]
+    #[trace("FR-417-AC-5", "FR-418-AC-13")]
+    fn large_text_payload_construction_keeps_workspace_admission() {
+        let bounds = generous_meter();
+        let text = "x".repeat(300);
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        assert!(matches!(
+            TextPayload::construct(&text, None, &bounds, &storage),
+            Err(Stop::Physical(crate::PhysicalStop::WorkspaceLimit { .. }))
+        ));
         assert_eq!(storage.live(), 0);
     }
 

@@ -110,13 +110,17 @@ pub(crate) fn retain_identity_text<E>(
     bounds: &crate::Bounds,
     context: &mut crate::value_traversal::Traversal<'_, E>,
 ) -> Result<crate::StorageBox<String>, crate::operation_result::Failure<E>> {
-    bounds.poll()?;
     bounds.check(
         crate::LimitKind::TextInputBytes,
         crate::length_amount(text.len()),
     )?;
-    let lease = context.workspace(text.capacity(), 1)?;
-    Ok(context.boxed_with_storage(text, lease)?)
+    if text.capacity() <= 256 {
+        context.block(text.capacity())?;
+        Ok(crate::StorageBox::try_unowned(text)?)
+    } else {
+        let lease = context.workspace(text.capacity(), 1)?;
+        Ok(context.boxed_with_storage(text, lease)?)
+    }
 }
 
 #[cfg(feature = "json-object")]
@@ -619,11 +623,17 @@ impl UniverseId {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
     pub(crate) fn copy_with_traversal<E>(
         &self,
-        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+        _traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        traversal.poll()?;
         let root = self.root_type().clone();
-        traversal.boxed(root).map(Self)
+        crate::StorageBox::try_unowned(root)
+            .map(Self)
+            .map_err(|stop| match stop {
+                crate::Stop::Physical(cause) => crate::IdentityCopyError::Storage(cause),
+                crate::Stop::Cancelled { .. }
+                | crate::Stop::ValueLimit { .. }
+                | crate::Stop::Semantic(_) => unreachable!("unowned identity allocation is physical"),
+            })
     }
 
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-6")]
@@ -963,9 +973,8 @@ impl VariantId {
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6")]
     pub(crate) fn copy_with_traversal<E>(
         &self,
-        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+        _traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        traversal.poll()?;
         Ok(self.clone())
     }
 
@@ -1111,7 +1120,6 @@ impl MemberOwner {
         other: &Self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        traversal.poll()?;
         match (self, other) {
             (Self::Node(left), Self::Node(right)) => left
                 .compare_with_traversal(right, traversal)
@@ -1152,9 +1160,8 @@ impl MemberOwner {
     #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-6")]
     fn copy_with_traversal<E>(
         &self,
-        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+        _traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        traversal.poll()?;
         Ok(match self {
             Self::Node(node) => Self::Node(node.clone()),
             Self::Effective(identity) => Self::Effective(identity.clone()),
@@ -1309,9 +1316,8 @@ impl ObjectId {
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-6")]
     pub(crate) fn copy_with_traversal<E>(
         &self,
-        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+        _traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        traversal.poll()?;
         Ok(Self(self.0.clone()))
     }
 

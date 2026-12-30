@@ -202,10 +202,13 @@ impl Rational {
         }
     }
 
-    pub(crate) fn copy_parts(&self, cancel: Option<&Cancel>) -> Result<Self, IntegerError> {
+    pub(crate) fn copy_with_traversal<E>(
+        &self,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+    ) -> Result<Self, crate::OperationError<E>> {
         Ok(Self {
-            numerator: self.numerator.copy_value_limbs(cancel)?,
-            denominator: self.denominator.copy_value_limbs(cancel)?,
+            numerator: traversal.copy_integer(&self.numerator)?,
+            denominator: traversal.copy_integer(&self.denominator)?,
         })
     }
 
@@ -1059,7 +1062,12 @@ mod tests {
         );
         let storage = StorageBudget::new(StorageClass::Workspace, 0);
         let half = Rational::new(Integer::one(), Integer::from(2_u64)).unwrap();
-        assert_eq!(half.checked_copy(&bounds, &storage).unwrap(), half);
+        let limb_blocks_before = crate::integer::limbs::limb_block_calls();
+        let copied = half.checked_copy(&bounds, &storage).unwrap();
+        assert_eq!(copied, half);
+        assert_eq!(copied.numerator().native(), Some(1));
+        assert_eq!(copied.denominator().native(), Some(2));
+        assert_eq!(crate::integer::limbs::limb_block_calls(), limb_blocks_before);
         assert_eq!(storage.live(), 0);
     }
 

@@ -489,7 +489,7 @@ impl<'a, E> Traversal<'a, E> {
         &mut self,
         value: &crate::Rational,
     ) -> Result<crate::Rational, OperationError<E>> {
-        integer_operation(value.copy_parts(self.cancel()))
+        value.copy_with_traversal(self)
     }
 
     #[implements("FR-418-AC-2", "FR-418-AC-4", "FR-418-AC-9")]

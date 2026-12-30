@@ -926,6 +926,33 @@ mod tests {
         assert_eq!(plan_equality(&left, &right, &bounds, &storage), Ok(true));
         assert_eq!(storage.live(), 0);
     }
+
+    #[test]
+    #[trace("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
+    fn small_integer_key_map_equality_has_no_entry_or_leaf_poll() {
+        let map_type = MapType::new(ValueType::Integer, ValueType::Boolean, None).unwrap();
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
+        let build = || {
+            from_admitted_map(
+                map_type.clone(),
+                alloc::vec![(Value::Integer(Integer::from(7_i64)), Value::Boolean(true))],
+                &Bounds::new(generous_limits(), crate::Cancel::new()),
+                &storage,
+            )
+            .expect("valid integer-key map")
+        };
+        let left = build();
+        let right = build();
+        let cancel = crate::Cancel::new();
+        cancel.cancel(crate::CancelCause::Requested);
+        let bounds = Bounds::new(generous_limits(), cancel);
+        let no_workspace = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        assert_eq!(
+            planned_equality(&left, &right, &bounds, &no_workspace),
+            Outcome::Completed(true)
+        );
+        assert_eq!(no_workspace.live(), 0);
+    }
     use crate::collection::{
         form, from_admitted, from_admitted_map, CardinalityBound, CollectionKind, CollectionType,
         MapType,

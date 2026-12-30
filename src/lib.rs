@@ -283,7 +283,7 @@ pub use rational::{
     NonPositiveDenominatorBound, Rational, RationalDomain, RationalError, ZeroDenominator,
 };
 pub use reference::ObjectReference;
-pub(crate) use reservation::{Reservation, ReservationDenied};
+pub(crate) use reservation::ReservationDenied;
 pub use stop_record::{
     limit_setting, CallFrame, InvalidLimit, NotAStop, RoutePosition, StopCause, StopClass,
     StopNeeded, StopRecord, StopUnit, DEADLINE_SETTING, LIVE_FRAMES_SETTING,
