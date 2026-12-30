@@ -241,13 +241,11 @@ impl EffectiveId {
             crate::operation_result::split((|| {
                 bounds.poll()?;
                 bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
-                let lease = context.workspace(
-                    self.chain.len(),
-                    core::mem::size_of::<OriginalDeclarationKey>(),
-                )?;
                 let mut chain = context.vector(crate::ValueRetention::Kept, self.chain.len())?;
-                for part in self.chain.iter() {
-                    bounds.poll()?;
+                for (index, part) in self.chain.iter().enumerate() {
+                    if index != 0 && index % 256 == 0 {
+                        bounds.poll()?;
+                    }
                     chain.push(OriginalDeclarationKey {
                         package: checked_copy_identity_text(&part.package, bounds, context)?,
                         node: checked_copy_identity_text(&part.node, bounds, context)?,
@@ -255,7 +253,7 @@ impl EffectiveId {
                 }
                 let retained_bytes = effective_chain_bytes(&chain);
                 Ok(Self {
-                    chain: context.boxed_with_storage(chain, lease)?,
+                    chain: crate::StorageBox::try_unowned(chain)?,
                     retained_bytes,
                 })
             })())
@@ -298,7 +296,6 @@ fn checked_copy_identity_text<E>(
         crate::LimitKind::TextInputBytes,
         crate::length_amount(text.len()),
     )?;
-    let lease = context.workspace(text.len(), 1)?;
     let mut copy = String::new();
     if !text.is_empty() {
         context.block(text.len())?;
@@ -306,12 +303,14 @@ fn checked_copy_identity_text<E>(
             .map_err(|_| crate::IdentityCopyError::Allocation {
                 requested: text.len(),
             })?;
-        for scalar in text.chars() {
-            bounds.poll()?;
+        for (index, scalar) in text.chars().enumerate() {
+            if index != 0 && index % 256 == 0 {
+                bounds.poll()?;
+            }
             copy.push(scalar);
         }
     }
-    Ok(context.boxed_with_storage(copy, lease)?)
+    Ok(crate::StorageBox::try_unowned(copy)?)
 }
 
 struct DebugId<'a>(&'a EffectiveId);
@@ -1654,7 +1653,8 @@ mod tests {
     }
 
     #[test]
-    fn checked_effective_copy_reports_public_storage_refusal() {
+    #[trace("FR-391-AC-4", "TC-940")]
+    fn checked_effective_copy_succeeds_without_small_storage_lease() {
         let id = EffectiveId::new(None, OriginalDeclarationKey::new("package", "node"));
         let bounds = crate::Bounds::new(
             crate::ValueLimits {
@@ -1670,10 +1670,28 @@ mod tests {
             crate::Cancel::new(),
         );
         let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
-        assert!(matches!(
-            id.checked_copy(&bounds, &storage),
-            Err(crate::Stop::Physical(crate::PhysicalStop::WorkspaceLimit { .. }))
-        ));
+        assert_eq!(id.checked_copy(&bounds, &storage).unwrap(), id);
+    }
+
+    #[test]
+    #[trace("FR-391-AC-4", "TC-940")]
+    fn effective_copy_projects_allocation_and_capacity_publicly() {
+        assert_eq!(
+            crate::operation_result::access_stop::<core::convert::Infallible>(
+                IdentityCopyError::Allocation { requested: 17 }
+            ),
+            Ok(crate::Stop::Physical(crate::PhysicalStop::Allocation {
+                requested_bytes: 17,
+            }))
+        );
+        assert_eq!(
+            crate::operation_result::access_stop::<core::convert::Infallible>(
+                IdentityCopyError::Capacity { requested: 23 }
+            ),
+            Ok(crate::Stop::Physical(crate::PhysicalStop::Capacity {
+                requested: crate::Needed::Exact(23),
+            }))
+        );
     }
 
     /// Trace: FR-391-AC-1, TC-940.
@@ -1684,7 +1702,21 @@ mod tests {
             .stack_size(512 * 1024)
             .spawn(|| {
                 let root = EffectiveId::new(None, OriginalDeclarationKey::new("root", "start"));
-                assert_eq!(root.try_clone().unwrap(), root);
+                let bounds = crate::Bounds::new(
+                    crate::ValueLimits {
+                        integer_bits: u64::MAX,
+                        decimal_digits: u64::MAX,
+                        scale_expansion: u64::MAX,
+                        text_input_bytes: u64::MAX,
+                        text_scalars: u64::MAX,
+                        normalized_scalars: u64::MAX,
+                        unit_edges: u64::MAX,
+                        value_occurrences: u64::MAX,
+                    },
+                    crate::Cancel::new(),
+                );
+                let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30);
+                assert_eq!(root.checked_copy(&bounds, &storage).unwrap(), root);
                 let mut id = root;
                 for depth in 0..10_000 {
                     id = EffectiveId::new(
@@ -1692,7 +1724,7 @@ mod tests {
                         OriginalDeclarationKey::new("member", alloc::format!("node{depth}")),
                     );
                 }
-                let copy = id.try_clone().unwrap();
+                let copy = id.checked_copy(&bounds, &storage).unwrap();
                 assert_eq!(copy, id);
                 assert_eq!(copy.owner_chain(), id.owner_chain());
                 let hash = |value: &EffectiveId| {
