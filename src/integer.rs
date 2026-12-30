@@ -840,7 +840,11 @@ impl Ord for Integer {
                 .len()
                 .cmp(&right.len())
                 .then_with(|| left.iter().rev().cmp(right.iter().rev()));
-            if negative { order.reverse() } else { order }
+            if negative {
+                order.reverse()
+            } else {
+                order
+            }
         }
     }
 }
@@ -1152,6 +1156,44 @@ impl Integer {
     /// copying their limb storage.
     pub fn to_i128(&self) -> Option<i128> {
         self.native()
+    }
+
+    /// Return the exact non-negative difference from `lower` when it fits in
+    /// `u64`, without allocating or materializing a `BigInt` image.
+    ///
+    /// Values with opposite signs can only be represented here when both fit
+    /// in the inline representation, which is handled by the checked native
+    /// subtraction fast path.
+    #[implements("FR-418-AC-37")]
+    pub fn difference_u64(&self, lower: &Integer) -> Option<u64> {
+        if let (Some(upper), Some(lower)) = (self.to_i128(), lower.to_i128()) {
+            return u64::try_from(upper.checked_sub(lower)?).ok();
+        }
+        if self < lower || self.is_negative() != lower.is_negative() {
+            return None;
+        }
+
+        let (minuend, subtrahend) = if self.is_negative() {
+            (lower.magnitude(), self.magnitude())
+        } else {
+            (self.magnitude(), lower.magnitude())
+        };
+        let (minuend, subtrahend) = (minuend.as_slice(), subtrahend.as_slice());
+        let mut result = 0_u64;
+        let mut borrow = false;
+        for index in 0..minuend.len().max(subtrahend.len()) {
+            let left = minuend.get(index).copied().unwrap_or(0);
+            let right = subtrahend.get(index).copied().unwrap_or(0);
+            let (difference, first_borrow) = left.overflowing_sub(right);
+            let (difference, second_borrow) = difference.overflowing_sub(u32::from(borrow));
+            borrow = first_borrow || second_borrow;
+            if index < 2 {
+                result |= u64::from(difference) << (index * 32);
+            } else if difference != 0 {
+                return None;
+            }
+        }
+        (!borrow).then_some(result)
     }
 
     /// The integer zero.
@@ -2039,6 +2081,40 @@ mod tests {
         assert_eq!(large.to_i128(), None);
     }
 
+    #[test]
+    #[trace("FR-418-AC-37")]
+    fn checked_u64_difference_is_allocation_free_and_sign_correct() {
+        assert_eq!(
+            Integer::from(9_i64).difference_u64(&Integer::from(4_i64)),
+            Some(5)
+        );
+        assert_eq!(
+            Integer::from(4_i64).difference_u64(&Integer::from(9_i64)),
+            None
+        );
+        assert_eq!(
+            Integer::from(0_i64).difference_u64(&Integer::from(-1_i64)),
+            Some(1)
+        );
+        assert_eq!(
+            Integer::from(-1_i64).difference_u64(&Integer::from(0_i64)),
+            None
+        );
+
+        let high: Integer = "340282366920938463463374607431768211466".parse().unwrap();
+        let low: Integer = "340282366920938463463374607431768211456".parse().unwrap();
+        assert_eq!(high.difference_u64(&low), Some(10));
+        assert_eq!(low.difference_u64(&high), None);
+
+        let negative_high: Integer = "-340282366920938463463374607431768211456".parse().unwrap();
+        let negative_low: Integer = "-340282366920938463463374607431768211466".parse().unwrap();
+        assert_eq!(negative_high.difference_u64(&negative_low), Some(10));
+        assert_eq!(negative_low.difference_u64(&negative_high), None);
+
+        let too_wide: Integer = "18446744073709551616".parse().unwrap();
+        assert_eq!(too_wide.difference_u64(&Integer::zero()), None);
+    }
+
     fn assert_small128(value: &Integer) {
         assert!(matches!(&value.0, IntegerRepr::Small128 { .. }));
     }
@@ -2534,11 +2610,9 @@ mod tests {
                 CANDIDATES
             );
             let retained_address = observations[0].0;
-            assert!(
-                observations
-                    .iter()
-                    .all(|(address, _)| *address == retained_address)
-            );
+            assert!(observations
+                .iter()
+                .all(|(address, _)| *address == retained_address));
 
             let workers_with_retained_allocations = observations
                 .iter()

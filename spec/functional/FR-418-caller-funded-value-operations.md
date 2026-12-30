@@ -33,6 +33,7 @@ The kernel SHALL admit size-dependent allocation and traversal from checked oper
 17. `ValueType::try_eq_bounded` SHALL compare two borrowed retained descriptors for exact type identity. It SHALL check applicable limits on both descriptors, including nested links and map keys, under the caller's `Bounds`. It SHALL walk descriptors iteratively, preserving value-size refusals and coarse cancellation during long traversal. Large reusable traversal workspaces SHALL enforce actual capacity at growth. The comparison SHALL retain no descriptor copy and return the original `Stop` on refusal.
 18. Bounded rational sum-of-products verification SHALL compare a supplied canonical rational with the exact sum of the supplied products in input order. It SHALL admit the supplied result, each operand, each reduced product and each reduced running sum. It SHALL observe cancellation during size-dependent arithmetic and long traversals.
 19. A bounded rational product-prefix step SHALL return the canonical value of `prefix + left × right`. It SHALL admit the prefix and factors before any zero shortcut, check the reduced product before addition and check the new prefix before returning it. It SHALL observe cancellation during size-dependent arithmetic.
+20. `Integer::difference_u64(upper, lower)` SHALL return the exact difference when `upper >= lower` and the non-negative result fits in `u64`; otherwise it SHALL return `None`. The operation SHALL not allocate or materialize a `BigInt` image, including when both operands are large integers whose difference fits.
 
 ## Acceptance Criteria
 
@@ -73,6 +74,7 @@ The kernel SHALL admit size-dependent allocation and traversal from checked oper
 | FR-418-AC-34 | Bounded descriptor equality compares independent nested carried and bounded quantity types by their exact units, domains, endpoints and modes. It compares a deep descriptor on a bounded host stack, rejects a numeric endpoint exceeding the current limits in either operand, and preserves cancellation and workspace refusal without retaining temporary bytes. | Test |
 | FR-418-AC-35 | Rational sum-of-products verification accepts an equal supplied result and returns false for an unequal one, including zero, signed and multi-limb terms. An over-limit operand, reduced product or reduced running sum stops verification without publishing a verdict. | Test |
 | FR-418-AC-36 | A product-prefix step agrees exactly with ordered multiplication and addition for signed unequal, zero, repeated and multi-limb contributions. An oversized input, product or sum stops the step without publishing a result. | Test |
+| FR-418-AC-37 | `Integer::difference_u64` returns exact differences for inline and large positive or negative operands, returns `None` for reversed or too-wide differences, and does not materialize or allocate an intermediate integer. | Test |
 
 The former FR-418-AC-3 cumulative work-scope obligation is retired. Criteria 15–22 cover the bounded-execution revision; the existing surviving criterion identifiers retain their semantic and storage meaning.
 
