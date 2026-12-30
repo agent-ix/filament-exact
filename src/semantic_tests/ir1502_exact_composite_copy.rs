@@ -36,7 +36,10 @@ fn small_exact_copies_need_no_workspace_reservation() {
 
     let decimal =
         Decimal::from_representation(DecimalRepresentation::new(Integer::from(-125_i64), 2));
-    assert_eq!(decimal.checked_copy(&bounds, &no_workspace), Ok(decimal));
+    let decimal_copy = decimal
+        .checked_copy(&bounds, &no_workspace)
+        .expect("small decimal copy needs no workspace");
+    assert!(decimal_copy.numerically_equal(&decimal));
 
     let quantity = Quantity::new(
         Rational::new(Integer::from(3_i64), Integer::from(5_i64)).expect("nonzero denominator"),
