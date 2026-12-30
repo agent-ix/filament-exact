@@ -118,7 +118,7 @@ pub(crate) fn retain_identity_text<E>(
         context.block(text.capacity())?;
         Ok(crate::StorageBox::try_unowned(text)?)
     } else {
-        let lease = context.workspace(text.capacity(), 1)?;
+        let lease = context.reserve_owned(text.capacity(), 1)?;
         Ok(context.boxed_with_storage(text, lease)?)
     }
 }
@@ -177,14 +177,14 @@ fn admit_chain_level(
             })?;
         let capacity = chain.capacity().saturating_mul(2).min(total).max(length);
         let mut lease =
-            context.workspace(capacity, core::mem::size_of::<OriginalDeclarationKey>())?;
+            context.reserve_owned(capacity, core::mem::size_of::<OriginalDeclarationKey>())?;
         let owner =
             crate::StorageBox::<Vec<OriginalDeclarationKey>>::allocation_bytes().map_err(|_| {
                 crate::OperationError::Capacity {
                     requested: usize::MAX,
                 }
             })?;
-        context.grow_workspace(&mut lease, owner)?;
+        context.grow_owned(&mut lease, owner)?;
         #[cfg(test)]
         {
             chain_probe::copied(chain.len());
@@ -403,8 +403,8 @@ impl EffectiveId {
                         .ok_or(crate::OperationError::Capacity {
                             requested: usize::MAX,
                         })?;
-                let lease =
-                    context.workspace(length, core::mem::size_of::<OriginalDeclarationKey>())?;
+                let lease = context
+                    .reserve_owned(length, core::mem::size_of::<OriginalDeclarationKey>())?;
                 let mut chain = context.vector(crate::ValueRetention::Kept, length)?;
                 let mut bytes =
                     crate::StorageBox::<Vec<OriginalDeclarationKey>>::allocation_bytes()
@@ -502,7 +502,7 @@ impl EffectiveId {
         crate::value_traversal::bounded(bounds, storage, |context| {
             crate::operation_result::split((|| {
                 let lease = context
-                    .workspace(prefix.len(), core::mem::size_of::<OriginalDeclarationKey>())?;
+                    .reserve_owned(prefix.len(), core::mem::size_of::<OriginalDeclarationKey>())?;
                 let mut chain = context.vector(crate::ValueRetention::Kept, prefix.len())?;
                 let mut bytes =
                     crate::StorageBox::<Vec<OriginalDeclarationKey>>::allocation_bytes()
@@ -829,7 +829,7 @@ impl UnitId {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        Self::retain_compound_terms(terms, None, bounds, storage)
+        Self::retain_compound_terms(terms, bounds, storage)
     }
 
     #[cfg(feature = "json-object")]
@@ -838,13 +838,11 @@ impl UnitId {
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        let (terms, lease) = terms.into_parts();
-        Self::retain_compound_terms(terms, lease, bounds, storage)
+        Self::retain_compound_terms(terms.into_vec(), bounds, storage)
     }
 
     fn retain_compound_terms(
         terms: Vec<(NodeKey, Integer)>,
-        lease: Option<crate::StorageLease>,
         bounds: &crate::Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
@@ -855,11 +853,8 @@ impl UnitId {
                     crate::LimitKind::UnitEdges,
                     crate::length_amount(terms.len()),
                 )?;
-                let lease = match lease {
-                    Some(lease) => Some(lease),
-                    None => context
-                        .workspace(terms.capacity(), core::mem::size_of::<(NodeKey, Integer)>())?,
-                };
+                let lease = context
+                    .reserve_owned(terms.capacity(), core::mem::size_of::<(NodeKey, Integer)>())?;
                 for (_, exponent) in &terms {
                     bounds.poll()?;
                     bounds.check(crate::LimitKind::IntegerBits, exponent.magnitude_bits())?;

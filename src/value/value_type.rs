@@ -45,15 +45,15 @@ impl ValueType {
     }
 
     /// Compare borrowed descriptors for exact type identity under the caller's
-    /// limits, cancellation and temporary storage owner.
+    /// value limits and cancellation.
     #[implements("FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5", "FR-418-AC-34")]
     pub fn try_eq_bounded(
         &self,
         other: &Self,
         bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
+        _storage: &crate::StorageBudget,
     ) -> Result<bool, crate::Stop> {
-        crate::value_traversal::bounded(bounds, storage, |context| {
+        crate::value_traversal::scalar(bounds, |context| {
             crate::operation_result::split((|| {
                 self.admit_descriptor(bounds, context)?;
                 other.admit_descriptor(bounds, context)?;
@@ -609,8 +609,8 @@ mod tests {
     use crate::quantity::{BoundedQuantityType, Quantity, QuantityCarrier};
     use crate::text::TextProfile;
     use crate::{
-        Bounds, Cancel, CancelCause, LimitKind, Needed, PhysicalStop, Rational, Stop,
-        StorageBudget, StorageClass, ValueLimits,
+        Bounds, Cancel, CancelCause, LimitKind, Needed, Rational, Stop, StorageBudget,
+        StorageClass, ValueLimits,
     };
     use alloc::vec::Vec;
     use core::cell::Cell;
@@ -735,7 +735,6 @@ mod tests {
         assert_eq!(inline.try_eq_bounded(&inline, &bounds, &storage), Ok(true));
 
         let definition_bounds = descriptor_limits(129);
-        let definition_storage = StorageBudget::new(StorageClass::Workspace, 4096);
         let coefficient = Integer::parse_canonical(
             "340282366920938463463374607431768211456",
             &definition_bounds,
@@ -764,36 +763,18 @@ mod tests {
         }
         assert_eq!(
             wide_coefficient.try_eq_bounded(&wide_coefficient, &definition_bounds, &storage),
-            Err(Stop::Physical(PhysicalStop::WorkspaceLimit {
-                class: StorageClass::Workspace,
-                bound: 0,
-                requested: Needed::Exact(4),
-            }))
+            Ok(true)
         );
         assert_eq!(storage.live(), 0);
 
-        // Five radix chunks hold 2^128. At the last growth the four old
-        // chunks remain live alongside the new five.
-        let fit = StorageBudget::new(StorageClass::Workspace, 36);
+        let configured = descriptor_limits(3);
+        let mut deep = narrow;
+        for _ in 0..512 {
+            deep = ValueType::option_fixture(deep);
+        }
+        configured.cancel().cancel(CancelCause::Requested);
         assert_eq!(
-            wide_coefficient.try_eq_bounded(&wide_coefficient, &definition_bounds, &fit),
-            Ok(true)
-        );
-        assert_eq!(fit.live(), 0);
-        let short = StorageBudget::new(StorageClass::Workspace, 35);
-        assert_eq!(
-            wide_coefficient.try_eq_bounded(&wide_coefficient, &definition_bounds, &short),
-            Err(Stop::Physical(PhysicalStop::WorkspaceLimit {
-                class: StorageClass::Workspace,
-                bound: 35,
-                requested: Needed::Exact(36),
-            }))
-        );
-        assert_eq!(short.live(), 0);
-
-        bounds.cancel().cancel(CancelCause::Requested);
-        assert_eq!(
-            narrow.try_eq_bounded(&narrow, &bounds, &storage),
+            deep.try_eq_bounded(&deep, &configured, &storage),
             Err(Stop::Cancelled {
                 cause: CancelCause::Requested
             })

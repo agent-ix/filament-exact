@@ -85,7 +85,8 @@ impl<'a> Sort<'a> {
         traversal: &mut Traversal<'_, E>,
     ) -> Result<Self, OperationError<E>> {
         let mut source = Worklist::new();
-        for entry in entries {
+        for (index, entry) in entries.iter().enumerate() {
+            traversal.checkpoint(index)?;
             traversal.push_pending(&mut source, entry)?;
         }
         let output = Worklist::new();
@@ -204,9 +205,9 @@ pub fn compare_keys(
     left: &Value,
     right: &Value,
     bounds: &crate::Bounds,
-    storage: &crate::StorageBudget,
+    _storage: &crate::StorageBudget,
 ) -> Result<Option<Ordering>, crate::Stop> {
-    crate::value_traversal::bounded(bounds, storage, |traversal| {
+    crate::value_traversal::scalar(bounds, |traversal| {
         crate::operation_result::split((|| {
             for value in [left, right] {
                 let count = value.occ_with_traversal(traversal)?;
@@ -217,8 +218,8 @@ pub fn compare_keys(
                         .map_or(crate::Needed::Unrepresentable, crate::Needed::Exact),
                 )?;
             }
-            let (_, _left) = left.retained_bytes_with_traversal(Some(bounds), traversal)?;
-            let (_, _right) = right.retained_bytes_with_traversal(Some(bounds), traversal)?;
+            left.retained_bytes_with_traversal(Some(bounds), traversal)?;
+            right.retained_bytes_with_traversal(Some(bounds), traversal)?;
             Ok(compare_keys_with_relation(
                 left,
                 right,

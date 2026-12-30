@@ -151,18 +151,16 @@ impl<E, const D: usize> Workspace<E> for FixedWorkspace<'_, D> {
     }
 }
 
-struct FundedWorkspace<'a, 'p, E> {
+struct GrowingWorkspace<'a, 'p, E> {
     values: Vec<NormalizedScalar>,
-    lease: Option<crate::StorageLease>,
     traversal: &'a mut Traversal<'p, E>,
     poll_steps: usize,
 }
 
-const UNMETERED_NORMALIZED_SCALARS: usize = 256;
+const NORMALIZATION_POLL_STRIDE: usize = 256;
 
 pub(crate) struct NormalizedScalars {
     values: Vec<NormalizedScalar>,
-    _lease: Option<crate::StorageLease>,
 }
 
 impl core::ops::Deref for NormalizedScalars {
@@ -173,7 +171,7 @@ impl core::ops::Deref for NormalizedScalars {
     }
 }
 
-impl<E> Workspace<E> for FundedWorkspace<'_, '_, E> {
+impl<E> Workspace<E> for GrowingWorkspace<'_, '_, E> {
     fn len(&self) -> usize {
         self.values.len()
     }
@@ -203,45 +201,14 @@ impl<E> Workspace<E> for FundedWorkspace<'_, '_, E> {
     }
 
     fn push(&mut self, scalar: u32, class: u8) -> Result<(), NormalizeFailure<E>> {
-        let required = self.values.len().checked_add(1).ok_or_else(|| {
-            NormalizeFailure::Access(IdentityCopyError::Capacity {
-                requested: usize::MAX,
-            })
-        })?;
-        if required > self.values.capacity() {
-            let capacity = self
-                .values
-                .capacity()
-                .checked_mul(2)
-                .unwrap_or(required)
-                .max(required);
-            let bytes = capacity
-                .checked_mul(core::mem::size_of::<NormalizedScalar>())
-                .ok_or(NormalizeFailure::Access(IdentityCopyError::Capacity {
-                    requested: usize::MAX,
-                }))?;
-            let previous = self.values.capacity() * core::mem::size_of::<NormalizedScalar>();
-            if capacity > UNMETERED_NORMALIZED_SCALARS {
-                let additional = if self.lease.is_some() {
-                    bytes - previous
-                } else {
-                    bytes
-                };
-                self.traversal
-                    .grow_workspace(&mut self.lease, additional)
-                    .map_err(NormalizeFailure::Access)?;
-            }
-            self.traversal
-                .reserve(&mut self.values, capacity)
-                .map_err(NormalizeFailure::Access)?;
-        }
-        self.values.push(NormalizedScalar { scalar, class });
-        Ok(())
+        self.traversal
+            .push(&mut self.values, NormalizedScalar { scalar, class })
+            .map_err(NormalizeFailure::Access)
     }
 
     fn poll(&mut self) -> Result<(), NormalizeFailure<E>> {
         self.poll_steps = self.poll_steps.wrapping_add(1);
-        if self.poll_steps % UNMETERED_NORMALIZED_SCALARS == 0 {
+        if self.poll_steps % NORMALIZATION_POLL_STRIDE == 0 {
             self.traversal.poll().map_err(NormalizeFailure::Access)?;
         }
         Ok(())
@@ -326,7 +293,7 @@ pub(crate) fn normalize_text<const N: usize, const D: usize, const R: usize>(
 }
 
 /// Normalize ordinary Text through the same Exact-owned Unicode decision core
-/// as the fixed proof path, admitting each workspace action to the caller.
+/// as the fixed proof path, using fallible scratch growth.
 #[implements("FR-418-AC-12", "FR-418-AC-13")]
 pub(crate) fn normalize_with_traversal<E>(
     form: NormalizationForm,
@@ -335,9 +302,8 @@ pub(crate) fn normalize_with_traversal<E>(
 ) -> Result<NormalizedScalars, NormalizeFailure<E>> {
     let compatibility = matches!(form, NormalizationForm::Nfkc | NormalizationForm::Nfkd);
     let compose = matches!(form, NormalizationForm::Nfc | NormalizationForm::Nfkc);
-    let mut workspace = FundedWorkspace {
+    let mut workspace = GrowingWorkspace {
         values: Vec::new(),
-        lease: None,
         traversal,
         poll_steps: 0,
     };
@@ -352,7 +318,6 @@ pub(crate) fn normalize_with_traversal<E>(
     )?;
     Ok(NormalizedScalars {
         values: workspace.values,
-        _lease: workspace.lease,
     })
 }
 

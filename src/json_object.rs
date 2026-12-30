@@ -111,7 +111,7 @@ impl JsonObject {
         &self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        let lease = traversal.workspace(self.0.len(), 1)?;
+        let lease = traversal.reserve_owned(self.0.len(), 1)?;
         crate::identity_copy::copy_text_controlled(&self.0, traversal, crate::ValueRetention::Kept)
             .map(|text| Self(text, lease))
     }

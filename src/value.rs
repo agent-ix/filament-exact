@@ -194,7 +194,8 @@ impl UnionValue {
             crate::operation_result::finish((|| {
                 bounds.poll()?;
                 bounds.check(LimitKind::ValueOccurrences, 1)?;
-                let lease = context.workspace(payload.capacity(), core::mem::size_of::<Value>())?;
+                let lease =
+                    context.reserve_owned(payload.capacity(), core::mem::size_of::<Value>())?;
                 let mut occurrences = 1;
                 for value in &payload {
                     preflight_component(value, bounds, context, &mut occurrences)?;
@@ -462,8 +463,8 @@ impl EnumShape {
         crate::value_traversal::bounded(bounds, storage, |context| {
             crate::operation_result::split((|| {
                 bounds.poll()?;
-                let lease =
-                    context.workspace(variants.capacity(), core::mem::size_of::<VariantId>())?;
+                let lease = context
+                    .reserve_owned(variants.capacity(), core::mem::size_of::<VariantId>())?;
                 if variants.len() > u32::MAX as usize {
                     return Err(Stop::Physical(crate::PhysicalStop::Capacity {
                         requested: crate::Needed::from_size(variants.len() as u128),
@@ -861,9 +862,9 @@ impl ValueType {
         &self,
         value: &Value,
         bounds: &Bounds,
-        storage: &crate::StorageBudget,
+        _storage: &crate::StorageBudget,
     ) -> Result<bool, Stop> {
-        crate::value_traversal::bounded(bounds, storage, |context| {
+        crate::value_traversal::scalar(bounds, |context| {
             crate::operation_result::split((|| {
                 let mut occurrences = 0;
                 preflight_component(value, bounds, context, &mut occurrences)?;
@@ -1315,7 +1316,7 @@ impl Value {
         if let Err(stop) = bounds.check(LimitKind::ValueOccurrences, count) {
             return Err(Failure::Semantic(stop));
         }
-        let (_, _payload) = self.retained_bytes_with_traversal(Some(bounds), traversal)?;
+        self.retained_bytes_with_traversal(Some(bounds), traversal)?;
         preserve_access_error(self.copy_with_traversal(traversal))
     }
 
@@ -1388,7 +1389,7 @@ impl Value {
     pub(crate) fn retained_bytes(&self) -> usize {
         crate::value_traversal::permitting(|traversal| {
             match self.retained_bytes_with_traversal(None, traversal) {
-                Ok((bytes, _)) => Ok(bytes),
+                Ok(bytes) => Ok(bytes),
                 Err(crate::operation_result::Failure::Access(error)) => Err(error),
                 Err(crate::operation_result::Failure::Semantic(_)) => {
                     unreachable!("no bounds supplied")
@@ -1401,11 +1402,10 @@ impl Value {
     pub fn checked_retained_bytes(
         &self,
         bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
+        _storage: &crate::StorageBudget,
     ) -> Result<usize, crate::Stop> {
-        crate::value_traversal::bounded(bounds, storage, |traversal| {
+        crate::value_traversal::scalar(bounds, |traversal| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 let count = self.occ_with_traversal(traversal)?;
                 bounds.check_needed(
                     LimitKind::ValueOccurrences,
@@ -1413,9 +1413,7 @@ impl Value {
                         .to_u64()
                         .map_or(crate::Needed::Unrepresentable, crate::Needed::Exact),
                 )?;
-                Ok(self
-                    .retained_bytes_with_traversal(Some(bounds), traversal)?
-                    .0)
+                self.retained_bytes_with_traversal(Some(bounds), traversal)
             })())
         })
     }
@@ -1423,7 +1421,7 @@ impl Value {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Value {
-    /// Admit this value against `bounds` and reserve the bytes it retains.
+    /// Admit this value against `bounds` and report the bytes it retains.
     ///
     /// An aggregate carries its measure from when it was formed, so admitting
     /// it costs one comparison however deep it nests. Its measured size is a
@@ -1432,10 +1430,7 @@ impl Value {
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         final(traversal).has_storage() == old(traversal).has_storage(),
         match result {
-            Ok((bytes, lease)) => {
-                lease.is_none()
-                    && bytes >= crate::verus_kernel_model::element_bytes::<Value>()
-            },
+            Ok(bytes) => bytes >= crate::verus_kernel_model::element_bytes::<Value>(),
             Err(crate::operation_result::Failure::Semantic(stop)) => stop is Cancelled || stop is ValueLimit,
             Err(crate::operation_result::Failure::Access(_)) => true,
         }
@@ -1444,7 +1439,7 @@ impl Value {
         &self,
         bounds: Option<&crate::Bounds>,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
-    ) -> Result<(usize, Option<crate::StorageLease>), crate::operation_result::Failure<E>> {
+    ) -> Result<usize, crate::operation_result::Failure<E>> {
         use crate::operation_result::{preserve_access_error, Failure};
 
         let measure = preserve_access_error(self.measure_with_traversal(traversal))?;
@@ -1460,7 +1455,7 @@ impl Value {
                     requested: usize::MAX,
                 })
             })?;
-        Ok((bytes, None))
+        Ok(bytes)
     }
 }
 
@@ -2522,7 +2517,7 @@ pub fn evaluate_union(
             bounds.poll()?;
             check_union_arity(shape, payload.len())
                 .map_err(|error| Stop::Semantic(crate::SemanticStop::Construction(error)))?;
-            let lease = context.workspace(shape.len(), core::mem::size_of::<Value>())?;
+            let lease = context.reserve_owned(shape.len(), core::mem::size_of::<Value>())?;
             let mut values = context.vector(crate::ValueRetention::Kept, shape.len())?;
             let mut occurrences = 1_u128;
             bounds.check(LimitKind::ValueOccurrences, 1)?;
@@ -2570,7 +2565,7 @@ pub fn evaluate_record(
                     .into());
                 }
             }
-            let lease = context.workspace(shape.len(), core::mem::size_of::<FieldValue>())?;
+            let lease = context.reserve_owned(shape.len(), core::mem::size_of::<FieldValue>())?;
             let mut slots = context.vector(crate::ValueRetention::Kept, shape.len())?;
             let mut occurrences = 1_u128;
             for (index, field) in shape.iter().enumerate() {
@@ -2620,7 +2615,7 @@ pub fn evaluate_tuple(
                 ))
                 .into());
             }
-            let lease = context.workspace(shape.len(), core::mem::size_of::<FieldValue>())?;
+            let lease = context.reserve_owned(shape.len(), core::mem::size_of::<FieldValue>())?;
             let mut slots = context.vector(crate::ValueRetention::Kept, shape.len())?;
             let mut occurrences = 1_u128;
             for (value_type, expression) in shape.iter().zip(positions) {
@@ -2674,7 +2669,7 @@ pub(crate) fn preflight_component<E>(
         LimitKind::ValueOccurrences,
         crate::Needed::from_size(*occurrences),
     )?;
-    let (_, _payload) = value.retained_bytes_with_traversal(Some(bounds), context)?;
+    value.retained_bytes_with_traversal(Some(bounds), context)?;
     Ok(())
 }
 
@@ -3040,7 +3035,7 @@ impl CompositeValue {
                 bounds.poll()?;
                 bounds.check(LimitKind::ValueOccurrences, 1)?;
                 let lease =
-                    context.workspace(slots.capacity(), core::mem::size_of::<FieldValue>())?;
+                    context.reserve_owned(slots.capacity(), core::mem::size_of::<FieldValue>())?;
                 let mut occurrences = 1;
                 for slot in &slots {
                     bounds.poll()?;

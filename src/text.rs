@@ -491,7 +491,7 @@ impl TextPayload {
                         requested: usize::MAX,
                     })?;
                 let lease = if size > 256 {
-                    context.workspace(size, 1)?
+                    context.reserve_owned(size, 1)?
                 } else {
                     None
                 };
@@ -749,7 +749,7 @@ fn construct_text_with_traversal<E>(
 ) -> Result<Text, crate::operation_result::Failure<E>> {
     bounds.check(LimitKind::TextInputBytes, length_amount(text.len()))?;
     let mut payload_lease = if text.len() > 256 {
-        traversal.workspace(text.len(), 1)?
+        traversal.reserve_owned(text.len(), 1)?
     } else {
         None
     };
@@ -844,7 +844,7 @@ fn admit<E>(
         traversal,
     )?;
     if payload.retained_bytes() > 256 {
-        traversal.grow_workspace(&mut lease, payload.retained_bytes())?;
+        traversal.grow_owned(&mut lease, payload.retained_bytes())?;
     }
     let payload = payload.copy_with_traversal(traversal)?;
     Ok(Text {
@@ -996,7 +996,7 @@ fn prepare_selected_with_traversal<const N: usize, E>(
                     })?;
         }
         if bytes > 256 && matches!(preparation, TextPreparation::BorrowNonnormal) {
-            traversal.grow_workspace(&mut lease, bytes)?;
+            traversal.grow_owned(&mut lease, bytes)?;
         }
         traversal.block(bytes)?;
         sequence

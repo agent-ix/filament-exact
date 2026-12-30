@@ -196,7 +196,8 @@ fn small_integer_sets_share_the_bounded_grouping_route() {
         value_occurrences: 2,
         ..limits()
     });
-    let owner = storage();
+    let source_bytes = (raw.len() * core::mem::size_of::<Value>()) as u64;
+    let owner = StorageBudget::new(StorageClass::Builder, source_bytes);
     let result = from_admitted_small_ints(ty(), &raw, &exact, &owner)
         .completed()
         .unwrap();
@@ -446,112 +447,74 @@ fn nested_collection_leaves_precede_schema_authority() {
 }
 
 #[test]
-#[trace("TC-909", "FR-418-AC-22")]
-fn pending_growth_admits_the_old_and_new_blocks_before_allocation() {
+#[trace("TC-909", "FR-418-AC-4", "FR-418-AC-22")]
+fn temporary_worklist_grows_with_zero_storage_and_preserves_allocation_failure() {
     use crate::value_traversal::{Traversal, Worklist};
     use core::convert::Infallible;
-    let width = core::mem::size_of::<u64>() as u64;
-    for bound in [12 * width - 1, 12 * width] {
-        let owner = StorageBudget::new(StorageClass::Pending, bound);
-        let mut context = Traversal::<Infallible>::new();
-        context.storage(&owner);
-        let mut pending = Worklist::new();
-        for value in 0_u64..4 {
-            context.push_pending(&mut pending, value).unwrap();
-        }
-        assert_eq!(owner.live(), 0);
-        let result = context.push_pending(&mut pending, 4);
-        if bound == 12 * width {
-            assert!(result.is_ok());
-            assert_eq!(owner.live(), 8 * width);
-        } else {
-            assert!(
-                matches!(result, Err(crate::OperationError::Storage(PhysicalStop::WorkspaceLimit {
-                class: StorageClass::Pending, requested: Needed::Exact(needed), ..
-            })) if needed == 12 * width)
-            );
-            assert_eq!(owner.live(), 0);
-            assert_eq!(pending.len(), 4);
-        }
-        drop(pending);
-        assert_eq!(owner.live(), 0);
+
+    let owner = StorageBudget::new(StorageClass::Pending, 0);
+    let mut traversal = Traversal::<Infallible>::new();
+    traversal.storage(&owner);
+    let mut pending = Worklist::new();
+    for value in 0_u64..8 {
+        traversal.push_pending(&mut pending, value).unwrap();
     }
+
+    let requested = 16 * core::mem::size_of::<u64>();
+    traversal.native = |_| false;
+    assert!(matches!(
+        traversal.push_pending(&mut pending, 8),
+        Err(crate::OperationError::Allocation { requested: bytes }) if bytes == requested
+    ));
+    assert_eq!(&*pending, &[0, 1, 2, 3, 4, 5, 6, 7]);
+
+    traversal.native = |_| true;
+    for value in 8_u64..40 {
+        traversal.push_pending(&mut pending, value).unwrap();
+    }
+    for value in (0_u64..40).rev() {
+        assert_eq!(pending.pop(), Some(value));
+    }
+    assert_eq!(owner.live(), 0);
 }
 
 #[test]
-#[trace("TC-909", "FR-418-AC-22", "FR-418-AC-5")]
-fn later_pending_growth_keeps_old_lease_and_charges_new_capacity() {
-    use crate::value_traversal::{Traversal, Worklist};
-    use core::convert::Infallible;
-    let width = core::mem::size_of::<u64>() as u64;
-    for bound in [24 * width - 1, 24 * width] {
-        let owner = StorageBudget::new(StorageClass::Pending, bound);
-        let mut context = Traversal::<Infallible>::new();
-        context.storage(&owner);
-        let mut pending = Worklist::new();
-        for value in 0_u64..8 {
-            context.push_pending(&mut pending, value).unwrap();
-        }
-        assert_eq!(owner.live(), 8 * width);
-        let result = context.push_pending(&mut pending, 8);
-        if bound == 24 * width {
-            assert!(result.is_ok());
-            assert_eq!(owner.live(), 16 * width);
-            assert_eq!(pending.len(), 9);
-        } else {
-            assert!(matches!(result, Err(crate::OperationError::Storage(PhysicalStop::WorkspaceLimit {
-                class: StorageClass::Pending, requested: Needed::Exact(needed), ..
-            })) if needed == 24 * width));
-            assert_eq!(owner.live(), 8 * width);
-            assert_eq!(pending.len(), 8);
-        }
-        drop(pending);
-        assert_eq!(owner.live(), 0);
-    }
-}
-
-#[test]
-#[trace("TC-909", "FR-418-AC-22", "FR-418-AC-5")]
-fn one_occurrence_type_graph_admits_exact_live_peak() {
-    use std::sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc,
-    };
+#[trace("TC-909", "FR-418-AC-22", "FR-418-AC-5", "FR-418-AC-34")]
+fn deep_type_graph_and_wide_value_compare_with_zero_storage() {
     let mut payload = ValueType::Integer;
-    for _ in 0..128 {
+    for _ in 0..512 {
         payload = ValueType::option_fixture(payload);
     }
-    let value = crate::OptionValue::none(payload);
     let configured = ValueLimits {
         value_occurrences: 1,
         ..limits()
     };
-    let owner = storage();
-    let peak = Arc::new(AtomicU64::new(0));
-    let observed = peak.clone();
-    let observed_owner = owner.clone();
-    let cancel = Cancel::observing(move || {
-        observed.fetch_max(observed_owner.live(), Ordering::Relaxed);
-    });
-    let bounds = Bounds::new(configured, cancel);
+    let bounds = bounded(configured);
+    let owner = StorageBudget::new(StorageClass::Workspace, 0);
+    assert_eq!(payload.try_eq_bounded(&payload, &bounds, &owner), Ok(true));
+    let value = crate::OptionValue::none(payload);
     assert_eq!(
         planned_equality(&value, &value, &bounds, &owner),
         Outcome::Completed(true)
     );
-    let peak = peak.load(Ordering::Relaxed);
-    assert!(peak > 128 * core::mem::size_of::<ValueType>() as u64);
-    let exact = StorageBudget::new(StorageClass::Workspace, peak);
+    assert_eq!(owner.live(), 0);
+
+    let bounds = bounded(limits());
+    let sequence = crate::form_collection(
+        &CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None),
+        (0_i64..512)
+            .map(|item| Value::Integer(Integer::from(item)))
+            .collect(),
+        &bounds,
+        &storage(),
+    )
+    .completed()
+    .unwrap();
     assert_eq!(
-        planned_equality(&value, &value, &bounded(configured), &exact),
+        planned_equality(&sequence, &sequence, &bounds, &owner),
         Outcome::Completed(true)
     );
-    let over = StorageBudget::new(StorageClass::Workspace, peak - 1);
-    assert!(matches!(
-        planned_equality(&value, &value, &bounded(configured), &over),
-        Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
-    ));
-    assert_eq!(exact.live(), 0);
-    assert_eq!(over.live(), 0);
+    assert_eq!(owner.live(), 0);
 }
 
 #[test]
@@ -1208,10 +1171,10 @@ fn native_text_constructor_matches_general_value_limits() {
 }
 
 #[test]
-#[trace("FR-418-AC-2", "FR-418-AC-15", "FR-418-AC-16", "FR-421-AC-1")]
+#[trace("FR-418-AC-22", "FR-421-AC-1")]
 fn wide_deep_single_occurrence_identity_admission() {
     use std::sync::{
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
         Arc, OnceLock,
     };
     let values = ValueLimits {
@@ -1245,34 +1208,12 @@ fn wide_deep_single_occurrence_identity_admission() {
     };
     let left = make();
     let right = make();
-    let owner = storage();
-    let peak = Arc::new(AtomicU64::new(0));
-    let observed = peak.clone();
-    let measured_owner = owner.clone();
-    let measured = Bounds::new(
-        values,
-        Cancel::observing(move || {
-            observed.fetch_max(measured_owner.live(), Ordering::Relaxed);
-        }),
-    );
+    let owner = StorageBudget::new(StorageClass::Workspace, 0);
     assert_eq!(
-        planned_equality(&left, &right, &measured, &owner),
+        planned_equality(&left, &right, &bounds, &owner),
         Outcome::Completed(true)
     );
-    let maximum = peak.load(Ordering::Relaxed);
-    assert!(maximum > 0);
     assert_eq!(owner.live(), 0);
-    let exact = StorageBudget::new(StorageClass::Workspace, maximum);
-    assert_eq!(
-        planned_equality(&left, &right, &bounds, &exact),
-        Outcome::Completed(true)
-    );
-    let short = StorageBudget::new(StorageClass::Workspace, maximum - 1);
-    assert!(matches!(
-        planned_equality(&left, &right, &bounds, &short),
-        Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
-    ));
-    assert_eq!(short.live(), 0);
     let slot = Arc::new(OnceLock::<Cancel>::new());
     let observed = slot.clone();
     let polls = AtomicUsize::new(0);
