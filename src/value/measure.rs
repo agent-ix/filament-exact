@@ -354,7 +354,7 @@ impl ValueType {
                     measure.add_bytes(retained_capacity_bytes::<crate::identity::VariantId>(
                         shape.variants.capacity(),
                     ));
-                    for (index, variant) in shape.variants().iter().enumerate() {
+                    for (index, variant) in shape.variants().enumerate() {
                         traversal.checkpoint(index)?;
                         measure.add_bytes(variant.retained_bytes());
                     }
