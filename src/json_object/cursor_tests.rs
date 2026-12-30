@@ -25,6 +25,91 @@ fn bounds(value_occurrences: u64) -> Bounds {
 }
 
 #[test]
+#[trace("FR-385-AC-11", "FR-418-AC-23")]
+fn small_json_checked_copy_uses_value_limits_without_polling_or_leasing() {
+    use std::sync::{Arc, OnceLock};
+
+    let construction_bounds = bounds(1);
+    let owner = StorageBudget::new(StorageClass::Builder, 1 << 20);
+    let workspace = StorageBudget::new(StorageClass::Workspace, 0);
+    let cancellation = Arc::new(OnceLock::<Cancel>::new());
+    let observed = Arc::clone(&cancellation);
+    let cancel = Cancel::observing(move || {
+        observed.get().unwrap().cancel(CancelCause::Requested);
+    });
+    cancellation.set(cancel.clone()).unwrap();
+
+    for source in ["{}", "[]", r#"{"n":1}"#] {
+        let object = JsonObject::from_json_text(source, &construction_bounds, &owner).unwrap();
+        let bytes = source.len() as u64;
+        let exact = ValueLimits {
+            text_input_bytes: bytes,
+            value_occurrences: 1,
+            ..*construction_bounds.limits()
+        };
+        let copied = object
+            .checked_copy(&Bounds::new(exact, cancel.clone()), &workspace)
+            .unwrap();
+        assert_eq!(copied.canonical_text(), source);
+        drop(object);
+        assert_eq!(owner.live(), 0);
+        assert_eq!(workspace.live(), 0);
+
+        for (limit, shorter, needed) in [
+            (
+                LimitKind::TextInputBytes,
+                ValueLimits {
+                    text_input_bytes: bytes - 1,
+                    ..exact
+                },
+                bytes,
+            ),
+            (
+                LimitKind::ValueOccurrences,
+                ValueLimits {
+                    value_occurrences: 0,
+                    ..exact
+                },
+                1,
+            ),
+        ] {
+            assert_eq!(
+                copied.checked_copy(&Bounds::new(shorter, cancel.clone()), &workspace),
+                Err(Stop::ValueLimit {
+                    limit,
+                    bound: needed - 1,
+                    needed: Needed::Exact(needed),
+                })
+            );
+        }
+    }
+    assert_eq!(cancel.cause(), None);
+}
+
+#[test]
+#[trace("FR-385-AC-11", "FR-418-AC-4")]
+fn json_copy_reports_allocation_failure_with_zero_workspace() {
+    let bounds = bounds(1);
+    let owner = StorageBudget::new(StorageClass::Builder, 1 << 20);
+    let object = JsonObject::from_json_text("{}", &bounds, &owner).unwrap();
+    let workspace = StorageBudget::new(StorageClass::Workspace, 0);
+
+    let result: Result<JsonObject, Stop> =
+        crate::value_traversal::bounded(&bounds, &workspace, |traversal| {
+            traversal.native = |_| false;
+            object.copy_with_traversal(traversal)
+        });
+    assert_eq!(
+        result,
+        Err(Stop::Physical(crate::PhysicalStop::Allocation {
+            requested_bytes: 2,
+        }))
+    );
+    assert_eq!(workspace.live(), 0);
+    assert_eq!(object.canonical_text(), "{}");
+}
+
+#[test]
 #[trace("FR-385-AC-11")]
 fn canonical_json_cursor_uses_the_retained_property_and_number_order() {
     use JsonEvent::*;

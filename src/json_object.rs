@@ -72,15 +72,15 @@ impl JsonObject {
         Self(output.text, output.lease)
     }
 
-    /// Copy the admitted payload under the caller's live owner and cancellation.
+    /// Copy the admitted payload under the caller's value limits and cancellation.
+    #[implements("FR-385-AC-11", "FR-418-AC-23")]
     pub fn checked_copy(
         &self,
         bounds: &crate::Bounds,
-        storage: &crate::StorageBudget,
+        _storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
-        crate::value_traversal::bounded(bounds, storage, |context| {
+        crate::value_traversal::scalar(bounds, |context| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 bounds.check(
                     crate::LimitKind::TextInputBytes,
                     crate::length_amount(self.canonical_text().len()),
@@ -106,14 +106,13 @@ impl Clone for JsonObject {
     }
 }
 impl JsonObject {
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[implements("FR-385-AC-11", "FR-418-AC-4", "FR-418-AC-9")]
     pub(crate) fn copy_with_traversal<E>(
         &self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        let lease = traversal.reserve_owned(self.0.len(), 1)?;
         crate::identity_copy::copy_text_controlled(&self.0, traversal, crate::ValueRetention::Kept)
-            .map(|text| Self(text, lease))
+            .map(|text| Self(text, None))
     }
 
     /// Parse and canonicalize one JSON value.
