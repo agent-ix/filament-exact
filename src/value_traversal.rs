@@ -24,6 +24,11 @@ pub(crate) enum ValueRetention {
 /// Original caller refusal, impossible capacity, or admitted allocator failure.
 pub(crate) type OperationError<E> = IdentityCopyError<E>;
 
+/// Temporary traversal stacks up to this entry count are fallibly allocated
+/// without taking a per-operation storage lease. Larger workspaces are still
+/// admitted by their actual peak capacity.
+const UNMETERED_TRAVERSAL_ENTRIES: usize = 8;
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Traversal<'a, E> {
     marker: core::marker::PhantomData<E>,
@@ -278,6 +283,16 @@ impl<'a, E> Traversal<'a, E> {
         }
     }
 
+    fn traversal_workspace<T>(
+        &self,
+        entries: usize,
+    ) -> Result<Option<crate::StorageLease>, OperationError<E>> {
+        if entries <= UNMETERED_TRAVERSAL_ENTRIES {
+            return Ok(None);
+        }
+        self.workspace(entries, core::mem::size_of::<T>())
+    }
+
     pub(crate) fn grow_workspace(
         &self,
         lease: &mut Option<crate::StorageLease>,
@@ -355,9 +370,13 @@ impl<'a, E> Traversal<'a, E> {
                     })
                 }
             };
-            let mut lease = match self.workspace(peak_capacity, core::mem::size_of::<T>()) {
-                Ok(lease) => lease,
-                Err(error) => return Err(error),
+            let mut lease = if capacity <= UNMETERED_TRAVERSAL_ENTRIES {
+                None
+            } else {
+                match self.workspace(peak_capacity, core::mem::size_of::<T>()) {
+                    Ok(lease) => lease,
+                    Err(error) => return Err(error),
+                }
             };
             if let Err(error) = self.prepare_push(&mut pending.entries) {
                 return Err(error);
@@ -697,7 +716,7 @@ impl<'a, E> Traversal<'a, E> {
         &mut self,
         count: usize,
     ) -> Result<Worklist<T>, OperationError<E>> {
-        let lease = self.workspace(count, core::mem::size_of::<T>())?;
+        let lease = self.traversal_workspace::<T>(count)?;
         let entries = self.vector(ValueRetention::Temporary, count)?;
         Ok(Worklist { entries, lease })
     }
@@ -711,8 +730,8 @@ impl<'a, E> Traversal<'a, E> {
     where
         F: From<OperationError<E>>,
     {
-        let source_lease = self.workspace(count, core::mem::size_of::<usize>())?;
-        let _output_lease = self.workspace(count, core::mem::size_of::<usize>())?;
+        let source_lease = self.traversal_workspace::<usize>(count)?;
+        let _output_lease = self.traversal_workspace::<usize>(count)?;
         let mut source = self.vector(ValueRetention::Temporary, count)?;
         let mut output = self.vector(ValueRetention::Temporary, count)?;
         for index in 0..count {
@@ -720,6 +739,7 @@ impl<'a, E> Traversal<'a, E> {
             self.push(&mut output, 0)?;
         }
         let mut width = 1_usize;
+        let mut visited = 0_usize;
         while width < count {
             let mut start = 0;
             while start < count {
@@ -727,7 +747,8 @@ impl<'a, E> Traversal<'a, E> {
                 let end = middle.saturating_add(width).min(count);
                 let (mut left, mut right) = (start, middle);
                 for target in &mut output[start..end] {
-                    self.poll()?;
+                    self.checkpoint(visited)?;
+                    visited = visited.saturating_add(1);
                     let take_left = left < middle
                         && (right == end
                             || compare(source[left], source[right], self)? != Ordering::Greater);
