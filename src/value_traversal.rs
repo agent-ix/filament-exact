@@ -547,7 +547,7 @@ impl<'a, E> Traversal<'a, E> {
         &mut self,
         value: &crate::Integer,
     ) -> Result<crate::Integer, OperationError<E>> {
-        if let Some(inline) = value.inline_view() {
+        if let Some(inline) = value.native() {
             return Ok(crate::Integer::small128(inline));
         }
         integer_operation(value.copy_value_limbs(self.cancel()))
