@@ -335,11 +335,17 @@ impl<'a, E> Traversal<'a, E> {
         pending: &mut Worklist<T>,
         value: T,
     ) -> Result<(), OperationError<E>> {
+        self.checkpoint(pending.entries.len())?;
         let (_, growth) = match push_plan::<T>(pending.entries.len(), pending.entries.capacity()) {
             Ok(plan) => plan,
             Err(error) => return Err(retype(error)),
         };
         if let Some(capacity) = growth {
+            if pending.entries.is_empty() && pending.entries.capacity() == 0 {
+                self.reserve(&mut pending.entries, capacity)?;
+                append_worklist_entry(&mut pending.entries, value);
+                return Ok(());
+            }
             // The old allocation remains live during the pollable move.
             let lease = match self.workspace(capacity, core::mem::size_of::<T>()) {
                 Ok(lease) => lease,

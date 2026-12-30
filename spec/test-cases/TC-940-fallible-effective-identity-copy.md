@@ -11,16 +11,16 @@ relationships:
 
 ## Description
 
-Verify [FR-391](../functional/FR-391-fallible-effective-identity-copy.md) through public `Value::checked_copy` and `TextPayload::from_utf8`. Use caller-authored values.
+Verify [FR-391](../functional/FR-391-fallible-effective-identity-copy.md) through `EffectiveId::checked_copy` and the retained no-policy `NodeKey::try_clone` path. Use caller-authored identities.
 
 ## Test Procedure
 
-1. Construct scalar, aggregate and text values; copy them through public `Value::checked_copy`, compare exact values, and verify the source remains unchanged.
-2. Call `TextPayload::from_utf8` with valid UTF-8 and malformed bytes under bounded input. Confirm valid text is preserved and malformed input returns its typed input refusal.
-3. Inject public allocation refusal and verify `Stop::Physical(Allocation { requested_bytes })`, no partial value and unchanged source. Exercise checked count/layout boundary helpers separately without allocating impossible sizes.
+1. Build a root-only identity and a 10,000-link identity; copy with `EffectiveId::checked_copy`, compare chain components, equality, hash and order, then drop source and copy separately.
+2. Exercise native allocation refusal through the crate test hook and verify typed allocation failure, no partial copy and unchanged source. No per-reservation policy callback is used.
+3. Exercise checked count and layout boundary helpers with synthetic sizes and verify capacity failure before allocation. Verify the no-policy `NodeKey::try_clone` retains FR-389-AC-12's private mapping.
 
 ## Expected Results
 
-1. Public checked copies preserve the value and do not mutate the source.
-2. UTF-8 validation preserves exact input causes.
-3. Public allocation refusal uses `Stop::Physical(Allocation { requested_bytes })`; checked sizing distinguishes capacity failure before allocation.
+1. Copies preserve identity semantics and use bounded stack depth.
+2. Native allocation failure returns its exact typed amount and leaves the source unchanged.
+3. Checked sizing distinguishes capacity failure from allocator refusal; no callback accounting is part of the contract.
