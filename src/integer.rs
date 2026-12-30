@@ -497,13 +497,13 @@ impl Integer {
         &self,
         budget: &mut (impl crate::Reservation + ?Sized),
     ) -> Result<Self, crate::IntegerError> {
-        if budget.poll().is_err() {
-            return Err(IntegerError::Denied);
-        }
         match &self.0 {
             IntegerRepr::Small64 { value, .. } => Ok(Self::small64(*value)),
             IntegerRepr::Small128 { value, .. } => Ok(Self::small128(*value)),
             IntegerRepr::LargeDigits { sign, limbs, .. } => {
+                if budget.poll().is_err() {
+                    return Err(IntegerError::Denied);
+                }
                 Self::try_clone_wide_with_budget(*sign, limbs, budget)
             }
         }
