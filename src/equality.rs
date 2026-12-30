@@ -891,7 +891,7 @@ mod tests {
         let right_occ = right.occ_with_traversal(&mut traversal);
         assert!(right_occ.is_ok(), "right occurrence measurement: {right_occ:?}");
         let admitted = admit_operands_with_traversal(&left, &right, &bounds, &mut traversal);
-        assert!(admitted.is_ok(), "operand admission: {admitted:?}");
+        assert!(admitted.is_ok(), "operand admission stopped");
         let planned = plan_pairs_with_traversal(
             &left,
             &right,
@@ -899,7 +899,7 @@ mod tests {
             Some(&bounds),
             &mut traversal,
         );
-        assert!(planned.is_ok(), "pair planning: {planned:?}");
+        assert!(planned.is_ok(), "pair planning stopped");
         assert_eq!(plan_equality(&left, &right, &bounds, &storage), Ok(true));
         let boolean_type = CollectionType::new(CollectionKind::Sequence, ValueType::Boolean, None);
         let left = from_admitted(boolean_type.clone(), alloc::vec![Value::Boolean(true)]);
