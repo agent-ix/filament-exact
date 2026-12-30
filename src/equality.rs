@@ -1727,7 +1727,7 @@ mod tests {
         "FR-421-AC-1"
     )]
     #[test]
-    fn inline_scalar_equality_uses_bounds_without_workspace_or_entry_polls() {
+    fn small_inline_scalar_equality_uses_bounds_without_workspace_or_entry_polls() {
         use crate::{
             Cancel, CancelCause, Decimal, Rational, StorageBudget, StorageClass, Timestamp, Uuid,
         };
