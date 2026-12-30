@@ -2074,7 +2074,14 @@ mod tests {
 
     #[test]
     fn public_i128_conversion_preserves_inline_extremes_and_rejects_large_values() {
-        assert_eq!(Integer::from(i128::MIN).to_i128(), Some(i128::MIN));
+        let min = Integer::from(i128::MIN);
+        let mut min_result = None;
+        let min_allocation = allocation_counter::measure(|| {
+            min_result = min.to_i128();
+        });
+        assert_eq!(min_result, Some(i128::MIN));
+        assert_eq!(min_allocation.count_total, 0);
+        assert_eq!(min_allocation.bytes_total, 0);
         assert_eq!(Integer::from(i128::MAX).to_i128(), Some(i128::MAX));
         assert_eq!(Integer::from(-7_i64).to_i128(), Some(-7));
         let large: Integer = "170141183460469231731687303715884105728".parse().unwrap();
@@ -2082,7 +2089,13 @@ mod tests {
             &large.0,
             IntegerRepr::LargeDigits { cache, .. } if cache.get().is_none()
         ));
-        assert_eq!(large.to_i128(), None);
+        let mut large_result = Some(i128::MIN);
+        let large_allocation = allocation_counter::measure(|| {
+            large_result = large.to_i128();
+        });
+        assert_eq!(large_result, None);
+        assert_eq!(large_allocation.count_total, 0);
+        assert_eq!(large_allocation.bytes_total, 0);
         assert!(matches!(
             &large.0,
             IntegerRepr::LargeDigits { cache, .. } if cache.get().is_none()
