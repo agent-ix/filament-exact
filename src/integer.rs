@@ -613,7 +613,7 @@ impl Integer {
     /// Append this integer's canonical decimal spelling to `output` under the
     /// caller's value bounds. The appended spelling is admitted before the
     /// output buffer is changed.
-    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    #[implements("FR-418-AC-2", "FR-418-AC-9", "FR-418-AC-38")]
     pub fn write_canonical_decimal(
         &self,
         output: &mut Vec<u8>,
@@ -2845,7 +2845,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-418-AC-9")]
+    #[trace("FR-418-AC-9", "FR-418-AC-38")]
     fn canonical_decimal_writer_appends_and_preserves_output_on_refusal() {
         let limits = |text_input_bytes| crate::ValueLimits {
             integer_bits: 128,

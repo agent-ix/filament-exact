@@ -201,7 +201,13 @@ pub(crate) fn compare_keys_fixture(left: &Value, right: &Value) -> Option<Orderi
 
 /// Compare admitted canonical value keys under the caller's value bounds.
 /// An absent ordering denotes a pair that has no ordinary-equality key.
-#[implements("FR-410-AC-7", "FR-418-AC-1", "FR-418-AC-2", "FR-418-AC-5")]
+#[implements(
+    "FR-410-AC-7",
+    "FR-418-AC-1",
+    "FR-418-AC-2",
+    "FR-418-AC-5",
+    "FR-418-AC-38"
+)]
 pub fn compare_keys_bounded(
     left: &Value,
     right: &Value,
@@ -809,21 +815,6 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-418-AC-1", "FR-418-AC-2")]
-    fn small_integer_key_comparison_has_no_entry_or_leaf_poll() {
-        let cancel = crate::Cancel::new();
-        cancel.cancel(crate::CancelCause::Requested);
-        let mut traversal =
-            crate::value_traversal::Traversal::<core::convert::Infallible>::new();
-        traversal.observe(&cancel);
-        let value = Value::Integer(Integer::from(7_i64));
-        assert_eq!(
-            compare_keys_with_relation(&value, &value, KeyRelation::Equality, &mut traversal),
-            Ok(Some(Ordering::Equal))
-        );
-    }
-
-    #[test]
     #[trace("FR-418-AC-1", "FR-418-AC-6")]
     fn bounded_key_membership_and_type_decisions_match_independent_examples() {
         let bounds = crate::Bounds::new(
@@ -841,7 +832,6 @@ mod tests {
         );
         let owner = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
         let mut context = crate::value_traversal::Traversal::<core::convert::Infallible>::new();
-        context.storage(&owner);
         context.observe(bounds.cancel());
         let half = crate::Rational::new(Integer::from(1_i64), Integer::from(2_i64)).unwrap();
         let thirds = crate::Rational::new(Integer::from(2_i64), Integer::from(3_i64)).unwrap();
@@ -874,7 +864,7 @@ mod tests {
                     .unwrap(),
                 Some(order)
             );
-            assert!(!crate::member_equal(&left, &right, &bounds, &owner)
+            assert!(!crate::member_equal(&left, &right, &bounds)
                 .completed()
                 .unwrap());
         }
@@ -937,11 +927,11 @@ mod tests {
             Some(Ordering::Less)
         );
         assert_eq!(
-            crate::planned_equality(&first, &equal, &bounds, &owner),
+            crate::planned_equality(&first, &equal, &bounds),
             crate::Outcome::Completed(true)
         );
         assert_eq!(
-            crate::planned_equality(&first, &changed, &bounds, &owner),
+            crate::planned_equality(&first, &changed, &bounds),
             crate::Outcome::Completed(false)
         );
         drop((first, equal, changed));

@@ -127,9 +127,7 @@ fn declared_wider(shape: Shape, depth: usize) -> Value {
 }
 
 fn charge(value: &Value) -> u64 {
-    let bytes = value
-        .checked_retained_bytes(&bounds(ample()), &storage(u64::MAX))
-        .unwrap();
+    let bytes = value.checked_retained_bytes(&bounds(ample())).unwrap();
     u64::try_from(bytes).unwrap()
 }
 

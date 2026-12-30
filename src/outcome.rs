@@ -38,7 +38,6 @@ use crate::integer::IntegerInterval;
 use crate::quantity::QuantityResultInterval;
 use crate::rational::RationalDomain;
 use crate::text::TextType;
-use alloc::boxed::Box;
 use ix_trace_rs::implements;
 
 #[cfg(verus_keep_ghost)]

@@ -6,14 +6,14 @@
 //! deriving model identities. The caller validates joins to declarations,
 //! model selections and population bindings before constructing values.
 
-use alloc::{boxed::Box, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use core::fmt;
 use ix_trace_rs::implements;
 
 use crate::identity_copy::{
     CopyControl, IdentityCopyError, NativeCopy, array_bytes, copy_text_controlled, retype,
 };
-use crate::identity_render::{Plain, Render, RenderSink};
+use crate::identity_render::{Render, RenderSink};
 use crate::integer::Integer;
 use crate::node::NodeKey;
 

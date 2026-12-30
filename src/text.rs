@@ -33,7 +33,7 @@ use ix_trace_rs::implements;
 
 use unicode_normalization::{Decompositions, Recompositions, UnicodeNormalization};
 
-use crate::bounds::{Bounds, LimitKind, SizeChecks, length_amount};
+use crate::bounds::{Bounds, LimitKind, length_amount};
 use crate::comparison::{ComparisonOperator, IllTyped, IllTypedCause};
 use crate::outcome::{Outcome, Refusal, Stop};
 use crate::reservation::ReservationDenied;
@@ -1378,16 +1378,14 @@ mod tests {
 
     #[test]
     #[trace("FR-417-AC-1")]
-    fn bounded_utf8_payload_preserves_typed_input_without_per_value_storage_charge() {
+    fn bounded_utf8_payload_preserves_typed_input() {
         let meter = generous_meter();
-        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
-        let payload = TextPayload::from_utf8("café".as_bytes(), &meter, &storage).unwrap();
+        let payload = TextPayload::from_utf8("café".as_bytes(), &meter).unwrap();
         assert_eq!(payload.as_str(), "café");
         assert_eq!(payload.provenance(), &TextProvenance::Runtime);
-        assert_eq!(storage.live(), 0);
 
         assert!(matches!(
-            TextPayload::from_utf8(&[0xff], &meter, &storage),
+            TextPayload::from_utf8(&[0xff], &meter),
             Err(TextInputError::InvalidUtf8(_))
         ));
     }

@@ -3493,7 +3493,6 @@ mod tests {
                                 },
                                 crate::Cancel::new()
                             ),
-                            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
                         ),
                         Err(crate::Stop::Semantic(crate::SemanticStop::Refused(
                             Refusal::CheckedInvariant {
@@ -3536,7 +3535,6 @@ mod tests {
                     },
                     crate::Cancel::new(),
                 ),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .expect("same kind");
             assert!(!plan);
@@ -3544,21 +3542,19 @@ mod tests {
             assert!(!crate::equality::planned_equality(
                 &left,
                 &right,
-                &mut meter,
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                &meter
             )
             .completed()
-            .expect("charged comparison"));
+            .expect("bounded comparison"));
         }
         let mut boolean_meter = generous_meter();
         assert!(crate::equality::planned_equality(
             &Value::Boolean(true),
             &Value::Boolean(true),
-            &mut boolean_meter,
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+            &boolean_meter
         )
         .completed()
-        .expect("charged Boolean control"));
+        .expect("Boolean control"));
         for value in [uuid("00000000-0000-0000-0000-000000000000"), timestamp("0")] {
             let plan = crate::equality::plan_equality(
                 &value,
@@ -3576,7 +3572,6 @@ mod tests {
                     },
                     crate::Cancel::new(),
                 ),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
             )
             .expect("same kind");
             assert!(plan);
@@ -3584,11 +3579,10 @@ mod tests {
             assert!(crate::equality::planned_equality(
                 &value,
                 &value,
-                &mut meter,
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                &meter
             )
             .completed()
-            .expect("charged comparison"));
+            .expect("bounded comparison"));
         }
     }
 
@@ -3733,11 +3727,10 @@ mod tests {
             assert!(crate::equality::planned_equality(
                 &value,
                 &value,
-                &mut meter,
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
+                &meter
             )
             .completed()
-            .expect("charged comparison"));
+            .expect("bounded comparison"));
         }
     }
 
@@ -4607,14 +4600,12 @@ mod tests {
                     },
                     crate::Cancel::new()
                 ),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
             )
             .is_ok());
             let outcome = crate::equality::planned_equality(
                 &left,
                 &right,
-                &mut generous_meter(),
-                &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
+                &generous_meter(),
             );
             assert_eq!(outcome.completed(), Some(true));
         });

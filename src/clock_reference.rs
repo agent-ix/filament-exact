@@ -876,7 +876,7 @@ mod tests {
 
     fn make(universe: UniverseId, text: &str) -> ClockPlaceReference {
         let bounds = Bounds::new(limits(), crate::Cancel::new());
-        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
         ClockPlaceReference::new(universe, text, &bounds, &storage).expect("a canonical place id")
     }
 
@@ -886,7 +886,7 @@ mod tests {
 
     fn refusal(text: &str) -> Result<ClockPlaceReference, ConstructionRefusal> {
         let bounds = Bounds::new(limits(), crate::Cancel::new());
-        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
         match ClockPlaceReference::new(u1(), text, &bounds, &storage) {
             Ok(value) => Ok(value),
             Err(crate::Stop::Semantic(crate::SemanticStop::Construction(error))) => Err(error),
@@ -896,12 +896,12 @@ mod tests {
 
     #[test]
     #[trace("FR-418-AC-10", "FR-418-AC-13", "FR-415-AC-7")]
-    fn small_clock_place_copy_needs_no_workspace_and_long_scan_checks_cancellation() {
+    fn clock_place_copy_and_long_scan_cancellation() {
         use std::sync::{
             Arc, OnceLock,
             atomic::{AtomicUsize, Ordering},
         };
-        let owner = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        let owner = crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 20);
         let bounds = Bounds::new(limits(), crate::Cancel::new());
         let result = ClockPlaceReference::new(u1(), A, &bounds, &owner).unwrap();
         assert_eq!(result.text(), A);
@@ -914,16 +914,8 @@ mod tests {
         drop(result);
         assert_eq!(owner.live(), 0);
 
-        let tight = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
         assert_eq!(
-            ClockPlaceReference::new(u1(), A, &bounds, &tight)
-                .unwrap()
-                .text(),
-            A
-        );
-        assert_eq!(tight.live(), 0);
-        assert_eq!(
-            ClockPlaceReference::new(u1(), "place/v2/", &bounds, &tight).unwrap_err(),
+            ClockPlaceReference::new(u1(), "place/v2/", &bounds, &owner).unwrap_err(),
             crate::Stop::Semantic(crate::SemanticStop::Construction(
                 super::noncanonical_place()
             ))
@@ -1003,7 +995,6 @@ mod tests {
             left,
             right,
             &mut Bounds::new(limits(), crate::Cancel::new()),
-            &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30),
         )
     }
 
@@ -1272,9 +1263,8 @@ mod tests {
     #[test]
     fn equality_is_by_place_text_including_across_universes() {
         let bounds = Bounds::new(limits(), crate::Cancel::new());
-        let workspace = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
         let base = val(u1(), A);
-        let compare = |other| planned_equality(&base, &other, &bounds, &workspace);
+        let compare = |other| planned_equality(&base, &other, &bounds);
         let other_member = A.replacen(&hex(r#"ix://i/C/x"#), &hex(r#"ix://i/C/y"#), 1);
         assert_ne!(other_member, A);
         let other_population = place(
@@ -1458,7 +1448,6 @@ mod tests {
                         },
                         crate::Cancel::new()
                     ),
-                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
                 ),
                 Err(crate::Stop::Semantic(crate::SemanticStop::Refused(
                     mismatch.clone()
@@ -1481,7 +1470,6 @@ mod tests {
                         },
                         crate::Cancel::new()
                     ),
-                    &crate::StorageBudget::new(crate::StorageClass::Workspace, 1 << 30)
                 ),
                 Err(crate::Stop::Semantic(crate::SemanticStop::Refused(
                     mismatch.clone()

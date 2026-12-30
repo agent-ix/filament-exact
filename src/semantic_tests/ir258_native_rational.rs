@@ -557,10 +557,6 @@ fn owner_side(
                 &Value::Rational(l),
                 &Value::Rational(r),
                 &mut meter,
-                &filament_exact::StorageBudget::new(
-                    filament_exact::StorageClass::Workspace,
-                    1 << 30,
-                ),
             ),
             Answer::Flag,
         ),

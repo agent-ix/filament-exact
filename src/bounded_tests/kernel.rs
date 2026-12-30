@@ -333,7 +333,7 @@ fn text_checks_each_operand_and_normalized_retention() {
 
 #[test]
 #[trace("TC-909", "FR-418-AC-22")]
-fn aggregate_equality_admits_payload_and_pending_storage() {
+fn aggregate_equality_admits_payload_and_checks_value_bounds() {
     let configured = bounds(ValueLimits {
         value_occurrences: 2,
         ..limits()
@@ -347,18 +347,10 @@ fn aggregate_equality_admits_payload_and_pending_storage() {
     )
     .completed()
     .unwrap();
-    let ample = storage();
     assert_eq!(
-        planned_equality(&value, &value, &configured, &ample),
+        planned_equality(&value, &value, &configured),
         Outcome::Completed(true)
     );
-    assert_eq!(ample.live(), 0);
-    let insufficient = StorageBudget::new(StorageClass::Pending, 1000);
-    assert!(matches!(
-        planned_equality(&value, &value, &configured, &insufficient),
-        Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
-    ));
-    assert_eq!(insufficient.live(), 0);
 }
 
 #[test]
@@ -378,7 +370,6 @@ fn borrowed_payload_equality_checks_value_limits_without_workspace() {
     );
     let string = Value::String("e\u{301}x".to_string().into());
     let bytes = Value::Bytes(vec![1; 4].into());
-    let workspace = StorageBudget::new(StorageClass::Workspace, 0);
     let cancel = Cancel::observing(|| panic!("a short borrowed leaf polled"));
     cancel.cancel(CancelCause::Requested);
     let configured = ValueLimits {
@@ -394,7 +385,6 @@ fn borrowed_payload_equality_checks_value_limits_without_workspace() {
                 value,
                 value,
                 &Bounds::new(configured, cancel.clone()),
-                &workspace,
             ),
             Outcome::Completed(true),
         );
@@ -446,7 +436,6 @@ fn borrowed_payload_equality_checks_value_limits_without_workspace() {
                 value,
                 value,
                 &Bounds::new(tight, cancel.clone()),
-                &workspace,
             ),
             Outcome::Stopped(Stop::ValueLimit {
                 limit: kind,
@@ -460,13 +449,12 @@ fn borrowed_payload_equality_checks_value_limits_without_workspace() {
 #[test]
 #[trace("TC-909", "FR-418-AC-22", "FR-421-AC-1")]
 fn borrowed_payload_equality_observes_cancellation_during_long_traversal() {
-    let workspace = StorageBudget::new(StorageClass::Workspace, 0);
     for value in [
         Value::Bytes(vec![9; 1024].into()),
         Value::String("é".repeat(1024).into()),
     ] {
         assert_eq!(
-            planned_equality(&value, &value, &bounds(limits()), &workspace),
+            planned_equality(&value, &value, &bounds(limits())),
             Outcome::Completed(true),
         );
         assert_eq!(
@@ -474,7 +462,6 @@ fn borrowed_payload_equality_observes_cancellation_during_long_traversal() {
                 &value,
                 &value,
                 &cancel_after(0, CancelCause::Deadline),
-                &workspace,
             ),
             Outcome::Stopped(Stop::Cancelled {
                 cause: CancelCause::Deadline
@@ -561,7 +548,7 @@ fn cancellation_mid_operation_releases_live_workspace() {
         let configured = cancel_after(0, cause);
         let value = Value::Bytes(vec![2; 4096].into());
         assert!(
-            matches!(planned_equality(&value, &value, &configured, &owner), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
+            matches!(planned_equality(&value, &value, &configured), Outcome::Stopped(Stop::Cancelled { cause: actual }) if actual == cause)
         );
         assert_eq!(owner.live(), 0);
         let configured = cancel_after(250, cause);
@@ -734,7 +721,7 @@ fn fixture_poll_gap_measurements() {
     );
     measure_poll_gap("equality-payload-walk", |bounds, owner| {
         assert_eq!(
-            planned_equality(&bytes, &bytes, bounds, owner),
+            planned_equality(&bytes, &bytes, bounds),
             Outcome::Completed(true)
         );
     });

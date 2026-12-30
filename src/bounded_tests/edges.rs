@@ -319,9 +319,8 @@ fn equality_preflights_scalar_payload_and_nested_occurrences() {
         value_occurrences: 3,
         ..limits()
     });
-    let preflight = storage();
     assert_eq!(
-        planned_equality(&sequence, &sequence, &exact, &preflight),
+        planned_equality(&sequence, &sequence, &exact),
         Outcome::Completed(true)
     );
     let over = bounded(ValueLimits {
@@ -329,7 +328,7 @@ fn equality_preflights_scalar_payload_and_nested_occurrences() {
         ..*exact.limits()
     });
     assert!(matches!(
-        planned_equality(&sequence, &sequence, &over, &preflight),
+        planned_equality(&sequence, &sequence, &over),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::ValueOccurrences,
             ..
@@ -340,13 +339,12 @@ fn equality_preflights_scalar_payload_and_nested_occurrences() {
         ..*exact.limits()
     });
     assert!(matches!(
-        planned_equality(&sequence, &sequence, &over, &preflight),
+        planned_equality(&sequence, &sequence, &over),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
             ..
         })
     ));
-    assert_eq!(preflight.live(), 0);
 }
 
 #[test]
@@ -480,7 +478,7 @@ fn temporary_worklist_grows_with_zero_storage_and_preserves_allocation_failure()
 
 #[test]
 #[trace("TC-909", "FR-418-AC-22", "FR-418-AC-5", "FR-418-AC-34")]
-fn deep_type_graph_and_wide_value_compare_with_zero_storage() {
+fn deep_type_graph_and_wide_value_compare() {
     let mut payload = ValueType::Integer;
     for _ in 0..512 {
         payload = ValueType::option_fixture(payload);
@@ -490,14 +488,12 @@ fn deep_type_graph_and_wide_value_compare_with_zero_storage() {
         ..limits()
     };
     let bounds = bounded(configured);
-    let owner = StorageBudget::new(StorageClass::Workspace, 0);
-    assert_eq!(payload.try_eq_bounded(&payload, &bounds, &owner), Ok(true));
+    assert_eq!(payload.try_eq_bounded(&payload, &bounds), Ok(true));
     let value = crate::OptionValue::none(payload);
     assert_eq!(
-        planned_equality(&value, &value, &bounds, &owner),
+        planned_equality(&value, &value, &bounds),
         Outcome::Completed(true)
     );
-    assert_eq!(owner.live(), 0);
 
     let bounds = bounded(limits());
     let sequence = crate::form_collection(
@@ -511,10 +507,9 @@ fn deep_type_graph_and_wide_value_compare_with_zero_storage() {
     .completed()
     .unwrap();
     assert_eq!(
-        planned_equality(&sequence, &sequence, &bounds, &owner),
+        planned_equality(&sequence, &sequence, &bounds),
         Outcome::Completed(true)
     );
-    assert_eq!(owner.live(), 0);
 }
 
 #[test]
@@ -932,7 +927,7 @@ fn native_equality_applies_the_same_operand_bit_admission() {
             expected
         );
         assert_eq!(
-            planned_equality(&value(8), &value(3), bounds, &owner),
+            planned_equality(&value(8), &value(3), bounds),
             expected
         );
     }
@@ -1107,7 +1102,7 @@ fn caller_admitted_descendant_construction_keeps_distinct_semantics() {
     assert!(!child_type.admits(&stored, &bounds, &owner).unwrap());
     let copied = stored.checked_copy(&bounds, &owner).unwrap();
     assert_eq!(
-        planned_equality(&stored, &copied, &bounds, &owner),
+        planned_equality(&stored, &copied, &bounds),
         Outcome::Completed(true)
     );
     drop((
@@ -1205,12 +1200,10 @@ fn wide_deep_single_occurrence_identity_admission() {
     };
     let left = make();
     let right = make();
-    let owner = StorageBudget::new(StorageClass::Workspace, 0);
     assert_eq!(
-        planned_equality(&left, &right, &bounds, &owner),
+        planned_equality(&left, &right, &bounds),
         Outcome::Completed(true)
     );
-    assert_eq!(owner.live(), 0);
     let slot = Arc::new(OnceLock::<Cancel>::new());
     let observed = slot.clone();
     let cancel = Cancel::observing(move || {
@@ -1218,12 +1211,11 @@ fn wide_deep_single_occurrence_identity_admission() {
     });
     slot.set(cancel.clone()).unwrap();
     assert_eq!(
-        planned_equality(&left, &make(), &Bounds::new(values, cancel), &owner),
+        planned_equality(&left, &make(), &Bounds::new(values, cancel)),
         Outcome::Stopped(Stop::Cancelled {
             cause: CancelCause::Requested
         })
     );
-    assert_eq!(owner.live(), 0);
     drop((left, right));
     assert_eq!(identities.live(), 0);
 }
@@ -1311,7 +1303,7 @@ fn bounded_node_constructor_owns_inputs_checks_shape_and_polls_copy() {
 }
 
 #[test]
-#[trace("FR-378-AC-4", "FR-418-AC-2", "FR-410-AC-7")]
+#[trace("FR-378-AC-4", "FR-418-AC-2", "FR-418-AC-38", "FR-410-AC-7")]
 fn evaluator_occurrence_key_and_slots_public_routes() {
     use core::cmp::Ordering;
     let bounds = bounded(limits());

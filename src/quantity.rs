@@ -19,7 +19,7 @@ use crate::decimal::{DecimalType, RoundingMode};
 use crate::identity::UnitId;
 use crate::integer::IntegerInterval;
 use crate::numeric::{
-    RationalArithmetic, evaluate_rational_arithmetic, rational_ordering_bits_with_traversal,
+    RationalArithmetic, evaluate_rational_arithmetic,
 };
 use crate::outcome::{Outcome, Refusal, Stop};
 use crate::rational::{Rational, RationalDomain};

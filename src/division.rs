@@ -7,7 +7,6 @@
 use crate::bounds::{Bounds, LimitKind, SizeChecks};
 use crate::integer::{Integer, IntegerDomain, IntegerInterval, NonZeroInteger};
 use crate::outcome::{CheckedInvariantCause, Outcome, Refusal, Stop, Undefined};
-use alloc::boxed::Box;
 use ix_trace_rs::implements;
 
 /// A selectable `div`/`rem` law.
