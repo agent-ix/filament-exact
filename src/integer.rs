@@ -2115,6 +2115,96 @@ mod tests {
         assert_eq!(too_wide.difference_u64(&Integer::zero()), None);
     }
 
+    #[test]
+    #[trace("FR-418-AC-37")]
+    fn checked_u64_difference_borrows_across_limbs_without_allocating() {
+        let unsigned_span = i128::from(u64::MAX);
+        let wide: BigInt = BigInt::from(1_u8) << 224_u32;
+        let below_wide = &wide - 1_u8;
+        let wide_exact_fit = &wide - u64::MAX;
+        let wide_overflow = &wide - (BigInt::from(u64::MAX) + 1_u8);
+
+        for (upper, lower, expected) in [
+            (Integer::from(9_i64), Integer::from(4_i64), Some(5)),
+            (
+                Integer::from(i128::MAX),
+                Integer::from(i128::MAX - unsigned_span),
+                Some(u64::MAX),
+            ),
+            (
+                Integer::from(i128::MIN + unsigned_span + 1),
+                Integer::from(i128::MIN),
+                None,
+            ),
+            (Integer::from(i128::MAX), Integer::from(i128::MIN), None),
+            (
+                Integer::from_big(BigInt::from(i128::MAX) + 1_u8),
+                Integer::from(i128::MAX),
+                Some(1),
+            ),
+            (
+                Integer::from(i128::MIN),
+                Integer::from_big(BigInt::from(i128::MIN) - 1_u8),
+                Some(1),
+            ),
+            (
+                Integer::from_big(wide.clone()),
+                Integer::from_big(wide.clone()),
+                Some(0),
+            ),
+            (
+                Integer::from_big(wide.clone()),
+                Integer::from_big(below_wide.clone()),
+                Some(1),
+            ),
+            (
+                Integer::from_big(wide.clone()),
+                Integer::from_big(wide_exact_fit.clone()),
+                Some(u64::MAX),
+            ),
+            (
+                Integer::from_big(wide.clone()),
+                Integer::from_big(wide_overflow),
+                None,
+            ),
+            (
+                Integer::from_big(-wide_exact_fit),
+                Integer::from_big(-&wide),
+                Some(u64::MAX),
+            ),
+            (
+                Integer::from_big(-below_wide),
+                Integer::from_big(-&wide),
+                Some(1),
+            ),
+            (
+                Integer::from_big(wide.clone()),
+                Integer::from_big(-wide),
+                None,
+            ),
+        ] {
+            let original_upper = upper.clone();
+            let original_lower = lower.clone();
+            let mut actual = None;
+            let allocation = allocation_counter::measure(|| {
+                actual = upper.difference_u64(&lower);
+            });
+            assert_eq!(actual, expected);
+            assert_eq!(allocation.count_total, 0);
+            assert_eq!(allocation.bytes_total, 0);
+            for value in [&upper, &lower] {
+                let cache = match &value.0 {
+                    IntegerRepr::Small64 { cache, .. }
+                    | IntegerRepr::Small128 { cache, .. }
+                    | IntegerRepr::LargeDigits { cache, .. } => cache,
+                };
+                assert!(cache.get().is_none());
+            }
+            assert_eq!(upper, original_upper);
+            assert_eq!(lower, original_lower);
+        }
+    }
+
     fn assert_small128(value: &Integer) {
         assert!(matches!(&value.0, IntegerRepr::Small128 { .. }));
     }

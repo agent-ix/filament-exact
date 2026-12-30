@@ -33,9 +33,14 @@ fn small_json_checked_copy_uses_value_limits_without_polling_or_leasing() {
     let owner = StorageBudget::new(StorageClass::Builder, 1 << 20);
     let workspace = StorageBudget::new(StorageClass::Workspace, 0);
     let cancellation = Arc::new(OnceLock::<Cancel>::new());
-    let observed = Arc::clone(&cancellation);
+    let observed = Arc::downgrade(&cancellation);
     let cancel = Cancel::observing(move || {
-        observed.get().unwrap().cancel(CancelCause::Requested);
+        observed
+            .upgrade()
+            .unwrap()
+            .get()
+            .unwrap()
+            .cancel(CancelCause::Requested);
     });
     cancellation.set(cancel.clone()).unwrap();
 
@@ -97,7 +102,7 @@ fn json_copy_reports_allocation_failure_with_zero_workspace() {
     let result: Result<JsonObject, Stop> =
         crate::value_traversal::bounded(&bounds, &workspace, |traversal| {
             traversal.native = |_| false;
-            object.copy_with_traversal(traversal)
+            object.copy_with_traversal(traversal).map(Ok)
         });
     assert_eq!(
         result,
@@ -107,6 +112,36 @@ fn json_copy_reports_allocation_failure_with_zero_workspace() {
     );
     assert_eq!(workspace.live(), 0);
     assert_eq!(object.canonical_text(), "{}");
+}
+
+#[test]
+#[trace("FR-385-AC-11", "FR-418-AC-4")]
+fn json_walk_reports_frame_allocation_failure_before_first_event() {
+    let bounds = bounds(10);
+    let owner = StorageBudget::new(StorageClass::Builder, 1 << 20);
+    let workspace = StorageBudget::new(StorageClass::Workspace, 0);
+    for source in ["[]", "{}"] {
+        let object = JsonObject::from_json_text(source, &bounds, &owner).unwrap();
+        let result: Result<(), Stop> = crate::value_traversal::bounded(
+            &bounds,
+            &workspace,
+            |traversal| {
+                traversal.native = |_| false;
+                crate::operation_result::split(super::builder::walk(
+                    object.canonical_text(),
+                    &bounds,
+                    traversal,
+                    &mut |_| panic!("opening event emitted before frame allocation"),
+                ))
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(Stop::Physical(crate::PhysicalStop::Allocation { requested_bytes }))
+                if requested_bytes > 0
+        ));
+    }
+    assert_eq!(workspace.live(), 0);
 }
 
 #[test]
