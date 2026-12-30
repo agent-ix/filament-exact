@@ -83,7 +83,6 @@ const _: () = assert!(
 
 /// A valid UTF-8 scalar has exactly one byte that is not a continuation byte.
 /// Callers pass `&str`, so every byte sequence counted here is validated UTF-8.
-#[cfg(test)]
 #[implements("FR-418-AC-2", "FR-418-AC-9")]
 fn scalar_count(text: &str) -> usize {
     crate::value_traversal::permitting(|traversal| scalar_count_with_traversal(text, traversal))
