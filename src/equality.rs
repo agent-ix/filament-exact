@@ -885,7 +885,16 @@ mod tests {
             Some(&bounds),
             &mut scalar_traversal,
         );
-        assert!(scalar_plan.is_ok(), "scalar pair planning stopped");
+        if let Err(error) = scalar_plan {
+            match error {
+                crate::operation_result::Failure::Semantic(stop) => {
+                    panic!("scalar pair planning stopped semantically: {stop:?}")
+                }
+                crate::operation_result::Failure::Access(error) => {
+                    panic!("scalar pair planning stopped on access: {error:?}")
+                }
+            }
+        }
         let sequence_type = CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None);
         let left = from_admitted(
             sequence_type.clone(),
