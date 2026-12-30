@@ -60,8 +60,8 @@ impl QuantityResultInterval {
                 self.unit().admit_bounds(bounds)?;
                 Ok(Self {
                     unit: context.copy_unit(&self.unit)?,
-                    min: context.copy_rational_for_owner(&self.min)?,
-                    max: context.copy_rational_for_owner(&self.max)?,
+                    min: context.copy_rational(&self.min)?,
+                    max: context.copy_rational(&self.max)?,
                 })
             })())
         })
@@ -89,7 +89,7 @@ impl QuantityResultInterval {
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
         Ok(Self {
-            unit: self.unit.clone(),
+            unit: traversal.copy_unit(&self.unit)?,
             min: traversal.copy_rational(&self.min)?,
             max: traversal.copy_rational(&self.max)?,
         })
@@ -281,6 +281,17 @@ impl Quantity {
     /// A quantity of `magnitude` in `unit`.
     pub fn new(magnitude: Rational, unit: UnitId) -> Self {
         Self { magnitude, unit }
+    }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn copy_with_traversal<E>(
+        &self,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+    ) -> Result<Self, crate::OperationError<E>> {
+        Ok(Self {
+            magnitude: traversal.copy_rational(&self.magnitude)?,
+            unit: traversal.copy_unit(&self.unit)?,
+        })
     }
 
     /// Copy the original magnitude and unit identity through a caller budget.

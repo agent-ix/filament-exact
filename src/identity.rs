@@ -744,6 +744,32 @@ impl UnitId {
 }
 
 impl UnitId {
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn copy_with_traversal<E>(
+        &self,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+    ) -> Result<Self, crate::OperationError<E>> {
+        match self {
+            Self::Declared(node) => Ok(Self::Declared(node.clone())),
+            Self::Compound(terms) => {
+                let mut copied = traversal.vector(crate::ValueRetention::Kept, terms.len())?;
+                for (index, (node, exponent)) in terms.iter().enumerate() {
+                    traversal.checkpoint(index)?;
+                    copied.push((node.clone(), traversal.copy_integer(exponent)?));
+                }
+                let terms = crate::StorageBox::try_unowned(copied).map_err(|stop| match stop {
+                    crate::Stop::Physical(cause) => crate::IdentityCopyError::Storage(cause),
+                    crate::Stop::ValueLimit { .. }
+                    | crate::Stop::Cancelled { .. }
+                    | crate::Stop::Semantic(_) => {
+                        unreachable!("unowned UnitId allocation has no semantic stop")
+                    }
+                })?;
+                Ok(Self::Compound(terms))
+            }
+        }
+    }
+
     /// Carry the admitted node identity of one declared unit.
     pub(crate) fn declared(key: NodeKey) -> Self {
         Self::Declared(key)

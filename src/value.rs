@@ -1345,8 +1345,8 @@ impl Value {
         Ok(match self {
             Self::UnavailableSequenceOccurrence => Self::UnavailableSequenceOccurrence,
             Self::Boolean(value) => Self::Boolean(*value),
-            Self::Integer(value) => Self::Integer(traversal.copy_integer_for_owner(value)?),
-            Self::Rational(value) => Self::Rational(traversal.copy_rational_for_owner(value)?),
+            Self::Integer(value) => Self::Integer(traversal.copy_integer(value)?),
+            Self::Rational(value) => Self::Rational(traversal.copy_rational(value)?),
             Self::Decimal(_) => unreachable!("Decimal has its own copy arm"),
             Self::Float(value) => Self::Float(*value),
             Self::Quantity(value) => Self::Quantity(traversal.copy_quantity(value)?),

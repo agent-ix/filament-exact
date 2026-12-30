@@ -553,6 +553,23 @@ impl Decimal {
             },
         })
     }
+
+    #[implements("FR-418-AC-2", "FR-418-AC-9")]
+    pub(crate) fn copy_with_traversal<E>(
+        &self,
+        traversal: &mut crate::value_traversal::Traversal<'_, E>,
+    ) -> Result<Self, crate::OperationError<E>> {
+        Ok(Self {
+            representation: DecimalRepresentation::new(
+                traversal.copy_integer(&self.representation.coefficient)?,
+                self.representation.scale,
+            ),
+            normalized: DecimalRepresentation::new(
+                traversal.copy_integer(&self.normalized.coefficient)?,
+                self.normalized.scale,
+            ),
+        })
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -820,9 +837,9 @@ impl DecimalLoss {
                 ] {
                     bounds.check(LimitKind::IntegerBits, integer.magnitude_bits())?;
                 }
-                let numerator = traversal.copy_integer_for_owner(&self.exact.numerator)?;
-                let cofactor = traversal.copy_integer_for_owner(&self.exact.cofactor)?;
-                let coefficient = traversal.copy_integer_for_owner(self.rounded.coefficient())?;
+                let numerator = traversal.copy_integer(&self.exact.numerator)?;
+                let cofactor = traversal.copy_integer(&self.exact.cofactor)?;
+                let coefficient = traversal.copy_integer(self.rounded.coefficient())?;
                 Ok(Self {
                     exact: ExactLossValue {
                         numerator,
@@ -979,7 +996,7 @@ impl DecimalType {
                         endpoint.decimal_digits_with_traversal(context)?,
                     )?;
                 }
-                Ok(self.copy_for_owner(context)?)
+                Ok(self.copy_with_traversal(context)?)
             })())
         })
     }
@@ -1008,19 +1025,6 @@ impl DecimalType {
         Ok(Self {
             lower: traversal.copy_integer(&self.lower)?,
             upper: traversal.copy_integer(&self.upper)?,
-            min_scale: self.min_scale,
-            max_scale: self.max_scale,
-            rounding: self.rounding,
-        })
-    }
-
-    pub(crate) fn copy_for_owner<E>(
-        &self,
-        traversal: &mut crate::value_traversal::Traversal<'_, E>,
-    ) -> Result<Self, crate::OperationError<E>> {
-        Ok(Self {
-            lower: traversal.copy_integer_for_owner(&self.lower)?,
-            upper: traversal.copy_integer_for_owner(&self.upper)?,
             min_scale: self.min_scale,
             max_scale: self.max_scale,
             rounding: self.rounding,

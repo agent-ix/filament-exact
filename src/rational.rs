@@ -98,7 +98,7 @@ impl Rational {
             crate::operation_result::split((|| {
                 bounds.check(crate::LimitKind::IntegerBits, self.max_part_bits())?;
                 bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
-                Ok(context.copy_rational_for_owner(self)?)
+                Ok(context.copy_rational(self)?)
             })())
         })
     }
@@ -588,7 +588,7 @@ impl RationalDomain {
                 ] {
                     bounds.check(crate::LimitKind::IntegerBits, endpoint.magnitude_bits())?;
                 }
-                Ok(self.copy_for_owner(context)?)
+                Ok(self.copy_with_traversal(context)?)
             })())
         })
     }
@@ -617,16 +617,6 @@ impl RationalDomain {
         Ok(Self {
             numerator: self.numerator.copy_with_traversal(traversal)?,
             denominator: self.denominator.copy_with_traversal(traversal)?,
-        })
-    }
-
-    pub(crate) fn copy_for_owner<E>(
-        &self,
-        traversal: &mut crate::value_traversal::Traversal<'_, E>,
-    ) -> Result<Self, crate::OperationError<E>> {
-        Ok(Self {
-            numerator: self.numerator.copy_for_owner(traversal)?,
-            denominator: self.denominator.copy_for_owner(traversal)?,
         })
     }
 
