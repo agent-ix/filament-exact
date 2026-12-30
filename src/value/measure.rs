@@ -159,7 +159,6 @@ impl Measure {
         result matches Err(stop) ==> (stop is Cancelled || stop is ValueLimit),
     ))]
     pub(crate) fn check(&self, bounds: &Bounds) -> Result<(), Stop> {
-        bounds.poll()?;
         bounds.check(LimitKind::IntegerBits, self.integer_bits)?;
         bounds.check(LimitKind::DecimalDigits, self.decimal_digits)?;
         bounds.check(LimitKind::TextInputBytes, self.text_input_bytes)?;
