@@ -73,7 +73,6 @@ impl ClockPlaceReference {
     ) -> Result<Self, crate::Stop> {
         crate::value_traversal::bounded(bounds, storage, |context| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 bounds.check(
                     crate::LimitKind::TextInputBytes,
                     crate::length_amount(self.text().len()),
@@ -105,7 +104,6 @@ impl ClockPlaceReference {
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
         let universe = self.universe.copy_with_traversal(traversal)?;
-        let lease = traversal.workspace(self.text.len(), 1)?;
         let text = crate::identity_copy::copy_text_controlled(
             &self.text,
             traversal,
@@ -114,7 +112,7 @@ impl ClockPlaceReference {
         Ok(Self {
             universe,
             text,
-            _storage: lease,
+            _storage: None,
         })
     }
 }

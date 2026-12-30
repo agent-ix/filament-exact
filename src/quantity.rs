@@ -53,7 +53,6 @@ impl QuantityResultInterval {
     ) -> Result<Self, crate::Stop> {
         crate::value_traversal::bounded(bounds, storage, |context| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 bounds.check(
                     crate::LimitKind::IntegerBits,
                     self.min().max_part_bits().max(self.max().max_part_bits()),
@@ -245,7 +244,6 @@ impl Quantity {
     ) -> Result<Self, crate::Stop> {
         crate::value_traversal::bounded(bounds, storage, |context| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 bounds.check(
                     crate::LimitKind::IntegerBits,
                     self.magnitude().max_part_bits(),
@@ -291,7 +289,6 @@ impl Quantity {
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
     ) -> Result<Self, IntegerError> {
-        budget.poll().map_err(|_| IntegerError::Denied)?;
         Ok(Self {
             magnitude: self.magnitude.try_clone_with_budget(budget)?,
             unit: self.unit.try_clone_with_budget(budget)?,
@@ -336,7 +333,6 @@ impl BoundedQuantityType {
             return Ok(false);
         }
         for (left, right) in [(&self.min, &other.min), (&self.max, &other.max)] {
-            traversal.poll()?;
             match (left, right) {
                 (Some(left), Some(right)) => {
                     if !left.equal_with_traversal(right, traversal)? {
@@ -563,7 +559,6 @@ impl QuantityCarrier {
         other: &Self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        traversal.poll()?;
         match (self, other) {
             (Self::Decimal(left), Self::Decimal(right)) => {
                 left.equal_with_traversal(right, traversal)

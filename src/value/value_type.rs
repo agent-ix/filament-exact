@@ -196,7 +196,6 @@ impl ValueType {
         other: &Self,
         traversal: &mut Traversal<'_, E>,
     ) -> Result<bool, OperationError<E>> {
-        traversal.poll()?;
         Ok(match (self, other) {
             (Self::Boolean, Self::Boolean)
             | (Self::Integer, Self::Integer)
@@ -329,7 +328,6 @@ impl ValueType {
         &self,
         traversal: &mut Traversal<'_, E>,
     ) -> Result<Self, OperationError<E>> {
-        traversal.poll()?;
         Ok(match self {
             Self::Boolean => Self::Boolean,
             Self::Integer => Self::Integer,

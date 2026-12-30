@@ -521,12 +521,41 @@ impl TextPayload {
         bounds: &Bounds,
         storage: &crate::StorageBudget,
     ) -> Result<crate::StorageBox<Self>, Stop> {
+        if self.text.len() <= 256 {
+            bounds.check(LimitKind::TextInputBytes, length_amount(self.text.len()))?;
+            bounds.check(
+                LimitKind::TextScalars,
+                length_amount(scalar_count(&self.text)),
+            )?;
+            let text = copy_small_text(&self.text)?;
+            let provenance = match &self.provenance {
+                TextProvenance::Runtime => TextProvenance::Runtime,
+                TextProvenance::SourceLiteral(spelling) if spelling.len() <= 256 => {
+                    TextProvenance::SourceLiteral(copy_small_text(spelling)?.into_boxed_str())
+                }
+                TextProvenance::SourceLiteral(spelling) => {
+                    return Self::construct(&self.text, Some(spelling), bounds, storage);
+                }
+            };
+            return crate::StorageBox::try_unowned(Self { text, provenance });
+        }
         let source = match &self.provenance {
             TextProvenance::Runtime => None,
             TextProvenance::SourceLiteral(spelling) => Some(spelling.as_ref()),
         };
         Self::construct(&self.text, source, bounds, storage)
     }
+}
+
+fn copy_small_text(text: &str) -> Result<String, Stop> {
+    let mut copy = String::new();
+    copy.try_reserve_exact(text.len()).map_err(|_| {
+        Stop::Physical(crate::PhysicalStop::Allocation {
+            requested_bytes: text.len(),
+        })
+    })?;
+    copy.push_str(text);
+    Ok(copy)
 }
 
 impl TextPayload {
@@ -796,13 +825,14 @@ fn copy_text_for_owner(
                 requested: text.len(),
             }
         })?;
-        reservation.reserve(text.len())?;
         copy.try_reserve_exact(text.len())
             .map_err(|_| TextReservationError::Allocation {
                 requested: text.len(),
             })?;
-        for scalar in text.chars() {
-            reservation.poll()?;
+        for (index, scalar) in text.chars().enumerate() {
+            if index != 0 && index % 256 == 0 {
+                reservation.poll()?;
+            }
             copy.push(scalar);
         }
     }
@@ -1187,7 +1217,6 @@ impl Text {
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
         let text_type = self.text_type;
-        let lease = traversal.workspace(self.retained_bytes(), 1)?;
         let payload = self.payload.copy_with_traversal(traversal)?;
         let retained = match &self.retained {
             Some(text) => Some(crate::identity_copy::copy_text_controlled(
@@ -1201,7 +1230,7 @@ impl Text {
             text_type,
             payload,
             retained,
-            _storage: lease,
+            _storage: None,
         })
     }
 }
@@ -1270,6 +1299,58 @@ mod tests {
             },
             crate::Cancel::new(),
         )
+    }
+
+    #[test]
+    fn checked_copy_of_small_text_uses_no_storage_lease_or_entry_poll() {
+        let payload = TextPayload::from_utf8_unbounded("short".as_bytes()).unwrap();
+        let cancel = crate::Cancel::new();
+        cancel.cancel(crate::CancelCause::Requested);
+        let bounds = Bounds::new(
+            ValueLimits {
+                integer_bits: 128,
+                decimal_digits: 128,
+                scale_expansion: 128,
+                text_input_bytes: 5,
+                text_scalars: 128,
+                normalized_scalars: 128,
+                unit_edges: 128,
+                value_occurrences: 128,
+            },
+            cancel,
+        );
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        let copy = payload.checked_copy(&bounds, &storage).unwrap();
+        assert_eq!(copy.as_str(), "short");
+        assert_eq!(storage.live(), 0);
+    }
+
+    #[test]
+    fn checked_copy_of_small_text_preserves_scalar_bounds() {
+        let payload = TextPayload::from_utf8_unbounded("é".as_bytes()).unwrap();
+        let cancel = crate::Cancel::new();
+        cancel.cancel(crate::CancelCause::Requested);
+        let bounds = Bounds::new(
+            ValueLimits {
+                integer_bits: 128,
+                decimal_digits: 128,
+                scale_expansion: 128,
+                text_input_bytes: 2,
+                text_scalars: 0,
+                normalized_scalars: 128,
+                unit_edges: 128,
+                value_occurrences: 128,
+            },
+            cancel,
+        );
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        assert!(matches!(
+            payload.checked_copy(&bounds, &storage),
+            Err(Stop::ValueLimit {
+                limit: LimitKind::TextScalars,
+                ..
+            })
+        ));
     }
 
     /// a runtime UTF-8 payload within its declared length bounds is

@@ -400,7 +400,6 @@ impl Decimal {
     ) -> Result<Self, crate::Stop> {
         crate::value_traversal::bounded(bounds, storage, |context| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 let coefficient = self.representation().coefficient();
                 bounds.check(crate::LimitKind::IntegerBits, coefficient.magnitude_bits())?;
                 bounds.check(
@@ -540,9 +539,6 @@ impl Decimal {
         &self,
         budget: &mut (impl crate::Reservation + ?Sized),
     ) -> Result<Self, IntegerError> {
-        if budget.poll().is_err() {
-            return Err(IntegerError::Denied);
-        }
         Ok(Self {
             representation: DecimalRepresentation {
                 coefficient: self
@@ -817,7 +813,6 @@ impl DecimalLoss {
     ) -> Result<Self, crate::Stop> {
         crate::value_traversal::bounded(bounds, storage, |traversal| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 for integer in [
                     &self.exact.numerator,
                     &self.exact.cofactor,
@@ -977,7 +972,6 @@ impl DecimalType {
     ) -> Result<Self, crate::Stop> {
         crate::value_traversal::bounded(bounds, storage, |context| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 for endpoint in [self.lower(), self.upper()] {
                     bounds.check(crate::LimitKind::IntegerBits, endpoint.magnitude_bits())?;
                     bounds.check(

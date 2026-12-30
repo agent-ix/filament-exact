@@ -96,7 +96,6 @@ impl Rational {
     ) -> Result<Self, crate::Stop> {
         crate::value_traversal::bounded(bounds, storage, |context| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 bounds.check(crate::LimitKind::IntegerBits, self.max_part_bits())?;
                 bounds.check(crate::LimitKind::ValueOccurrences, 1)?;
                 Ok(context.copy_rational_for_owner(self)?)
@@ -220,7 +219,6 @@ impl Rational {
         &self,
         budget: &mut (impl IntegerDecimalBudget + ?Sized),
     ) -> Result<Self, IntegerError> {
-        budget.poll().map_err(|_| IntegerError::Denied)?;
         Ok(Self {
             numerator: self.numerator.try_clone_with_budget(budget)?,
             denominator: self.denominator.try_clone_with_budget(budget)?,
@@ -582,7 +580,6 @@ impl RationalDomain {
     ) -> Result<Self, crate::Stop> {
         crate::value_traversal::bounded(bounds, storage, |context| {
             crate::operation_result::split((|| {
-                bounds.poll()?;
                 for endpoint in [
                     self.numerator().lower(),
                     self.numerator().upper(),
@@ -1071,6 +1068,30 @@ impl Clone for Rational {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn small_inline_rational_checked_copy_does_not_poll_or_reserve() {
+        use crate::{Bounds, Cancel, CancelCause, StorageBudget, StorageClass, ValueLimits};
+        let cancel = Cancel::new();
+        cancel.cancel(CancelCause::Requested);
+        let bounds = Bounds::new(
+            ValueLimits {
+                integer_bits: 128,
+                decimal_digits: 128,
+                scale_expansion: 128,
+                text_input_bytes: 128,
+                text_scalars: 128,
+                normalized_scalars: 128,
+                unit_edges: 128,
+                value_occurrences: 128,
+            },
+            cancel,
+        );
+        let storage = StorageBudget::new(StorageClass::Workspace, 0);
+        let half = Rational::new(Integer::one(), Integer::from(2_u64)).unwrap();
+        assert_eq!(half.checked_copy(&bounds, &storage).unwrap(), half);
+        assert_eq!(storage.live(), 0);
+    }
 
     /// `Rational::new` reduces to lowest terms and normalizes the
     /// sign onto the numerator, so `2/4` and `-1/-2` both construct the same

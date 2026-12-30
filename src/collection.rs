@@ -150,11 +150,7 @@ impl CollectionType {
         storage: &crate::StorageBudget,
     ) -> Result<Self, crate::Stop> {
         crate::value_traversal::bounded(bounds, storage, |context| {
-            crate::operation_result::split((|| {
-                bounds.poll()?;
-
-                Ok(self.copy_with_traversal(context)?)
-            })())
+            crate::operation_result::split((|| Ok(self.copy_with_traversal(context)?))())
         })
     }
 }
@@ -179,7 +175,6 @@ impl CollectionType {
         &self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<Self, crate::OperationError<E>> {
-        traversal.poll()?;
         Ok(Self {
             kind: self.kind,
             element: self.element.copy_with_traversal(traversal)?,
@@ -194,7 +189,6 @@ impl CollectionType {
         other: &Self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<bool, crate::OperationError<E>> {
-        traversal.poll()?;
         Ok(self.kind == other.kind && self.bound == other.bound)
     }
 
@@ -1389,7 +1383,6 @@ fn member_equal_with_traversal<E>(
     bounds: &Bounds,
     traversal: &mut Traversal<'_, E>,
 ) -> Result<bool, Failure<E>> {
-    bounds.poll()?;
     let candidate_occ = candidate.occ_with_traversal(traversal)?;
     let member_occ = member.occ_with_traversal(traversal)?;
     let maximum = if candidate_occ
@@ -1474,6 +1467,32 @@ mod tests {
     use super::*;
     use crate::integer::IntegerInterval;
     use crate::ValueLimits;
+
+    #[test]
+    fn small_collection_type_copy_does_not_poll_or_reserve() {
+        let cancel = crate::Cancel::new();
+        cancel.cancel(crate::CancelCause::Requested);
+        let bounds = Bounds::new(
+            ValueLimits {
+                integer_bits: 128,
+                decimal_digits: 128,
+                scale_expansion: 128,
+                text_input_bytes: 128,
+                text_scalars: 128,
+                normalized_scalars: 128,
+                unit_edges: 128,
+                value_occurrences: 128,
+            },
+            cancel,
+        );
+        let storage = crate::StorageBudget::new(crate::StorageClass::Workspace, 0);
+        let collection = CollectionType::new(CollectionKind::Sequence, ValueType::Integer, None);
+        assert_eq!(
+            collection.checked_copy(&bounds, &storage).unwrap(),
+            collection
+        );
+        assert_eq!(storage.live(), 0);
+    }
 
     pub(super) fn generous_meter() -> Bounds {
         Bounds::new(

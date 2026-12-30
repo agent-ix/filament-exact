@@ -417,13 +417,12 @@ impl EnumShape {
         other: &Self,
         traversal: &mut crate::value_traversal::Traversal<'_, E>,
     ) -> Result<core::cmp::Ordering, crate::OperationError<E>> {
-        traversal.poll()?;
         let order = self.ordered.cmp(&other.ordered);
         if order.is_ne() {
             return Ok(order);
         }
-        for (left, right) in self.variants.iter().zip(&other.variants) {
-            traversal.poll()?;
+        for (index, (left, right)) in self.variants.iter().zip(&other.variants).enumerate() {
+            traversal.checkpoint(index)?;
             let order = left.compare_with_traversal(right, traversal)?;
             if order.is_ne() {
                 return Ok(order);
