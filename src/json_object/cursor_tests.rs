@@ -192,7 +192,7 @@ fn canonical_json_cursor_uses_the_retained_property_and_number_order() {
     .unwrap();
     let mut events = alloc::vec::Vec::new();
     object
-        .walk_canonical(&bounds, &workspace, |event| {
+        .walk_canonical(&bounds, |event| {
             events.push(event);
             Ok(())
         })
@@ -235,7 +235,7 @@ fn canonical_json_cursor_uses_the_retained_property_and_number_order() {
         let primitive = JsonObject::from_json_text(source, &bounds, &owner).unwrap();
         let mut events = alloc::vec::Vec::new();
         primitive
-            .walk_canonical(&bounds, &workspace, |event| {
+            .walk_canonical(&bounds, |event| {
                 events.push(event);
                 Ok(())
             })
@@ -256,7 +256,7 @@ fn canonical_json_cursor_stops_at_the_first_denial_and_releases_frames() {
     let object = JsonObject::from_json_text("[true,false]", &bounds, &owner).unwrap();
     let mut seen = alloc::vec::Vec::new();
     assert_eq!(
-        object.walk_canonical(&limited, &workspace, |event| {
+        object.walk_canonical(&limited, |event| {
             seen.push(event);
             Ok(())
         }),
@@ -275,7 +275,7 @@ fn canonical_json_cursor_stops_at_the_first_denial_and_releases_frames() {
     let nested = JsonObject::from_json_text(&nested, &bounds, &owner).unwrap();
     let mut seen = alloc::vec::Vec::new();
     nested
-        .walk_canonical(&bounds, &empty, |event| {
+        .walk_canonical(&bounds, |event| {
             seen.push(event);
             Ok(())
         })
@@ -291,7 +291,7 @@ fn canonical_json_cursor_stops_at_the_first_denial_and_releases_frames() {
     };
     let mut seen = 0;
     assert_eq!(
-        object.walk_canonical(&bounds, &workspace, |event| {
+        object.walk_canonical(&bounds, |event| {
             assert_eq!(event, ArrayStart);
             seen += 1;
             Err(reason.clone())
@@ -312,7 +312,7 @@ fn canonical_json_cursor_stops_at_the_first_denial_and_releases_frames() {
         );
         cancelled.cancel().cancel(CancelCause::Requested);
         assert_eq!(
-            object.walk_canonical(&cancelled, &workspace, |_| panic!("cancelled on entry")),
+            object.walk_canonical(&cancelled, |_| panic!("cancelled on entry")),
             Err(Stop::Cancelled {
                 cause: CancelCause::Requested
             })
@@ -327,7 +327,7 @@ fn canonical_json_cursor_stops_at_the_first_denial_and_releases_frames() {
     );
     let mut seen = 0;
     assert_eq!(
-        object.walk_canonical(&mid_walk, &workspace, |event| {
+        object.walk_canonical(&mid_walk, |event| {
             assert_eq!(event, ArrayStart);
             seen += 1;
             mid_walk.cancel().cancel(CancelCause::Requested);

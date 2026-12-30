@@ -1818,7 +1818,13 @@ fn bounded_decimal_membership_enum_admission_and_timestamp_scan() {
         )))
     ));
     assert_eq!(
-        crate::Timestamp::from_canonical_text("12", &stopped),
+        crate::Timestamp::from_canonical_text("12", &stopped)
+            .unwrap()
+            .nanoseconds(),
+        12
+    );
+    assert_eq!(
+        crate::Timestamp::from_canonical_text(&"1".repeat(1024), &stopped),
         Err(Stop::Cancelled {
             cause: CancelCause::Deadline
         })

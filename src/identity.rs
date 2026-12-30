@@ -1273,10 +1273,8 @@ impl PopulationId {
     /// Carry an already admitted population declaration node.
     pub fn construct(
         node: NodeKey,
-        bounds: &crate::Bounds,
-    ) -> Result<Self, crate::Stop> {
-        bounds.poll()?;
-        Ok(Self(node))
+    ) -> Self {
+        Self(node)
     }
 
     /// The population declaration node.

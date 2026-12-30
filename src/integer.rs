@@ -721,6 +721,7 @@ impl Integer {
     }
 }
 
+#[implements("FR-390-AC-8", "FR-418-AC-39")]
 fn append_decimal_output<E>(
     output: &mut Vec<u8>,
     bytes: &[u8],
@@ -2862,20 +2863,20 @@ mod tests {
             decimal_digits: 80,
             scale_expansion: 80,
             text_input_bytes,
-            text_scalars: 80,
+            text_scalars: 0,
             normalized_scalars: 80,
             unit_edges: 16,
             value_occurrences: 16,
         };
         let value = Integer::from_str("-12345678901234567890").unwrap();
-        let bounds = crate::Bounds::new(limits(32), crate::Cancel::new());
+        let bounds = crate::Bounds::new(limits(21), crate::Cancel::new());
         let mut output = b"prefix:".to_vec();
         value
             .write_canonical_decimal(&mut output, &bounds)
             .unwrap();
         assert_eq!(output, b"prefix:-12345678901234567890");
 
-        let tight_text = crate::Bounds::new(limits(3), crate::Cancel::new());
+        let tight_text = crate::Bounds::new(limits(20), crate::Cancel::new());
         let mut unchanged = b"prefix:".to_vec();
         assert!(matches!(
             value.write_canonical_decimal(&mut unchanged, &tight_text),

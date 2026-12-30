@@ -303,7 +303,6 @@ impl Timestamp {
         bounds: &crate::Bounds,
     ) -> Result<Self, crate::Stop> {
         use crate::{LimitKind, SemanticStop, Stop};
-        bounds.poll()?;
         bounds.check(LimitKind::TextInputBytes, crate::length_amount(text.len()))?;
         let malformed = || {
             Stop::Semantic(SemanticStop::Construction(ConstructionRefusal {
@@ -326,8 +325,10 @@ impl Timestamp {
         {
             return Err(malformed());
         }
-        for byte in digits {
-            bounds.poll()?;
+        for (index, byte) in digits.iter().enumerate() {
+            if index != 0 && index % 256 == 0 {
+                bounds.poll()?;
+            }
             if !byte.is_ascii_digit() {
                 return Err(malformed());
             }

@@ -97,7 +97,6 @@ pub fn is_identifier(
     text: &str,
     bounds: &crate::Bounds,
 ) -> Result<bool, crate::Stop> {
-    bounds.poll()?;
     bounds.check(
         crate::LimitKind::TextInputBytes,
         crate::length_amount(text.len()),
@@ -109,8 +108,10 @@ pub fn is_identifier(
     {
         return Ok(false);
     }
-    for byte in bytes {
-        bounds.poll()?;
+    for (index, byte) in bytes.enumerate() {
+        if index != 0 && index % 256 == 0 {
+            bounds.poll()?;
+        }
         if !byte.is_ascii_alphanumeric() && byte != b'_' {
             return Ok(false);
         }
@@ -3934,5 +3935,32 @@ mod tests {
         ] {
             assert!(Identifier::new(valid).is_ok(), "{valid:?} must be accepted");
         }
+    }
+
+    #[test]
+    fn identifier_scan_checks_cancellation_coarsely() {
+        let cancel = crate::Cancel::new();
+        cancel.cancel(crate::CancelCause::Requested);
+        let bounds = crate::Bounds::new(
+            crate::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            cancel,
+        );
+
+        assert_eq!(is_identifier("small_name", &bounds), Ok(true));
+        assert_eq!(
+            is_identifier(&alloc::format!("a{}", "b".repeat(1024)), &bounds),
+            Err(crate::Stop::Cancelled {
+                cause: crate::CancelCause::Requested
+            })
+        );
     }
 }
