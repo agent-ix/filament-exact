@@ -885,6 +885,21 @@ mod tests {
             sequence_type,
             alloc::vec![Value::Integer(crate::Integer::from(7_i64))],
         );
+        let mut traversal = crate::value_traversal::owned_traversal(&bounds, &storage);
+        let left_occ = left.occ_with_traversal(&mut traversal);
+        assert!(left_occ.is_ok(), "left occurrence measurement: {left_occ:?}");
+        let right_occ = right.occ_with_traversal(&mut traversal);
+        assert!(right_occ.is_ok(), "right occurrence measurement: {right_occ:?}");
+        let admitted = admit_operands_with_traversal(&left, &right, &bounds, &mut traversal);
+        assert!(admitted.is_ok(), "operand admission: {admitted:?}");
+        let planned = plan_pairs_with_traversal(
+            &left,
+            &right,
+            LeafRelation::Ordinary,
+            Some(&bounds),
+            &mut traversal,
+        );
+        assert!(planned.is_ok(), "pair planning: {planned:?}");
         assert_eq!(plan_equality(&left, &right, &bounds, &storage), Ok(true));
         let boolean_type = CollectionType::new(CollectionKind::Sequence, ValueType::Boolean, None);
         let left = from_admitted(boolean_type.clone(), alloc::vec![Value::Boolean(true)]);
