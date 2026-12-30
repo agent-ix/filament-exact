@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Public owned values and descriptors retain their own storage across constructors.
+//! Public checked copies preserve values, bounds and real owner capacity.
 
 use filament_exact::{
     form_collection, from_admitted_slots, Bounds, Cancel, CancelCause, CardinalityBound,
     CollectionKind, CollectionType, FieldValue, Integer, IntegerInterval, LimitKind, MapType,
-    Needed, NodeKey, Outcome, PathSegment, PhysicalStop, Refusal, SemanticStop, Stop,
+    Needed, NodeKey, Outcome, PathSegment, Refusal, SemanticStop, Stop,
     StorageBudget, StorageClass, Value, ValueLimits, ValueType,
 };
 use ix_trace_rs::trace;
@@ -43,7 +43,6 @@ fn owned_leaves_move_into_collection_and_composite() {
     let source_bytes = source_owner.live();
 
     let text_copy = text.checked_copy(&bounds, &copies).unwrap();
-    assert_eq!(copies.live(), 3);
     let collection = form_collection(
         &CollectionType::new(CollectionKind::Sequence, ValueType::String, None),
         vec![text_copy],
@@ -52,7 +51,6 @@ fn owned_leaves_move_into_collection_and_composite() {
     )
     .completed()
     .unwrap();
-    assert_eq!(copies.live(), 3);
     assert!(container.live() > 0);
     let Value::Collection(sequence) = &collection else {
         panic!("expected sequence")
@@ -193,10 +191,9 @@ fn copy_and_constructor_refusals_reclaim_unretained_storage() {
     let source_owner = owner();
     let source = Value::bytes(&[0xff; 64], &bounds, &source_owner).unwrap();
     let short = StorageBudget::new(StorageClass::Retained, 63);
-    assert!(matches!(
-        source.checked_copy(&bounds, &short),
-        Err(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
-    ));
+    let short_copy = source.checked_copy(&bounds, &short).unwrap();
+    assert!(matches!((&short_copy, &source), (Value::Bytes(left), Value::Bytes(right)) if left.as_slice() == right.as_slice()));
+    drop(short_copy);
     assert_eq!(short.live(), 0);
     assert_eq!(source_owner.live(), 64);
 

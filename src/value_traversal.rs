@@ -343,12 +343,34 @@ impl<'a, E> Traversal<'a, E> {
                 return Ok(());
             }
             // The old allocation remains live during the pollable move.
-            let lease = match self.workspace(capacity, core::mem::size_of::<T>()) {
+            let peak_capacity = match capacity.checked_add(pending.entries.capacity()) {
+                Some(peak_capacity) => peak_capacity,
+                None => {
+                    return Err(IdentityCopyError::Capacity {
+                        requested: usize::MAX,
+                    })
+                }
+            };
+            let mut lease = match self.workspace(peak_capacity, core::mem::size_of::<T>()) {
                 Ok(lease) => lease,
                 Err(error) => return Err(error),
             };
             if let Err(error) = self.prepare_push(&mut pending.entries) {
                 return Err(error);
+            }
+            if let Some(lease) = &mut lease {
+                let retained_bytes = capacity
+                    .checked_mul(core::mem::size_of::<T>())
+                    .ok_or(IdentityCopyError::Capacity {
+                        requested: usize::MAX,
+                    })?;
+                lease
+                    .resize(u64::try_from(retained_bytes).map_err(|_| {
+                        IdentityCopyError::Capacity {
+                            requested: usize::MAX,
+                        }
+                    })?)
+                    .map_err(IdentityCopyError::Storage)?;
             }
             pending.lease = lease;
             append_worklist_entry(&mut pending.entries, value);

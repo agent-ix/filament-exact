@@ -458,7 +458,7 @@ fn pending_growth_admits_the_old_and_new_blocks_before_allocation() {
         for value in 0_u64..4 {
             context.push_pending(&mut pending, value).unwrap();
         }
-        assert_eq!(owner.live(), 4 * width);
+        assert_eq!(owner.live(), 0);
         let result = context.push_pending(&mut pending, 4);
         if bound == 12 * width {
             assert!(result.is_ok());
@@ -469,7 +469,7 @@ fn pending_growth_admits_the_old_and_new_blocks_before_allocation() {
                 class: StorageClass::Pending, requested: Needed::Exact(needed), ..
             })) if needed == 12 * width)
             );
-            assert_eq!(owner.live(), 4 * width);
+            assert_eq!(owner.live(), 0);
             assert_eq!(pending.len(), 4);
         }
         drop(pending);

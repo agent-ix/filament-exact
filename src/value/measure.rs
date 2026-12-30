@@ -502,7 +502,6 @@ impl Value {
         &self,
         traversal: &mut Traversal<'_, E>,
     ) -> Result<Measure, OperationError<E>> {
-        traversal.poll()?;
         match self.as_decimal() {
             Some(decimal) => Measure::decimal_with_traversal(decimal, traversal),
             None => self.measure_other_with_traversal(traversal),
