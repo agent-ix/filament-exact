@@ -864,10 +864,35 @@ mod tests {
                     .unwrap(),
                 Some(order)
             );
+            assert_eq!(compare_keys_bounded(&left, &right, &bounds), Ok(Some(order)));
             assert!(!crate::member_equal(&left, &right, &bounds)
                 .completed()
                 .unwrap());
         }
+        let float = Value::Float(crate::ieee::IeeeValue::binary64(0));
+        assert_eq!(compare_keys_bounded(&float, &float, &bounds), Ok(None));
+        let narrow = crate::Bounds::new(
+            crate::ValueLimits {
+                integer_bits: 2,
+                decimal_digits: 64,
+                scale_expansion: 64,
+                text_input_bytes: 128,
+                text_scalars: 128,
+                normalized_scalars: 128,
+                unit_edges: 16,
+                value_occurrences: 32,
+            },
+            crate::Cancel::new(),
+        );
+        let wide = Value::Integer(Integer::from(7_i64));
+        assert_eq!(
+            compare_keys_bounded(&wide, &wide, &narrow),
+            Err(crate::Stop::ValueLimit {
+                limit: crate::LimitKind::IntegerBits,
+                bound: 2,
+                needed: crate::Needed::Exact(3),
+            })
+        );
         let a = crate::NodeKey::fixture(1);
         let b = crate::NodeKey::fixture(2);
         assert_ne!(
