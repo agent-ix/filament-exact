@@ -2078,7 +2078,15 @@ mod tests {
         assert_eq!(Integer::from(i128::MAX).to_i128(), Some(i128::MAX));
         assert_eq!(Integer::from(-7_i64).to_i128(), Some(-7));
         let large: Integer = "170141183460469231731687303715884105728".parse().unwrap();
+        assert!(matches!(
+            &large.0,
+            IntegerRepr::LargeDigits { cache, .. } if cache.get().is_none()
+        ));
         assert_eq!(large.to_i128(), None);
+        assert!(matches!(
+            &large.0,
+            IntegerRepr::LargeDigits { cache, .. } if cache.get().is_none()
+        ));
     }
 
     #[test]
